@@ -9,7 +9,7 @@ use rustgis_engine::attention::geometry::{FeatureAction, GeometryAction, Geometr
 use rustgis_engine::attention::{self, SourceAction};
 use rustgis_engine::data::cmd_error::{Failed, Outcome};
 use rustgis_engine::data::diagnostics::{Filter, NetworkKind, Record, Severity};
-use rustgis_engine::data::error::ErrorCode;
+use rustgis_engine::data::error::{ErrorCode, Fail};
 use rustgis_engine::data::loss::LossKind;
 use rustgis_engine::data::subject::{Fingerprint, Subject};
 use rustgis_engine::map::graphics::count as thousands;
@@ -1852,8 +1852,9 @@ fn entry(
 /// diagnostics and Report a Problem keep the whole message.
 /// In logical order: the caller puts it, or the message around it, in display form once.
 pub(crate) fn plain_cause(message: &str) -> Option<String> {
-    let code = ErrorCode::from_message(message)?;
-    let (_, body) = message.split_once("] ")?;
+    let failure = Fail::from_legacy(message);
+    let code = failure.code()?;
+    let body = failure.body();
     if shows_catalog_summary(code) {
         return Some(crate::i18n::t_raw(code.spec().meaning).to_string());
     }
@@ -2015,8 +2016,9 @@ pub(crate) fn error_sentence(ui: &mut Ui, message: &str, say: impl FnOnce(&str) 
 /// logical order (`i18n::fmt_raw`): a coded line stays so, for [`error_line`] to find its cause and
 /// put it in display form; an uncoded one is put in display form here, as it is shown as kept.
 pub(crate) fn lead_code(message: &str, say: impl FnOnce(&str) -> String) -> String {
-    match ErrorCode::from_message(message).zip(message.split_once("] ")) {
-        Some((code, (_, body))) => code.message(say(body)),
+    let failure = Fail::from_legacy(message);
+    match failure.code() {
+        Some(code) => code.message(say(failure.body())),
         None => crate::i18n::shaped(&say(message)),
     }
 }

@@ -170,10 +170,7 @@ impl DataError {
 
     /// Add caller context and keep the typed code at the front of an adopted string API.
     pub fn with_context(&self, context: impl std::fmt::Display) -> String {
-        match self.code() {
-            Some(code) => code.message(format!("{context}: {self}")),
-            None => error::uncoded_with_context(&self.to_string(), context),
-        }
+        error::Fail::from(self).in_context(context).to_string()
     }
 
     /// A coordinate conversion's error ([`Dataset::in_lonlat`], [`Dataset::hold_in`], …, which

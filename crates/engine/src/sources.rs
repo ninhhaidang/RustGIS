@@ -1198,10 +1198,11 @@ pub fn shortened_message_with_address(address: &str, limit: usize, reason: &str)
 ///
 /// [`ErrorCode::with_context`]: rustgis_data::error::ErrorCode::with_context
 pub fn message_with_address(address: &str, reason: &str) -> String {
-    use rustgis_data::error::ErrorCode;
-    match ErrorCode::from_message(reason) {
-        Some(code) => code.message(addressed(address, reason.strip_prefix(&code.message("")).unwrap_or(reason))),
-        None => addressed(address, reason),
+    let failure = rustgis_data::error::Fail::from_legacy(reason);
+    let said = addressed(address, failure.body());
+    match failure.code() {
+        Some(code) => code.message(said),
+        None => said,
     }
 }
 

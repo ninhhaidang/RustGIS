@@ -9701,9 +9701,10 @@ pub(crate) fn add_url(s: &mut Session, p: &Value) -> CmdResult {
     let url = ps(p, "url").map(str::trim).unwrap_or("");
     let out = add_url_as_given(s, p).map_err(|e| {
         // Only the package guard below is a classified cause here; fetched text cannot supply a code.
-        match rustgis_data::error::ErrorCode::from_message(&e).zip(e.split_once("] ")) {
-            Some((code, (_, detail))) if code == rustgis_data::error::ErrorCode::UnsupportedPackage && package_address(url).is_some() => {
-                code.message(crate::sources::message_with_address(url, detail))
+        let failure = rustgis_data::error::Fail::from_legacy(e.as_str());
+        match failure.code() {
+            Some(code) if code == rustgis_data::error::ErrorCode::UnsupportedPackage && package_address(url).is_some() => {
+                code.message(crate::sources::message_with_address(url, failure.body()))
             }
             _ => crate::sources::message_with_address(url, &e),
         }

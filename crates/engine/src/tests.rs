@@ -1737,8 +1737,9 @@ fn a_scripts_error_says_where_it_stopped() {
     use crate::cmd::workflows::script_error_at;
     let stop = |s: &mut Session, script: &str, starts: &str| {
         let e = s.run("script.run", &json!({"script": script})).unwrap_err();
-        let detail = if rustgis_data::error::ErrorCode::from_message(&e).is_some() {
-            let body = e.split_once("] ").unwrap().1;
+        let failure = rustgis_data::error::Fail::from_legacy(e.as_str());
+        let detail = if failure.code().is_some() {
+            let body = failure.body();
             body.split_once("\n\n").map_or(body, |(_, context)| context)
         } else {
             &e

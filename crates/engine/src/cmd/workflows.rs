@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use rustgis_analysis::{network, rasterops};
-use rustgis_data::error::ErrorCode;
+use rustgis_data::error::{ErrorCode, Fail};
 #[cfg(not(target_arch = "wasm32"))]
 use rustgis_data::raster::pam;
 use rustgis_data::raster::{Crs, Raster};
@@ -2571,8 +2571,9 @@ pub fn script_commands(script: &str) -> Result<Vec<(usize, String, Value)>, Stri
 /// uses it, does name its line and is marked like any other stop.
 pub fn script_error_at(script: &str, error: &str) -> Option<(usize, Option<usize>)> {
     // Coded primary summaries keep the script wrapper at the start of technical context.
-    let error = if ErrorCode::from_message(error).is_some() {
-        let body = error.split_once("] ")?.1;
+    let failure = Fail::from_legacy(error);
+    let error = if failure.code().is_some() {
+        let body = failure.body();
         if body.starts_with("line ") { body } else { body.split_once("\n\n")?.1 }
     } else {
         error

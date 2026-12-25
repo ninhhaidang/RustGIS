@@ -533,18 +533,15 @@ fn longest_in(entries: &BTreeMap<String, Entry>) -> usize {
 /// overlapping its words (such as `network`) cannot alter the failure's code.
 /// Runtime request bindings and successful data values must not use this output projection.
 pub fn scrub_error(text: &str) -> String {
-    let (code, rest) = match rustgis_data::error::ErrorCode::from_message(text) {
-        Some(code) => text.strip_prefix(&code.message("")).map_or((None, text), |rest| (Some(code), rest)),
-        None => (None, text),
-    };
-    let unbound = scrub_patterns(rest, &[]);
+    let failure = rustgis_data::error::Fail::from_legacy(text);
+    let unbound = scrub_patterns(failure.body(), &[]);
     let scrubbed = if let Some(strict) = rustgis_data::diagnostics::secret_continuation_cut(&unbound) {
         scrub(&strict)
     } else {
         let (public, _) = rustgis_data::address::scrub_addresses(&unbound);
         scrub(&public)
     };
-    match code {
+    match failure.code() {
         Some(code) => code.message(scrubbed),
         None => scrubbed,
     }
@@ -1129,11 +1126,13 @@ mod tests {
             Some(rustgis_data::error::ErrorCode::NetworkTimeout),
             "{scrubbed}"
         );
-        let detail = scrubbed.strip_prefix("[error.network-timeout] ").unwrap_or_default();
+        let scrubbed_failure = rustgis_data::error::Fail::from_legacy(scrubbed.as_str());
+        let detail = scrubbed_failure.body();
         assert!(!detail.contains("network") && !detail.contains("secret") && detail.contains("[redacted]"), "{scrubbed}");
 
         assert_eq!(rustgis_data::error::ErrorCode::from_message(&cut), Some(rustgis_data::error::ErrorCode::NetworkTimeout), "{cut}");
-        let cut_detail = cut.strip_prefix("[error.network-timeout] ").unwrap_or_default();
+        let cut_failure = rustgis_data::error::Fail::from_legacy(cut.as_str());
+        let cut_detail = cut_failure.body();
         assert!(!cut_detail.contains("network") && !cut_detail.contains("secret"), "{cut}");
     }
 }

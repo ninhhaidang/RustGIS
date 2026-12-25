@@ -1,6 +1,6 @@
 //! What a failed command says: its message, and beside it what it was about and what it left.
 
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, Fail};
 use crate::subject::Subject;
 
 /// What a failed command left behind, stated only when it is known.
@@ -102,8 +102,7 @@ pub struct CmdError(Box<Parts>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Parts {
-    message: String,
-    code: Option<ErrorCode>,
+    failure: Fail<'static>,
     subject: Option<Subject>,
     outcome: Outcome,
 }
@@ -111,14 +110,13 @@ struct Parts {
 impl CmdError {
     /// Its code is the one `message` starts with.
     pub fn new(message: impl Into<String>, subject: Option<Subject>, outcome: Outcome) -> Self {
-        let message = message.into();
-        Self(Box::new(Parts { code: ErrorCode::from_message(&message), message, subject, outcome }))
+        Self(Box::new(Parts { failure: Fail::from_legacy(message.into()), subject, outcome }))
     }
     pub fn message(&self) -> &str {
-        &self.0.message
+        self.0.failure.original()
     }
     pub fn code(&self) -> Option<ErrorCode> {
-        self.0.code
+        self.0.failure.code()
     }
     /// What the command was run on, when that is one thing that is still there.
     pub fn subject(&self) -> Option<&Subject> {
@@ -130,13 +128,13 @@ impl CmdError {
     /// The message changed by `f` (a caller's context, a redaction, a script's answer), the rest kept.
     /// The code stays the one the original message gave, whatever `f` does to its text.
     pub fn map_message(mut self, f: impl FnOnce(String) -> String) -> Self {
-        self.0.message = f(std::mem::take(&mut self.0.message));
+        self.0.failure = std::mem::take(&mut self.0.failure).map_original(f);
         self
     }
     /// Its parts for a program: `message`, and `code`, `subject` and `outcome` when known.
     pub fn to_json(&self) -> serde_json::Value {
         let mut parts = self.details();
-        parts.insert("message".into(), self.0.message.as_str().into());
+        parts.insert("message".into(), self.message().into());
         parts.into()
     }
     /// [`Self::to_json`] without the message.
@@ -165,9 +163,14 @@ impl From<&str> for CmdError {
         message.to_string().into()
     }
 }
+impl From<CmdError> for Fail<'static> {
+    fn from(error: CmdError) -> Self {
+        error.0.failure
+    }
+}
 impl From<CmdError> for String {
     fn from(error: CmdError) -> Self {
-        error.0.message
+        error.0.failure.into_original()
     }
 }
 impl std::ops::Deref for CmdError {

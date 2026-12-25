@@ -6250,7 +6250,9 @@ mod tests {
 
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let e = download_blocking(&format!("http://{closed}/parcels-4972.fgb")).unwrap_err();
-        let words = e.strip_prefix("[error.network-unreachable] ").unwrap_or_default();
+        let failure = rustgis_data::error::Fail::from_legacy(e.as_str());
+        assert_eq!(failure.code(), Some(ErrorCode::NetworkUnreachable), "{e}");
+        let words = failure.body();
         assert!(!words.is_empty() && ErrorCode::from_message(words).is_none(), "{e}");
         assert_eq!(kinds(), [NetworkKind::Connection]);
 
@@ -6290,7 +6292,9 @@ mod tests {
         use rustgis_data::error::ErrorCode;
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let e = post_json_named_blocking_with_origin(&format!("http://{closed}/search"), "{}").unwrap_err();
-        let words = e.strip_prefix("[error.network-unreachable] ").unwrap_or_default();
+        let failure = rustgis_data::error::Fail::from_legacy(e.as_str());
+        assert_eq!(failure.code(), Some(ErrorCode::NetworkUnreachable), "{e}");
+        let words = failure.body();
         assert!(!words.is_empty() && ErrorCode::from_message(words).is_none(), "{e}");
         let e = post_named_blocking(&format!("http://{closed}/apply"), Body::Json("{}"), std::time::Duration::from_secs(5)).unwrap_err();
         assert!(e.starts_with("[error.network-unreachable] "), "{e}");

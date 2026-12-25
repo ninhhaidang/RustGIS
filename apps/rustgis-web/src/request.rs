@@ -230,7 +230,8 @@ mod tests {
         assert_eq!(ErrorCode::from_message(&failure.message), Some(ErrorCode::NetworkTimeout), "{}", failure.message);
         assert_eq!(ErrorCode::from_message(&failure.coded_message()), Some(ErrorCode::NetworkTimeout), "{}", failure.coded_message());
         for text in [&formatted, &failure.message] {
-            let detail = text.strip_prefix("[error.network-timeout] ").unwrap_or_default();
+            let parsed = rustgis_data::error::Fail::from_legacy(text.as_str());
+            let detail = parsed.body();
             assert!(!detail.contains("network"), "credential leaked in {text}");
             assert!(!detail.contains("secret"), "query secret leaked in {text}");
             assert!(detail.contains("[redacted]"), "credential not redacted in {text}");

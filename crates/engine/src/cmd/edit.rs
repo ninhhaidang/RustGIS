@@ -3546,7 +3546,7 @@ mod tests {
                 (json!({"row": true, "field": "n"}), Some("error.invalid-parameter"), "row is required (a non-negative whole number)"),
             ] {
                 let error = invoke(&mut s, "edit.setValue", p.clone()).unwrap_err();
-                assert_eq!(error.split_once("] ").map_or(error.as_str(), |(_, detail)| detail), detail, "{route}: {p}");
+                assert_eq!(rustgis_data::error::Fail::from_legacy(error.as_str()).body(), detail, "{route}: {p}");
                 observed.push(error);
                 expected.push(code.map_or_else(|| detail.to_string(), |code| format!("[{code}] {detail}")));
                 assert_eq!(standing(&s), before, "{route}: {p}");
@@ -4642,7 +4642,7 @@ mod tests {
                 || (command == "report.chart" && bad["category"] == "gone");
             if binds_field {
                 let error = bound.err().unwrap();
-                assert_eq!(error.strip_prefix("[error.field-not-found] ").unwrap_or(&error), detail);
+                assert_eq!(rustgis_data::error::Fail::from_legacy(error.as_str()).body(), detail);
                 observed.push(error);
                 expected.push(ErrorCode::FieldNotFound.message(&detail));
             } else {
@@ -4650,7 +4650,7 @@ mod tests {
             }
             assert_eq!(standing(&s), before);
             let error = s.run_detailed(command, &bad).unwrap_err();
-            assert_eq!(error.message().strip_prefix("[error.field-not-found] ").unwrap_or(error.message()), detail);
+            assert_eq!(rustgis_data::error::Fail::from_legacy(error.message()).body(), detail);
             assert_eq!(standing(&s), before, "{command}: {bad}");
             observed.push(error.message().to_string());
             expected.push(ErrorCode::FieldNotFound.message(detail));

@@ -1,6 +1,8 @@
 //! Stable codes for ordinary failures. Codes are assigned where the failure is known,
 //! never inferred from diagnostic wording. String-returning APIs retain a leading `[code]`.
 
+use std::{borrow::Cow, fmt};
+
 /// A single declaration keeps variants, specifications and lookup coverage together.
 macro_rules! error_codes {
     ($($code:ident => ($id:literal, $meaning:literal, $action:literal $(,)?),)*) => {
@@ -231,12 +233,6 @@ error_codes! {
     ),
 }
 
-// Typed errors without a classified cause can contain arbitrary file or layer names.
-pub(crate) fn uncoded_with_context(message: &str, context: impl std::fmt::Display) -> String {
-    let context = context.to_string();
-    if context.starts_with('[') { format!("\"{context}\": {message}") } else { format!("{context}: {message}") }
-}
-
 /// Marks only a failed program launch, keeping the operating system's diagnostic intact.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -376,18 +372,7 @@ impl ErrorCode {
     /// When a producer separates its summary from details with a blank line, keep that summary
     /// first and add the caller context to the details.
     pub fn with_context(message: &str, context: impl std::fmt::Display) -> String {
-        match Self::split_message(message) {
-            Some((code, detail)) => match detail.split_once("\n\n") {
-                Some((summary, detail)) => code.message(format!("{summary}\n\n{context}: {detail}")),
-                None => code.message(format!("{context}: {detail}")),
-            },
-            None => uncoded_with_context(message, context),
-        }
-    }
-
-    fn split_message(message: &str) -> Option<(Self, &str)> {
-        let (id, detail) = message.strip_prefix('[')?.split_once("] ")?;
-        Some((Self::from_id(id)?, detail))
+        Fail::from_legacy(message).in_context(context).to_string()
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
@@ -405,7 +390,88 @@ impl ErrorCode {
 
     /// Read only an explicit leading code, never words or user input inside a diagnostic.
     pub fn from_message(message: &str) -> Option<Self> {
-        Self::split_message(message).map(|(code, _)| code)
+        Fail::from_legacy(message).code()
+    }
+}
+
+/// A failure's diagnostic and its known code, with room for caller context.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fail<'a> {
+    text: Cow<'a, str>,
+    code: Option<ErrorCode>,
+    prefix_len: usize,
+    context: Option<String>,
+}
+
+impl<'a> Fail<'a> {
+    /// Recognise only a known code at the start. Keep the original text for exact redisplay.
+    pub fn from_legacy(text: impl Into<Cow<'a, str>>) -> Self {
+        let text = text.into();
+        let leading = text.strip_prefix('[').and_then(|text| text.split_once("] "));
+        let (code, prefix_len) =
+            leading.and_then(|(id, _)| ErrorCode::from_id(id).map(|code| (Some(code), id.len() + 3))).unwrap_or_default();
+        Self { text, code, prefix_len, context: None }
+    }
+
+    pub fn code(&self) -> Option<ErrorCode> {
+        self.code
+    }
+
+    /// The original diagnostic following its leading code, or the entire text if none led.
+    pub fn body(&self) -> &str {
+        self.text.get(self.prefix_len..).unwrap_or(&self.text)
+    }
+
+    pub(crate) fn in_context(mut self, context: impl fmt::Display) -> Self {
+        self.context = Some(context.to_string());
+        self
+    }
+}
+
+impl Fail<'static> {
+    pub(crate) fn original(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn into_original(self) -> String {
+        self.text.into_owned()
+    }
+
+    pub(crate) fn map_original(self, f: impl FnOnce(String) -> String) -> Self {
+        let code = self.code;
+        Self { code, ..Self::from_legacy(f(self.into_original())) }
+    }
+}
+
+impl From<&crate::DataError> for Fail<'static> {
+    fn from(error: &crate::DataError) -> Self {
+        Self { text: error.to_string().into(), code: error.code(), ..Self::default() }
+    }
+}
+
+impl From<crate::DataError> for Fail<'static> {
+    fn from(error: crate::DataError) -> Self {
+        Self::from(&error)
+    }
+}
+
+impl fmt::Display for Fail<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(context) = &self.context else {
+            return f.write_str(&self.text);
+        };
+        let body = self.body();
+        if let Some(code) = self.code {
+            write!(f, "[{}] ", code.spec().id)?;
+            if self.prefix_len != 0
+                && let Some((summary, detail)) = body.split_once("\n\n")
+            {
+                return write!(f, "{summary}\n\n{context}: {detail}");
+            }
+        } else if context.starts_with('[') {
+            return write!(f, "\"{context}\": {body}");
+        }
+        write!(f, "{context}: {body}")
     }
 }
 
@@ -436,6 +502,68 @@ mod tests {
             let message = ErrorCode::with_context(&coded, &context);
             assert_eq!(ErrorCode::from_message(&message), Some(ErrorCode::PermissionDenied));
         }
+    }
+
+    #[test]
+    fn failures_round_trip_legacy_text_with_context() {
+        for &code in ErrorCode::ALL {
+            let id = code.spec().id;
+            for body in ["", "original detail", "Résumé\n\noriginal detail\n\nmore detail"] {
+                let text = format!("[{id}] {body}");
+                let failure = Fail::from_legacy(text.as_str());
+                assert_eq!(failure.code(), Some(code));
+                assert_eq!(failure.body(), body);
+                assert_eq!(failure.to_string(), text);
+            }
+
+            let plain = format!("[{id}] original detail");
+            let summary = format!("[{id}] Summary.\n\noriginal detail");
+            for context in ["roads.gpkg", "Roads", "step 1 (Buffer)", "line 2: raster.resample", "[layer]"] {
+                for (text, expected) in [
+                    (&plain, format!("[{id}] {context}: original detail")),
+                    (&summary, format!("[{id}] Summary.\n\n{context}: original detail")),
+                ] {
+                    let rendered = Fail::from_legacy(text.as_str()).in_context(context).to_string();
+                    assert_eq!(rendered, expected);
+                    let parsed = Fail::from_legacy(rendered);
+                    assert_eq!(parsed.code(), Some(code));
+                    assert_eq!(parsed.to_string(), expected);
+                }
+            }
+        }
+
+        for text in [
+            "diagnostic",
+            "[error.unknown] diagnostic",
+            "[error.file-not-found]diagnostic",
+            "[error.file-not-found]",
+            " [error.file-not-found] diagnostic",
+            "step 1: [error.file-not-found] diagnostic",
+        ] {
+            let failure = Fail::from_legacy(text);
+            assert_eq!(failure.code(), None);
+            assert_eq!(failure.body(), text);
+            assert_eq!(failure.to_string(), text);
+            assert_eq!(failure.in_context("[layer]").to_string(), format!("\"[layer]\": {text}"));
+        }
+
+        let detail = "Summary.\n\noriginal detail";
+        let typed = Fail::from(crate::DataError::MissingGeoreferencing(detail.into()));
+        assert_eq!(typed.code(), Some(ErrorCode::MissingGeoreferencing));
+        assert_eq!(typed.to_string(), detail);
+        assert_eq!(typed.in_context("roads.tif").to_string(), format!("[error.missing-georeferencing] roads.tif: {detail}"));
+
+        let formatted = Fail::from(crate::DataError::Format("[error.file-not-found] untyped detail".into()));
+        assert_eq!(formatted.code(), None);
+        assert_eq!(formatted.in_context("roads.tif").to_string(), "roads.tif: [error.file-not-found] untyped detail");
+
+        let command = crate::cmd_error::CmdError::from("[error.permission-denied] original detail");
+        let mapped = command.map_message(|_| "[error.file-not-found] replacement".into());
+        assert_eq!(mapped.message(), "[error.file-not-found] replacement");
+        assert_eq!(mapped.code(), Some(ErrorCode::PermissionDenied));
+        let failure = Fail::from(mapped);
+        assert_eq!(failure.code(), Some(ErrorCode::PermissionDenied));
+        assert_eq!(failure.to_string(), "[error.file-not-found] replacement");
     }
 
     #[test]

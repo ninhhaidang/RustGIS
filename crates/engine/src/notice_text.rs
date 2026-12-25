@@ -153,9 +153,9 @@ pub(crate) struct SourceFailures {
 }
 impl SourceFailures {
     pub(crate) fn push(&mut self, error: &str, context: String) {
-        use rustgis_data::error::ErrorCode;
-        let code = ErrorCode::from_message(error);
-        let detail = code.and_then(|code| error.strip_prefix(&format!("[{}] ", code.spec().id))).unwrap_or(error);
+        let failure = rustgis_data::error::Fail::from_legacy(error);
+        let code = failure.code();
+        let detail = failure.body();
         let i = self.groups.iter().position(|g| g.0 == code).unwrap_or_else(|| {
             self.groups.push((code, 0, Vec::new()));
             self.groups.len() - 1

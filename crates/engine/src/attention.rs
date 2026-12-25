@@ -6,7 +6,10 @@ pub mod exclusions;
 pub mod geometry;
 
 use crate::{Project, Session, notice_text::NoticeText};
-use rustgis_data::{error::ErrorCode, subject::Subject};
+use rustgis_data::{
+    error::{ErrorCode, Fail},
+    subject::Subject,
+};
 use rustgis_map::{Layer, Map};
 use serde_json::{Value, json};
 
@@ -135,8 +138,9 @@ impl SourceAttention<'_> {
 
     pub fn diagnostic(&self) -> SourceDiagnostic {
         let Failure { path, error } = self.failure;
-        let error_code = ErrorCode::from_message(error);
-        let message = if error_code.is_some() { error.split_once("] ").map_or(error, |(_, text)| text) } else { error };
+        let failure = Fail::from_legacy(error);
+        let error_code = failure.code();
+        let message = failure.body();
         let (summary, detail) = message.split_once("\n\n").unwrap_or((message, message));
         let summary = path.and_then(|path| summary.strip_prefix(path)?.strip_prefix(": ")).unwrap_or(summary).trim();
         let path = path.map(|path| Session::redacted(path).into_string());

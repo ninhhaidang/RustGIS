@@ -198,8 +198,9 @@ fn a_failure_the_layer_had_still_to_say_is_said_beside_the_copys() {
     assert_ne!(live, copied, "the two reads should fail differently");
     let mark = s.notice_mark();
     s.land_noted(&mut copy);
-    let code = rustgis_data::error::ErrorCode::from_message(&copied).unwrap();
-    let detail = copied.strip_prefix(&format!("[{}] ", code.spec().id)).unwrap();
+    let failure = rustgis_data::error::Fail::from_legacy(copied.as_str());
+    let code = failure.code().unwrap();
+    let detail = failure.body();
     assert_eq!(said(&s, mark, live), 1);
     let copied_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains(detail)).collect();
     assert_eq!(copied_notices.len(), 1);

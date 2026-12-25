@@ -3961,7 +3961,8 @@ const HIDDEN_CAUSE: &str = " (its cause isn't shown, as it holds the address)";
 fn page_error_detail(error: &str) -> String {
     use crate::diagnostics::fetch_reason::*;
     // A leading code (a browser fetch's timer, #4972) isn't part of the reason said in brackets.
-    let error = crate::error::ErrorCode::from_message(error).and_then(|_| error.split_once("] ")).map_or(error, |(_, said)| said);
+    let failure = crate::error::Fail::from_legacy(error);
+    let error = failure.body();
     if error.contains("://") {
         if let Some(status) = page_error_status(error) {
             return format!(" (HTTP {status})");
