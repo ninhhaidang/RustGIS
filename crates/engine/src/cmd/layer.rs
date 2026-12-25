@@ -5072,9 +5072,10 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         }
         return add_data_ahead(&q, preview).map(|work| work.with_key(dbf_shapefile_key(&path)));
     }
-    // A grid's folder is read as a raster whatever its name ends in, as `add_data` reads it: not as the Parquet file, or
-    // the other file read in place, that its name says.
+    // As in Add Data, a grid or Zarr directory takes precedence over a vector file suffix.
+    let zarr = rustgis_data::raster::zarr::is_store(Path::new(&path));
     if !rustgis_data::raster::aig::is_grid_path(&path)
+        && !zarr
         && let Some(work) = in_place_ahead(p, &path)
     {
         return Some(work);
@@ -5103,11 +5104,11 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         let key = super::raster::read_key(&path, page.as_deref(), scan, physical, preview, crs.as_deref());
         return Some(ahead(NAME, key, move || super::raster::read_raster(&path, page.as_deref(), scan, physical, preview, crs.as_deref())));
     }
+    if zarr {
+        return None;
+    }
     if rustgis_data::raster::is_gpkg_name(&path) {
         return gpkg_tables_ahead(p, &path);
-    }
-    if rustgis_data::raster::zarr::is_store(Path::new(&path)) {
-        return None;
     }
     if rustgis_data::raster::gdal::is_gdal_raster_name(&path) {
         let text = |k: &str| ps(p, k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
@@ -15560,6 +15561,35 @@ pub(crate) fn external_dataset_selector(command: &str) -> bool {
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_data_lands_zarr_by_contents_before_its_vector_suffix() {
+        let dir = std::env::temp_dir().join(format!("rustgis-add-data-zarr-suffix-{}", std::process::id()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Cleanup(dir);
+        let mut prepared = Vec::new();
+        for name in ["dem.zarr", "dem.parquet", "dem.fgb", "dem.geojson", "dem.vpc"] {
+            let path = dir.0.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join(".zarray"), br#"{"zarr_format":2,"shape":[2,2],"chunks":[2,2],"dtype":"<f4","compressor":null,"fill_value":0,"order":"C","filters":null}"#).unwrap();
+            std::fs::write(path.join(".zattrs"), br#"{"_ARRAY_DIMENSIONS":["y","x"],"spatial:dimensions":["y","x"],"spatial:transform":[1.0,0.0,0.0,0.0,-1.0,2.0],"spatial:shape":[2,2]}"#).unwrap();
+            std::fs::write(path.join("0.0"), [0; 16]).unwrap();
+            let params = json!({"path":path,"stream":true,"crs":"EPSG:4326","qgisStyle":false});
+            let mut s = Session::new(crate::Project::default());
+            let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &params).unwrap();
+            if ahead.reads() {
+                prepared.push(name);
+            }
+            assert!(s.run("layer.addData", &params).is_ok(), "{name}");
+        }
+        assert!(prepared.is_empty(), "used a suffix-based reader for Zarr stores: {prepared:?}");
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
