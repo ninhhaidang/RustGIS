@@ -521,6 +521,9 @@ pub struct Trending {
     /// Its place among the project's work under way: a trend that lands after another project
     /// opened is dropped.
     pub id: u64,
+    /// The map it was run on ([`rustgis_engine::map::Map::instance_id`]): a trend that lands with
+    /// another map in view is dropped, as `cube.trend` adds to the map in view.
+    pub map: u64,
     pub params: Value,
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -4017,6 +4020,7 @@ fn trend(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
             let r = Trending {
                 total: job.total(),
                 id,
+                map: app.session.map().instance_id(),
                 params: p,
                 cancel: Default::default(),
                 done: Default::default(),
@@ -4068,6 +4072,7 @@ pub fn land_trend(app: &mut RustGisApp) -> bool {
     let cancelled = r.cancel.load(Ordering::Relaxed);
     // Still the project it was run in (`false` once another opened).
     let current = app.session.download_done(r.id);
+    let same_map = app.session.map().instance_id() == r.map;
     app.workflow.trend.running = None;
     let mark = app.session.notice_mark();
     match res {
@@ -4076,6 +4081,13 @@ pub fn land_trend(app: &mut RustGisApp) -> bool {
         // Another project opened meanwhile: nothing added, and said.
         Ok(_) if !current => {
             show_job(app, "trend", Err(tl!("The trend finished after another project was opened, so it wasn't added").to_string()), mark);
+        }
+        // Another map in view: its layers would go there. Said in Messages too, so a closed pane
+        // doesn't hide it.
+        Ok(_) if !same_map => {
+            let said = tl!("The trend finished with another map in view, so it wasn't added").to_string();
+            crate::panes::notify_failure_once(app, mark, &said);
+            show_job(app, "trend", Err(said), mark);
         }
         Ok((rasters, dates)) => {
             p["ran"] = json!(rustgis_engine::cmd::cube::land(&mut app.session, rasters, dates));
@@ -8616,6 +8628,69 @@ mod tests {
         }
     }
 
+    /// A trend that finishes with another map in view adds nothing to either map and says so; one
+    /// that finishes on its own map adds its four layers (#5699).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_trend_that_lands_on_another_map_is_not_added() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        for switch in [true, false] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.run("map.new", json!({"name": "Other"})).unwrap();
+            app.session.project.active_map = 0;
+            let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+            let names: Vec<String> = (2001..2005).map(|y| format!("ndvi {y}-01-01")).collect();
+            for (i, name) in names.iter().enumerate() {
+                let r = Raster::new(name, 2, 2, vec![vec![i as f32; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+                app.session.map_mut().add_raster(name, rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+            }
+            let layers = |app: &RustGisApp| app.session.project.maps.iter().map(|m| m.layers.len()).collect::<Vec<_>>();
+            let had = layers(&app);
+            app.run("ui.pane.workflows", json!({"section":"trend"})).unwrap();
+            app.workflow.trend.test = "original".into();
+            app.workflow.trend.alpha = "0.05".into();
+            app.workflow.trend.stack = true;
+            app.workflow.trend.ticked = names.to_vec();
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                        return;
+                    }
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run();
+            h.get_by_label("Run").click();
+            h.step();
+            assert!(h.state().workflow.trend.running.is_some(), "{:?}", h.state().workflow.error);
+            // It lands in a later frame at the earliest, so the switch comes first.
+            if switch {
+                h.state_mut().session.project.active_map = 1;
+            }
+            let mark = h.state().session.notice_mark();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while h.state().workflow.trend.running.is_some() {
+                assert!(std::time::Instant::now() < end, "the run never landed");
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the trend to land
+            }
+            let app = h.state();
+            let said: Vec<_> = app.session.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+            if switch {
+                assert_eq!(layers(app), had, "{said:?}");
+                assert_eq!(said, ["The trend finished with another map in view, so it wasn't added"]);
+            } else {
+                assert_eq!(layers(app), [had[0] + 4, had[1]], "{said:?} {:?}", app.workflow.error);
+                assert!(!said.iter().any(|t| t.contains("wasn't added")), "{said:?}");
+            }
+        }
+    }
+
     /// Ready Trend completions land through the real app frame without replacing another
     /// section's output; Trend still receives its own result/error and Cancel stays quiet.
     #[cfg(not(target_arch = "wasm32"))]
@@ -8638,6 +8713,7 @@ mod tests {
                 app.workflow.trend.running = Some(Trending {
                     total: 1,
                     id,
+                    map: app.session.map().instance_id(),
                     params: Value::Null,
                     cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(outcome == "cancelled")),
                     done: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1)),
