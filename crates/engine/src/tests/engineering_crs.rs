@@ -189,6 +189,10 @@ fn dissolving_engineering_lines_measures_them_in_local_metres() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_plugin_tool_takes_an_engineering_drawing() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::tests::isolate_process_test("tests::engineering_crs::a_plugin_tool_takes_an_engineering_drawing") {
+        return;
+    }
     let pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package("eng-engineering-tool", &[])).unwrap();
     rustgis_plugins::load(pkg, "test").unwrap();
     let mut s = Session::new(Project::default());

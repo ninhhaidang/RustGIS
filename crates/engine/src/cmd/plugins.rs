@@ -1625,6 +1625,11 @@ mod tests {
     #[test]
     fn a_plugin_tool_given_polygons_on_the_left_is_told_the_side_is_dropped() {
         use rustgis_data::{Dataset, GeometryType};
+        // Another test loading a plugin meanwhile takes the published tools down until they are
+        // listed again, and `gp.run` then finds none.
+        if crate::tests::isolate_process_test("cmd::plugins::tests::a_plugin_tool_given_polygons_on_the_left_is_told_the_side_is_dropped") {
+            return;
+        }
         let pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package("eng-left-tool", &["edit"])).unwrap();
         rustgis_plugins::load(pkg, "test").unwrap();
         let mut s = Session::new(crate::Project::default());

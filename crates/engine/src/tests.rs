@@ -15718,6 +15718,10 @@ fn plugin_settings_are_erased_by_uninstalling_the_plugin() {
 #[test]
 fn plugin_tool_layer_inputs_take_a_crs() {
     use crate::cmd::gp::plugin_start;
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::tests::isolate_process_test("tests::plugin_tool_layer_inputs_take_a_crs") {
+        return;
+    }
     let mut s = world();
     let mut m: Value = serde_json::from_str(&rustgis_plugins::testing::manifest("eng-tool-crs", &[])).unwrap();
     m["tools"][0]["params"][0]["crs"] = json!("layer");
