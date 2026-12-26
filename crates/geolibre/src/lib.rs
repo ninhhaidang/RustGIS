@@ -942,6 +942,66 @@ const STAGING_SCALE_LIMIT: f64 = 0.005;
 struct InputFields {
     counted: std::collections::HashSet<*const Dataset>,
     changes: rustgis_data::io::FieldRenames,
+    /// The layers whose polygons lie on the left of their rings, how many of the rings staged would
+    /// be read as another side, and the datasets looked at.
+    left_rings: Vec<(String, usize)>,
+    looked_at: std::collections::HashSet<*const Dataset>,
+}
+
+impl InputFields {
+    /// Counts the rings among the `rows` of the layer `name` (all of them when empty) that would
+    /// be read as another side once its source's statement that its polygons lie on the left of
+    /// their rings is gone (#1354): the GeoJSON staged for a tool doesn't say it. A layer held in
+    /// a projected system is looked at in longitude/latitude, as its rings are read.
+    fn count_left_rings(&mut self, name: &str, ds: &Dataset, rows: &[usize]) -> Result<(), String> {
+        // Vertices between looks at Cancel; a ring counts as 4096 more, so small rings add up too.
+        const PACE: usize = 1 << 22;
+        // A local engineering drawing has no poles.
+        if !ds.polygon_on_left || ds.coord_crs() == Crs::Engineering || !self.looked_at.insert(std::ptr::from_ref(ds)) {
+            return Ok(());
+        }
+        let from = (ds.coord_crs() != Crs::LonLat).then(|| ds.coord_crs().transformer().ok()).flatten();
+        let changes = |ring: &[Coord], hole: bool| match &from {
+            None => rustgis_geom::loop_changes_side(ring, hole),
+            Some(tf) => {
+                let ring: Option<Vec<Coord>> = ring.iter().map(|&c| tf.to_lonlat(c)).collect();
+                ring.is_some_and(|ring| rustgis_geom::loop_changes_side(&ring, hole))
+            }
+        };
+        let count = if rows.is_empty() { ds.features.len() } else { rows.len() };
+        // Starting full: Cancel is looked at before the first ring.
+        let (mut rings, mut work) = (0usize, PACE);
+        for k in 0..count {
+            let row = if rows.is_empty() { Some(k) } else { rows.get(k).copied() };
+            let Some(Geometry::Polygon(polys)) = row.and_then(|i| ds.features.geometry(i)) else { continue };
+            for (n, ring) in polys.iter().flat_map(|rings| rings.iter().enumerate()) {
+                work = work.saturating_add(ring.len()).saturating_add(PACE / 1024);
+                if work >= PACE {
+                    work = 0;
+                    rustgis_data::progress::check().map_err(|e| format!("{name}: {e}"))?;
+                }
+                rings += usize::from(changes(ring, n > 0));
+            }
+        }
+        if rings > 0 {
+            self.left_rings.push((name.to_string(), rings));
+        }
+        Ok(())
+    }
+
+    /// The one notice for all the layers counted, or `None` when no ring is affected.
+    fn ring_side_note(&self, tool: &str) -> Option<Note> {
+        let rings: usize = self.left_rings.iter().map(|(_, n)| n).sum();
+        let names = self.left_rings.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        (rings > 0).then(|| {
+            Note::loss(
+                LossCode::DroppedRingSide,
+                format!(
+                    "{tool}: the source of {names} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {rings} ring(s) going around a pole will be read as their smaller side by the tool"
+                ),
+            )
+        })
+    }
 }
 
 /// A vector layer (its selection, if any) as GeoJSON in `crs`, converted from the system it is held
@@ -1168,6 +1228,7 @@ fn stage(
             let text = rustgis_data::io::to_csv(&lonlat).map_err(|e| format!("{value}: {e}"))?;
             return Ok(job.stage(value, "csv", text.into_bytes()));
         }
+        fields.count_left_rings(value, ds, inputs.selection(value))?;
         let (bytes, lost) = vector_bytes(ds, inputs.selection(value), stage_crs, tf, fields)?;
         if lost > 0 {
             job.notes.push(Note::loss(
@@ -1734,7 +1795,9 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
         job.outputs.push((PCA_REPORT.to_string(), free));
     }
     // One notice per kind, with a count.
+    let ring_side = fields.ring_side_note(spec.name);
     job.notes.extend(fields.changes.geojson_note(spec.name));
+    job.notes.extend(ring_side);
     if !renamed.is_empty() {
         job.notes.push(Note::plain(format!(
             "{}: {} output name(s) in use already, so numbered: {}",

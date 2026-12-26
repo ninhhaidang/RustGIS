@@ -1057,6 +1057,60 @@ fn geojson_input_renames_reach_the_geolibre_result() {
     }
 }
 
+/// Polygons said to lie on the left of their rings reach a tool as GeoJSON, which can't say so: a
+/// ring around a pole is said, once though the layer is given under two names (#5280).
+#[test]
+fn a_geolibre_input_says_which_side_of_its_rings_is_lost() {
+    let manifest = json!({
+        "id":"test_inputs", "display_name":"Test inputs", "category":"Vector", "summary":"",
+        "params":[{"name":"input","io_role":"input","data_kind":"vector","required":true,
+                   "schema":{"kind":"input","cardinality":"multiple"}}]
+    });
+    let (spec, meta) = spec_of(&manifest).unwrap();
+    let mut f = Fixture::new();
+    // Westward, the left of an 80° N ring is the far side; eastward it is the cap, the smaller side
+    // whichever way it is read, so nothing is lost. A layer held in a polar projection is staged on
+    // that plane, where the inside of the westward ring is the cap around the pole, not the far side
+    // the source meant: it loses the side too.
+    let (west, east) = ([0.0, -90.0, 180.0, 90.0, 0.0], [0.0, 90.0, 180.0, -90.0, 0.0]);
+    let cases = [(false, west, None, 0), (true, west, None, 1), (true, east, None, 0), (true, west, Some(Crs::Epsg(3413)), 1)];
+    for (left, lons, held, said) in cases {
+        f.points = Dataset::new("pts", rustgis_data::GeometryType::Polygon, vec![]);
+        let ring = lons.iter().map(|x| Coord::new(*x, 80.0)).collect();
+        f.points.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        f.points.polygon_on_left = left;
+        if let Some(crs) = held {
+            f.points.hold_in(crs).unwrap();
+        }
+        let job = prepare_with(&spec, &meta, &TakenNames(&f, &["PTS"]), &json!({"input":"pts;PTS"})).unwrap();
+        let result = finish(&job, &mut [], &[], None);
+        let sides: Vec<_> = result.losses.iter().filter(|m| m.code == LossCode::DroppedRingSide).collect();
+        assert_eq!(sides.len(), said, "{lons:?} {held:?}: {sides:?}");
+        assert!(sides.iter().all(|m| m.text.contains("of pts says") && m.text.contains("1 ring(s)")), "{sides:?}");
+    }
+}
+
+/// The look for rings that lose their side stops at Cancel (#5280).
+#[test]
+fn counting_left_rings_stops_at_cancel() {
+    struct Cancelled;
+    impl rustgis_data::progress::Probe for Cancelled {
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+        fn cancelled(&self) -> bool {
+            true
+        }
+    }
+    let mut ds = Dataset::new("pts", rustgis_data::GeometryType::Polygon, vec![]);
+    let ring = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+    ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+    ds.polygon_on_left = true;
+    let _probe = rustgis_data::progress::install(Some(std::sync::Arc::new(Cancelled)));
+    let mut fields = InputFields::default();
+    assert_eq!(fields.count_left_rings("pts", &ds, &[]), Err("pts: cancelled".into()));
+    assert!(fields.left_rings.is_empty());
+}
+
 /// The browser's path, with no runner: prepare a run, then finish it from files a runner
 /// would have written.
 #[test]
