@@ -605,6 +605,7 @@ fn a_layer_given_twice_counts_its_left_rings_once() {
     let bytes = testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &testing::wasm())]);
     let plugin = crate::load(Package::from_zip(&bytes).unwrap(), "test").unwrap();
     let ring = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| rustgis_data::Coord::new(*x, 80.0)).collect();
+    // Westward: the side on its left isn't the smaller one.
     let mut caps = Caps(Dataset::new("caps", GeometryType::Polygon, vec![]));
     caps.0.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
     caps.0.polygon_on_left = true;

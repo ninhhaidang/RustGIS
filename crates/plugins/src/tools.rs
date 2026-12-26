@@ -210,29 +210,62 @@ struct InputFields {
     counted: HashSet<*const rustgis_data::Dataset>,
     changes: rustgis_data::io::FieldRenames,
     /// The layers whose polygons lie on the left of their rings, and how many of the rings sent
-    /// go around a pole.
+    /// would be read as another side.
     left_rings: Vec<(String, usize)>,
     /// The datasets whose rings were looked at (not `counted`, which is the field names').
     looked_at: HashSet<*const rustgis_data::Dataset>,
 }
 
+/// The rings among the `rows` of `ds` that would be read as another side once its source's
+/// statement that its polygons lie on the left of their rings is gone (#1354): GeoJSON doesn't say
+/// it. A layer held in a projected system is looked at in longitude/latitude, as its rings are read.
+///
+/// # Errors
+///
+/// When the run is cancelled ([`rustgis_data::progress`]), or the layer's system can't be converted.
+pub fn rings_losing_side(ds: &rustgis_data::Dataset, rows: impl Iterator<Item = usize>) -> Result<usize, String> {
+    use rustgis_data::raster::Crs;
+    // A local engineering drawing has no poles.
+    if !ds.polygon_on_left || ds.coord_crs() == Crs::Engineering {
+        return Ok(0);
+    }
+    let held = ds.coord_crs();
+    let from = match held {
+        Crs::LonLat => None,
+        _ => Some(held.transformer().map_err(|e| format!("{}: its system ({}) can't be converted: {e}", ds.name, held.label()))?),
+    };
+    let changes = |ring: &[rustgis_data::Coord], hole: bool| match &from {
+        None => rustgis_geom::loop_changes_side(ring, hole),
+        Some(tf) => {
+            // Not noted: a count keeps none of the places.
+            let ring: Option<Vec<_>> = ring.iter().map(|&c| tf.to_lonlat_unnoted(c)).collect();
+            ring.is_some_and(|ring| rustgis_geom::loop_changes_side(&ring, hole))
+        }
+    };
+    let mut rings = 0usize;
+    for (k, row) in rows.enumerate() {
+        if k % 4096 == 0 && rustgis_data::progress::check().is_err() {
+            return Err("cancelled".into());
+        }
+        let Some(rustgis_data::Geometry::Polygon(polys)) = ds.features.geometry(row) else { continue };
+        for (n, ring) in polys.iter().flat_map(|rings| rings.iter().enumerate()) {
+            rings += usize::from(changes(ring, n > 0));
+        }
+    }
+    Ok(rings)
+}
+
 impl InputFields {
-    /// Counts the rings around a pole among the `rows` of the layer `name` (all of them when
-    /// empty) whose source says its polygons lie on the left of them (#1354): GeoJSON doesn't say
-    /// so, and the tool reads them as their smaller side.
+    /// Counts the rings among the `rows` of the layer `name` (all of them when empty) that would
+    /// be read as another side once its source's statement that its polygons lie on the left of
+    /// their rings is gone (#1354): the GeoJSON a tool is given doesn't say it. A layer held in a
+    /// projected system is looked at in longitude/latitude, as its rings are read.
     fn count_left_rings(&mut self, name: &str, ds: &rustgis_data::Dataset, rows: &[usize]) -> Result<(), String> {
         if !ds.polygon_on_left || !self.looked_at.insert(std::ptr::from_ref(ds)) {
             return Ok(());
         }
-        let count = if rows.is_empty() { ds.features.len() } else { rows.len() };
-        let mut rings = 0usize;
-        for k in 0..count {
-            if k % 4096 == 0 && rustgis_data::progress::check().is_err() {
-                return Err("cancelled".into());
-            }
-            let row = if rows.is_empty() { Some(k) } else { rows.get(k).copied() };
-            rings += row.and_then(|i| ds.features.geometry(i)).map_or(0, |g| g.pole_loop_rings());
-        }
+        let rings =
+            if rows.is_empty() { rings_losing_side(ds, 0..ds.features.len()) } else { rings_losing_side(ds, rows.iter().copied()) }?;
         if rings > 0 {
             self.left_rings.push((name.to_string(), rings));
         }
@@ -246,7 +279,7 @@ impl InputFields {
         (rings > 0).then(|| rustgis_data::loss::LossMessage {
             code: rustgis_data::loss::LossCode::DroppedRingSide,
             text: format!(
-                "plugin tool input: the source of {names} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {rings} ring(s) going around a pole read as their smaller side in what the tool returns"
+                "plugin tool input: the source of {names} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {rings} ring(s) going around a pole will be read as their smaller side in what the tool returns"
             ),
         })
     }

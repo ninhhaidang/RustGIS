@@ -5562,6 +5562,7 @@ dependencies = [
  "log",
  "rustgis-analysis",
  "rustgis-data",
+ "rustgis-geom",
  "rustix 1.1.7",
  "serde",
  "serde_json",

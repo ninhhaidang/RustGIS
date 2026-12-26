@@ -9,6 +9,7 @@ description = "RustGIS L3: plugins as sandboxed WebAssembly modules (commands an
 workspace = true
 
 [dependencies]
+rustgis-geom = { workspace = true }
 rustgis-data = { workspace = true }
 rustgis-analysis = { workspace = true }
 serde = { workspace = true }
