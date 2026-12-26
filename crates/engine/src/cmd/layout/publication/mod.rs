@@ -1603,8 +1603,9 @@ fn publication_inner(
     // Nothing, without a scale bar.
     let scale_box = |ground_per_pt: f64, scale: f64| {
         let Some(bar) = &scale_kind else { return (0.0, 0.0) };
-        let text = ("{scale}", small_pt, false);
-        (scale_box_width(ground_per_pt, scale, fw, bar, comma, text), sh + nh)
+        let ratio = crate::render::layout::scale_ratio_text(scale, comma);
+        let text = scale_text_mm(&ratio, small_pt, false);
+        (scale_box_width(ground_per_pt, fw, bar, comma, text), sh + nh)
     };
     let ground_per_pt = |s: &Session, center: Coord, scale: f64| {
         s.map().ground_res_at(&rustgis_map::layout::frame_camera(s.map(), center, scale, 0.0, 0.0))

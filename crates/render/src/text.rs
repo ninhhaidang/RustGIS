@@ -358,7 +358,7 @@ fn shape(
     let mut missing = Vec::new();
     let mut x = 0.0;
     let mut prev: Option<(&'static FontRef<'static>, GlyphId)> = None;
-    for ch in text.chars().take(500) {
+    for ch in text.chars().take(MAX_LINE_CHARS) {
         let Some((f, id)) = glyph(ch, face, sans) else {
             // Left out. A CJK character is noted, so the web app downloads a face for it; an
             // invisible one (the ideographic space) draws nothing and needs none.
@@ -380,6 +380,9 @@ fn shape(
     }
     (out, x, missing)
 }
+
+/// Most characters a line draws.
+pub(crate) const MAX_LINE_CHARS: usize = 500;
 
 /// Most lines a label draws: its text comes from files and attributes.
 const MAX_LINES: usize = 200;
@@ -742,6 +745,15 @@ pub(crate) fn styled_advance(text: &str, px: f32, face: Face, spacing: f32) -> f
     let Some((f, _)) = face_font(face) else { return 0.0 };
     let (glyphs, x, _) = shape(text, px, f, sans_beside(f, face));
     x + spacing * glyphs.len() as f32
+}
+
+/// How far below its line's centre [`styled_at`] sets the baseline of a text at `px` in `face`:
+/// two faces of a family may differ. 0 without a font.
+pub(crate) fn styled_base(px: f32, face: Face) -> f32 {
+    face_font(face).map_or(0.0, |(f, _)| {
+        let sf = f.as_scaled(em(f, px));
+        (sf.ascent() + sf.descent()) / 2.0
+    })
 }
 
 /// Ink bounds relative to the pen's start and the line's centre, measured as [`styled_at`]
@@ -1785,32 +1797,47 @@ fn spread_halo(pm: &mut Canvas, bounds: [f32; 4], px: f32, r: f32, color: Rgba, 
 /// `width` points beyond the letters, `ppp` pixels a logical point (a point is 1.33); kept as
 /// text on a recording, as a label's is.
 #[expect(clippy::too_many_arguments, reason = "the text's place, size, face and spacing, and its halo")]
-pub fn styled_halo_at(
+pub fn styled_halo_at(pm: &mut Canvas, text: &str, left: f32, cy: f32, px: f32, face: Face, spacing: f32, halo: (Rgba, f64), ppp: f32) {
+    line_halo_at(pm, &[(text, left, cy, face)], px, spacing, halo, ppp);
+}
+
+/// [`styled_halo_at`] for the parts of a line, each its text, left edge, middle and face: one coat
+/// together, so a see-through one doesn't double where they meet.
+pub(crate) fn line_halo_at(
     pm: &mut Canvas,
-    text: &str,
-    left: f32,
-    cy: f32,
+    parts: &[(&str, f32, f32, Face)],
     px: f32,
-    face: Face,
     spacing: f32,
     (color, width): (Rgba, f64),
     ppp: f32,
 ) {
     let r = halo_reach_px(width as f32, ppp);
-    if !(left.is_finite() && cy.is_finite() && px.is_finite() && r > 0.0) || px <= 0.0 {
+    let placed = parts.iter().all(|(_, left, cy, _)| left.is_finite() && cy.is_finite());
+    if parts.is_empty() || !(placed && px.is_finite() && r > 0.0) || px <= 0.0 {
         return;
     }
     if pm.is_recording() {
         if !pm.overflowed() {
-            keep_halo(pm, r, color, |c, color| styled_at(c, text, left, cy, px, color, face, spacing));
+            keep_halo(pm, r, color, |c, color| {
+                for &(text, left, cy, face) in parts {
+                    styled_at(c, text, left, cy, px, color, face, spacing);
+                }
+            });
         }
         return;
     }
-    // Where its letters ink, which spacing and an italic's lean take past its advance.
-    let (lo, hi) = styled_extent(text, px, face, spacing);
-    let bounds = [left + lo.min(0.0), cy - px, left + hi.max(measure_in(text, px / 1.33, face)), cy + px];
+    // Where their letters ink, which spacing and an italic's lean take past their advance.
+    let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for &(text, left, cy, face) in parts {
+        let (lo, hi) = styled_extent(text, px, face, spacing);
+        let [x0, y0, x1, y1] = bounds;
+        let right = left + hi.max(measure_in(text, px / 1.33, face));
+        bounds = [x0.min(left + lo.min(0.0)), y0.min(cy - px), x1.max(right), y1.max(cy + px)];
+    }
     spread_halo(pm, bounds, px, r, color, |mask, (dx, dy)| {
-        styled_at(mask, text, left + dx, cy + dy, px, Rgba::rgb(0, 0, 0), face, spacing);
+        for &(text, left, cy, face) in parts {
+            styled_at(mask, text, left + dx, cy + dy, px, Rgba::rgb(0, 0, 0), face, spacing);
+        }
     });
 }
 

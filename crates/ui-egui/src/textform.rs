@@ -129,6 +129,8 @@ pub struct Fields<'a> {
     pub justify: Option<&'a mut bool>,
     /// Broken into lines to fit its box's width (#2346): a layout text's.
     pub wrap: Option<&'a mut bool>,
+    /// Its marked parts drawn in their own looks (#5198): a layout text's.
+    pub markup: Option<&'a mut bool>,
     /// What is lost of a layout text, said under its wrap row in the warning colour: its lines
     /// that don't fit its box (#2346).
     pub warning: Option<String>,
@@ -167,6 +169,7 @@ pub struct Settled {
     pub italic: bool,
     pub align: bool,
     pub wrap: bool,
+    pub markup: bool,
     /// Another vertical alignment was picked.
     pub valign: bool,
     /// The line spacing changed and was let go, as the size.
@@ -265,6 +268,17 @@ pub fn show(
                 *c = picked;
                 out.color = Some(response);
             }
+            ui.end_row();
+        }
+        if let Some(m) = f.markup {
+            let input_label = ui.label(tl!("Read marks"));
+            // Named for assistive technology, as its label sits in the other column.
+            let r = ui.checkbox(m, "").labelled_by(input_label.id).on_hover_text(tl!(
+                "Draw the parts marked **bold**, *italic* and {color=#A8431F}color{/color} in that look, without the marks"
+            ));
+            let on = *m;
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, tl!("Read marks")));
+            out.markup = r.changed();
             ui.end_row();
         }
         if let Some(b) = f.bold {
@@ -591,6 +605,7 @@ mod tests {
         wrap: bool,
         /// Whether wrapping is offered, as a layout text's form offers it.
         wraps: bool,
+        markup: bool,
         valign: TextVAlign,
         line_spacing: f64,
         case: TextCase,
@@ -622,6 +637,7 @@ mod tests {
                         align: f.styled.then_some(&mut f.align),
                         justify: f.wraps.then_some(&mut f.justify),
                         wrap: f.wraps.then_some(&mut f.wrap),
+                        markup: f.wraps.then_some(&mut f.markup),
                         warning: None,
                         valign: f.blocks.then_some(&mut f.valign),
                         line_spacing: f.blocks.then_some(&mut lines),
@@ -638,6 +654,7 @@ mod tests {
                     (s.size, "size"),
                     (s.color.is_some(), "color"),
                     (s.bold, "bold"),
+                    (s.markup, "markup"),
                     (s.italic, "italic"),
                     (s.align, "align"),
                     (s.wrap, "wrap"),
@@ -875,6 +892,20 @@ mod tests {
         h.run();
         assert_eq!((h.state().align, h.state().justify), (TextAlign::Left, false));
         assert_eq!(h.state().settled, ["align", "align"]);
+    }
+
+    #[test]
+    fn marks_are_offered_to_a_layout_text() {
+        let form = |wraps| Form { text: "**T**".into(), size: 12.0, styled: true, wraps, line_spacing: 1.0, ..Form::default() };
+        let mut h = harness(form(false));
+        h.run();
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Read marks").is_none(), "a text graphic has none");
+        let mut h = harness(form(true));
+        h.run();
+        h.get_by_role_and_label(Role::CheckBox, "Read marks").click();
+        h.run();
+        assert!(h.state().markup);
+        assert_eq!(h.state().settled, ["markup"]);
     }
 
     /// A number dragged and let go keeps the dragged value, though the caller lends the saved one

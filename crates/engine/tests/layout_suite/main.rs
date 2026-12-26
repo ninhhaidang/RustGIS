@@ -48,5 +48,6 @@ mod layout_table;
 mod layout_text_halo;
 mod layout_text_hatch;
 mod layout_text_justify;
+mod layout_text_markup;
 mod layout_text_outline;
 mod layout_typed_values;

@@ -2,6 +2,9 @@
 //! each page, headings kept with what follows, long text split between pages), with a page
 //! number footer. Layout sections are drawn as whole pages by the layout renderer.
 
+use std::borrow::Cow;
+use std::ops::Range;
+
 use rustgis_map::layout::Layout;
 use rustgis_map::report::{Block, Doc};
 use rustgis_map::{Map, Rgba};
@@ -99,16 +102,44 @@ pub fn wrap_lines(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usize) -> V
 /// [`wrap_lines`], each line with whether the wrap broke it off its paragraph (#5198): true when
 /// more of the same line of `s` follows it, false for a paragraph's last line.
 pub fn wrap_lines_marked(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usize) -> Vec<(String, bool)> {
-    let past = |out: &[(String, bool)]| out.len() > max;
-    let keep = |out: &mut Vec<(String, bool)>, line: String, broken: bool| {
-        if out.len() < max || line.chars().any(|c| !c.is_whitespace()) {
+    let lines = wrap_ranges(s, w, |line| width(&joined(s, line)), max);
+    lines.into_iter().map(|(line, broken)| (joined(s, &line).into_owned(), broken)).collect()
+}
+
+/// The words of `s` at `line`, a space between each two.
+pub(crate) fn joined<'a>(s: &'a str, line: &[Range<usize>]) -> Cow<'a, str> {
+    let word = |r: &Range<usize>| s.get(r.clone()).unwrap_or_default();
+    match line {
+        [one] => Cow::Borrowed(word(one)),
+        many => {
+            let mut out = String::new();
+            for (i, r) in many.iter().enumerate() {
+                out.push_str(if i > 0 { " " } else { "" });
+                out.push_str(word(r));
+            }
+            Cow::Owned(out)
+        }
+    }
+}
+
+/// [`wrap_lines_marked`], each line as where its words are in `s` (drawn with a space between each
+/// two, [`joined`]), for a text whose parts are drawn in looks of their own (#5198).
+pub(crate) fn wrap_ranges(s: &str, w: f64, width: impl Fn(&[Range<usize>]) -> f64, max: usize) -> Vec<(Vec<Range<usize>>, bool)> {
+    let past = |out: &[(Vec<Range<usize>>, bool)]| out.len() > max;
+    let keep = |out: &mut Vec<(Vec<Range<usize>>, bool)>, line: Vec<Range<usize>>, broken: bool| {
+        if out.len() < max || joined(s, &line).chars().any(|c| !c.is_whitespace()) {
             out.push((line, broken));
         }
     };
     let mut out = Vec::new();
-    'text: for para in s.lines() {
-        let mut line = String::new();
-        for word in words(para) {
+    // Where `piece`, which starts at `start`, is in `s`.
+    let at = |start: usize, piece: &str| start..start + piece.len();
+    let mut next = 0;
+    'text: for para in s.split_inclusive('\n') {
+        let from = next;
+        next += para.len();
+        let mut line: Vec<Range<usize>> = Vec::new();
+        for (offset, word) in words(para) {
             if past(&out) {
                 break 'text;
             }
@@ -116,17 +147,18 @@ pub fn wrap_lines_marked(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usiz
             // characters that fit, found by doubling then halving from its start, so a piece
             // costs a few measures of about its own length, not of the rest of the word (a long
             // word in a box narrower than a few letters stays cheap, #2346).
-            let mut word = word;
+            // Where what is left of it starts in `s`, and that.
+            let (mut start, mut word) = (from + offset, word);
             // Past the limit only ink is kept, so a blank start is skipped without measuring it.
             if out.len() >= max {
-                word = word.trim_start();
+                (start, word) = inked(start, word);
             }
             while word.chars().nth(1).is_some() && !past(&out) {
                 let prefix = |k: usize| word.char_indices().nth(k).map_or(word, |(i, _)| &word[..i]);
                 let (mut fits, mut probe) = (1, 2);
                 let mut over = loop {
                     let p = prefix(probe);
-                    if width(p) > w {
+                    if width(&[at(start, p)]) > w {
                         break probe;
                     }
                     if p.len() == word.len() {
@@ -139,7 +171,7 @@ pub fn wrap_lines_marked(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usiz
                 }
                 while over - fits > 1 {
                     let mid = (fits + over) / 2;
-                    if width(prefix(mid)) > w {
+                    if width(&[at(start, prefix(mid))]) > w {
                         over = mid;
                     } else {
                         fits = mid;
@@ -149,21 +181,21 @@ pub fn wrap_lines_marked(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usiz
                     keep(&mut out, std::mem::take(&mut line), true);
                 }
                 let piece = prefix(fits);
-                keep(&mut out, piece.to_string(), true);
-                word = &word[piece.len()..];
+                keep(&mut out, vec![at(start, piece)], true);
+                (start, word) = (start + piece.len(), &word[piece.len()..]);
                 if out.len() >= max {
-                    word = word.trim_start();
+                    (start, word) = inked(start, word);
                 }
             }
             if word.is_empty() {
                 continue;
             }
-            let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if !line.is_empty() && width(&next) > w {
+            let whole = at(start, word);
+            line.push(whole.clone());
+            if line.len() > 1 && width(&line) > w {
+                line.pop();
                 keep(&mut out, std::mem::take(&mut line), true);
-                line = word.to_string();
-            } else {
-                line = next;
+                line.push(whole);
             }
         }
         keep(&mut out, line, false);
@@ -175,10 +207,22 @@ pub fn wrap_lines_marked(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usiz
     out
 }
 
-/// The words of a line, split at its spaces: a no-break space (U+00A0, U+2007, U+202F) keeps the
+/// `word`, at `start`, without its blank start.
+fn inked(start: usize, word: &str) -> (usize, &str) {
+    let ink = word.trim_start();
+    (start + word.len() - ink.len(), ink)
+}
+
+/// The words of a line and where each starts in it, split at its spaces: a no-break space (U+00A0, U+2007, U+202F) keeps the
 /// words on either side together, as one, so `10 km` or `Fig. 1` written with one stays on a line.
-fn words(line: &str) -> impl Iterator<Item = &str> {
-    line.split(|c: char| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')).filter(|w| !w.is_empty())
+fn words(line: &str) -> impl Iterator<Item = (usize, &str)> {
+    let space = |c: char| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}');
+    let mut next = 0;
+    line.split_inclusive(space).filter_map(move |piece| {
+        let (at, word) = (next, piece.trim_end_matches(space));
+        next += piece.len();
+        (!word.is_empty()).then_some((at, word))
+    })
 }
 
 /// The size a picture is drawn at, in millimetres, within the content width and height.

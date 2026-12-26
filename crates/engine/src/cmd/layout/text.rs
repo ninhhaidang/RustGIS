@@ -392,8 +392,23 @@ pub(crate) fn text_fit_losses(s: &mut Session, li: usize, ids: &[u32]) -> Vec<ru
 /// them, among them. A move, a turn or a block alignment changes no line, so `update` says only
 /// whether the text runs off the page then (#2703); nor does a colour (the Format pane sets one at
 /// each step of a pick), except one that shows a text without ink, which `update` tells apart.
-pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 14] =
-    ["text", "size", "w", "h", "wrap", "font", "fallback", "bold", "italic", "letterSpacing", "align", "visible", "lineSpacing", "case"];
+pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 15] = [
+    "text",
+    "size",
+    "w",
+    "h",
+    "wrap",
+    "font",
+    "fallback",
+    "bold",
+    "italic",
+    "letterSpacing",
+    "align",
+    "visible",
+    "lineSpacing",
+    "case",
+    "markup",
+];
 
 /// A text size given as `key` (#2581): a legend's or a scale bar's `textSize`, a grid's
 /// `labelSize`, in points within [`LAYOUT_TEXT_SIZE`]; `null` gives its `default` back, as for its
@@ -482,6 +497,44 @@ pub(in crate::cmd::layout) fn text_wrap(p: &Value) -> Result<Option<bool>, Strin
         None => Ok(None),
         Some(v) => crate::cmd::bool_value(v).map(Some).ok_or_else(|| "wrap must be true or false".into()),
     }
+}
+
+/// What a `markup` given for an element that isn't a text is told (#5198).
+pub(in crate::cmd::layout) const ONLY_TEXT_MARKUP: &str = "only text elements take markup";
+
+/// A text's `markup` when given (#5198): read and refused as its [`text_wrap`] is.
+pub(in crate::cmd::layout) fn text_markup(p: &Value) -> Result<Option<bool>, String> {
+    match p.get("markup").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => crate::cmd::bool_value(v).map(Some).ok_or_else(|| "markup must be true or false".into()),
+    }
+}
+
+/// Says which marks in braces of the marked text `id` of the layout `li` aren't read, so they are
+/// drawn as typed (#5198), when `p` gives its text or its markup.
+pub(in crate::cmd::layout) fn say_marks_unread(s: &mut Session, li: usize, id: u32, p: &Value) {
+    let Some(ElementKind::Text { text, markup: true, .. }) =
+        s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind).filter(|_| gives(p, "text") || gives(p, "markup"))
+    else {
+        return;
+    };
+    let unread = rustgis_map::layout::read_markup(text).unread;
+    if unread.is_empty() {
+        return;
+    }
+    // Named once each, five at most.
+    let mut names: Vec<&str> = Vec::new();
+    for mark in &unread {
+        if !names.contains(&mark.as_str()) {
+            names.push(mark);
+        }
+    }
+    let more = if names.len() > 5 { ", …" } else { "" };
+    names.truncate(5);
+    let (n, marks) = (unread.len(), names.join(", "));
+    let what =
+        if n == 1 { "1 mark isn't read, so it is drawn as typed" } else { &format!("{n} marks aren't read, so they are drawn as typed") };
+    s.notify(format!("{what}: {marks}{more} (a colour is {{color=#RRGGBB}}…{{/color}}; a size isn't read)"), false);
 }
 
 /// What a `valign`, `lineSpacing` or `case` given for an element that isn't a text is told.
@@ -744,6 +797,13 @@ pub(in crate::cmd::layout) fn default_fallback(
         None if lower.contains("serif") && !lower.contains("sans") => FontFamily::Serif,
         _ => FontFamily::Sans,
     }
+}
+
+/// The faces a text draws in, as (bold, italic): its own, or with `markup` those of its parts
+/// (#5198).
+pub(in crate::cmd::layout) fn text_faces(text: &str, markup: bool, (bold, italic): (bool, bool)) -> Vec<(bool, bool)> {
+    let marked = if markup { rustgis_map::layout::read_markup(text).faces(bold, italic) } else { Vec::new() };
+    if marked.is_empty() { vec![(bold, italic)] } else { marked }
 }
 
 /// What a text is told when it isn't drawn as asked: a named family this computer hasn't is drawn

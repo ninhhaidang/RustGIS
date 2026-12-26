@@ -35,6 +35,7 @@ mod statistic_passes;
 mod text_halo;
 mod text_hatch;
 mod text_justify;
+mod text_markup;
 mod text_outline;
 
 thread_local! {
@@ -4387,7 +4388,7 @@ fn styled_line(style: TextStyle) -> Pixmap {
     pm.fill(tiny_skia::Color::WHITE);
     let r = Rect::from_xywh(0.0, 0.0, 400.0, 60.0).unwrap();
     crate::canvas::with_canvas(&mut pm, |c| {
-        text_block(c, r, "Oceano Atlântico", &[], 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
+        text_block(c, r, Words::plain("Oceano Atlântico"), 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
     });
     pm
 }
@@ -5019,7 +5020,7 @@ fn a_turned_texts_picture_covers_its_lines() {
         justify: false,
     };
     let px = 14.0 * 1.33;
-    let area = |align| text_area(r, "Fonte: IBGE", &[], 14.0, TextStyle { align, ..plain }, 1.0).unwrap();
+    let area = |align| text_area(r, Words::plain("Fonte: IBGE"), 14.0, TextStyle { align, ..plain }, 1.0).unwrap();
     let left = area(TextAlign::Left);
     assert!(left.width() < 200.0 && left.height() < 4.0 * px, "{left:?}");
     assert!(left.left() < 0.0 && left.top() < 0.0, "a line's height of room: {left:?}");
@@ -5030,16 +5031,17 @@ fn a_turned_texts_picture_covers_its_lines() {
     // Two lines, twice the pitch; nothing when there is no line.
     let two = text_area(
         r,
-        "Fonte: IBGE
+        Words::plain(
+            "Fonte: IBGE
 Elaboração: RustGIS",
-        &[],
+        ),
         14.0,
         plain,
         1.0,
     )
     .unwrap();
     assert!((two.height() - left.height() - px * 1.25).abs() < 0.01);
-    assert!(text_area(r, "", &[], 14.0, plain, 1.0).is_none());
+    assert!(text_area(r, Words::plain(""), 14.0, plain, 1.0).is_none());
 }
 
 /// A turned box past the page's budget is still drawn turned, at a lower resolution, not
@@ -5132,8 +5134,7 @@ fn text_takes_italic_alignment_and_letter_spacing() {
             text_block(
                 c,
                 r,
-                "l",
-                &[],
+                Words::plain("l"),
                 60.0,
                 Rgba::rgb(0, 0, 0),
                 Default::default(),
@@ -5156,7 +5157,7 @@ fn text_takes_italic_alignment_and_letter_spacing() {
         pm.fill(tiny_skia::Color::WHITE);
         let r = Rect::from_xywh(0.0, 0.0, 300.0, 60.0).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| {
-            text_block(c, r, "Oceano Atlântico", &[], 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
+            text_block(c, r, Words::plain("Oceano Atlântico"), 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
         });
         let (l, r, ..) = text_ink(&pm);
         assert!((296..=300).contains(&r) && l < r, "inked {l}..{r} in a 300 px box");
@@ -5169,8 +5170,7 @@ fn text_takes_italic_alignment_and_letter_spacing() {
         text_block(
             c,
             r,
-            "MMMM",
-            &[],
+            Words::plain("MMMM"),
             2.0,
             Rgba::rgb(0, 0, 0),
             Default::default(),

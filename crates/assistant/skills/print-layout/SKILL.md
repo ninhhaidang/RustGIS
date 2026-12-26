@@ -30,7 +30,7 @@ description: Make a printable page layout (map frame, title, legend, north arrow
    margin of about 10 mm. The legend and scale bar usually go along the bottom or the right edge. Each kind has many
    options (a legend's columns, fonts and class labels; a scale bar's units and divisions): `search_commands`
    "layout element" lists them, so look before guessing.
-5. Adjust with `layout.update` (`{"element": id, "x", "y", "w", "h", "text", "size", "bold", "valign", "lineSpacing", "case", "path", "image"}`). The ids come from the
+5. Adjust with `layout.update` (`{"element": id, "x", "y", "w", "h", "text", "size", "bold", "valign", "lineSpacing", "case", "markup", "path", "image"}`). The ids come from the
    results of the earlier calls.
 6. Look at the page (`view_map` with `"layout"`, and `"region"` to read small text). Fix a legend over the
    data, text that overlaps or is cut off, or a frame that leaves the area small, then look again. When the look

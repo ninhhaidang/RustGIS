@@ -1278,6 +1278,18 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     line is spread, and `layout.addElement` and `layout.update` say so. Scripts set
     `"align": "justify"`.
 
+  - **Read marks** (#5198) draws parts of a text in a look of their own: `**bold**`, `*italic*`
+    and `{color=#A8431F}a colour{/color}` (`#RRGGBB`, or `#RRGGBBAA` with its opacity). The marks
+    aren't drawn. They nest and may span lines, but stars don't reach across the ends of a colour.
+    A star next to a space on its inner side is no mark (`2 * 3`), a mark without its other end is
+    drawn as typed, and a backslash draws the star or backslash after it as it is (`\*`, `\\`).
+    Dynamic text is filled in after the marks are read, so a star in a value it shows is
+    drawn. Wrapping, justifying, case, outline and hatch work on the marked parts; a halo keeps the
+    text's one colour. Every part has the text's size: `{size=…}` isn't read, nor any other word, and
+    `layout.addElement` and `layout.update` say which marks in braces are drawn as typed. PDF and
+    SVG keep each part as text. It is off by default. Scripts set `"markup": true`. A project with
+    such a text needs this release or a later one to open.
+
   Scripts give the family's name: `"font": "Garamond"`, with `"fallback": "serif"` if wanted;
   `labels.fonts` lists the installed families. The project keeps the name, never a file. A PDF
   sets its text in the letters' own outlines, so it shows the family wherever it is opened, and

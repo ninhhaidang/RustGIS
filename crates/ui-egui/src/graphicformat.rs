@@ -158,6 +158,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
         align: Some(&mut align),
         justify: None,
         wrap: None,
+        markup: None,
         warning: None,
         valign: None,
         line_spacing: None,

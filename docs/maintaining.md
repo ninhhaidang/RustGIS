@@ -381,6 +381,13 @@ saving it again without it. Saved `layout.addElement` and `layout.update` comman
 alignment needs nothing. A saved `layout.import` whose `text` has a justified text requires it as
 well, and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a layout text whose marks are read (`markup` on a text element, #5198) require
+`layout-text-markup`, so an older reader refuses them instead of drawing the marks as typed and
+saving it again without it. Saved `layout.addElement` and `layout.update` commands with
+`"markup": true` require it too, since an older reader ignores the key; `false` and `null` need
+nothing. A saved `layout.import` whose `text` has such a text requires it as well, and a layout
+file (`.rgislayout`) with one lists it in its header.
+
 Projects with a layout chart grouped by a field, or with a statistic, an order or a number of bars
 other than the defaults, or with an Other bar (`group`, `statistic`, `order`, `bars`, `other` on a
 chart element) require `layout-chart-data`, so an older reader refuses them instead of drawing a

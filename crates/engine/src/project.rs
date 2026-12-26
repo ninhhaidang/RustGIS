@@ -118,6 +118,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-element-wrap",
     "layout-text-block",
     "layout-text-justify",
+    "layout-text-markup",
     "layout-chart-data",
     "layout-chart-look",
     "layout-chart-classes",

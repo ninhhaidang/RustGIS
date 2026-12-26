@@ -150,3 +150,49 @@ fn a_publication_scale_box_follows_the_bars_font() {
     assert!((auto(&s) - sans).abs() > 0.05, "the faces measure differently: {sans} vs {}", auto(&s));
     assert!((serif - auto(&s)).abs() < 0.01, "measured for the serif: {serif} vs {}", auto(&s));
 }
+
+/// The text under a publication's scale bar is measured without its marks (#5198), a bold part as
+/// bold, and again when they are read or no longer read.
+#[test]
+fn a_publication_scale_box_is_measured_without_its_marks() {
+    let mut s = world();
+    s.run("layout.publication", &json!({"profile": "thesis-half", "extent": [-46.8, -11.6, -38.5, -2.2]})).unwrap();
+    let li = s.project.layouts.len() - 1;
+    let named = |s: &Session, n: &str| s.project.layouts[li].elements.iter().find(|e| e.name == n).unwrap().clone();
+    let (text, bar) = (named(&s, "Scale").id, named(&s, "Scale Box").w);
+    let frame = s.project.layouts[li].elements.iter().find(|e| e.kind.code() == "mapFrame").map(|e| e.w).unwrap();
+    // The text size at which `t` is a bit narrower than the widest box, and wider than the bar.
+    let near = |t: &str, bold: bool| 10.0 * (frame * 0.3 * 0.995 - 2.0) / rustgis_render::report::width_mm(t, 10.0, bold);
+    let mut width = |set: serde_json::Value| {
+        let mut p = json!({"layout": li, "element": text});
+        p.as_object_mut().unwrap().extend(set.as_object().unwrap().clone());
+        s.run("layout.update", &p).unwrap();
+        named(&s, "Scale Box").w
+    };
+    let t = "Scale of the map";
+    let plain = width(json!({"text": t, "bold": false, "size": near(t, false)}));
+    assert!(plain > bar + 0.5, "the text sets the width: {bar} {plain}");
+    let marked = width(json!({"text": format!("{{color=#A8431F}}{t}{{/color}}"), "markup": true}));
+    assert!((marked - plain).abs() < 0.01, "{plain} {marked}");
+    // Bold: narrower at the size of a text that isn't, so only bold ink fills the box.
+    let part = width(json!({"text": format!("**{t}**"), "size": near(t, true)}));
+    assert!((part - plain).abs() < 0.01, "{plain} {part}");
+    // Each part in its own weight, at a size the whole in bold would be too wide at.
+    let mm = |t: &str, size: f64, bold: bool| rustgis_render::report::width_mm(t, size as f32, bold);
+    width(json!({"text": "a"}));
+    let size = near(t, true) * 1.01;
+    let mixed = width(json!({"text": "**Scale of the** map", "size": size}));
+    let want = mm("Scale of the", size, true) + mm(" map", size, false) + 2.0;
+    assert!(want > bar + 0.5 && want < frame * 0.3 && mm(t, size, true) + 2.0 > frame * 0.3, "{want}");
+    assert!((mixed - want).abs() < 0.05, "{mixed} {want}");
+    // A token a mark breaks is drawn as typed, so it is measured as typed.
+    let broken = "Scale of the map {sca{color=#A8431F}le{/color}}";
+    width(json!({"text": "a"}));
+    let split = width(json!({"text": broken, "size": near("Scale of the map {scale}", false)}));
+    assert!((split - plain).abs() < 0.01, "{plain} {split}");
+    // Its stars drawn, then taken out by `markup` alone.
+    let starred = format!("*{t}*");
+    let typed = width(json!({"text": starred, "markup": false, "size": near(&starred, false)}));
+    let read = width(json!({"markup": true}));
+    assert!((typed - plain).abs() < 0.01 && read < typed - 0.3, "{typed} {read}");
+}

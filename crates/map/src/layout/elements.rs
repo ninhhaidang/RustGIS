@@ -392,6 +392,12 @@ pub enum ElementKind {
         /// bytes.
         #[serde(default, skip_serializing_if = "is_solid_fill")]
         fill: TextFill,
+        /// Its inline marks are read (#5198): `**bold**`, `*italic*` and
+        /// `{color=#A8431F}…{/color}` ([`read_markup`]) draw their part in that look, the marks
+        /// themselves left out; off, they are drawn as typed. Left out when off, so layouts saved
+        /// before keep their bytes.
+        #[serde(default, skip_serializing_if = "is_false")]
+        markup: bool,
     },
     Picture {
         /// Base64 PNG or JPEG.
@@ -831,6 +837,7 @@ impl ElementKind {
             halo: TextHalo::default(),
             outline: None,
             fill: TextFill::Solid,
+            markup: false,
         }
     }
 
@@ -884,6 +891,12 @@ impl ElementKind {
     /// Whether this is a justified text (#5198): what a layout file needs a newer reader for.
     pub fn text_justifies(&self) -> bool {
         matches!(self, ElementKind::Text { justify: true, .. })
+    }
+
+    /// Whether this is a text whose inline marks are read (#5198): what a layout file needs a
+    /// newer reader for.
+    pub fn text_reads_markup(&self) -> bool {
+        matches!(self, ElementKind::Text { markup: true, .. })
     }
 
     /// Whether this is a legend whose fit is not manual, whose layer names are left off, or whose

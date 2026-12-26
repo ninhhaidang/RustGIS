@@ -680,6 +680,10 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         Some(_) if !matches!(kind_now, Some(ElementKind::Text { .. })) => return Err(ONLY_TEXT_WRAP.into()),
         w => w,
     };
+    let new_markup = match super::text::text_markup(p)? {
+        Some(_) if !matches!(kind_now, Some(ElementKind::Text { .. })) => return Err(super::text::ONLY_TEXT_MARKUP.into()),
+        m => m,
+    };
     // A text's block alignment, line spacing and case, checked before anything changes.
     let new_block = match kind_now {
         Some(ElementKind::Text { valign, line_spacing, case, .. }) => Some(text_block_settings(p, (*valign, *line_spacing, *case))?),
@@ -711,17 +715,26 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::Text { bold, .. }) => b(p, "bold").unwrap_or(*bold),
         _ => false,
     };
+    // A marked text (#5198) draws its parts in the family's own faces too.
+    let faces = |style| match s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind) {
+        Some(ElementKind::Text { text, markup, .. }) if gives_font(p) => {
+            super::text::text_faces(ps(p, "text").unwrap_or(text), new_markup.unwrap_or(*markup), style)
+        }
+        _ => vec![style],
+    };
     // The family asked for: a text's, a north arrow's, whose `N` is bold, or a scale bar's.
     let asked = match (&new_text_style, &restyled) {
-        (Some(((italic, _, _), (f, n))), _) => Some((*f, n.as_deref(), (bold_now, *italic))),
-        (None, Some(ElementKind::NorthArrow { font, font_name, .. })) => Some((*font, font_name.as_deref(), (true, false))),
-        (None, Some(ElementKind::ScaleBar { font, font_name, .. })) => Some((*font, font_name.as_deref(), (false, false))),
+        (Some(((italic, _, _), (f, n))), _) => Some((*f, n.as_deref(), faces((bold_now, *italic)))),
+        (None, Some(ElementKind::NorthArrow { font, font_name, .. })) => Some((*font, font_name.as_deref(), vec![(true, false)])),
+        (None, Some(ElementKind::ScaleBar { font, font_name, .. })) => Some((*font, font_name.as_deref(), vec![(false, false)])),
         _ => None,
     };
     let fallback_given = p.get("fallback").is_some_and(|v| !v.is_null());
     let font_told = match &new_legend_font {
         Some((f, n)) => legend_font_warning(*f, n.as_deref(), fallback_given),
-        None => asked.filter(|_| gives_font(p)).and_then(|(f, n, style)| font_warning(f, n, fallback_given, style)),
+        None => asked
+            .filter(|_| gives_font(p))
+            .and_then(|(f, n, faces)| faces.into_iter().find_map(|face| font_warning(f, n, fallback_given, face))),
     };
     if p.get("radius").is_some_and(|v| !v.is_null())
         && !matches!(
@@ -1126,8 +1139,12 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             halo,
             outline,
             fill,
+            markup,
             ..
         } => {
+            if let Some(m) = new_markup {
+                *markup = m;
+            }
             if let Some(h) = new_halo {
                 *halo = h;
             }
@@ -1533,7 +1550,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         let restyled = id == basis.bar_id && BAR_FIT_KEYS.iter().any(|k| p.get(*k).is_some());
         // Its frame's centre and map fill the text's tokens and set the bar's ground too.
         (id == basis.frame && given(&["scale", "w", "center", "map"]))
-            || (id == basis.text_id && given(&["text", "size", "bold", "case"]))
+            || (id == basis.text_id && given(&["text", "size", "bold", "case", "markup"]))
             || restyled
     });
     // A map frame drawn at another view: its scale bars' lengths and labels change (#2581).
@@ -1564,6 +1581,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         say_text_fit(s, li, id, false);
     }
     super::text::say_justify_unwrapped(s, li, id, p);
+    super::text::say_marks_unread(s, li, id, p);
     say_fit_unread(s, li, id, p);
     if p.get("text").is_some_and(Value::is_string) {
         say_text_statistics(s, li, id);
