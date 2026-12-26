@@ -42,6 +42,7 @@ pub mod io;
 pub mod kml;
 pub mod landxml;
 pub mod lidar;
+pub mod lidar_filter;
 pub mod login_address;
 pub mod loss;
 pub mod mapinfo;
