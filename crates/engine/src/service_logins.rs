@@ -386,6 +386,8 @@ pub struct SessionLogins {
     /// Connections logged out this session: their saved login isn't read again until an explicit
     /// `connection.login`.
     logged_out: BTreeSet<String>,
+    /// How often each connection's login changed this session ([`login_changes`]).
+    login_changes: BTreeMap<String, u64>,
     /// Why a saved login couldn't be read this session (a fixed sentence): the store isn't asked
     /// again, nor is it said again, until an explicit `connection.login`.
     failed: BTreeMap<String, &'static str>,
@@ -415,6 +417,7 @@ impl SessionLogins {
             active: BTreeMap::new(),
             anonymous: false,
             logged_out: BTreeSet::new(),
+            login_changes: BTreeMap::new(),
             failed: BTreeMap::new(),
             said: BTreeSet::new(),
             pending: BTreeMap::new(),
@@ -438,6 +441,7 @@ impl SessionLogins {
         copy.active = self.active.iter().filter(|(_, a)| origins.contains(&a.origin)).map(|(id, a)| (id.clone(), a.clone())).collect();
         copy.anonymous = self.anonymous;
         copy.logged_out.clone_from(&self.logged_out);
+        copy.login_changes.clone_from(&self.login_changes);
         copy.borrowed = Some(refused);
         copy
     }
@@ -608,6 +612,11 @@ pub(crate) fn logout(s: &mut Session, c: &Connection) {
     s.web_logins.logged_out.insert(c.id.clone());
 }
 
+/// Counts a change to the login of connection `id` for [`login_changes`].
+pub(crate) fn count_change(s: &mut Session, id: &str) {
+    *s.web_logins.login_changes.entry(id.to_string()).or_default() += 1;
+}
+
 /// Explicit login is the retry boundary for a failed store read or a deliberate logout.
 pub(crate) fn retry(s: &mut Session, id: &str) {
     s.web_logins.failed.remove(id);
@@ -626,6 +635,7 @@ pub(crate) fn forget_failure(s: &mut Session, id: &str) {
 /// Ends this session's login of `c` and its session secret (its definition changed or it was
 /// removed). The login saved on this computer is the caller's to delete.
 pub(crate) fn forget(s: &mut Session, c: &Connection) {
+    count_change(s, &c.id);
     deactivate(s, c, None);
     crate::service_tokens::cancel_for(s, &c.id);
     retry(s, &c.id);
@@ -640,6 +650,13 @@ pub fn logged_in(s: &Session, c: &Connection) -> bool {
 /// ask for an explicit login rather than automatically reloading its saved credential.
 pub fn logged_out(s: &Session, c: &Connection) -> bool {
     s.web_logins.logged_out.contains(&c.id)
+}
+
+/// Counts explicit logins, logouts and changes that retire the login identity of `id` this session.
+/// A login tested before the last change can't be reused. Failed logins and saved logins opened
+/// for layers or tests don't count.
+pub fn login_changes(s: &Session, id: &str) -> u64 {
+    s.web_logins.login_changes.get(id).copied().unwrap_or_default()
 }
 
 /// A plain address at the origin of a logged-in service connection, bound to that login. Anything

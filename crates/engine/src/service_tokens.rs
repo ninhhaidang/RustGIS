@@ -79,6 +79,11 @@ pub(crate) enum Polled {
     Ready(Ready),
 }
 
+/// Whether a generation is still waiting for its caller to apply or cancel it.
+pub fn pending(s: &Session, id: &str) -> bool {
+    s.web_logins.pending.contains_key(id)
+}
+
 /// Starts generating a token for the saved connection `c`. Nothing is sent when anything about
 /// the request is wrong. The endpoint must be an https:// address at the connection's own origin.
 pub(crate) fn start(s: &mut Session, c: &Connection, endpoint: &str, password: &str, remember: bool) -> Result<(), String> {
@@ -86,7 +91,7 @@ pub(crate) fn start(s: &mut Session, c: &Connection, endpoint: &str, password: &
     if s.web_logins.pending.get(&c.id).is_some_and(|op| s.check_continuation(&op.owner).is_err()) {
         cancel_for(s, &c.id);
     }
-    if s.web_logins.pending.contains_key(&c.id) {
+    if pending(s, &c.id) {
         return Err(ALREADY.into());
     }
     let origin = login_origin(c).ok_or(web::NO_ORIGIN)?;

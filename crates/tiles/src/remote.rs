@@ -66,7 +66,7 @@ fn failed(e: &str) -> Failed {
 
 /// Whether a fetch failed because the download passed its limit: the cache's exact message
 /// (`larger than N bytes`), alone or after its address.
-fn is_larger_than(e: &str) -> bool {
+pub(crate) fn is_larger_than(e: &str) -> bool {
     let tail = e.rsplit_once(": ").map_or(e, |(_, t)| t);
     tail.strip_prefix("larger than ")
         .and_then(|t| t.strip_suffix(" bytes"))

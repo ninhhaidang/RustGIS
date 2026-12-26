@@ -149,6 +149,98 @@ fn service_http_test_and_save_need_confirmation() {
 }
 
 #[test]
+fn another_method_picked_after_a_test_still_asks_for_a_login() {
+    let mut h = session_ui();
+    header_form(&mut h, "http://127.0.0.1:9/wms");
+    h.get_by_label("Send the login over unencrypted http://").click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Test").click();
+    settle(&mut h);
+    // Its message moves the form when it comes.
+    finish_probe(&mut h);
+    settle(&mut h);
+    assert_redacted(&h);
+    let method = |h: &mut Harness, name: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Method").click();
+        settle(h);
+        h.get_by_label(name).click();
+        settle(h);
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        settle(h);
+    };
+    method(&mut h, "API key in the query");
+    assert!(h.state().dialogs.error.as_deref().is_some_and(|e| e.contains("cleared the login")), "{:?}", h.state().dialogs.error);
+    assert!(h.state().session.connections.connections.is_empty());
+    method(&mut h, "None");
+    assert_eq!(h.state().dialogs.open, None, "a connection without a login needs none");
+    assert_eq!(h.state().session.connections.connections.len(), 1);
+}
+
+#[test]
+fn a_saved_connection_takes_the_login_that_passed_unless_its_form_was_touched_since() {
+    use rustgis_engine::service_logins as web;
+    for touched in ["", "typed and taken back", "logged out", "logged out meanwhile"] {
+        let (address, _requests, release, server) = probe_server();
+        let mut h = session_ui();
+        let made =
+            h.state_mut().run("connection.new", json!({"kind":"wmts","address":address,"auth":"header","keyName":"X-Api-Key"})).unwrap();
+        h.state_mut().run("connection.login", json!({"id":made["id"],"apiKey":"existing-saved-login","allowInsecure":true})).unwrap();
+        let saved = h.state().session.connections.find(made["id"].as_str().unwrap()).unwrap().clone();
+        h.state_mut().run("ui.connection", json!({"id":made["id"]})).unwrap();
+        settle(&mut h);
+        type_field(&mut h, "Key", "web-widget-secret-sentinel", true);
+        h.get_by_label("Send the login over unencrypted http://").click();
+        settle(&mut h);
+        h.get_by_role_and_label(Role::Button, "Test").click();
+        settle(&mut h);
+        let meanwhile = touched == "logged out meanwhile";
+        if meanwhile {
+            assert!(h.state().ui.connection.test.is_some());
+            h.get_by_role_and_label(Role::Button, "Log Out").click();
+            settle(&mut h);
+        }
+        release.send(()).unwrap();
+        settle(&mut h);
+        finish_probe(&mut h);
+        server.join().unwrap();
+        settle(&mut h);
+        let says = if meanwhile { "Logged out." } else { "1 layers" };
+        assert!(
+            h.state().dialogs.info.as_deref().is_some_and(|i| i.contains(says)),
+            "{:?} {:?}",
+            h.state().dialogs.info,
+            h.state().dialogs.error
+        );
+        assert_redacted(&h);
+        match touched {
+            "typed and taken back" => {
+                type_field(&mut h, "Header name", "s", false);
+                h.key_press(egui::Key::Backspace);
+                settle(&mut h);
+                assert_eq!(h.state().ui.connection.key_name, "X-Api-Key");
+            }
+            "logged out" => {
+                h.get_by_role_and_label(Role::Button, "Log Out").click();
+                settle(&mut h);
+            }
+            _ => {}
+        }
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        settle(&mut h);
+        let kept = web::known_secret(&mut h.state_mut().session, &saved).map(|s| s.expose().to_string());
+        if touched.is_empty() {
+            assert_eq!(h.state().dialogs.open, None, "{:?}", h.state().dialogs.error);
+            assert_eq!(kept.as_deref(), Ok("web-widget-secret-sentinel"));
+        } else {
+            assert!(h.state().dialogs.error.as_deref().is_some_and(|e| e.contains("cleared the login")), "{touched}");
+            assert_eq!(kept.ok().as_deref(), (!touched.starts_with("logged out")).then_some("existing-saved-login"), "{touched}");
+        }
+        assert!(!h.state().session.log.entries().any(|e| e.params.to_string().contains("web-widget-secret-sentinel")));
+        assert_redacted(&h);
+    }
+}
+
+#[test]
 fn edited_service_test_button_is_disabled_and_retains_the_unsent_key() {
     let mut h = session_ui();
     let c = h

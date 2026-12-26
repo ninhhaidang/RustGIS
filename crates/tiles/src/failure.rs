@@ -63,6 +63,9 @@ pub struct Failure {
     /// The error as text, as fetches have always given it (`http status: 403`, …).
     pub message: String,
     pub reason: Reason,
+    /// The refusal came from another origin a redirect led to, which never gets the login sent to
+    /// the first. (Native only: the browser doesn't follow a request with a login elsewhere.)
+    pub elsewhere: bool,
     /// What the server said, when it answered and it is known (not from the browser). Boxed: most
     /// failures have none, and the failure travels in a `Result`.
     pub answer: Option<Box<Answer>>,
@@ -94,7 +97,7 @@ impl Failure {
         };
         let message = crate::logins::scrub_error(&message);
         let url = if url.contains(rustgis_data::login_address::PREFIX) { crate::logins::scrub_error(url) } else { url.to_string() };
-        Failure { url, message, reason, answer: None }
+        Failure { url, message, reason, elsewhere: false, answer: None }
     }
 
     /// A failure that never reached an answer.
@@ -117,6 +120,7 @@ impl Failure {
             // As ureq has always said it, so text that reads the status back still finds it.
             message: with_retry_after(format!("http status: {status}"), status, wait),
             reason: Reason::Status(status),
+            elsewhere: false,
             answer: Some(Box::new(Answer { headers: kept, excerpt: excerpt(body, html), user_agent: None })),
         }
     }

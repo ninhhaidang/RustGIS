@@ -796,6 +796,10 @@ async fn fetch_reached(
                     (None, None) => None,
                 };
                 let init = web_sys::RequestInit::new();
+                // A cached success can belong to an earlier login at this same address.
+                if login.is_some() {
+                    init.set_cache(web_sys::RequestCache::NoStore);
+                }
                 // A tile, document or picture that stalls is given up (see `STALL_MS`), and so is a
                 // read held to an overall time limit (a data cube summary's) past it.
                 let limited = cache::read_time_limit(&still).is_some();

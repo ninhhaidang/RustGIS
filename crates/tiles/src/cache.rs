@@ -2245,6 +2245,12 @@ pub const DOWNLOAD: &str = "rustgis-download:";
 const LIMITED_DOWNLOAD: &str = "rustgis-download-limit:";
 // A bounded Test Connection read, not a long user download, even at local reach.
 const TILE_SAMPLE: &str = "rustgis-tile-sample:";
+const DOCUMENT_TEST: &str = "rustgis-document-test:";
+
+/// Whether the fetcher must get a fresh answer for the login being tested.
+pub fn is_login_test(url: &str) -> bool {
+    (url.starts_with(DOCUMENT_TEST) || url.starts_with(TILE_SAMPLE)) && rustgis_data::login_address::is_wrapper(split_download_limit(url).0)
+}
 
 /// The most bytes a data download may have.
 pub const MAX_DOWNLOAD: usize = if cfg!(target_arch = "wasm32") { 256 << 20 } else { 512 << 20 };
@@ -2261,7 +2267,7 @@ pub fn split_download_limit(url: &str) -> (&str, Option<usize>) {
     if let Some(url) = url.strip_prefix(TILE_SAMPLE) {
         return (url, Some(MAX_BYTES));
     }
-    if let Some(marked) = url.strip_prefix(LIMITED_DOWNLOAD)
+    if let Some(marked) = url.strip_prefix(LIMITED_DOWNLOAD).or_else(|| url.strip_prefix(DOCUMENT_TEST))
         && let Some((limit, url)) = marked.split_once(':')
         && let Ok(limit) = limit.parse::<usize>()
     {
@@ -2438,6 +2444,15 @@ pub fn http_status(error: &str) -> Option<u16> {
     (known && code.bytes().all(|b| b.is_ascii_digit())).then(|| code.parse().ok()).flatten()
 }
 
+/// Whether a download failed only because its answer passed the caller's limit, as the native
+/// fetcher (`larger than 16 bytes`) and the browser's (also `64 bytes is too large`) say it: the
+/// server did give the document.
+pub fn past_limit(error: &str) -> bool {
+    let error = own_words(error);
+    let count = error.strip_suffix(" bytes is too large").map(|e| e.rsplit(' ').next().unwrap_or(e));
+    crate::remote::is_larger_than(error) || count.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Downloads a file the user named (data added by its web address): up to [`MAX_DOWNLOAD`]
 /// bytes, uncached, off the frame (a thread natively, the browser's fetch on the web), counted as
 /// a fetch under way.
@@ -2477,6 +2492,18 @@ pub fn download_detailed(url: &str, max: usize, done: DoneDetailed) {
 /// far as it did.
 pub fn download_detailed_with_origin(url: &str, max: usize, done: DoneFetchedDetailed) {
     download_fetched_reaching(url, max, DOWNLOAD_TIMEOUT, &[], Reaching::Any, done);
+}
+
+/// Tests a connection's first document with a one-minute native timeout and the usual byte limit.
+/// A linked document can set its own limits.
+pub fn download_test_document(url: &str, limits: Option<(usize, Duration)>, done: DoneFetchedDetailed) {
+    let (marked, timeout) = test_document_request(url, limits);
+    download_marked_reaching(url, marked, timeout, &[], Reaching::Any, done);
+}
+
+fn test_document_request(url: &str, limits: Option<(usize, Duration)>) -> (String, Duration) {
+    let (max, timeout) = limits.unwrap_or((MAX_DOWNLOAD, Duration::from_secs(60)));
+    (format!("{DOCUMENT_TEST}{max}:{url}"), timeout)
 }
 
 /// Like [`download_within`], preserving the final post-redirect [`crate::address::Origin`] and
@@ -2562,7 +2589,7 @@ pub type DoneFetchedDetailed = Box<dyn FnOnce(Result<Fetched, Failure>) + Send>;
 
 /// Like [`download_detailed`], giving up after `timeout` natively; a status in `omit` isn't
 /// recorded as a failure.
-fn download_detailed_within(url: &str, max: usize, timeout: std::time::Duration, omit: &'static [u16], done: DoneDetailed) {
+pub fn download_detailed_within(url: &str, max: usize, timeout: std::time::Duration, omit: &'static [u16], done: DoneDetailed) {
     download_reaching(url, max, timeout, omit, Reaching::Any, done);
 }
 
@@ -2574,6 +2601,17 @@ fn download_reaching(url: &str, max: usize, timeout: std::time::Duration, omit: 
 fn download_fetched_reaching(
     url: &str,
     max: usize,
+    timeout: std::time::Duration,
+    omit: &'static [u16],
+    reaching: Reaching,
+    done: DoneFetchedDetailed,
+) {
+    download_marked_reaching(url, download_address(url, max), timeout, omit, reaching, done);
+}
+
+fn download_marked_reaching(
+    url: &str,
+    marked: String,
     timeout: std::time::Duration,
     omit: &'static [u16],
     reaching: Reaching,
@@ -2594,7 +2632,6 @@ fn download_fetched_reaching(
         done(Err(Failure::new(url, e)));
         return;
     }
-    let marked = download_address(url, max);
     IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
     // The failure names the address asked for, not the marked one fetched.
     let asked = url.to_string();
@@ -3028,13 +3065,16 @@ pub fn prepare_get(url: &str) -> Result<crate::s3::Prepared, String> {
 }
 
 /// Fetches one uncached test tile with the tile byte limit and browser stall timeout.
-/// The address can be local when entered by the user, like other connection tests.
-pub fn fetch_tile_sample(url: &str, done: Done) {
+/// The address can be local when entered by the user, like other connection tests. Its final
+/// address after redirects comes with the bytes.
+pub fn fetch_tile_sample(url: &str, done: FetchedDone) {
     if let Err(e) = crate::address::check_reach(url, ceiling_for(url)) {
         done(Err(e));
         return;
     }
-    fetch_bytes(format!("{TILE_SAMPLE}{url}"), done, &[404]);
+    let sample = format!("{TILE_SAMPLE}{url}");
+    let ceiling = ceiling_for(&sample);
+    fetch_reached(sample, ceiling, done, &[404]);
 }
 
 /// Fetches an address's bytes, uncached (through the browser's fetcher, or the worker threads).
@@ -4999,6 +5039,8 @@ mod native {
         detail: bool,
         omit: &'static [u16],
     ) -> Result<Fetched, Failure> {
+        // A login test needs only the refusal status, even if a redirect drops the login.
+        let detail = detail && !super::is_login_test(url);
         fetch_answer_with_public(agent, shared_public_agent(), url, initial, detail, omit, None)
     }
 
@@ -5229,7 +5271,7 @@ mod native {
                     // makes the refusal status-only, as does a status the caller expects. After a
                     // login, even a cross-origin redirect or a revocation, the answer is kept only
                     // when it repeats nothing the request carried ([`refused`]).
-                    return Err(if detail && !prepared.signed && !status_only && !omit.contains(&status) {
+                    let refusal = if detail && !prepared.signed && !status_only && !omit.contains(&status) {
                         refused(&mut resp, &secrets)
                     } else {
                         Failure::without_answer(
@@ -5237,7 +5279,8 @@ mod native {
                             crate::failure::with_retry_after(format!("http status: {status}"), status, retry_after_header(&resp)),
                             Reason::Status(status),
                         )
-                    });
+                    };
+                    return Err(Failure { elsewhere: !same_origin, ..refusal });
                 }
                 if !resp.status().is_redirection() {
                     break resp;
@@ -5464,6 +5507,27 @@ mod upload_tests;
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_answer_past_its_limit_counts_as_one() {
+        for e in [
+            "larger than 16 bytes",
+            "https://x.org/list: larger than 16 bytes",
+            "64 bytes is too large",
+            "https://x.org/list: 64 bytes is too large",
+        ] {
+            assert!(past_limit(e), "{e}");
+        }
+        for e in [
+            "HTTP 401",
+            "http status: 500: larger than 16 bytes",
+            "http status: 500: 64 bytes is too large",
+            "many bytes is too large",
+            "timed out",
+        ] {
+            assert!(!past_limit(e), "{e}");
+        }
+    }
+
     /// A sign-in answer of `max` bytes is read whole; one byte more is refused, as is an endless
     /// one, which stops at `max + 1` bytes instead of growing.
     #[cfg(not(target_arch = "wasm32"))]
@@ -6664,7 +6728,13 @@ mod tests {
         download_public_limited(url, 1024, answered());
         download_limited(url, 1024, answered());
         download(url, answered());
-        fetch_tile_sample(url, answered());
+        let tx = tx.clone();
+        fetch_tile_sample(
+            url,
+            Box::new(move |_| {
+                let _ = tx.send(());
+            }),
+        );
         for _ in 0..4 {
             rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         }
@@ -7834,6 +7904,52 @@ Connection: close
         assert!(!request.contains("first-secret") && !request.contains("second-secret"));
         assert!(logins::deactivate(&first));
         assert!(logins::deactivate(&second));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refusal_says_whether_a_redirect_led_to_another_origin() {
+        let _turn = crate::cache::turn();
+        const REFUSED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let redirect = |to: &str| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let other = serve(vec![REFUSED.into()]);
+        for (to, elsewhere) in [("/next".to_string(), false), (format!("{other}/next"), true)] {
+            let base = serve(vec![redirect(&to), REFUSED.into()]);
+            let failure = native::get_detailed_omitting(&native::agent(), &format!("{base}/start"), &[]).unwrap_err();
+            assert_eq!((failure.status(), failure.elsewhere), (Some(401), elsewhere), "{to}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_connection_test_document_has_a_one_minute_default() {
+        let url = "https://example.org/api";
+        let linked = (1024, Duration::from_secs(10));
+        for (limits, (bytes, wait)) in [(None, (MAX_DOWNLOAD, Duration::from_secs(60))), (Some(linked), linked)] {
+            let (marked, timeout) = test_document_request(url, limits);
+            assert_eq!(split_download_limit(&marked), (url, Some(bytes)));
+            assert_eq!(native::download_agent(timeout).config().timeouts().global, Some(wait));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_document_test_with_a_login_keeps_only_the_status_after_a_redirect() {
+        use crate::logins::{self, Method};
+        let _turn = crate::cache::turn();
+        let refused = refusal("403 Forbidden", "X-Request-Id: example\r\n", b"no access");
+        let other = serve_bytes(vec![refused.clone(), refused]);
+        let redirect = format!("HTTP/1.1 302 Found\r\nLocation: {other}/list\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let base = serve(vec![redirect.clone(), redirect]);
+        let url = format!("{base}/collections");
+        let binding = logins::activate(&base, "document-test", Method::Header("X-Key".into()), "RGSYNTH_login", true).unwrap();
+        for (asked, detailed) in [(logins::bind(&binding, &url).unwrap(), false), (url, true)] {
+            let marked = format!("{DOCUMENT_TEST}1024:{asked}");
+            let failure = native::get_detailed(&native::agent(), &marked).unwrap_err();
+            assert_eq!((failure.status(), failure.elsewhere), (Some(403), true));
+            assert_eq!(failure.answer.is_some(), detailed);
+        }
+        assert!(logins::deactivate(&binding));
     }
 
     /// An API key in the query goes to the login's origin on every hop there, replacing a stale

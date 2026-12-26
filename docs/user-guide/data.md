@@ -1334,12 +1334,30 @@ background on both desktop and web; database tests run synchronously on desktop.
 doesn't offer database kinds for new connections; saved database rows remain visible but cannot
 be opened or tested there. Earth Search and Planetary Computer remain available under **Library**.
 
-For a new web-service connection, enter its Basic password or header/query API key to test it before
-saving. The test uses only the entered login, not a saved service login or an S3 session login
-at the same address.
+Many OGC API servers show their landing page to anyone, so **Test** also asks for the list of
+collections that page links to, with the same login. A server that answers 401 or 403 there has
+refused the login, and the test says so. Any other failure is told beside the service's name, as is
+an answer that isn't such a list, for example a sign-in page. The login isn't sent to a list at
+another origin. A list over 8 MiB is said to be too long to check. For the request of that list, the
+desktop app waits at most 60 seconds and stops reading when you edit or close the form; in the
+browser there is no overall time limit, and the answer is dropped without stopping the request. If
+the address you typed redirects and the page's links work only from where it leads, the test names
+that address: use it for the connection.
+
+Enter a web-service connection's Basic password, header/query API key or token to test it before
+saving. The test then uses only the entered login, not a saved service login or an S3 session login
+at the same address. With nothing entered, a saved connection is tested with the login it has.
+Testing a typed password, key or pasted token never changes a saved connection's login.
 For an `http://` address, tick the confirmation before sending the login unencrypted. After a test
-starts, RustGIS clears the password or key and the confirmation from the form; enter them again
-if you want to save a session login. The test does not save the connection or retain its login.
+starts, RustGIS clears the password, key or token and the confirmation from the form, and leaves
+**Remember on this computer** as you set it. For a new connection the empty box says so, and **Save**
+asks you to type the login again instead of saving the connection without it.
+For a saved connection, **Save** right after a test that passed uses the login you tested, for this
+session only. If the test failed, the answer came from another origin (which never gets the login),
+you changed the form since, the connection was logged in or out since (by a script, for example), or
+**Remember on this computer** is ticked, **Save** asks for the new login again and leaves the
+connection's own as it was.
+The test itself does not save the connection.
 Test status masks echoed login credentials, and the command log keeps response sizes rather than
 response bodies.
 For an existing service connection, save changes to its address or login definition before testing.
