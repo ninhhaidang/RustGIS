@@ -3185,8 +3185,10 @@ impl Session {
             }
         };
         // Preserve an explicit standalone-table error before classifying a layer selection
-        // or type refusal that ran without that table as its condition target.
-        if matches!(why, cmd::NO_ACTIVE_LAYER | cmd::FEATURE_LAYER_REQUIRED)
+        // or type refusal that ran without that table as its condition target. Export to
+        // PostGIS's "table" is the one it makes, not one of the project's (#5183).
+        if spec.id != "pg.exportLayer"
+            && matches!(why, cmd::NO_ACTIVE_LAYER | cmd::FEATURE_LAYER_REQUIRED)
             && params.get("layer").is_none_or(Value::is_null)
             && params.get("table").is_some_and(|table| !table.is_null())
             && spec.param_keys().is_some_and(|keys| keys.contains(&"table"))

@@ -1079,6 +1079,15 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
 mod tests {
     use serde_json::json;
 
+    /// Its "table" is the one to make: with no layer, the refusal is that there is none to
+    /// export, not that the project has no such standalone table (#5183).
+    #[test]
+    fn exporting_with_no_layer_says_there_is_none_to_export() {
+        let mut s = crate::Session::new(crate::Project::default());
+        let e = s.run("pg.exportLayer", &serde_json::json!({"table": "roads"})).unwrap_err();
+        assert!(e.contains(crate::cmd::NO_ACTIVE_LAYER) && !e.contains("standalone table"), "{e}");
+    }
+
     #[test]
     fn connections_are_built_from_their_parts_without_the_password() {
         let dsn = super::connection_param(&json!({"host": "db.example", "port": 5433, "database": "my gis", "user": "o'neil", "password": "s3cret", "sslmode": "require"}))
