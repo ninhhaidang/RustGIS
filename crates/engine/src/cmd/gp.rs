@@ -4469,6 +4469,9 @@ fn env_rows(
 }
 
 impl Inputs for MapInputs<'_> {
+    fn table_names(&self) -> Vec<String> {
+        self.snap.tables.iter().map(|t| t.dataset.name.clone()).collect()
+    }
     fn vector_to_pmtiles(
         &self,
         dataset: &Dataset,
@@ -10982,6 +10985,17 @@ mod raster_input_tests {
         for placed in [tiff(Crs::LonLat), Vec::new()] {
             assert!(inputs.hold_results(&mut raster(placed)).unwrap_err().contains("Made would have one"));
         }
+    }
+
+    /// A tool's inputs name the project's standalone tables, which a tool naming tables of its own
+    /// keeps off (#5183).
+    #[test]
+    fn a_tools_inputs_name_the_projects_tables() {
+        let mut s = Session::new(Default::default());
+        let table = rustgis_data::Dataset::new("glr report term", rustgis_data::GeometryType::None, Vec::new());
+        s.project.put_table(table);
+        let inputs = map_inputs(&s, None, &json!({}), Tiled::File).unwrap();
+        assert_eq!(rustgis_analysis::Inputs::table_names(&inputs), ["glr report term"]);
     }
 
     #[test]

@@ -308,6 +308,11 @@ pub trait Inputs {
     fn project_crs(&self) -> Option<rustgis_data::raster::Crs> {
         None
     }
+    /// The standalone tables' names. A table output of one of these names replaces that table, so a
+    /// tool naming tables of its own keeps off them.
+    fn table_names(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// A standalone table by its id: an input given as a number, which no name is taken for.
     fn table(&self, _id: u32) -> Option<&Dataset> {
         None
@@ -1436,6 +1441,9 @@ impl Inputs for LoopsRead<'_> {
     }
     fn project_crs(&self) -> Option<rustgis_data::raster::Crs> {
         self.inner.project_crs()
+    }
+    fn table_names(&self) -> Vec<String> {
+        self.inner.table_names()
     }
     fn table(&self, id: u32) -> Option<&Dataset> {
         self.inner.table(id)

@@ -306,6 +306,7 @@ mod tests {
             own: None,
             first: None,
             notes: Vec::new(),
+            tables: Vec::new(),
             staging: None,
         };
 

@@ -73,8 +73,29 @@ impl Inputs for Fixture {
 struct TakenNames<'a>(&'a Fixture, &'a [&'a str]);
 
 impl Inputs for TakenNames<'_> {
+    fn table_names(&self) -> Vec<String> {
+        self.1.iter().map(|n| n.to_string()).collect()
+    }
     fn dataset(&self, layer: &str) -> Option<&Dataset> {
         self.0.dataset(layer).or_else(|| self.1.contains(&layer).then_some(&self.0.points))
+    }
+    fn selection(&self, _: &str) -> &[usize] {
+        &[]
+    }
+    fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
+        self.0.raster(layer)
+    }
+}
+
+/// The fixture with one standalone table that isn't given as a dataset.
+struct TableOnly<'a>(&'a Fixture, &'a str);
+
+impl Inputs for TableOnly<'_> {
+    fn table_names(&self) -> Vec<String> {
+        vec![self.1.to_string()]
+    }
+    fn dataset(&self, layer: &str) -> Option<&Dataset> {
+        self.0.dataset(layer)
     }
     fn selection(&self, _: &str) -> &[usize] {
         &[]
@@ -243,6 +264,7 @@ fn outputs_are_named_by_the_output_field() {
     let fg = TakenNames(&f, &["Taken streams", "Taken basins"]);
     let params = rustgis_analysis::resolve_params(&spec2, &json!({"dem": "dem", "output": "Taken"})).unwrap();
     let both = prepare_with(&spec2, &meta2, &fg, &params).unwrap();
+    assert_eq!(both.tables, ["Taken streams", "Taken basins"], "the job keeps the tables' names for its report");
     assert_eq!(both.outputs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Taken streams 2", "Taken basins 2"]);
     let numbered_notes: Vec<&Note> = both.notes.iter().filter(|n| n.contains("numbered")).collect();
     assert!(matches!(numbered_notes[..], [n] if n.contains("2 output name(s)")), "{:?}", both.notes);
@@ -254,6 +276,11 @@ fn outputs_are_named_by_the_output_field() {
     let near = prepare_with(&spec2, &meta2, &fl, &params).unwrap();
     let first = &near.outputs[0].1;
     assert!(first.ends_with("x streams 2") && first.chars().count() == MAX_OUTPUT_NAME, "{first}");
+    // A table the run can't read as an input (its geometry in another system) is no less taken (#5183).
+    let other = TableOnly(&f, "Kept streams");
+    let params = rustgis_analysis::resolve_params(&spec2, &json!({"dem": "dem", "output": "Kept"})).unwrap();
+    let kept = prepare_with(&spec2, &meta2, &other, &params).unwrap();
+    assert_eq!(kept.outputs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Kept streams 2", "Kept basins"]);
     assert_eq!(numbered("a", "", |n| ["a", "a 2"].contains(&n)), "a 3");
     assert_eq!(numbered(&"y".repeat(200), "", |n| n.chars().all(|c| c == 'y')).chars().count(), MAX_OUTPUT_NAME);
 
@@ -708,6 +735,7 @@ fn staging_refuses_a_missing_preview_source_instead_of_writing_its_placeholder()
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let error = stage(&inputs, "preview", Data::Raster, Crs::LonLat, &tf, &mut job, &mut Default::default()).unwrap_err();
@@ -752,6 +780,7 @@ fn staging_refuses_a_raster_mosaic_after_its_list_is_gone() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let error = stage(&inputs, "mosaic", Data::Raster, Crs::LonLat, &tf, &mut job, &mut Default::default()).unwrap_err();
@@ -827,6 +856,7 @@ fn staging_refuses_a_raster_where_features_are_taken_or_its_pixels_are_missing()
             own: None,
             first: None,
             notes: Vec::new(),
+            tables: Vec::new(),
             staging: None,
         };
         let staged = stage(&inputs, layer, data, Crs::LonLat, &tf, &mut job, &mut Default::default());
@@ -1238,6 +1268,7 @@ fn pca_numbered_rasters_all_come_back_in_numeric_order() {
             own: None,
             first: None,
             notes: Vec::new(),
+            tables: Vec::new(),
             staging: None,
         };
         let mut files = returned
@@ -1276,6 +1307,7 @@ fn pca_numbered_rasters_all_come_back_in_numeric_order() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let result = finish(&job, &mut files, &[], None);
@@ -1626,6 +1658,7 @@ fn packed_colour_outputs_come_back_as_rgb_bands() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let returned = |tiff: &[u8]| {
@@ -1787,6 +1820,7 @@ fn a_json_read_from_a_tif_is_named_as_written() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let city = br#"{"type":"CityJSON","version":"2.0","CityObjects":{},"vertices":[]}"#;
@@ -1811,6 +1845,7 @@ fn a_vector_written_into_a_tif_comes_back_as_a_vector() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     // As GeoLibre writes it, in longitude/latitude (here after a line break).
@@ -1949,6 +1984,7 @@ fn a_vector_output_with_no_features_is_said_and_not_added_as_a_table() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let said = ["Polygonize: the output 'PR' has no features, so no layer is added"];
@@ -2198,6 +2234,7 @@ fn reproject_job(epsg: Value) -> Job {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     }
 }
@@ -2317,6 +2354,7 @@ fn features_passed_without_geometry_keep_their_code_to_the_result() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     stage(&f, "pts", Data::Vector, crs, &tf, &mut job, &mut Default::default()).unwrap();
@@ -2365,6 +2403,7 @@ fn unchanged_raster_outputs_move_without_copying() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     // Unchanged GeoTIFF: reuses the exact same heap allocation and empties the source slot.
@@ -2408,6 +2447,7 @@ fn unchanged_raster_outputs_move_without_copying() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let asc = b"ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n3 4\n".to_vec();
@@ -2493,6 +2533,7 @@ fn polygons_job(file: &str) -> Job {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     }
 }
@@ -2949,6 +2990,7 @@ fn a_run_says_the_system_its_vector_inputs_were_staged_in() {
         own: None,
         first: None,
         notes: vec![Note::plain("pts: 1 feature left out")],
+        tables: Vec::new(),
         staging: Some(Note::plain("staged")),
     };
     assert_eq!(finish(&job, &mut [], &[], None).messages, ["staged", "pts: 1 feature left out"]);
@@ -3235,6 +3277,7 @@ fn a_report_of_tables_of_different_widths_keeps_every_column() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     // As the runner's `report_csv` writes it (1.8.3): fourteen model rows, then the terms, the
@@ -3250,6 +3293,12 @@ b,-1.42175201,0.12489157,-11.384000,4.1e-15,1.024146\n";
     for report in [format!("{model}{terms}"), format!("{model}{}", terms.replace("NaN", "")).replace('\n', "\r\n")] {
         check_glr_report(&job, &report);
     }
+    // With a table of the term block's name in the project, the block doesn't take it (#5183).
+    let held = Job { tables: vec!["glr report term".into()], ..job };
+    let r = finish(&held, &mut [("report.csv".into(), format!("{model}{terms}").into_bytes())], &[], None);
+    let Output::Layers(layers) = r.output else { panic!("expected tables") };
+    let [_, OutputLayer::Table(terms)] = layers.as_slice() else { panic!("{layers:?}") };
+    assert_eq!(terms.name, "glr report 2");
 }
 
 fn check_glr_report(job: &Job, report: &str) {
@@ -3321,8 +3370,8 @@ fn csv_blocks_split_only_where_the_width_changes_for_good() {
     let quoted_header = b"a,b\n1,2\n\"t\",\"x\",\"y\"\nq,3,4\n";
     assert_eq!(csv_blocks(quoted_header).unwrap(), [0..8, 8..quoted_header.len()]);
     // A later block whose first cell is empty, or names a table already added, is numbered.
-    assert_eq!(block_name("r", b",x,y\n", &(0..5), &["r".into()]), "r 2");
-    assert_eq!(block_name("r", b"t,x\n", &(0..4), &["r".into(), "r t".into()]), "r 3");
+    assert_eq!(block_name("r", b",x,y\n", &(0..5), &["r".into()], &[]), "r 2");
+    assert_eq!(block_name("r", b"t,x\n", &(0..4), &["r".into(), "r t".into()], &[]), "r 3");
     // A file of one width (a table output) reads as before: one table, nothing said.
     let job = Job {
         tool: "t".into(),
@@ -3334,6 +3383,7 @@ fn csv_blocks_split_only_where_the_width_changes_for_good() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let r = finish(&job, &mut [("out.csv".into(), ragged.to_vec())], &[], None);
@@ -3368,6 +3418,7 @@ fn non_finite_cells_are_emptied_only_in_columns_of_numbers() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let r = finish(&job, &mut [("out.csv".into(), latin1)], &[], None);
@@ -3412,6 +3463,7 @@ fn the_passes_over_a_staged_csv_stop_for_cancel() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let run = |asked: usize| {
@@ -3447,6 +3499,7 @@ fn a_split_report_says_its_emptied_values_once_and_lists_only_tables_read() {
         own: None,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     };
     let report = "a,b\nx,NaN\ny,2\nterm,c,d\nz,inf,1\nw,NaN,2\n";
@@ -3657,6 +3710,7 @@ fn parquet_job(own: Option<Crs>) -> Job {
         own,
         first: None,
         notes: Vec::new(),
+        tables: Vec::new(),
         staging: None,
     }
 }
@@ -4396,3 +4450,20 @@ const WKT_ALBERS: &str = r#"PROJCS["Albers_custom",GEOGCS["GCS_WGS_1984",DATUM["
 
 /// A custom Albers on the International 1924 ellipsoid with no TOWGS84 shift (ballpark identity).
 const WKT_ALBERS_INTL_NO_SHIFT: &str = r#"PROJCS["Albers_intl",GEOGCS["GCS_Unknown",DATUM["D_Unknown",SPHEROID["International_1924",6378388.0,297.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Albers"],PARAMETER["False_Easting",0.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",-54.0],PARAMETER["Standard_Parallel_1",-2.0],PARAMETER["Standard_Parallel_2",-22.0],PARAMETER["Latitude_Of_Origin",-12.0],UNIT["Meter",1.0]]"#;
+
+/// A split report's later table takes a number where the project already has a table of its name,
+/// which it would replace (#5183), and a quoted header cell is read whole.
+#[test]
+fn a_report_table_keeps_off_the_projects_tables() {
+    let name = |bytes: &[u8], tables: &[&str]| {
+        let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
+        block_name("r", bytes, &(0..bytes.len()), &["r".into()], &tables)
+    };
+    assert_eq!(name(b"term,x\n", &[]), "r term");
+    assert_eq!(name(b"term,x\n", &["R Term"]), "r 2");
+    let given = ["r".into(), "r Term".into()];
+    assert_eq!(block_name("r", b"term,x\n", &(0..7), &given, &[]), "r 3", "two blocks differing only in case");
+    assert_eq!(name(b"term,x\n", &["r term", "r 2"]), "r 3");
+    assert_eq!(name(b"\"term, label\",x\r\n", &[]), "r term, label");
+    assert_eq!(name(b"\"a \"\"b\"\"\",x\n", &[]), "r a \"b\"");
+}

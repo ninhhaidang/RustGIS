@@ -1083,6 +1083,9 @@ pub struct Job {
     args: Vec<(String, Arg)>,
     /// (file name, layer name) for each declared output.
     outputs: Vec<(String, String)>,
+    /// The project's standalone tables' names, which a split report's later tables keep off
+    /// ([`block_name`]).
+    tables: Vec<String>,
     crs: Crs,
     /// The one system every input is in: the map's layers as staged, a file as its header says
     /// ([`path_crs`]). `None` when they differ or one isn't known.
@@ -1645,6 +1648,7 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
         files: Vec::new(),
         args: Vec::new(),
         outputs: Vec::new(),
+        tables: inputs.table_names(),
         crs,
         own,
         first: None,
@@ -1707,7 +1711,9 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
                 // A name a layer, a table or an earlier output of this run has gets a number, so two
                 // runs don't give two layers of one name. Said when it was the name given.
                 let taken = |n: &str| {
-                    inputs.dataset(n).is_some() || inputs.raster(n).is_some() || job.outputs.iter().any(|(_, o)| o.eq_ignore_ascii_case(n))
+                    inputs.dataset(n).is_some()
+                        || inputs.raster(n).is_some()
+                        || job.tables.iter().chain(job.outputs.iter().map(|(_, o)| o)).any(|o| o.eq_ignore_ascii_case(n))
                 };
                 let free = numbered(base, &suffix, taken);
                 if given.is_some() && free != name {
@@ -1786,7 +1792,9 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
         shortened |= given.is_some() && base.chars().count() > room;
         let name: String = base.chars().take(room).chain(SUFFIX.chars()).collect();
         let taken = |n: &str| {
-            inputs.dataset(n).is_some() || inputs.raster(n).is_some() || job.outputs.iter().any(|(_, o)| o.eq_ignore_ascii_case(n))
+            inputs.dataset(n).is_some()
+                || inputs.raster(n).is_some()
+                || job.tables.iter().chain(job.outputs.iter().map(|(_, o)| o)).any(|o| o.eq_ignore_ascii_case(n))
         };
         let free = numbered(base, SUFFIX, taken);
         if given.is_some() && free != name {
@@ -2903,18 +2911,36 @@ fn non_finite_cells_emptied(bytes: &mut Vec<u8>) -> rustgis_data::Result<usize> 
 }
 
 /// The name of a later block of a multi-table report: the output's, then the block's first header
-/// cell ("glr report term"), or its number where that cell is empty or the name is taken.
-fn block_name(output: &str, bytes: &[u8], block: &std::ops::Range<usize>, taken: &[String]) -> String {
+/// cell ("glr report term"), or its number where that cell is empty or the name is taken: by an
+/// earlier block (`given`) or by a table of the project (`tables`), which it would replace.
+fn block_name(output: &str, bytes: &[u8], block: &std::ops::Range<usize>, given: &[String], tables: &[String]) -> String {
     let line = bytes.get(block.clone()).unwrap_or_default();
     let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
-    let first = line.split(|&b| b == b',').next().unwrap_or_default();
-    let first = String::from_utf8_lossy(first);
-    let first = first.trim().trim_matches('"').trim();
+    let first = first_cell(&String::from_utf8_lossy(line));
+    let first = first.trim();
+    let taken = |name: &String| given.iter().chain(tables).any(|t| t.eq_ignore_ascii_case(name));
     let name = format!("{output} {first}");
-    if !first.is_empty() && !taken.contains(&name) {
+    if !first.is_empty() && !taken(&name) {
         return name;
     }
-    (taken.len() + 1..).map(|n| format!("{output} {n}")).find(|n| !taken.contains(n)).unwrap_or(name)
+    (given.len() + 1..).map(|n| format!("{output} {n}")).find(|n| !taken(n)).unwrap_or(name)
+}
+
+/// The first cell of a CSV line: up to its first comma, or, quoted, to the closing quote, a doubled
+/// quote inside it read as one.
+fn first_cell(line: &str) -> String {
+    let Some(quoted) = line.trim_start().strip_prefix('"') else {
+        return line.split(',').next().unwrap_or_default().to_string();
+    };
+    let mut cell = String::new();
+    let mut chars = quoted.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' && chars.next_if_eq(&'"').is_none() {
+            break;
+        }
+        cell.push(c);
+    }
+    cell
 }
 
 /// What a split report says: how many tables it holds, and the ones read (one that couldn't be
@@ -3225,7 +3251,7 @@ pub(crate) fn finish_within(
             // one that wasn't read has said why.
             let (mut given, mut read) = (Vec::new(), Vec::new());
             for (i, block) in blocks.iter().enumerate() {
-                let block_name = if i == 0 { layer_name.clone() } else { block_name(&layer_name, bytes, block, &given) };
+                let block_name = if i == 0 { layer_name.clone() } else { block_name(&layer_name, bytes, block, &given, &job.tables) };
                 let mut part = bytes.get(block.clone()).unwrap_or_default().to_vec();
                 if let Some(l) =
                     load_csv_part(f, &mut part, &block_name, job, dir, &mut messages, &mut losses, &mut emptied, budget_remaining.as_mut())
