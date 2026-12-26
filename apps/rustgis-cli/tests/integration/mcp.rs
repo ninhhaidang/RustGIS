@@ -269,6 +269,47 @@ fn assert_saved_within(mut child: Child, dir: &TempDir, wait: std::time::Duratio
     err
 }
 
+/// An agent that starts or opens another project doesn't have it saved over the file the session
+/// was opened from (#5183); a file that isn't there yet takes it.
+#[test]
+fn mcp_save_leaves_the_input_alone_after_the_agent_switches_project() {
+    let dir = TempDir::new("mcp-save-switched");
+    let out = command(&dir, &["run", "--sample", "--save", "atlas.rgis"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let path = dir.0.join("atlas.rgis");
+    let original = std::fs::read(&path).unwrap();
+    let serve = |save: &str| {
+        let mut child = command(&dir, &["mcp", "--project", "atlas.rgis", "--save", save, "--access", "full"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for message in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"project.new","params":{}}}}),
+        ] {
+            writeln!(stdin, "{message}").unwrap();
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        let replies = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(replies.contains(r#""isError":false"#), "{replies}");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    let (code, err) = serve("atlas.rgis");
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("mcp --save atlas.rgis: not saved: another project was opened or started"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let (code, err) = serve("empty.rgis");
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("Saved empty.rgis"), "{err}");
+}
+
 #[test]
 fn mcp_save_refuses_an_existing_file_the_session_did_not_open() {
     let dir = TempDir::new("mcp-save-untouched");

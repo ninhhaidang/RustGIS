@@ -1277,6 +1277,7 @@ fn mcp(s: &mut Session, args: &[String], folder: Option<rustgis_engine::policy::
         eprintln!("rustgis-cli: the project has no saved folder of its own, so files and the internet ask (and are refused here)");
     }
     let initial_history = s.history_position();
+    let inputs = s.project_generation();
     let mut stdin = None;
     let mut stdout = None;
     mcp_stdio(
@@ -1303,7 +1304,7 @@ fn mcp(s: &mut Session, args: &[String], folder: Option<rustgis_engine::policy::
     );
     let saved = match save {
         Some(path) if has_inputs || s.history_position() != initial_history => {
-            run(s, "project.saveAs", json!({"path": typed(s, path)})).map(|_| ())
+            switched_save_check("mcp", s, path, inputs).and_then(|()| run(s, "project.saveAs", json!({"path": typed(s, path)})).map(|_| ()))
         }
         Some(_) => {
             eprintln!("rustgis-cli: nothing to save");
@@ -1317,6 +1318,11 @@ fn mcp(s: &mut Session, args: &[String], folder: Option<rustgis_engine::policy::
         finish();
     }
     saved
+}
+
+/// Whether two paths name one file that is there.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Refuses `sub`'s `--save` path before the session starts, rather than after the commands or the
@@ -1369,11 +1375,29 @@ fn save_target(sub: &str, path: &str, opened: &[&str], overwrite: bool) -> Resul
             folder.display()
         ));
     }
-    let same = |a: &std::path::Path, b: &std::path::Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
     let path = path_given;
-    if !overwrite && target.exists() && !opened.iter().any(|o| same(std::path::Path::new(o), &target)) {
+    if !overwrite && target.exists() && !opened.iter().any(|o| same_file(std::path::Path::new(o), &target)) {
         return Err(format!(
             "{sub} --save {path}: that file exists and the session didn't open it; name a new file, or open it with --project to save over it"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses to save `sub`'s session over a file once another project has been opened or started in
+/// it (#5183), unless that project is the file's own: the inputs' projects may be saved over, but
+/// not by another one. `inputs` is the project's generation once the inputs were read.
+fn switched_save_check(sub: &str, s: &Session, path: &str, inputs: u64) -> Result<(), String> {
+    if s.project_generation() == inputs {
+        return Ok(());
+    }
+    let Ok(target) = rustgis_engine::cmd::project::project_path(std::path::PathBuf::from(in_shell(path))) else {
+        // Not a project file: the save says so.
+        return Ok(());
+    };
+    if target.exists() && !s.path.as_deref().is_some_and(|open| same_file(open, &target)) {
+        return Err(format!(
+            "{sub} --save {path}: not saved: another project was opened or started in this session, and saving would write it over this file"
         ));
     }
     Ok(())
@@ -1701,12 +1725,12 @@ fn cli(args: Vec<String>) -> u8 {
             // one that asks none is checked just before its save, after its own message.
             let save = save_arg(&args).filter(|_| !args.iter().any(|a| a == "--models"));
             open_inputs(&mut s, None, &args)?;
+            let inputs = s.project_generation();
             // What the assistant did is saved even when it couldn't finish.
             let asked = ask(&mut s, &args, saved.as_ref(), &Environment::process());
             if let Some(p) = save {
-                if !ask_asks_model(&args)
-                    && let Err(e) = save_target("ask", p, &opened_projects(&args), false)
-                {
+                let checked = if ask_asks_model(&args) { Ok(()) } else { save_target("ask", p, &opened_projects(&args), false) };
+                if let Err(e) = checked.and_then(|()| switched_save_check("ask", &s, p, inputs)) {
                     // Both said: the call's own message, and why nothing was saved.
                     if let Err(a) = asked {
                         eprintln!("rustgis-cli: {a}");

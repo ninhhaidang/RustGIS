@@ -21,7 +21,7 @@ agent how to start it (below), and the agent runs it. Each agent gets its own pr
 memory. With `--save <path>`, the standalone server saves that project when the client disconnects
 or stops the server (SIGTERM or SIGINT on Unix, Ctrl+C on Windows). A session started without
 `--sample`, `--project` or `--data` saves only after a project change. The server reports the saved
-path or that there is nothing to save on standard error, and exits with an error if saving fails.
+path or that there is nothing to save on standard error, and exits with an error if saving fails. Once another project has been started in the session (`project.new`, for one), it doesn't save it over an existing file, unless that file is the current project's own.
 It refuses at the start a path that isn't a `.rgis` file, or an existing file other than the one
 `--project` opened. After the save, replies the client hasn't read yet get up to five seconds to reach it. A stop that comes while a request runs takes effect when that request returns.
 `--sample`, `--project` and repeated `--data` options initialize a private project.
