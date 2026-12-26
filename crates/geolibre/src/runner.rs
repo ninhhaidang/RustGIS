@@ -439,6 +439,10 @@ pub(crate) fn run_pinned(
 ) -> Result<Vec<String>, String> {
     pin.check()?;
     let exe = &pin.exe;
+    // Refused here, with why: Windows would only say the program couldn't be started.
+    if cfg!(windows) {
+        fits_windows_command_line(exe, id, argv)?;
+    }
     let mut c = command(exe);
     c.current_dir(dir).arg(id).args(argv);
     live()?;
@@ -461,6 +465,43 @@ pub(crate) fn run_pinned(
         return Err(shown.join("\n"));
     }
     Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+}
+
+/// The most UTF-16 units Windows takes as a program's command line, its closing NUL included
+/// (`CreateProcessW`'s `lpCommandLine`).
+const WINDOWS_COMMAND_LINE: usize = 32_767;
+
+/// Refuses a run of tool `id` whose command line Windows won't take: the program, the tool and
+/// `argv` as [`Command`] writes them there, quoted and escaped (#5949).
+/// A batch file named as the runner goes through `cmd.exe`, which this doesn't measure.
+fn fits_windows_command_line(exe: &Path, id: &str, argv: &[String]) -> Result<(), String> {
+    // The program is always quoted.
+    let program = exe.as_os_str().to_string_lossy().encode_utf16().count() + 2;
+    let args = std::iter::once(id).chain(argv.iter().map(String::as_str));
+    // Each after a space, and the NUL at the end.
+    let length = args.fold(program + 1, |n, arg| n.saturating_add(1 + windows_quoted_len(arg)));
+    if length <= WINDOWS_COMMAND_LINE {
+        return Ok(());
+    }
+    Err(format!(
+        "{id}: its command line is {length} characters, past the {WINDOWS_COMMAND_LINE} Windows allows: give it fewer inputs, shorter values or shorter file paths"
+    ))
+}
+
+/// The UTF-16 units of one argument on a Windows command line, as the standard library quotes it:
+/// in quotes when empty or holding a space or tab; a quote is escaped, and the backslashes before
+/// it, or before the closing quote, are doubled.
+fn windows_quoted_len(arg: &str) -> usize {
+    let quoted = arg.is_empty() || arg.contains([' ', '\t']);
+    let (mut length, mut backslashes) = (if quoted { 2 } else { 0 }, 0usize);
+    for c in arg.chars() {
+        if c == '"' {
+            length += backslashes + 1;
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        length += c.len_utf16();
+    }
+    if quoted { length + backslashes } else { length }
 }
 
 /// Why a program started for a project is stopped once another is open.
@@ -616,6 +657,24 @@ mod tests {
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+
+    /// A command line Windows would refuse is refused first, with its length, up to the unit
+    /// (#5949). Quotes and spaces make it longer than the values.
+    #[test]
+    fn a_command_line_past_windows_limit_is_refused() {
+        assert_eq!(windows_quoted_len("abc"), 3);
+        assert_eq!(windows_quoted_len(""), 2);
+        assert_eq!(windows_quoted_len("a b"), 5);
+        assert_eq!(windows_quoted_len(r#"{"a":1}"#), 9);
+        assert_eq!(windows_quoted_len(r#"a\"b"#), 6);
+        assert_eq!(windows_quoted_len(r"a b\"), 7);
+        assert_eq!(windows_quoted_len("😀"), 2);
+        // `"g" t ` and the NUL are 7 units.
+        let fits = |n: usize| fits_windows_command_line(Path::new("g"), "t", &["x".repeat(n)]);
+        assert_eq!(fits(WINDOWS_COMMAND_LINE - 7), Ok(()));
+        let e = fits(WINDOWS_COMMAND_LINE - 6).unwrap_err();
+        assert!(e.starts_with("t: its command line is 32768 characters"), "{e}");
+    }
 
     /// A stopped run is refused before attempting even an invalid executable. This also keeps
     /// every busy-file retry behind the same cancellation check.
