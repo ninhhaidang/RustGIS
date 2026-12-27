@@ -1256,33 +1256,36 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
         crate::inuse::drop_repeats(app, Key::Escape);
         return;
     }
-    // The repeat-use form is not modal: another pane or an unfinished sketch keeps Escape.
-    let point_dialog_owns_escape = app.dialogs.open == Some("createPointXY")
-        && match ctx.memory(|m| m.focused()) {
-            Some(id) => ctx.read_response(id).is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", "createPointXY"))),
+    // Escape cancels a dialog, from its own box or button, or with nothing focused (#5376). It isn't
+    // modal: once another pane takes the focus, Escape is that pane's. What is being drawn keeps the
+    // one that ends it, a drag the one that cancels it, an open list or a composition its own.
+    if let Some(which) = app.dialogs.open.filter(|which| crate::dialogs::escape_cancels(which))
+        && !popup_open
+        && !crate::completion::menu_is_open(ctx)
+        && !crate::crspicker::list_is_open(ctx)
+        && !crate::inuse::clicking(app)
+        && match crate::widgets::escaped_this_pass(ctx).or_else(|| ctx.memory(|m| m.focused())) {
+            // An expression box's suggestion list or signature takes it first.
+            Some(id) => {
+                !crate::exprcomplete::owns_escape(ctx, id)
+                    && ctx.read_response(id).is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", which)))
+            }
             None => {
                 app.map.sketch_len() == 0
                     && !app.session.map().view.first_person
                     && !crate::boxedit::drawing(app)
                     && !crate::circleedit::drawing(app)
+                    // A frame being drawn on a layout in this window.
+                    && !((app.layout.tool.is_some() || app.layout.navigate) && !crate::layoutview::detached(app))
             }
-        };
-    if !popup_open && point_dialog_owns_escape && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        app.dialogs.open = None;
-        return;
-    }
-    // Escape cancels a Rename dialog from its own box or button. It isn't modal: once the map or
-    // another pane is clicked, Escape is theirs. A drag under way keeps the one that cancels it, and a
-    // composition the one that ends it.
-    if let Some(which) = app.dialogs.open.filter(|which| crate::dialogs::RENAMES.contains(which))
-        && !popup_open
-        && !crate::inuse::clicking(app)
-        && crate::widgets::escaped_this_pass(ctx)
-            .and_then(|id| ctx.read_response(id))
-            .is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", which)))
-        && ctx.input_mut(|i| !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))) && i.consume_key(Modifiers::NONE, Key::Escape))
+        }
+        && ctx.input_mut(|i| {
+            !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))) && pressed(i) && i.consume_key(Modifiers::NONE, Key::Escape)
+        })
     {
-        app.dialogs.open = None;
+        // Closed by the dialog itself, which drops what it was reading ([`crate::dialogs::show`]).
+        app.dialogs.cancel = Some(which);
+        ctx.request_repaint();
         crate::inuse::drop_repeats(app, Key::Escape);
         return;
     }
@@ -4028,14 +4031,14 @@ mod tests {
         assert_ne!(h.state().session.tool, select, "Escape no longer leaves the tool");
 
         // A dialog that isn't modal, open over the page: Escape doesn't take the page from behind it.
-        for (dialog, closes) in [("createPointXY", true), ("goToXY", false)] {
+        for dialog in ["createPointXY", "goToXY"] {
             h.state_mut().ui.backstage = true;
             h.state_mut().dialogs.open = Some(dialog);
             h.run_steps(2);
             h.key_press(Key::Escape);
             h.run_steps(2);
             assert!(h.state().ui.backstage, "Escape closed the page behind {dialog}");
-            assert_eq!(h.state().dialogs.open.is_none(), closes, "{dialog}");
+            assert_eq!(h.state().dialogs.open, None, "{dialog}");
             h.state_mut().dialogs.open = None;
         }
 
@@ -4126,6 +4129,110 @@ mod tests {
             let left = (h.state().dialogs.open, h.state().map.sketch_len());
             assert_eq!(left, if in_box { (None, 2) } else { (Some("renameLayer"), 0) }, "in the box {in_box}");
         }
+    }
+
+    /// With nothing focused, as a dialog opens or once the map is clicked, Escape still cancels it,
+    /// and the tool stays (#5376). Just out of the Layers pane's search box, it is still the box's.
+    #[test]
+    fn escape_cancels_a_dialog_with_nothing_focused() {
+        use egui_kittest::kittest::Queryable;
+        let drop_focus = |h: &egui_kittest::Harness<'static, RustGisApp>| {
+            h.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        };
+        for which in ["goToXY", "selectByAttributes", "exportLayer", "addUrl", "renameLayer"] {
+            let mut app = RustGisApp::with_sample();
+            app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+            app.run("tool.set", json!({"tool": "select"})).unwrap();
+            let select = app.session.tool;
+            let mut h = whole_app(app);
+            h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
+            h.run_steps(4);
+            drop_focus(&h);
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.open, Some(which));
+            h.key_press(Key::Escape);
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.open, None, "{which}: Escape cancels");
+            assert_eq!(h.state().session.tool, select, "{which}: the same Escape changed the tool");
+        }
+
+        let mut h = whole_app(RustGisApp::with_sample());
+        h.state_mut().run("ui.dialog", json!({"name": "goToXY"})).unwrap();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search the map").focus();
+        h.run_steps(2);
+        drop_focus(&h);
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().dialogs.open, Some("goToXY"), "the search box's Escape");
+    }
+
+    /// An expression box's suggestions and signature, and a frame being drawn on a layout, take
+    /// Escape before the dialog does (#5376).
+    #[test]
+    fn escape_is_taken_before_the_dialog_by_what_is_open_or_drawn() {
+        for typed in ["roun", "round("] {
+            let mut app = RustGisApp::with_sample();
+            app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+            app.run("ui.dialog", json!({"name": "calculateField"})).unwrap();
+            let mut h = whole_app(app);
+            h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cf_expression")));
+            h.run_steps(2);
+            h.event(egui::Event::Text(typed.into()));
+            h.run_steps(3);
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open, Some("calculateField"), "{typed}: the list's or signature's Escape");
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open, None, "{typed}: the next one cancels");
+        }
+
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "Sheet"})).unwrap();
+        let mut h = whole_app(app);
+        h.state_mut().run("ui.dialog", json!({"name": "goToXY"})).unwrap();
+        h.run_steps(4);
+        // Out of the dialog's box, which takes the Escape while it has the focus.
+        h.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        h.run_steps(2);
+        h.state_mut().layout.tool = Some("polygon");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!((h.state().dialogs.open, h.state().layout.tool), (Some("goToXY"), None), "the frame's Escape");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None);
+    }
+
+    /// Enter in the same frame as the Escape that cancels a dialog doesn't submit it (#5376).
+    #[test]
+    fn an_enter_beside_the_escape_that_cancels_a_dialog_does_not_submit_it() {
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        let old = crate::dialogs::open_rename_for_tests(&mut app, "renameLayer");
+        let mut h = whole_app(app);
+        h.event(egui::Event::Text("Towns".into()));
+        h.run_steps(2);
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([key(Key::Enter), key(Key::Escape)]);
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None);
+        assert_eq!(crate::dialogs::renamed_for_tests(h.state(), "renameLayer"), old);
+
+        // A cancel asked of one dialog leaves another that has taken its place.
+        h.state_mut().run("ui.dialog", json!({"name": "goToXY"})).unwrap();
+        h.state_mut().dialogs.cancel = Some("renameLayer");
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, Some("goToXY"));
     }
 
     /// Escape with a Rename dialog open is still a table cell's while one is being edited, held down

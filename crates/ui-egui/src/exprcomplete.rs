@@ -307,6 +307,11 @@ pub(crate) fn offering(ui: &Ui, id: Id) -> bool {
     ui.data_mut(|d| d.get_temp_mut_or_default::<State>(id.with("expr_complete")).list.is_open())
 }
 
+/// Whether the box `id` takes the next Escape, for its suggestion list or signature.
+pub(crate) fn owns_escape(ctx: &egui::Context, id: Id) -> bool {
+    ctx.data_mut(|d| d.get_temp::<State>(id.with("expr_complete")).is_some_and(|state| state.list.is_open() || state.tip.is_shown()))
+}
+
 /// A single-line box for an expression over `ds` (none: no suggestions nor signature, as both
 /// come from reading the expression against its fields), its id `id`, styled by
 /// `style` (hint, font, width…), with the suggestion list, and the signature of the call the
