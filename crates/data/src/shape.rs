@@ -118,6 +118,24 @@ impl Zm {
         lost(self.z(), now.and_then(Zm::z)) || lost(self.m(), now.and_then(Zm::m))
     }
 
+    /// The values of this that writing `write` over them replaces, or `None` where it replaces
+    /// none. NaN, which [`Zm::lost_in`] skips, is at every vertex the write leaves as it was; one
+    /// this had no value for stays NaN too.
+    // Only the GeoPackage save asks, which the browser has none of.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replaced_by(&self, write: Option<&Zm>) -> Option<Zm> {
+        let replaced = |had: Option<&[f64]>, write: Option<&[f64]>| {
+            let write = write.unwrap_or_default();
+            had.map(|had| had.iter().enumerate().map(|(i, v)| if write.get(i) == Some(v) { f64::NAN } else { *v }).collect::<Vec<_>>())
+        };
+        let z = replaced(self.z(), write.and_then(Zm::z));
+        let m = replaced(self.m(), write.and_then(Zm::m));
+        let any = z.iter().chain(&m).flatten().any(|v| !v.is_nan());
+        // `new` can't refuse these: a `Zm`'s own values are finite and as many of each kind, and
+        // `any` leaves a list.
+        any.then(|| Zm::new(z, m).ok()).flatten()
+    }
+
     /// The heights `z`, the measures `m`, or both, each holding one value per vertex in vertex
     /// order.
     pub fn new(z: Option<Vec<f64>>, m: Option<Vec<f64>>) -> Result<Zm, ZmError> {

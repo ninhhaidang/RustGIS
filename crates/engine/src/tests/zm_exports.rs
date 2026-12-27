@@ -788,6 +788,48 @@ fn a_triggers_height_written_over_is_said_of_a_row_moved_after() {
     assert_eq!((features.geometry(1), heights_of(&s, id, 1)), (Some(&Geometry::Point(Coord::new(3.0, 1.0))), Some(vec![8.0])));
 }
 
+/// A save's update a trigger has ignored wrote over no height a trigger gave, so one another
+/// trigger then takes away isn't laid to the save (#5955).
+#[test]
+fn an_ignored_update_isnt_said_to_write_over_a_triggers_height() {
+    let point = |z: f64| stored(false, &[[1.0, 1.0]], Some(&[z]));
+    let trigger = "CREATE TRIGGER own AFTER UPDATE OF name ON t WHEN NEW.{key} = 1 BEGIN
+        UPDATE t SET {geom} = (SELECT blob FROM aside WHERE id = 1) WHERE {key} = 2; END;
+        CREATE TRIGGER ignore BEFORE UPDATE OF {geom} ON t WHEN NEW.{key} = 2 AND NEW.{geom} NOT IN (SELECT blob FROM aside)
+        BEGIN SELECT RAISE(IGNORE); END;
+        CREATE TRIGGER strip AFTER UPDATE OF name ON t WHEN NEW.{key} = 3 BEGIN
+        UPDATE t SET {geom} = (SELECT blob FROM aside WHERE id = 2) WHERE {key} = 2; END;";
+    let flat = stored(false, &[[1.0, 1.0]], None);
+    let (rows, aside) = ([point(5.0), point(6.0), point(9.0)], [point(7.0), flat]);
+    let (s, id, said) = saved_past_triggers("trigger-update-ignored", ("POINT", 0), &rows, &aside, trigger, |s, id| {
+        rename(s, 0, "b");
+        raise(s, id, 1, &[8.0]);
+        rename(s, 2, "c");
+    });
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].ends_with("saved: 1 had their geometry changed"), "{said:?}");
+    assert_eq!(heights_of(&s, id, 1), None);
+}
+
+/// Only a height the save's own write replaced is laid to it: a trigger that puts that one back and
+/// changes a vertex the save left as it was is said to change the row (#5955).
+#[test]
+fn a_height_changed_where_the_save_left_it_isnt_said_written_over() {
+    let line = |z: [f64; 2]| stored(true, &[[1.0, 1.0], [2.0, 2.0]], Some(&z));
+    let trigger = "CREATE TRIGGER own AFTER UPDATE OF name ON t WHEN NEW.{key} = 1 BEGIN
+        UPDATE t SET {geom} = (SELECT blob FROM aside WHERE id = 1) WHERE {key} = 2; END;
+        CREATE TRIGGER back AFTER UPDATE OF {geom} ON t WHEN NEW.{key} = 2 AND NEW.{geom} NOT IN (SELECT blob FROM aside)
+        BEGIN UPDATE t SET {geom} = (SELECT blob FROM aside WHERE id = 2) WHERE {key} = 2; END;";
+    let (rows, aside) = ([line([1.0, 2.0]), line([5.0, 6.0])], [line([7.0, 6.0]), line([7.0, 9.0])]);
+    let (s, id, said) = saved_past_triggers("trigger-other-vertex", ("LINESTRING", 1), &rows, &aside, trigger, |s, id| {
+        rename(s, 0, "b");
+        raise(s, id, 1, &[8.0, 6.0]);
+    });
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].ends_with("saved: 1 had their geometry changed"), "{said:?}");
+    assert_eq!(heights_of(&s, id, 1), Some(vec![7.0, 9.0]));
+}
+
 /// A trigger that strips the heights of a row the save writes next doesn't lift the refusal of an
 /// edited shape without them.
 #[test]

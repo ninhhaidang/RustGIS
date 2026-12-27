@@ -351,7 +351,7 @@ impl EditTable {
         let (mut unread_dates, mut rounded_dates, mut not_utf8) = (Vec::new(), Vec::new(), Vec::new());
         // The geometry, hashed, the save wrote in each row it gave one, or none to a new row.
         let mut own_geometry = HashMap::with_capacity(edits.inserts.len());
-        // Heights a trigger gave a row before the save wrote over them.
+        // The heights a trigger gave a row that the save's own write replaced.
         let mut written_over: HashMap<i64, Zm> = HashMap::new();
         let mut zm_left_out = HashMap::new();
         for (f, _) in &edits.updates {
@@ -385,6 +385,7 @@ impl EditTable {
             if let Some(kinds) = left_out(given, zm.as_deref()) {
                 zm_left_out.insert(f.id, kinds);
             }
+            let mut over = None;
             if geometry_changed {
                 // Both checks are of the row as it was before the save: a trigger lifts neither.
                 let blob = self.geometry_blob(f.geometry.as_ref(), zm.as_deref(), Some((f.id, held.as_ref(), part)), how)?;
@@ -395,9 +396,8 @@ impl EditTable {
                     && let Ok((Some(now), ..)) = self.geometry(ValueRef::from(&now), how)
                     && let Some(now) = now.into_parts().1
                     && Some(&now) != held.as_ref()
-                    && now.lost_in(zm.as_deref())
                 {
-                    written_over.insert(f.id.cast_signed(), now);
+                    over = now.replaced_by(zm.as_deref());
                 }
                 own_geometry.insert(f.id.cast_signed(), fingerprint(std::iter::once(ValueRef::from(&blob))));
                 // Of one the load said a loss of, whether a trigger puts it back matters.
@@ -412,8 +412,15 @@ impl EditTable {
                 continue;
             }
             args.push(Sql::Integer(f.id.cast_signed()));
-            direct_changes +=
-                tx.execute(&format!("UPDATE {table} SET {} WHERE {pk} = ?", sets.join(", ")), params_from_iter(args)).map_err(err)? as u64;
+            let wrote =
+                tx.execute(&format!("UPDATE {table} SET {} WHERE {pk} = ?", sets.join(", ")), params_from_iter(args)).map_err(err)?;
+            // An update a trigger had ignored wrote over nothing.
+            if wrote > 0
+                && let Some(over) = over
+            {
+                written_over.insert(f.id.cast_signed(), over);
+            }
+            direct_changes += wrote as u64;
             saved.updated += 1;
         }
         // What the updated rows held before the save, to tell a value the save changed from one the
