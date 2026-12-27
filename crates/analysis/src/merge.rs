@@ -1,6 +1,7 @@
 //! Append vector layers without changing their geometry or losing attribute types.
 use crate::heights::Taken;
 use crate::{Inputs, Output, ToolResult};
+use rustgis_data::raster::Crs;
 use rustgis_data::{Coord, Dataset, Field, Geometry, GeometryType, Shape, Value, Zm};
 use serde_json::Value as Json;
 use std::collections::TryReserveError;
@@ -143,10 +144,33 @@ fn ring_side_loss(
     pace: &mut crate::control::Pace,
 ) -> Result<Option<rustgis_data::loss::LossMessage>, String> {
     let (mut rings, mut left) = (0usize, Vec::new());
-    for (name, ds) in names.iter().zip(layers).filter(|(_, ds)| ds.polygon_on_left) {
+    // Reused from ring to ring: one longitude/latitude copy of a ring, at most.
+    let mut buf: Vec<Coord> = Vec::new();
+    for (name, ds) in names.iter().zip(layers) {
+        let held = ds.coord_crs();
+        // A local engineering drawing has no poles to go around, and only polygons have rings.
+        if !ds.polygon_on_left || held == Crs::Engineering || ds.geometry_type != GeometryType::Polygon {
+            continue;
+        }
         // The rows Merge copies: the selected ones, or all where none is.
         let selection = inputs.selection(name);
         let all = 0..if selection.is_empty() { ds.features.len() } else { 0 };
+        // A layer held in another system is looked at in longitude/latitude, as its rings read back.
+        let from = match held {
+            Crs::LonLat => None,
+            held => Some(held.transformer().map_err(|e| format!("{}: its system ({}) can't be converted: {e}", ds.name, held.label()))?),
+        };
+        let changes = |buf: &mut Vec<Coord>, ring: &[Coord], hole: bool| -> Result<bool, String> {
+            let Some(tf) = &from else { return Ok(rustgis_geom::loop_changes_side(ring, hole)) };
+            // Not noted: a count keeps none of the places.
+            buf.clear();
+            buf.try_reserve(ring.len()).map_err(|e| format!("Merge: not enough memory to check the rings of {name}: {e}"))?;
+            for &c in ring {
+                let Some(c) = tf.to_lonlat_unnoted(c) else { return Ok(false) };
+                buf.push(c);
+            }
+            Ok(rustgis_geom::loop_changes_side(buf, hole))
+        };
         let mut changing = 0usize;
         for i in selection.iter().copied().chain(all) {
             let Some(Geometry::Polygon(polys)) = ds.features.geometry(i) else { continue };
@@ -154,7 +178,9 @@ fn ring_side_loss(
                 if pace.stop(ring.len().saturating_add(crate::control::PACE_WORK / 1024)) {
                     return Err(crate::control::Cancelled.into());
                 }
-                changing += usize::from(rustgis_geom::loop_changes_side(ring, n > 0));
+                if changes(&mut buf, ring, n > 0)? {
+                    changing += 1;
+                }
             }
         }
         if changing > 0 {
@@ -280,6 +306,42 @@ mod tests {
         control.cancel();
         let _installed = crate::control::install(Some(control));
         assert_eq!(scan().unwrap_err(), crate::control::CANCELLED);
+    }
+
+    /// A layer held in a projected system is looked at in longitude/latitude too: the ring around
+    /// the pole held in a polar projection still reads back as its smaller side. A local
+    /// engineering drawing has no poles to go around.
+    #[test]
+    fn the_scan_for_the_side_on_the_left_looks_at_projected_layers_in_lonlat() {
+        let ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+        let mut polar = Dataset::new("caps", GeometryType::Polygon, vec![]);
+        polar.push(Some(Geometry::Polygon(vec![vec![ring.clone()]])), vec![]);
+        polar.polygon_on_left = true;
+        polar.hold_in(Crs::Epsg(3413)).unwrap();
+        let inputs = MergeInputs::default();
+        let loss = ring_side_loss(&["caps"], &[&polar], &inputs, &mut crate::control::Pace::default()).unwrap();
+        assert!(loss.is_some_and(|l| l.text.contains("1 ring(s)")), "the ring around the pole loses its side");
+        // A local engineering drawing has no poles.
+        let mut drawing = Dataset::new("drawing", GeometryType::Polygon, vec![]);
+        drawing.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        drawing.polygon_on_left = true;
+        drawing.held_in = Crs::Engineering;
+        let unchanged = ring_side_loss(&["drawing"], &[&drawing], &inputs, &mut crate::control::Pace::default()).unwrap();
+        assert!(unchanged.is_none());
+    }
+
+    /// A layer held in a system that can't be converted is refused, not scanned as if its
+    /// coordinates were longitude/latitude.
+    #[test]
+    fn the_scan_for_the_side_on_the_left_refuses_a_system_it_cant_convert() {
+        let ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+        let mut odd = Dataset::new("odd", GeometryType::Polygon, vec![]);
+        odd.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        odd.polygon_on_left = true;
+        odd.held_in = Crs::Epsg(65535);
+        let inputs = MergeInputs::default();
+        let err = ring_side_loss(&["odd"], &[&odd], &inputs, &mut crate::control::Pace::default()).unwrap_err();
+        assert!(err.contains("its system (EPSG:65535) can't be converted"), "{err}");
     }
 
     #[test]

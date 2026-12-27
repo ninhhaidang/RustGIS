@@ -374,6 +374,59 @@ mod ring_side_tests {
         assert!(export_notes([(&square, extent)], "out.gpkg", raster::Crs::LonLat).is_empty());
     }
 
+    /// A layer held in a projected system is looked at in longitude/latitude, as its rings read
+    /// back: the ring around the pole held in a polar projection is still one. A layer in a local
+    /// engineering system has no poles to go around.
+    #[test]
+    fn an_export_finds_the_ring_side_loss_of_a_projected_layer() {
+        let caps = |east: bool| {
+            let mut ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+            if east {
+                ring.reverse();
+            }
+            let mut ds = Dataset::new("caps", GeometryType::Polygon, vec![]);
+            ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+            ds.polygon_on_left = true;
+            ds.hold_in(raster::Crs::Epsg(3413)).unwrap();
+            ds
+        };
+        let polar = caps(false);
+        assert_eq!(
+            export_notes([(&polar, polar.lonlat_extent())], "out.gpkg", raster::Crs::LonLat),
+            [loss::Note::loss(
+                loss::LossCode::DroppedRingSide,
+                "out.gpkg: the source of caps says its polygons lie on the left of their rings, which the file doesn't keep: 1 ring(s) going around a pole will read back as their smaller side"
+            )]
+        );
+        // The same ring going east encloses the cap, the smaller side whichever way it is read.
+        let east = caps(true);
+        assert!(export_notes([(&east, east.lonlat_extent())], "out.gpkg", raster::Crs::LonLat).is_empty());
+        // A local engineering drawing has no poles.
+        let mut drawing = Dataset::new("drawing", GeometryType::Polygon, vec![]);
+        let ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+        drawing.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        drawing.polygon_on_left = true;
+        drawing.held_in = raster::Crs::Engineering;
+        assert!(ring_side_note(std::iter::once(&drawing), "out.gpkg").is_empty());
+    }
+
+    /// A layer held in a system that can't be converted at all can't have its rings checked: the
+    /// export says they may read back as their smaller side, naming the layer and its system.
+    #[test]
+    fn an_export_says_it_cant_check_a_layer_whose_system_cant_be_converted() {
+        let mut odd = Dataset::new("odd", GeometryType::Polygon, vec![]);
+        let ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+        odd.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        odd.polygon_on_left = true;
+        odd.held_in = raster::Crs::Epsg(65535);
+        assert_eq!(
+            ring_side_note(std::iter::once(&odd), "out.gpkg"),
+            [loss::Note::plain(
+                "out.gpkg: the rings of odd (EPSG:65535) may read back as their smaller side: its coordinate system can't be converted"
+            )]
+        );
+    }
+
     /// Cancel stops the scan for rings around a pole, and the export still says what it had counted, or
     /// that there may be some, which is no loss: some ask for the note after their file is written.
     #[test]
@@ -400,7 +453,7 @@ mod ring_side_tests {
         // Its smaller side is on its left: nothing changes.
         let eastward = layer([(0.0, 80.0), (90.0, 80.0), (180.0, 80.0), (-90.0, 80.0), (0.0, 80.0)]);
         let square = layer([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]);
-        let note = |ds: &Dataset| ring_side_note(std::iter::once(ds), "out.gpkg").map(|n| (n.loss, n.text));
+        let note = |ds: &Dataset| ring_side_note(std::iter::once(ds), "out.gpkg").into_iter().next().map(|n| (n.loss, n.text));
         let (loss, text) = note(&westward).unwrap();
         assert!(loss == Some(loss::LossCode::DroppedRingSide) && text.contains(": 2000 ring(s)"), "{text}");
         assert!(note(&eastward).is_none() && note(&square).is_none());
@@ -1875,15 +1928,59 @@ pub fn export_notes_holding<'a>(
 
 /// What an export says of layers whose source says their polygons lie on the left of their rings
 /// ([`Dataset::polygon_on_left`]), which no file RustGIS writes keeps: their rings that loop around
-/// a pole, read back as their smaller side. `None` where that changes no ring written. A scan
-/// stopped by Cancel says what it had counted, or, without a loss code, that there may be some: some
-/// exports ask for this once their file is written, and finish all the same.
-fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str) -> Option<loss::Note> {
+/// a pole, read back as their smaller side. Empty where that changes no ring written and nothing
+/// was left unchecked. A scan stopped by Cancel or a ring buffer it can't allocate says what it
+/// had counted, or, without a loss code, that there may be some: some exports ask for this once
+/// their file is written, and finish all the same. A layer whose system can't be converted at all
+/// can't be checked either, and is said to maybe change too.
+fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str) -> loss::Notes {
     // Vertices between looks at Cancel; a ring counts as 4096 more, so small rings add up too.
     const PACE: usize = 1 << 22;
-    let flagged: Vec<&Dataset> = layers.filter(|ds| ds.polygon_on_left && ds.geometry_type == GeometryType::Polygon).collect();
-    let (mut rings, mut names, mut work, mut cancelled) = (0usize, Vec::new(), 0usize, false);
-    for ds in &flagged {
+    // A local engineering system has no poles to go around.
+    let mut flagged: Vec<(&Dataset, Option<raster::Transformer>)> = Vec::new();
+    // Held in a system that can't be converted: their rings can't be checked.
+    let mut unconverted: Vec<(&Dataset, raster::Crs)> = Vec::new();
+    for ds in layers {
+        if !ds.polygon_on_left || ds.geometry_type != GeometryType::Polygon {
+            continue;
+        }
+        let held = ds.coord_crs();
+        if held == raster::Crs::Engineering {
+            continue;
+        }
+        match held {
+            raster::Crs::LonLat => flagged.push((ds, None)),
+            held => match held.transformer() {
+                Ok(tf) => flagged.push((ds, Some(tf))),
+                Err(_) => unconverted.push((ds, held)),
+            },
+        }
+    }
+    let (mut rings, mut names, mut work, mut cancelled, mut out_of_memory) = (0usize, Vec::new(), 0usize, false, false);
+    // Where the scan stopped before the last layer: the layers from it on weren't fully checked.
+    let mut stopped_in: Option<usize> = None;
+    // Reused from ring to ring: one longitude/latitude copy of a ring, at most.
+    let mut buf: Vec<Coord> = Vec::new();
+    for (index, (ds, from)) in flagged.iter().enumerate() {
+        // A layer held in another system is looked at in longitude/latitude, as its rings read back.
+        let changes = |buf: &mut Vec<Coord>, ring: &[Coord], hole: bool, out_of_memory: &mut bool| match from {
+            None => rustgis_geom::loop_changes_side(ring, hole),
+            Some(tf) => {
+                // Not noted: a count keeps none of the places.
+                buf.clear();
+                if buf.try_reserve(ring.len()).is_err() {
+                    *out_of_memory = true;
+                    return false;
+                }
+                ring.iter().all(|&c| match tf.to_lonlat_unnoted(c) {
+                    Some(c) => {
+                        buf.push(c);
+                        true
+                    }
+                    None => false,
+                }) && rustgis_geom::loop_changes_side(buf, hole)
+            }
+        };
         let mut changing = 0usize;
         'scan: for i in 0..ds.features.len() {
             let Some(Geometry::Polygon(polys)) = ds.features.geometry(i) else { continue };
@@ -1893,17 +1990,24 @@ fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str) -
                     work = 0;
                     if progress::check().is_err() {
                         cancelled = true;
+                        stopped_in = Some(index);
                         break 'scan;
                     }
                 }
-                changing += usize::from(rustgis_geom::loop_changes_side(ring, n > 0));
+                if changes(&mut buf, ring, n > 0, &mut out_of_memory) {
+                    changing += 1;
+                }
+                if out_of_memory {
+                    stopped_in = Some(index);
+                    break 'scan;
+                }
             }
         }
         if changing > 0 {
             rings += changing;
             names.push(ds.name.as_str());
         }
-        if cancelled {
+        if cancelled || out_of_memory {
             break;
         }
     }
@@ -1913,17 +2017,26 @@ fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str) -
             names.join(", ")
         )
     };
+    let mut notes = loss::Notes::new();
     if rings > 0 {
-        let least = if cancelled { "at least " } else { "" };
-        return Some(loss::Note::loss(
+        let least = if cancelled || out_of_memory { "at least " } else { "" };
+        notes.push(loss::Note::loss(
             loss::LossCode::DroppedRingSide,
             said(&names, &format!("{least}{rings} ring(s) going around a pole will")),
         ));
+    } else if cancelled || out_of_memory {
+        // The layers the scan didn't finish: the one it stopped in and those after it.
+        let rest: Vec<&str> = flagged[stopped_in.unwrap_or(0)..].iter().map(|(ds, _)| ds.name.as_str()).collect();
+        let why = if cancelled { "cancelled" } else { "out of memory" };
+        notes.push(loss::Note::plain(said(&rest, &format!("any rings going around a pole (not all checked: {why}) may"))));
     }
-    cancelled.then(|| {
-        let all: Vec<&str> = flagged.iter().map(|ds| ds.name.as_str()).collect();
-        loss::Note::plain(said(&all, "any rings going around a pole (not all checked: cancelled) may"))
-    })
+    if !unconverted.is_empty() {
+        let listed: Vec<String> = unconverted.iter().map(|(ds, held)| format!("{} ({})", ds.name, held.label())).collect();
+        let its =
+            if listed.len() == 1 { "its coordinate system can't be converted" } else { "their coordinate systems can't be converted" };
+        notes.push(loss::Note::plain(format!("{target}: the rings of {} may read back as their smaller side: {its}", listed.join(", "))));
+    }
+    notes
 }
 
 /// What an export in Web Mercator says of the layers it writes past 85.05° north or south, where
