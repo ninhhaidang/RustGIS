@@ -672,7 +672,8 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
     if c == from {
         return Ok(std::borrow::Cow::Borrowed(ds));
     }
-    let t = from.to(c).map_err(DataError::Format)?;
+    let t = ds.conversion_to(c).map_err(DataError::Format)?;
+    let heights = ds.heights_to(c);
     // The file as read is matched by its longitude/latitude: only a layer held in them is.
     let as_held = as_held.filter(|_| from == Crs::LonLat);
     // The file as read, in longitude/latitude as the layer reads it (converted from the file's
@@ -745,7 +746,17 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
         let held = matched.and_then(|(i, _)| raw.get(i));
         let mut row = f.to_feature();
         match held {
-            Some(h) => row.geometry = h.geometry().cloned(),
+            Some(h) => {
+                // Its heights are the layer's, given above the ellipsoid of the file's datum where they
+                // are above one.
+                if let Some(g) = f.geometry() {
+                    let refused = |e| DataError::Format(format!("feature {}: {e}", f.id()));
+                    if let Some(zm) = heights.of(g, f.zm()).map_err(refused)? {
+                        row.zm = Some(Box::new(zm));
+                    }
+                }
+                row.geometry = h.geometry().cloned();
+            }
             // Looks at Cancel without counting: the write that follows counts the features.
             None => crate::io::project_each(std::slice::from_mut(&mut row), &t, false)?,
         }

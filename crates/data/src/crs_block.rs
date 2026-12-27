@@ -5,7 +5,8 @@
 //!
 //! The horizontal system is never written here, so the block can't contradict `held_in`: a
 //! compound system (`EPSG:25832+5783`) is `held_in` with this block's vertical part. The vertical
-//! part is recorded, not applied: converting a dataset into another system leaves it as it is.
+//! part is applied by [`crate::raster::heights`]: heights change only when converted to another
+//! vertical system ([`crate::Dataset::convert_heights`]).
 //! A project with a block requires `crs-block`.
 
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,18 @@ impl CrsBlock {
     /// Whether its heights are above the ellipsoid ([`CrsBlock::ellipsoidal`]).
     pub fn is_ellipsoidal(&self) -> bool {
         self.0.vertical == Vertical::Ellipsoidal
+    }
+
+    /// Its heights in a message: the vertical system by its name.
+    pub fn label(&self) -> String {
+        match &self.0.vertical {
+            Vertical::Ellipsoidal => "heights above the ellipsoid".into(),
+            Vertical::System(map) => match map.get("name").and_then(serde_json::Value::as_str) {
+                Some(name) => name.chars().take(80).collect(),
+                None => "heights in an unnamed vertical coordinate system".into(),
+            },
+            Vertical::Unknown | Vertical::Unusable(_) => "heights in an unknown vertical coordinate system".into(),
+        }
     }
 
     /// Heights in the vertical system `projjson` gives: a PROJJSON `VerticalCRS` terrio-crs reads,

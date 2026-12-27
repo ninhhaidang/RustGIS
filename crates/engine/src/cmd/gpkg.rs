@@ -308,7 +308,8 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         // In the system the layer holds its geometry in: the table's own, longitude/latitude for
         // a layer a project saved before RustGIS kept a table's own coordinates, or another,
         // converted straight to the table's; the rows read back come in that system too.
-        let held = s.map().layer(id).ok_or("no such layer")?.dataset.coord_crs();
+        // Its heights are converted too where the two say they are in different systems.
+        let held = rustgis_data::source::edits::HeldIn::of(&s.map().layer(id).ok_or("no such layer")?.dataset);
         let saved_rows = match src.save(&edits, &fields, edit.versions.iter().map(|(key, _)| key), &edit.revision, held).map_err(err)? {
             Ok(saved) => saved,
             Err(conflicts) => {

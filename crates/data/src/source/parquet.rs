@@ -4633,12 +4633,15 @@ pub(crate) trait GroupRows: Sync {
     fn geometry(&self, i: usize) -> Option<&crate::Geometry> {
         self.row(i).and_then(crate::RowRef::geometry)
     }
-    /// The heights and measures of the vertices of row `i`'s geometry, which a conversion of it
-    /// leaves as they are, as a file whose geometries have measures only when `measures` holds
+    /// The heights and measures of the vertices of row `i`'s geometry as the file takes it.
+    fn held_zm(&self, i: usize) -> Option<&Zm> {
+        self.row(i)?.zm()
+    }
+    /// [`GroupRows::held_zm`] as a file whose geometries have measures only when `measures` holds
     /// them. The first pass over a group checks that there is one for each vertex
     /// ([`GroupRows::check_zm`]).
     fn zm(&self, i: usize, measures: bool) -> Option<Cow<'_, Zm>> {
-        let zm = self.row(i)?.zm()?;
+        let zm = self.held_zm(i)?;
         if measures || zm.m().is_none() {
             return Some(Cow::Borrowed(zm));
         }
@@ -4648,7 +4651,7 @@ pub(crate) trait GroupRows: Sync {
     /// Refuses heights or measures that aren't one for each vertex of `g`, row `i`'s geometry as
     /// written.
     fn check_zm(&self, i: usize, g: &crate::Geometry) -> Result<()> {
-        match self.row(i).and_then(|row| row.zm()) {
+        match self.held_zm(i) {
             Some(zm) if zm.vertices() != g.coord_count() => Err(DataError::Format(
                 "GeoParquet: a geometry's heights or measures aren't one for each vertex, so nothing was written".into(),
             )),

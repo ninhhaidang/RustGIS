@@ -248,6 +248,7 @@ fn held_source(s: &Session, p: &Value) -> Result<(u32, Dataset, rustgis_data::lo
     // Into Web Mercator by way of longitude/latitude, where the latitudes it can't hold are found;
     // refused across the line between a local engineering drawing and the globe (#1971).
     let steps = super::clipboard_source::operations(from, own)?;
+    let heights = src.placed_in(own, super::clipboard_source::ellipsoidal(&l.dataset));
     let mut placed = Vec::with_capacity(src.features.len());
     // Converted vertex for vertex, so a copied feature keeps its heights and measures; one that
     // didn't would be counted and said.
@@ -260,7 +261,7 @@ fn held_source(s: &Session, p: &Value) -> Result<(u32, Dataset, rustgis_data::lo
                 continue;
             };
             // Taken out, not copied: a row left out below has no shape to keep.
-            match shape.moved_by(|g| super::clipboard_source::place(g, &steps), &mut drops) {
+            match super::clipboard_source::placed(shape, &steps, &heights, &mut drops) {
                 Ok(shape) => {
                     src.features.set_shape(r, Some(shape), &mut drops);
                     placed.push(true);

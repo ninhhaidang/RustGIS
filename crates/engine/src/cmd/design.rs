@@ -2097,7 +2097,7 @@ fn replace_with_shape(s: &mut Session, id: u32, row: usize, shape: rustgis_data:
     let held = held_places(s, id, &original.into_iter().collect::<Vec<_>>(), &[shape.geometry()]);
     let mut drops = rustgis_data::ZmDrops::default();
     let dataset = &s.map().layer(id).ok_or("no such layer")?.dataset;
-    let shape = shape.moved_by(|g| dataset.edit_from_lonlat(g, &held), &mut drops)?;
+    let shape = dataset.heights_from_lonlat().moved_by(shape, |g| dataset.edit_from_lonlat(g, &held), &mut drops)?;
     replace_shape_own_given(s, id, row, shape, Given { converted: drops, source, ..Given::default() })
 }
 

@@ -405,7 +405,18 @@ fn write_chunks_as(
     };
     // From the system the source gives its features in.
     let held = src.coord_crs();
-    let t = if crs == held { None } else { Some(held.to(crs).map_err(DataError::Format)?) };
+    // Heights that can't be converted with their places refuse the export once a feature has one.
+    let (t, heights_refused) = if crs == held {
+        (None, None)
+    } else {
+        let to = held.to(crs).map_err(DataError::Format)?;
+        let rows =
+            Dataset { held_in: held, crs_block: layer.crs_block.clone(), ..Dataset::new(layer.name.clone(), layer.geometry_type, vec![]) };
+        match rows.height_conversion_of_rows(crs) {
+            Ok(heights) => (Some(to.at_heights(heights)), None),
+            Err(e) => (Some(to), Some(e)),
+        }
+    };
     // The longitude/latitude of a place, for the count of those Web Mercator can't hold.
     // Counts and an extent only, not the data written: not the missing-grid loss of the export.
     let to_lonlat = if held == Crs::LonLat { None } else { Some(held.to(Crs::LonLat).map_err(DataError::Format)?.unnoted()) };
@@ -535,6 +546,11 @@ fn write_chunks_as(
             }
             // Before the places are converted: a feature without one in `crs` loses its heights with it.
             zm_left_out = zm_left_out.saturating_add(zm_held.left_out(chunk.iter().map(Feature::as_row)));
+            if let Some(e) = &heights_refused
+                && chunk.iter().map(Feature::as_row).any(crate::has_height)
+            {
+                return Err(DataError::Format(e.clone()));
+            }
             if let Some(t) = &t {
                 // The source already counts progress. Leave out a geometry that can't be placed.
                 let (lost, placed) = project_each_leaving_out(&mut chunk, t, false)?;

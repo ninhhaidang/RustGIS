@@ -909,7 +909,7 @@ fn apply_counting(
         let lc = if native || listed == Crs::LonLat {
             lc
         } else {
-            in_lonlat = given_in_lonlat(lc, listed).map_err(error)?;
+            in_lonlat = given_in_lonlat(lc, &ol.dataset, listed).map_err(error)?;
             &in_lonlat
         };
         // Converted, a feature with a place that can't be given in longitude/latitude loses its
@@ -936,7 +936,7 @@ fn apply_counting(
         // saved project holds finite): from the layer's own system when it is changed there. One
         // with a place that can't be given there can't be kept, so it refuses the return, naming
         // the feature, and nothing changes (the command puts the project back).
-        let to_lonlat = if native { Some(listed.to(Crs::LonLat).map_err(error)?) } else { None };
+        let to_lonlat = if native { Some(to_lonlat(&ol.dataset, listed).map_err(error)?) } else { None };
         let kept_shape = |id: u64, shape: Option<Option<Shape>>| -> Result<Option<Option<Shape>>, String> {
             let Some(to) = &to_lonlat else { return Ok(shape) };
             let unplaced = || {
@@ -1111,19 +1111,37 @@ fn unplaced_touched(own: &rustgis_data::Dataset, lonlat: &rustgis_data::Dataset,
     }
 }
 
-/// `shape` converted by `to`, each vertex keeping its height and measure; `None` when one of its
-/// places can't be, or its heights couldn't stay with it (a conversion only moves vertices, so none
-/// can lose its own).
-fn converted(to: &rustgis_data::raster::Reprojection, shape: Shape) -> Option<Shape> {
-    let moved = |g: Geometry| rustgis_data::Dataset::converted_to_lonlat(to, &g).map(std::borrow::Cow::into_owned).ok_or(());
-    let mut drops = rustgis_data::ZmDrops::default();
-    shape.moved_by(moved, &mut drops).ok().filter(|_| drops.rows() == 0)
+/// What converts a layer's shapes to longitude/latitude, and their heights with them.
+type ToLonLat = (rustgis_data::raster::Reprojection, rustgis_data::raster::heights::HeightsTo);
+
+/// [`ToLonLat`] for shapes in `crs` of the layer `ds`, which says what its heights are in.
+fn to_lonlat(ds: &rustgis_data::Dataset, crs: Crs) -> Result<ToLonLat, String> {
+    use rustgis_data::raster::heights::HeightsTo;
+    let ellipsoidal = ds.crs_block.as_ref().is_some_and(rustgis_data::crs_block::CrsBlock::is_ellipsoidal);
+    // The same system at both ends leaves heights as they are.
+    let heights = HeightsTo::above_ellipsoids(if ellipsoidal { crs } else { Crs::LonLat }, Crs::LonLat);
+    Ok((crs.to(Crs::LonLat)?, heights))
 }
 
-/// `lc` with the shapes it gives put in longitude/latitude from `crs`, the system it gives them in,
-/// for a layer changed there; refused, naming the feature, when one of its places can't be.
-fn given_in_lonlat(lc: &LayerChanges, crs: Crs) -> Result<LayerChanges, String> {
-    let to = crs.to(Crs::LonLat)?;
+/// `shape` converted by `to`, each vertex keeping its measure, and its height but for one above the
+/// ellipsoid, which is above WGS 84's then; `None` when one of its
+/// places can't be, or its heights couldn't stay with it (a conversion only moves vertices, so none
+/// can lose its own).
+fn converted((to, heights): &ToLonLat, shape: Shape) -> Option<Shape> {
+    let moved = |g: Geometry| {
+        rustgis_data::Dataset::converted_to_lonlat(to, &g)
+            .map(std::borrow::Cow::into_owned)
+            .ok_or_else(|| "a place of it can't be converted".to_string())
+    };
+    let mut drops = rustgis_data::ZmDrops::default();
+    heights.moved_by(shape, moved, &mut drops).ok().filter(|_| drops.rows() == 0)
+}
+
+/// `lc` with the shapes it gives of the layer `ds` put in longitude/latitude from `crs`, the system it
+/// gives them in, for a layer changed there; refused, naming the feature, when one of its places can't
+/// be.
+fn given_in_lonlat(lc: &LayerChanges, ds: &rustgis_data::Dataset, crs: Crs) -> Result<LayerChanges, String> {
+    let to = to_lonlat(ds, crs)?;
     let convert = |given: &[Given]| -> Result<Vec<Given>, String> {
         given
             .iter()

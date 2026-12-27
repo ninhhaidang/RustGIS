@@ -37,6 +37,9 @@ pub struct Reprojection {
     /// Two conversions one after the other, through a system between ([`Crs::to_via`]); the
     /// fields above are then unused.
     through: Option<std::sync::Arc<(Reprojection, Reprojection)>>,
+    /// Converts a layer's places at their heights ([`crate::Dataset::conversion_to`]), for what
+    /// converts whole rows; [`Reprojection::point`] and what is made of it take x and y alone.
+    heights: Option<std::sync::Arc<super::heights::HeightConversion>>,
 }
 
 impl Crs {
@@ -58,7 +61,7 @@ impl Crs {
             _ => None,
         };
         let pair = direct.as_ref().and_then(|d| ConvertMark::of(d.key(), || d.label()));
-        Ok(Reprojection { source: self, target: other, unproject, project, direct, pair, through: None })
+        Ok(Reprojection { source: self, target: other, unproject, project, direct, pair, through: None, heights: None })
     }
 
     /// The conversion of coordinates in this system to `other`'s through `via`: this system's to
@@ -80,6 +83,7 @@ impl Crs {
             direct: None,
             pair: None,
             through: Some(std::sync::Arc::new((first, second))),
+            heights: None,
         })
     }
 }
@@ -88,6 +92,17 @@ impl Reprojection {
     /// The system it converts from.
     pub fn source(&self) -> Crs {
         self.source
+    }
+
+    /// This conversion, taking a row's places at their heights by `heights`, between the same two
+    /// systems.
+    pub(crate) fn at_heights(self, heights: Option<super::heights::HeightConversion>) -> Reprojection {
+        Reprojection { heights: heights.map(std::sync::Arc::new), ..self }
+    }
+
+    /// What converts a row's places at their heights, when its layer says what they are in.
+    pub(crate) fn heights(&self) -> Option<&super::heights::HeightConversion> {
+        self.heights.as_deref()
     }
 
     /// The system it converts to.

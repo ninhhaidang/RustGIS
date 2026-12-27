@@ -344,28 +344,39 @@ impl Engine {
             // it did when each geometry was converted on its own.
             // A geometry with a place that can't be given there is left out, and counted.
             let to = found.dataset.lonlat_conversion();
+            let heights = found.dataset.heights_to(rustgis_engine::data::raster::Crs::LonLat);
             let (mut unplaced, mut measured, mut high) = (0usize, 0usize, 0usize);
             for r in found.selection.iter().filter_map(|&i| found.dataset.features.row(i)) {
                 // Of the row in the layer: one left out without its geometry loses its measures too.
                 measured += rustgis_engine::data::ZmHeld::Heights.left_out([r]);
-                let g = match r.geometry() {
+                let shape = match r.geometry() {
                     Some(g) => {
                         let to = to.as_ref().map_err(|e| format!("{}: {e}", found.name))?;
-                        let g = rustgis_engine::data::Dataset::geometry_to_lonlat_by(to, g).ok().map(std::borrow::Cow::into_owned);
-                        unplaced += usize::from(g.is_none());
-                        g
+                        let place = |g| rustgis_engine::data::Dataset::geometry_to_lonlat_by(to, &g).map(std::borrow::Cow::into_owned);
+                        // Converted vertex for vertex, so its heights and measures are the copy's
+                        // too, and `drops` counts nothing: they are dropped only for another number
+                        // of vertices. Heights above the ellipsoid are above WGS 84's there.
+                        let mut drops = rustgis_engine::data::ZmDrops::default();
+                        let shape = match r.shape().filter(|_| r.zm().is_some()) {
+                            Some(shape) => {
+                                // Refused where no height can be, rather than each shape left out.
+                                if rustgis_engine::data::has_height(r) {
+                                    heights.check().map_err(|e| format!("{}: {e}", found.name))?;
+                                }
+                                heights.moved_by(shape, place, &mut drops).ok()
+                            }
+                            None => place(g.clone()).ok().map(rustgis_engine::data::Shape::flat),
+                        };
+                        unplaced += usize::from(shape.is_none());
+                        shape
                     }
                     None => None,
                 };
                 let at = ds.features.len();
-                let shape = r.zm().and_then(|_| r.shape());
-                ds.push(g, r.values().map(|v| v.to_value()).collect());
-                // Converted vertex for vertex, so its heights and measures are the copy's too, and
-                // `drops` counts nothing: they are dropped only for another number of vertices.
-                if let (Some(shape), Some(g)) = (shape, ds.features.geometry(at).cloned()) {
+                ds.push(None, r.values().map(|v| v.to_value()).collect());
+                if let Some(shape) = shape {
                     high += usize::from(rustgis_engine::data::has_height(r));
-                    let mut drops = rustgis_engine::data::ZmDrops::default();
-                    ds.features.set_shape(at, Some(shape.moved(g, &mut drops)), &mut drops);
+                    ds.features.set_shape(at, Some(shape), &mut rustgis_engine::data::ZmDrops::default());
                 }
             }
             let text = rustgis_engine::data::io::to_geojson(&ds).to_string();

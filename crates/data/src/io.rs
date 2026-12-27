@@ -551,7 +551,7 @@ pub fn project(ds: &Dataset, crs: Crs) -> Result<Dataset> {
     }
     ds.engineering_line(crs).map_err(DataError::Format)?;
     let mut out = ds.clone();
-    let to = from.to(crs).map_err(DataError::Format)?;
+    let to = ds.conversion_to(crs).map_err(DataError::Format)?;
     out.features.with_geometry_rows(|rows| project_features(rows, &to))?;
     out.held_in = crs;
     Ok(out)
@@ -581,7 +581,7 @@ fn project_leaving_out_placed(ds: &Dataset, crs: Crs) -> Result<(Dataset, usize,
     // A local engineering drawing is written only in its own metres (#1971).
     ds.engineering_line(crs).map_err(DataError::Format)?;
     let mut out = ds.clone();
-    let to = from.to(crs).map_err(DataError::Format)?;
+    let to = ds.conversion_to(crs).map_err(DataError::Format)?;
     crate::progress::begin(out.features.len());
     let (unplaced, placed) = out.features.with_geometry_rows(|rows| project_each_leaving_out(rows, &to, true))?;
     out.held_in = crs;
@@ -707,7 +707,8 @@ impl<'a> Placing<'a> {
         let size = |i: usize, g: Option<&Geometry>| row(i).map_or(0, |r| group_row_bytes(r, g, &text, width));
         let held = |i: usize| size(i, row(i).and_then(|r| r.geometry()));
         let mut group = Vec::with_capacity(WRITE_GROUP_ROWS.min(len));
-        // The converted geometry of the rows from `start` on, ahead of the cut.
+        // The converted geometry of the rows from `start` on, with their heights and measures when
+        // they change with it, ahead of the cut.
         let mut ahead = std::collections::VecDeque::new();
         let mut start = 0;
         while start < len {
@@ -716,7 +717,7 @@ impl<'a> Placing<'a> {
                 None => group_end(start, len, held),
                 Some(to) => loop {
                     let known = start + ahead.len();
-                    let end = group_end(start, known, |i| size(i, ahead.get(i - start).and_then(Option::as_ref)));
+                    let end = group_end(start, known, |i| size(i, ahead.get(i - start).and_then(|(g, _): &Placed| g.as_ref())));
                     if end < known || known == len || end - start == WRITE_GROUP_ROWS {
                         break end;
                     }
@@ -726,12 +727,17 @@ impl<'a> Placing<'a> {
                         .map(|i| {
                             row(i).map_or_else(
                                 || crate::Feature::new(0, None, Vec::new()),
-                                |r| crate::Feature::new(r.id(), r.geometry().cloned(), Vec::new()),
+                                |r| {
+                                    let mut f = crate::Feature::new(r.id(), r.geometry().cloned(), Vec::new());
+                                    f.zm = r.zm().filter(|_| to.heights().is_some()).cloned().map(Box::new);
+                                    f
+                                },
                             )
                         })
                         .collect();
                     self.convert(&mut run, to)?;
-                    ahead.extend(run.into_iter().map(|f| f.into_parts().1));
+                    let moves = to.heights().is_some_and(crate::raster::heights::HeightConversion::moves_heights);
+                    ahead.extend(run.into_iter().map(|f| (f.geometry, f.zm.filter(|_| moves).map(|zm| *zm))));
                 },
             };
             group.clear();
@@ -742,7 +748,7 @@ impl<'a> Placing<'a> {
                 None => None,
             };
             start = end;
-            add(&LayerRows { rows: &group, geometry: converted })?;
+            add(&LayerRows { rows: &group, placed: converted })?;
         }
         Ok(())
     }
@@ -750,28 +756,31 @@ impl<'a> Placing<'a> {
     /// `g`, the geometry of feature `id`, converted as [`project`] converts it (or, `leaving_out`,
     /// [`project_leaving_out`]): as it is when nothing is to be converted, and with `leaving_out`
     /// `None` when a place of it has none in the target, which the second value says. `placed`
-    /// takes in the places converted, as [`project_each_leaving_out`] says. Counts nothing: the
-    /// caller counts what is left out, once.
+    /// takes in the places converted, as [`project_each_leaving_out`] says. The last value is its
+    /// heights and measures where they change with it, else `None`. Counts nothing: the caller
+    /// counts what is left out, once.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn place<'g>(
         &self,
         id: u64,
         g: Option<&'g Geometry>,
+        zm: Option<&Zm>,
         placed: &mut rustgis_geom::Extent,
-    ) -> Result<(Option<std::borrow::Cow<'g, Geometry>>, bool)> {
+    ) -> Result<(Option<std::borrow::Cow<'g, Geometry>>, bool, Option<Zm>)> {
         use std::borrow::Cow;
-        let (Some(g), Some(to)) = (g, self.to) else { return Ok((g.map(Cow::Borrowed), false)) };
+        let (Some(g), Some(to)) = (g, self.to) else { return Ok((g.map(Cow::Borrowed), false, None)) };
         if !self.leaving_out {
-            let Some(p) = to.whole_geometry(g) else {
+            let Some((p, moved)) = place_whole(g, zm, to) else {
                 return Err(DataError::Format(format!("feature {id} can't be placed in {}", to.target().label())));
             };
-            return Ok((Some(Cow::Owned(p)), false));
+            return Ok((Some(Cow::Owned(p)), false, moved));
         }
         if to.is_identity() {
-            return Ok((Some(Cow::Borrowed(g)), false));
+            return Ok((Some(Cow::Borrowed(g)), false, None));
         }
         let mut g = g.clone();
-        if project_geometry(&mut g, to, placed) { Ok((None, true)) } else { Ok((Some(Cow::Owned(g)), false)) }
+        let (lost, moved) = project_shape(&mut g, zm, to, placed);
+        if lost { Ok((None, true, None)) } else { Ok((Some(Cow::Owned(g)), false, moved)) }
     }
 
     /// Whether the rows are converted.
@@ -802,7 +811,7 @@ impl<'a> Placing<'a> {
             went += 1;
             let Some(g) = row.geometry() else { continue };
             let mut placed = rustgis_geom::Extent::EMPTY;
-            project_geometry(&mut g.clone(), to, &mut placed);
+            project_shape(&mut g.clone(), row.zm(), to, &mut placed);
             if !placed.is_empty() {
                 break;
             }
@@ -830,12 +839,15 @@ impl<'a> Placing<'a> {
 }
 
 /// Rows of a layer in memory as a GeoParquet row group is encoded from them: read where the layer
-/// keeps them, with their geometry converted for the file when it is (`geometry`, one a row; none
+/// keeps them, with their geometry converted for the file when it is (`placed`, one a row; none
 /// at all for a pass without geometry).
 pub(crate) struct LayerRows<'a> {
     rows: &'a [crate::RowRef<'a>],
-    geometry: Option<Vec<Option<Geometry>>>,
+    placed: Option<Vec<Placed>>,
 }
+
+/// A row's converted geometry, and its heights and measures when they change with it.
+type Placed = (Option<Geometry>, Option<Zm>);
 
 impl crate::source::parquet::GroupRows for LayerRows<'_> {
     fn len(&self) -> usize {
@@ -847,10 +859,15 @@ impl crate::source::parquet::GroupRows for LayerRows<'_> {
     }
 
     fn geometry(&self, i: usize) -> Option<&Geometry> {
-        match &self.geometry {
-            Some(converted) => converted.get(i).and_then(Option::as_ref),
+        match &self.placed {
+            Some(converted) => converted.get(i).and_then(|(g, _)| g.as_ref()),
             None => self.rows.get(i).and_then(|row| row.geometry()),
         }
+    }
+
+    fn held_zm(&self, i: usize) -> Option<&Zm> {
+        let moved = self.placed.as_ref().and_then(|placed| placed.get(i)?.1.as_ref());
+        moved.or_else(|| self.rows.get(i)?.zm())
     }
 }
 
@@ -1000,22 +1017,44 @@ fn project_pieces_leaving_out(
 /// place converted, as [`project_each_leaving_out`] says.
 fn leave_out_unplaced(f: &mut crate::Feature, to: &crate::raster::Reprojection, placed: &mut rustgis_geom::Extent) -> bool {
     let Some(g) = f.geometry.as_mut() else { return false };
-    let lost = project_geometry(g, to, placed);
+    let (lost, zm) = project_shape(g, f.zm.as_deref(), to, placed);
     if lost {
         f.geometry = None;
+    } else if let Some(zm) = zm {
+        f.zm = Some(Box::new(zm));
     }
     lost
 }
 
-/// Converts `g` with `to` as [`leave_out_unplaced`] does, returning whether a place of it has none
-/// in the target, when `g` is to be left out.
-fn project_geometry(g: &mut Geometry, to: &crate::raster::Reprojection, placed: &mut rustgis_geom::Extent) -> bool {
+/// Converts `g`, with the heights and measures `zm`, with `to` as [`leave_out_unplaced`] does,
+/// returning whether a place of it has none in the target, when `g` is to be left out, and its
+/// heights and measures when they change with it (above the ellipsoid of another datum).
+fn project_shape(
+    g: &mut Geometry,
+    zm: Option<&Zm>,
+    to: &crate::raster::Reprojection,
+    placed: &mut rustgis_geom::Extent,
+) -> (bool, Option<Zm>) {
     if to.is_identity() {
-        return false;
+        return (false, None);
     }
+    let at = to.heights().zip(zm.and_then(Zm::z));
+    let mut heights = Vec::with_capacity(at.filter(|(to, _)| to.moves_heights()).map_or(0, |(_, z)| z.len()));
+    let mut vertex = 0usize;
     let mut lost = false;
     g.for_each_coord_mut(|c| {
-        let p = to.point(*c);
+        let p = match at {
+            Some((to, z)) => {
+                let z = z.get(vertex).copied().unwrap_or(f64::NAN);
+                vertex += 1;
+                let p = to.point(*c, z).ok();
+                if to.moves_heights() {
+                    heights.push(p.map_or(z, |(_, z)| z));
+                }
+                p.map(|(p, _)| p)
+            }
+            None => to.point(*c),
+        };
         if let Some(p) = p {
             placed.expand(p);
         }
@@ -1027,7 +1066,8 @@ fn project_geometry(g: &mut Geometry, to: &crate::raster::Reprojection, placed: 
             lost |= !c.is_finite();
         }
     });
-    lost
+    let moved = at.filter(|(to, _)| to.moves_heights() && !lost).and(zm).and_then(|zm| zm.with_heights(heights));
+    (lost, moved)
 }
 
 /// What an export to `target` says of the `n` features of `layer` with a place `crs` can't hold
@@ -1041,6 +1081,20 @@ pub fn unplaced_export_note(target: &str, layer: &str, n: usize, crs: Crs) -> Op
     .map(|t| crate::loss::Note::loss(crate::loss::LossCode::DroppedGeometry, t))
 }
 
+/// `g`, with the heights and measures `zm`, converted with `to`, and those when they change with it
+/// ([`project_shape`]); `None` when a place of it, a missing one included, has none in the target.
+fn place_whole(g: &Geometry, zm: Option<&Zm>, to: &crate::raster::Reprojection) -> Option<(Geometry, Option<Zm>)> {
+    if to.heights().is_none() || zm.and_then(Zm::z).is_none() {
+        return to.whole_geometry(g).map(|g| (g, None));
+    }
+    let mut g = g.clone();
+    let mut placed = rustgis_geom::Extent::EMPTY;
+    let (lost, moved) = project_shape(&mut g, zm, to, &mut placed);
+    let mut whole = !lost;
+    g.for_each_coord(|c| whole &= c.is_finite());
+    whole.then_some((g, moved))
+}
+
 /// [`project_features`] without a step of its own: it counts each feature in the step under way
 /// when `count` is set, and otherwise only stops once the run is cancelled.
 pub(crate) fn project_each(features: &mut [crate::Feature], to: &crate::raster::Reprojection, count: bool) -> Result<()> {
@@ -1051,10 +1105,12 @@ pub(crate) fn project_each(features: &mut [crate::Feature], to: &crate::raster::
             crate::progress::check()?;
         }
         if let Some(g) = f.geometry.take() {
-            let Some(p) = to.whole_geometry(&g) else {
-                return Err(DataError::Format(format!("feature {} can't be placed in {}", f.id, to.target().label())));
-            };
-            f.geometry = Some(p);
+            let refused = || DataError::Format(format!("feature {} can't be placed in {}", f.id, to.target().label()));
+            let (g, moved) = place_whole(&g, f.zm.as_deref(), to).ok_or_else(refused)?;
+            f.geometry = Some(g);
+            if let Some(zm) = moved {
+                f.zm = Some(Box::new(zm));
+            }
         }
     }
     Ok(())
@@ -1190,7 +1246,7 @@ pub fn write_bytes_noted_within(
     ds.engineering_line(crs).map_err(DataError::Format)?;
     if limit.bounded() {
         if let Some(ByteWriter::Text(writer)) = write_spec(&ext).map(|write| write.bytes) {
-            let to = ds.coord_crs().to(crs).map_err(DataError::Format)?;
+            let to = ds.conversion_to(crs).map_err(DataError::Format)?;
             // A layer of no features never looks at Cancel as it is written.
             crate::progress::check()?;
             let tally = Cell::default();
@@ -1311,11 +1367,18 @@ pub(crate) struct Row<'a> {
     pub(crate) geometry: Option<Cow<'a, Geometry>>,
     /// The row its values are read from.
     pub(crate) row: crate::RowRef<'a>,
+    /// Its heights and measures where the conversion changes them, else those of `row`.
+    moved: Option<Zm>,
 }
 
 impl<'a> Row<'a> {
     pub(crate) fn held(f: crate::RowRef<'a>) -> Self {
-        Row { id: f.id(), geometry: f.geometry().map(Cow::Borrowed), row: f }
+        Row { id: f.id(), geometry: f.geometry().map(Cow::Borrowed), row: f, moved: None }
+    }
+
+    /// The heights and measures of its vertices.
+    pub(crate) fn zm(&self) -> Option<&Zm> {
+        self.moved.as_ref().or(self.row.zm())
     }
 
     /// Its value in field `field`, or Null where it has none.
@@ -1335,6 +1398,8 @@ impl<'a> Row<'a> {
 pub(crate) struct Walk<'a> {
     features: &'a crate::Features,
     convert: Option<(&'a crate::raster::Reprojection, Convert)>,
+    /// What the conversion to longitude/latitude does to heights (an export's takes them itself).
+    heights: Option<&'a crate::raster::heights::HeightsTo>,
 }
 
 /// Which conversion a walk makes: that of the copy it stands in for, so both leave out the same.
@@ -1367,17 +1432,18 @@ impl Default for Tally {
 
 impl<'a> Walk<'a> {
     pub(crate) fn held(ds: &'a Dataset) -> Self {
-        Walk { features: &ds.features, convert: None }
+        Walk { features: &ds.features, convert: None, heights: None }
     }
 
     /// Converted by `to` as an export in another system is.
     fn for_export(ds: &'a Dataset, to: &'a crate::raster::Reprojection) -> Self {
-        Walk { features: &ds.features, convert: (!to.is_identity()).then_some((to, Convert::Export)) }
+        Walk { features: &ds.features, convert: (!to.is_identity()).then_some((to, Convert::Export)), heights: None }
     }
 
-    /// Converted by `to`, its [`Dataset::lonlat_conversion`], as its copy in longitude/latitude is.
-    fn in_lonlat(ds: &'a Dataset, to: &'a crate::raster::Reprojection) -> Self {
-        Walk { features: &ds.features, convert: (!to.is_identity()).then_some((to, Convert::LonLat)) }
+    /// Converted by `to`, its [`Dataset::lonlat_conversion`], and `heights`, its
+    /// [`Dataset::heights_to`] there, as its copy in longitude/latitude is.
+    fn in_lonlat(ds: &'a Dataset, to: &'a crate::raster::Reprojection, heights: &'a crate::raster::heights::HeightsTo) -> Self {
+        Walk { features: &ds.features, convert: (!to.is_identity()).then_some((to, Convert::LonLat)), heights: Some(heights) }
     }
 
     /// Each feature's row in turn, counted in `tally` when there is one. Only a converted one's
@@ -1385,14 +1451,24 @@ impl<'a> Walk<'a> {
     pub(crate) fn rows(self, tally: Option<&'a Cell<Tally>>) -> impl Iterator<Item = Row<'a>> {
         self.features.rows().map(move |f| {
             let mut placed = rustgis_geom::Extent::EMPTY;
+            let mut moved = None;
             let geometry = match (f.geometry(), self.convert) {
                 (None, _) => None,
                 (Some(g), None) => Some(Cow::Borrowed(g)),
                 (Some(g), Some((to, Convert::Export))) => {
                     let mut g = g.clone();
-                    (!project_geometry(&mut g, to, &mut placed)).then_some(Cow::Owned(g))
+                    let (lost, zm) = project_shape(&mut g, f.zm(), to, &mut placed);
+                    moved = zm;
+                    (!lost).then_some(Cow::Owned(g))
                 }
-                (Some(g), Some((to, Convert::LonLat))) => crate::lonlat_or_left_out(g, to).map(Cow::Owned),
+                (Some(g), Some((to, Convert::LonLat))) => match self.heights.map_or(Ok(None), |heights| heights.of(g, f.zm())) {
+                    Ok(zm) => {
+                        moved = zm;
+                        crate::lonlat_or_left_out(g, to).map(Cow::Owned)
+                    }
+                    // Left out as a place that can't be converted is.
+                    Err(_) => None,
+                },
             };
             if let Some(tally) = tally {
                 let mut t = tally.get();
@@ -1402,7 +1478,7 @@ impl<'a> Walk<'a> {
                 t.placed = t.placed.union(&placed);
                 tally.set(t);
             }
-            Row { id: f.id(), geometry, row: f }
+            Row { id: f.id(), geometry, row: f, moved }
         })
     }
 }
@@ -1445,10 +1521,11 @@ pub struct LonLatText {
 /// copy is never held.
 pub fn text_bytes_in_lonlat_within(ds: &Dataset, format: &str, name_field: Option<usize>, limit: &Limit) -> Result<LonLatText> {
     let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
+    let heights = ds.heights_to(Crs::LonLat).checked().map_err(DataError::of_conversion)?;
     crate::progress::check()?;
     let tally = Cell::default();
     let mut out = limit.buffer();
-    let input = TextInput { ds, walk: Walk::in_lonlat(ds, &to), tally: &tally, name_field, crs: Crs::LonLat };
+    let input = TextInput { ds, walk: Walk::in_lonlat(ds, &to, &heights), tally: &tally, name_field, crs: Crs::LonLat };
     let made = text_format(format).write(input, &mut out);
     let Tally { unplaced, without_geometry, gpx_left_out, .. } = tally.get();
     limit.whole(made.map(|_| LonLatText { bytes: out.into_inner(), unplaced, without_geometry, gpx_left_out }))
@@ -1680,7 +1757,7 @@ fn write_path_as(
     } else if fed.is_some() || in_writer {
         // A local engineering drawing is written only in its own metres (#1971).
         ds.engineering_line(crs).map_err(DataError::Format)?;
-        to = ds.coord_crs().to(crs).map_err(DataError::Format)?;
+        to = ds.conversion_to(crs).map_err(DataError::Format)?;
         placing = Some(Placing::converting(&to, leaving_out));
         ds
     } else {
@@ -5264,9 +5341,10 @@ pub fn write_geojson_items_in_lonlat(ds: &Dataset, out: &mut (impl std::io::Writ
 
 fn geojson_in_lonlat(ds: &Dataset, items: bool, out: &mut (impl std::io::Write + ?Sized)) -> Result<usize> {
     let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
+    let heights = ds.heights_to(Crs::LonLat).checked().map_err(DataError::of_conversion)?;
     crate::progress::check()?;
     let tally = Cell::default();
-    write_geojson_of(ds, Walk::in_lonlat(ds, &to).rows(Some(&tally)), items, None, out)?;
+    write_geojson_of(ds, Walk::in_lonlat(ds, &to, &heights).rows(Some(&tally)), items, None, out)?;
     Ok(tally.get().unplaced)
 }
 
@@ -5335,7 +5413,7 @@ impl Serialize for GeoJsonFeature<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         let f = self.row;
         let mut object = s.serialize_map(Some(4))?;
-        object.serialize_entry("geometry", &f.geometry.as_deref().map(|g| GeoJsonGeometry(g, f.row.zm().and_then(Zm::z))))?;
+        object.serialize_entry("geometry", &f.geometry.as_deref().map(|g| GeoJsonGeometry(g, f.zm().and_then(Zm::z))))?;
         object.serialize_entry("id", &f.id)?;
         object.serialize_entry("properties", &Properties { names: self.names, row: f })?;
         object.serialize_entry("type", "Feature")?;
@@ -12145,7 +12223,8 @@ fn csv_notes(losses: &CsvLosses, fields: &[Field], target: &str, crs: Crs) -> Ve
 fn csv_losses_in_lonlat(ds: &Dataset, to: &crate::raster::Reprojection) -> Result<(CsvLosses, usize)> {
     let mut losses = CsvLosses::none_yet(ds.geometry_type, &ds.fields);
     let tally = Cell::default();
-    for feature in Walk::in_lonlat(ds, to).rows(Some(&tally)) {
+    let heights = ds.heights_to(Crs::LonLat).checked().map_err(DataError::of_conversion)?;
+    for feature in Walk::in_lonlat(ds, to, &heights).rows(Some(&tally)) {
         crate::progress::check()?;
         losses.count(&feature, ds.geometry_type, &Some);
     }
@@ -12181,6 +12260,7 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
     let Some(to) = to.filter(|to| !to.is_identity()) else {
         return Ok(TextLosses::of(ds.features.rows(), &ds.fields, ds.geometry_type, ext, name_field));
     };
+    let heights = ds.heights_to(Crs::LonLat);
     let mut losses = TextLosses::default();
     // Converted a run at a time, on several threads where that pays; only their geometry is.
     let mut rows = ds.features.rows().peekable();
@@ -12200,7 +12280,11 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
         }
         let mut placed: Vec<crate::Feature> = run.iter().map(|f| crate::Feature::new(f.id(), f.geometry().cloned(), Vec::new())).collect();
         project_each_leaving_out(&mut placed, &to, false)?;
-        let rows = run.iter().zip(placed).map(|(f, p)| Row { id: f.id(), geometry: p.geometry.map(Cow::Owned), row: *f });
+        let rows = run.iter().zip(placed).map(|(f, p)| {
+            // Written without its geometry too where a height of it can't be given there.
+            let geometry = p.geometry.filter(|_| f.geometry().is_some_and(|g| heights.of(g, f.zm()).is_ok()));
+            Row { id: f.id(), geometry: geometry.map(Cow::Owned), row: *f, moved: None }
+        });
         losses += TextLosses::of_rows(rows, &ds.fields, ds.geometry_type, ext, name_field);
     }
     Ok(losses)

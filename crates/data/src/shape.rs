@@ -196,6 +196,16 @@ impl Zm {
         }
     }
 
+    /// These with the heights `z` in place of their own, for the same geometry; `None` when they
+    /// have none, `z` is of another length, or a height is infinite.
+    pub(crate) fn with_heights(&self, z: Vec<f64>) -> Option<Zm> {
+        if z.len() != self.z()?.len() {
+            return None;
+        }
+        let zm = Zm::new(Some(z), self.m().map(<[f64]>::to_vec)).ok()?;
+        Some(Zm { of: self.of, ..zm })
+    }
+
     /// These without a list whose every value is missing (NaN), which reads back as none; `None`
     /// when neither has any.
     #[cfg(not(target_arch = "wasm32"))]

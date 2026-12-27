@@ -290,8 +290,9 @@ fn an_export_says_the_vertical_system_it_leaves_out() {
     assert_eq!(written(&of(None, navd88), rd_nap, ZmHeld::Both), None);
 }
 
-/// Heights recorded as above the ellipsoid of the layer's own datum are those of EPSG:4979, and of
-/// GeoJSON, where that is WGS 84; on another datum, or written where nothing says so, they are said.
+/// Heights recorded as above the ellipsoid of the layer's own datum are written above that of the
+/// target's: those EPSG:4979 and GeoJSON say, whatever the layer's datum. Written where nothing says
+/// so, they are said.
 #[test]
 fn an_export_says_heights_above_the_layers_own_ellipsoid() {
     let written = |held_in: Crs, crs: Crs, held: ZmHeld| {
@@ -311,18 +312,16 @@ fn an_export_says_heights_above_the_layers_own_ellipsoid() {
         let said = written(held_in, Crs::LonLat, ZmHeld::Both).unwrap();
         assert!(said.contains("(heights above the ellipsoid of EPSG:4979) isn't written"), "{said}");
     }
-    // ETRS89 in UTM 32N and in geographic 3D (EPSG:4937): unchanged when exported to EPSG:4937,
-    // not when exported to geocentric ETRS89 (EPSG:4936) or to WGS 84 (EPSG:4979).
+    // ETRS89 in UTM 32N and in geographic 3D (EPSG:4937): what EPSG:4937 says, and converted to
+    // WGS 84's, what EPSG:4979 and GeoJSON say; not what geocentric ETRS89 (EPSG:4936) does.
     let (etrs89, etrs89_3d, etrs89_geocent) = (Crs::Epsg(25832), Crs::Epsg(4937), Crs::Epsg(4936));
     for held_in in [etrs89, etrs89_3d] {
-        assert_eq!(written(held_in, etrs89_3d, ZmHeld::Both), None);
+        for (crs, held) in [(etrs89_3d, ZmHeld::Both), (wgs84_3d, ZmHeld::Both), (Crs::LonLat, ZmHeld::Heights)] {
+            assert_eq!(written(held_in, crs, held), None);
+        }
         let said = written(held_in, etrs89_geocent, ZmHeld::Both).unwrap();
         assert!(said.contains("is heights above the ellipsoid of its own datum, and the one of EPSG:4936"), "{said}");
     }
-    for (crs, held) in [(Crs::LonLat, ZmHeld::Heights), (etrs89, ZmHeld::Both)] {
-        let said = written(etrs89, crs, held).unwrap();
-        assert!(said.contains("(heights above the ellipsoid of its own datum) isn't written"), "{said}");
-    }
-    let said = written(etrs89, wgs84_3d, ZmHeld::Both).unwrap();
-    assert!(said.contains("is heights above the ellipsoid of its own datum, and the one of EPSG:4979"), "{said}");
+    let said = written(etrs89, etrs89, ZmHeld::Both).unwrap();
+    assert!(said.contains("(heights above the ellipsoid of its own datum) isn't written"), "{said}");
 }

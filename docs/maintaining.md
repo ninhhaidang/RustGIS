@@ -972,8 +972,9 @@ A layer or table may also record the vertical coordinate system of its heights i
 `VerticalCRS`, `{"vertical": "unknown"}` when it has heights in a system the file didn't give, or
 `{"vertical": "ellipsoidal"}` for heights above the ellipsoid of the layer's own datum, which a
 release from before that word takes as unknown and keeps.
-Its horizontal system is `held_in`, so the two can't disagree. The block is recorded, not applied:
-converting the layer into another system leaves it as it is. Projects, map files and layer files
+Its horizontal system is `held_in`, so the two can't disagree. Converting the layer into another
+horizontal system leaves the block as it is, and the heights too, but for ellipsoidal ones: they are
+above the ellipsoid of the new system's datum then. Projects, map files and layer files
 with one require `crs-block`, a window onto a streamed source too. A vertical system this version
 can't use, or any other word, is taken as unknown, said once as the file is read
 (`assumed.vertical-crs`), and saved again unchanged. Reading a file with heights records it

@@ -1313,9 +1313,9 @@ pub struct Dataset {
     pub held_in: raster::Crs,
     /// The vertical coordinate system of its heights, that they are above the ellipsoid of the
     /// datum of [`Dataset::held_in`], or that it has heights in a system the file didn't give
-    /// ([`crs_block::CrsBlock`]): recorded, not applied. Its horizontal system is
-    /// [`Dataset::held_in`]. Saved as `crs_block`, for a window onto a source too (which a source
-    /// read again doesn't give back), and requires `crs-block`.
+    /// ([`crs_block::CrsBlock`]). Changed with the heights by [`Dataset::convert_heights`]. Its
+    /// horizontal system is [`Dataset::held_in`]. Saved as `crs_block`, for a window onto a source too
+    /// (which a source read again doesn't give back), and requires `crs-block`.
     #[serde(default)]
     pub crs_block: Option<crs_block::CrsBlock>,
     /// The system of the map it is shown on, when that map draws it straight into its own system
@@ -1514,10 +1514,13 @@ impl Dataset {
     }
 
     /// Converts its geometry into `crs` and holds it there ([`Dataset::held_in`]); a missing
-    /// coordinate (NaN, infinite) stays as it is. Refused, naming the first feature, when its
-    /// system can't be converted to `crs` or one of its places can't be held there (in Web
-    /// Mercator, one past 85.05°, which it would hold at 85.05°); and for a window onto a source
-    /// read in place, whose rows are read again in longitude/latitude. Nothing changes then.
+    /// coordinate (NaN, infinite) stays as it is. Its heights in a vertical system keep
+    /// their numbers, and those above the ellipsoid are above the ellipsoid of `crs`'s datum then;
+    /// a datum shift takes each place at a height it says the system of ([`Dataset::crs_block`]).
+    /// Refused, naming the first feature, when its system can't be converted to `crs` or one of its
+    /// places can't be held there (in Web Mercator, one past 85.05°, which it would hold at 85.05°); and
+    /// for a window onto a source read in place, whose rows are read again in longitude/latitude.
+    /// Nothing changes then.
     pub fn hold_in(&mut self, crs: raster::Crs) -> std::result::Result<(), String> {
         if self.windowed && crs != self.held_in {
             return Err(format!("{}: a layer read in place is held as its source is read", self.name));
@@ -1529,7 +1532,7 @@ impl Dataset {
             self.held_in = crs;
             return Ok(());
         }
-        let to = self.held_in.to(crs)?;
+        let to = self.conversion_to(crs)?;
         if !to.is_identity() {
             let lonlat = self.lonlat_conversion()?;
             let past = |g: &Geometry| {
@@ -1539,6 +1542,7 @@ impl Dataset {
                 }
                 past
             };
+            let (at_heights, heights_move) = (to.heights(), self.heights_move_to(crs));
             let held = |g: &Geometry| (!past(g)).then(|| convert_keeping_missing(&to, g, &HeldPlaces::default())).flatten();
             // Each place is converted once, and what goes in is what was checked (a second pass
             // could convert otherwise, as grids arriving meanwhile change the operations): the
@@ -1546,12 +1550,24 @@ impl Dataset {
             // or a Cancel changes nothing. Only geometry is kept twice meanwhile, never the
             // attributes, and rows no one else holds aren't copied.
             let mut converted = Vec::with_capacity(self.features.len());
+            // The heights that change with it, by their row: none but above another ellipsoid.
+            let mut moved = Vec::new();
             for (i, f) in self.features.rows().enumerate() {
                 stop_when_asked(i)?;
                 converted.push(match f.geometry() {
                     Some(g) => {
-                        Some(held(g).ok_or_else(|| {
-                            format!("{}: feature {} has a place that can't be held in {}", self.name, f.id(), crs.label())
+                        let placed = match at_heights.zip(f.zm()).and_then(|(to, zm)| Some((to, zm, zm.z()?))) {
+                            Some((to, zm, z)) if !past(g) => to.geometry(g, z).ok().and_then(|(g, z)| {
+                                if heights_move {
+                                    moved.push((i, zm.with_heights(z)?));
+                                }
+                                Some(g)
+                            }),
+                            _ => held(g),
+                        };
+                        Some(placed.ok_or_else(|| {
+                            let what = if heights_move { "place or a height" } else { "place" };
+                            format!("{}: feature {} has a {what} that can't be held in {}", self.name, f.id(), crs.label())
                         })?)
                     }
                     None => None,
@@ -1559,8 +1575,13 @@ impl Dataset {
             }
             let mut converted = converted.into_iter();
             self.features.with_geometry_rows(|rows| {
-                for f in rows {
+                for f in rows.iter_mut() {
                     f.geometry = converted.next().flatten();
+                }
+                for (i, zm) in moved {
+                    if let Some(f) = rows.get_mut(i) {
+                        f.zm = Some(Box::new(zm));
+                    }
                 }
             });
         }
@@ -1976,9 +1997,9 @@ impl HeightsIn {
         })
     }
 
-    /// Above the ellipsoid of the datum of `held`: the one of EPSG:4979 where that is WGS 84.
-    fn above_ellipsoid_of(held: raster::Crs) -> Self {
-        match held.geographic_code() {
+    /// Above the ellipsoid of the datum of `crs`: the one of EPSG:4979 where that is WGS 84.
+    fn above_ellipsoid_of(crs: raster::Crs) -> Self {
+        match crs.geographic_code() {
             Some(4326) => HeightsIn::Ellipsoid(4979),
             datum => HeightsIn::OwnEllipsoid(datum),
         }
@@ -2012,11 +2033,12 @@ impl HeightsIn {
 }
 
 /// What writing `n` features of `layer` with heights to `target`, in `crs`, says of their vertical
-/// system. No height is converted. A format that can hold a vertical system (`held`) is written with
-/// the layer's own beside `crs`, so nothing is lost. It is lost, and said, in GeoJSON and in a system
-/// it can't be written beside, unless `crs` gives the same. Where `crs` gives another, or the layer
-/// doesn't know its own, the heights written aren't in the one the file names. `None` without
-/// heights written, and where neither says anything of them.
+/// system. Heights in a vertical system aren't converted; those above the ellipsoid are above that
+/// of `crs`'s datum by then ([`Dataset::heights_to`]). A format that can hold a vertical system (`held`)
+/// is written with the layer's own beside `crs`, so nothing is lost. It is lost, and said, in GeoJSON
+/// and in a system it can't be written beside, unless `crs` gives the same. Where `crs` gives another,
+/// or the layer doesn't know its own, the heights written aren't in the one the file names. `None`
+/// without heights written, and where neither says anything of them.
 pub fn vertical_left_out_of(layer: &Dataset, n: usize, target: &str, crs: raster::Crs, held: ZmHeld) -> Option<loss::Note> {
     match held {
         ZmHeld::Neither => None,
@@ -2049,7 +2071,7 @@ fn vertical_lost(layer: &Dataset, n: usize, target: &str, crs: raster::Crs, plac
     }
     let own = match &layer.crs_block {
         Some(block) if *block == crs_block::CrsBlock::unknown() => None,
-        Some(block) if block.is_ellipsoidal() => Some(HeightsIn::above_ellipsoid_of(layer.held_in)),
+        Some(block) if block.is_ellipsoidal() => Some(HeightsIn::above_ellipsoid_of(crs)),
         Some(block) => Some(HeightsIn::System(block.clone())),
         None => HeightsIn::of_epsg(u32::from(layer.crs.unwrap_or(layer.held_in).epsg())),
     };
@@ -3131,7 +3153,9 @@ impl Dataset {
 
     /// The dataset in longitude/latitude, the space most analysis tools work in: borrowed while its
     /// coordinates are longitude/latitude ([`Dataset::coord_crs`]); otherwise a copy with every
-    /// geometry converted, missing coordinates kept. Refused, naming the first feature that can't
+    /// geometry converted, missing coordinates kept. Its x and y are those without heights, as edits
+    /// are written back by them ([`HeldPlaces`]); heights above the ellipsoid are above WGS 84's
+    /// then, the others as they are. Refused, naming the first feature that can't
     /// be, when one of its places can't be converted. The copy is held in longitude/latitude
     /// ([`Dataset::held_in`]), so it isn't converted again.
     pub fn in_lonlat(&self) -> std::result::Result<Cow<'_, Dataset>, String> {
@@ -3140,20 +3164,26 @@ impl Dataset {
             return Ok(Cow::Borrowed(self));
         }
         stop_when_asked(0)?;
+        let moved = if self.heights_move_to(raster::Crs::LonLat) { self.height_conversion_to(raster::Crs::LonLat)? } else { None };
         let mut out = self.clone();
         out.held_in = raster::Crs::LonLat;
         out.features.with_geometry_rows(|rows| {
             for (i, f) in rows.iter_mut().enumerate() {
                 stop_when_asked(i)?;
                 if let Some(g) = &mut f.geometry {
-                    *g = convert_keeping_missing(&to, g, &HeldPlaces::default()).ok_or_else(|| {
+                    let refused = || {
+                        let what = if moved.is_some() { "place or a height" } else { "place" };
                         format!(
-                            "{}: feature {} has a place in {} that can't be given in longitude/latitude",
+                            "{}: feature {} has a {what} in {} that can't be given in longitude/latitude",
                             self.name,
                             f.id,
                             to.source().label()
                         )
-                    })?;
+                    };
+                    if let Some(zm) = moved_heights(moved.as_ref(), g, f.zm.as_deref()).ok_or_else(refused)? {
+                        f.zm = Some(Box::new(zm));
+                    }
+                    *g = convert_keeping_missing(&to, g, &HeldPlaces::default()).ok_or_else(refused)?;
                 }
             }
             Ok::<(), String>(())
@@ -3171,6 +3201,7 @@ impl Dataset {
             return Ok((Cow::Borrowed(self), 0));
         }
         stop_when_asked(0)?;
+        let moved = if self.heights_move_to(raster::Crs::LonLat) { self.height_conversion_to(raster::Crs::LonLat)? } else { None };
         let mut out = self.clone();
         out.held_in = raster::Crs::LonLat;
         let mut unplaced = 0usize;
@@ -3178,7 +3209,11 @@ impl Dataset {
             for (i, f) in rows.iter_mut().enumerate() {
                 stop_when_asked(i)?;
                 if let Some(g) = f.geometry.take() {
-                    f.geometry = lonlat_or_left_out(&g, &to);
+                    let zm = moved_heights(moved.as_ref(), &g, f.zm.as_deref());
+                    f.geometry = zm.is_some().then(|| lonlat_or_left_out(&g, &to)).flatten();
+                    if let Some(zm) = zm.flatten() {
+                        f.zm = Some(Box::new(zm));
+                    }
                     unplaced += usize::from(f.geometry.is_none());
                 }
             }
@@ -3253,24 +3288,26 @@ impl Dataset {
                 Self::hold_places_by(&read, g, None, &mut held);
             }
         }
-        // The stored features of the results without geometry whose stored geometry has a place
-        // that can't be given in longitude/latitude, by id: only those are converted again. The
+        // The stored features of the results without geometry whose stored geometry has a place or a
+        // height that can't be given in longitude/latitude, by id: only those are converted again. The
         // ids of the results without geometry, sorted (8 bytes each, at most the results' count;
         // nothing when every result has geometry), and of the unplaced among them.
         let mut bare: Vec<u64> = results.features.rows().filter(|r| !r.has_geometry()).map(|r| r.id()).collect();
         bare.sort_unstable();
         let mut unplaced = std::collections::HashMap::new();
         if !bare.is_empty() {
+            let heights = self.heights_to(raster::Crs::LonLat);
             for (i, f) in self.features.rows().enumerate() {
                 stop_when_asked(i)?;
                 if bare.binary_search(&f.id()).is_ok()
                     && let Some(g) = f.geometry()
-                    && convert_keeping_missing(&read, g, &HeldPlaces::default()).is_none()
+                    && (convert_keeping_missing(&read, g, &HeldPlaces::default()).is_none() || heights.of(g, f.zm()).is_err())
                 {
                     unplaced.insert(f.id(), f);
                 }
             }
         }
+        let heights = HeightsBack::of(self, |_| true)?;
         // Before the rows are copied out of what shares them.
         stop_when_asked(0)?;
         // The stored rows put back, by position: their values are set after the geometry.
@@ -3280,8 +3317,12 @@ impl Dataset {
                 stop_when_asked(i)?;
                 match f.geometry.take() {
                     Some(g) => {
+                        let back = heights.as_ref().map(|heights| heights.back(f.id, &g, f.zm.as_deref())).transpose()?.flatten();
                         f.geometry =
                             Some(Self::edit_from_lonlat_by(&write, g, &held).map_err(|e| format!("{}: feature {}: {e}", self.name, f.id))?);
+                        if let Some((heights, back)) = heights.as_ref().zip(back) {
+                            heights.restore(f, back);
+                        }
                     }
                     // Read without its geometry: left as it was, what the results add to it empty, as
                     // nothing was worked out from a geometry it wasn't given.
@@ -3336,6 +3377,7 @@ impl Dataset {
                 Self::hold_places_by(&read, g, None, &mut held);
             }
         }
+        let heights = HeightsBack::of(self, is_changed)?;
         // Before the rows are copied out of what shares them.
         stop_when_asked(0)?;
         merged.features.with_geometry_rows(|rows| {
@@ -3343,8 +3385,12 @@ impl Dataset {
                 stop_when_asked(i)?;
                 if is_changed(f.id) {
                     if let Some(g) = f.geometry.take() {
+                        let back = heights.as_ref().map(|heights| heights.back(f.id, &g, f.zm.as_deref())).transpose()?.flatten();
                         f.geometry =
                             Some(Self::edit_from_lonlat_by(&write, g, &held).map_err(|e| format!("{}: feature {}: {e}", self.name, f.id))?);
+                        if let Some((heights, back)) = heights.as_ref().zip(back) {
+                            heights.restore(f, back);
+                        }
                     }
                 } else if let Some(o) = own.get(&f.id) {
                     f.set_shape(o.shape());
@@ -3553,6 +3599,59 @@ fn edit_into_own(to: &raster::Reprojection, g: &Geometry, held: &HeldPlaces) -> 
         g.for_each_coord(|c| clamped |= c.is_finite() && c.y.abs() > rustgis_geom::MAX_LAT && held.get(c).is_none());
     }
     if clamped { None } else { convert_keeping_missing(to, g, held) }
+}
+
+/// The heights and measures of `g` where converting it to longitude/latitude changes them (`to`,
+/// for heights above the ellipsoid), `Some(None)` where they stay; `None` when one can't be converted.
+fn moved_heights(to: Option<&raster::heights::HeightConversion>, g: &Geometry, zm: Option<&Zm>) -> Option<Option<Zm>> {
+    to.map_or(Some(None), |to| to.heights_of(g, zm).ok())
+}
+
+/// Writes heights above the ellipsoid of a layer's longitude/latitude copy ([`Dataset::in_lonlat`])
+/// back above that of its own datum.
+struct HeightsBack<'a> {
+    ds: &'a Dataset,
+    to: raster::heights::HeightsTo,
+    stored: std::collections::HashMap<u64, RowRef<'a>>,
+}
+
+impl<'a> HeightsBack<'a> {
+    /// `None` for a layer whose heights are the same in both. One that has none yet can be given some
+    /// by what is written back.
+    /// Holds a row of the layer for each of those with heights that `written` says are.
+    fn of(ds: &'a Dataset, written: impl Fn(u64) -> bool) -> std::result::Result<Option<Self>, String> {
+        if ds.crs_block.as_ref().is_none_or(|block| !block.is_ellipsoidal() || ds.held_in == raster::Crs::LonLat) {
+            return Ok(None);
+        }
+        let mut stored = std::collections::HashMap::new();
+        for (i, f) in ds.features.rows().enumerate() {
+            stop_when_asked(i)?;
+            if f.zm().is_some() && written(f.id()) {
+                stored.insert(f.id(), f);
+            }
+        }
+        Ok(Some(Self { ds, to: ds.heights_from_lonlat(), stored }))
+    }
+
+    /// The heights and measures of feature `id`, whose geometry is still `lonlat`, above the
+    /// ellipsoid of the layer's datum; `None` where they stay.
+    fn back(&self, id: u64, lonlat: &Geometry, zm: Option<&Zm>) -> std::result::Result<Option<Zm>, String> {
+        self.to.of(lonlat, zm).map_err(|e| format!("{}: feature {id}: {e}", self.ds.name))
+    }
+
+    /// Gives `f`, whose geometry is written back, the heights `back`: the stored ones when its places
+    /// are the stored ones and its heights the ones they were read as. Its measures, which aren't
+    /// converted, stay its own.
+    fn restore(&self, f: &mut Feature, back: Zm) {
+        // Read and written back, a height is within the conversion's rounding, far below 0.01 mm.
+        let same = |stored: &[f64]| {
+            let back = back.z().unwrap_or_default();
+            stored.len() == back.len() && stored.iter().zip(back).all(|(a, b)| (a - b).abs() < 1e-5 || (a.is_nan() && b.is_nan()))
+        };
+        let row = self.stored.get(&f.id).filter(|s| s.geometry() == f.geometry.as_ref());
+        let stored = row.and_then(|s| s.zm()?.z()).filter(|z| same(z));
+        f.zm = Some(Box::new(stored.and_then(|z| back.with_heights(z.to_vec())).unwrap_or(back)));
+    }
 }
 
 /// `g` in longitude/latitude by `to`, or `None` when a place of it can't be given there: what

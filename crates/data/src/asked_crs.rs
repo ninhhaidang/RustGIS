@@ -152,6 +152,8 @@ pub fn features_in(src: &Dataset, rows: &[usize], target: Option<Crs>) -> Result
     // (#2032 C2e-5).
     let own = target.is_some_and(|crs| src.coord_crs().to(crs).is_ok_and(|to| to.is_identity()));
     let mut features = crate::Features::default();
+    // Its heights go straight to the system they are given in.
+    let heights = (!own).then(|| src.heights_to(target.unwrap_or(Crs::LonLat)));
     // Made at the first feature with a geometry, once for the layer.
     let mut conversion = None;
     for (k, r) in rows.iter().filter_map(|&i| src.features.row(i)).enumerate() {
@@ -162,6 +164,12 @@ pub fn features_in(src: &Dataset, rows: &[usize], target: Option<Crs>) -> Result
         features.push_row(r.to_feature());
         let Some(g) = r.geometry().filter(|_| !own) else { continue };
         let failed = |e: String| format!("{}: feature {}: {e}", src.name, r.id());
+        if let Some(heights) = &heights
+            && let Some(zm) = heights.of(g, r.zm()).map_err(failed)?
+        {
+            let shape = crate::Shape::with_zm(g.clone(), zm).map_err(|e| failed(e.to_string()))?;
+            features.set_shape(n, Some(shape), &mut crate::ZmDrops::default());
+        }
         let to = match &mut conversion {
             Some(to) => &*to,
             slot @ None => slot.insert(src.lonlat_conversion().map_err(failed)?),

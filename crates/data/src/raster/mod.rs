@@ -26,6 +26,7 @@ pub mod geotiff;
 pub mod gpkg;
 pub mod grads;
 pub mod grib;
+pub mod heights;
 pub mod hgt;
 mod image_grid;
 mod lerc;

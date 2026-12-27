@@ -781,6 +781,40 @@ impl Crs {
         (unit, t.map_or([(1.0, 0.0), (0.0, 1.0)], |t| t.axis_directions()))
     }
 
+    /// The system as terrio-crs computes it, for a conversion of its own to build on (heights,
+    /// [`super::heights`]). Refused for a local drawing's, which has no place on the globe.
+    pub(super) fn spatial_ref(self) -> Result<terrio_crs::SpatialRef, String> {
+        let code = match self {
+            Crs::LonLat => 4326,
+            Crs::WebMercator => 3857,
+            Crs::Engineering => return Err(format!("{} has no place on the globe", self.label())),
+            Crs::Epsg(_) | Crs::Custom(_) => match self.transformer()?.kind {
+                Kind::Terrio(live) => return Ok(live.peek().sr.clone()),
+                Kind::LonLat => 4326,
+                Kind::Merc => 3857,
+                Kind::Engineering => return Err(format!("{} has no place on the globe", self.label())),
+            },
+        };
+        terrio_crs::SpatialRef::from_epsg(code).map_err(|e| e.to_string())
+    }
+
+    /// For a system whose coordinates are longitude and latitude, a full turn in their unit (360,
+    /// or 400 in grads) and whether the latitude comes first; `None` for a projected one.
+    pub(super) fn turn(self) -> Option<(f64, bool)> {
+        match self {
+            Crs::LonLat => Some((360.0, false)),
+            Crs::WebMercator | Crs::Engineering => None,
+            Crs::Epsg(_) | Crs::Custom(_) => match self.transformer().ok()?.kind {
+                Kind::Terrio(live) => {
+                    let t = live.peek();
+                    t.geographic.then_some((360.0 / t.unit, t.lat_first))
+                }
+                Kind::LonLat => Some((360.0, false)),
+                Kind::Merc | Kind::Engineering => None,
+            },
+        }
+    }
+
     /// Which way its coordinates point ([`Transformer::axis_directions`]): east, then north, for
     /// one whose conversion can't be made (as [`Crs::metres_per_unit`], not one a layer is held in).
     pub fn axis_directions(self) -> [(f64, f64); 2] {

@@ -2,8 +2,9 @@
 
 use super::{CHUNK, GpkgSource, err, header_blob, is_empty_blob, quote, split_blob, sql_value, value};
 use crate::raster::Crs;
+use crate::raster::heights::{HeightFault, TableHeights};
 use crate::source::SourceInfo;
-use crate::source::edits::{Conflict, Edits, Saved};
+use crate::source::edits::{Conflict, Edits, HeldIn, Saved};
 use crate::{DataError, Feature, Field, Geometry, Result, Shape, Value, Zm, wkb};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
@@ -211,10 +212,11 @@ impl EditTable {
             while let Some(row) = rows.next().map_err(err)? {
                 let id = row.get::<_, i64>(key).map_err(err)?.cast_unsigned();
                 let stored = row.get_ref(geom).map_err(err)?;
-                let (geometry, part, infinite) = match self.geometry(stored, &Held::Own) {
+                let (geometry, part, infinite) = match self.geometry(stored, &Held { crs: self.coord_crs(), way: Way::Own, heights: None })
+                {
                     Ok(read) => read,
                     Err(Unread::NoMemory) => return Err(wkb::no_memory_for_zm()),
-                    Err(Unread::Unreadable | Unread::Unconverted) => {
+                    Err(Unread::Unreadable | Unread::Unconverted | Unread::Height) => {
                         out.skipped += 1;
                         continue;
                     }
@@ -256,16 +258,18 @@ impl EditTable {
     /// the table's own ([`Self::coord_crs`]); longitude/latitude, as a layer a project saved
     /// before RustGIS kept a table's own coordinates holds it; or another, converted straight to
     /// and from the table's. A geometry is written only when it differs from the stored one in
-    /// `held`, so an attribute edit leaves it as stored.
-    pub fn save(
+    /// `held`, so an attribute edit leaves it as stored. Its heights are converted with it when the
+    /// layer and the table say they are in two vertical systems, or above the ellipsoids of two
+    /// datums; otherwise they keep their numbers.
+    pub fn save<'h>(
         &self,
         edits: &Edits,
         fields: &[Field],
         reserved: impl Iterator<Item = u64>,
         expected_revision: &str,
-        held: Crs,
+        held: impl Into<HeldIn<'h>>,
     ) -> Result<std::result::Result<SavedRows, Vec<Conflict>>> {
-        let how = &self.held(held)?;
+        let how = &self.held(held.into())?;
         // Under the run's guard and the one the table was opened under, as it and its journal are
         // opened to write (#4005).
         crate::open_guard::check_sqlite(&self.path)?;
@@ -385,7 +389,15 @@ impl EditTable {
             let zm = self.storable(given, held.as_ref())?;
             // Without any, as a layer saved by a RustGIS that read none has them, the row's own stay
             // as they are while its places do.
-            let geometry_changed = stored != f.geometry || zm.is_some() && zm.as_deref() != held.as_ref();
+            let mut geometry_changed = stored != f.geometry || zm.is_some() && zm.as_deref() != held.as_ref();
+            // Placed by a RustGIS that converted x and y without the height, centimetres off: not an edit.
+            // Only where a height has one number in both, or one edited to the table's would pass for it.
+            if geometry_changed
+                && how.heights.as_ref().is_some_and(|heights| !heights.moves_heights())
+                && let Ok((Some(flat), ..)) = self.geometry_by(old, how, false)
+            {
+                geometry_changed = Some(flat.geometry()) != f.geometry.as_ref() || zm.is_some() && flat.zm() != zm.as_deref();
+            }
             spatial_changed |= geometry_changed;
             if let Some(kinds) = crate::source::edits::left_out(given, zm.as_deref()) {
                 zm_left_out.insert(f.id, kinds);
@@ -568,10 +580,12 @@ impl EditTable {
         for (original, k) in originals {
             let row = rows.get(&k).ok_or_else(|| DataError::Format(format!("row {k}: it was removed while saving")))?;
             let read_back = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
-            let (geometry, part, infinite) = self.geometry(read_back, how).map_err(|why| match (how, why) {
-                (Held::Other { crs, .. }, Unread::Unconverted) => {
-                    DataError::Format(format!("row {k}: its stored geometry can't be converted to {}, so nothing was saved", crs.label()))
-                }
+            let (geometry, part, infinite) = self.geometry(read_back, how).map_err(|why| match (&how.way, why) {
+                (_, Unread::Height) => DataError::Format(format!("row {k}: {}, so nothing was saved", how.height_unread())),
+                (Way::Other { .. }, Unread::Unconverted) => DataError::Format(format!(
+                    "row {k}: its stored geometry can't be converted to {}, so nothing was saved",
+                    how.crs.label()
+                )),
                 (_, Unread::NoMemory) => wkb::no_memory_for_zm(),
                 _ => DataError::Format(format!("row {k}: its stored geometry can't be read, so nothing was saved")),
             })?;
@@ -709,8 +723,8 @@ impl EditTable {
     }
 
     /// How edits held in `held` meet the table's coordinates.
-    fn held(&self, held: Crs) -> Result<Held> {
-        let own = self.coord_crs();
+    fn held(&self, given: HeldIn<'_>) -> Result<Held> {
+        let (own, held) = (self.coord_crs(), given.crs);
         // Edits held in longitude/latitude of a table now read as a local engineering drawing (one
         // in the undefined Cartesian system an older version took for longitude/latitude, #1971)
         // would be written as Web Mercator metres: refused, the table left as it was.
@@ -720,28 +734,31 @@ impl EditTable {
                 self.table()
             )));
         }
-        Ok(if held == own {
-            Held::Own
+        let failed = |e: String| {
+            DataError::Format(format!(
+                "{}: the edits are in {}, which can't be converted to {}: {e}",
+                self.table(),
+                held.label(),
+                own.label()
+            ))
+        };
+        let way = if held == own {
+            Way::Own
         } else if held == Crs::LonLat {
-            Held::LonLat
+            Way::LonLat
         } else {
-            let failed = |e: String| {
-                DataError::Format(format!(
-                    "{}: the edits are in {}, which can't be converted to {}: {e}",
-                    self.table(),
-                    held.label(),
-                    own.label()
-                ))
-            };
-            Held::Other { crs: held, to_held: own.to(held).map_err(failed)?, to_table: held.to(own).map_err(failed)? }
-        })
+            Way::Other { to_held: own.to(held).map_err(failed)?, to_table: held.to(own).map_err(failed)? }
+        };
+        let heights = TableHeights::between(given, own, self.info().crs_block.as_ref());
+        Ok(Held { crs: held, way, heights })
     }
 
     /// A stored geometry that can't be read, or (in another system) given in `how`'s system.
     fn unread(&self, id: u64, how: &Held, why: Unread) -> DataError {
-        match (how, why) {
-            (Held::Other { crs, .. }, Unread::Unconverted) => {
-                DataError::Format(format!("row {}: its stored geometry can't be converted to {}", id.cast_signed(), crs.label()))
+        match (&how.way, why) {
+            (_, Unread::Height) => DataError::Format(format!("row {}: {}", id.cast_signed(), how.height_unread())),
+            (Way::Other { .. }, Unread::Unconverted) => {
+                DataError::Format(format!("row {}: its stored geometry can't be converted to {}", id.cast_signed(), how.crs.label()))
             }
             (_, Unread::NoMemory) => wkb::no_memory_for_zm(),
             _ => self.shape_error(),
@@ -754,6 +771,12 @@ impl EditTable {
     // system. With whether it kept only some of its parts ([`wkb::drops_members`]), and whether it
     // had an infinite height or measure, read as missing.
     fn geometry(&self, v: ValueRef<'_>, how: &Held) -> std::result::Result<(Option<Shape>, bool, bool), Unread> {
+        self.geometry_by(v, how, true)
+    }
+
+    /// [`Self::geometry`], its places taken at their heights or (not `at_heights`) by x and y alone,
+    /// the heights then the table's.
+    fn geometry_by(&self, v: ValueRef<'_>, how: &Held, at_heights: bool) -> std::result::Result<(Option<Shape>, bool, bool), Unread> {
         match v {
             ValueRef::Null => Ok((None, false, false)),
             ValueRef::Blob(b) if is_empty_blob(b) => Ok((None, false, false)),
@@ -762,10 +785,17 @@ impl EditTable {
                 let (g, part) = wkb::decode_parts(body).ok_or(Unread::Unreadable)?;
                 let (shape, infinite) = wkb::shape(g, body).map_err(|_| Unread::NoMemory)?;
                 let (g, zm) = shape.into_parts();
-                let placed = match how {
-                    Held::Own => Some(g),
-                    Held::LonLat => self.src.reproject.to_lonlat_geometry(g),
-                    Held::Other { to_held, .. } => to_held.whole_geometry(&g),
+                if let Some(both) = how.heights.as_ref().filter(|_| at_heights).and_then(|heights| heights.to_held(&g, zm.as_ref())) {
+                    let (g, zm) = both.map_err(|fault| match fault {
+                        HeightFault::Place => Unread::Unconverted,
+                        HeightFault::Height => Unread::Height,
+                    })?;
+                    return Shape::with_zm(g, zm).map(|shape| (Some(shape), part, infinite)).map_err(|_| Unread::Unconverted);
+                }
+                let placed = match &how.way {
+                    Way::Own => Some(g),
+                    Way::LonLat => self.src.reproject.to_lonlat_geometry(g),
+                    Way::Other { to_held, .. } => to_held.whole_geometry(&g),
                 };
                 // Converted vertex by vertex, so each still has its own height and measure.
                 let shape = placed.and_then(|g| match zm {
@@ -834,11 +864,23 @@ impl EditTable {
                 subject()
             )));
         }
-        let native = match how {
-            Held::LonLat => self.src.reproject.to_native(g).ok_or_else(unconverted)?,
-            Held::Other { to_table, .. } => to_table.whole_geometry(g).ok_or_else(unconverted)?,
-            Held::Own => g.clone(),
+        // By what the table keeps: a place without a height is read back, and converted, without one, so
+        // one the table has no place for isn't used, or each save would move the place by its shift.
+        let at_heights = how.heights.as_ref().and_then(|heights| heights.to_table(g, zm)).transpose().map_err(|fault| match fault {
+            HeightFault::Place => unconverted(),
+            HeightFault::Height => DataError::Format(format!(
+                "{}: it has a height that can't be converted to those of {}: no transformation or geoid model RustGIS has applies there",
+                subject(),
+                self.table()
+            )),
+        })?;
+        let (native, moved) = match (at_heights, &how.way) {
+            (Some((g, zm)), _) => (g, Some(zm)),
+            (None, Way::LonLat) => (self.src.reproject.to_native(g).ok_or_else(unconverted)?, None),
+            (None, Way::Other { to_table, .. }) => (to_table.whole_geometry(g).ok_or_else(unconverted)?, None),
+            (None, Way::Own) => (g.clone(), None),
         };
+        let zm = moved.as_ref().or(zm);
         // Converted vertex by vertex: its heights and measures are still one for each.
         if zm.is_some_and(|zm| zm.vertices() != native.coord_count()) {
             return Err(unconverted());
@@ -1267,18 +1309,34 @@ enum Unread {
     Unreadable,
     /// It reads, but can't be given in the system the layer holds.
     Unconverted,
+    /// It has a height that can't be given in the vertical system the layer holds.
+    Height,
     /// There is no memory for its heights and measures.
     NoMemory,
 }
 
-/// How the edits' coordinates meet the table's ([`EditTable::save`]).
-enum Held {
+/// The system the edits are in, and how they meet the table's ([`EditTable::save`]).
+struct Held {
+    crs: Crs,
+    way: Way,
+    /// What converts a geometry with heights, in place of `way`.
+    heights: Option<TableHeights>,
+}
+
+impl Held {
+    fn height_unread(&self) -> &'static str {
+        "its stored geometry has a height that can't be converted to those of the layer: no transformation or geoid model RustGIS has applies there"
+    }
+}
+
+/// How the edits' x and y meet the table's.
+enum Way {
     /// The table's own.
     Own,
     /// Longitude/latitude, through the table's reprojection.
     LonLat,
     /// Another system, converted straight to and from the table's.
-    Other { crs: Crs, to_held: crate::raster::Reprojection, to_table: crate::raster::Reprojection },
+    Other { to_held: crate::raster::Reprojection, to_table: crate::raster::Reprojection },
 }
 
 #[cfg(test)]
@@ -1721,6 +1779,172 @@ mod tests {
             .query_row("SELECT min_x,min_y,max_x,max_y FROM gpkg_contents", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap();
         assert_eq!(bounds, (0.0, 0.0, 2.0, 3.0));
+    }
+
+    /// A table of one point with a height, in `crs`, its heights in `heights`.
+    fn high(crs: Crs, heights: crate::crs_block::CrsBlock, at: (f64, f64), z: f64) -> (tempfile::TempDir, PathBuf, EditTable) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roads.gpkg");
+        let mut ds = crate::Dataset::new("roads", crate::GeometryType::Point, vec![Field::new("name", crate::FieldType::Text)]);
+        ds.held_in = crs;
+        ds.crs_block = (!heights.is_ellipsoidal()).then(|| heights.clone());
+        let point = Geometry::Point(Coord::new(at.0, at.1));
+        ds.push(Some(point.clone()), vec![Value::Text("one".into())]);
+        let shape = Shape::with_zm(point, Zm::new(Some(vec![z]), None).unwrap()).unwrap();
+        ds.features.set_shape(0, Some(shape), &mut crate::ZmDrops::default());
+        super::super::write_in(&ds, &path, crs).unwrap();
+        let mut table = EditTable::open(&path, "roads").unwrap();
+        // No reader records heights above the ellipsoid yet.
+        if heights.is_ellipsoidal() {
+            table.src.info.crs_block = Some(heights);
+        }
+        (dir, path, table)
+    }
+
+    fn height(f: &Feature) -> f64 {
+        f.as_row().zm().unwrap().z().unwrap()[0]
+    }
+
+    /// Heights the layer holds in another system than the table's are saved in the table's, and the
+    /// rows come back in the layer's; an attribute edit leaves the stored geometry, byte for byte.
+    /// The heights are those of PROJ 9.9.1 (`heights::tests`): 3000 m in NAVD88 are 9842.5 US survey
+    /// feet, and 550.377863 m above LV95's ellipsoid at Bern are 600 m above WGS 84's.
+    #[test]
+    fn gpkg_heights_held_in_another_system_are_saved_in_the_tables() {
+        use crate::crs_block::CrsBlock;
+        let of = |code| CrsBlock::of_epsg(code).unwrap();
+        let (nad83, lv95) = (Crs::Epsg(4269), Crs::Epsg(2056));
+        for (table_crs, theirs, at, stored_z, held_crs, own, held_z, unit) in [
+            (nad83, of(5703), (-120.0, 38.0), 3000.0, nad83, of(6360), 9842.5, 3937.0 / 1200.0),
+            (lv95, CrsBlock::ellipsoidal(), (2_600_000.0, 1_200_000.0), 550.377863, Crs::Epsg(32632), CrsBlock::ellipsoidal(), 600.0, 1.0),
+            (lv95, CrsBlock::ellipsoidal(), (2_600_000.0, 1_200_000.0), 550.377863, Crs::LonLat, CrsBlock::ellipsoidal(), 600.0, 1.0),
+        ] {
+            let (_dir, path, table) = high(table_crs, theirs.clone(), at, stored_z);
+            assert_eq!(table.info().crs_block, Some(theirs), "{held_crs:?}");
+            let read = table.read_editable(MAX_EDITABLE).unwrap();
+            let mut layer = crate::Dataset::new("roads", crate::GeometryType::Point, table.info().fields.clone());
+            (layer.held_in, layer.crs_block) = (table_crs, table.info().crs_block.clone());
+            layer.features = read.features.clone().into();
+            if held_crs == table_crs {
+                layer.convert_heights(&own).unwrap();
+            } else {
+                layer.hold_in(held_crs).unwrap();
+            }
+            let row = layer.features.iter().next().unwrap().clone();
+            assert!((height(&row) - held_z).abs() < 1e-5, "{}", height(&row));
+            let before = blob_at(&path, 1);
+            let save = |table: &EditTable, row: &Feature| {
+                let read = table.read_editable(MAX_EDITABLE).unwrap();
+                let edits = Edits { updates: vec![(row.clone(), read.versions[0].1)], ..Default::default() };
+                table.save(&edits, &table.info().fields, [1].into_iter(), &read.revision, HeldIn::of(&layer)).unwrap().unwrap()
+            };
+            let mut named = row.clone();
+            named.attrs[0] = Value::Text("two".into());
+            let saved = save(&table, &named);
+            assert_eq!(blob_at(&path, 1), before, "an attribute edit leaves the geometry");
+            assert_eq!((&saved.features[0].geometry, height(&saved.features[0])), (&row.geometry, height(&row)));
+            // Raised by ten of the layer's units.
+            let raised = Zm::new(Some(vec![height(&row) + 10.0]), None).unwrap();
+            named.set_shape(Some(Shape::with_zm(row.geometry.clone().unwrap(), raised).unwrap()));
+            let saved = save(&table, &named);
+            assert!((height(&saved.features[0]) - held_z - 10.0).abs() < 1e-5, "{}", height(&saved.features[0]));
+            let stored = height(&table.read_editable(MAX_EDITABLE).unwrap().features[0]);
+            assert!((stored - stored_z - 10.0 / unit).abs() < 1e-3, "{stored}");
+            // Edited to the number the table held, which is another height there.
+            let first = stored_z + 10.0 / unit;
+            named.set_shape(Some(Shape::with_zm(row.geometry.clone().unwrap(), Zm::new(Some(vec![first]), None).unwrap()).unwrap()));
+            save(&table, &named);
+            let stored = height(&table.read_editable(MAX_EDITABLE).unwrap().features[0]);
+            assert!((stored - stored_z - (first - held_z) / unit).abs() < 1e-3, "{stored}");
+            // A new feature's too.
+            let read = table.read_editable(MAX_EDITABLE).unwrap();
+            let edits = Edits { inserts: vec![row.clone()], ..Default::default() };
+            table.save(&edits, &table.info().fields, [1].into_iter(), &read.revision, HeldIn::of(&layer)).unwrap().unwrap();
+            let stored = height(&table.read_editable(MAX_EDITABLE).unwrap().features[1]);
+            assert!((stored - stored_z).abs() < 1e-5, "{stored}");
+        }
+    }
+
+    /// A row an older RustGIS placed by x and y alone, centimetres from where its height puts it, isn't
+    /// taken as moved: an attribute edit leaves the stored geometry, byte for byte.
+    #[test]
+    fn gpkg_a_row_placed_without_its_height_isnt_an_edit() {
+        let navd = crate::crs_block::CrsBlock::of_epsg(5703).unwrap();
+        let (_dir, path, table) = high(Crs::Epsg(4267), navd.clone(), (-120.0, 38.0), 3000.0);
+        let read = table.read_editable(MAX_EDITABLE).unwrap();
+        let before = blob_at(&path, 1);
+        let mut row = read.features[0].clone();
+        let nad83 = Crs::Epsg(4269);
+        row.geometry = row.geometry.as_ref().and_then(|g| Crs::Epsg(4267).to(nad83).unwrap().whole_geometry(g));
+        row.attrs[0] = Value::Text("two".into());
+        let edits = Edits { updates: vec![(row.clone(), read.versions[0].1)], ..Default::default() };
+        let held = HeldIn { crs: nad83, heights: Some(&navd) };
+        let saved = table.save(&edits, &table.info().fields, [1].into_iter(), &read.revision, held).unwrap().unwrap();
+        assert_eq!(saved.changes.updated, 1);
+        assert_eq!(blob_at(&path, 1), before);
+        // Submitting that legacy flat x/y geometry without Z/M preserves the stored Z/M too.
+        let read = table.read_editable(MAX_EDITABLE).unwrap();
+        let mut without_zm = row;
+        without_zm.zm = None;
+        without_zm.attrs[0] = Value::Text("three".into());
+        let edits = Edits { updates: vec![(without_zm, read.versions[0].1)], ..Default::default() };
+        let saved = table.save(&edits, &table.info().fields, [1].into_iter(), &read.revision, held).unwrap().unwrap();
+        assert_eq!(saved.changes.updated, 1);
+        assert_eq!(blob_at(&path, 1), before);
+    }
+
+    /// Heights that can't be given in the table's system refuse the save, which names the row and
+    /// writes nothing; those of a layer or a table that doesn't say its system keep their numbers.
+    #[test]
+    fn gpkg_heights_without_a_transformation_are_refused() {
+        use crate::crs_block::CrsBlock;
+        let navd = CrsBlock::of_epsg(5703).unwrap();
+        let (_dir, path, table) = high(Crs::Epsg(4269), navd, (-120.0, 38.0), 3000.0);
+        let read = table.read_editable(MAX_EDITABLE).unwrap();
+        let before = blob_at(&path, 1);
+        let mut row = read.features[0].clone();
+        row.attrs[0] = Value::Text("two".into());
+        let edits = Edits { updates: vec![(row, read.versions[0].1)], ..Default::default() };
+        let egm2008 = CrsBlock::of_epsg(3855).unwrap();
+        let held = |heights| HeldIn { crs: Crs::Epsg(4269), heights };
+        let e = table.save(&edits, &table.info().fields, [1].into_iter(), &read.revision, held(Some(&egm2008))).unwrap_err().to_string();
+        assert!(e.contains("row 1") && e.contains("a height that can't be converted") && !e.contains("changed shape"), "{e}");
+        let added = Edits { inserts: vec![read.features[0].clone()], ..Default::default() };
+        let e = table.save(&added, &table.info().fields, [1].into_iter(), &read.revision, held(Some(&egm2008))).unwrap_err().to_string();
+        assert!(e.contains("a new feature: it has a height that can't be converted"), "{e}");
+        let after = table.read_editable(MAX_EDITABLE).unwrap();
+        assert_eq!((after.features, after.revision.as_str()), (read.features.clone(), read.revision.as_str()));
+        table.save(&edits, &table.info().fields, [1].into_iter(), &read.revision, held(Some(&CrsBlock::unknown()))).unwrap().unwrap();
+        assert_eq!(blob_at(&path, 1), before);
+        // A table whose datum pair has no ellipsoidal height conversion still saves edits to flat
+        // rows without heights, and refuses only rows that carry a height, naming the row.
+        let moon = Crs::parse("+proj=longlat +R=1737400 +no_defs").unwrap();
+        let ellipsoid = CrsBlock::ellipsoidal();
+        let dir2 = tempfile::tempdir().unwrap();
+        let path2 = dir2.path().join("mixed.gpkg");
+        let mut mixed = crate::Dataset::new("roads", crate::GeometryType::Point, vec![Field::new("name", crate::FieldType::Text)]);
+        let pt = Geometry::Point(Coord::new(1.0, 2.0));
+        mixed.push(Some(pt.clone()), vec![Value::Text("flat".into())]);
+        mixed.push(Some(pt.clone()), vec![Value::Text("raised".into())]);
+        let shape = Shape::with_zm(pt, Zm::new(Some(vec![10.0]), None).unwrap()).unwrap();
+        mixed.features.set_shape(1, Some(shape), &mut crate::ZmDrops::default());
+        super::super::write_in(&mixed, &path2, Crs::LonLat).unwrap();
+        let mut flat_table = EditTable::open(&path2, "roads").unwrap();
+        flat_table.src.info.crs_block = Some(ellipsoid.clone());
+        let read = flat_table.read_editable(MAX_EDITABLE).unwrap();
+        let mut flat_row = read.features[0].clone();
+        flat_row.attrs[0] = Value::Text("edited".into());
+        let moon_held = HeldIn { crs: moon, heights: Some(&ellipsoid) };
+        let edits = Edits { updates: vec![(flat_row, read.versions[0].1)], ..Default::default() };
+        let saved = flat_table.save(&edits, &flat_table.info().fields, [1].into_iter(), &read.revision, moon_held).unwrap().unwrap();
+        assert_eq!(saved.changes.updated, 1);
+        // Editing the row with a height is refused, naming row 2.
+        let read = flat_table.read_editable(MAX_EDITABLE).unwrap();
+        let mut raised = read.features[1].clone();
+        raised.attrs[0] = Value::Text("edited".into());
+        let edits = Edits { updates: vec![(raised, read.versions[1].1)], ..Default::default() };
+        let e = flat_table.save(&edits, &flat_table.info().fields, [2].into_iter(), &read.revision, moon_held).unwrap_err().to_string();
+        assert!(e.contains("row 2") && e.contains("a height that can't be converted"), "{e}");
     }
 
     /// Held in a third system, a stored geometry that can't be read is said to be unreadable, not
@@ -2273,7 +2497,7 @@ mod tests {
             // A name alone, given without heights in the system the edits are held in: the blob stays.
             let read = table.read_editable(MAX_EDITABLE).unwrap();
             assert_eq!(heights(&read.features[0]), Some(vec![5.0, 6.0]));
-            let own = table.geometry(ValueRef::Blob(&blob), &table.held(held).unwrap()).ok().unwrap().0.unwrap();
+            let own = table.geometry(ValueRef::Blob(&blob), &table.held(held.into()).unwrap()).ok().unwrap().0.unwrap();
             let (id, _, mut attrs) = read.features[0].clone().into_parts();
             attrs[0] = Value::Text("named".into());
             let edit = Feature::with_shape(id, Some(own.clone()), attrs.clone());

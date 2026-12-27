@@ -19,6 +19,27 @@ impl Edits {
     }
 }
 
+/// What the rows of a layer being saved are held in: their system, and what their heights are in
+/// ([`crate::Dataset::crs_block`]), `None` when the layer doesn't say.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldIn<'a> {
+    pub crs: crate::raster::Crs,
+    pub heights: Option<&'a crate::crs_block::CrsBlock>,
+}
+
+impl HeldIn<'_> {
+    pub fn of(ds: &crate::Dataset) -> HeldIn<'_> {
+        HeldIn { crs: ds.coord_crs(), heights: ds.crs_block.as_ref() }
+    }
+}
+
+/// Rows whose heights are in no system said.
+impl From<crate::raster::Crs> for HeldIn<'_> {
+    fn from(crs: crate::raster::Crs) -> Self {
+        HeldIn { crs, heights: None }
+    }
+}
+
 /// Why edits weren't saved: a row in the database isn't as it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {
