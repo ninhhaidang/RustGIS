@@ -185,7 +185,7 @@ pub(in crate::cmd::layout) fn line_points(p: &Value) -> Result<Option<Option<Cur
 /// place and size can be.
 pub(in crate::cmd::layout) fn checked_curve_box(points: &[(f64, f64)]) -> Result<CurveBox, String> {
     let (rect, across) = rustgis_map::layout::curve_box(points);
-    if rect.0 < -5000.0 || rect.1 < -5000.0 || rect.2 > 5000.0 || rect.3 > 5000.0 {
+    if rect.0.abs() > 5000.0 || rect.1.abs() > 5000.0 || rect.2 > 5000.0 || rect.3 > 5000.0 {
         return Err("a line's curve is up to 5000 mm across, and within 5000 mm of the page's corner".into());
     }
     Ok((rect, across))
@@ -1992,6 +1992,34 @@ mod tests {
         s.run("layout.new", &json!({"name": "L", "template": "map"})).unwrap();
         let frame = s.project.layouts[0].first_frame().unwrap();
         (s, frame)
+    }
+
+    /// A curve's two points the shortest distance apart are kept as that through rounding, can still
+    /// be straightened, and refuse a size that does bring them together (#6011).
+    #[test]
+    fn a_curve_keeps_its_closest_points_at_the_same_size() {
+        let (mut s, _) = layout_session();
+        s.run("layout.addElement", &json!({"kind": "line", "points": [[0, 0], [0.05, 0]]})).unwrap();
+        let e = s.project.layouts[0].elements.last().unwrap();
+        let (id, w) = (e.id, e.w);
+        s.run("layout.update", &json!({"element": id, "w": w})).unwrap();
+        let err = s.run("layout.update", &json!({"element": id, "w": w / 2.0})).unwrap_err();
+        assert!(err.contains("same place"), "{err}");
+        // Straightening the same curve accepts the same rounding slack as resizing.
+        s.run("layout.update", &json!({"element": id, "points": null})).unwrap();
+        let e = s.project.layouts[0].element(id).unwrap();
+        let ElementKind::Line { points, .. } = &e.kind else { panic!("a line") };
+        assert!(points.is_empty());
+        assert!((e.w - rustgis_map::layout::MIN_ELEMENT_MM).abs() < 1e-9, "w = {}", e.w);
+    }
+
+    /// A curve whose box would start past 5000 mm is refused, as one past -5000 mm is (#6011).
+    #[test]
+    fn a_curve_starts_within_the_page_limits() {
+        for points in [[(5010.0, 0.0), (5020.0, 0.0)], [(0.0, 5010.0), (0.0, 5020.0)]] {
+            assert!(super::checked_curve_box(&points).is_err(), "{points:?}");
+        }
+        assert!(super::checked_curve_box(&[(4990.0, 0.0), (5000.0, 0.0)]).is_ok());
     }
 
     #[test]

@@ -184,3 +184,52 @@ fn a_curve_that_cant_be_straightened_or_stretched_so_is_kept() {
     let e = element(&s, long);
     assert!(e.x.abs() < 1e-6 && (e.w - 4000.0).abs() < 1e-6 && (e.h - 4000.0).abs() < 1e-6, "{} {} {}", e.x, e.w, e.h);
 }
+
+/// Importing a layout file whose curve had more than 32 points refits its box to the 32 kept so a
+/// later width update scales those kept points rather than the pre-truncation box (#6011).
+#[test]
+fn an_imported_cut_curve_resizes_from_its_refitted_box() {
+    let mut s = sheet();
+    let pts: Vec<_> = (0..=32).map(|i| [f64::from(i) / 32.0, 0.5]).collect();
+    let layout = json!({
+        "format": 2,
+        "requires": ["layout-curved-lines"],
+        "name": "Cut",
+        "width": 120.0,
+        "height": 90.0,
+        "elements": [{
+            "id": 1,
+            "name": "Line",
+            "x": 10.0,
+            "y": 10.0,
+            "w": 64.0,
+            "h": 30.0,
+            "kind": {
+                "Line": {
+                    "color": [0, 0, 0, 255],
+                    "width": 1.0,
+                    "dir": "Falling",
+                    "head": "None",
+                    "points": pts
+                }
+            }
+        }]
+    });
+    s.run("layout.import", &json!({"text": layout.to_string()})).unwrap();
+    let li = s.project.layouts.len() - 1;
+    let (id, before) = {
+        let e = &s.project.layouts[li].elements[0];
+        assert!((e.x - 10.0).abs() < 1e-9 && (e.w - 62.0).abs() < 1e-9, "{} x {}", e.x, e.w);
+        (e.id, points(e))
+    };
+    assert_eq!(before.len(), 32);
+    assert_eq!(before[0], [10.0, 25.0]);
+    assert_eq!(before[31], [72.0, 25.0]);
+    // Resizing to the refitted width keeps every point at its page position; doubling stretches it.
+    s.run("layout.update", &json!({"layout": li, "element": id, "w": 62.0})).unwrap();
+    assert_eq!(points(&s.project.layouts[li].elements[0]), before);
+    s.run("layout.update", &json!({"layout": li, "element": id, "w": 124.0})).unwrap();
+    let after = points(&s.project.layouts[li].elements[0]);
+    assert_eq!(after[0], [10.0, 25.0]);
+    assert_eq!(after[31], [134.0, 25.0]);
+}

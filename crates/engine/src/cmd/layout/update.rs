@@ -612,7 +612,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             let (x, y, w, h) = (place("x", e.x), place("y", e.y), side("w", e.w), side("h", e.h));
             let placed: Vec<_> = points.iter().map(|(u, v)| (x + u * w, y + v * h)).collect();
             // Nearer than points may be given, they would be read back as one.
-            if placed.windows(2).any(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1) < MIN_ELEMENT_MM) {
+            // Points just that far apart come back a rounding error closer from their fractions.
+            if placed
+                .windows(2)
+                .any(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1) < MIN_ELEMENT_MM - rustgis_map::layout::CURVE_POINT_TOL_MM)
+            {
                 return Err("that size puts two of the curve's points at the same place".into());
             }
             let (rect, across) = super::elements::checked_curve_box(&placed)?;

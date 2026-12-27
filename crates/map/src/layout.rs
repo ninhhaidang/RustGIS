@@ -1380,7 +1380,29 @@ impl Layout {
                 }
                 ElementKind::Line { width, points, .. } => {
                     *width = finite_or(*width, 1.0).clamp(0.1, 50.0);
-                    cut |= clamp_line_points(points);
+                    if clamp_line_points(points) {
+                        cut = true;
+                        // The box is what the curve through the points left takes, each where it
+                        // was on the page: a later size change then moves none of them.
+                        if !points.is_empty() {
+                            let placed: Vec<_> = points.iter().map(|(u, v)| (e.x + u * e.w, e.y + v * e.h)).collect();
+                            let ((x, y, w, h), _) = curve_box(&placed);
+                            let (cx, cy) = (x.clamp(-5000.0, 5000.0), y.clamp(-5000.0, 5000.0));
+                            let (need_w, need_h) = ((x + w - cx).max(w), (y + h - cy).max(h));
+                            if need_w <= 5000.0 && need_h <= 5000.0 {
+                                let (cw, ch) = (need_w.max(MIN_ELEMENT_MM), need_h.max(MIN_ELEMENT_MM));
+                                let mut rebased: Vec<_> = placed
+                                    .iter()
+                                    .map(|(px, py)| (((px - cx) / cw).clamp(0.0, 1.0), ((py - cy) / ch).clamp(0.0, 1.0)))
+                                    .collect();
+                                // Keep the original box if expanding it would collapse kept points together.
+                                if !clamp_line_points(&mut rebased) {
+                                    (e.x, e.y, e.w, e.h) = (cx, cy, cw, ch);
+                                    *points = rebased;
+                                }
+                            }
+                        }
+                    }
                 }
                 // A picture's file `picture_source_kept` doesn't keep (only a hand-edited one) is
                 // dropped.

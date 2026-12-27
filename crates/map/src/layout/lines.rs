@@ -156,6 +156,11 @@ fn line_along(center: (f64, f64), length: f64, angle: f64, head: LineHead) -> ((
 /// How many points a line's curve goes through, at least and at most.
 pub const LINE_POINTS: (usize, usize) = (2, 32);
 
+/// Rounding slack (mm) when comparing rebuilt curve point spacing against [`MIN_ELEMENT_MM`]:
+/// points placed at the exact minimum distance can come back slightly closer from their box
+/// fractions.
+pub const CURVE_POINT_TOL_MM: f64 = 1e-9;
+
 /// Holds a curve's points read from a file to what a command gives: finite, inside the box, no two
 /// in a row at one place, and no more than [`LINE_POINTS`]; fewer than it needs leave a straight line.
 /// Whether any was changed or left out.
@@ -247,7 +252,7 @@ pub fn curve_straight(
     let (tail, tip) = if head == LineHead::Start { (b, a) } else { (a, b) };
     let angle = (tail.1 - tip.1).atan2(tip.0 - tail.0).to_degrees();
     let center = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-    (length >= MIN_ELEMENT_MM).then(|| line_along(center, length, angle, head))
+    (length >= MIN_ELEMENT_MM - CURVE_POINT_TOL_MM).then(|| line_along(center, length, angle, head))
 }
 
 /// A curved line as it is drawn: its shaft, and each head's tip with the way it points (a unit

@@ -3745,3 +3745,78 @@ fn a_files_curve_points_are_held_to_their_limits() {
     assert_eq!(read(vec![(0.2, 0.2); 5]).0, [], "one place is no curve");
     assert_eq!(read((0..40).map(|i| (f64::from(i) / 40.0, 0.5)).collect()).0.len(), LINE_POINTS.1);
 }
+
+/// Points a file's curve lost or had moved leave a box fitted to what is left, each kept point where
+/// it was on the page, so a later size change doesn't move them (#6011).
+#[test]
+fn a_cut_curve_gets_the_box_of_the_points_kept() {
+    let points: Vec<_> = (0..=LINE_POINTS.1).map(|i| (i as f64 / LINE_POINTS.1 as f64, 0.5)).collect();
+    let mut l = Layout::new("Layout", 100.0, 80.0);
+    let kind = ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Falling, head: LineHead::None, dash: None, points };
+    let id = l.add("Line", (10.0, 10.0, 64.0, 30.0), kind);
+    assert_eq!(l.clamp().elements_cut, 1);
+    let e = l.element(id).unwrap();
+    let ElementKind::Line { points, .. } = &e.kind else { panic!("a line") };
+    let placed: Vec<_> = points.iter().map(|(u, v)| (e.x + u * e.w, e.y + v * e.h)).collect();
+    assert_eq!(placed.len(), LINE_POINTS.1);
+    for (i, p) in placed.iter().enumerate() {
+        assert!((p.0 - (10.0 + 2.0 * i as f64)).abs() < 1e-9 && (p.1 - 25.0).abs() < 1e-9, "{i}: {p:?}");
+    }
+    assert!((e.w - 62.0).abs() < 1e-9 && (e.h - LINE_BOX_MM).abs() < 1e-9, "{} x {}", e.w, e.h);
+    // Read again, nothing more changes.
+    assert_eq!(l.clamp().elements_cut, 0);
+}
+
+/// When the refitted box of a cut curve starts past +5000 mm, the box is clamped first and widened
+/// to still hold the kept points at their page positions, with fractions computed from that stored
+/// box (#6011).
+#[test]
+fn a_cut_curve_past_page_limit_keeps_its_points_on_the_clamped_box() {
+    for (rect, expected_w, expected_xs) in
+        [((4990.0, 10.0, 40.0, 30.0), 30.0, [5010.0, 5030.0]), ((4000.0, 10.0, 5000.0, 30.0), 4000.0, [6500.0, 9000.0])]
+    {
+        let mut l = Layout::new("Layout", 100.0, 80.0);
+        let kind = ElementKind::Line {
+            color: Rgba::rgb(0, 0, 0),
+            width: 1.0,
+            dir: LineDir::Falling,
+            head: LineHead::None,
+            dash: None,
+            points: vec![(0.5, 0.5), (0.5, 0.5), (1.0, 0.5)],
+        };
+        let id = l.add("Line", rect, kind);
+        assert_eq!(l.clamp().elements_cut, 1);
+        let e = l.element(id).unwrap();
+        let ElementKind::Line { points, .. } = &e.kind else { panic!("a line") };
+        assert!((e.x - 5000.0).abs() < 1e-9, "x = {}", e.x);
+        assert!((e.w - expected_w).abs() < 1e-9, "w = {} != {expected_w}", e.w);
+        assert_eq!(points.len(), 2);
+        let placed: Vec<_> = points.iter().map(|(u, v)| (e.x + u * e.w, e.y + v * e.h)).collect();
+        for (got, want_x) in placed.iter().zip(expected_xs) {
+            assert!((got.0 - want_x).abs() < 1e-9 && (got.1 - 25.0).abs() < 1e-9, "{got:?} != ({want_x}, 25.0)");
+        }
+        assert_eq!(l.clamp().elements_cut, 0);
+    }
+}
+
+/// If refitting a cut curve would expand the box so far that kept points collapse below the
+/// duplicate threshold, the original sanitized box and kept points stay intact (#6011).
+#[test]
+fn a_tiny_cut_curve_does_not_collapse_into_an_expanded_straight_line() {
+    let mut l = Layout::new("Layout", 100.0, 80.0);
+    let kind = ElementKind::Line {
+        color: Rgba::rgb(0, 0, 0),
+        width: 1.0,
+        dir: LineDir::Falling,
+        head: LineHead::None,
+        dash: None,
+        points: vec![(0.0, 0.0), (0.0, 0.0), (1e-8, 0.0)],
+    };
+    let id = l.add("Line", (10.0, 10.0, MIN_ELEMENT_MM, MIN_ELEMENT_MM), kind);
+    assert_eq!(l.clamp().elements_cut, 1);
+    let e = l.element(id).unwrap();
+    let ElementKind::Line { points, .. } = &e.kind else { panic!("a line") };
+    assert_eq!((e.x, e.y, e.w, e.h), (10.0, 10.0, MIN_ELEMENT_MM, MIN_ELEMENT_MM));
+    assert_eq!(points.as_slice(), [(0.0, 0.0), (1e-8, 0.0)]);
+    assert_eq!(l.clamp().elements_cut, 0);
+}
