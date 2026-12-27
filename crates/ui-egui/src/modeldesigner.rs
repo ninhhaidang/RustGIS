@@ -432,7 +432,7 @@ pub fn open(app: &mut RustGisApp, name: Option<&str>) -> Result<(), String> {
         };
         // A model that can't be shown is refused before the user is asked to discard changes.
         if m.graph.is_none() {
-            model::checked_steps_to_graph(&m.steps)?;
+            model::checked_steps_to_graph_in(&app.session, &m.steps)?;
         }
         if app.mb.open && app.mb.dirty() && !app.mb.saved_as.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(n)) {
             app.mb.confirm = Some(Pending::Open(n.to_string()));
@@ -469,10 +469,10 @@ fn untitled(app: &RustGisApp) -> String {
 
 /// Compare the same inputs the Designer would show on reopening, without
 /// copying an existing graph or truncating a steps-only model.
-fn saved_graph(saved: &Model) -> Result<Cow<'_, ModelGraph>, String> {
+fn saved_graph<'a>(session: &rustgis_engine::Session, saved: &'a Model) -> Result<Cow<'a, ModelGraph>, String> {
     match &saved.graph {
         Some(graph) => Ok(Cow::Borrowed(graph)),
-        None => model::checked_steps_to_graph(&saved.steps).map(Cow::Owned),
+        None => model::checked_steps_to_graph_in(session, &saved.steps).map(Cow::Owned),
     }
 }
 
@@ -481,7 +481,7 @@ fn load_saved(app: &mut RustGisApp, name: &str) -> Result<(), String> {
     let Some(m) = app.session.project.models.iter().find(|m| m.name.eq_ignore_ascii_case(name)) else {
         return Err(crate::i18n::fmt("no model '{name}'", &[("name", name)]));
     };
-    let graph = saved_graph(m)?.into_owned();
+    let graph = saved_graph(&app.session, m)?.into_owned();
     let imported = !app.session.item_trusted("model", &m.name);
     let n = m.name.clone();
     app.mb.load(&n, Some(n.clone()), graph, imported);
@@ -754,7 +754,7 @@ fn save(app: &mut RustGisApp) -> bool {
         && !app.mb.saved_revisions.contains_key(&app.session.project.model_revision(saved))
         && let Some(model) = app.session.project.models.iter().find(|m| m.name.eq_ignore_ascii_case(saved))
     {
-        let warning = match saved_graph(model) {
+        let warning = match saved_graph(&app.session, model) {
             Ok(graph) if input_choices(&graph).eq(input_choices(&app.mb.graph)) => None,
             Ok(_) => Some(crate::i18n::fmt(
                 "Saved inputs changed outside this canvas. Close and reopen '{name}' to review them before saving.",

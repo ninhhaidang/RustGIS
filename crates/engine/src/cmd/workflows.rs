@@ -2039,7 +2039,7 @@ pub(crate) fn model_graph(s: &Session, p: &Value) -> Result<(String, crate::proj
     };
     let g = match &model.graph {
         Some(graph) => graph.clone(),
-        None => crate::model::checked_steps_to_graph(&model.steps)?,
+        None => crate::model::checked_steps_to_graph_in(s, &model.steps)?,
     };
     Ok((model.name.clone(), g, s.item_trusted("model", &model.name)))
 }
