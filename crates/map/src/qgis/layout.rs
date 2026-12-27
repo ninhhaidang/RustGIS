@@ -1499,7 +1499,7 @@ fn edges(
         tally.thin_edges += usize::from(bw < crate::layout::MIN_ELEMENT_MM || bh < crate::layout::MIN_ELEMENT_MM);
         // A hairline (width 0) is drawn thinnest, as QGIS draws one a pixel wide.
         let width = width.max(0.1);
-        target.layout.add(name.clone(), (bx, by, bw, bh), ElementKind::Line { color, width, dir, head, dash });
+        target.layout.add(name.clone(), (bx, by, bw, bh), ElementKind::Line { color, width, dir, head, dash, points: Vec::new() });
     }
 }
 

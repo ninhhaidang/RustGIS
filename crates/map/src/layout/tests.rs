@@ -1714,7 +1714,7 @@ fn dashes_round_trip_and_old_layouts_keep_their_bytes() {
     let line = l.add(
         "Line",
         (10.0, 10.0, 60.0, 6.0),
-        ElementKind::Line { color: black, width: 1.0, dir: LineDir::Horizontal, head: LineHead::End, dash: None },
+        ElementKind::Line { color: black, width: 1.0, dir: LineDir::Horizontal, head: LineHead::End, dash: None, points: Vec::new() },
     );
     let rect =
         l.add("Box", (10.0, 30.0, 60.0, 30.0), ElementKind::Rectangle { fill: black, outline: black, width: 1.0, radius: 0.0, dash: None });
@@ -3685,4 +3685,63 @@ fn placing_a_frame_notes_no_conversion() {
     assert_eq!(take_converted(), Vec::<String>::new());
     assert!(map.to_map(at).is_some());
     assert!(!take_converted().is_empty(), "a conversion that places data is noted");
+}
+
+/// How near `line` comes to `p`, at its corners.
+fn nearest(line: &[(f64, f64)], p: (f64, f64)) -> f64 {
+    line.iter().map(|q| (q.0 - p.0).hypot(q.1 - p.1)).fold(f64::INFINITY, f64::min)
+}
+
+/// A line's curve goes through each of its points, in the box it gives, and its heads point the way
+/// it runs at its ends (#5199).
+#[test]
+fn a_curve_goes_through_its_points_and_its_heads_follow_it() {
+    let points = [(20.0, 60.0), (45.0, 30.0), (80.0, 40.0)];
+    let (r, across) = curve_box(&points);
+    let c = curve_drawn(&across, r, 1.0, 1.0, LineHead::None);
+    for p in points {
+        assert!(nearest(&c.shaft, p) < 1e-6, "{p:?} is {} mm off", nearest(&c.shaft, p));
+    }
+    // The curve rises past the middle point's top, and the box holds all of it.
+    assert!(r.1 < 30.0 && r.1 > 25.0, "{r:?}");
+    assert!(c.shaft.iter().all(|p| p.0 >= r.0 - 1e-6 && p.0 <= r.0 + r.2 + 1e-6 && p.1 >= r.1 - 1e-6 && p.1 <= r.1 + r.3 + 1e-6));
+    assert!(c.heads.is_empty() && c.head_len == 0.0);
+
+    let both = curve_drawn(&across, r, 1.0, 1.0, LineHead::Both);
+    let whole = &c.shaft;
+    let ends = [(whole[0], whole[1]), (whole[whole.len() - 1], whole[whole.len() - 2])];
+    for ((tip, way), (end, before)) in both.heads.iter().zip(ends) {
+        assert!((tip.0 - end.0).hypot(tip.1 - end.1) < 1e-9, "a tip is on the curve's end");
+        let (dx, dy) = (end.0 - before.0, end.1 - before.1);
+        assert!((way.0 * dx + way.1 * dy) / dx.hypot(dy) > 0.999, "{way:?} runs along ({dx}, {dy})");
+        assert!(nearest(&both.shaft, end) > both.head_len * 0.7, "the shaft stops inside the head");
+    }
+    assert_eq!(both.heads.len(), 2);
+    // The end's head runs down the page, though the last two points rise less than that from the first.
+    assert!(both.heads[1].1.1 > 0.3, "{:?}", both.heads[1]);
+
+    // Two points are a straight line; a level one has a box to pick it up by.
+    let (r, across) = curve_box(&[(10.0, 20.0), (50.0, 20.0)]);
+    assert_eq!(r, (10.0, 17.0, 40.0, LINE_BOX_MM));
+    assert_eq!(across, [(0.0, 0.5), (1.0, 0.5)]);
+    assert!(curve_drawn(&across, r, 1.0, 1.0, LineHead::End).shaft.iter().all(|p| (p.1 - 20.0).abs() < 1e-9));
+}
+
+/// A file's points outside what a command gives are held to it, and said as cut (#5199).
+#[test]
+fn a_files_curve_points_are_held_to_their_limits() {
+    let read = |points: Vec<(f64, f64)>| {
+        let mut l = Layout::new("Layout", 100.0, 80.0);
+        let kind =
+            ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Falling, head: LineHead::None, dash: None, points };
+        let id = l.add("Line", (10.0, 10.0, 40.0, 30.0), kind);
+        let cut = l.clamp().elements_cut;
+        let Some(ElementKind::Line { points, .. }) = l.element(id).map(|e| e.kind.clone()) else { panic!("a line") };
+        (points, cut)
+    };
+    let good = vec![(0.0, 1.0), (0.5, 0.0), (1.0, 1.0)];
+    assert_eq!(read(good.clone()), (good, 0));
+    assert_eq!(read(vec![(0.0, 0.0), (0.0, 0.0), (f64::NAN, 0.0), (3.0, 1.0)]), (vec![(0.0, 0.0), (1.0, 1.0)], 1));
+    assert_eq!(read(vec![(0.2, 0.2); 5]).0, [], "one place is no curve");
+    assert_eq!(read((0..40).map(|i| (f64::from(i) / 40.0, 0.5)).collect()).0.len(), LINE_POINTS.1);
 }

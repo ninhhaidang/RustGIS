@@ -6,7 +6,7 @@ use rustgis_map::layout::{
 };
 
 fn line(width: f64, dir: LineDir) -> ElementKind {
-    ElementKind::Line { color: Rgba::rgb(0, 0, 0), width, dir, head: Default::default(), dash: None }
+    ElementKind::Line { color: Rgba::rgb(0, 0, 0), width, dir, head: Default::default(), dash: None, points: Vec::new() }
 }
 
 fn rectangle(outline: Rgba, width: f64) -> ElementKind {
@@ -176,7 +176,8 @@ fn a_length_is_given_to_a_tenth_and_never_as_nothing() {
 
 #[test]
 fn an_arrowheads_width_counts_across_its_line() {
-    let arrow = |head| ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Horizontal, head, dash: None };
+    let arrow =
+        |head| ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Horizontal, head, dash: None, points: Vec::new() };
     // 1 mm below the bottom edge: a plain 1 pt stroke reaches 0.18 mm, inside.
     assert_eq!(off((10.0, 78.0, 50.0, 2.0), arrow(LineHead::None)), None);
     // A head is (6 + 2.5) pt long and 0.45 of that either side: 1.35 mm past the line's middle.
@@ -246,7 +247,8 @@ fn a_slanted_lines_stroke_reaches_past_its_ends_turned_with_it() {
 /// end only by half its stroke (#3706).
 #[test]
 fn a_slanted_lines_headless_end_reaches_only_its_stroke() {
-    let arrow = |head| ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Falling, head, dash: None };
+    let arrow =
+        |head| ElementKind::Line { color: Rgba::rgb(0, 0, 0), width: 1.0, dir: LineDir::Falling, head, dash: None, points: Vec::new() };
     // At 45° from 0.15 mm in: its start's butt corners stay on the page, with the head at the far
     // end (a box grown by the head at both ends put it 0.8 mm past the left edge). A head at the
     // start stays on it too: its wings sit 3 mm along the line, 0.95 mm across it.
@@ -270,8 +272,14 @@ fn an_invisible_shape_or_line_past_the_edge_is_not_said() {
     assert_eq!(off((-5.0, 10.0, 20.0, 20.0), clear(Rgba::rgb(0, 0, 0), 0.0)), None);
     let ellipse = ElementKind::Ellipse { fill: Rgba::TRANSPARENT, outline: Rgba::TRANSPARENT, width: 2.0, dash: None };
     assert_eq!(off((-5.0, 10.0, 20.0, 20.0), ellipse), None);
-    let see_through =
-        ElementKind::Line { color: Rgba::TRANSPARENT, width: 2.0, dir: LineDir::Horizontal, head: LineHead::None, dash: None };
+    let see_through = ElementKind::Line {
+        color: Rgba::TRANSPARENT,
+        width: 2.0,
+        dir: LineDir::Horizontal,
+        head: LineHead::None,
+        dash: None,
+        points: Vec::new(),
+    };
     assert_eq!(off((-5.0, 10.0, 20.0, 2.0), see_through), None);
     assert!(off((-5.0, 10.0, 20.0, 20.0), clear(Rgba::rgb(0, 0, 0), 2.0)).is_some(), "an outline shows");
     assert!(off((-5.0, 10.0, 20.0, 2.0), line(2.0, LineDir::Horizontal)).is_some(), "a line shows");

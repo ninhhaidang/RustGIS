@@ -388,6 +388,14 @@ saving it again without it. Saved `layout.addElement` and `layout.update` comman
 nothing. A saved `layout.import` whose `text` has such a text requires it as well, and a layout
 file (`.rgislayout`) with one lists it in its header.
 
+Projects with a layout line or arrow curved through points (`points` on a line element, #5199)
+require `layout-curved-lines`, so an older reader refuses them instead of drawing the line straight
+and saving it again without its points. Saved `layout.addElement` and `layout.update` commands that
+give a line `points` require it too, since an older reader's `layout.update` ignores them; `null`
+needs nothing, nor do a map frame's `points`, given with its `shape`. A saved `layout.import` whose
+`text` has such a line requires it as well, and a layout file (`.rgislayout`) with one lists it in its
+header.
+
 Projects with a layout chart grouped by a field, or with a statistic, an order or a number of bars
 other than the defaults, or with an Other bar (`group`, `statistic`, `order`, `bars`, `other` on a
 chart element) require `layout-chart-data`, so an older reader refuses them instead of drawing a

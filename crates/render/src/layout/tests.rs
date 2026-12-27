@@ -29,6 +29,7 @@ mod legend_patch;
 mod legend_patch_shape;
 mod legend_row;
 mod legend_wrap;
+mod line_curve;
 mod map_graticule;
 mod multi_grid;
 mod scale_bar_labels;
@@ -4435,7 +4436,7 @@ fn dashed_lines_and_outlines_have_gaps() {
     let png = |kind: ElementKind| render(&shape_page(kind), &mut [], 96.0, &PageInfo::default()).unwrap();
     // 96 dpi: 1 mm is 3.78 px. The line runs along y = 25 mm from x = 10 to 90 mm.
     let px = |mm: f64| (mm * 96.0 / 25.4).round() as u32;
-    let line = |dash, head| ElementKind::Line { color: black, width: 2.0, dir: LineDir::Horizontal, head, dash };
+    let line = |dash, head| ElementKind::Line { color: black, width: 2.0, dir: LineDir::Horizontal, head, dash, points: Vec::new() };
     let along = |pm: &Pixmap| gaps(pm, (px(11.0)..px(80.0)).map(|x| (x, px(25.0))));
     assert_eq!(along(&png(line(None, LineHead::None))), 0, "solid");
     // 69 mm is about 261 points (PT_PER_MM): a 12-point round each, so some 22 gaps.
@@ -6867,7 +6868,7 @@ fn arrowheads_are_drawn_at_the_ends_they_point_to() {
     l.add(
         "Arrow",
         (10.0, 7.0, 80.0, 6.0),
-        ElementKind::Line { color: blue, width: 1.0, dir: LineDir::Horizontal, head: LineHead::End, dash: None },
+        ElementKind::Line { color: blue, width: 1.0, dir: LineDir::Horizontal, head: LineHead::End, dash: None, points: Vec::new() },
     );
     let pm = render(&l, &mut [], 254.0, &PageInfo::default()).unwrap();
     let inked = |x: u32, y: u32| pm.pixel(x, y).is_some_and(|p| p.red() < 128 && p.blue() > 128);
@@ -6890,7 +6891,14 @@ fn ellipses_and_lines_draw_inside_their_boxes() {
     l.add(
         "Line",
         (50.0, 10.0, 40.0, 30.0),
-        ElementKind::Line { color: Rgba::rgb(0, 0, 255), width: 2.0, dir: LineDir::Rising, head: LineHead::None, dash: None },
+        ElementKind::Line {
+            color: Rgba::rgb(0, 0, 255),
+            width: 2.0,
+            dir: LineDir::Rising,
+            head: LineHead::None,
+            dash: None,
+            points: Vec::new(),
+        },
     );
     let pm = render(&l, &mut [], 254.0, &PageInfo::default()).unwrap();
     let is = |x: u32, y: u32, want: (u8, u8, u8)| pm.pixel(x, y).is_some_and(|p| (p.red(), p.green(), p.blue()) == want);

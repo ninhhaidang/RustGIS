@@ -366,7 +366,10 @@ fn elements(
                     stroke(*outline, *width, dash.as_ref())
                 );
             }
-            ElementKind::Line { color, width, dir, head, dash } => {
+            ElementKind::Line { color, width, head, dash, points, .. } if !points.is_empty() => {
+                curve(&mut s, (points, (x, y, w, h)), (*color, *width, dash.as_ref()), *head, ppp)
+            }
+            ElementKind::Line { color, width, dir, head, dash, .. } => {
                 line(&mut s, dir.ends((x, y, w, h)), (*color, *width, dash.as_ref()), *head, ppp)
             }
             _ => {
@@ -487,22 +490,44 @@ fn line(
     let _ =
         writeln!(s, r#"<path d="M{} {}L{} {}" fill="none"{}/>"#, num(sx), num(sy), num(ex), num(ey), stroke(color, w * PT_PER_MM, dash));
     let half = (head_len * 0.45).max(w);
-    for ((tx, ty), (dx, dy)) in
-        [(at_start, (x0, y0), (-ux, -uy)), (at_end, (x1, y1), (ux, uy))].into_iter().filter(|h| h.0).map(|h| (h.1, h.2))
-    {
-        let (bx, by) = (tx - dx * head_len, ty - dy * head_len);
-        let _ = writeln!(
-            s,
-            r#"<path d="M{} {}L{} {}L{} {}Z"{}/>"#,
-            num(tx),
-            num(ty),
-            num(bx - dy * half),
-            num(by + dx * half),
-            num(bx + dy * half),
-            num(by - dx * half),
-            paint("fill", color)
-        );
+    for (tip, way) in [(at_start, (x0, y0), (-ux, -uy)), (at_end, (x1, y1), (ux, uy))].into_iter().filter(|h| h.0).map(|h| (h.1, h.2)) {
+        arrow_head(s, tip, way, (head_len, half), color);
     }
+}
+
+/// A line element curved through points in its box (#5199), as the page draws it, in millimetres.
+fn curve(
+    s: &mut String,
+    (points, r): (&[(f64, f64)], (f64, f64, f64, f64)),
+    (color, width, dash): (rustgis_map::Rgba, f64, Option<&rustgis_map::symbology::Dash>),
+    head: LineHead,
+    ppp: f64,
+) {
+    let w = (width / PT_PER_MM).max(0.5 / (ppp * PT_PER_MM));
+    let c = rustgis_map::layout::curve_drawn(points, r, 1.0, width, head);
+    let along: Vec<String> = c.shaft.iter().map(|(x, y)| format!("{} {}", num(*x), num(*y))).collect();
+    let stroke = stroke(color, w * PT_PER_MM, dash);
+    let _ = writeln!(s, r#"<path d="M{}" fill="none" stroke-linejoin="round"{stroke}/>"#, along.join("L"));
+    for (tip, way) in c.heads {
+        arrow_head(s, tip, way, (c.head_len, (c.head_len * 0.45).max(w)), color);
+    }
+}
+
+/// An arrow's head: a filled triangle, its tip at `(tx, ty)` and pointing along `(dx, dy)`, `length`
+/// long and `half` wide on either side.
+fn arrow_head(s: &mut String, (tx, ty): (f64, f64), (dx, dy): (f64, f64), (length, half): (f64, f64), color: rustgis_map::Rgba) {
+    let (bx, by) = (tx - dx * length, ty - dy * length);
+    let _ = writeln!(
+        s,
+        r#"<path d="M{} {}L{} {}L{} {}Z"{}/>"#,
+        num(tx),
+        num(ty),
+        num(bx - dy * half),
+        num(by + dx * half),
+        num(bx + dy * half),
+        num(by - dx * half),
+        paint("fill", color)
+    );
 }
 
 /// ` stroke="…" stroke-width="…"` for an outline `width` points wide, with its
@@ -704,7 +729,7 @@ mod tests {
             layout.add(
                 "Line",
                 (10.0, 10.0, 60.0, 6.0),
-                ElementKind::Line { color: black, width: 1.0, dir: LineDir::Horizontal, head: LineHead::End, dash },
+                ElementKind::Line { color: black, width: 1.0, dir: LineDir::Horizontal, head: LineHead::End, dash, points: Vec::new() },
             );
             layout.add(
                 "Box",

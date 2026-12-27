@@ -625,6 +625,42 @@ pub(super) fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
         {
             None
         }
+        // A curve reaches as far as its stroke's sides along it, and its heads' tips and wings.
+        ElementKind::Line { width, head, points, .. } if !points.is_empty() => {
+            let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+            let c = rustgis_map::layout::curve_drawn(points, (e.x, e.y, e.w, e.h), 1.0, width, *head);
+            // As wide as it is drawn: 96 points to an inch.
+            let w = width / PT_PER_MM;
+            let mut reach = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            let mut add = |(x, y): (f64, f64), r: f64, (ux, uy): (f64, f64)| {
+                for (px, py) in [(x - r * uy, y + r * ux), (x + r * uy, y - r * ux)] {
+                    reach = (reach.0.min(px), reach.1.min(py), reach.2.max(px), reach.3.max(py));
+                }
+            };
+            for s in c.shaft.windows(2) {
+                let (dx, dy) = (s[1].0 - s[0].0, s[1].1 - s[0].1);
+                let len = dx.hypot(dy);
+                if len > 0.0 {
+                    add(s[0], w / 2.0, (dx / len, dy / len));
+                    add(s[1], w / 2.0, (dx / len, dy / len));
+                }
+            }
+            // Its joins are round: where the stroke turns, a side of its circle is outside the turn
+            // when it is ahead of the stretch before and behind the one after.
+            for s in c.shaft.windows(3) {
+                let along = |(ux, uy): (f64, f64), i: usize| ux * (s[i + 1].0 - s[i].0) + uy * (s[i + 1].1 - s[i].1);
+                for (ux, uy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    if along((ux, uy), 0) >= 0.0 && along((ux, uy), 1) <= 0.0 {
+                        add((s[1].0 + ux * w / 2.0, s[1].1 + uy * w / 2.0), 0.0, (ux, uy));
+                    }
+                }
+            }
+            for (tip, way) in c.heads {
+                add(tip, 0.0, way);
+                add((tip.0 - way.0 * c.head_len, tip.1 - way.1 * c.head_len), (c.head_len * 0.45).max(w), way);
+            }
+            reach.0.is_finite().then_some(reach)
+        }
         ElementKind::Line { width, dir, head, .. } => {
             // A head is a triangle as wide as 0.45 of its length either side of the line (at least
             // the stroke's width), its length growing with the width but never past 40% of the

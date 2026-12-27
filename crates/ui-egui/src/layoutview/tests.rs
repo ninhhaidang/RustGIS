@@ -2969,6 +2969,39 @@ fn dragging_the_angle_in_the_format_pane_turns_the_arrow() {
     assert_eq!(h.state().session.undo_depth(), undo + 1, "one undo step");
 }
 
+/// A line curved through points has no angle to set: neither the row nor the rotation handle (#5199).
+#[test]
+fn a_curved_line_offers_no_angle() {
+    use egui_kittest::kittest::Queryable;
+    for curved in [false, true] {
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "Turn", "template": "blank"})).unwrap();
+        let li = app.session.active_layout.unwrap();
+        let mut line = json!({"kind": "arrow"});
+        if curved {
+            line["points"] = json!([[20, 60], [45, 30], [80, 40]]);
+        }
+        app.layout.selected = Some(app.run("layout.addElement", line).unwrap()["element"].as_u64().unwrap() as u32);
+        let page = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+        let handle = super::handles::rotate_handle(&app, &app.session.project.layouts[li], page, 2.0);
+        assert_eq!(handle.is_none(), curved);
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                with_format(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("Angle").count() == 0, curved);
+    }
+}
+
 /// A text size typed in the Format pane is set once, on Enter; Escape brings back the size
 /// from before, without a step (#1194).
 #[test]

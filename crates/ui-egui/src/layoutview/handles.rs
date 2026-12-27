@@ -40,7 +40,11 @@ const ROTATE_GAP: f32 = 22.0;
 /// The selected line's rotation handle, unless it's locked: the line, where the handle is and the
 /// line's centre, on screen.
 pub(super) fn rotate_handle(app: &RustGisApp, layout: &Layout, page: Rect, s: f32) -> Option<(u32, Pos2, Pos2)> {
-    let e = app.layout.selected.and_then(|id| layout.element(id)).filter(|e| !e.locked && matches!(e.kind, ElementKind::Line { .. }))?;
+    let e = app
+        .layout
+        .selected
+        .and_then(|id| layout.element(id))
+        .filter(|e| !e.locked && matches!(e.kind, ElementKind::Line { .. }) && !e.kind.line_curves())?;
     let r = Rect::from_min_max(to_screen(page, s, (e.x, e.y)), to_screen(page, s, (e.x + e.w, e.y + e.h)));
     Some((e.id, pos2(r.center().x, r.top() - ROTATE_GAP), r.center()))
 }
