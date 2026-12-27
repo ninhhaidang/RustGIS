@@ -548,6 +548,12 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         "raster.georeference",
         &json!({"layer": dem, "transform": "affine", "name": "warped", "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
     );
+    // Turning a scan makes new pixels from its file on a thread, a Cancel reaching its rows and leaving the scan as it was.
+    {
+        let mut scanned = Session::new(s.project.clone());
+        super::move_scan::add_scan(&mut scanned, 1);
+        read(&scanned, "raster.moveScan", &json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0], "turn": 30}));
+    }
     {
         let mut point = Session::new(s.project.clone());
         let id = point.map().layers.iter().find(|l| l.name == dem).unwrap().id;

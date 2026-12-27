@@ -5420,6 +5420,14 @@ impl RustGisApp {
 
     /// Runs a command by id: `ui.*` here, everything else in the engine.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == "edit.undo"
+            && let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self)
+            && self.reads.cancel_scan_moves(layer)
+        {
+            // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was cancelled).
+            return Ok(json!({"cancelled": "raster.moveScan"}));
+        }
         let started = self.holds.start();
         let out = panes::without_drag_previews(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params));
         if id == "labels.lock" && out.is_ok() {
@@ -5540,9 +5548,15 @@ impl RustGisApp {
             }
             // Add and reload use the same queue as their pickers. Georeferencing to a file
             // still writes here because its read-ahead only prepares in-memory placement (#4735).
-            if let Some(command) =
-                ["layer.addData", "layer.reloadData", "raster.gcpFit", "raster.georeference"].into_iter().find(|command| *command == id)
+            // A scan turned by Move Scan makes new pixels from its file (#5932); a move with no turn copies none.
+            if let Some(command) = ["layer.addData", "layer.reloadData", "raster.gcpFit", "raster.georeference", "raster.moveScan"]
+                .into_iter()
+                .find(|command| *command == id)
                 && (command != "raster.georeference" || params.get("path").is_none_or(Value::is_null))
+                // A move asked while a read is under way waits behind it too, so it isn't applied under a turn still running.
+                && (command != "raster.moveScan" || params.get("turn").is_some_and(|t| !t.is_null())
+                        || rustgis_engine::cmd::imagery::move_scan_makes_pixels(&self.session, &params)
+                        || readjob::busy(self))
             {
                 return readjob::run(self, command, params);
             }

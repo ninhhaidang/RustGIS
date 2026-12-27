@@ -101,6 +101,25 @@ impl Reads {
             self.cancelled.append(&mut self.waiting);
         }
     }
+    /// What waits behind the run and will still run: not what the status bar's Cancel, pressed while it ran, leaves when it stops
+    /// (`land` does that), whose results are no longer where the scan will be.
+    fn waiting_live(&self) -> impl Iterator<Item = &Asked> {
+        let dropped = self.job.as_ref().is_some_and(|j| j.cancel_waiting && j.control.is_cancelled());
+        self.waiting.iter().filter(move |_| !dropped)
+    }
+    /// Undo of the Georeference section's scan, with Move Scan on or off, leaves its Move Scans still under way or waiting (those the
+    /// pane asked, none of a task or another layer): they were asked of the scan as it was, and landing after the step went back
+    /// would put the turn on top of the undone state (#5932). Redo leaves them alone. Whether anything was left: such a move has no
+    /// Undo step yet, so leaving it is the undo.
+    pub(crate) fn cancel_scan_moves(&mut self, layer: u64) -> bool {
+        let belongs = |a: &Asked| a.command == "raster.moveScan" && a.relay.is_none() && a.then.is_none() && a.layer == Some(layer);
+        let any = self.job.as_ref().is_some_and(|j| j.gone.is_none() && !j.control.is_cancelled() && belongs(&j.asked))
+            || self.waiting_live().any(belongs);
+        if any {
+            self.cancel_where(belongs);
+        }
+        any
+    }
     fn cancel_where(&mut self, belongs: impl Fn(&Asked) -> bool) {
         if let Some(job) = &mut self.job
             && belongs(&job.asked)
@@ -428,6 +447,7 @@ fn run_presented(
                 | "style.apply"
                 | "style.importQgis"
                 | "raster.georeference"
+                | "raster.moveScan"
                 | "edit.calculateGeometry"
                 | "select.all"
                 | "select.switch"
@@ -758,6 +778,45 @@ fn file_name(path: &str) -> &str {
 /// Whether a read is under way or waiting: a file or layer read, a model or a script run.
 pub(crate) fn busy(app: &RustGisApp) -> bool {
     app.reads.job.is_some() || !app.reads.waiting.is_empty() || !app.reads.cancelled.is_empty()
+}
+
+/// The box and the turn (degrees, from 0 up to 360) the last `raster.moveScan` of `layer` still under way or waiting (in the order
+/// they were asked) leaves it at: until it lands the scan still has its old state, and the outline, a drag, a typed angle and the
+/// next move are worked out from this one (#5932). `None` when no move of that layer is in the queue, so the scan's own are the
+/// ones. One that was cancelled or whose project went counts for nothing.
+pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4], f64)> {
+    // By the layer's instance, as the queue holds it: the name or id a script asked with is the same layer, and another map's is not.
+    let instance = app.session.map().layer(layer).map(|l| l.instance_id())?;
+    let own = app
+        .session
+        .map()
+        .layer(layer)
+        .and_then(|l| l.raster.as_ref())
+        .and_then(|r| r.turn)
+        .map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
+    let asked = app
+        .reads
+        .job
+        .iter()
+        .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
+        .map(|j| &j.asked)
+        .chain(app.reads.waiting_live())
+        .filter(|a| a.command == "raster.moveScan" && a.layer == Some(instance));
+    last_move_asked(own, asked.map(|a| &a.params))
+}
+
+/// The box and angle the moves asked, in order, leave a scan at, given the angle `own` it has now. A move with no `turn` keeps the
+/// angle the one before it leaves; one whose box can't be read is passed over, not taken for the end of the queue.
+fn last_move_asked<'a>(own: f64, moves: impl IntoIterator<Item = &'a Value>) -> Option<([f64; 4], f64)> {
+    moves.into_iter().fold(None, |before: Option<([f64; 4], f64)>, params| {
+        let turn = match params.get("turn").filter(|t| !t.is_null()) {
+            Some(t) => t.as_f64().map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees),
+            None => before.map_or(own, |(_, turn)| turn),
+        };
+        // The box as the command reads it: what it refuses is not a box the scan will be in.
+        let bbox = rustgis_engine::cmd::imagery::scan_box_param(params).ok();
+        bbox.map(|b| (b, turn)).or(before)
+    })
 }
 
 /// Why a command asked for can't run now: what was open when it was asked isn't any more.
@@ -2630,6 +2689,304 @@ mod tests {
         assert_eq!(extent(&app), original);
     }
 
+    /// #5932: a turn runs off the frame; a move asked while it is still under way waits behind it, so the two land in the order they
+    /// were asked and the later one is not applied under the earlier one's pixels.
+    #[test]
+    fn a_move_asked_while_a_turn_runs_waits_behind_it() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        let state = |app: &RustGisApp| {
+            let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+            (r.placement.unwrap(), r.turn)
+        };
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0]})).unwrap();
+        assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], None), "neither was applied on the frame");
+        // Land the turn alone: the move behind it then starts its own worker (with Cancel), it is not made on the window.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !app.reads.waiting.is_empty() {
+            land(&mut app);
+            assert!(std::time::Instant::now() < end, "the turn never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the worker's completion is delivered by a real frame
+        }
+        assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], Some(30.0)), "the turn landed, the move has not");
+        assert!(app.reads.job.is_some(), "the move behind the turn runs on a worker of its own");
+        landed(&mut app, 60);
+        assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], Some(30.0)), "the move asked last stands, at the angle the turn left");
+    }
+
+    /// #5932: a turn asked while another still runs is made from what that one leaves, so the last angle asked is the one that stands
+    /// (not "the layer changed during the turn").
+    #[test]
+    fn a_second_turn_asked_while_one_runs_stands() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        let turn = |app: &RustGisApp| app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn;
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        landed(&mut app, 120);
+        assert_eq!(app.workflow.error, None);
+        assert_eq!(turn(&app), Some(60.0), "the turn asked last stands");
+    }
+
+    /// #5932: the angle typed is compared with the one asked last while a turn still runs, not the one the scan has now: 30 then 0
+    /// before the first lands ends at 0, and a drag of the scan's body meanwhile keeps the 30 asked.
+    #[test]
+    fn a_turn_typed_while_one_runs_is_compared_with_the_one_asked() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        let turn = |app: &RustGisApp| app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn;
+        app.reads_off_frame = true;
+        crate::analysispane::georef_turn_typed(&mut app, "30");
+        assert_eq!(crate::analysispane::georef_scan_turn(&app), 30.0, "the turn asked, while it runs");
+        // Any other change to the session while it waits (the revision moves on) leaves the turn asked as it was.
+        app.session.run("map.basemap", &json!({"name": "ocean"})).unwrap();
+        assert_eq!(crate::analysispane::georef_scan_turn(&app), 30.0, "an unrelated change doesn't end the wait");
+        crate::analysispane::georef_turn_typed(&mut app, "0");
+        landed(&mut app, 120);
+        assert_eq!(app.workflow.error, None);
+        assert_eq!(turn(&app), None, "the 0 typed last stands");
+        assert_eq!(crate::analysispane::georef_scan_turn(&app), 0.0, "nothing asked once the reads are done");
+    }
+
+    /// #5932: the box a queued move leaves the scan in is the one the next input starts from, as its angle is: a move to a new place
+    /// waiting in the queue is not lost to an angle typed before it lands.
+    #[test]
+    fn a_turn_typed_behind_a_queued_move_keeps_its_box() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        let state = |app: &RustGisApp| {
+            let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+            (r.placement.unwrap(), r.turn)
+        };
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 30})).unwrap();
+        assert_eq!(crate::analysispane::georef_move_active(&app), Some((id, [1.0, 1.0, 5.0, 5.0])), "the box asked, while it waits");
+        crate::analysispane::georef_turn_typed(&mut app, "45");
+        landed(&mut app, 120);
+        assert_eq!(app.workflow.error, None);
+        assert_eq!(state(&app), ([1.0, 1.0, 5.0, 5.0], Some(45.0)), "the angle typed after the move keeps the move's box");
+        assert_eq!(crate::analysispane::georef_move_active(&app), Some((id, [1.0, 1.0, 5.0, 5.0])), "nothing queued: the installed box");
+    }
+
+    /// #5932: a drag that began on a pending state is dropped when that state is cancelled before the button comes up, not sent on
+    /// top of it.
+    #[test]
+    fn a_drag_of_a_cancelled_move_is_dropped() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 30})).unwrap();
+        let (start, turn) = (crate::analysispane::georef_move_active(&app).unwrap().1, crate::analysispane::georef_scan_turn(&app));
+        assert_eq!((start, turn), ([1.0, 1.0, 5.0, 5.0], 30.0), "the drag begins on what was asked");
+        assert!(crate::analysispane::georef_drag_base_holds(&app, start, turn));
+        app.reads.cancel_for_tests();
+        assert!(!crate::analysispane::georef_drag_base_holds(&app, start, turn), "cancelled: what the drag began on is gone");
+    }
+
+    /// #5932: Undo while a Move Scan of the scan the pane is on is under way or waits leaves it, and is that undo: the turn does not
+    /// land on top of the undone state, and the step before it is not undone with it. Another Undo, with nothing pending, undoes it.
+    #[test]
+    fn undo_leaves_a_move_scan_still_under_way() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        let state = |app: &RustGisApp| {
+            let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+            (r.placement.unwrap(), r.turn)
+        };
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 30})).unwrap();
+        let depth = app.session.undo_depth();
+        app.run("edit.undo", Value::Null).unwrap();
+        landed(&mut app, 120);
+        assert_eq!(state(&app), ([0.0, 0.0, 3.0, 3.0], None), "neither turn landed, and the step before them stands");
+        assert_eq!(app.session.undo_depth(), depth, "the cancel was the undo: no step went back");
+        assert_eq!(crate::analysispane::georef_scan_turn(&app), 0.0, "nothing is pending any more");
+        app.run("edit.undo", Value::Null).unwrap();
+        assert_eq!(state(&app), ([0.0, 0.0, 4.0, 4.0], None), "with nothing pending, Undo undoes the step before");
+    }
+
+    /// #5932: Redo leaves a Move Scan under way alone: only Undo is the cancel of what is still queued.
+    #[test]
+    fn redo_leaves_a_move_scan_still_under_way() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        // Nothing was undone, so there is nothing to redo: the command says so, and the turn is still asked.
+        assert!(app.run("edit.redo", Value::Null).is_err());
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!(r.turn, Some(30.0), "the turn landed");
+    }
+
+    /// #5932: Undo leaves the Move Scan still under way of the section's scan whether Move Scan is on or off (turned off, ended by an
+    /// Edit, a pick, another section): it lands later as the top step, so going back past it would put it on the undone state.
+    #[test]
+    fn undo_leaves_a_move_scan_with_move_scan_off() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        assert!(crate::analysispane::georef_move_active(&app).is_none(), "Move Scan is off");
+        let depth = app.session.undo_depth();
+        let answer = app.run("edit.undo", Value::Null).unwrap();
+        assert_eq!(answer["cancelled"], "raster.moveScan");
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!(r.turn, None, "the turn did not land");
+        assert_eq!(app.session.undo_depth(), depth, "no step went back");
+    }
+
+    /// #5932: an Undo jump (Undo History, the Messages pane's Undo to before this) that leaves a Move Scan under way still takes every
+    /// step it asked: the cancel is not one of them.
+    #[test]
+    fn history_jump_leaves_a_move_scan_and_takes_every_step() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 3.0, 3.0], "turn": 30})).unwrap();
+        app.ui.history_jump = Some(crate::chrome::HistoryJump::undo(app.session.history_position(), 1));
+        crate::chrome::advance_history_jump(&mut app, &egui::Context::default());
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!((r.placement.unwrap(), r.turn), ([0.0, 0.0, 4.0, 4.0], None), "the step before went back, the turn did not land");
+    }
+
+    /// #5932: a move asked with no `turn` keeps the angle the one before it leaves, so the outline and the next input go on at it.
+    #[test]
+    fn a_move_with_no_turn_behind_a_turn_keeps_its_angle_in_the_queue() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0]})).unwrap();
+        assert_eq!(pending_scan_move(&app, id), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!((r.placement.unwrap(), r.turn), ([1.0, 1.0, 5.0, 5.0], Some(30.0)));
+    }
+
+    /// #5932: a queued move whose box can't be read is passed over: the ones before it still say where the scan will be.
+    #[test]
+    fn a_queued_move_with_a_bad_box_does_not_drop_the_ones_before_it() {
+        let good = json!({"extent": [1.0, 1.0, 5.0, 5.0], "turn": 30});
+        let bad = json!({"extent": "not a box"});
+        let after = json!({"extent": [2.0, 2.0, 6.0, 6.0]});
+        assert_eq!(last_move_asked(0.0, [&good, &bad]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        assert_eq!(last_move_asked(0.0, [&bad]), None, "nothing readable is asked");
+        // A box with an entry that is no number is not the box of the others: the command refuses it as a whole.
+        let five = json!({"extent": [1.0, "x", 2.0, 3.0, 4.0]});
+        assert_eq!(last_move_asked(0.0, [&five]), None);
+        assert_eq!(last_move_asked(0.0, [&good, &five]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        // And what else it refuses: a west past its east.
+        assert_eq!(last_move_asked(0.0, [&good, &json!({"extent": [5.0, 1.0, 1.0, 5.0]})]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        assert_eq!(last_move_asked(10.0, [&good, &bad, &after]), Some(([2.0, 2.0, 6.0, 6.0], 30.0)), "and the angle goes on past it");
+    }
+
+    /// #5932: the status bar's Cancel leaves the moves waiting behind the one it stops, so they are no longer where the scan will be:
+    /// an angle typed after it is not compared with one that is being dropped.
+    #[test]
+    fn a_move_dropped_by_the_status_bars_cancel_is_not_pending() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        assert_eq!(pending_scan_move(&app, id), Some(([0.0, 0.0, 4.0, 4.0], 60.0)), "both are asked");
+        app.reads.cancel_for_tests();
+        assert_eq!(pending_scan_move(&app, id), None, "the one running and the one waiting are both left");
+        // What is asked after the Cancel is not dropped with them.
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 45})).unwrap();
+        assert_eq!(pending_scan_move(&app, id), Some(([1.0, 1.0, 5.0, 5.0], 45.0)));
+    }
+
+    /// #5932: a move of a scan that is not turned and is not to be copies no pixel, so it is applied where it is asked (no worker,
+    /// which the OS may refuse) even though the window always sends `turn`.
+    #[test]
+    fn a_plain_move_with_a_zero_turn_is_not_sent_to_a_worker() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [1.0, 1.0, 5.0, 5.0], "turn": 0})).unwrap();
+        assert!(!busy(&app), "nothing was queued");
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!((r.placement.unwrap(), r.turn), ([1.0, 1.0, 5.0, 5.0], None), "applied at once");
+    }
+
+    /// #5932: going back from a turn (`turn: 0`) reads the file again, so it runs off the frame too.
+    #[test]
+    fn going_back_from_a_turn_runs_off_the_frame() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        let turn = |app: &RustGisApp| app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn;
+        assert_eq!(turn(&app), Some(30.0));
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 0})).unwrap();
+        assert_eq!(turn(&app), Some(30.0), "not applied on the frame");
+        landed(&mut app, 60);
+        assert_eq!(turn(&app), None, "back to the plain picture once the read lands");
+    }
+
     #[test]
     fn whole_run_by_id_lands_model_with_one_undo_step() {
         let mut app = RustGisApp::with_sample();
@@ -3186,6 +3543,7 @@ mod tests {
                 "profile.autoComplete" | "profile.create" | "profile.crossSection" => {
                     json!({"layer": dem_id, "points": [[0.5, 0.5], [1.5, 1.5]]})
                 }
+                "raster.moveScan" => json!({"turn": 30}),
                 "raster.spectral" => json!({"layer": dem_id}),
                 "select.all" | "select.switch" => json!({"layer": 1}),
                 "select.byAttributes" => json!({"layer": 1, "where": "site = 1"}),

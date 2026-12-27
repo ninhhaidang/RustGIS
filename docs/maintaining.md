@@ -170,6 +170,7 @@ applied),
 at most an "ignores 'breaks'" notice (#4074); a Classify layer saved with manual breaks needs
 nothing, as an older reader draws and keeps it as saved),
 `scan-fit` (a scan fitted in its own layer by `raster.georeference` with `keepSource`: the layer's `georef`, the points and parameters the pixels are made from again on open, which an older reader would draw unfitted),
+`scan-turn` (a scan turned about the centre of its box by `raster.moveScan` with `turn`: the layer's `turn`, the degrees clockwise its pixels are made from the file again on open, which an older reader would draw unturned in the box),
 `scan-exif` (a placed JPEG's file grid, stored as `scan_exif`, or a saved import that may
 apply JPEG orientation). A box over the original JPEG records a turn or mirror. Reopening checks
 the tag and computes the sampling step anew. A placement embedded as a GeoTIFF keeps the original

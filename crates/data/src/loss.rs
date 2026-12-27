@@ -767,6 +767,12 @@ loss_codes! {
         "A page was drawn at a lower resolution than asked, because a page holds at most 12,000 pixels a side and 100 million pixels in all (25 million in the browser).",
         "Export a smaller page to keep the resolution asked. You can also ask for the dpi the notice gives when it is at least the lowest the command takes (36 dpi for a layout, 48 for a presentation, 72 for a report); a lower request is raised to that, so the notice comes back."
     ),
+    ApproximatedScanTurn => (
+        "approximated.scan-turn",
+        Approximated,
+        "A scan turned over the map was made at a coarser grid than its file's pixels, because the turned picture would hold more samples than this computer's limit for one raster.",
+        "Crop the file, or turn a smaller scan, to keep its resolution; a computer with more free memory keeps more of it."
+    ),
     ApproximatedTerrainTiles => (
         "approximated.terrain-tiles",
         Approximated,

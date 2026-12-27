@@ -160,6 +160,27 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
     {
         effects = effects.with(Effect::Files);
     }
+    // A fit of a turned scan starts from its file, named copy or not (#5932; `warp_plan` reads it for any fit of one).
+    if spec.id == "raster.georeference"
+        && params.get("transform").is_some_and(|v| !v.is_null())
+        && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
+        && s.map()
+            .layer_by_name(name)
+            .and_then(|l| l.raster.as_ref())
+            .is_some_and(|r| r.turn.is_some() && r.embedded.is_none() && r.path.as_deref().is_some_and(rustgis_map::paths::is_local))
+    {
+        effects = effects.with(Effect::Files);
+    }
+    // A turn is made again from the scan's own file (#5932), and so is going back from one.
+    if spec.id == "raster.moveScan"
+        && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
+        && let Some(raster) = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref())
+        && raster.embedded.is_none()
+        && raster.path.as_deref().is_some_and(rustgis_map::paths::is_local)
+        && crate::cmd::imagery::moves_pixels(raster, crate::cmd::imagery::turn_param(params).unwrap_or(None))
+    {
+        effects = effects.with(Effect::Files);
+    }
     if spec.id == "raster.spectral"
         && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
         && let Some(raster) = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref())
@@ -350,5 +371,44 @@ mod identify_tests {
             p["name"] = blank;
             assert!(!reach(&s, &p).contains(Effect::Files));
         }
+    }
+    #[test]
+    fn a_turned_scan_is_made_from_its_file() {
+        use crate::cmd::InputSource;
+        use crate::policy::Effect;
+        let mut s = point_session();
+        let id = s.map().layer_by_name("pixel").unwrap().id;
+        let reach = |s: &crate::Session, p: &serde_json::Value| {
+            super::command(&s.input_context(), s.registry.get("raster.moveScan").unwrap(), p, None)
+        };
+        let moved = json!({"layer": "pixel", "extent": [0.0, 0.0, 1.0, 1.0]});
+        let turned = json!({"layer": "pixel", "extent": [0.0, 0.0, 1.0, 1.0], "turn": 30});
+        assert!(!reach(&s, &moved).contains(Effect::Files), "a move copies no pixel and reads no file");
+        assert!(!reach(&s, &json!({"layer": "pixel", "extent": [0.0, 0.0, 1.0, 1.0], "turn": 360})).contains(Effect::Files));
+        assert!(reach(&s, &turned).contains(Effect::Files), "a turn is made again from the file");
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().turn = Some(30.0);
+        assert!(reach(&s, &moved).contains(Effect::Files), "going back from a turn reads the file too");
+        // A fit of a turned scan (a named copy or in place) starts from its file too; a null transform is no fit.
+        let fit = json!({"layer": "pixel", "transform": "affine", "points": []});
+        let fit_reach = |s: &crate::Session, p: &serde_json::Value| {
+            super::command(&s.input_context(), s.registry.get("raster.georeference").unwrap(), p, None)
+        };
+        assert!(fit_reach(&s, &fit).contains(Effect::Files), "an in-place fit of a turned scan reads its file");
+        assert!(fit_reach(&s, &json!({"layer": "pixel", "transform": "affine", "points": [], "name": "copy"})).contains(Effect::Files));
+        assert!(!fit_reach(&s, &json!({"layer": "pixel", "transform": null, "points": []})).contains(Effect::Files));
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().turn = None;
+        assert!(!fit_reach(&s, &fit).contains(Effect::Files), "a scan never turned is fitted from its pixels");
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().turn = Some(30.0);
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().embedded = Some(Default::default());
+        assert!(!fit_reach(&s, &fit).contains(Effect::Files), "held bytes are no file");
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().embedded = None;
+        // A web address is no file here, and the fit of it is refused: nothing to approve as a file read.
+        let path = s.map().layer(id).unwrap().raster.as_ref().unwrap().path.clone();
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some("https://example.com/pixel.tif".into());
+        assert!(!fit_reach(&s, &fit).contains(Effect::Files), "a web address is not a file read");
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = path;
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().turn = Some(30.0);
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().embedded = Some(Default::default());
+        assert!(!reach(&s, &turned).contains(Effect::Files), "held bytes are no file");
     }
 }

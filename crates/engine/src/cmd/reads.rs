@@ -344,6 +344,13 @@ impl ReadAhead {
                 return Err(format!("the {target} changed while the edit was waiting: run the edit again"));
             }
         }
+        // A move or turn that waited behind another starts from the pixels and the turn that one left: its plan is made again,
+        // so it holds the raster the layer has now, and one that had no work when it was asked (a plain move) has the work of the
+        // turn it now undoes, off the window (#5932).
+        if spec.id == "raster.moveScan" {
+            self.work = super::imagery::move_scan_ahead(s, params)?;
+            return Ok(self);
+        }
         let Some((opened, table, instance)) = self.table else { return Ok(self) };
         if s.opened != opened
             || s.named_table(spec, params) != Some(table)

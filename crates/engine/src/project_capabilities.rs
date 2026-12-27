@@ -994,6 +994,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("raster-scaled", command_scales_tiles),
     ("scan-exif", command_imports_jpeg),
     ("scan-fit", command_keeps_scan_fit),
+    ("scan-turn", command_turns_scan),
     ("tile-style-file", command_adds_style_file),
     ("layout-page-color", command_colours_the_page),
     ("layout-day-first-date", command_dates_day_first),
@@ -1435,6 +1436,19 @@ fn command_keeps_scan_fit(id: &str, params: &Value) -> bool {
     match id {
         "raster.georeference" => params.get("keepSource").and_then(Value::as_bool) == Some(true),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_keeps_scan_fit)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.moveScan` that turns its scan (#5932): an older reader has no such parameter, so the step would lay
+/// the scan over its box unturned where it runs.
+fn command_turns_scan(id: &str, params: &Value) -> bool {
+    match id {
+        // A turn of nothing (0, a whole number of turns) turns nothing: an older reader lays it the same.
+        "raster.moveScan" => {
+            params.get("turn").is_some_and(|t| !t.is_null() && t.as_f64().is_none_or(|d| rustgis_map::raster::turn_degrees(d) != 0.0))
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_turns_scan)),
         _ => false,
     }
 }
@@ -4025,6 +4039,12 @@ fn scan_fit(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| r.georef.is_some())
 }
 
+/// An older reader would draw the scan unturned, in its box, and save it so (#5932).
+fn scan_turn(layer: &Layer) -> bool {
+    // A turn of nothing (0, a whole number of turns) is no turn, as `command_turns_scan` reads it.
+    layer.raster.as_ref().is_some_and(|r| r.turn.is_some_and(|t| rustgis_map::raster::turn_degrees(t) != 0.0))
+}
+
 /// An older reader would draw the stored JPEG pixels in a box chosen for the turned ones.
 fn scan_exif(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| r.scan_exif.is_some())
@@ -4346,6 +4366,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (earth_engine_source(layer), "earth-engine-source"),
         (scan_exif(layer), "scan-exif"),
         (scan_fit(layer), "scan-fit"),
+        (scan_turn(layer), "scan-turn"),
         (keeps_class_order(&layer.renderer), UNIQUE_KEEP_ORDER),
         (layer.renderer.has_off(), super::CLASSES_OFF),
         (layer.keeps_fill_levels(), super::FILL_LEVELS),
@@ -4406,6 +4427,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut scaled = false;
     let mut oriented = false;
     let mut fitted = false;
+    let mut turned = false;
     let mut exclusions = false;
     let mut snap_modes = false;
     let mut classes_off = false;
@@ -4559,6 +4581,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         scaled |= map.layers.iter().any(raster_scaled) || map.tiles.iter().any(tile_scaled);
         oriented |= map.layers.iter().any(scan_exif);
         fitted |= map.layers.iter().any(scan_fit);
+        turned |= map.layers.iter().any(scan_turn);
         class_order |= map.layers.iter().any(|layer| keeps_class_order(&layer.renderer));
         classes_off |= map.layers.iter().any(|layer| layer.renderer.has_off());
         fill_levels |= map.layers.iter().any(Layer::keeps_fill_levels);
@@ -4615,6 +4638,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (scaled, "raster-scaled"),
         (oriented, "scan-exif"),
         (fitted, "scan-fit"),
+        (turned, "scan-turn"),
         (class_order, UNIQUE_KEEP_ORDER),
         (classes_off, super::CLASSES_OFF),
         (fill_levels, super::FILL_LEVELS),
@@ -6522,6 +6546,9 @@ mod tests {
             (&["scan-exif"], "layer.addUrl", json!({"url": "https://x.org/photo.PNG?v=3"})),
             (&["scan-exif"], "layer.addDownload", json!({"url": "https://x.org/photo.png", "id": 1})),
             (&["scan-fit"], "raster.georeference", json!({"layer": "plate", "transform": "affine", "points": [], "keepSource": true})),
+            (&["scan-turn"], "raster.moveScan", json!({"layer": "plate", "extent": [1, 2, 3, 4], "turn": 30})),
+            (&[], "raster.moveScan", json!({"layer": "plate", "extent": [1, 2, 3, 4]})),
+            (&[], "raster.moveScan", json!({"layer": "plate", "extent": [1, 2, 3, 4], "turn": 360})),
             (&[], "raster.georeference", json!({"layer": "plate", "transform": "affine", "points": []})),
             (&[], "layer.addData", json!({"path": "roads.kml", "layer": "roads"})),
             (&[], "layer.addDataText", json!({"fileName": "points.kml", "text": "<kml><Placemark/></kml>"})),
@@ -9750,6 +9777,21 @@ mod tests {
         let legacy = serde_json::to_value(&p).unwrap();
         assert!(legacy.get("requires").is_none());
         assert!(legacy["maps"][0]["layers"][0]["raster"].get("scan_exif").is_none());
+    }
+
+    #[test]
+    fn a_turned_scan_requires_scan_turn_and_an_unturned_one_nothing() {
+        let mut p = Project::from_json(include_str!("../../../schema/fixtures/scan_turn.rgis")).unwrap();
+        let layer = &p.map().layers[0];
+        assert_eq!(layer.raster.as_ref().unwrap().turn, Some(30.0));
+        let saved = serde_json::to_value(&p).unwrap();
+        assert_eq!(saved["requires"], json!(["scan-turn"]));
+        assert_eq!(json_bytes(&map_file_bytes(p.map()).unwrap())["requires"], saved["requires"]);
+        assert_eq!(json_bytes(&layer_file_bytes(layer).unwrap())["requires"], saved["requires"]);
+        p.maps[0].layers[0].raster.as_mut().unwrap().turn = None;
+        let plain = serde_json::to_value(&p).unwrap();
+        assert!(plain.get("requires").is_none());
+        assert!(plain["maps"][0]["layers"][0]["raster"].get("turn").is_none());
     }
 
     /// A Zarr window following the time slider (#1720) is required by name in a project, a map

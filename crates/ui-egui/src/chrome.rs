@@ -386,10 +386,12 @@ pub(crate) fn advance_history_jump(app: &mut RustGisApp, ctx: &egui::Context) {
     ctx.request_repaint();
     let start = web_time::Instant::now();
     while jump.done < jump.total {
-        if app.run_by_user(jump.command, Value::Null).is_err() {
-            return;
+        match app.run_by_user(jump.command, Value::Null) {
+            Err(_) => return,
+            // Leaving a queued Move Scan went back no step (#5932): the jump still takes every step it asked.
+            Ok(v) if v.get("cancelled").and_then(Value::as_str) == Some("raster.moveScan") => continue,
+            Ok(_) => jump.done += 1,
         }
-        jump.done += 1;
         if jump.done < jump.total && start.elapsed() >= std::time::Duration::from_millis(8) {
             jump.position = app.session.history_position();
             app.ui.history_jump = Some(jump);

@@ -60,8 +60,10 @@ pub fn commands() -> Vec<C> {
             r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (column and row in the file's pixels, also for a raster read reduced; two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster; on a fitted scan, with transform and no keepSource or path, the new layer is made from its file and the scan stays as it is), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF), "keepSource"?: true (a scan with no coordinates, with transform: the layer keeps its file and the fit and is warped from them again, so a second fit starts from the file and the project saves the fit, not the warped pixels; not with name or path); resampling, cellSize, name, path and keepSource with transform only; with keepSource, or a name on a fitted scan, the answer carries rmse and residuals as raster.gcpFit gives them}"#,
         ),
         // A scan laid over another box stays a scan: `raster.georeference` with an extent makes a raster with coordinates of its own.
-        C::new("raster.moveScan", "Move Scan", "Imagery › Alignment", move_scan).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer": raster name|id (a scan laid over the map: with no coordinates of its own and not fitted to control points), "extent": [west, south, east, north] in degrees, the box to lay it over (each west below its east, each south below its north, latitudes within ±90, longitudes within ±720)} Answers the layer and the box. The scan stays a scan: it reopens in the box, and Apply Control Points fits it again from its file."#,
+        C::new("raster.moveScan", "Move Scan", "Imagery › Alignment", move_scan).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+            .read_ahead("Move Scan", true, |s, p, _| move_scan_ahead(s, p).map(Into::into))
+            .params(
+            r#"{"layer": raster name|id (a scan laid over the map: with no coordinates of its own and not fitted to control points), "extent": [west, south, east, north] in degrees, the box to lay it over (each west below its east, each south below its north, latitudes within ±90, longitudes within ±720), "turn"?: degrees clockwise as seen on the map (Web Mercator), about the centre of the box (default: the angle the scan has, so a move keeps it; 0 turns it back; any number, taken from 0 up to 360). A turned scan is made from its file's pixels each time, never from an earlier turn, so a scan read from a file on this computer or held in the project} Answers the layer and the box. The scan stays a scan: it reopens in the box and angle, and Apply Control Points fits it again from its file."#,
         ),
         C::new("raster.project", "Project Raster", "Analyze › Raster", project_raster).inputs(project_inputs).roles(&[]).effects(crate::policy::Effects::NONE).null_path_in_memory().params(
             r#"{"layer": raster name|id, "crs"?: EPSG code or "EPSG:n" of the output (default the layer's), "cellSize"?: number or [x, y] in the output's units (default about the layer's pixel there), "origin"?: [x, y] a cell corner falls on (default [0, 0], so grids of the same cellSize line up), "extent"?: polygon layer (its selected or all features' bounds) | [west, south, east, north] in degrees | "view" (default the layer's footprint), "grid"?: raster layer whose coordinate system, cells and extent are taken exactly (instead of crs, cellSize, origin and extent), "resampling"?: "nearest" (default) | "bilinear" | "cubic" | "average" (the mean of the pixels whose centres fall in a cell) | "mode" (their most frequent value, the least of those tied), "name"?: new layer (default "<layer> projected"), "path"?: GeoTIFF to write it to}"#,
@@ -362,7 +364,7 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
 
 /// The box `raster.moveScan` lays a scan over: four finite degrees, each west below its east and south below its north,
 /// latitudes within ±90 (a scan can't lie past a pole).
-fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
+pub fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
     let a = p.get("extent").and_then(Value::as_array).ok_or("extent is [west, south, east, north] in degrees")?;
     let [w, south, e, north] = a
         .iter()
@@ -383,15 +385,114 @@ fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
     Ok([w, south, e, north])
 }
 
-/// `raster.moveScan`: lays a scan over another longitude/latitude box (#5876). It stays a scan: its placement is the new
-/// box, so it reopens there and a fit starts again from its file, which `raster.georeference` with an extent doesn't leave.
-/// No pixel is copied: the raster that describes where the scan lies is a new one, and it shares its bands with the one Undo
-/// holds (`Bands` is copy on write), so the command is a few field writes and runs on the UI thread with nothing to cancel.
+/// The angle `raster.moveScan` is asked to turn by: degrees clockwise, any finite number, kept from 0 up to 360. `None` for a whole
+/// number of turns (the scan as the file has it) and for none given: [`kept_turn`] says what none given means for a scan.
+pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
+    let turn = match p.get("turn") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Number(n)) => n.as_f64().filter(|t| t.is_finite()),
+        Some(_) => None,
+    };
+    Ok(Some(turn_degrees(turn.ok_or("turn is a number of degrees clockwise")?)).filter(|t| *t != 0.0))
+}
+
+/// The angle a move lays the scan at: the one asked, or with no `turn` (absent or null) the one it has, so a move keeps the angle
+/// (no command reports it, so a caller could not give it back); `turn: 0` turns it back.
+pub(crate) fn kept_turn(rl: &RasterLayer, p: &Value) -> Result<Option<f64>, String> {
+    if p.get("turn").is_none_or(Value::is_null) { Ok(rl.turn) } else { turn_param(p) }
+}
+
+pub use rustgis_map::raster::turn_degrees;
+
+/// The pixels of a scan laid over `bbox` and turned by `turn`, made from its file (`layer.read_source`), never from an earlier
+/// turn: the same scan turned twice by the same angle is the same pixels. Slow with the size of the scan: run off the window.
+fn turned_scan(layer: &RasterLayer, bbox: [f64; 4], turn: Option<f64>) -> Result<Raster, String> {
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    // A picture read reduced is refused for its size, with the way out the guide names, before the check of where it came from.
+    if layer.data.as_ref().is_some_and(|d| d.whole().is_none()) {
+        return Err("a picture too large to read whole (read at reduced size) can't be turned: crop the file first".into());
+    }
+    if !layer.is_keepable_scan() {
+        return Err("only a scan read from a file on this computer or held in the project is turned: it is made from its file".into());
+    }
+    // The layer's pixels, the file's beside them and a turned copy at once. The copy is never over the sample limit (`max_samples`:
+    // a turn that would need more is made with larger pixels and says so), so only the file's read is planned here.
+    // The pixels it holds give the file's size: with none held there is nothing to plan the file's read from, so none is made.
+    let held = layer.data.as_ref().ok_or("its pixels aren't loaded")?.preview_ok("sizing the turned scan");
+    // The file is read whole, whatever size the picture now held is (a turned one is the size of its bounding box).
+    let (w, h) = held.turned_from().unwrap_or((held.width, held.height));
+    let bytes = u64::from(w) * u64::from(h) * held.bands.len() as u64 * 4;
+    refuse_unplanned(bytes, 4, "turn")?;
+    // A turned scan is made again from its file for every move, so a file that is gone fails a plain move too: say how out.
+    let mut source = layer
+        .read_source()
+        .map_err(|e| format!("{e}: a turned scan is made again from its file each time it is moved, so put the file back, or Undo"))?;
+    source.place(bbox).map_err(|e| e.to_string())?;
+    match turn {
+        Some(turn) => source.turn_scan(bbox, turn, rustgis_data::raster::max_samples()).map_err(|e| e.to_string()),
+        None => Ok(source),
+    }
+}
+
+/// What a background `raster.moveScan` hands the command: the pixels it started from, to tell the layer didn't change meanwhile.
+type TurnedScan = (Arc<Raster>, Result<Raster, String>);
+
+fn move_scan_key(p: &Value) -> String {
+    format!("raster.moveScan {p}")
+}
+
+/// Whether the move turns pixels: the scan is to be turned, or is turned now and goes back to the file's.
+pub(crate) fn moves_pixels(rl: &RasterLayer, turn: Option<f64>) -> bool {
+    turn.is_some() || rl.turn.is_some()
+}
+
+/// Whether `raster.moveScan` with `p` makes pixels again (a turn, or going back from one): the desktop runs it off the window.
+pub fn move_scan_makes_pixels(s: &Session, p: &Value) -> bool {
+    let turn = turn_param(p).unwrap_or(None);
+    raster_name(s.map(), p)
+        .ok()
+        .and_then(|n| s.map().layer_by_name(n))
+        .and_then(|l| l.raster.as_ref())
+        .is_some_and(|rl| moves_pixels(rl, turn))
+}
+
+/// The turn on a thread of its own, with Cancel (#5932). A move of a scan that is not turned and is not to be copies no pixel and runs where it is called.
+pub(crate) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let bbox = scan_box_param(p)?;
+        turn_param(p)?;
+        let name = raster_name(s.map(), p)?.to_string();
+        let Some(rl) = s.map().layer_by_name(&name).and_then(|l| l.raster.as_ref()) else { return Ok(None) };
+        let turn = kept_turn(rl, p)?;
+        // The command refuses these itself.
+        if rl.georef.is_some() || !moves_pixels(rl, turn) || rl.data.is_none() {
+            return Ok(None);
+        }
+        let layer = rl.clone();
+        let held = raster(s, p, "turning a scan")?;
+        Ok(Some(super::reads::ahead("Move Scan", move_scan_key(p), move || -> TurnedScan { (held, turned_scan(&layer, bbox, turn)) })))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, p);
+        Ok(None)
+    }
+}
+
+/// `raster.moveScan`: lays a scan over another longitude/latitude box (#5876), turned about its centre if asked (#5932). It
+/// stays a scan: its placement is the new box (and angle), so it reopens there and a fit starts again from its file, which
+/// `raster.georeference` with an extent doesn't leave.
+/// Of a scan that is not turned, with no turn asked, no pixel is copied: the raster that describes where the scan lies is a new one, and it shares its bands with
+/// the one Undo holds (`Bands` is copy on write), so the command is a few field writes and runs on the UI thread with nothing
+/// to cancel. A turn makes new pixels from the file: the desktop app does it off the window ([`move_scan_ahead`]).
 fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
     let name = raster_name(s.map(), p)?.to_string();
     let bbox = scan_box_param(p)?;
+    turn_param(p)?;
     let id = s.map().layer_by_name(&name).map(|l| l.id).ok_or_else(|| format!("no raster layer '{name}'"))?;
     let rl = s.map().layer(id).and_then(|l| l.raster.as_ref()).ok_or_else(|| format!("no raster layer '{name}'"))?;
+    let turn = kept_turn(rl, p)?;
     if rl.georef.is_some() {
         return Err(format!(
             "{name} is fitted to its control points: Apply Control Points fits it again from its file, and Undo puts it back where it was"
@@ -401,12 +502,45 @@ fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
     if rl.placement.is_none() || held.georeferenced {
         return Err(format!("{name} is not a scan laid over the map: only one with no coordinates of its own is moved"));
     }
+    let heavy = moves_pixels(rl, turn);
+    let made = if heavy {
+        let held = held.clone();
+        let layer = rl.clone();
+        let made = match super::reads::take::<TurnedScan>(s, &move_scan_key(p)) {
+            Some((source, _)) if !Arc::ptr_eq(&source, &held) => {
+                return Err(format!("{name}: the layer changed during the turn; try again"));
+            }
+            Some((_, done)) => done,
+            // No read-ahead was taken: the window's own panes send a turn to the read queue, but the Assistant, MCP, a script line and
+            // the file bridge reach this on their caller's thread, as `raster.georeference` does (a scoped read is a reviewed list).
+            None => turned_scan(&layer, bbox, turn),
+        };
+        Some(made.map_err(|e| format!("{name}: {e}"))?)
+    } else {
+        None
+    };
+    // A turn made coarser to fit the computer's limit says so (the note rides on the raster, which also reopens with it).
+    let coarser = made.as_ref().and_then(|r| {
+        r.lost.iter().rev().find(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedScanTurn)).map(|n| n.text.clone())
+    });
     let rl = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()).ok_or("no such layer")?;
-    let (data, placed) =
-        rl.data.take().ok_or("the scan's pixels aren't loaded")?.updated_anew("laying the scan over its new box", |scan| scan.place(bbox));
-    rl.data = Some(data);
-    placed.map_err(|e| format!("{name}: {e}"))?;
+    match made {
+        Some(raster) => rl.data = Some(raster::LayerPixels::new(Arc::new(raster))),
+        None => {
+            let (data, placed) = rl
+                .data
+                .take()
+                .ok_or("the scan's pixels aren't loaded")?
+                .updated_anew("laying the scan over its new box", |scan| scan.place(bbox));
+            rl.data = Some(data);
+            placed.map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
     rl.placement = Some(bbox);
+    rl.turn = turn;
+    if let Some(text) = coarser {
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedScanTurn, format!("{name}: {text}").into());
+    }
     Ok(json!({"layer": id, "extent": bbox}))
 }
 
@@ -692,7 +826,11 @@ impl WarpPlan {
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 // The layer holds an earlier fit's pixels, and the file's are read beside them and the output:
                 // refused, with a way out, where the memory planned for a job can't hold them.
-                let made_on = layer.georef.as_ref().and_then(fit_source_size);
+                let made_on = layer.georef.as_ref().and_then(fit_source_size).or_else(|| {
+                    // A turned scan (#5932) holds the turned picture of the file's pixels, of the size it was turned from.
+                    let (w, h) = layer.turn.and(layer.data.as_ref()?.preview_ok("sizing a turned scan").turned_from())?;
+                    Some((u64::from(w), u64::from(h)))
+                });
                 // A fit without its size (a hand-edited project) is refused before the file is read, not after.
                 let Some((w, h)) = made_on else {
                     return Err("the fit has no valid picture size: Repair Data Source to the picture its fit was made on".into());
@@ -831,6 +969,8 @@ fn kept_source(
         fit.insert("sourceFileSize".into(), size);
     }
     kept.georef = Some(fit);
+    // A fitted scan is not turned: its fit starts from the file's pixels (#5932).
+    kept.turn = None;
     Ok(kept)
 }
 
@@ -967,13 +1107,23 @@ fn warp_plan(
         let layer = raster_name(s.map(), p)?;
         let raster = s.map().layer_by_name(layer).and_then(|l| l.raster.clone()).ok_or("keepSource: no such raster layer")?;
         plan.keep = true;
-        // A first fit warps the layer's own pixels (the file's, as it was read); a later one reads the file again.
-        if raster.georef.is_some() {
+        // A first fit warps the layer's own pixels (the file's, as it was read); a later one, or one of a turned scan (#5932),
+        // reads the file again.
+        if raster.georef.is_some() || raster.turn.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
     } else if let Some(raster) = raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.clone()) {
-        // A new layer from a fitted scan is made from its file, not from the pixels of its fit.
-        if raster.georef.is_some() {
+        // A fit with no keepSource of a fitted or turned scan (a new layer, or the layer's own raster replaced) is made from its
+        // file, not from the pixels of its fit or turn.
+        // A turn is only stored for a scan read from a file here or held in the project: one in a hand-edited project that isn't
+        // is not read, as a keepSource's file isn't.
+        if raster.turn.is_some() && !raster.is_keepable_scan() {
+            return Err(format!(
+                "{}: it is turned but is not a scan read from a file on this computer or held in the project: it is not fitted from its file",
+                raster_name(s.map(), p)?
+            ));
+        }
+        if raster.georef.is_some() || raster.turn.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
     }
@@ -1017,7 +1167,7 @@ fn warp_plan_of(p: &Value, r: &Arc<Raster>) -> Result<(WarpPlan, Option<String>,
 /// worker with Cancel. The command accepts the result only while the source is
 /// current. The browser has no worker, and a request with `path` writes through
 /// `write_and_report`, which isn't ready to run off the window (#4735).
-pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
+pub(crate) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let asked = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
@@ -1088,6 +1238,14 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     if fitted && p.get("keepSource") != Some(&Value::Bool(true)) && !copy {
         return Err(format!(
             "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file, and a name with a transform makes a new layer from it"
+        ));
+    }
+    // Its points are in the file's pixels and its own are the turned picture's: a fit starts again from the file, a shift and
+    // scale by points would not (#5932). Here, so the read made ahead of the command isn't started for what it refuses.
+    let turned = s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.turn.is_some());
+    if turned && p.get("transform").is_none_or(Value::is_null) && p.get("points").is_some_and(|v| !v.is_null()) {
+        return Err(format!(
+            "{layer} is turned: its points are in the file's pixels, so give a transform (the fit starts again from the file), or turn it back to 0 with raster.moveScan"
         ));
     }
     Ok(())

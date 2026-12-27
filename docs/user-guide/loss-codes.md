@@ -1129,6 +1129,14 @@ A page was drawn at a lower resolution than asked, because a page holds at most 
 
 **What to do:** Export a smaller page to keep the resolution asked. You can also ask for the dpi the notice gives when it is at least the lowest the command takes (36 dpi for a layout, 48 for a presentation, 72 for a report); a lower request is raised to that, so the notice comes back.
 
+### `approximated.scan-turn` { #approximated.scan-turn }
+
+A scan turned over the map was made at a coarser grid than its file's pixels, because the turned picture would hold more samples than this computer's limit for one raster.
+
+**Where you see it:** turning a scan with Move Scan (`raster.moveScan` with `turn`), and opening a project that holds a turned scan, when the turned picture of a large scan would pass the limit for one raster (the limit follows the computer's free memory). The turned scan is drawn with larger pixels than its file's.
+
+**What to do:** Crop the file, or turn a smaller scan, to keep its resolution; a computer with more free memory keeps more of it.
+
 ### `approximated.kriging-fallback` { #approximated.kriging-fallback }
 
 Ordinary Kriging could not solve the kriging equations of some cells or cross-validated points, so each of them took the inverse distance weighting of its nearest points instead, with the variogram's sill as its variance: a stand-in, not a kriging estimate or a measure of its uncertainty.

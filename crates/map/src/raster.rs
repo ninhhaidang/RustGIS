@@ -86,6 +86,10 @@ pub struct RasterLayer {
     /// was laid over when added, so it is laid there again when the project opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<[f64; 4]>,
+    /// For a scan with a `placement`: the degrees clockwise, as seen on the map, it is turned about the centre of that box
+    /// (#5932). The box stays the unturned one; the pixels are the file's, turned and laid over it again as the project opens.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "stored_turn")]
+    pub turn: Option<f64>,
     /// The scan was laid out with its JPEG orientation applied. Older projects placed
     /// the stored pixels, even when a mirror or square turn left the size unchanged.
     /// An extent placement embeds the turned pixels and keeps their file grid here.
@@ -764,6 +768,7 @@ impl RasterLayer {
             crs: self.crs.clone().filter(|_| !elevation && !set_aside),
             time_zarr: None,
             placement: self.placement,
+            turn: self.placement.and(self.turn),
             scan_exif: self.placement.and(self.scan_exif),
             // Its read applied the fit, so the layer keeps it.
             georef: self.georef.clone(),
@@ -847,6 +852,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            turn: None,
             scan_exif: None,
             georef: None,
             rows: None,
@@ -928,6 +934,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            turn: None,
             scan_exif: None,
             georef: None,
             rows: None,
@@ -1013,6 +1020,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            turn: None,
             scan_exif: None,
             georef: None,
             rows: None,
@@ -1888,6 +1896,8 @@ impl RasterLayer {
             crs,
             time_zarr,
             placement,
+            // Applied to the pixels in data.
+            turn: _,
             scan_exif: _, // Applied to the pixels in data.
             // Made again from the file as the layer is read, not what draws.
             georef: _,
@@ -1967,6 +1977,8 @@ impl RasterLayer {
     fn read_source_here(&self) -> Result<Raster, String> {
         let mut source = self.clone();
         source.georef = None;
+        // The pixels the control points (and a turn) start from are the file's, not turned.
+        source.turn = None;
         let read = if let Some(bytes) = &source.embedded {
             read_held(
                 source.file_name.as_deref().unwrap_or("raster.tif"),
@@ -2708,6 +2720,8 @@ fn read_error(e: &rustgis_data::DataError, file: Option<&str>) -> String {
 #[derive(Clone)]
 struct ScanPlacement {
     bbox: [f64; 4],
+    /// Degrees clockwise it is turned about the centre of `bbox` ([`RasterLayer::turn`]).
+    turn: Option<f64>,
     exif: Option<rustgis_data::raster::ScanExif>,
     /// The fit the scan is warped by once placed ([`RasterLayer::georef`]).
     georef: Option<Arc<serde_json::Value>>,
@@ -2719,6 +2733,7 @@ impl RasterLayer {
     fn scan_placement(&self) -> Option<ScanPlacement> {
         self.placement.map(|bbox| ScanPlacement {
             bbox,
+            turn: self.turn,
             exif: self.scan_exif,
             georef: self.georef.clone().map(Arc::new),
             scaled: self.scaled,
@@ -3278,11 +3293,38 @@ pub fn physical_units(raster: &mut Raster, scaled: bool) -> rustgis_data::raster
     counts
 }
 
+/// An angle kept from 0 up to 360 (370 is 10, -90 is 270). `rem_euclid` of a tiny negative number is 360 after rounding, which is
+/// no turn, so it is 0 here, as is a number that isn't one. The one place a scan's turn is normalised: the command, the saved file,
+/// the open-time turn, the capability checks and the Move Scan field all read an angle through it, so a whole round is no turn for
+/// every one of them (#5932).
+pub fn turn_degrees(degrees: f64) -> f64 {
+    let turn = degrees.rem_euclid(360.0);
+    if turn < 360.0 { turn } else { 0.0 }
+}
+
+/// A turn read from a project file is hostile input: kept from 0 up to 360, and none for a whole round (0, 360, -720, a tiny
+/// negative number that rounds to 360) or a number that isn't one, as the command and the Move Scan field read it (#5932).
+fn stored_turn<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Ok(<Option<f64> as serde::Deserialize>::deserialize(d)?.map(turn_degrees).filter(|t| *t != 0.0))
+}
+
 /// Reapplies a scan's placement to pixels read again, without copying their bands.
 fn placed(raster: Raster, placement: Option<ScanPlacement>) -> rustgis_data::Result<Raster> {
     match placement {
-        Some(ScanPlacement { bbox, exif, georef, scaled }) => {
+        Some(ScanPlacement { bbox, turn, exif, georef, scaled }) => {
+            // The fit's points are in the file's pixels and the turn is made from them too: a project holding both (only a
+            // hand-edited one can) has no one picture to say which comes first.
+            if turn.is_some() && georef.is_some() {
+                return Err(rustgis_data::DataError::of_conversion(
+                    "this scan is both turned and fitted to control points: a scan has one or the other".to_string(),
+                ));
+            }
             let laid = raster.into_saved_scan(bbox, exif)?;
+            let laid = match turn {
+                // A whole round is no turn, as the command and the capability read it.
+                Some(turn) if turn_degrees(turn) != 0.0 => laid.turn_scan(bbox, turn, rustgis_data::raster::max_samples())?,
+                _ => laid,
+            };
             match georef {
                 // Its file's scale and offset come after the read, so the fit would be made on stored values: not
                 // what the Apply (which refuses such a file) warped.
@@ -5820,6 +5862,7 @@ impl RasterLayer {
             crs: _,
             time_zarr,
             placement: _,
+            turn: _,
             scan_exif: _,
             georef: _,
             rows,
@@ -9349,5 +9392,61 @@ mod tests {
         let clean = RasterStyle::default_for(rl_dem.preview_ok("checking resident pixels").unwrap());
         let clean_json = serde_json::to_string(&clean).unwrap();
         assert!(!clean_json.contains("class_labels") && !clean_json.contains("class_colors"), "{clean_json}");
+    }
+    /// #5932: a scan saved both turned and fitted (a hand-edited project) is refused on open, not fitted on the turned picture.
+    #[test]
+    fn a_scan_both_turned_and_fitted_is_refused() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let make = || {
+            let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+            let mut r = Raster::new("page", 4, 4, vec![vec![1.0; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            r.georeferenced = false;
+            r
+        };
+        let placement = |turn, georef: Option<serde_json::Value>| {
+            Some(super::ScanPlacement { bbox: [10.0, 50.0, 14.0, 52.0], turn, exif: None, georef: georef.map(Arc::new), scaled: false })
+        };
+        assert!(super::placed(make(), placement(Some(30.0), None)).is_ok(), "turned alone");
+        let both = super::placed(make(), placement(Some(30.0), Some(serde_json::json!({"transform": "affine"}))));
+        assert!(both.err().is_some_and(|e| e.to_string().contains("both turned and fitted")));
+    }
+
+    /// #5932: a turn of a whole round (a hand-edited project holding 0, 360 or -720) is no turn: the scan opens as laid, not
+    /// resampled onto a new grid.
+    #[test]
+    fn a_stored_whole_round_is_no_turn() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+        for turn in [0.0, 360.0, -720.0] {
+            let mut r = Raster::new("page", 4, 4, vec![vec![1.0; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            r.georeferenced = false;
+            let placement =
+                Some(super::ScanPlacement { bbox: [10.0, 50.0, 14.0, 52.0], turn: Some(turn), exif: None, georef: None, scaled: false });
+            let opened = super::placed(r, placement).unwrap();
+            assert_eq!(opened.turned_from(), None, "{turn}");
+        }
+    }
+
+    /// #5932: a turn a project file holds is read as the angle it means: a whole round is no turn, so the scan isn't left
+    /// half-turned (nothing to pick or mark on it), and an angle outside 0-360 is brought in.
+    #[test]
+    fn a_stored_turn_is_read_as_its_angle() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.25, pixel_height: -0.25 };
+        let r = Raster::new("page", 4, 4, vec![vec![1.0; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut layer = RasterLayer::from_path(r, "page.tif");
+        layer.placement = Some([0.0, 0.0, 1.0, 1.0]);
+        let saved = serde_json::to_value(&layer).unwrap();
+        let read = |turn: &str| -> Option<f64> {
+            let mut value = saved.clone();
+            value["turn"] = serde_json::from_str(turn).unwrap();
+            serde_json::from_value::<RasterLayer>(value).unwrap().turn
+        };
+        for none in ["0", "360", "-720", "-1e-16", "null"] {
+            assert_eq!(read(none), None, "{none}");
+        }
+        assert_eq!(read("400"), Some(40.0));
+        assert_eq!(read("-90"), Some(270.0));
+        assert!(read("1e300").is_none_or(|t| (0.0..360.0).contains(&t)), "finite and within a round");
     }
 }

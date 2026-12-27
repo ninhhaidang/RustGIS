@@ -42,6 +42,7 @@ pub mod planetary;
 mod read_by_gdal;
 pub mod reproject;
 pub mod texture;
+mod turn;
 pub mod wkt;
 pub mod world;
 pub mod zarr;
@@ -1279,6 +1280,8 @@ pub struct Raster {
     /// A JPEG scan's display transform. Even an unturned JPEG can retain
     /// a sampling step after its pixels are embedded as a GeoTIFF.
     scan_orientation: Option<Orientation>,
+    /// Made by `turn_scan` from a scan of this many pixels (#5932).
+    turned_from: Option<(u32, u32)>,
     /// With `overview`, whether the pixels are every `step`-th of the file's, from its top-left
     /// corner (a picture too large to read whole): each then spans exactly `step` of its pixels,
     /// where an overview's span its size over the file's. 1 otherwise.
@@ -1535,6 +1538,7 @@ impl Raster {
             source_pam: None,
             overview: None,
             scan_orientation: None,
+            turned_from: None,
             step: 1,
             posts: false,
             georeferenced: true,
