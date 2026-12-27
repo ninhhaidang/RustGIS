@@ -630,6 +630,12 @@ pub struct Rendered {
 }
 
 impl Rendered {
+    /// For a flat or north-up frame of a map whose Lock was off: what Lock pressed on the view it
+    /// shows would keep (#5115). Only a frame drawn by the CPU has it.
+    pub fn take_lock_candidate(&mut self) -> Option<LockCandidate> {
+        self.label_layers.lock_candidate.take()
+    }
+
     /// Each placed label with the key of its feature, class and repeat, as the placement keeps it
     /// for a lock (#4178); graphics text, graticule labels and a tile style's labels have none and
     /// are left out. Only a frame drawn by the CPU has them: a GPU scene (`RenderOutput::Gpu`)
@@ -660,6 +666,15 @@ pub(crate) struct LabelLayers {
     /// How many of the first placed labels are graphics text, which is always drawn (kept even
     /// when the layers are not).
     fixed: usize,
+    /// The lock a frame of an unlocked map would have taken ([`Rendered::take_lock_candidate`]).
+    lock_candidate: Option<LockCandidate>,
+}
+
+/// Where a frame placed its labels, as a lock keeps them ([`rustgis_map::Map::label_lock`]). None
+/// is offered where a label tries other places along its line or in its polygon: a lock keeps those
+/// by their anchors on the map, which only a locked frame works out.
+pub struct LockCandidate {
+    pub keys: Vec<(rustgis_map::LabelKey, rustgis_map::LockedPlace)>,
 }
 
 impl LabelLayers {
@@ -674,6 +689,7 @@ impl LabelLayers {
             placed: std::iter::repeat_n(u32::MAX, fixed).chain(placement.keys.iter().map(|(key, _)| key.0)).collect(),
             unplaced: placement.unplaced_layers.clone(),
             fixed,
+            lock_candidate: None,
         }
     }
 }
@@ -3297,6 +3313,8 @@ struct Candidate {
     /// Its polygon on the screen, where its class may draw a line back to it: a name mostly over
     /// its own polygon needs none (#4825).
     ground: Option<std::sync::Arc<label_line::Ground>>,
+    /// Whether a lock keeping this label needs its anchor on the map ([`LockCandidate`]).
+    needs_anchor: bool,
 }
 
 /// Moves a label's polygon as `at` moves the label into another view or onto its ground.
@@ -3550,6 +3568,7 @@ impl From<(PlacedLabel, f64, rustgis_map::LabelKey)> for Candidate {
             marks_point: false,
             repel: None,
             ground: None,
+            needs_anchor: false,
         }
     }
 }
@@ -9566,12 +9585,15 @@ fn draw_frame_attempt(
                         let mut squared = false;
                         // The forms whole inside its polygon at its first place (`LabelPlace::inside`).
                         let mut inside = 0;
+                        // Whether a lock of this label needs a saved map anchor ([`LockCandidate`]).
+                        let mut needs_anchor = false;
                         if let Some((mx, my)) = moved {
                             places.push((0, mx as f32, my as f32, None, Vec::new()));
                         } else if let (LabelPlacement::Parallel | LabelPlacement::Curved, Geometry::Line(parts)) = (class.placement, g) {
                             let key = (lid, label_id(row), ci, 0);
                             let repeat = class.repeat.map(|r| r * 1.33 * label_factor);
                             let try_others = class.other_positions && repeat.is_none();
+                            needs_anchor = try_others;
                             let saved_anchor = lock.as_ref().and(map.label_lock_line_anchors.get(&key)).copied().filter(|_| try_others);
                             // A lock naming this label without its saved anchor (a failed back-projection) has
                             // no place to hold: sliding it to whatever stretch shows now would move it.
@@ -9929,6 +9951,7 @@ fn draw_frame_attempt(
                             // shape fits best inside (a pole of inaccessibility), then here. A curved
                             // or guided one has its own course, which this is only what's left of.
                             let tries = moved.is_none() && goes_inside(class, g);
+                            needs_anchor = tries;
                             let key = (lid, label_id(row), ci, 0);
                             // A polygon's label that may take another form (stack, shrink) and tries
                             // other places keeps a slot for each it may try, so a lock's number in
@@ -10395,6 +10418,7 @@ fn draw_frame_attempt(
                                 marks_point: is_point,
                                 repel,
                                 ground,
+                                needs_anchor,
                             });
                             // A layer held in memory gives its candidates up as they are
                             // gathered, not after the last, when nothing keeps them for a later frame.
@@ -10949,6 +10973,7 @@ fn draw_frame_attempt(
         }
         None => (view.width, view.height),
     };
+    let lock_needs_anchors = label_candidates.iter().any(|c| c.needs_anchor);
     let placed = place_labels_with_previews(
         label_candidates,
         fixed_labels,
@@ -10966,9 +10991,13 @@ fn draw_frame_attempt(
     // (The lock is never taken from a tilted view: its labels' places out of sight are dropped,
     // so the numbers of the places they take aren't those of their class's. Nor while paused: no
     // label is placed, so it would lock none, and the first frame unpaused takes it, #4265.)
-    if display.locked && !display.paused && map.label_lock.is_none() && !matches!(labels_to, Labels::Tilted(..)) {
-        map.label_lock_line_anchors = placed.line_anchors.into_iter().collect();
-        map.label_lock = Some(placed.keys);
+    if !display.paused && map.label_lock.is_none() && !matches!(labels_to, Labels::Tilted(..)) {
+        if display.locked {
+            map.label_lock_line_anchors = placed.line_anchors.into_iter().collect();
+            map.label_lock = Some(placed.keys);
+        } else if !lock_needs_anchors {
+            label_layers.lock_candidate = Some(LockCandidate { keys: placed.keys });
+        }
     }
     let unplaced = if display.show_unplaced { placed.unplaced } else { Vec::new() };
     // The placed labels' icons go into the map itself; their text is drawn over it later. A
@@ -15800,7 +15829,7 @@ mod tests {
         let draw = |labels: &[PlacedLabel]| {
             let mut pm = Canvas::new(200, 60).unwrap();
             pm.fill(tiny_skia::Color::WHITE);
-            let layers = LabelLayers { placed: Vec::new(), unplaced: Vec::new(), keys: Vec::new(), fixed: 0 };
+            let layers = LabelLayers { placed: Vec::new(), unplaced: Vec::new(), keys: Vec::new(), fixed: 0, lock_candidate: None };
             draw_labels(&mut pm, (&[], labels, &layers), &Map::new("Map"), 1.0);
             pm.pixels().pixels().to_vec()
         };
@@ -16075,6 +16104,7 @@ mod tests {
             marks_point: false,
             repel: None,
             ground: None,
+            needs_anchor: false,
         };
         let at = |p: &Placement| p.labels.iter().map(|l| (l.text.clone(), l.x, l.y)).collect::<Vec<_>>();
         // None: left out, as before.
@@ -16133,6 +16163,7 @@ mod tests {
             marks_point: false,
             repel: None,
             ground: None,
+            needs_anchor: false,
             alternatives: vec![other.clone()],
         };
         let blocker = label("Blocker", 100.0, None, 0.0);
@@ -16187,6 +16218,7 @@ mod tests {
             marks_point: false,
             repel: None,
             ground: None,
+            needs_anchor: false,
             alternatives: vec![alternative.clone()],
         };
         let projected = tilt_candidate(c, &|x, y| (y > 50.0).then_some((2.0 * x + 10.0, 2.0 * y))).unwrap();
@@ -16227,6 +16259,7 @@ mod tests {
             marks_point: false,
             repel: None,
             ground: None,
+            needs_anchor: false,
         };
         let c = tilt_candidate(offer((10.0, 50.0), vec![(10.0, 60.0), (10.0, 150.0), (20.0, 160.0)]), &at).unwrap();
         assert_eq!((c.label.x, c.label.y), (1010.0, 150.0));
@@ -16296,6 +16329,7 @@ mod tests {
                         marks_point: false,
                         repel: None,
                         ground: None,
+                        needs_anchor: false,
                     }
                 })
                 .collect()

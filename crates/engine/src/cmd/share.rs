@@ -406,18 +406,28 @@ pub fn map_png(s: &mut Session, width: Option<f64>, height: Option<f64>, dpi: Op
     // (A size that isn't a number asks for none, as in `export_view`.)
     let sized = [width, height].iter().flatten().any(|v| v.is_finite());
     let draw = |s: &mut Session| saying_shadows(s, "The map image", |s| png_of(s.map_mut(), view_size, width, height, dpi, &Limit::none()));
-    if sized { keeping_label_lock(s, draw) } else { draw(s) }
+    if sized || s.live_view { keeping_label_lock(s, draw) } else { draw(s) }
 }
 
-/// Runs `draw`, which draws the live map at a size of its own, and leaves the map's label lock as it
-/// was, taken or not, whether it drew or failed (#5115).
+/// Runs `draw`, which draws the live map without changing its label lock, leaving the lock as it
+/// was, taken or not, whether `draw` succeeds, fails or unwinds (#5115).
 pub(super) fn keeping_label_lock<T>(s: &mut Session, draw: impl FnOnce(&mut Session) -> T) -> T {
-    let (lock, anchors) = (s.map().label_lock.clone(), s.map().label_lock_line_anchors.clone());
-    let drawn = draw(s);
-    let map = s.map_mut();
-    map.label_lock = lock;
-    map.label_lock_line_anchors = anchors;
-    drawn
+    struct Restore<'a> {
+        session: &'a mut Session,
+        lock: Option<Vec<(rustgis_map::LabelKey, rustgis_map::LockedPlace)>>,
+        anchors: std::collections::HashMap<rustgis_map::LabelKey, rustgis_geom::Coord>,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let map = self.session.map_mut();
+            map.label_lock = std::mem::take(&mut self.lock);
+            map.label_lock_line_anchors = std::mem::take(&mut self.anchors);
+        }
+    }
+    let lock = s.map().label_lock.clone();
+    let anchors = s.map().label_lock_line_anchors.clone();
+    let guard = Restore { session: s, lock, anchors };
+    draw(guard.session)
 }
 
 /// [`map_png`] for a caller that draws several frames inside one [`saying_shadows`], which says
@@ -670,7 +680,7 @@ pub fn map_pdf(s: &mut Session, dpi: f64) -> Result<Vec<u8>, String> {
     let revisions = rustgis_render::archive_revisions([s.map()]);
     let name = format!("{}.pdf", s.map().name);
     let out = super::exports::Output::here(s, &name)?;
-    let result = saying_shadows(s, "The map PDF", |s| map_pdf_inner(s, dpi, out));
+    let result = keeping_label_lock(s, |s| saying_shadows(s, "The map PDF", |s| map_pdf_inner(s, dpi, out)));
     revisions.finish_revision(rustgis_render::archive_revisions([s.map()]), Some(result), "could not draw the map")?
 }
 
@@ -696,6 +706,60 @@ fn map_pdf_inner(s: &mut Session, dpi: f64, out: super::exports::Output<'_>) -> 
         rustgis_render::pdf::Page::drawing(drawing, w, h)
     };
     out.held_to(|limit| rustgis_render::pdf::write_within(&[page], &s.map().name, limit))
+}
+
+/// The live map as an export that may keep its label lock found it.
+struct FirstLock {
+    map: u64,
+    revision: u64,
+    camera: rustgis_map::Camera,
+}
+
+/// Where no front end draws the map ([`Session::live_view`]) and Lock is on with no lock held, what
+/// the export about to be drawn must still find to keep its lock (#5115).
+fn first_export_lock(s: &Session) -> Option<FirstLock> {
+    let m = s.map();
+    let open = !s.live_view && m.label_display.locked && !m.label_display.paused && m.label_lock.is_none();
+    open.then(|| FirstLock { map: m.instance_id(), revision: s.revision, camera: m.camera })
+}
+
+/// Keeps the lock `drawn` took for the exports that follow, once the file is written: not where the
+/// map or anything else in the session changed while it was drawn. Missing-label notices are judged
+/// at `drawn_camera` and `drawn_height` (the export's own view), while `first.camera` guards the
+/// live session.
+fn keeping_first_lock(
+    mut wrote: Wrote,
+    first: Option<FirstLock>,
+    drawn: rustgis_map::Map,
+    drawn_camera: rustgis_map::Camera,
+    drawn_height: f64,
+) -> Wrote {
+    if let Some(first) = first {
+        let prev = wrote.then.take();
+        wrote.then = Some(Box::new(move |s, answer| {
+            if let Some(prev) = prev {
+                prev(s, answer)?;
+            }
+            if s.revision == first.revision
+                && let Some(live) = s.project.maps.iter_mut().find(|m| m.instance_id() == first.map && m.camera == first.camera)
+                && live.adopt_label_lock(&drawn)
+            {
+                let loading = super::labels::labels_still_loading(&drawn, &drawn_camera, Some(drawn_height));
+                if !loading.is_empty() {
+                    s.say(Note::loss(
+                        LossCode::DroppedLockedLabel,
+                        format!(
+                            "Labels were locked while these layers were not fully drawn: still loading, unreadable or sampled ({}): {}. Features that appear later have no label; turn Lock off and on once they are drawn (move the view or fix the source of an unreadable one).",
+                            loading.len(),
+                            loading.join(", ")
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }));
+    }
+    wrote
 }
 
 /// `share.exportMap`: draws the active map as it is now to a PNG, or a GeoTIFF for a `.tif` or
@@ -747,6 +811,8 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
         return Err("cog is for a GeoTIFF (.tif or .tiff) export".into());
     }
     let (mut map, view_size) = (s.map().detached(), s.view_size);
+    let export = export_view(map.camera, view_size, width, height, dpi);
+    let first_lock = first_export_lock(s);
     let download = s.download_room()?;
     Ok(Box::new(move || {
         let mut shadows = Vec::new();
@@ -769,7 +835,7 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
         // file written.
         let sized = if written.is_ok() { sized } else { Vec::new() };
         super::exports::drawn_with_notes(std::slice::from_ref(&map), sized, shadows, written, path)
-            .map(|wrote| Wrote { download: held, ..wrote })
+            .map(|wrote| keeping_first_lock(Wrote { download: held, ..wrote }, first_lock, map, export.camera, export.height))
     }))
 }
 
@@ -810,6 +876,7 @@ fn geotiff_work(
     fits_pixels(&view, turned)?;
     let name = m.name.clone();
     let mut map = m.detached();
+    let first_lock = first_export_lock(s);
     let download = s.download_room()?;
     Ok(Box::new(move || {
         let mut notices = notices;
@@ -871,7 +938,7 @@ fn geotiff_work(
             if let Some(note) = copyright_loss {
                 wrote.notes.insert(0, note);
             }
-            Wrote { download: held, ..wrote }
+            keeping_first_lock(Wrote { download: held, ..wrote }, first_lock, map, view.camera, view.height)
         })
     }))
 }

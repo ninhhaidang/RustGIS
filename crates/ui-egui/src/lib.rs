@@ -2748,6 +2748,8 @@ impl RustGisApp {
         // A time slider move doesn't wait for a Zarr step to be read (#1291 step 3).
         s.zarr_off_frame = cfg!(not(target_arch = "wasm32"));
         s.vector_area_off_frame = true;
+        // It draws the map, so an export leaves the map's label lock alone (#5115).
+        s.live_view = true;
         // This front end has the Download Datum Grids setting, so a note about a missing grid can
         // point to it.
         s.offers_grid_downloads = true;
@@ -5409,6 +5411,19 @@ impl RustGisApp {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let started = self.holds.start();
         let out = panes::without_drag_previews(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params));
+        if id == "labels.lock" && out.is_ok() {
+            // Pressed by hand, Lock takes the view as it is: initialise a newly opened project's
+            // waits first so only this map's is forgotten, and keep its camera as pressed (#5115).
+            mapview::follow_opened(self);
+            let map = self.session.map();
+            let (map_id, camera, locked) = (map.instance_id(), map.camera, map.label_display.locked);
+            self.map.forget_lock_wait(map_id);
+            if locked {
+                self.map.note_lock_pressed(map_id, self.session.revision, camera);
+            } else {
+                self.map.clear_lock_pressed();
+            }
+        }
         if let Some(text) = self.holds.finish(started, || i18n::fmt_raw("command {id}", &[("id", id)])) {
             self.say_hold(&text);
         }

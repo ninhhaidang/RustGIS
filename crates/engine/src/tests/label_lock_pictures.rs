@@ -47,12 +47,18 @@ fn a_sized_picture_that_fails_takes_no_lock() {
     assert!(s.map().label_lock.is_none(), "a picture that failed took the lock");
 }
 
-/// The view's own picture still takes it: it is what the user sees.
+/// The view's own picture still takes it headless (no live view), but leaves a live view's lock alone.
 #[test]
 fn a_picture_of_the_view_takes_the_lock() {
     let mut s = locked();
     crate::cmd::share::map_png(&mut s, None, None, None).unwrap();
     assert!(s.map().label_lock.is_some());
+
+    let mut s = locked();
+    s.live_view = true;
+    crate::cmd::share::map_png(&mut s, None, None, None).unwrap();
+    assert!(s.map().label_lock.is_none(), "in-app capture must leave the live map's lock alone");
+    assert!(s.map().label_lock_line_anchors.is_empty());
 }
 
 /// Nor does a time animation, drawn on the live map a frame at a time.
@@ -68,4 +74,327 @@ fn a_time_animation_takes_no_lock() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(s.map().label_lock.is_none(), "the animation took the lock");
     assert!(s.map().label_lock_line_anchors.is_empty());
+}
+
+fn export(s: &mut Session, path: &std::path::Path) {
+    s.run("share.exportMap", &json!({"path": path})).unwrap();
+    assert!(path.exists());
+}
+
+/// With no live view, the first export's lock is the one later exports draw with.
+#[test]
+fn exports_without_a_live_view_keep_the_first_ones_labels() {
+    let dir = scratch(line!());
+    for name in ["map.png", "map.tif"] {
+        let mut s = locked();
+        export(&mut s, &dir.join(name));
+        let first = (s.map().label_lock.clone(), s.map().label_lock_line_anchors.clone());
+        assert!(first.0.as_ref().is_some_and(|l| !l.is_empty()), "{name}: no lock kept");
+        s.run("map.zoomOut", &json!({})).unwrap();
+        export(&mut s, &dir.join(format!("again-{name}")));
+        assert_eq!((s.map().label_lock.clone(), s.map().label_lock_line_anchors.clone()), first, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_export_with_a_live_view_leaves_its_lock_alone() {
+    let mut s = locked();
+    s.live_view = true;
+    let dir = scratch(line!());
+    export(&mut s, &dir.join("map.png"));
+    assert!(s.map().label_lock.is_none() && s.map().label_lock_line_anchors.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Printing a map PDF draws a detached copy and leaves the live map's label lock alone.
+#[test]
+fn map_pdf_leaves_the_live_maps_lock_alone() {
+    for live_view in [false, true] {
+        let mut s = locked();
+        s.live_view = live_view;
+        let pdf = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+        assert!(!pdf.is_empty());
+        assert!(s.map().label_lock.is_none(), "live_view {live_view}: map_pdf took the live map's lock");
+        assert!(s.map().label_lock_line_anchors.is_empty(), "live_view {live_view}: map_pdf kept anchors");
+    }
+}
+
+/// An export written on a worker keeps its lock only if nothing changed while it was drawn.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_export_the_map_changed_under_keeps_no_lock() {
+    use crate::cmd::exports::{export_land, export_start};
+    let dir = scratch(line!());
+    for changed in [false, true] {
+        let mut s = locked();
+        let path = dir.join(format!("map-{changed}.png"));
+        let run = export_start(&mut s, "share.exportMap", &json!({"path": path})).unwrap();
+        let (started, control) = (run.started(), std::sync::Arc::new(rustgis_analysis::control::Control::new()));
+        let done = run.run(&control);
+        if changed {
+            s.run("map.zoomOut", &json!({})).unwrap();
+        }
+        export_land(&mut s, started, done).unwrap();
+        assert_eq!(s.map().label_lock.is_some(), !changed, "changed: {changed}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A failed first headless locked export still reports its error and keeps no lock.
+#[test]
+fn a_failed_headless_locked_export_keeps_no_lock() {
+    let dir = scratch(line!());
+    let blocker = dir.join("not-a-folder");
+    std::fs::write(&blocker, b"x").unwrap();
+    for name in ["map.png", "map.tif"] {
+        let mut s = locked();
+        let path = blocker.join(name);
+        let res = s.run("share.exportMap", &json!({"path": path}));
+        assert!(res.is_err(), "{name}: write under a file succeeded");
+        assert!(s.map().label_lock.is_none(), "{name}: a failed export kept a lock");
+        assert!(s.map().label_lock_line_anchors.is_empty(), "{name}: a failed export kept anchors");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder of its own for one test's files.
+fn scratch(test: u32) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rustgis-lock-export-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// #5115: a headless first export that keeps a label lock reports `DroppedLockedLabel` naming
+/// labelled streamed layers whose rows failed, were still pending, or were sampled; a clean
+/// streamed layer emits none.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn headless_first_export_lock_names_incomplete_streamed_layers() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::source::{Batch, FeatureSource, Request, SourceInfo};
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
+    use rustgis_geom::{Coord, Extent};
+    use rustgis_map::source::{PostgisOrigin, SourceLayer};
+
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Clean,
+        Failed,
+        Sampled,
+    }
+
+    struct MockSource {
+        info: SourceInfo,
+        rows: Vec<rustgis_data::Feature>,
+        mode: Mode,
+    }
+
+    impl FeatureSource for MockSource {
+        fn info(&self) -> &SourceInfo {
+            &self.info
+        }
+        fn walks_views(&self) -> bool {
+            true
+        }
+        fn read(&self, _req: &Request) -> rustgis_data::Result<Batch> {
+            match self.mode {
+                Mode::Failed => Err(rustgis_data::DataError::Format("the server went away".into())),
+                Mode::Clean | Mode::Sampled => Ok(Batch {
+                    matched: if matches!(self.mode, Mode::Sampled) { 100 } else { self.rows.len() as u64 },
+                    features: self.rows.clone(),
+                    complete: matches!(self.mode, Mode::Clean),
+                    skipped: 0,
+                    unread_dates: Vec::new(),
+                    rounded_dates: Vec::new(),
+                    null_text: Vec::new(),
+                    notes: Default::default(),
+                    not_utf8: Vec::new(),
+                    every_row: None,
+                }),
+            }
+        }
+    }
+
+    let make_session = |source: SourceLayer| {
+        let mut s = Session::new(Project::default());
+        s.map_mut().basemap = rustgis_map::Basemap::Blank;
+        s.map_mut().add_streamed("Sites", source);
+        s.view_size = (300.0, 200.0);
+        assert!(s.zoom_to(&Extent::new(-35.0, -15.0, 35.0, 15.0)));
+        s.run("labels.enable", &json!({"layer": "Sites", "on": true})).unwrap();
+        s.run("labels.lock", &json!({"on": true})).unwrap();
+        assert!(s.map().label_lock.is_none());
+        s
+    };
+
+    let mock_source = |mode: Mode| {
+        let mut ds = Dataset::new("Sites", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(-10.0, 0.0))), vec![Attr::Text("Alpha".into())]);
+        ds.push(Some(Geometry::Point(Coord::new(10.0, 0.0))), vec![Attr::Text("Beta".into())]);
+        let info = SourceInfo {
+            name: "Sites".into(),
+            geometry_type: GeometryType::Point,
+            fields: ds.fields.clone(),
+            crs: "EPSG:4326".into(),
+            extent: Extent::new(-30.0, -10.0, 30.0, 10.0),
+            count: Some(2),
+            format: "Mock",
+            indexed: false,
+            notes: Default::default(),
+            zm_dropped: false,
+            crs_block: None,
+        };
+        SourceLayer::from_path("sites.gpkg", None, Box::new(MockSource { info, rows: ds.features.to_vec(), mode }))
+    };
+
+    let dropped_notices = |s: &Session, mark: u64| -> Vec<String> {
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedLockedLabel)).map(|n| n.text.clone()).collect()
+    };
+
+    let dir = scratch(line!());
+
+    // Failed and sampled streamed layers emit DroppedLockedLabel naming the layer (PNG and GeoTIFF).
+    for (tag, mode, file) in [
+        ("failed-png", Mode::Failed, "failed.png"),
+        ("failed-tif", Mode::Failed, "failed.tif"),
+        ("sampled-png", Mode::Sampled, "sampled.png"),
+    ] {
+        let mut s = make_session(mock_source(mode));
+        let mark = s.notice_mark();
+        export(&mut s, &dir.join(file));
+        assert!(s.map().label_lock.is_some(), "{tag}: lock kept");
+        let said = dropped_notices(&s, mark);
+        assert_eq!(said.len(), 1, "{tag}: expected one DroppedLockedLabel notice: {said:?}");
+        assert!(said[0].contains("Sites"), "{tag}: notice names layer: {said:?}");
+    }
+
+    // Pending streamed layer (still opening, reads left untouched on the drawn copy): emits DroppedLockedLabel naming it.
+    {
+        let mut src = SourceLayer::default();
+        src.postgis = Some(PostgisOrigin {
+            database: "postgres://127.0.0.1:1/test".into(),
+            table: "public.sites".into(),
+            crs: None,
+            family: Some(rustgis_data::source::Family::Points),
+        });
+        let _open = src.defer_database_open().expect("deferred open");
+        assert!(src.is_pending(), "source is pending while opening");
+        let mut s = make_session(src);
+        s.map_mut().leave_reads();
+        let mark = s.notice_mark();
+        export(&mut s, &dir.join("pending.png"));
+        assert!(s.map().label_lock.is_some(), "pending: lock kept");
+        let said = dropped_notices(&s, mark);
+        assert_eq!(said.len(), 1, "pending: expected one DroppedLockedLabel notice: {said:?}");
+        assert!(said[0].contains("Sites"), "pending: notice names layer: {said:?}");
+    }
+
+    // Sized export (600x400 vs 300x200 view) doubles resolution: a sampled layer whose min_scale
+    // draws only at the export scale must still emit DroppedLockedLabel (PNG and GeoTIFF).
+    for file in ["sized-sampled.png", "sized-sampled.tif"] {
+        let mut s = make_session(mock_source(Mode::Sampled));
+        let session_scale = s.map().ground_res_at(&s.map().camera) / rustgis_geom::PIXEL_M;
+        let id = s.map().layer_by_name("Sites").unwrap().id;
+        // Session scale is ~2x export scale; midpoint excludes session camera and includes export camera.
+        s.map_mut().layer_mut(id).unwrap().min_scale = Some(session_scale * 0.75);
+        let mark = s.notice_mark();
+        let path = dir.join(file);
+        s.run("share.exportMap", &json!({"path": path, "width": 600, "height": 400})).unwrap();
+        assert!(path.exists());
+        assert!(s.map().label_lock.is_some(), "{file}: lock kept");
+        let said = dropped_notices(&s, mark);
+        assert_eq!(said.len(), 1, "{file}: expected DroppedLockedLabel at export scale: {said:?}");
+        assert!(said[0].contains("Sites"), "{file}: notice names layer: {said:?}");
+    }
+
+    // A sampled layer whose only visible label class is outside its scale range emits no notice.
+    {
+        let mut s = make_session(mock_source(Mode::Sampled));
+        let scale = s.map().ground_res_at(&s.map().camera) / rustgis_geom::PIXEL_M;
+        let id = s.map().layer_by_name("Sites").unwrap().id;
+        s.map_mut().layer_mut(id).unwrap().labels.default.min_scale = Some(scale * 0.5);
+        let mark = s.notice_mark();
+        export(&mut s, &dir.join("out-of-class-scale.png"));
+        assert!(s.map().label_lock.is_some(), "class out of range: lock kept");
+        let said = dropped_notices(&s, mark);
+        assert!(said.is_empty(), "class out of range must emit no DroppedLockedLabel: {said:?}");
+    }
+
+    // Clean streamed layer emits no DroppedLockedLabel notice (PNG and GeoTIFF).
+    for file in ["clean.png", "clean.tif"] {
+        let mut s = make_session(mock_source(Mode::Clean));
+        let mark = s.notice_mark();
+        export(&mut s, &dir.join(file));
+        assert!(s.map().label_lock.is_some(), "{file}: lock kept");
+        let said = dropped_notices(&s, mark);
+        assert!(said.is_empty(), "{file}: clean export must emit no DroppedLockedLabel notice: {said:?}");
+    }
+
+    // Printing a map PDF leaves the live map's label lock alone while keeping live streamed read
+    // notes and errors intact on the live source (never dropped on a detached copy).
+    {
+        struct NotedSource {
+            info: SourceInfo,
+            rows: Vec<rustgis_data::Feature>,
+        }
+        impl FeatureSource for NotedSource {
+            fn info(&self) -> &SourceInfo {
+                &self.info
+            }
+            fn walks_views(&self) -> bool {
+                true
+            }
+            fn read(&self, _req: &Request) -> rustgis_data::Result<Batch> {
+                let mut notes = rustgis_data::loss::Notes::default();
+                notes.push(rustgis_data::loss::Note::loss(LossCode::DroppedGeometry, "1 invalid feature skipped"));
+                Ok(Batch {
+                    matched: self.rows.len() as u64,
+                    features: self.rows.clone(),
+                    complete: true,
+                    skipped: 1,
+                    unread_dates: Vec::new(),
+                    rounded_dates: Vec::new(),
+                    null_text: Vec::new(),
+                    notes,
+                    not_utf8: Vec::new(),
+                    every_row: None,
+                })
+            }
+        }
+        let mut ds = Dataset::new("Sites", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(-10.0, 0.0))), vec![Attr::Text("Alpha".into())]);
+        let info = SourceInfo {
+            name: "Sites".into(),
+            geometry_type: GeometryType::Point,
+            fields: ds.fields.clone(),
+            crs: "EPSG:4326".into(),
+            extent: Extent::new(-30.0, -10.0, 30.0, 10.0),
+            count: Some(1),
+            format: "Mock",
+            indexed: false,
+            notes: Default::default(),
+            zm_dropped: false,
+            crs_block: None,
+        };
+        let src = SourceLayer::from_path("sites.gpkg", None, Box::new(NotedSource { info, rows: ds.features.to_vec() }));
+        let mut s = make_session(src);
+        let pdf = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+        assert!(!pdf.is_empty());
+        assert!(s.map().label_lock.is_none(), "map_pdf must leave label_lock alone");
+        let live_src = s.map().layer_by_name("Sites").unwrap().source.as_ref().unwrap();
+        assert!(
+            live_src.read_notes().iter().any(|n| n.loss == Some(LossCode::DroppedGeometry)),
+            "live source retains read-loss notes after map_pdf"
+        );
+
+        let mut s = make_session(mock_source(Mode::Failed));
+        let pdf = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+        assert!(!pdf.is_empty());
+        assert!(s.map().label_lock.is_none(), "failed-read map_pdf must leave label_lock alone");
+        let live_src = s.map().layer_by_name("Sites").unwrap().source.as_ref().unwrap();
+        assert!(live_src.error.is_some(), "live source retains failed read error after map_pdf");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

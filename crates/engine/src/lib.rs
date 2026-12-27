@@ -1344,6 +1344,10 @@ pub struct Session {
     /// answers: a plugin command there is held to the usual two minutes, whatever longer
     /// `timeout` it declares. The command line, Python, scripts and tests run off any window.
     pub on_window_thread: bool,
+    /// Whether a front end draws the active map live, so its label lock is the one on screen.
+    /// Without one (the command line, Python, a headless server), the first Export Map with Lock
+    /// on keeps its lock for the exports that follow (#5115). Set by the app.
+    pub live_view: bool,
     pub notices: Vec<Notice>,
     /// Counted losses await the outermost guard's cleanup, including failed nested commands.
     /// Runtime-only: never in Project, undo or PutAside, so replacement cannot erase them.
@@ -2178,6 +2182,7 @@ impl Session {
             picked_file_text: false,
             in_place_retried: false,
             on_window_thread: false,
+            live_view: false,
             notices: Vec::new(),
             loss_notices: Vec::new(),
             loss_notice_overflow: Vec::new(),

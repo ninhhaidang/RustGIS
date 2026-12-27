@@ -1277,7 +1277,14 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   next redraw while it holds; a change of projection places the labels afresh); **Pause** stops
   drawing labels for faster navigation; **View Unplaced** draws the labels that didn't fit in red.
   They apply to the whole map, so they are on the ribbon (Labeling › Map Labeling), not in the
-  pane.
+  pane. Lock keeps what a map at rest shows: pressed, it keeps the labels of the view then on
+  screen (where that view's frame was drawn on the GPU, or some of its line or polygon labels try
+  other places, those of the first frame once the map rests), and no frame drawn while the map
+  moves takes it. A project saved with Lock on opens with it on and takes the lock once the rows
+  of its labelled layers are in, waiting a few seconds at most; labels left out are named in a
+  notice. Pressing Lock waits for nothing. Where no window shows the map (the command line, a
+  Python session, a headless server), the first Export Map with Lock on keeps its labels for the
+  exports that follow; in the app an export leaves the map's lock alone.
 - **Convert** (Labeling › Map Labeling, or Layers › right-click › **Convert To Annotation**) turns a
   layer's labels into an annotation layer: one point per label, carrying its
   text in a `TEXT` field, which you can then edit, move or delete like any other features.

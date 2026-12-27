@@ -691,6 +691,44 @@ fn prepare_convert(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -
     Ok(super::reads::Preparation { work, source: layer.source.clone(), ..Default::default() })
 }
 
+/// The streamed layers of `map` with at least one visible label class drawn at `camera`'s scale
+/// (and viewing distance for `view_height`, when given) that read the view's rows.
+pub fn labelled_sources<'a>(
+    map: &'a rustgis_map::Map,
+    camera: &rustgis_map::Camera,
+    view_height: Option<f64>,
+) -> impl Iterator<Item = (&'a Layer, &'a rustgis_map::source::SourceLayer)> {
+    let ground_res = map.ground_res_at(camera);
+    let scale = ground_res / rustgis_geom::PIXEL_M;
+    let distance = view_height.map(|h| rustgis_render::viewing_distance(ground_res, h));
+    map.layers
+        .iter()
+        .filter(move |l| map.draws_at(l, scale))
+        .filter(move |l| {
+            l.labels.enabled
+                && l.labels.in_order().any(|c| {
+                    c.visible
+                        && distance.map_or_else(
+                            || c.min_scale.is_none_or(|m| scale <= m) && c.max_scale.is_none_or(|m| scale >= m),
+                            |d| c.in_range(scale, d),
+                        )
+                })
+        })
+        .filter_map(|l| l.source.as_ref().filter(|s| s.chunk_source().is_none()).map(|s| (l, s)))
+}
+
+/// The labelled layers of `drawn`, drawn at `camera`'s scale (and viewing distance for
+/// `view_height`, when given), that lacked rows: the rows read for the view still on their way,
+/// their read failed, or a sample of the view. A lock taken from it has no label for the rows they
+/// bring later. (A layer drawn from its whole file is never a sample while its labels are drawn.)
+/// Judged on the copy as it was drawn, not the live map, which may have moved on.
+pub fn labels_still_loading(drawn: &rustgis_map::Map, camera: &rustgis_map::Camera, view_height: Option<f64>) -> Vec<String> {
+    labelled_sources(drawn, camera, view_height)
+        .filter(|(_, s)| s.is_pending() || s.error.is_some() || s.has_failed_window() || s.sampled().is_some())
+        .map(|(l, _)| l.name.clone())
+        .collect()
+}
+
 /// Registers undoable label styling, placement and manual moves, plus map display controls.
 pub fn commands() -> Vec<C> {
     vec![
