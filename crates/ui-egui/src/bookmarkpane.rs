@@ -137,7 +137,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         return;
     }
     for (map, in_view, count, marks) in maps {
-        let mut title = RichText::new(&map).font(semibold(12.5));
+        let mut title = RichText::new(crate::i18n::shaped(&map)).font(semibold(12.5));
         if in_view {
             title = title.color(t.accent);
         }

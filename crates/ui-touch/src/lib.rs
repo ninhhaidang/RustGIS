@@ -709,7 +709,7 @@ fn views(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.horizontal(|ui| {
             ui.set_min_height(TARGET);
             for (name, view, on) in views {
-                let text = RichText::new(&name).size(15.0).color(if on { t.accent_text } else { t.text });
+                let text = RichText::new(i18n::shaped(&name)).size(15.0).color(if on { t.accent_text } else { t.text });
                 let chip = egui::Button::new(text).fill(if on { t.checked } else { t.input }).min_size(Vec2::new(TARGET, TARGET - 8.0));
                 if !ui.add(chip).clicked() || on {
                     continue;
@@ -2430,6 +2430,43 @@ mod tests {
         rustgis_ui_egui::rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
         app.session.run("gp.run", &json!({"tool": "checkGeometry", "params": {"input": "Parcels"}})).unwrap();
         assert_eq!(app.session.run("project.needsAttention", &Value::Null).unwrap().as_array().map(Vec::len), Some(2));
+    }
+
+    /// The phone's view chips shape a map's and a layout's name in a right-to-left interface, as
+    /// the desktop's view tabs do (#5183).
+    #[test]
+    fn view_chips_shape_names_in_a_right_to_left_interface() {
+        let mut app = RustGisApp::with_sample();
+        let (map, layout) = ("نقشه GeoPackage", "چیدمان PDF");
+        app.session.map_mut().name = map.into();
+        app.run("layout.new", json!({"name": layout})).unwrap();
+        let fa = || i18n::Lang::from_code("fa").unwrap();
+        let before = i18n::current();
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(360.0, 120.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                i18n::set_current(fa());
+                let t = Tokens::get(ui.ctx());
+                views(app, ui, &t);
+            },
+            app,
+        );
+        h.run();
+        let painted: Vec<String> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        i18n::set_current(fa());
+        let shown = [i18n::shaped(map), i18n::shaped(layout)];
+        i18n::set_current(before);
+        assert_ne!(shown[0], map);
+        for name in &shown {
+            assert!(painted.contains(name), "{painted:?}");
+        }
     }
 
     /// The map's badge says how many rows need attention, only while some do, and raises their

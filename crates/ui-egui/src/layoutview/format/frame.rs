@@ -408,10 +408,10 @@ pub(super) fn frame_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
     let input_label = ui.label(tl!("Map"));
     let maps: Vec<String> = app.session.project.maps.iter().map(|m| m.name.clone()).collect();
     egui::ComboBox::from_id_salt(("frame_map", id))
-        .selected_text(map.as_str())
+        .selected_text(crate::i18n::shaped(map))
         .show_ui(ui, |ui| {
             for m in maps {
-                if ui.selectable_label(m == *map, m.as_str()).clicked() {
+                if ui.selectable_label(m == *map, crate::i18n::shaped(&m)).clicked() {
                     update(app, json!({"map": m}));
                 }
             }

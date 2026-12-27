@@ -172,8 +172,13 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                 // Title: centred when it fits, otherwise in the free gap; the map name and then the
                 // project name drop out when there is no room.
                 let title = crate::i18n::shaped(&format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" }));
-                let sub = format!("  —  {}", app.session.map().name);
-                let (title_w, sub_w) = (text_w(ui, &title, semibold(12.5)), text_w(ui, &sub, regular(12.0)));
+                // Paint the separator separately so a right-to-left map name does not make the
+                // shaper reverse the separator onto the far side of the map name.
+                let sep = "  —  ";
+                let map = crate::i18n::shaped(&app.session.map().name);
+                let (title_w, sep_w, map_w) =
+                    (text_w(ui, &title, semibold(12.5)), text_w(ui, sep, regular(12.0)), text_w(ui, &map, regular(12.0)));
+                let sub_w = sep_w + map_w;
                 let (a, b) = (qat_end + 8.0, sr.min.x - 16.0);
                 if b > a {
                     let with_sub = title_w + sub_w <= b - a;
@@ -182,7 +187,14 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                         let cx = (full.center().x - tw / 2.0).min(b - tw).max(a);
                         ui.painter().text(pos2(cx, full.center().y), Align2::LEFT_CENTER, &title, semibold(12.5), t.text);
                         if with_sub {
-                            ui.painter().text(pos2(cx + title_w, full.center().y), Align2::LEFT_CENTER, &sub, regular(12.0), t.text_dim);
+                            ui.painter().text(pos2(cx + title_w, full.center().y), Align2::LEFT_CENTER, sep, regular(12.0), t.text_dim);
+                            ui.painter().text(
+                                pos2(cx + title_w + sep_w, full.center().y),
+                                Align2::LEFT_CENTER,
+                                &map,
+                                regular(12.0),
+                                t.text_dim,
+                            );
                         }
                     }
                 }
