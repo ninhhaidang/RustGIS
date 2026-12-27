@@ -112,6 +112,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::new("ui.annotationImage"),
     UiCommand::new("ui.annotationLayer"),
     UiCommand::new("ui.askLayers"),
+    UiCommand { web: false, ..UiCommand::new("ui.askPackagesFolder") },
     UiCommand::new("ui.autosave"),
     UiCommand::new("ui.backstage"),
     UiCommand::new("ui.captureLayout"),

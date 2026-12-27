@@ -196,6 +196,7 @@ pub const DROPPED_WHEN_OVERTAKEN: &[&str] = &[
     "start_projection",
     "start_extent",
     "ask_file_layers",
+    "ask_packages_folder",
     "download_datum_grids",
     "sharp_tiles",
     POINT_SCALE_KEY,

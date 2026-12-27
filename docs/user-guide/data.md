@@ -152,6 +152,15 @@ by its path (`p30/city.xml`). The browser has no folder to unpack to,
 and can't open a `.gdb` folder either: open the package in the desktop app, or convert its data
 to a format the browser reads (such as a GeoPackage) and add that.
 
+To choose the folder instead, turn **Ask Where to Unpack Packages** on in the Add Data menu of the
+desktop app. It then asks for a folder each time you open a package with Add Data, Open Project, the
+Browser pane, a saved data source or a drop, and unpacks it to a folder of its own inside the one
+chosen. The folder is for that one add. Choose a folder only you can change: a package already
+unpacked there is used as it is. It doesn't ask while `RUSTGIS_PACKAGES_DIR` is set, or for a file
+named on the command line, a script, a model or the Assistant: those use the packages folder.
+Listing its datasets with **List Datasets** in Repair Data Source doesn't ask either, and unpacks it
+to the packages folder.
+
 **Home › Add › Add Data › Delimited Text…** asks for a CSV or a spreadsheet first, then lists its columns to pick the x and y (or WKT)
 ones from, with the coordinate system (such as `EPSG:2263`) and the separator (changing it reads
 the columns again); `info.fileColumns` lists them for scripts. Add Data finds them itself

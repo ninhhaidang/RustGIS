@@ -1466,6 +1466,10 @@ pub struct Session {
     /// Where ArcGIS packages are unpacked ([`Session::set_packages_folder`]); `None` for the
     /// default, the user's documents ([`rustgis_data::dirs::packages_dir`]).
     packages_folder: Option<std::path::PathBuf>,
+    /// The folder chosen for the package being added, by the path it is added by, while that
+    /// add is asked for ([`Session::set_package_folder_for`]). The browser opens none.
+    #[cfg(not(target_arch = "wasm32"))]
+    packages_chosen: std::collections::HashMap<String, std::path::PathBuf>,
     /// The unpacked packages whose left-out parts this session has said, so that adding their
     /// layers one at a time (as the layer picker does) says them once: each by its folder and what
     /// tells the package from another that takes the folder. The browser opens none.
@@ -2239,6 +2243,8 @@ impl Session {
             auto_cache: false,
             point_scale: None,
             packages_folder: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            packages_chosen: std::collections::HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             packages_said: std::collections::HashSet::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -6453,6 +6459,47 @@ impl Session {
         }
         let named = std::env::var_os(rustgis_data::dirs::PACKAGES_ENV).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         named.or_else(|| self.packages_folder.clone()).or_else(rustgis_data::dirs::packages_dir)
+    }
+
+    /// Sets the folder the package added by the path `package` is unpacked in, chosen by the user
+    /// (Ask Where to Unpack Packages); `None` for the folder every other package goes to
+    /// ([`Session::packages_folder`]). The caller sets it to ask for one add, and clears it after:
+    /// the add's read takes the folder when it is asked for, so a later choice doesn't move it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_package_folder_for(&mut self, package: &str, folder: Option<std::path::PathBuf>) {
+        let key = self.package_key(package);
+        match folder {
+            Some(folder) => self.packages_chosen.insert(key, folder),
+            None => self.packages_chosen.remove(&key),
+        };
+    }
+
+    /// `package` as `layer.addData` reads it now: a relative one from the project's folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn package_key(&self, package: &str) -> String {
+        let params = serde_json::json!({"path": package});
+        self.command_paths("layer.addData", &params)["path"].as_str().unwrap_or(package).to_string()
+    }
+
+    /// The folder set for `package` ([`Session::set_package_folder_for`]), for an add that waits
+    /// before it is asked for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn package_folder_chosen(&self, package: &str) -> Option<std::path::PathBuf> {
+        self.packages_chosen.get(&self.package_key(package)).cloned()
+    }
+
+    /// Where the package added by the path `package` is unpacked: `RUSTGIS_PACKAGES_DIR`, else the
+    /// folder chosen for it ([`Session::set_package_folder_for`]), else
+    /// [`Session::packages_folder`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn packages_folder_for(&self, package: &str) -> Option<std::path::PathBuf> {
+        // A test's own folders, whatever this computer's `RUSTGIS_PACKAGES_DIR` names.
+        #[cfg(test)]
+        if let Some(own) = self.package_folder_chosen(package).or_else(|| self.packages_folder.clone()) {
+            return Some(own);
+        }
+        let named = std::env::var_os(rustgis_data::dirs::PACKAGES_ENV).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        named.or_else(|| self.package_folder_chosen(package)).or_else(|| self.packages_folder())
     }
 
     /// Says the folders left from unpacking ArcGIS packages that couldn't be removed by any

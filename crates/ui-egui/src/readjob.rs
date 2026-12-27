@@ -30,7 +30,7 @@ pub struct Reads {
     /// Add Data asked for while a project is read to open, by its parameters and optional
     /// completion: asked for once the project opens, in it ([`follow_open`]), or said not added if
     /// it doesn't.
-    after_open: Vec<(String, Value, Option<Completion>)>,
+    after_open: Vec<(String, Value, Option<Completion>, Option<std::path::PathBuf>)>,
     /// The start-up view (a shell's projection and extent) for the start-up project being read:
     /// set once it opens, as the start sets it, and dropped without a word if it doesn't.
     start_view: Vec<(String, Value)>,
@@ -1311,10 +1311,15 @@ fn follow_open(app: &mut RustGisApp, was: u64) {
         }
         app.session.clear_history();
     }
-    for (command, p, then) in std::mem::take(&mut app.reads.after_open) {
+    for (command, p, then, folder) in std::mem::take(&mut app.reads.after_open) {
         // Asked for as it was, now in the opened project: Add Data read on its thread, as the
         // interface asks for it, the others by the route `run` gives them. A refusal says why itself.
-        let _ = if command == "layer.addData" { run_presented(app, "layer.addData", p, then, None, None) } else { app.run(&command, p) };
+        let _ = if command == "layer.addData" {
+            let path = p["path"].as_str().unwrap_or_default().to_string();
+            crate::layerchooser::unpacking_in(app, &path, folder, |app| run_presented(app, "layer.addData", p, then, None, None))
+        } else {
+            app.run(&command, p)
+        };
     }
 }
 
@@ -1325,7 +1330,12 @@ pub(crate) fn hold_for_open(app: &mut RustGisApp, command: &str, p: Value) -> Re
 }
 
 fn hold_for_open_with(app: &mut RustGisApp, command: &str, p: Value, then: Option<Completion>) -> Result<Value, String> {
-    app.reads.after_open.push((command.to_string(), p, then));
+    // A package keeps the folder chosen for this request while it waits (#5086).
+    #[cfg(not(target_arch = "wasm32"))]
+    let folder = p["path"].as_str().and_then(|path| app.session.package_folder_chosen(path));
+    #[cfg(target_arch = "wasm32")]
+    let folder = None;
+    app.reads.after_open.push((command.to_string(), p, then, folder));
     Ok(json!({"waiting": app.reads.after_open.len(), "afterOpen": true}))
 }
 
@@ -1360,7 +1370,7 @@ fn drop_after_open(app: &mut RustGisApp) {
         )
     };
     app.session.notify(text.clone(), false);
-    for (_, _, then) in dropped {
+    for (_, _, then, _) in dropped {
         not_run(app, then, text.clone());
     }
 }

@@ -72,7 +72,7 @@ fn key(p: &Value) -> String {
 
 /// The packages folder for `s`, or why there is none.
 fn folder(s: &Session, path: &str) -> Result<PathBuf, String> {
-    s.packages_folder().ok_or_else(|| {
+    s.packages_folder_for(path).ok_or_else(|| {
         format!(
             "{path}: there is no folder to unpack packages to (no documents folder); name one with {}",
             rustgis_data::dirs::PACKAGES_ENV
@@ -1081,6 +1081,27 @@ mod tests {
             "{:?}",
             s.notices_since(mark)
         );
+    }
+
+    /// A package whose folder was chosen for it unpacks there; once the choice is taken away, it
+    /// unpacks to the packages folder again (#5086).
+    #[test]
+    fn a_package_unpacks_into_the_folder_chosen_for_it() {
+        let dir = scratch("package-chosen");
+        let path = package(&dir).display().to_string();
+        let (packages, chosen) = (dir.join("Packages"), dir.join("Chosen"));
+        let mut s = Session::new(crate::Project::default());
+        s.set_packages_folder(Some(packages.clone()));
+        s.set_package_folder_for(&path, Some(chosen.clone()));
+        let p = json!({"path": path});
+        s.run("info.fileLayers", &p).unwrap();
+        s.run("layer.addData", &p).unwrap();
+        assert!(chosen.join("T/p30/towns.geojson").is_file());
+        assert!(!packages.exists(), "nothing went to the packages folder");
+        s.set_package_folder_for(&path, None);
+        s.run("layer.addData", &p).unwrap();
+        assert!(packages.join("T/p30/towns.geojson").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A package of `files` (name, bytes), written to `dir`.

@@ -589,6 +589,16 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
                         let _ = app.run("ui.askLayers", json!({"on": ask}));
                     }
                 }
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+                {
+                    let mut ask = app.ui.ask_packages_folder;
+                    let resp = ui.checkbox(&mut ask, tl!("Ask Where to Unpack Packages")).on_hover_text(tl!(
+                        "Choose a folder each time you add an ArcGIS package, instead of unpacking it to the packages folder. RUSTGIS_PACKAGES_DIR, when set, is used without asking."
+                    ));
+                    if resp.clicked() {
+                        let _ = app.run("ui.askPackagesFolder", json!({"on": ask}));
+                    }
+                }
                 ui.separator();
                 sample_data_gallery(ui, app);
             },
