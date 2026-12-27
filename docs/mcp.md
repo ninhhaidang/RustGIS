@@ -161,27 +161,29 @@ GeoLibre programs.
 ## Managing the open desktop app
 
 By default each agent gets its own project in memory. To drive the project that is open in the
-desktop app instead, open **Analyze › AI Assistant**. If settings opened, click the **Assistant
-settings** gear at the top of the pane to close them. Then click **Connect my agent** under the
-model name and tick **Let your Agents Control RustGIS**. The view is part of the AI Assistant
+desktop app instead, open **Analyze › AI Assistant**, choose **Connect my agent**
+on its first page or in the **AI** menu at the top of the conversation
+(if a page to set up an AI opened, click **Back to choices** first)
+and click **Let your Agents Control RustGIS**. The view is part of the AI Assistant
 pane, so it's there while the
 [AI Assistant extension](user-guide/assistant.md#turning-the-assistant-off) is on
-(the MCP Relay command runs either way). Ticking the box
-starts the relay and shows what an agent needs to connect: the MCP server configuration, and the
+(the MCP Relay command runs either way). The click starts
+the relay and shows what an agent needs to connect: **Copy setup prompt**, a request to paste into
+Claude Code or Codex, and under **Detailed instructions** the MCP server configuration and the
 `claude mcp add` / `codex mcp add` commands. You need no model or API key set up in RustGIS for
 this. The agent's own shell, files and web access follow that agent's permissions; RustGIS
 controls only what it does through RustGIS.
 
 The view also shows who is connected (the name each agent gives itself) and the last call an agent
-made. **Test connection** runs the installed `rustgis-cli` and pings the open app on its active
+made. Under **Not connecting?**, **Test RustGIS** runs the installed `rustgis-cli` and pings the open app on its active
 relay port. It looks beside RustGIS, and on macOS it also checks `~/.local/bin` and the
 standard Homebrew installation of `rustgis-cli`. See [Installation](installation.md) for the CLI.
 A passed test confirms that RustGIS answers through the CLI. Give the copied configuration
-to your agent to connect it.
+to your agent to connect it. If it still can't connect, restart it or set it up again.
 
 RustGIS remembers whether agents can connect and starts the relay with the app. The **MCP Relay**
 command (Help menu, or Command Search with Ctrl+K) also starts the relay.
-The relay is off until the box is ticked or that command runs. While it runs, the status bar shows `MCP relay · n attached`,
+The relay is off until you let agents in or that command runs. While it runs, the status bar shows `MCP relay · n attached`,
 where n is the number of authenticated agents. The connection test is excluded from that count.
 For ten seconds after an attached agent runs a
 tool, the label also names it (`MCP relay · 1 attached · layer.addSample`, in red when it failed);
@@ -285,7 +287,7 @@ name in the undo history, and the token lasts across launches where the relay's 
 
 `rustgis-cli mcp-register --client claude` registers it with Claude Code (`claude mcp add
 --transport http rustgis-live http://127.0.0.1:8768/mcp --header "Authorization: Bearer …"`), and
-the **Connect my agent** view shows that command. Without `--client` it prints the configuration for any
+**Detailed instructions** in the **Connect my agent** view copies that command. Without `--client` it prints the configuration for any
 HTTP client. `--name` and `--port` change the registration's name and port. Either way the token
 leaves its file: `claude mcp add` takes it as an argument (other users of the computer can see a
 running program's arguments for the moment it runs), and the printed configuration shows it, so
@@ -303,12 +305,12 @@ removes its file.
 ### The file bridge
 
 For an agent that can't use MCP, or when the relay's port is taken, the app also runs scripts
-written to a file. It's on while **Let your Agents Control RustGIS** is ticked, even if the relay
+written to a file. It's on while **Let your Agents Control RustGIS** is on, even if the relay
 couldn't start: agents then stay on, and the status bar says only the file bridge is running.
 
 1. Write a script to `bridge-command.txt` in the relay's private folder
    (`$XDG_RUNTIME_DIR/rustgis` on Linux, a `rustgis-mcp-<user>` folder in the temporary folder
-   elsewhere). The **Connect my agent** view shows the full path. The script is in the `script.run` format:
+   elsewhere). **Detailed instructions** in the **Connect my agent** view shows the full path. The script is in the `script.run` format:
    one `command-id {json}` per line, `#` for comments.
 2. Once the file has stopped changing for half a second, RustGIS runs it on the open project. (To be
    sure a half-written script never runs, write it to another file in the folder and rename it to
@@ -330,8 +332,8 @@ also keeps its own active layer.
 
 ### Relay requirements
 
-- **Off until asked.** Only `ui.mcpRelay` starts a listener: run directly, or by ticking **Let your
-  Agents Control RustGIS** (also at launch, when it was left ticked). `ui.mcpRelay` with no parameters
+- **Off until asked.** Only `ui.mcpRelay` starts a listener: run directly, or by clicking **Let your
+  Agents Control RustGIS** (also at launch, when it was left on). `ui.mcpRelay` with no parameters
   or with the same port reports the address it already listens on. A different explicit `port`
   is refused until the relay is stopped. `ui.mcpRelay {"stop": true}` stops it and is
   idempotent. The default port is 8767.

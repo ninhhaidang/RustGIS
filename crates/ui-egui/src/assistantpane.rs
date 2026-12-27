@@ -39,6 +39,33 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let busy = app.assistant.busy();
     #[cfg(not(target_arch = "wasm32"))]
     let short = ui.available_height() < SHORT_PANE;
+    // The start screen, the settings and the connect view each take the whole pane.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::assistantstart::covers(app) {
+        crate::assistantstart::bar(app, ui, t);
+        if crate::agentthreads::in_pane(app) {
+            // The message box is the built-in conversation's, which isn't the one under the page.
+            app.assistant.start.boxed = false;
+            crate::agentthreads::pane_approvals(app, ui, t);
+            crate::assistantstart::page(app, ui, t);
+            return;
+        }
+        // Work under way and an action waiting for approval are never out of sight.
+        app.assistant.start.boxed |=
+            busy || app.assistant.sending_when_ready() || assistant::pending(app).is_some() || app.assistant.threads.at_work();
+        // Nor is the message box while it is typed in, when a page opens by itself.
+        app.assistant.start.boxed |= ctx.memory(|m| m.has_focus(egui::Id::unique("assistant_input")));
+        if app.assistant.start.boxed {
+            composer_panel(app, ui, t, busy, &ctx);
+        }
+        crate::assistantstart::page(app, ui, t);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.assistant.start.boxed = false;
+        app.assistant.start.drawn = "";
+    }
     // The model and settings, at the top.
     #[cfg(not(target_arch = "wasm32"))]
     let mut choosing = false;
@@ -49,6 +76,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             // The buttons first: the model's name is cut to the room they leave.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if crate::widgets::icon_button(ui, "settings", tl!("Assistant settings")).clicked() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    crate::assistantstart::gear(app);
+                    #[cfg(target_arch = "wasm32")]
                     assistant::toggle_settings(app);
                 }
                 let has_chat = !app.assistant.messages().is_empty();
@@ -92,25 +122,14 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if choosing {
             crate::agentthreads::route_line(app, ui, t, short, 16.0 + ui.spacing().item_spacing.x);
         }
-        // Connection setup starts from the conversation. Settings and a pending approval in a
-        // short pane need that row for the composer.
+        // Connection setup starts from the conversation: from the AI menu, or a row of its own
+        // where there is none. Settings and a pending approval in a short pane need that row for
+        // the composer.
         #[cfg(not(target_arch = "wasm32"))]
-        if !app.assistant.settings && (!short || assistant::pending(app).is_none()) {
+        if !choosing && !app.assistant.settings && (!short || assistant::pending(app).is_none()) {
             crate::connectui::entry(app, ui, t);
         }
     });
-    // Its view takes the pane. The message box stays only while the assistant here works or
-    // waits: an approval is never out of sight.
-    #[cfg(not(target_arch = "wasm32"))]
-    if app.connect.view {
-        if busy || app.assistant.sending_when_ready() {
-            composer_panel(app, ui, t, busy, &ctx);
-        }
-        egui::ScrollArea::vertical().id_salt("assistant_connect_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| crate::connectui::view(app, ui, t));
-        });
-        return;
-    }
     // The composer first, so tall settings scroll above it instead of running under it.
     composer_panel(app, ui, t, busy, &ctx);
     if app.assistant.settings {
@@ -284,63 +303,15 @@ fn provider_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Co
                     ui.label(tl!("Sign in to choose a model."));
                     return;
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut cfg.model)
-                        .id(egui::Id::unique(FIELDS[0]))
-                        .desired_width(150.0)
-                        .hint_text(tl!("model id")),
-                )
-                .labelled_by(model_label.id);
-                if !app.assistant.models.is_empty() {
-                    egui::ComboBox::from_id_salt("assistant_models")
-                        .selected_text("")
-                        .width(24.0)
-                        .height(320.0)
-                        .show_ui(ui, |ui| {
-                            for m in &app.assistant.models {
-                                if ui
-                                    .selectable_label(
-                                        cfg.model == *m,
-                                        app.assistant.catalog.iter().find(|c| c.id == *m).map_or(m.as_str(), |c| c.name.as_str()),
-                                    )
-                                    .clicked()
-                                {
-                                    cfg.model = m.clone();
-                                }
-                            }
-                        })
-                        .response
-                        .on_hover_text(tl!("Model"));
-                }
-                let loading = app.assistant.models_slot.is_some();
-                if ui
-                    .add_enabled(!loading, egui::Button::new(if loading { "…" } else { "↻" }))
-                    .on_hover_text(tl!("List the provider's models"))
-                    .clicked()
-                {
-                    let ctx = ui.ctx().clone();
-                    assistant::list_models(app, cfg, &ctx);
-                }
+                model_editor(app, ui, cfg, 150.0, model_label.id);
             });
         });
         ui.end_row();
         if cfg.login() && !signed_out && cfg.reasoning != Some(false) && !cfg.efforts.is_empty() {
             let effort_label = ui.label(tl!("Effort"));
-            egui::ComboBox::from_id_salt("assistant_effort")
-                .selected_text(cfg.effort_sent().to_string())
-                .show_ui(ui, |ui| {
-                    for effort in cfg.efforts.clone() {
-                        if ui.selectable_label(cfg.effort_sent() == effort, &effort).clicked() {
-                            cfg.effort = effort;
-                        }
-                    }
-                })
-                .response
-                .labelled_by(effort_label.id)
-                .on_hover_text(tl!("How much the model thinks before it answers. More is slower and uses more of your plan."));
+            effort_picker(ui, cfg, effort_label.id);
             ui.end_row();
         }
-        let preset = provider::preset(&cfg.provider);
         if !cfg.login() {
             let address_label = ui.label(tl!("Address"));
             ui.add(egui::TextEdit::singleline(&mut cfg.base_url).id(egui::Id::unique(FIELDS[1])).desired_width(200.0))
@@ -348,20 +319,7 @@ fn provider_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Co
             ui.end_row();
             let key_label = ui.label(tl!("API key"));
             ui.horizontal_wrapped(|ui| {
-                let hint = if preset.is_some_and(|p| p.keyless) { tl!("not needed") } else { tl!("paste your key") };
-                let width = crate::widgets::fit(ui, 150.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut cfg.key)
-                        .id(egui::Id::unique(FIELDS[2]))
-                        .password(!app.assistant.show_key)
-                        .desired_width(width)
-                        .hint_text(hint),
-                )
-                .labelled_by(key_label.id);
-                let eye = if app.assistant.show_key { tl!("Hide") } else { tl!("Show") };
-                if ui.small_button(eye).clicked() {
-                    app.assistant.show_key = !app.assistant.show_key;
-                }
+                key_editor(app, ui, cfg, 150.0, key_label.id);
             });
         }
         ui.end_row();
@@ -372,21 +330,10 @@ fn provider_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Co
         ui.checkbox(&mut cfg.openrouter_private, tl!("Private routing"))
             .on_hover_text(tl!("Ask OpenRouter to exclude endpoints that collect request data. Turning this off permits more endpoints, subject to your OpenRouter account settings."));
     }
-    let mut notes = Vec::new();
-    if cfg.login() {
-        notes.push(sign_in_storage_note(app.assistant.account.as_ref().filter(|_| !cfg.key.is_empty())));
-        notes.push(tl!("Requests go to the OpenAI API and use your ChatGPT plan.").to_string());
-    } else {
+    if !cfg.login() {
         ui.checkbox(&mut app.assistant.remember_key, tl!("Remember the key on this computer"));
-        if let Some(p) = preset.filter(|p| !p.key_env.is_empty()) {
-            notes.push(crate::i18n::fmt("On the desktop, the key can also come from {vars}.", &[("vars", &p.key_env.join(", "))]));
-        }
-        notes.push(key_storage_note(app, &cfg.provider));
     }
-    notes.push(
-        tl!("Requests send your message and the map's layer names, fields and the rows the assistant reads to the provider.").to_string(),
-    );
-    for n in notes {
+    for n in notes(app, cfg) {
         ui.label(RichText::new(n).small().color(t.text_dim));
     }
     if let Some(p) = preset.filter(|p| !p.key_url.is_empty() && !p.login) {
@@ -403,8 +350,112 @@ fn provider_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Co
     }
 }
 
+/// The model's id, the list to choose it from once read, and the button that reads the list.
+pub(crate) fn model_editor(app: &mut RustGisApp, ui: &mut Ui, cfg: &mut Config, width: f32, label: egui::Id) {
+    ui.add(egui::TextEdit::singleline(&mut cfg.model).id(egui::Id::unique(FIELDS[0])).desired_width(width).hint_text(tl!("model id")))
+        .labelled_by(label);
+    if !app.assistant.models.is_empty() {
+        egui::ComboBox::from_id_salt("assistant_models")
+            .selected_text("")
+            .width(24.0)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                for m in &app.assistant.models {
+                    if ui
+                        .selectable_label(
+                            cfg.model == *m,
+                            app.assistant.catalog.iter().find(|c| c.id == *m).map_or(m.as_str(), |c| c.name.as_str()),
+                        )
+                        .clicked()
+                    {
+                        cfg.model = m.clone();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(tl!("Model"));
+    }
+    let loading = app.assistant.models_slot.is_some();
+    if ui
+        .add_enabled(!loading, egui::Button::new(if loading { "…" } else { "↻" }))
+        .on_hover_text(tl!("List the provider's models"))
+        .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        assistant::list_models(app, cfg, &ctx);
+    }
+}
+
+/// How much the model thinks, from what it lists.
+pub(crate) fn effort_picker(ui: &mut Ui, cfg: &mut Config, label: egui::Id) {
+    egui::ComboBox::from_id_salt("assistant_effort")
+        .selected_text(cfg.effort_sent().to_string())
+        .show_ui(ui, |ui| {
+            for effort in cfg.efforts.clone() {
+                if ui.selectable_label(cfg.effort_sent() == effort, &effort).clicked() {
+                    cfg.effort = effort;
+                }
+            }
+        })
+        .response
+        .labelled_by(label)
+        .on_hover_text(tl!("How much the model thinks before it answers. More is slower and uses more of your plan."));
+}
+
+/// The width of the key's **Show** or **Hide** button, whichever is wider: the box keeps its size.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn key_button_width(ui: &Ui) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = [tl!("Show"), tl!("Hide")]
+        .map(|label| ui.painter().layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x)
+        .into_iter()
+        .fold(0.0, f32::max);
+    (text + 2.0 * ui.spacing().button_padding.x).ceil()
+}
+
+/// The API key, hidden unless **Show** is on.
+pub(crate) fn key_editor(app: &mut RustGisApp, ui: &mut Ui, cfg: &mut Config, width: f32, label: egui::Id) {
+    let hint = if provider::preset(&cfg.provider).is_some_and(|p| p.keyless) { tl!("not needed") } else { tl!("paste your key") };
+    let hint = if cfg.provider == "custom" { tl!("API key, if it needs one") } else { hint };
+    let width = crate::widgets::fit(ui, width);
+    ui.add(
+        egui::TextEdit::singleline(&mut cfg.key)
+            .id(egui::Id::unique(FIELDS[2]))
+            .password(!app.assistant.show_key)
+            .desired_width(width)
+            .hint_text(hint),
+    )
+    .labelled_by(label);
+    let eye = if app.assistant.show_key { tl!("Hide") } else { tl!("Show") };
+    if ui.button(eye).clicked() {
+        app.assistant.show_key = !app.assistant.show_key;
+    }
+}
+
+/// What a request sends.
+pub(crate) fn sent_note() -> &'static str {
+    tl!("Requests send your message and the map's layer names, fields and the rows the assistant reads to the provider.")
+}
+
+/// Where the key or sign-in is kept, and what a request sends.
+pub(crate) fn notes(app: &RustGisApp, cfg: &Config) -> Vec<String> {
+    let preset = provider::preset(&cfg.provider);
+    let mut notes = Vec::new();
+    if cfg.login() {
+        notes.push(sign_in_storage_note(app.assistant.account.as_ref().filter(|_| !cfg.key.is_empty())));
+        notes.push(tl!("Requests go to the OpenAI API and use your ChatGPT plan.").to_string());
+    } else {
+        if let Some(p) = preset.filter(|p| !p.key_env.is_empty()) {
+            notes.push(crate::i18n::fmt("On the desktop, the key can also come from {vars}.", &[("vars", &p.key_env.join(", "))]));
+        }
+        notes.push(key_storage_note(app, &cfg.provider));
+    }
+    notes.push(sent_note().to_owned());
+    notes
+}
+
 /// After how many steps a run pauses, if it does.
-fn pause_row(ui: &mut Ui, cfg: &mut Config) {
+pub(crate) fn pause_row(ui: &mut Ui, cfg: &mut Config) {
     ui.horizontal_wrapped(|ui| {
         let after = cfg.pause_after();
         let mut on = after.is_some();
@@ -457,6 +508,20 @@ fn sign_in_storage_note(account: Option<&chatgpt::Account>) -> String {
         _ => tl!("The sign-in is kept in the system keychain, never in the app's settings or a project file."),
     }
     .to_string()
+}
+
+/// How the key or sign-in is kept, when that isn't the system keychain as asked: it is unencrypted
+/// or can't be remembered. The browser has no page that says it apart from [`notes`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn storage_trouble(app: &RustGisApp, cfg: &Config) -> Option<String> {
+    if cfg.login() {
+        let account = app.assistant.account.as_ref().filter(|_| !cfg.key.is_empty());
+        let kept = account.is_some_and(|a| matches!(a.kept, chatgpt::Kept::SettingsFile | chatgpt::Kept::Session));
+        return kept.then(|| sign_in_storage_note(account));
+    }
+    let trouble = matches!(app.assistant.keys.status(&cfg.provider), Some(crate::assistantkeys::Status::Failed { .. }))
+        || pref(app, &format!("assistant_key_{}", cfg.provider)).is_some();
+    trouble.then(|| key_storage_note(app, &cfg.provider))
 }
 
 /// Describes actual storage, including a legacy key retained after a failed migration.
@@ -513,16 +578,35 @@ fn key_storage_note(app: &RustGisApp, provider: &str) -> String {
 /// Continue with ChatGPT (the browser).
 #[cfg(not(target_arch = "wasm32"))]
 fn account_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Config) {
-    if let Some(login) = &app.assistant.login {
-        let (reopen, cancel) = waiting_for_browser(ui, t, &login.url);
-        if reopen {
-            app.ui.open_url = Some(login.browser_url.clone());
-        }
-        if cancel {
-            app.assistant.login = None;
-        }
+    if signing_in(app, ui, t) || account_tools(app, ui, cfg) {
         return;
     }
+    if !cfg.key.is_empty() {
+        signed_in(app, ui, t, cfg);
+        return;
+    }
+    if ui.button(tl!("Continue with ChatGPT")).clicked() {
+        assistant::start_login(app, cfg, false);
+    }
+}
+
+/// While the browser signs in: reopening it, its link, and Cancel. False when nothing waits.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn signing_in(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
+    let Some(login) = &app.assistant.login else { return false };
+    let (reopen, cancel) = waiting_for_browser(ui, t, &login.url);
+    if reopen {
+        app.ui.open_url = Some(login.browser_url.clone());
+    }
+    if cancel {
+        app.assistant.login = None;
+    }
+    true
+}
+
+/// The saved accounts: choosing, adding and removing one. True when that changed the sign-in.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn account_tools(app: &mut RustGisApp, ui: &mut Ui, cfg: &mut Config) -> bool {
     let saved = assistant::accounts(app);
     let active = saved.iter().find(|c| c.client_id == cfg.client_id && c.subject == cfg.account);
     let label = active.map(chatgpt::Credentials::label).unwrap_or_else(|| tl!("Choose an account").into());
@@ -543,7 +627,7 @@ fn account_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Config) 
     let another = ui.small_button(tl!("Use another account")).clicked();
     if another {
         assistant::start_login(app, cfg, true);
-        return;
+        return true;
     }
     let selected = active.map(|c| (c.client_id.clone(), c.subject.clone()));
     if let Some((client_id, subject)) = selected
@@ -553,25 +637,25 @@ fn account_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Config) 
             .clicked()
     {
         assistant::remove_account(app, cfg, &client_id, &subject, ui.ctx());
+        return true;
+    }
+    false
+}
+
+/// Who is signed in, and Sign out.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn signed_in(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Config) {
+    let who = app.assistant.account.as_ref().map(|a| a.email.clone()).filter(|e| !e.is_empty());
+    ui.label(RichText::new(who.unwrap_or_else(|| tl!("signed in").to_string())).small());
+    if ui.small_button(tl!("Sign out")).clicked() && !assistant::sign_out(app, cfg, ui.ctx()) {
         return;
     }
-    if !cfg.key.is_empty() {
-        let who = app.assistant.account.as_ref().map(|a| a.email.clone()).filter(|e| !e.is_empty());
-        ui.label(RichText::new(who.unwrap_or_else(|| tl!("signed in").to_string())).small());
-        if ui.small_button(tl!("Sign out")).clicked() && !assistant::sign_out(app, cfg, ui.ctx()) {
-            return;
-        }
-        if app.assistant.duplicate {
-            ui.label(
-                RichText::new(tl!("This ChatGPT account was already saved. Next time, choose it in the list instead of adding it again."))
-                    .small()
-                    .color(t.text_dim),
-            );
-        }
-        return;
-    }
-    if ui.button(tl!("Continue with ChatGPT")).clicked() {
-        assistant::start_login(app, cfg, false);
+    if app.assistant.duplicate {
+        ui.label(
+            RichText::new(tl!("This ChatGPT account was already saved. Next time, choose it in the list instead of adding it again."))
+                .small()
+                .color(t.text_dim),
+        );
     }
 }
 
@@ -590,7 +674,7 @@ fn waiting_for_browser(ui: &mut Ui, t: &Tokens, url: &str) -> (bool, bool) {
 /// Gemini CLI…) through ACP. Off unless the user turns it on; each agent's actions then wait for
 /// the user's approval, unless they choose otherwise.
 #[cfg(not(target_arch = "wasm32"))]
-fn local_agents_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+pub(crate) fn local_agents_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     assistant::notice_agent_access_upgrade(app);
     if let Some(a) = app.assistant.agent.as_mut() {
         a.set_agents_auto(app.assistant.agents_access == AssistantAccess::Full);
@@ -635,7 +719,8 @@ fn local_agents_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         );
     }
     if app.assistant.local_agents || !found.is_empty() {
-        if let Some(level) = assistant::outside_access_picker(ui, tl!("Agent access"), app.assistant.agents_access) {
+        ui.label(tl!("Agent access"));
+        if let Some(level) = crate::assistantstart::access_choice(ui, t, tl!("Agent access"), app.assistant.agents_access) {
             assistant::set_agent_window_access(app, level);
         }
         ui.label(
@@ -672,7 +757,7 @@ fn add_skill_path(app: &mut RustGisApp, picked: Option<String>) -> Result<serde_
 /// The Skills list: every skill and where it comes from, a switch for each, and adding and
 /// removing the user's (desktop).
 #[cfg(not(target_arch = "wasm32"))]
-fn skills_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+pub(crate) fn skills_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     use rustgis_assistant::skills::{self, Places, Source};
     ui.collapsing(tl!("Skills"), |ui| {
         // Read once and kept; each frame copies only what the rows show (not the skills' bodies),
@@ -746,7 +831,7 @@ fn skills_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 }
 
 /// Recovery text is translated; server diagnostics retain their original wording.
-fn show_error(ui: &mut Ui, error: &rustgis_assistant::Error, t: &Tokens) {
+pub(crate) fn show_error(ui: &mut Ui, error: &rustgis_assistant::Error, t: &Tokens) {
     ui.label(RichText::new(tl!(error.message())).small().color(t.red));
     if error.recovery == rustgis_assistant::Recovery::Usage
         && crate::widgets::primary_button(ui, tl!("Weekly usage"), true, vec2(160.0, 26.0)).clicked()
@@ -768,7 +853,7 @@ fn show_error(ui: &mut Ui, error: &rustgis_assistant::Error, t: &Tokens) {
 
 /// While a ChatGPT plan is in use: saying so, with a link to its usage settings, and after the
 /// first sign-in, a confirmation to dismiss.
-fn plan_notice(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+pub(crate) fn plan_notice(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if app.assistant.welcome {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.label(RichText::new(tl!("You're using your ChatGPT plan")).font(semibold(12.5)));
@@ -853,7 +938,7 @@ const INPUT_GROWS: f32 = 160.0;
 /// Whether something is open over the conversation: the settings, or the connect view.
 fn covered(app: &RustGisApp) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if app.connect.view {
+    if app.connect.view || app.assistant.start.shown {
         return true;
     }
     app.assistant.settings
@@ -878,6 +963,8 @@ fn waiting_note(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, asked: &rustgis_a
                         #[cfg(not(target_arch = "wasm32"))]
                         {
                             app.connect.view = false;
+                            app.assistant.start.shown = false;
+                            crate::assistantstart::left_settings(app);
                         }
                         if app.assistant.settings {
                             assistant::toggle_settings(app);
@@ -2018,6 +2105,10 @@ pub(crate) mod tests {
         let note = key_storage_note(&failed, "custom");
         assert!(note.contains("unencrypted") && note.contains("refused"));
         assert!(!note.contains("synthetic-legacy"));
+        // The provider's page says so without a fold being opened; a key in the keychain stays in it.
+        let trouble = |app: &RustGisApp| storage_trouble(app, app.assistant.config().unwrap());
+        assert_eq!(trouble(&failed), Some(note));
+        assert_eq!(trouble(&app), None);
     }
 
     /// Desktop without a store never writes a new plaintext key; opting out also clears legacy plaintext.
@@ -2118,7 +2209,9 @@ pub(crate) mod tests {
         use rustgis_engine::data::secrets::{MemorySecrets, Secret, SecretStore};
         let store = std::sync::Arc::new(MemorySecrets::new());
         store.save("assistant/custom", &Secret::new("synthetic-stored")).unwrap();
-        let (mut app, _) = keys_app(None, Some(store));
+        let (mut app, prefs) = keys_app(None, Some(store));
+        // One set up but for its key: a message to one that lacks more waits in the box instead.
+        prefs.lock().unwrap().insert("assistant_model_custom".into(), "synthetic".into());
         // As at start-up: nothing loaded until the command asks.
         app.assistant.agent = None;
         app.assistant.loaded = false;
@@ -2365,6 +2458,7 @@ pub(crate) mod tests {
         let body = body.to_string().into_bytes();
         agent.receive(agent.generation(), Ok(HttpResponse { status: 200, body, headers: vec![] }), &mut app.session);
         app.assistant.agent = Some(agent);
+        app.assistant.settings = false;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_ui_state(
             |ui, app: &mut RustGisApp| {
                 let ctx = ui.ctx().clone();
@@ -2375,14 +2469,17 @@ pub(crate) mod tests {
         );
         h.run_steps(4);
         h.get_by_label("Tokens for this message: 1 234 in, 5 out");
-        // Below the provider's settings, which leave the conversation its room: folded, they make
-        // room for it.
-        h.get_by_label("AI provider").click();
+        // Under Advanced in the settings, a page of their own.
+        h.get_by_label("Assistant settings").click();
         h.run_steps(4);
-        assert!(h.state().assistant.provider_closed);
-        assert!(h.query_by_label("Provider").is_none());
+        assert!(h.query_by_label("Tokens for this message: 1 234 in, 5 out").is_none());
+        h.get_by_label("Advanced").click();
+        h.run_steps(12);
         h.get_by_label("Show the tokens each message uses").click();
         h.run_steps(4);
+        h.get_by_label("Back to the conversation").click();
+        h.run_steps(4);
+        h.get_by_label("Hello.");
         assert!(h.query_by_label("Tokens for this message: 1 234 in, 5 out").is_none());
         assert!(saved.lock().unwrap().contains(&("assistant_show_tokens".into(), "off".into())));
     }
@@ -2444,12 +2541,13 @@ pub(crate) mod tests {
         h.run_steps(8);
         h.get_by_label("✓ Looked at the layers");
         h.get_by_label("✗ no.such");
-        toggle_settings(h.state_mut());
+        h.get_by_label("Assistant settings").click();
         h.run_steps(4);
-        // Folded, the provider's settings leave the checkboxes below them in sight.
-        h.get_by_label("AI provider").click();
-        h.run_steps(4);
+        h.get_by_label("Advanced").click();
+        h.run_steps(12);
         h.get_by_label("Show every step").click();
+        h.run_steps(4);
+        h.get_by_label("Back to the conversation").click();
         h.run_steps(4);
         assert!(h.query_by_label_contains("Worked through").is_none());
         h.get_by_label("✓ Looked at the layers");
@@ -3151,11 +3249,15 @@ pub(crate) mod tests {
     #[test]
     fn plan_settings_order_and_signed_out_model() {
         use egui_kittest::kittest::{NodeT, Queryable};
+        let mut fonts = false;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
-            |ui, app: &mut RustGisApp| {
-                let ctx = ui.ctx().clone();
-                app.logic(&ctx);
-                app.ui(ui);
+            move |ui, app: &mut RustGisApp| {
+                // The fonts its headings need are there from the second frame.
+                if !std::mem::replace(&mut fonts, true) {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    return;
+                }
+                settings(app, ui, &Tokens::light());
             },
             plan_app(),
         );
@@ -3183,11 +3285,15 @@ pub(crate) mod tests {
         let saved = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let log = saved.clone();
         app.services.save_pref = Some(Box::new(move |k, v| log.lock().unwrap().push((k.to_string(), v.to_string()))));
+        let mut fonts = false;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
-            |ui, app: &mut RustGisApp| {
-                let ctx = ui.ctx().clone();
-                app.logic(&ctx);
-                app.ui(ui);
+            move |ui, app: &mut RustGisApp| {
+                // The fonts its headings need are there from the second frame.
+                if !std::mem::replace(&mut fonts, true) {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    return;
+                }
+                settings(app, ui, &Tokens::light());
             },
             app,
         );
@@ -3233,6 +3339,1398 @@ pub(crate) mod tests {
         assert_eq!(*h.state(), (true, true));
     }
 
+    /// A provider's page takes the pane: neither the message box nor the conversation shows under
+    /// it, and its main button is in the smallest window without scrolling.
+    #[test]
+    fn a_page_takes_the_pane_and_keeps_its_button_in_view() {
+        use egui_kittest::kittest::Queryable;
+        for (plan, button) in [(true, "Continue with ChatGPT"), (false, "Start chatting")] {
+            for size in [vec2(1280.0, 672.0), vec2(800.0, 600.0)] {
+                let mut app = plan_app();
+                if !plan {
+                    let mut config = Config::from_env("anthropic");
+                    config.key.clear();
+                    app.assistant.agent = Some(Agent::new(config, &app.session));
+                }
+                let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(
+                    |ui, app: &mut RustGisApp| {
+                        let ctx = ui.ctx().clone();
+                        app.logic(&ctx);
+                        app.ui(ui);
+                    },
+                    app,
+                );
+                h.run_steps(8);
+                // By its role: the page's title may read the same.
+                let main = h.get_by_role_and_label(egui::accesskit::Role::Button, button).rect();
+                assert!(main.min.y >= 0.0 && main.max.y <= h.ctx.content_rect().max.y - 26.0, "{button} at {size:?}: {main:?}");
+                assert!(h.query_by_label("Send").is_none());
+                h.get_by_label("Back to choices").click();
+                h.run_steps(8);
+                assert!(in_window(&h, "Connect my agent") && in_window(&h, "Use an API key"), "{size:?}");
+                h.get_by_label("Back to the conversation").click();
+                h.run_steps(8);
+                assert!(in_window(&h, "Send"));
+            }
+        }
+    }
+
+    /// With no AI chosen the pane asks how to use one, its own page for each and no key first. A
+    /// saved choice only a newer RustGIS has counts as none, and looking around leaves it saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_pane_starts_with_the_choices_and_keeps_one_it_does_not_know() {
+        use egui_kittest::kittest::Queryable;
+        use std::sync::{Arc, Mutex};
+        if !in_isolated_settings("assistantpane::tests::the_pane_starts_with_the_choices_and_keeps_one_it_does_not_know") {
+            return;
+        }
+        for newer in [None, Some("a-newer-provider")] {
+            let prefs = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
+            if let Some(newer) = newer {
+                prefs.lock().unwrap().insert(provider::PROVIDER_PREF.into(), newer.into());
+            }
+            let mut app = RustGisApp::with_sample();
+            let (read, write) = (prefs.clone(), prefs.clone());
+            app.services.load_pref = Some(Box::new(move |k| read.lock().unwrap().get(k).cloned()));
+            app.services.save_pref = Some(Box::new(move |k, v| {
+                write.lock().unwrap().insert(k.into(), v.into());
+            }));
+            app.connect.detected = Some(Vec::new());
+            app.run("ui.pane.assistant", serde_json::Value::Null).unwrap();
+            let mut h = page_window(app);
+            h.get_by_label("Connect my agent");
+            assert!(h.query_by_label("API key").is_none(), "a key is asked for first");
+            h.get_by_label("Use an API key").click();
+            h.run_steps(3);
+            assert!(h.query_all_by_label("API key").next().is_some(), "its page asks for the key");
+            h.get_by_label("Back to choices").click();
+            h.run_steps(3);
+            h.get_by_label("Connect my agent");
+            let saved = prefs.lock().unwrap().get(provider::PROVIDER_PREF).cloned().unwrap_or_default();
+            assert_eq!(saved, newer.unwrap_or_default());
+        }
+    }
+
+    /// The Assistant's window with `saved` as its settings, which it reads and writes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn window_with_settings(saved: &[(&str, &str)]) -> (egui_kittest::Harness<'static, RustGisApp>, KeyPrefs) {
+        let saved = saved.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let prefs: KeyPrefs = std::sync::Arc::new(std::sync::Mutex::new(saved));
+        let mut app = RustGisApp::with_sample();
+        let (read, write) = (prefs.clone(), prefs.clone());
+        app.services.load_pref = Some(Box::new(move |k| read.lock().unwrap().get(k).cloned()));
+        app.services.save_pref = Some(Box::new(move |k, v| {
+            write.lock().unwrap().insert(k.into(), v.into());
+        }));
+        app.connect.detected = Some(Vec::new());
+        app.run("ui.pane.assistant", serde_json::Value::Null).unwrap();
+        (page_window(app), prefs)
+    }
+
+    /// An AI only looked at isn't the one RustGIS opens with next time, whatever is entered on its
+    /// page; one put to use is, and so is the first one.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_ai_only_looked_at_is_not_saved_as_the_one_in_use() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::an_ai_only_looked_at_is_not_saved_as_the_one_in_use") {
+            return;
+        }
+        let mine = [(provider::PROVIDER_PREF, "custom"), ("assistant_model_custom", "mine")];
+        let saved = |prefs: &KeyPrefs, key: &str| prefs.lock().unwrap().get(key).cloned().unwrap_or_default();
+        for (end, then) in [
+            ("look", "custom"),
+            ("enter", "custom"),
+            ("another page", "custom"),
+            ("start", "ollama"),
+            ("gear", "ollama"),
+            ("send", "ollama"),
+            ("sign in", "chatgpt"),
+            ("menu", "ollama"),
+        ] {
+            let (mut h, prefs) = window_with_settings(&mine);
+            let ctx = h.ctx.clone();
+            if end == "menu" {
+                // It lacks nothing: chosen, not looked at.
+                crate::assistantstart::switch_provider(h.state_mut(), "ollama", &ctx);
+                h.run_steps(4);
+                assert_eq!(saved(&prefs, provider::PROVIDER_PREF), then, "{end}");
+                continue;
+            }
+            crate::assistantstart::show_choices(h.state_mut());
+            h.run_steps(4);
+            h.get_by_label(if end == "sign in" { "Sign in with ChatGPT" } else { "Use Ollama" }).click();
+            h.run_steps(4);
+            assert_eq!(saved(&prefs, provider::PROVIDER_PREF), "custom", "{end}: its page opened");
+            match end {
+                "enter" => {
+                    let app = h.state_mut();
+                    let before = (app.assistant.config().unwrap().clone(), app.assistant.remember_key());
+                    let typed = Config { model: "typed".into(), ..before.0.clone() };
+                    assistant::apply_settings(app, typed, before, &ctx);
+                    h.run_steps(4);
+                    assert_eq!(saved(&prefs, "assistant_model_ollama"), "typed", "what is entered is kept");
+                }
+                "another page" => {
+                    crate::assistantstart::show_choices(h.state_mut());
+                    h.run_steps(4);
+                    h.get_by_label("Use an API key").click();
+                    h.run_steps(4);
+                    assert_eq!(saved(&prefs, provider::PROVIDER_PREF), "custom", "{end}");
+                    h.get_by_label("Back to choices").click();
+                    h.run_steps(4);
+                    assert_eq!(h.state().assistant.config().unwrap().provider, "custom");
+                }
+                "start" => h.get_by_label("Start chatting").click(),
+                "gear" => crate::assistantstart::gear(h.state_mut()),
+                "send" => assert!(crate::assistantstart::may_send(h.state_mut())),
+                "sign in" => {
+                    let account = chatgpt::Credentials { scopes: vec![chatgpt::PLAN_SCOPE.into()], ..Default::default() };
+                    assistant::signed_in(h.state_mut(), &account, &ctx);
+                }
+                _ => {}
+            }
+            h.run_steps(4);
+            assert_eq!(saved(&prefs, provider::PROVIDER_PREF), then, "{end}");
+        }
+        // The first one, with none before it, also from one page to another.
+        let (mut h, prefs) = window_with_settings(&[]);
+        for (choice, id) in [("Use Ollama", "ollama"), ("Use LM Studio or another OpenAI-compatible server", "custom")] {
+            crate::assistantstart::show_choices(h.state_mut());
+            h.run_steps(4);
+            h.get_by_label(choice).click();
+            h.run_steps(4);
+            assert_eq!(saved(&prefs, provider::PROVIDER_PREF), id);
+        }
+        // One named outside RustGIS, its page opened by itself for what it lacks: left, it isn't saved.
+        let (mut h, prefs) = window_with_settings(&[]);
+        let app = h.state_mut();
+        app.assistant.agent = Some(Agent::new(Config::from_env("openai"), &app.session));
+        app.assistant.start = Default::default();
+        app.assistant.settings = true;
+        h.run_steps(4);
+        h.get_by_label("Back to choices");
+        crate::assistantstart::gear(h.state_mut());
+        h.run_steps(4);
+        assert_eq!(saved(&prefs, provider::PROVIDER_PREF), "");
+    }
+
+    /// **Use an API key** opens the provider set up before, also when Anthropic's page, which it
+    /// opens when there is none, was looked at first.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn use_an_api_key_opens_the_provider_set_up_before() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::use_an_api_key_opens_the_provider_set_up_before") {
+            return;
+        }
+        let opens = |h: &mut egui_kittest::Harness<'static, RustGisApp>| {
+            crate::assistantstart::show_choices(h.state_mut());
+            h.run_steps(4);
+            h.get_by_label("Use an API key").click();
+            h.run_steps(4);
+            h.state().assistant.config().unwrap().provider.clone()
+        };
+        let (mut h, prefs) = window_with_settings(&[(provider::PROVIDER_PREF, "ollama"), ("assistant_model_ollama", "m")]);
+        assert_eq!(opens(&mut h), "anthropic", "none set up");
+        prefs.lock().unwrap().insert("assistant_model_openai".into(), "gpt".into());
+        let prefs = prefs.lock().unwrap().clone();
+        let saved: Vec<(&str, &str)> = prefs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let (mut h, _) = window_with_settings(&saved);
+        assert_eq!(opens(&mut h), "openai");
+        // One whose key is known comes before one that only has a model saved.
+        let (mut h, _) = window_with_settings(&saved);
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.assistant.keys.load("mistral", "", None, false, None, &ctx);
+        app.assistant.keys.edit("mistral", "k");
+        assert_eq!(opens(&mut h), "mistral");
+    }
+
+    /// An AI only picked in the key page's list, or opened from the AI menus, isn't one set up before.
+    /// From the settings, the pick is the AI in use.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_ai_only_picked_in_the_list_is_not_one_set_up_before() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::an_ai_only_picked_in_the_list_is_not_one_set_up_before") {
+            return;
+        }
+        for way in ["list", "settings", "menu"] {
+            let from_settings = way == "settings";
+            let id = if from_settings { "openai" } else { "ollama" };
+            let model = format!("assistant_model_{id}");
+            let (mut h, prefs) = window_with_settings(&[(provider::PROVIDER_PREF, id), (&model, "m")]);
+            until_read(&mut h);
+            let saved = |key: &str| prefs.lock().unwrap().get(key).cloned().unwrap_or_default();
+            if from_settings {
+                let app = h.state_mut();
+                app.assistant.agent.as_mut().unwrap().config.key = "k".into();
+                crate::assistantstart::gear(app);
+                h.run_steps(4);
+                h.get_by_label("Change the model").click();
+            } else if way == "list" {
+                crate::assistantstart::show_choices(h.state_mut());
+                h.run_steps(4);
+                h.get_by_label("Use an API key").click();
+            }
+            h.run_steps(4);
+            if way == "menu" {
+                let ctx = h.ctx.clone();
+                crate::assistantstart::switch_provider(h.state_mut(), "mistral", &ctx);
+            } else {
+                h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Provider").click();
+                h.run_steps(4);
+                h.get_by_label("Mistral").click();
+            }
+            until_read(&mut h);
+            assert_eq!(h.state().assistant.config().unwrap().provider, "mistral");
+            assert_eq!(saved("assistant_model_mistral"), "", "{way}: nothing was entered");
+            assert_eq!(saved(provider::PROVIDER_PREF), if from_settings { "mistral" } else { "ollama" });
+            if from_settings {
+                continue;
+            }
+            h.get_by_label("Back to choices").click();
+            h.run_steps(4);
+            h.get_by_label("Use an API key").click();
+            h.run_steps(4);
+            assert_eq!(h.state().assistant.config().unwrap().provider, "anthropic", "none set up");
+        }
+    }
+
+    /// The settings say where the key is, for an AI that has one.
+    #[test]
+    fn the_settings_name_the_key_of_an_ai_that_has_one() {
+        use egui_kittest::kittest::Queryable;
+        for (id, key, named) in [("anthropic", "k", true), ("custom", "k", true), ("custom", "", false), ("ollama", "", false)] {
+            let mut app = plan_app();
+            let config = Config { model: "m".into(), key: key.into(), ..Config::from_env(id) };
+            app.assistant.agent = Some(Agent::new(config, &app.session));
+            crate::assistantstart::gear(&mut app);
+            let h = page_window(app);
+            h.get_by_label("Change the model");
+            assert_eq!(h.query_by_label("Model and key").is_some(), named, "{id} {key:?}");
+        }
+    }
+
+    /// **Back** from another AI gives the one in use as its page left it, and a later change saves that.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn back_keeps_what_was_changed_on_the_page_of_the_ai_in_use() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::back_keeps_what_was_changed_on_the_page_of_the_ai_in_use") {
+            return;
+        }
+        let (mut h, prefs) = window_with_settings(&[
+            (provider::PROVIDER_PREF, "openrouter"),
+            ("assistant_model_openrouter", "old"),
+            ("assistant_key_openrouter", "k"),
+            (provider::OPENROUTER_PRIVATE_PREF, "off"),
+        ]);
+        let ctx = h.ctx.clone();
+        let change = |h: &mut egui_kittest::Harness<'static, RustGisApp>, set: &dyn Fn(&mut Config)| {
+            let app = h.state_mut();
+            let before = (app.assistant.config().unwrap().clone(), app.assistant.remember_key());
+            let mut cfg = before.0.clone();
+            set(&mut cfg);
+            assistant::apply_settings(app, cfg, before, &ctx);
+            h.run_steps(4);
+        };
+        crate::assistantstart::show_choices(h.state_mut());
+        h.run_steps(4);
+        h.get_by_label("Use an API key").click();
+        h.run_steps(4);
+        change(&mut h, &|cfg| {
+            (cfg.model, cfg.base_url, cfg.openrouter_private) = ("new".into(), "https://proxy.example/v1".into(), true);
+        });
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Provider").click();
+        h.run_steps(4);
+        h.get_by_label("Mistral").click();
+        h.run_steps(4);
+        assert_eq!(h.state().assistant.config().unwrap().provider, "mistral");
+        h.get_by_label("Back to choices").click();
+        h.run_steps(4);
+        let now = h.state().assistant.config().unwrap();
+        assert_eq!((now.provider.as_str(), now.model.as_str(), now.base_url.as_str()), ("openrouter", "new", "https://proxy.example/v1"));
+        assert!(now.openrouter_private);
+        change(&mut h, &|cfg| cfg.pause = provider::Pause::Never);
+        let prefs = prefs.lock().unwrap();
+        assert_eq!(prefs["assistant_model_openrouter"], "new");
+        assert_eq!(prefs[&provider::url_pref("openrouter")], "https://proxy.example/v1");
+        assert_eq!(prefs[provider::OPENROUTER_PRIVATE_PREF], "on");
+    }
+
+    /// What a provider does with requests is on its page, not in a fold.
+    #[test]
+    fn a_providers_page_says_what_it_does_with_the_data() {
+        use egui_kittest::kittest::Queryable;
+        for (id, said) in [("chatgpt", "Improve the model"), ("gemini", "people may read them"), ("ollama", "at the chosen address")] {
+            let mut app = plan_app();
+            let mut config = Config::from_env(id);
+            config.key.clear();
+            app.assistant.agent = Some(Agent::new(config, &app.session));
+            let mut h = page_window(app);
+            // One that is ready opens the settings first.
+            if id == "ollama" {
+                h.get_by_label("Change the model").click();
+                h.run_steps(3);
+            }
+            h.get_by_label_contains(said);
+        }
+    }
+
+    /// The whole window, a few frames in.
+    fn page_window(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(8);
+        h
+    }
+
+    /// Looking at another AI while a reply is on its way: the choices wait, and the reply goes on.
+    #[test]
+    fn the_choices_never_stop_a_reply() {
+        use egui_kittest::kittest::Queryable;
+        const FIRST: &str = "Wait for the Assistant to finish.";
+        let mut app = plan_app();
+        let config = Config { model: "m".into(), ..Config::from_env("custom") };
+        let mut agent = Agent::new(config, &app.session);
+        assert!(matches!(agent.ask("hello", &app.session), Step::Send(_)));
+        let generation = agent.generation();
+        app.assistant.agent = Some(agent);
+        app.assistant.inflight = Some((generation, Slot::default()));
+        app.assistant.start.unchosen = false;
+        crate::assistantstart::show_choices(&mut app);
+        let mut h = page_window(app);
+        h.get_by_label(FIRST);
+        for label in ["Sign in with ChatGPT", "Use Ollama", "Use an API key"] {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+            let agent = h.state().assistant.agent.as_ref().unwrap();
+            assert!(agent.busy() && agent.generation() == generation && agent.config.provider == "custom", "{label} stopped it");
+        }
+        crate::assistant::stop(h.state_mut());
+        h.run_steps(3);
+        assert!(h.query_by_label(FIRST).is_none());
+        h.get_by_label("Use Ollama").click();
+        h.run_steps(3);
+        assert_eq!(h.state().assistant.config().unwrap().provider, "ollama");
+    }
+
+    /// The message box shown over a page for a reply stays, on the next page too, once the reply ends: what is typed goes
+    /// on in it, and Delete there deletes no feature.
+    #[test]
+    fn typing_over_a_page_outlasts_the_reply() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for page in ["settings", "model", "connect"] {
+            let mut h = chat(Vec::new(), "m");
+            let config = Config { model: "m".into(), ..Config::from_env("custom") };
+            let mut agent = Agent::new(config, &h.state().session);
+            assert!(matches!(agent.ask("hello", &h.state().session), Step::Send(_)));
+            let (generation, slot) = (agent.generation(), Slot::default());
+            let app = h.state_mut();
+            app.assistant.agent = Some(agent);
+            app.assistant.inflight = Some((generation, slot.clone()));
+            let id = app.session.map().layers.iter().find(|l| l.name == "Cities").unwrap().id;
+            app.run("select.all", serde_json::json!({"layer": id})).unwrap();
+            let rows = |app: &RustGisApp| app.session.map().layers.iter().find(|l| l.name == "Cities").unwrap().dataset.features.len();
+            let before = rows(app);
+            if page == "connect" {
+                crate::connectui::open_view(app);
+            } else {
+                crate::assistantstart::gear(app);
+            }
+            h.run_steps(4);
+            if page == "model" {
+                h.get_by_label("Change the model").click();
+                h.run_steps(4);
+            }
+            let input = egui::Id::unique("assistant_input");
+            h.ctx.memory_mut(|m| m.request_focus(input));
+            h.run_steps(2);
+            h.event(egui::Event::Text("Zoom".into()));
+            h.run_steps(2);
+            let body = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "Done."}, "finish_reason": "stop"}]});
+            *slot.lock().unwrap() = Some(Ok(HttpResponse { status: 200, body: body.to_string().into_bytes(), headers: vec![] }));
+            h.run_steps(6);
+            assert!(!h.state().assistant.busy(), "{page}: the reply ended");
+            h.event(egui::Event::Text(" in".into()));
+            h.run_steps(2);
+            h.key_press(egui::Key::Delete);
+            h.run_steps(4);
+            assert_eq!(h.state().assistant.input, "Zoom in", "{page}");
+            assert_eq!(rows(h.state()), before, "{page}: Delete in the box deleted features");
+            // It stays from one page to the next too.
+            if page == "settings" {
+                h.get_by_label("Change the model").click();
+                h.run_steps(4);
+                assert_eq!(h.get_by_role(egui::accesskit::Role::MultilineTextInput).accesskit_node().value().as_deref(), Some("Zoom in"));
+                h.get_by_label("Back to settings").click();
+                h.run_steps(4);
+            }
+            // Off the page, and on one again with nothing under way, it isn't kept.
+            h.get_by_label(if page == "model" { "Back to settings" } else { "Back to the conversation" }).click();
+            h.run_steps(4);
+            if page == "model" {
+                h.get_by_label("Back to the conversation").click();
+                h.run_steps(4);
+            }
+            crate::assistantstart::gear(h.state_mut());
+            h.run_steps(4);
+            assert!(h.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none(), "{page}");
+        }
+    }
+
+    /// Switching to an AI that lacks its key from the menu, then **Back**, gives the one before back.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn back_after_switching_in_the_menu_gives_the_ai_before() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::back_after_switching_in_the_menu_gives_the_ai_before") {
+            return;
+        }
+        let mut h = chat(Vec::new(), "m");
+        let app = h.state_mut();
+        app.assistant.agent = Some(Agent::new(Config { model: "mine".into(), ..Config::from_env("ollama") }, &app.session));
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        crate::assistantstart::switch_provider(h.state_mut(), "ollama-cloud", &ctx);
+        until_read(&mut h);
+        assert_eq!(h.state().assistant.config().unwrap().provider, "ollama-cloud");
+        h.get_by_label("Back to choices").click();
+        h.run_steps(4);
+        h.get_by_label("Back to the conversation").click();
+        h.run_steps(4);
+        let config = h.state().assistant.config().unwrap();
+        assert_eq!((config.provider.as_str(), config.model.as_str()), ("ollama", "mine"));
+    }
+
+    /// Runs until the key or sign-in being read is in, and what follows it is drawn.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn until_read(h: &mut egui_kittest::Harness<'_, RustGisApp>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while assistant::key_loading(h.state()) {
+            assert!(std::time::Instant::now() < until, "the key wasn't read");
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the read is on a worker, and the harness steps by hand
+        }
+        h.run_steps(6);
+    }
+
+    /// A key read while another AI was in use is there again after **Back**.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn back_gives_the_key_read_meanwhile() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::back_gives_the_key_read_meanwhile") {
+            return;
+        }
+        let mut h = chat(Vec::new(), "m");
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.assistant.keys.load("openai", "", None, false, None, &ctx);
+        app.assistant.agent = Some(Agent::new(Config { model: "mine".into(), ..Config::from_env("openai") }, &app.session));
+        crate::assistantstart::switch_provider(app, "ollama-cloud", &ctx);
+        until_read(&mut h);
+        h.state_mut().assistant.keys.edit("openai", "read-late");
+        h.get_by_label("Back to choices").click();
+        h.run_steps(4);
+        let config = h.state().assistant.config().unwrap();
+        assert_eq!((config.provider.as_str(), config.key.as_str()), ("openai", "read-late"));
+    }
+
+    /// **Back** to a ChatGPT sign-in reads it and its models again: they hold the efforts it offers.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn back_to_a_sign_in_reads_its_models_again() {
+        if !in_isolated_settings("assistantpane::tests::back_to_a_sign_in_reads_its_models_again") {
+            return;
+        }
+        for key in ["", "token"] {
+            let mut app = plan_app();
+            app.assistant.agent.as_mut().unwrap().config.key = key.into();
+            let ctx = egui::Context::default();
+            crate::assistantstart::switch_provider(&mut app, "ollama-cloud", &ctx);
+            app.assistant.catalog_pending = false;
+            crate::assistantstart::back(&mut app, &ctx);
+            assert_eq!(app.assistant.config().unwrap().provider, "chatgpt");
+            assert!(app.assistant.sign_in_read.is_some(), "{key:?}");
+            assert_eq!(app.assistant.catalog_pending, !key.is_empty(), "signed out, there is no list to ask for");
+        }
+    }
+
+    /// Switching to an AI whose sign-in is still being read waits for it: the page to set it up
+    /// opens only when it is missing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn switching_waits_for_the_sign_in_before_asking_for_one() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::switching_waits_for_the_sign_in_before_asking_for_one") {
+            return;
+        }
+        for signed_in in [true, false] {
+            let mut h = chat(Vec::new(), "m");
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.assistant.agent = Some(Agent::new(Config { model: "mine".into(), ..Config::from_env("ollama") }, &app.session));
+            crate::assistantstart::switch_provider(app, "chatgpt", &ctx);
+            assert!(assistant::key_loading(app) && !app.assistant.settings, "not known yet");
+            // The read ends.
+            app.assistant.sign_in_read = None;
+            app.assistant.agent.as_mut().unwrap().config.key = if signed_in { "token".into() } else { String::new() };
+            h.run_steps(6);
+            assert_eq!(h.state().assistant.settings, !signed_in);
+            assert_eq!(h.query_by_label("Back to choices").is_some(), !signed_in);
+        }
+    }
+
+    /// Going back to the conversation while a key or sign-in is still being read is the user's choice:
+    /// the page to set the AI up doesn't open over it when the read ends without one.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_read_that_ends_later_leaves_the_conversation() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::a_read_that_ends_later_leaves_the_conversation") {
+            return;
+        }
+        for page in ["Another AI…", "Connect my agent"] {
+            let mut h = chat(Vec::new(), "m");
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.connect.detected = Some(Vec::new());
+            app.assistant.agent = Some(Agent::new(Config { model: "mine".into(), ..Config::from_env("ollama") }, &app.session));
+            crate::assistantstart::switch_provider(app, "chatgpt", &ctx);
+            // The read goes on until the test ends it.
+            app.assistant.sign_in_read = Some((None, Slot::default()));
+            h.run_steps(4);
+            h.get_by_label("Who answers").click();
+            h.run_steps(4);
+            h.get_by_label(page).click();
+            h.run_steps(4);
+            h.get_by_label("Back to the conversation").click();
+            h.run_steps(4);
+            assert!(assistant::key_loading(h.state()));
+            assert!(!crate::assistantstart::only_tried(h.state(), "chatgpt"), "{page}: it is the one in use");
+            let app = h.state_mut();
+            app.assistant.sign_in_read = None;
+            app.assistant.agent.as_mut().unwrap().config.key.clear();
+            h.run_steps(6);
+            assert!(!h.state().assistant.settings, "{page}");
+            h.get_by_label("Who answers");
+        }
+    }
+
+    /// Back to the choices from the connect view shows them at once, also while the startup's key read
+    /// goes on, and the read's end doesn't open the connect view again, though agents are let in.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_read_that_ends_later_leaves_the_choices() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::a_read_that_ends_later_leaves_the_choices") {
+            return;
+        }
+        let mut h = chat(Vec::new(), "m");
+        let app = h.state_mut();
+        app.connect.detected = Some(Vec::new());
+        app.connect.on = Some(true);
+        app.assistant.agent = Some(Agent::new(Config { key: String::new(), ..Config::from_env("chatgpt") }, &app.session));
+        app.assistant.start.unchosen = true;
+        // The read goes on until the test ends it.
+        app.assistant.sign_in_read = Some((None, Slot::default()));
+        app.assistant.settings_pending = Some("chatgpt".into());
+        crate::connectui::open_view(app);
+        h.run_steps(4);
+        h.get_by_label("Back to choices").click();
+        h.run_steps(4);
+        assert!(assistant::key_loading(h.state()));
+        assert!(h.state().assistant.start.shown, "the choices, as the button says");
+        h.state_mut().assistant.sign_in_read = None;
+        h.run_steps(6);
+        assert!(h.state().assistant.settings_pending.is_none(), "the read has ended");
+        assert!(!h.state().connect.view && h.state().assistant.start.shown);
+    }
+
+    /// Whatever page was opened while the startup's key read went on stays as it is when the read ends,
+    /// with a key or without, an AI chosen before or none; its **Back** goes where it says.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_read_that_ends_later_leaves_every_page() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::a_read_that_ends_later_leaves_every_page") {
+            return;
+        }
+        for page in ["connect", "connect_detailed", "choices", "settings"] {
+            for (unchosen, found) in [(true, false), (true, true), (false, false), (false, true)] {
+                let case = format!("{page}, unchosen: {unchosen}, key found: {found}");
+                let mut h = chat(Vec::new(), "m");
+                let app = h.state_mut();
+                app.connect.detected = Some(Vec::new());
+                app.connect.on = Some(true);
+                app.assistant.agent =
+                    Some(Agent::new(Config { model: "m".into(), key: String::new(), ..Config::from_env("chatgpt") }, &app.session));
+                app.assistant.start.unchosen = unchosen;
+                // The read goes on until the test ends it.
+                app.assistant.sign_in_read = Some((None, Slot::default()));
+                app.assistant.settings_pending = Some("chatgpt".into());
+                match page {
+                    "choices" => crate::assistantstart::show_choices(app),
+                    "settings" => crate::assistantstart::gear(app),
+                    _ => crate::connectui::open_view(app),
+                }
+                h.run_steps(4);
+                h.state_mut().connect.detailed = page == "connect_detailed";
+                h.run_steps(4);
+                assert_eq!(h.state().assistant.start.drawn, page, "{case}");
+                let app = h.state_mut();
+                app.assistant.sign_in_read = None;
+                if found {
+                    app.assistant.agent.as_mut().unwrap().config.key = "k".into();
+                }
+                h.run_steps(6);
+                assert!(h.state().assistant.settings_pending.is_none(), "{case}");
+                assert_eq!(h.state().assistant.start.drawn, page, "{case}: the page stays");
+                if page == "connect_detailed" {
+                    h.get_by_label("Back to Connect my agent").click();
+                    h.run_steps(4);
+                    assert_eq!(h.state().assistant.start.drawn, "connect", "{case}");
+                }
+                if h.state().assistant.start.unchosen {
+                    // The choices are where one is chosen: there is no way on from them.
+                    if page != "choices" {
+                        h.get_by_label("Back to choices").click();
+                        h.run_steps(4);
+                    }
+                    assert_eq!(h.state().assistant.start.drawn, "choices", "{case}");
+                    assert!(h.query_by_label("Back to the conversation").is_none(), "{case}");
+                } else {
+                    h.get_by_label("Back to the conversation").click();
+                    h.run_steps(4);
+                    assert_eq!(h.state().assistant.start.drawn, "", "{case}: the conversation");
+                }
+            }
+        }
+    }
+
+    /// A finished ChatGPT sign-in is the choice of it: **Back to choices** keeps it, whatever was in
+    /// use before, and the way it was opened. One whose plan can't be used isn't.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn back_after_a_finished_sign_in_keeps_it() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::back_after_a_finished_sign_in_keeps_it") {
+            return;
+        }
+        let mine = [(provider::PROVIDER_PREF, "custom"), ("assistant_model_custom", "mine")];
+        for (before, way) in [(true, "choices"), (false, "choices"), (true, "menu"), (true, "connect view")] {
+            for allowed in [true, false] {
+                let case = format!("an AI before: {before}, from: {way}, plan allowed: {allowed}");
+                let (mut h, prefs) = window_with_settings(if before { &mine } else { &[] });
+                let ctx = h.ctx.clone();
+                if way == "menu" {
+                    crate::assistantstart::switch_provider(h.state_mut(), "chatgpt", &ctx);
+                } else {
+                    crate::assistantstart::show_choices(h.state_mut());
+                    h.run_steps(4);
+                    h.get_by_label("Sign in with ChatGPT").click();
+                }
+                until_read(&mut h);
+                h.get_by_label("Back to choices");
+                if way == "connect view" {
+                    // The sign-in ends in the browser while another page is over its own.
+                    crate::connectui::open_view(h.state_mut());
+                    h.run_steps(4);
+                }
+                let scopes = if allowed { vec![chatgpt::PLAN_SCOPE.into()] } else { Vec::new() };
+                let account = chatgpt::Credentials { access_token: "a".into(), refresh_token: "r".into(), scopes, ..Default::default() };
+                signed_in(h.state_mut(), &account, &ctx);
+                // Its list of models stays on its way: this account is only the test's.
+                h.state_mut().assistant.models_slot = Some(Slot::default());
+                h.run_steps(4);
+                if way == "connect view" {
+                    h.get_by_label("Back to AI setup").click();
+                    h.run_steps(4);
+                }
+                h.get_by_label("Back to choices").click();
+                h.run_steps(4);
+                let then = if allowed {
+                    "chatgpt"
+                } else if before {
+                    "custom"
+                } else {
+                    ""
+                };
+                assert_eq!(prefs.lock().unwrap().get(provider::PROVIDER_PREF).cloned().unwrap_or_default(), then, "{case}");
+                let state = h.state();
+                assert_eq!(state.assistant.start.drawn, "choices", "{case}");
+                assert_eq!(state.assistant.start.unchosen, then.is_empty(), "{case}");
+                if !then.is_empty() {
+                    assert_eq!(state.assistant.config().unwrap().provider, then, "{case}");
+                    h.get_by_label("Back to the conversation").click();
+                    h.run_steps(4);
+                    assert_eq!(h.state().assistant.start.drawn, "", "{case}: the conversation");
+                    assert_eq!(h.state().assistant.config().unwrap().missing(), None, "{case}");
+                }
+            }
+        }
+    }
+
+    /// A sign-in found to have run out while another page is open leaves that page, and the way back
+    /// from it says where it goes.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_sign_in_that_runs_out_behind_a_page_leaves_it() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::a_sign_in_that_runs_out_behind_a_page_leaves_it") {
+            return;
+        }
+        for (page, back, then) in [("connect", "Back to AI setup", "provider"), ("choices", "Back to the conversation", "")] {
+            let mut h = chat(Vec::new(), "m");
+            let app = h.state_mut();
+            app.connect.detected = Some(Vec::new());
+            let account = chatgpt::Credentials { scopes: vec![chatgpt::PLAN_SCOPE.into()], ..Default::default() };
+            let mut cfg = Config { model: "m".into(), ..Config::from_env("chatgpt") };
+            cfg.sign_in(&account);
+            cfg.key = "k".into();
+            let binding = cfg.binding();
+            app.assistant.agent = Some(Agent::new(cfg, &app.session));
+            match page {
+                "choices" => crate::assistantstart::show_choices(app),
+                _ => crate::connectui::open_view(app),
+            }
+            h.run_steps(4);
+            let ended: SignInResult = (None, None);
+            h.state_mut().assistant.sign_in_read = Some((Some(binding), std::sync::Arc::new(std::sync::Mutex::new(Some(ended)))));
+            h.run_steps(6);
+            assert!(h.state().assistant.config().unwrap().key.is_empty(), "{page}: it has run out");
+            assert_eq!(h.state().assistant.start.drawn, page);
+            h.get_by_label(back).click();
+            h.run_steps(4);
+            assert_eq!(h.state().assistant.start.drawn, then, "{page}");
+        }
+    }
+
+    /// In each language the interface fonts cover, at the pane's default width and its narrowest:
+    /// nothing on the API key and connect pages runs past the pane, and
+    /// the three access choices are equally tall.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_pages_fit_the_pane_in_other_languages() {
+        use crate::i18n::{Lang, Script, set_current};
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut wrong = Vec::new();
+        for lang in Lang::all().filter(|lang| lang.script() == Script::Alphabetic) {
+            for (width, connect) in [(320.0, false), (320.0, true), (260.0, false), (260.0, true)] {
+                let mut app = RustGisApp::with_sample();
+                app.connect.detected = Some(Vec::new());
+                app.assistant.agents_found = Some(Default::default());
+                let mut config = Config { model: "m".into(), ..Config::from_env("anthropic") };
+                config.key.clear();
+                app.assistant.agent = Some(Agent::new(config, &app.session));
+                app.assistant.loaded = true;
+                if connect {
+                    app.services.load_pref = Some(Box::new(|key| (key == crate::connectui::PREF).then(|| "on".into())));
+                    app.run("ui.mcpRelay", serde_json::json!({"port": 0})).unwrap();
+                    crate::connectui::open_view(&mut app);
+                } else {
+                    app.assistant.settings = true;
+                }
+                let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 900.0)).build_ui_state(
+                    move |ui, app: &mut RustGisApp| {
+                        let ctx = ui.ctx().clone();
+                        app.logic(&ctx);
+                        set_current(lang);
+                        show(app, ui, &Tokens::light());
+                    },
+                    app,
+                );
+                h.run_steps(4);
+                let at = format!("{} at {width}", lang.code());
+                for node in h.get_all_by(|node| node.raw_bounds().is_some()) {
+                    let right = node.rect().max.x;
+                    if right > width + 0.5 {
+                        let node = node.accesskit_node();
+                        wrong.push(format!("{at}: {:?} {:?} ends at {right}", node.role(), node.label()));
+                    }
+                }
+                if connect {
+                    let parts = [tl!("Ask"), tl!("Project folder"), tl!("Full access")].map(|label| {
+                        let part = h.get_by_role_and_label(Role::Button, label).rect();
+                        let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+                        let wrap = part.width() - 4.0;
+                        let text = h.ctx.fonts_mut(|f| f.layout(label.into(), font, egui::Color32::BLACK, wrap)).size().y;
+                        (part.height(), text)
+                    });
+                    if parts.iter().any(|(height, text)| (height - parts[0].0).abs() > 0.1 || text > height) {
+                        wrong.push(format!("{at}: each part's height and its text's: {parts:?}"));
+                    }
+                } else {
+                    // One too wide pushes the page into its margin first.
+                    let show = h.get_by_role_and_label(Role::Button, tl!("Show")).rect().max.x;
+                    let page = h.get_by_role_and_label(Role::ComboBox, tl!("Provider")).rect().max.x;
+                    if show > page + 0.5 {
+                        wrong.push(format!("{at}: Show ends at {show}, the page at {page}"));
+                    }
+                    // Under the box only where there is no room beside it.
+                    let row = h.get_by_role_and_label(Role::Button, tl!("Show")).rect().center().y;
+                    let key = h.get_by_role_and_label(Role::PasswordInput, tl!("API key")).rect().center().y;
+                    if width == 320.0 && (row - key).abs() > 4.0 {
+                        wrong.push(format!("{at}: Show is under the box"));
+                    }
+                }
+                set_current(Lang::EN);
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The key page's list of providers waits for a reply, which another one would stop.
+    #[test]
+    fn the_key_pages_providers_wait_for_a_reply() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for replying in [false, true] {
+            let mut h = chat(Vec::new(), "m");
+            let app = h.state_mut();
+            let config = Config { model: "m".into(), key: "k".into(), ..Config::from_env("openai") };
+            let mut agent = Agent::new(config, &app.session);
+            if replying {
+                assert!(matches!(agent.ask("hello", &app.session), Step::Send(_)));
+                app.assistant.inflight = Some((agent.generation(), Slot::default()));
+            }
+            app.assistant.agent = Some(agent);
+            crate::assistantstart::gear(app);
+            h.run_steps(4);
+            h.get_by_label("Change the model").click();
+            h.run_steps(4);
+            let list = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Provider");
+            assert_eq!(list.accesskit_node().is_disabled(), replying);
+        }
+    }
+
+    /// A command's message to an AI still to be set up, whose page hides the conversation, waits in
+    /// the box and is said to; one that can go closes the connect view to show the reply.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_message_behind_a_page_is_said_to_wait_or_shows_its_reply() {
+        let mut h = chat(Vec::new(), "m");
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.services.http = Some(Box::new(|_, _| {}));
+        let mut config = Config { model: "m".into(), ..Config::from_env("openai") };
+        config.key.clear();
+        app.assistant.agent = Some(Agent::new(config, &app.session));
+        app.assistant.settings = true;
+        h.run_steps(3);
+        let mark = h.state().session.notice_mark();
+        assistant::send(h.state_mut(), "Zoom to Tokyo".into(), &ctx);
+        let app = h.state_mut();
+        let waits = "The message waits in the message box: set up an AI, then send it from there.";
+        assert_eq!(app.session.notices_since(mark).iter().filter(|n| n.text == waits).count(), 1);
+        assert_eq!(app.assistant.input, "Zoom to Tokyo");
+        assert!(app.assistant.messages().is_empty() && app.assistant.settings, "its page stays");
+
+        app.assistant.agent.as_mut().unwrap().config.key = "k".into();
+        crate::connectui::open_view(app);
+        assistant::send(app, "Zoom to Tokyo".into(), &ctx);
+        assert!(app.assistant.busy() && !app.connect.view, "the conversation shows");
+    }
+
+    /// The phone's desktop interface keeps **Connect my agent**, with its way back.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_phones_desktop_interface_shows_the_connect_view() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = chat(Vec::new(), "m");
+        h.state_mut().touch = Some(|_, _| {});
+        h.run_steps(4);
+        h.get_by_label("Connect my agent").click();
+        h.run_steps(4);
+        h.get_by_label("Let your Agents Control RustGIS");
+        h.get_by_label("Back to the conversation").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Let your Agents Control RustGIS").is_none());
+
+        // A message sent over the view shows its reply.
+        h.state_mut().services.http = Some(Box::new(|_, _| {}));
+        h.state_mut().assistant.agent.as_mut().unwrap().config = Config { model: "m".into(), ..Config::from_env("custom") };
+        crate::connectui::open_view(h.state_mut());
+        let ctx = h.ctx.clone();
+        assistant::send(h.state_mut(), "Zoom to Tokyo".into(), &ctx);
+        assert!(h.state().assistant.busy() && !h.state().connect.view);
+    }
+
+    /// How wide a green button is for its text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn green(ctx: &egui::Context, label: &str) -> f32 {
+        ctx.fonts_mut(|f| f.layout_no_wrap(label.into(), semibold(13.0), egui::Color32::WHITE)).size().x + 28.0
+    }
+
+    /// The pages' green buttons are as wide as their text, as elsewhere in RustGIS.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_pages_main_buttons_are_as_wide_as_their_text() {
+        use egui_kittest::kittest::Queryable;
+        for (provider, button) in [("chatgpt", "Continue with ChatGPT"), ("anthropic", "Start chatting")] {
+            let mut h = chat(Vec::new(), "m");
+            let app = h.state_mut();
+            let mut config = Config { model: "m".into(), ..Config::from_env(provider) };
+            config.key.clear();
+            app.assistant.agent = Some(Agent::new(config, &app.session));
+            app.assistant.settings = true;
+            h.run_steps(4);
+            let width = h.get_by_role_and_label(egui::accesskit::Role::Button, button).rect().width();
+            assert!((width - green(&h.ctx, button)).abs() < 1.0, "{button}: {width}");
+        }
+    }
+
+    /// A sign-in that ends during a chat opens its page, which says why the message failed: once,
+    /// and not over what already says it. In the phone's interface the conversation still shows it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_sign_in_that_ends_mid_chat_is_said_on_its_page() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_assistant::{Error, Recovery};
+        if !in_isolated_settings("assistantpane::tests::a_sign_in_that_ends_mid_chat_is_said_on_its_page") {
+            return;
+        }
+        let said = "The sign-in expired or was revoked. Sign in again.";
+        for case in ["older failures", "settings open", "said by the list", "accounts unreadable", "typing", "phone"] {
+            let touch = case == "phone";
+            let mut h = chat(Vec::new(), "m");
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.services.http = Some(Box::new(|_, _| {}));
+            let config = Config { key: "synthetic-token".into(), account: "user".into(), ..Config::from_env("chatgpt") };
+            let binding = config.binding();
+            app.assistant.agent = Some(Agent::new(config, &app.session));
+            let why = Error::new(Recovery::SignIn, "synthetic detail");
+            app.assistant.agent.as_mut().unwrap().transcript = vec![Entry::User("hello".into()), Entry::Error(why.clone())];
+            let mut warning = None;
+            match case {
+                // They say nothing about this sign-in: the list's shows too, another account's goes.
+                "older failures" => {
+                    app.assistant.models_error = Some(Error::new(Recovery::Auth, "synthetic outage"));
+                    app.assistant.login_error = Some(Error::new(Recovery::Timeout, "synthetic timeout"));
+                }
+                "settings open" => crate::assistantstart::gear(app),
+                "said by the list" => app.assistant.models_error = Some(why),
+                "typing" => ctx.memory_mut(|m| m.request_focus(egui::Id::unique("assistant_input"))),
+                "accounts unreadable" => warning = Some(Error::new(Recovery::Auth, "synthetic refusal")),
+                _ => app.touch = Some(|_, _| {}),
+            }
+            let slot: Slot<SignInResult> = Slot::default();
+            *slot.lock().unwrap() = Some((None, warning));
+            app.assistant.sign_in_read = Some((Some(binding), slot));
+            poll_sign_in(app, &ctx);
+            assert!(app.assistant.settings);
+            let expected = match case {
+                "older failures" | "settings open" | "typing" => Some("synthetic detail"),
+                "accounts unreadable" => Some("synthetic refusal"),
+                _ => None,
+            };
+            assert_eq!(app.assistant.login_error.as_ref().map(|e| e.detail.as_str()), expected, "{case}");
+            if touch {
+                continue;
+            }
+            h.run_steps(4);
+            h.get_by_label("Continue with ChatGPT");
+            if case != "accounts unreadable" {
+                h.get_by_label(said);
+            }
+            if case == "older failures" {
+                // Each error's diagnostics open by themselves.
+                h.get_all_by_label("Diagnostics").next().unwrap().click();
+                h.run_steps(20);
+                h.get_by_label("synthetic outage");
+                assert!(h.query_by_label("synthetic detail").is_none());
+            }
+            // The typing goes on in the message box, and presses nothing on the page.
+            let boxes = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).count();
+            assert_eq!(boxes(&h), usize::from(case == "typing"), "{case}");
+            if case == "typing" {
+                for _ in 0..2 {
+                    h.key_press(egui::Key::Space);
+                    h.event(egui::Event::Text(" ".into()));
+                    h.run_steps(3);
+                }
+                h.get_by_label(said);
+                assert_eq!(h.state().assistant.input, "  ");
+                // Not on a page opened later, by the mouse.
+                h.get_by_label("Back to choices").click();
+                h.run_steps(4);
+                h.get_by_label("Back to the conversation").click();
+                h.run_steps(4);
+                h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("assistant_input")));
+                h.run_steps(4);
+                h.get_by_label("Assistant settings").click();
+                h.run_steps(4);
+                h.get_by_label("Change the AI");
+                assert_eq!(boxes(&h), 0);
+            }
+        }
+    }
+
+    /// Enter in an empty message box over a page sends nothing and leaves the page open.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_empty_message_leaves_the_page_open() {
+        let mut h = chat(Vec::new(), "m");
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.assistant.agent = Some(Agent::new(Config { model: "m".into(), ..Config::from_env("custom") }, &app.session));
+        crate::assistantstart::gear(app);
+        assistant::send(app, " ".into(), &ctx);
+        assert!(app.assistant.settings);
+        crate::connectui::open_view(app);
+        assistant::send(app, String::new(), &ctx);
+        assert!(app.connect.view && !app.assistant.busy());
+    }
+
+    /// A message to an AI that isn't set up stays in the box while the connect view hides why.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_message_over_the_connect_view_waits_for_an_ai_set_up() {
+        let mut h = chat(Vec::new(), "m");
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let mut config = Config { model: "m".into(), ..Config::from_env("openai") };
+        config.key.clear();
+        app.assistant.agent = Some(Agent::new(config, &app.session));
+        crate::connectui::open_view(app);
+        assistant::send(app, "Zoom to Tokyo".into(), &ctx);
+        assert!(app.connect.view && app.assistant.messages().is_empty());
+        assert_eq!(app.assistant.input, "Zoom to Tokyo");
+        // So does a picture alone, and it is said too.
+        app.assistant.input.clear();
+        app.session.notices.clear();
+        app.assistant.pictures.put_back(vec![rustgis_assistant::attach::Picture {
+            name: "map.png".into(),
+            data: vec![1],
+            mime: "image/png",
+            width: 1,
+            height: 1,
+            original: (1, 1),
+        }]);
+        assistant::send(app, String::new(), &ctx);
+        assert!(app.connect.view && app.assistant.pictures.any());
+        assert!(app.session.notices.iter().any(|n| n.text.contains("waits in the message box")));
+    }
+
+    /// The start pages say to a screen reader what they show.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_start_pages_can_be_read_out() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = chat(Vec::new(), "m");
+        h.state_mut().connect.detected = Some(Vec::new());
+        crate::assistantstart::show_choices(h.state_mut());
+        h.run_steps(4);
+        for (name, line) in [
+            ("Connect my agent", Some("Use Claude Code, Codex or another agent you already have on this map")),
+            ("Sign in with ChatGPT", Some("With a plan you have")),
+            ("Use Ollama", None),
+        ] {
+            let choice = h.get_by_role_and_label(egui::accesskit::Role::Button, name);
+            assert_eq!(choice.accesskit_node().description().as_deref(), line, "{name}");
+        }
+        crate::assistantstart::gear(h.state_mut());
+        h.run_steps(4);
+        h.get_by_label("Manage agents");
+    }
+
+    /// Opened by the keyboard, a page puts it on its way back; opened by the mouse, or with the
+    /// message box in use, it takes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_page_opened_by_the_keyboard_keeps_it() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for keyboard in [true, false] {
+            let mut h = chat(Vec::new(), "m");
+            h.state_mut().connect.detected = Some(Vec::new());
+            for (open, back) in [
+                // The settings a second time too, from the conversation again.
+                ("Assistant settings", "Back to the conversation"),
+                ("Back to the conversation", ""),
+                ("Assistant settings", "Back to the conversation"),
+                ("Change the AI", "Back to the conversation"),
+                ("Use Ollama", "Back to choices"),
+                ("Back to choices", "Back to the conversation"),
+                ("Connect my agent", "Back to choices"),
+            ] {
+                if keyboard {
+                    h.get_by_label(open).focus();
+                    h.run_steps(2);
+                    h.key_press(egui::Key::Enter);
+                } else {
+                    h.get_by_label(open).scroll_to_me();
+                    h.run_steps(4);
+                    h.get_by_label(open).click();
+                }
+                h.run_steps(6);
+                if back.is_empty() {
+                    continue;
+                }
+                assert_eq!(h.get_by_label(back).accesskit_node().is_focused(), keyboard, "{open}");
+                assert_eq!(h.ctx.memory(|m| m.focused()).is_some(), keyboard, "{open}");
+            }
+        }
+        // The message box over a page.
+        let mut h = chat(Vec::new(), "m");
+        let mut agent = Agent::new(Config { model: "m".into(), ..Config::from_env("custom") }, &h.state().session);
+        assert!(matches!(agent.ask("hello", &h.state().session), Step::Send(_)));
+        let generation = agent.generation();
+        let app = h.state_mut();
+        app.assistant.agent = Some(agent);
+        app.assistant.inflight = Some((generation, Slot::default()));
+        let input = egui::Id::unique("assistant_input");
+        h.ctx.memory_mut(|m| m.request_focus(input));
+        h.run_steps(4);
+        crate::assistantstart::gear(h.state_mut());
+        h.run_steps(6);
+        h.get_by_label("Back to the conversation");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+    }
+
+    /// **Connect my agent**, in the AI menu or in its own row where there is no menu, opens while a
+    /// reply is under way, which carries on.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn connect_my_agent_opens_during_a_reply() {
+        use egui_kittest::kittest::Queryable;
+        for menu in [true, false] {
+            let mut h = chat(Vec::new(), "m");
+            if !menu {
+                h.state_mut().touch = Some(|_, _| {});
+            }
+            let mut agent = Agent::new(Config { model: "m".into(), ..Config::from_env("custom") }, &h.state().session);
+            assert!(matches!(agent.ask("hello", &h.state().session), Step::Send(_)));
+            let (generation, slot) = (agent.generation(), Slot::default());
+            let app = h.state_mut();
+            app.connect.detected = Some(Vec::new());
+            app.assistant.agent = Some(agent);
+            app.assistant.inflight = Some((generation, slot.clone()));
+            h.run_steps(4);
+            if menu {
+                h.get_by_label("Who answers").click();
+                h.run_steps(4);
+            }
+            h.get_by_label("Connect my agent").click();
+            h.run_steps(4);
+            assert!(h.state().connect.view && h.state().assistant.busy(), "{menu}");
+            let body = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "Done."}, "finish_reason": "stop"}]});
+            *slot.lock().unwrap() = Some(Ok(HttpResponse { status: 200, body: body.to_string().into_bytes(), headers: vec![] }));
+            h.run_steps(6);
+            assert!(matches!(h.state().assistant.messages().last(), Some(Entry::Assistant(said)) if said == "Done."));
+        }
+    }
+
+    /// Choosing the AI in use from the menu opens its page while it isn't set up, and nothing once
+    /// it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn choosing_the_ai_in_use_opens_what_it_lacks() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = chat(Vec::new(), "m");
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let mut config = Config { model: "m".into(), ..Config::from_env("openai") };
+        config.key = "k".into();
+        app.assistant.agent = Some(Agent::new(config, &app.session));
+        crate::assistantstart::switch_provider(app, "openai", &ctx);
+        assert!(!app.assistant.settings);
+        app.assistant.agent.as_mut().unwrap().config.key.clear();
+        for (menu, entry) in [("Who answers", "ChatGPT"), ("How it answers", "Your API key")] {
+            let app = h.state_mut();
+            app.assistant.settings = false;
+            crate::assistantstart::left_settings(app);
+            h.run_steps(4);
+            h.get_by_label(menu).click();
+            h.run_steps(4);
+            h.get_by_role_and_label(egui::accesskit::Role::Button, entry).click();
+            h.run_steps(4);
+            assert!(h.state().assistant.settings, "{menu}");
+            h.get_by_label("Back to choices");
+        }
+    }
+
+    /// The connect view opened by a command over the page of an AI being set up goes back to it,
+    /// and from there to the AI from before.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_connect_view_keeps_the_page_of_an_ai_being_set_up() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::the_connect_view_keeps_the_page_of_an_ai_being_set_up") {
+            return;
+        }
+        let mut h = chat(Vec::new(), "m");
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.assistant.agent = Some(Agent::new(Config { model: "mine".into(), ..Config::from_env("custom") }, &app.session));
+        crate::assistantstart::switch_provider(app, "openai", &ctx);
+        until_read(&mut h);
+        h.get_by_label("Back to choices");
+        h.state_mut().run("ui.pane.assistant", serde_json::json!({"connect": true})).unwrap();
+        h.run_steps(4);
+        h.get_by_label("Back to AI setup").click();
+        h.run_steps(4);
+        h.get_by_label("Back to choices").click();
+        h.run_steps(4);
+        let config = h.state().assistant.config().unwrap();
+        assert_eq!((config.provider.as_str(), config.model.as_str()), ("custom", "mine"));
+    }
+
+    /// **Connect my agent** opens on its steps, also after its detailed instructions were left.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn connect_my_agent_opens_on_its_steps() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = chat(Vec::new(), "m");
+        h.state_mut().connect.detailed = true;
+        h.run_steps(2);
+        h.get_by_label("Who answers").click();
+        h.run_steps(3);
+        h.get_by_label("Connect my agent").click();
+        h.run_steps(4);
+        assert!(h.state().connect.view && !h.state().connect.detailed);
+        h.get_by_label("Let your Agents Control RustGIS");
+    }
+
+    /// A sign-in waiting in the browser that another AI replaces is said to have ended.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn choosing_another_ai_says_that_a_sign_in_ended() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::choosing_another_ai_says_that_a_sign_in_ended") {
+            return;
+        }
+        for waiting in [false, true] {
+            let mut app = plan_app();
+            app.assistant.start.unchosen = false;
+            crate::assistantstart::show_choices(&mut app);
+            let mut h = page_window(app);
+            h.state_mut().assistant.login = waiting.then(|| chatgpt::login(false).unwrap());
+            let mark = h.state().session.notice_mark();
+            h.get_by_label("Use Ollama").click();
+            h.run_steps(3);
+            assert!(h.state().assistant.login.is_none());
+            let said = h.state().session.notices_since(mark).iter().filter(|n| n.text == "Sign-in cancelled.").count();
+            assert_eq!(said, usize::from(waiting));
+        }
+    }
+
+    /// A message a command asks for before an AI is chosen waits in the box, which the choices hide:
+    /// it is said once. Nothing to send says nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_message_before_an_ai_is_chosen_is_said_to_wait() {
+        let mut app = plan_app();
+        app.assistant.start.unchosen = true;
+        crate::assistantstart::show_choices(&mut app);
+        let mut h = page_window(app);
+        let ctx = h.ctx.clone();
+        for (text, said) in [("", 0), ("Zoom to Tokyo", 1)] {
+            let mark = h.state().session.notice_mark();
+            crate::assistant::send(h.state_mut(), text.into(), &ctx);
+            h.run_steps(3);
+            let waits = "The message waits in the message box: set up an AI, then send it from there.";
+            assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.text == waits).count(), said, "{text:?}");
+            assert_eq!(h.state().assistant.input, text);
+        }
+    }
+
+    /// Messages commands ask for before an AI is chosen wait under what was being written, in the
+    /// order they were asked for, together or later, with a repeat kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn messages_before_an_ai_is_chosen_keep_their_order() {
+        let mut app = plan_app();
+        app.assistant.start.unchosen = true;
+        crate::assistantstart::show_choices(&mut app);
+        let mut h = page_window(app);
+        let app = h.state_mut();
+        app.assistant.input = "My draft".into();
+        let mark = app.session.notice_mark();
+        for ask in ["First", "Second", "Second"] {
+            app.run("ui.pane.assistant", serde_json::json!({"ask": ask})).unwrap();
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().assistant.input, "My draft\nFirst\nSecond\nSecond");
+        let waits = "The message waits in the message box: set up an AI, then send it from there.";
+        assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.text == waits).count(), 1, "said once");
+        h.state_mut().run("ui.pane.assistant", serde_json::json!({"ask": "Third"})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().assistant.input, "My draft\nFirst\nSecond\nSecond\nThird");
+    }
+
+    /// Each choice shows when it is pointed at, and when the keyboard is on it.
+    #[test]
+    fn a_choice_shows_the_pointer_and_the_keyboard() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut app = plan_app();
+        crate::assistantstart::show_choices(&mut app);
+        let mut h = page_window(app);
+        // How the button's own rectangle is painted.
+        let painted = |h: &egui_kittest::Harness<'_, RustGisApp>, at: egui::Rect| {
+            let found = h.output().shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if (r.rect.center() - at.center()).length() < 2.0 && r.rect.height() > 20.0 => {
+                    Some((r.fill, r.stroke.color))
+                }
+                _ => None,
+            });
+            found.expect("the choice's rectangle")
+        };
+        let at = h.get_by_label("Use Ollama").rect();
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        h.run_steps(8);
+        let rest = painted(&h, at);
+        h.event(egui::Event::PointerMoved(at.center()));
+        h.run_steps(8);
+        assert_ne!(painted(&h, at), rest, "pointed at");
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        h.run_steps(8);
+        assert_eq!(painted(&h, at), rest);
+        h.get_by_label("Use Ollama").focus();
+        h.run_steps(8);
+        assert!(h.get_by_label("Use Ollama").accesskit_node().is_focused());
+        assert_ne!(painted(&h, at), rest, "the keyboard is on it");
+    }
+
+    /// Back from a sign-in under way says that it ended; without one it says nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn back_says_that_a_sign_in_ended() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::back_says_that_a_sign_in_ended") {
+            return;
+        }
+        for waiting in [false, true] {
+            let mut app = plan_app();
+            app.assistant.start.unchosen = false;
+            crate::assistantstart::show_choices(&mut app);
+            let mut h = page_window(app);
+            h.get_by_label("Sign in with ChatGPT").click();
+            h.run_steps(3);
+            if waiting {
+                h.state_mut().assistant.login = Some(chatgpt::login(false).unwrap());
+                h.run_steps(3);
+            }
+            let mark = h.state().session.notice_mark();
+            h.get_by_label("Back to choices").click();
+            h.run_steps(3);
+            assert!(h.state().assistant.login.is_none());
+            let said = h.state().session.notices_since(mark).iter().any(|n| n.text == "Sign-in cancelled.");
+            assert_eq!(said, waiting);
+        }
+    }
+
+    /// The layout that the browser and the phone's desktop interface keep.
     #[test]
     fn tall_settings_keep_transcript_above_composer() {
         use egui_kittest::kittest::Queryable;
@@ -3248,6 +4746,7 @@ pub(crate) mod tests {
                 app.assistant.settings = true;
                 app
             };
+            app.touch = Some(|_, _| {});
             app.assistant.login_error = Some(rustgis_assistant::Error::new(rustgis_assistant::Recovery::Auth, ""));
             let mut h = egui_kittest::Harness::builder().with_size(vec2(width, height)).build_ui_state(
                 |ui, app: &mut RustGisApp| {
@@ -3283,13 +4782,17 @@ pub(crate) mod tests {
         let short = name.rsplit("::").next().unwrap_or(name);
         let dir = std::env::temp_dir().join(format!("rustgis-ui-{short}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .args(["--exact", name])
             .env("RUSTGIS_TEST_ISOLATED", "1")
             .env(rustgis_engine::data::dirs::CONFIG_ENV, &dir)
-            .env("RUSTGIS_LANGUAGE", "en")
-            .output()
-            .unwrap();
+            .env("RUSTGIS_LANGUAGE", "en");
+        // No provider named or keyed by the developer's own environment.
+        for name in PRESETS.iter().flat_map(|p| p.key_env).chain(&["RUSTGIS_ASSISTANT_PROVIDER"]) {
+            child.env_remove(name);
+        }
+        let output = child.output().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
@@ -3380,10 +4883,12 @@ pub(crate) mod tests {
         // A read begun before choosing an account must not undo the choice when it finishes.
         let stale: Slot<SignInResult> = Slot::default();
         h.state_mut().assistant.sign_in_read = Some((None, stale.clone()));
+        h.state_mut().assistant.login_error = Some(rustgis_assistant::Error::new(rustgis_assistant::Recovery::SignIn, "synthetic"));
         h.get_by_value(&a.label()).click();
         h.run_steps(4);
         h.get_by_label(&b.label()).click();
         h.run_steps(4);
+        assert!(h.state().assistant.login_error.is_none(), "why the other account failed stays over this one");
         *stale.lock().unwrap() = Some((Some(a.clone()), None));
         h.run_steps(4);
         assert!(h.state().assistant.models_slot.is_some());
@@ -3696,20 +5201,48 @@ pub(crate) mod tests {
         rect.min.y >= 0.0 && rect.max.y <= h.ctx.content_rect().max.y - 26.0
     }
 
-    /// Open settings leave the conversation, an action waiting for approval and the message box
-    /// in view, down to the smallest window.
+    /// So do they leave an action waiting for approval in the layout that the browser and the phone's
+    /// desktop interface keep, with the settings over the conversation.
     #[test]
-    fn open_settings_leave_the_conversation_and_the_approval_in_view() {
+    fn settings_over_the_conversation_leave_the_approval_in_view() {
+        use egui_kittest::kittest::Queryable;
+        let open = |size, access| {
+            let mut h = settings_open(size, access);
+            h.state_mut().touch = Some(|_, _| {});
+            h.run_steps(8);
+            h.get_by_label("Provider");
+            let input = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+            assert!(input.max.y <= h.ctx.content_rect().max.y - 26.0, "{input:?} at {size:?}");
+            h
+        };
+        for size in [vec2(1280.0, 720.0), vec2(900.0, 560.0)] {
+            let h = open(size, None);
+            assert!(in_window(&h, "The newest reply."), "{size:?}");
+            // Under the settings, not behind them.
+            let reply = h.get_by_label("The newest reply.").rect();
+            assert!(reply.min.y > h.get_by_label("Provider").rect().max.y, "{size:?}");
+        }
+        for access in [AssistantAccess::Ask, AssistantAccess::Full] {
+            let h = open(vec2(1280.0, 720.0), Some(access));
+            assert!(in_window(&h, "Allow") && in_window(&h, "Decline"));
+            let h = open(vec2(900.0, 560.0), Some(access));
+            assert!(h.query_by_label("Allow").is_none(), "never allowed unseen");
+            assert!(in_window(&h, "Review it") && in_window(&h, "Decline"));
+        }
+    }
+
+    /// Open settings leave an action waiting for approval and the message box in view, down to the
+    /// smallest window.
+    #[test]
+    fn open_settings_leave_the_approval_in_view() {
         use egui_kittest::kittest::Queryable;
         let input_in_window = |h: &egui_kittest::Harness<'_, RustGisApp>| {
             h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect().max.y <= h.ctx.content_rect().max.y - 26.0
         };
-        // With nothing waiting, the newest reply shows under the settings.
+        // With nothing waiting, the settings take the pane.
         let h = settings_open(vec2(1280.0, 720.0), None);
-        h.get_by_label("Provider");
-        assert!(in_window(&h, "The newest reply.") && input_in_window(&h));
-        let reply = h.get_by_label("The newest reply.").rect();
-        assert!(reply.min.y > h.get_by_label("Provider").rect().max.y);
+        h.get_by_label("Change the model");
+        assert!(h.query_by_label("The newest reply.").is_none());
 
         let access_in_window = |h: &egui_kittest::Harness<'_, RustGisApp>, access| {
             if access == AssistantAccess::Full {
@@ -3722,13 +5255,13 @@ pub(crate) mod tests {
         for access in [AssistantAccess::Ask, AssistantAccess::Full] {
             // A laptop's window has room for the whole card under the settings.
             let h = settings_open(vec2(1280.0, 720.0), Some(access));
-            h.get_by_label("Provider");
+            h.get_by_label("Change the model");
             access_in_window(&h, access);
             assert!(in_window(&h, "Allow") && in_window(&h, "Decline") && input_in_window(&h));
 
             // The smallest window says an action waits, and shows it on request.
             let mut h = settings_open(vec2(900.0, 560.0), Some(access));
-            h.get_by_label("Provider");
+            h.get_by_label("Change the model");
             access_in_window(&h, access);
             assert!(h.query_by_label("Allow").is_none(), "never allowed unseen");
             assert!(in_window(&h, "Review it") && in_window(&h, "Decline") && input_in_window(&h));
@@ -3745,6 +5278,48 @@ pub(crate) mod tests {
                 "the query fits in the visible part of the approval card"
             );
         }
+    }
+
+    /// An action waiting for approval and the page over the conversation never lie on each other.
+    #[test]
+    fn a_page_and_the_approval_never_overlap() {
+        let mut on_each_other = Vec::new();
+        for (width, height) in [(900.0, 560.0), (1280.0, 672.0), (1280.0, 720.0), (1280.0, 768.0), (1280.0, 900.0)] {
+            for page in ["settings", "connect", "detailed", "choices"] {
+                let mut h = settings_open(vec2(width, height), Some(AssistantAccess::Ask));
+                let app = h.state_mut();
+                match page {
+                    "connect" | "detailed" => {
+                        crate::connectui::open_view(app);
+                        app.connect.detailed = page == "detailed";
+                    }
+                    "choices" => crate::assistantstart::show_choices(app),
+                    _ => {}
+                }
+                h.run_steps(8);
+                let pane = right_pane(&h);
+                let texts: Vec<_> = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else { return None };
+                        let seen = text.visual_bounding_rect().intersect(shape.clip_rect).intersect(pane);
+                        let blank = text.galley.text().trim().is_empty();
+                        (!blank && seen.width() > 2.0 && seen.height() > 2.0).then(|| (text.galley.text().to_owned(), seen))
+                    })
+                    .collect();
+                for (i, (one, a)) in texts.iter().enumerate() {
+                    for (other, b) in texts.iter().skip(i + 1) {
+                        let both = a.intersect(*b);
+                        if both.width() > 2.0 && both.height() > 2.0 {
+                            on_each_other.push(format!("{width}x{height} {page}: {one:?} and {other:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(on_each_other.is_empty(), "{on_each_other:#?}");
     }
 
     #[test]
@@ -3764,6 +5339,8 @@ pub(crate) mod tests {
         };
         h.get_by_label("Review it").click();
         h.run_steps(8);
+        // The settings opened next show what the AI in use then lacks, not the page left here.
+        assert!(!crate::assistantstart::has_page(h.state()));
         let top = first_line(&h).expect("start of SQL is visible on first open");
         h.event(egui::Event::PointerMoved(top));
         h.event(egui::Event::MouseWheel {
@@ -4090,6 +5667,8 @@ pub(crate) mod tests {
         }
         let app = h.state_mut();
         app.assistant.settings = false;
+        // As once an AI is chosen: the conversation, not the ways to use one.
+        app.assistant.start = Default::default();
         let agent = app.assistant.agent.as_mut().unwrap();
         agent.config.model = model.into();
         agent.transcript = entries;
@@ -4110,7 +5689,11 @@ pub(crate) mod tests {
         let saved = Arc::new(Mutex::new(Vec::new()));
         let keep = saved.clone();
         let app = h.state_mut();
-        app.services.load_pref = Some(Box::new(|key: &str| key.contains("access").then(|| "full".to_string())));
+        app.services.load_pref = Some(Box::new(|key: &str| match key {
+            // An AI that needs no key was chosen, so the launch opens on the conversation.
+            provider::PROVIDER_PREF => Some("ollama".to_string()),
+            _ => key.contains("access").then(|| "full".to_string()),
+        }));
         app.services.save_pref = Some(Box::new(move |k, v| keep.lock().unwrap().push((k.to_string(), v.to_string()))));
         app.assistant.loaded = false;
         app.assistant.agent = None;
@@ -4167,7 +5750,9 @@ pub(crate) mod tests {
         {
             h.state_mut().assistant.agents_found = Some((vec![(&rustgis_assistant::acp::AGENTS[0], vec!["claude".into()])], Vec::new()));
         }
-        let saved = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
+        // An AI that needs no key was chosen, so each launch opens on the conversation.
+        let chosen = std::collections::HashMap::from([(provider::PROVIDER_PREF.to_string(), "ollama".to_string())]);
+        let saved = Arc::new(Mutex::new(chosen));
         let (read, write) = (saved.clone(), saved.clone());
         let app = h.state_mut();
         app.services.load_pref = Some(Box::new(move |k| read.lock().unwrap().get(k).cloned()));

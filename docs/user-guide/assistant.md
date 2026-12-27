@@ -128,9 +128,11 @@ assistant hands tasks to. Handing one a task still asks unless you turned that o
 
 ## Choose who answers
 
+In the desktop app, until you choose an AI, the pane shows the ways to use one.
+
 On a computer, the top of the chat pane says who answers. **AI** names it, such as **ChatGPT**,
 **Gemini** or **Ollama**: a service that carries many makers' models, such as OpenRouter or
-Opper, goes by its own name. **Another AI…** opens the settings to set up a different one.
+Opper, goes by its own name. **Another AI…** shows the choices to set up a different one.
 **Using** says how it is reached and with which model, such as **Your API key** or **Your
 ChatGPT account**. When there is more than one way, it is a menu: choosing one that isn't set up
 yet opens the settings for its key or sign-in. The browser and phone choose in the settings.
@@ -163,7 +165,10 @@ another between messages. A new session starts with the agent's own default.
 **Stop** ends the agent session. The next message starts a fresh session. Closing the pane,
 switching to another right-hand pane, opening the Project backstage or another project, or
 choosing another AI (including **Another AI…**) or route also ends the current agent session.
-This keeps an agent from waiting for approvals in a pane you cannot see. To return to the
+This keeps an agent from waiting for approvals in a pane you cannot see. **Connect my agent** in
+that menu leaves it running and shows its approvals; to end it, go **Back to the conversation** and
+click **Stop**. **Turn Off**, on that page while agents are let in, also ends it, and disconnects
+every other agent. To return to the
 built-in conversation, choose the provider you set up (such as **ChatGPT**) under **AI** if it
 isn't already selected. Then choose its provider route under **Using**, where offered, such as
 **Your API key** or **Your ChatGPT account**. For example, when **AI** already says **Gemini**,
@@ -174,10 +179,9 @@ choose **Your API key** under **Using** to return from Antigravity. goose and Op
 
 If you already use Claude Code, Codex, Cursor or another agent that speaks MCP, you can keep
 using it in its own terminal or app, with its own sign-in, and have it work on the map you have
-open. On the desktop, if settings opened, click the **Assistant settings** gear at the top of
-the pane to close them. Then click **Connect my agent** under the model name. The view
-has the switch that lets agents in (off until you tick it), the commands to copy, a
-connection test, and who is connected. **Connected agent access** uses the same Ask, Project
+open. On the desktop, choose **Connect my agent** on the Assistant's first page or in the **AI**
+menu at the top of the conversation. If a page to set up an AI opened, click **Back to choices** first. The view has the button that lets agents in (off until you click it), a setup prompt and
+the commands to copy, a connection test, and who is connected. **Connected agent access** uses the same Ask, Project
 folder and Full access levels as the built-in assistant. It starts at Project folder when no
 choice is saved. To go back, choose **Ask** under **Connected agent access**. Full access lasts
 until RustGIS closes or you turn agents off. The app shows approvals for connected agents and
@@ -247,7 +251,10 @@ georeferencing with control points rather than asking the model where things are
 
 ## Choosing a model
 
-Click the model name or the gear to open the settings. The assistant works with:
+On the desktop, click the gear, then **Change** beside **AI** or **Model** (**Model and key** for an AI
+with a key); the providers that take a key are under **Use an API key**. In the browser and on a
+phone, click the model name or the gear.
+The assistant works with:
 
 | Provider | Description | Default model | Key |
 | --- | --- | --- | --- |
@@ -281,8 +288,8 @@ as OpenAI documents for Codex. See the providers' own policies: [Anthropic](http
 
 The ↻ button lists the provider's models. The provider and model you last chose in the settings
 are used at start. Until you choose one, `RUSTGIS_ASSISTANT_PROVIDER` and
-`RUSTGIS_ASSISTANT_MODEL` pick them, and otherwise the desktop uses the first provider with a key
-in the environment (`OLLAMA_API_KEY` alone never selects Ollama Cloud), falling back to Anthropic when none has a key. ChatGPT sign-in is used
+`RUSTGIS_ASSISTANT_MODEL` pick them, and otherwise the first provider with a key in the environment
+is used (`OLLAMA_API_KEY` alone never selects Ollama Cloud). When none has a key, the desktop shows the ways to use an AI. ChatGPT sign-in is used
 only when you choose that provider. Saved settings win over the environment. The **Address**
 field changes the endpoint for providers other than ChatGPT; use the OpenAI-compatible API
 path (usually `/v1`) for local servers. Models that call tools well give the best results;
@@ -374,14 +381,14 @@ as **Worked through 16 actions · 2 failed**, with declined ones counted too. Wh
 line says how many so far and what the latest was. Select the line to see each action, and one of
 those to see the call and what came back. Messages, requests for approval, pauses, errors and notes
 are never inside it, so a retry or a pause partway through starts a new line. **Show every step**
-in the settings gives each action a line of its own.
+in the settings (under **Advanced** on the desktop) gives each action a line of its own.
 
 ### Long runs
 
 A step is one reply of the model's that uses tools. Where the provider bills each request, a run
 pauses after 50 steps, with **Continue** and **Continue and don't pause again**. On a ChatGPT plan,
 or with a model on this computer or its network, it goes on until it finishes or you press
-**Stop**. **Pause long runs** in the settings changes this for each provider, and **Default** goes back to
+**Stop**. **Pause long runs** in the settings (on the desktop, under **Advanced** on the provider's page) changes this for each provider, and **Default** goes back to
 pausing by billing. A subagent's steps
 count as the assistant's. Any run also pauses when the same call, with the same arguments, fails
 three times without working in between. Declining one isn't a failure.
@@ -397,7 +404,7 @@ threads on this computer bill their own and aren't counted), as the
 provider counts them. Tokens in are counted for every request, so a long run counts the
 conversation many times, though providers usually charge less for what they had cached. Nothing
 is shown for a server that doesn't report them, and "at least" when some of a message's requests
-didn't. **Show the tokens each message uses** in the settings turns the line off. A message sent while an earlier one
+didn't. **Show the tokens each message uses** in the settings (under **Advanced** on the desktop) turns the line off. A message sent while an earlier one
 was never answered, or after Compact, goes with it and is counted with it.
 
 With a ChatGPT sign-in, **Effort** sets how much the model thinks before it answers, where the
@@ -411,7 +418,8 @@ in the settings; a level the model doesn't list isn't sent, and the command line
 and subagent requests, sends `provider: {"data_collection": "deny"}` to exclude endpoints that
 collect request data. This uses [OpenRouter's routing policy](https://openrouter.ai/docs/guides/routing/provider-selection);
 it isn't a guarantee of upstream compliance or the separate zero data retention option.
-If no endpoint satisfies the policy, the refusal points to this checkbox. Turning it off
+If no endpoint satisfies the policy, the refusal points to this checkbox. On the desktop it is under
+**Advanced** on the OpenRouter page: click the gear, then **Change** beside **Model and key**. Turning it off
 allows more endpoints under your OpenRouter account settings; some may keep or train on requests.
 The model list is unchanged, so a listed model may have no eligible endpoint.
 
@@ -427,15 +435,17 @@ requests; turn Private routing off for it.
 
 With a ChatGPT plan you can use the assistant without an API key, through OpenAI's
 [Sign in with ChatGPT for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source).
-Choose **ChatGPT (sign in)** and click **Continue with ChatGPT**: your browser opens OpenAI's
+Choose **Sign in with ChatGPT** (on a phone, **ChatGPT (sign in)**) and click **Continue with
+ChatGPT**: your browser opens OpenAI's
 sign-in page, where you approve RustGIS using your plan (the first time, OpenAI registers RustGIS
-as an app of your account; you can rename it there). Afterwards the settings show the account's
+as an app of your account; you can rename it there). Afterwards the Assistant's ChatGPT page shows the account's
 email, **Using ChatGPT plan**, and a **Weekly usage** link to
 [your ChatGPT usage settings](https://chatgpt.com/settings/usage?tab=overview), where you can see and limit
 what RustGIS uses or disconnect it. **Sign out** clears local tokens and attempts to revoke the
 remote session. If OpenAI does not confirm revocation, RustGIS says so; disconnect RustGIS in
 ChatGPT settings to ensure that remote access ends. The registration remains for signing in again.
-The account picker retains separate registrations, even when their emails match. **Use another
+The account picker (on the desktop, under **Advanced** on the ChatGPT page) retains separate
+registrations, even when their emails match. **Use another
 account** adds a registration; choose an existing one to reuse its issued client ID. **Remove
 account** signs the selected one out and forgets it. From the command line:
 
@@ -531,7 +541,7 @@ complete instructions do not fit. RustGIS comes with these:
 | `add-data` | Adding files, web addresses, DuckDB SQL queries, databases, STAC catalogs and Overture Maps |
 | `share-web-map` | Sharing the map or a layer as files that work without a server: a web map, a web layer, a style, an image |
 
-On the desktop, the settings' **Skills** list shows every skill and where it comes from,
+On the desktop, the settings' **Skills** list (under **Advanced**) shows every skill and where it comes from,
 with a switch to turn each one on or off:
 
 - **Built in**: the skills above.
@@ -618,8 +628,8 @@ Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode or goose. RustGIS 
 works on the map open here through RustGIS's tools, and with its own: calling a web API RustGIS
 doesn't have, running a script, writing files. It suits tasks RustGIS's own tools can't do.
 
-It is off until you turn it on: in the settings, tick **Let the assistant hand tasks to agents on
-this computer**. The settings list the agents found. Starting a task or sending a follow-up waits for your approval in the assistant, unless **Agent access** is set to **Full access**. Then ask, for example: "Have Claude Code
+It is off until you turn it on: in the settings, under **Advanced**, open **Agents on this
+computer** and tick **Let the assistant hand tasks to agents on this computer**. The settings list the agents found. Starting a task or sending a follow-up waits for your approval in the assistant, unless **Agent access** is set to **Full access**. Then ask, for example: "Have Claude Code
 fetch the USGS stream gauges in Texas and add them to the map."
 
 - **It works in the background.** The assistant hands over the task and carries on talking with

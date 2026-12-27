@@ -364,6 +364,33 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("assistant connect", vec![("ui.pane.assistant", json!({"connect": true}))], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.view
     }));
+    for (name, detailed) in [("assistant connect, agents let in", false), ("assistant connect, detailed instructions", true)] {
+        all.push(
+            Surface::new(name, open_assistant(), move |a, _| {
+                a.ui.right == Some(RightPane::Assistant) && a.connect.view && a.connect.detailed == detailed && a.relay.is_some()
+            })
+            .then(move |app, _| crate::connectui::page_fixture(app, detailed)),
+        );
+    }
+    all.push(
+        Surface::new("assistant choices", open_assistant(), |a, _| {
+            a.ui.right == Some(RightPane::Assistant) && a.assistant.start.shown && !a.connect.view
+        })
+        .then(|app, _| crate::assistantstart::show_choices(app)),
+    );
+    // One signed in to, one with a key, and what is in use.
+    for (name, provider) in
+        [("assistant sign-in page", Some("chatgpt")), ("assistant key page", Some("anthropic")), ("assistant settings", None)]
+    {
+        all.push(
+            Surface::new(name, open_assistant(), move |a, _| {
+                a.ui.right == Some(RightPane::Assistant)
+                    && a.assistant.settings
+                    && crate::assistantstart::shows_provider(a) == provider.is_some()
+            })
+            .then(move |app, _| crate::assistantstart::page_fixture(app, provider)),
+        );
+    }
     // A box's coordinate systems window has no command: the globe beside the box opens it, which the
     // fixture does as that box would. The map's own is opened by `coordinateSystem` below.
     all.push(

@@ -5891,9 +5891,9 @@ fn dialogs_can_be_moved() {
     assert!((after.left_top() - (before.left_top() + (to - from))).length() < 2.0, "{before:?} → {after:?}");
 }
 
-/// "Let your Agents Control RustGIS", in the assistant's "Connect my agent" view: ticking it starts the relay,
+/// "Let your Agents Control RustGIS", in the assistant's "Connect my agent" view: clicking it starts the relay,
 /// lets attached agents use files and the network, shows what an agent needs to connect and is
-/// remembered; unticking it stops the relay.
+/// remembered; **Turn Off** stops the relay.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn letting_agents_control_rustgis_starts_the_relay_and_shows_how_to_connect() {
@@ -5907,7 +5907,7 @@ fn letting_agents_control_rustgis_starts_the_relay_and_shows_how_to_connect() {
         }
     }));
     app.run("ui.pane.assistant", json!({"connect": true})).expect("opens the assistant");
-    // A tall window, so the instructions below the checkbox are all laid out.
+    // A tall window, so the instructions below the button are all laid out.
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 2000.0)).with_max_steps(64).build_ui_state(
         |ui, app: &mut RustGisApp| {
             let ctx = ui.ctx().clone();
@@ -5919,8 +5919,8 @@ fn letting_agents_control_rustgis_starts_the_relay_and_shows_how_to_connect() {
     h.step();
     h.step();
     assert!(h.state().relay.is_none(), "off until the user turns it on");
-    assert!(h.query_by_label("Add this MCP server to your agent:").is_none(), "nothing to connect to while it's off");
-    // Whether the default port is free decides which path the box takes here: a RustGIS already
+    assert!(h.query_by_label("Copy setup prompt").is_none(), "nothing to connect to while it's off");
+    // Whether the default port is free decides which path the click takes here: a RustGIS already
     // open on this machine may hold it.
     let free = std::net::TcpListener::bind(("127.0.0.1", rustgis_ui_egui::rustgis_assistant::relay::DEFAULT_PORT)).is_ok();
     h.get_by_label("Let your Agents Control RustGIS").click();
@@ -5928,27 +5928,30 @@ fn letting_agents_control_rustgis_starts_the_relay_and_shows_how_to_connect() {
     h.step();
     let last = |key: &str| saved.lock().unwrap().iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     if !free {
-        // The relay couldn't start: the box and the remembered choice go back off.
+        // The relay couldn't start: the remembered choice goes back off.
         assert!(h.state().relay.is_none());
         assert_eq!(last("agents_control").as_deref(), Some("off"), "a failed start isn't remembered as on");
-        assert!(h.query_by_label("Add this MCP server to your agent:").is_none());
+        assert!(h.query_by_label("Copy setup prompt").is_none());
         return;
     }
-    assert!(h.state().relay.is_some(), "ticking the box starts the relay");
+    assert!(h.state().relay.is_some(), "the click starts the relay");
     assert_eq!(last("agents_control").as_deref(), Some("on"), "the choice is remembered");
-    assert!(h.query_by_label("Add this MCP server to your agent:").is_some(), "what an agent needs to connect");
-    assert!(
-        h.query_by_label(if cfg!(windows) {
-            "Or run in PowerShell, for Claude Code or Codex:"
-        } else {
-            "Or run in a POSIX shell, for Claude Code or Codex:"
-        })
-        .is_some()
-    );
-    h.get_by_label("Let your Agents Control RustGIS").click();
+    assert!(h.query_by_label("Copy setup prompt").is_some(), "what an agent needs to connect");
+    h.get_by_label("Detailed instructions").click();
     h.step();
-    assert!(h.state().relay.is_none(), "unticking stops the relay");
+    h.step();
+    for copy in ["Copy Claude Code command", "Copy Codex command"] {
+        assert!(h.query_by_label(copy).is_some(), "{copy}: the commands to run by hand");
+    }
+    h.get_by_label("Back to Connect my agent").click();
+    h.step();
+    h.step();
+    h.get_by_label("Turn Off").click();
+    h.step();
+    h.step();
+    assert!(h.state().relay.is_none(), "turning it off stops the relay");
     assert_eq!(last("agents_control").as_deref(), Some("off"));
+    assert!(h.query_by_label("Let your Agents Control RustGIS").is_some(), "the yes is asked for again");
 }
 
 /// Agents on this computer: the switch and its override can be ticked, and stick.
@@ -5976,9 +5979,14 @@ fn agents_on_this_computer_switches_tick_and_stick() {
     // The first frame loads the assistant's settings and closes the form when they're complete (a
     // key in the environment): open it after that.
     h.step();
-    h.state_mut().assistant.settings = true;
+    h.run();
+    h.get_by_label("Assistant settings").click();
+    h.run();
+    h.get_by_label("Advanced").click();
     // Let the settings layout settle before targeting the checkbox. Its first-frame center can
     // fall below the checkbox on the next frame.
+    h.run();
+    h.get_by_label("Agents on this computer").click();
     h.run();
     h.get_by_label("Let the assistant hand tasks to agents on this computer").click();
     h.step();

@@ -671,6 +671,48 @@ mod tests {
         })
     }
 
+    /// An agent thread at work keeps its line in view over the settings.
+    #[test]
+    fn a_thread_at_work_is_listed_over_the_settings() {
+        use egui_kittest::kittest::Queryable;
+        let relay = rustgis_assistant::relay::Relay::start(0).unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let command: Vec<String> = [
+            &exe.display().to_string(),
+            "localagents::tests::fake_acp_agent",
+            CHILD_MARK,
+            HELD_MODES,
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ]
+        .map(String::from)
+        .into();
+        let spec = AgentSpec::from_id("goose").unwrap();
+        let ctx = egui::Context::default();
+        let run =
+            Run::start(spec, &command, "Map the cities", &relay, &exe, work.path().to_path_buf(), AssistantAccess::Full, ctx).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 860.0)).build_ui_state(
+            |ui, app: &mut crate::RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            crate::RustGisApp::with_sample(),
+        );
+        h.state_mut().run("ui.pane.assistant", serde_json::Value::Null).unwrap();
+        h.run_steps(4);
+        let app = h.state_mut();
+        app.assistant.start = Default::default();
+        crate::assistantstart::gear(app);
+        h.run_steps(4);
+        assert!(h.query_by_label("Agent threads").is_none());
+        crate::agentthreads::insert_test_run(h.state_mut(), run);
+        h.run_steps(4);
+        assert!(h.state().assistant.settings);
+        h.get_by_label("Agent threads");
+    }
+
     /// The actual checkbox must reach a held ACP upgrade before the next thread poll. The
     /// child's FIFO barrier counts every prompt, including events a later app poll consumes.
     #[test]

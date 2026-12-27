@@ -348,7 +348,7 @@ MCP configuration or start a new session, as that client requires.
 
 ### MCP over HTTP, for the open app only
 
-While **Let your Agents Control RustGIS** is ticked, the app also serves MCP at
+While **Let your Agents Control RustGIS** is on, the app also serves MCP at
 `http://127.0.0.1:8768/mcp`; a relay started with the **MCP Relay** command
 alone does not. For Claude Code:
 
@@ -371,8 +371,8 @@ run it, or use stdio.
    or keep the existing window and project. On Linux use `rustgis`; on macOS
    open RustGIS.app; on Windows use its Start menu entry or `rustgis.exe`.
 2. In RustGIS, open **Command Search (Ctrl+K)** and run **MCP Relay**
-   (`ui.mcpRelay`), or tick **Let your Agents Control RustGIS** in the AI
-   Assistant's settings, which also allows file and network access. If the
+   (`ui.mcpRelay`), or click **Let your Agents Control RustGIS** under
+   **Connect my agent** in the AI Assistant, which also allows file and network access. If the
    agent cannot operate the UI, ask the user to perform this one action; an
    unattached MCP server cannot start the app's listener. Confirm the status
    bar says `MCP relay · n attached` (or `MCP relay · full access · n attached`).

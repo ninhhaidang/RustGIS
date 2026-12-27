@@ -27,17 +27,17 @@ private project if the relay is unavailable. Do not combine `--attach` with
 
 1. Ensure the app and `rustgis-cli` are installed on the user's machine. Use the
    install reference to resolve PATH and MCP client configuration.
-2. In the open RustGIS desktop app, ask the user to tick **Let your Agents
-   Control RustGIS** in the AI Assistant's settings (it also lets attached
-   agents use files and the network), or open Command Search (Ctrl+K) and run
+2. In the open RustGIS desktop app, ask the user to click **Let your Agents
+   Control RustGIS** under **Connect my agent** in the AI Assistant (it also
+   lets attached agents use files and the network), or open Command Search (Ctrl+K) and run
    **MCP Relay** (`ui.mcpRelay`). Confirm the status bar says
    `MCP relay · n attached` (0 until an agent connects; with Full access on,
    `MCP relay · full access · n attached`). The listener is off
    until started, and runs until the user clicks that status bar text or the
    app closes.
-   Ticking the box is remembered: the relay then starts with the app.
+   The click is remembered: the relay then starts with the app.
    Stopping the relay (clicking the status bar text) also forgets that
-   choice: tick the box again to keep it.
+   choice: click **Let your Agents Control RustGIS** again to keep it.
 3. Register the attached server in the agent, for example:
 
    ```sh
@@ -81,7 +81,7 @@ port, start the app command with `ui.mcpRelay {"port": 9000}` and use
 ## Access and project boundaries
 
 - File and network commands, and commands that plugins add, **still require
-  `--yes` when attached**, just as in a private server, unless the user ticked
+  `--yes` when attached**, just as in a private server, unless the user clicked
   **Let your Agents Control RustGIS**, which allows them for attached agents
   even without `--yes`. Do not ask for either to get around a refusal.
 - Installing, removing and listing plugins, scripts, tasks, models and the GeoLibre runner are
@@ -94,8 +94,8 @@ port, start the app command with `ui.mcpRelay {"port": 9000}` and use
   saving to a path (`project.saveAs`, or `project.save` with one) makes that
   file their open project. For a copy, use `project.package` with a `.rgispkg`
   path, which leaves it where it is. Inspect first and preserve their work.
-- **Full access** is a separate box under **Let your Agents Control RustGIS**
-  that the user ticks for that session. It lifts every refusal above for
+- **Full access** is a choice under **Connected agent access**, on **Connect my
+  agent**, that the user makes for that session. It lifts every refusal above for
   `--attach` and HTTP agents, so it is more than a refused undo or project
   change needs: ask the user to do that step in the app instead. Ask for Full
   access only when the task needs a reserved command.

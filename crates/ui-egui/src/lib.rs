@@ -19,6 +19,8 @@ mod assistantkeys;
 pub mod assistantmentions;
 mod assistantpane;
 mod assistantpictures;
+#[cfg(not(target_arch = "wasm32"))]
+mod assistantstart;
 mod autosave;
 mod backstage;
 mod bookmarkpane;

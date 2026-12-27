@@ -166,6 +166,13 @@ pub(crate) fn insert_test_run(app: &mut RustGisApp, run: Run) {
     });
 }
 
+impl Threads {
+    /// Whether a thread works or waits for an answer: its line stays in view.
+    pub(crate) fn at_work(&self) -> bool {
+        self.runs.iter().any(|t| t.chat.working || !t.chat.requests.is_empty() || !t.run.map_approvals().is_empty())
+    }
+}
+
 impl Drop for Threads {
     fn drop(&mut self) {
         // Ordinary Close/New conversation clears runs without blocking. Actual application
@@ -237,7 +244,9 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     // Hold delegated reports only while the direct ACP session is active. The pane
     // keeps its transcript after Stop, exit or closure, but that cannot block delivery.
-    if !app.assistant.threads.pane.as_ref().is_some_and(Pane::live) {
+    // An AI only looked at doesn't get them either: they wait for the one chosen.
+    let tried = app.assistant.config().is_some_and(|c| crate::assistantstart::only_tried(app, &c.provider));
+    if !tried && !app.assistant.threads.pane.as_ref().is_some_and(Pane::live) {
         deliver(app, ctx);
     }
 }
@@ -560,8 +569,11 @@ impl Pane {
 }
 
 /// Leaving this responder revokes its grant. The built-in chat, drafts and settings are preserved.
+/// A message not sent goes to the message box.
 pub(crate) fn use_builtin(app: &mut RustGisApp) {
-    app.assistant.threads.pane = None;
+    if let Some(pane) = app.assistant.threads.pane.take() {
+        crate::assistant::to_box(&mut app.assistant, &pane.input);
+    }
     stop_relay_if_unused(app);
 }
 
@@ -756,7 +768,11 @@ struct Responders {
 impl Responders {
     fn of(app: &mut RustGisApp) -> Self {
         let current = app.assistant.threads.pane.as_ref().map(|pane| pane.spec);
-        let builtin = app.assistant.config().map(|c| (c.provider.clone(), c.model.clone(), c.base_url.clone()));
+        let builtin = app
+            .assistant
+            .config()
+            .filter(|_| !app.assistant.start.unchosen)
+            .map(|c| (c.provider.clone(), c.model.clone(), c.base_url.clone()));
         let (found, _) = app.assistant.agents_found.get_or_insert_with(acp::installed);
         let agents = found.iter().map(|(spec, _)| *spec).filter(|spec| spec.chat).collect();
         Responders { builtin, agents, current }
@@ -788,38 +804,53 @@ pub(crate) fn offers_agents(app: &mut RustGisApp) -> bool {
     !Responders::of(app).agents.is_empty()
 }
 
+/// The agent the start screen offers to chat with: one whose first message RustGIS takes at the
+/// default access, when the program that connects it to the map is here too.
+pub(crate) fn ready_to_chat(app: &mut RustGisApp) -> Option<&'static AgentSpec> {
+    cli()?;
+    Responders::of(app).agents.into_iter().find(|spec| spec.id == "antigravity")
+}
+
+/// Opens a chat with an agent on this computer.
+pub(crate) fn chat_with(app: &mut RustGisApp, spec: &'static AgentSpec) {
+    // What was being written to another agent goes along.
+    let unsent = app.assistant.threads.pane.as_mut().map(|pane| std::mem::take(&mut pane.input)).unwrap_or_default();
+    use_builtin(app);
+    app.connect.view = false;
+    app.assistant.start.shown = false;
+    app.assistant.start.drawn = "";
+    let mut pane = Pane::new(spec, app.session.opened);
+    pane.input = unsent;
+    app.assistant.threads.pane = Some(pane);
+}
+
 /// A choice in the menus: a provider set up in RustGIS, an agent, or the settings, to set up
 /// another AI.
 enum Pick {
     Provider(&'static str),
     Agent(&'static AgentSpec),
-    Settings,
+    Connect,
+    Another,
 }
 
 fn pick(app: &mut RustGisApp, ui: &Ui, pick: Option<Pick>) {
     let Some(pick) = pick else { return };
-    use_builtin(app);
+    if let Pick::Agent(spec) = pick {
+        chat_with(app, spec);
+        ui.ctx().request_repaint();
+        return;
+    }
+    // It changes no AI: an agent's chat goes on under the page.
+    if !matches!(pick, Pick::Connect) {
+        use_builtin(app);
+    }
     match pick {
-        Pick::Provider(id) => {
-            let Some(before) = app.assistant.config().cloned() else { return };
-            if before.provider != id {
-                let mut cfg = before.clone();
-                let remembered = app.assistant.remember_key;
-                crate::assistant::choose_provider(app, &mut cfg, id, ui.ctx());
-                // Not set up yet: its key or sign-in is asked for.
-                let missing = cfg.missing().is_some();
-                crate::assistant::apply_settings(app, cfg, (before, remembered), ui.ctx());
-                if missing && !app.assistant.settings {
-                    crate::assistant::toggle_settings(app);
-                }
-            }
+        Pick::Provider(id) => crate::assistantstart::switch_provider(app, id, ui.ctx()),
+        Pick::Agent(_) => {}
+        Pick::Connect => crate::connectui::open_view(app),
+        Pick::Another => {
+            crate::assistantstart::show_choices(app);
         }
-        Pick::Agent(spec) => {
-            app.connect.view = false;
-            app.assistant.threads.pane = Some(Pane::new(spec, app.session.opened));
-        }
-        Pick::Settings if !app.assistant.settings => crate::assistant::toggle_settings(app),
-        Pick::Settings => {}
     }
     ui.ctx().request_repaint();
 }
@@ -852,6 +883,9 @@ fn can_switch(app: &RustGisApp) -> bool {
 pub(crate) fn responder_menu(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, model: &str) -> bool {
     let who = Responders::of(app);
     let Some(shown) = who.brand() else {
+        if app.assistant.start.unchosen {
+            return brand_menu(app, ui, t, &who, tl!("Choose an AI"));
+        }
         if who.agents.is_empty() {
             return false;
         }
@@ -879,7 +913,8 @@ fn brand_menu(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, who: &Responders, s
                     Some(spec) => response.on_hover_text(agent_hint(spec)),
                     None => response,
                 };
-                if response.clicked() && !selected {
+                // The one set up here too: its page opens while it lacks something.
+                if response.clicked() && (!selected || who.current.is_none()) {
                     chosen = match &who.builtin {
                         Some((provider, _, _)) if builtin_brand(provider) == brand => {
                             rustgis_assistant::provider::preset(provider).map(|p| Pick::Provider(p.id))
@@ -889,8 +924,12 @@ fn brand_menu(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, who: &Responders, s
                 }
             }
             ui.separator();
+            // It changes no AI, so a reply under way carries on.
+            if ui.add(egui::Button::selectable(false, tl!("Connect my agent"))).clicked() {
+                chosen = Some(Pick::Connect);
+            }
             if ui.add_enabled(can_switch, egui::Button::selectable(false, tl!("Another AI…"))).clicked() {
-                chosen = Some(Pick::Settings);
+                chosen = Some(Pick::Another);
             }
         })
         .response
@@ -955,9 +994,7 @@ pub(crate) fn route_line(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, menu_onl
             .show_ui(ui, |ui| {
                 for (id, route, model) in &providers {
                     let selected = who.current.is_none() && *id == set_up;
-                    if ui.add_enabled(can_switch, egui::Button::selectable(selected, job(route, model))).accessible_name(*route).clicked()
-                        && !selected
-                    {
+                    if ui.add_enabled(can_switch, egui::Button::selectable(selected, job(route, model))).accessible_name(*route).clicked() {
                         chosen = Some(Pick::Provider(id));
                     }
                 }
@@ -1062,9 +1099,31 @@ fn agent_model_row(ui: &mut Ui, t: &Tokens, models: &acp::Models, busy: bool, ch
     picked
 }
 
-/// Draws the selected local agent's conversation in place of the built-in one.
+/// What the agent in the pane waits for an answer to, under the connect view, which hides its chat.
+pub(crate) fn pane_approvals(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+    let Some(pane) = &mut app.assistant.threads.pane else { return };
+    let Some(run) = &pane.run else { return };
+    if pane.chat.requests.is_empty() && run.map_approvals().is_empty() {
+        return;
+    }
+    let most = ui.available_height() * 0.6;
+    let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6)).fill(t.pane);
+    egui::Panel::bottom("agent_chat_approvals").frame(frame).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            pane.chat.approvals(ui, t, &app.session.registry, run);
+        });
+    });
+}
+
+/// Draws the selected local agent's conversation in place of the built-in one, unless the connect
+/// view is open over it.
 pub(crate) fn show_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
+    if app.connect.view {
+        return false;
+    }
     let Some(pane) = &app.assistant.threads.pane else { return false };
+    app.assistant.start.drawn = "";
     let (mut send, mut stop) = (false, false);
     let mut access = None;
     let mut picked_model = None;
@@ -1184,7 +1243,7 @@ pub(crate) fn pane_fixture(app: &mut RustGisApp) {
     }
 }
 
-#[cfg(test)]
+/// Whether an agent's chat has the pane.
 pub(crate) fn in_pane(app: &RustGisApp) -> bool {
     app.assistant.threads.pane.is_some()
 }
@@ -1227,6 +1286,20 @@ mod tests {
         )
     }
 
+    /// Leaving an agent keeps the message that wasn't sent to it, above what the box holds.
+    #[test]
+    fn leaving_an_agent_keeps_its_unsent_message() {
+        let mut app = RustGisApp::with_sample();
+        let mut pane = Pane::new(AgentSpec::from_id("goose").unwrap(), app.session.opened);
+        pane.input = "Which layers are visible?".into();
+        app.assistant.threads.pane = Some(pane);
+        app.assistant.input = "My draft".into();
+        use_builtin(&mut app);
+        assert!(app.assistant.threads.pane.is_none());
+        let kept = &app.assistant.input;
+        assert!(kept.starts_with("Which layers are visible?") && kept.ends_with("My draft"), "{kept}");
+    }
+
     #[test]
     fn another_ai_is_set_up_in_the_settings() {
         let mut app = RustGisApp::with_sample();
@@ -1239,7 +1312,7 @@ mod tests {
         h.run_steps(3);
         h.get_by_label("Another AI…").click();
         h.run_steps(3);
-        assert!(h.state().assistant.settings);
+        assert!(h.state().assistant.start.shown);
     }
 
     #[test]
@@ -1264,8 +1337,15 @@ mod tests {
         h.get_by_label("Your ChatGPT account").click();
         h.run_steps(3);
         assert_eq!(h.state().assistant.config().map(|c| c.provider.as_str()), Some("chatgpt"));
+        wait_for(&mut h, "Back to choices");
         assert!(h.state().assistant.settings, "not signed in: the sign-in is asked for");
         assert!(h.state().assistant.threads.pane.is_none());
+        // Its page takes the pane; the ways back lead to the choices, then the conversation.
+        assert!(h.query_by_label("Who answers").is_none());
+        for back in ["Back to choices", "Back to the conversation"] {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, back).click();
+            h.run_steps(3);
+        }
         // Opening the settings looks for agents again; the fixture stands in for them.
         h.state_mut().assistant.agents_found = Some((found.to_vec(), Vec::new()));
         // Gemini: Antigravity with the Google account, or a Gemini key in RustGIS; not Gemini CLI.
@@ -1278,6 +1358,140 @@ mod tests {
         h.run_steps(3);
         h.get_by_label("Your API key");
         assert!(h.query_by_label("Your Gemini API key").is_none(), "Gemini CLI isn't offered here");
+    }
+
+    /// An agent's chat opened from the start screen, with no AI chosen.
+    fn unchosen_agent_chat() -> Harness<'static, RustGisApp> {
+        let mut app = RustGisApp::with_sample();
+        let spec = AgentSpec::from_id("antigravity").unwrap();
+        app.assistant.agents_found = Some((vec![(spec, vec!["fixture".to_owned()])], Vec::new()));
+        app.services.http = Some(Box::new(|_, _| {}));
+        let mut h = harness_with(app, "anthropic");
+        let app = h.state_mut();
+        app.assistant.start.unchosen = true;
+        chat_with(app, spec);
+        h.run_steps(3);
+        assert!(in_pane(h.state()));
+        h
+    }
+
+    /// The choices opened again after an agent's chat, by the keyboard, put it on the way back.
+    #[test]
+    fn the_choices_after_an_agents_chat_keep_the_keyboard() {
+        use egui_kittest::kittest::NodeT;
+        let mut h = unchosen_agent_chat();
+        let app = h.state_mut();
+        app.assistant.start.unchosen = false;
+        use_builtin(app);
+        crate::assistantstart::show_choices(app);
+        h.run_steps(3);
+        chat_with(h.state_mut(), AgentSpec::from_id("antigravity").unwrap());
+        h.run_steps(3);
+        for control in ["Who answers", "Another AI…"] {
+            h.get_by_label(control).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+        }
+        assert!(h.get_by_label("Back to the conversation").accesskit_node().is_focused());
+    }
+
+    /// With no AI chosen, one set up from the Using menu is chosen: its messages go.
+    #[test]
+    fn an_ai_set_up_from_the_using_menu_is_chosen() {
+        let mut h = unchosen_agent_chat();
+        h.get_by_label("How it answers").click();
+        h.run_steps(3);
+        h.get_by_label("Your API key").click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        let agent = app.assistant.agent.as_mut().unwrap();
+        assert_eq!(agent.config.provider, "gemini");
+        agent.config.key = "fixture".into();
+        agent.config.model = "m".into();
+        app.assistant.keys.edit("gemini", "fixture");
+        let ctx = h.ctx.clone();
+        crate::assistant::send(h.state_mut(), "Zoom to Tokyo".into(), &ctx);
+        assert!(h.state().assistant.busy(), "{}", h.state().assistant.input);
+    }
+
+    /// With no AI chosen, leaving an agent's chat shows the choices, not a conversation that sends
+    /// nothing.
+    #[test]
+    fn leaving_an_agent_with_no_ai_chosen_shows_the_choices() {
+        const CHOICES: &str = "How do you want to use AI with your map?";
+        let mut h = unchosen_agent_chat();
+        h.get_by_label("Who answers").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Connect my agent").click();
+        h.run_steps(3);
+        // The chat stays under that page; another AI leaves it.
+        h.get_by_label("Back to the conversation").click();
+        h.run_steps(3);
+        assert!(in_pane(h.state()));
+        h.get_by_label("Who answers").click();
+        h.run_steps(3);
+        h.get_by_label("Another AI…").click();
+        h.run_steps(3);
+        assert!(!in_pane(h.state()));
+        h.get_by_label(CHOICES);
+        // A command that ends the chat leaves its message in the box, and the choices.
+        let mut h = unchosen_agent_chat();
+        h.state_mut().run("ui.pane.assistant", serde_json::json!({"ask": "Zoom to Tokyo"})).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.state().assistant.input, "Zoom to Tokyo");
+        h.get_by_label(CHOICES);
+    }
+
+    /// **Connect my agent** opens over an agent's chat, which goes on under it and shows again after
+    /// **Back**, whether or not an AI was chosen before.
+    #[test]
+    fn connect_my_agent_keeps_an_agents_chat() {
+        for unchosen in [true, false] {
+            let mut h = unchosen_agent_chat();
+            let app = h.state_mut();
+            app.assistant.start.unchosen = unchosen;
+            // What the start screen left behind doesn't name the way back.
+            app.assistant.start.shown = true;
+            app.assistant.start.boxed = true;
+            // Whether an AI was set up before shows once its sign-in is read.
+            app.assistant.sign_in_read = Some((None, Default::default()));
+            app.assistant.settings_pending = Some("chatgpt".into());
+            app.relay = Some(rustgis_assistant::relay::Relay::start(0).unwrap());
+            let pane = app.assistant.threads.pane.as_mut().unwrap();
+            pane.input = "My draft".into();
+            let (_sender, receiver) = std::sync::mpsc::sync_channel(1);
+            pane.starting = Some(Starting { cancelled: Arc::default(), result: receiver, message: "Waiting".into() });
+            h.run_steps(2);
+            h.get_by_label("Who answers").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Connect my agent").click();
+            h.run_steps(3);
+            assert!(h.state().connect.view && h.query_by_label("Who answers").is_none(), "the page shows");
+            let boxes = h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).count();
+            assert_eq!(boxes, 0, "no box of another conversation under it");
+            assert!(h.state().assistant.threads.pane.as_ref().is_some_and(Pane::live), "the reply goes on");
+            h.get_by_label("Back to the conversation").click();
+            h.run_steps(3);
+            h.get_by_label("Message to the agent");
+            let pane = h.state().assistant.threads.pane.as_ref().unwrap();
+            assert!(pane.live() && pane.input == "My draft");
+            assert!(h.state().assistant.settings_pending.is_some(), "the read still decides");
+            assert!(h.state().assistant.input.is_empty());
+        }
+    }
+
+    /// A key read that ends during an agent's chat doesn't put the connect page over it.
+    #[test]
+    fn a_key_read_leaves_an_agents_chat_in_view() {
+        let mut h = unchosen_agent_chat();
+        let app = h.state_mut();
+        app.connect.on = Some(true);
+        app.assistant.settings_pending = Some("anthropic".into());
+        app.assistant.agent.as_mut().unwrap().config.key.clear();
+        h.run_steps(3);
+        assert!(h.state().assistant.settings_pending.is_none());
+        h.get_by_label("Message to the agent");
     }
 
     #[test]
@@ -1351,6 +1565,62 @@ mod tests {
         assert!(in_pane(&app), "closing the pane keeps its transcript");
         poll(&mut app, &ctx);
         assert!(reported(&app), "the ended session no longer holds the report");
+    }
+
+    /// A thread's report waits while another AI is only looked at, also with the pane closed, and
+    /// goes to the AI chosen in the end.
+    #[test]
+    fn a_threads_report_waits_for_the_ai_chosen() {
+        use rustgis_assistant::{Agent, Config, Entry, HttpResponse, Step, provider::Pause};
+        use serde_json::json;
+
+        for (look, end, then) in [
+            ("Use LM Studio or another OpenAI-compatible server", "Back to choices", "openai"),
+            ("Use Ollama", "Back to choices", "openai"),
+            ("Use Ollama", "Start chatting", "ollama"),
+        ] {
+            let mut app = RustGisApp::with_sample();
+            app.services.http = Some(Box::new(|_, _| {}));
+            app.assistant.agents_found = Some(Default::default());
+            let mut h = harness_with(app, "openai");
+            let app = h.state_mut();
+            let config = Config { model: "m".into(), key: "k".into(), pause: Pause::Never, ..Config::from_env("openai") };
+            let mut agent = Agent::new(config, &app.session);
+            agent.set_harnesses(vec![AgentSpec::from_id("goose").unwrap()]);
+            agent.set_agents_auto(true);
+            assert!(matches!(agent.ask("Delegate a task", &app.session), Step::Send(_)));
+            let response = |message: Value| {
+                Ok(HttpResponse { status: 200, body: json!({"choices": [{"message": message}]}).to_string().into_bytes(), headers: vec![] })
+            };
+            let call = json!({"role": "assistant", "content": null, "tool_calls": [{"id": "d", "type": "function", "function": {
+                "name": "delegate", "arguments": json!({"agent": "goose", "task": "Look"}).to_string()
+            }}]});
+            assert!(matches!(agent.receive(agent.generation(), response(call), &mut app.session), Step::Send(_)));
+            let said = response(json!({"role": "assistant", "content": "Delegated."}));
+            assert_eq!(agent.receive(agent.generation(), said, &mut app.session), Step::Done);
+            let thread = agent.take_delegations().pop().unwrap().thread;
+            app.assistant.agent = Some(agent);
+            crate::assistantstart::show_choices(app);
+            h.run_steps(4);
+            h.get_by_label(look).click();
+            h.run_steps(4);
+            // The thread finishes while the page is open.
+            h.state_mut().assistant.agent.as_mut().unwrap().thread_report(&thread, "Looked.".into(), false);
+            let reported = |h: &Harness<'_, RustGisApp>| {
+                h.state().assistant.messages().iter().any(|e| matches!(e, Entry::Note(n) if n.to_string().contains("Looked.")))
+            };
+            h.run_steps(4);
+            assert!(!reported(&h), "{look}: not to an AI only looked at");
+            for _ in 0..2 {
+                h.state_mut().run("ui.pane.assistant", Value::Null).unwrap();
+                h.run_steps(4);
+                assert!(!reported(&h), "{look}: nor with the pane closed and opened");
+            }
+            h.get_by_label(end).click();
+            h.run_steps(4);
+            assert!(reported(&h) && h.state().assistant.busy(), "{look}, {end}: reported, and to be answered");
+            assert_eq!(h.state().assistant.config().unwrap().provider, then, "{look}, {end}");
+        }
     }
 
     #[test]
@@ -1493,7 +1763,17 @@ mod tests {
         pane.starting = Some(Starting { cancelled: Arc::default(), result: receiver, message: "ASK".into() });
 
         wait_for(&mut h, "An agent on this computer asks to:");
+        // The connect page over the chat doesn't hide what waits for an answer.
+        h.get_by_label("Who answers").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Connect my agent").click();
+        h.run_steps(3);
+        h.get_by_label("Back to the conversation");
+        h.get_by_label("An agent on this computer asks to:");
         h.get_by_label("Decline").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("An agent on this computer asks to:").is_none());
+        h.get_by_label("Back to the conversation").click();
         wait_for(&mut h, "Declined.");
         wait_for(&mut h, "Send");
         let model = |h: &Harness<'_, RustGisApp>| {

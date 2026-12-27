@@ -115,8 +115,9 @@ MySQL/MariaDB and SQL Server/Azure SQL. See [Data](user-guide/data.md) and
 
 ## Ask the AI Assistant
 
-**Analyze › AI Assistant** opens a chat pane. Choose a model provider (Anthropic, OpenAI,
-your ChatGPT account, Gemini, OpenRouter, a local Ollama, or any OpenAI-compatible server) and ask, for example,
+**Analyze › AI Assistant** opens a chat pane. Choose how to use AI: sign in with ChatGPT,
+use a local Ollama or any OpenAI-compatible server, or use an API key (Anthropic, OpenAI, Gemini, OpenRouter and others).
+Then ask, for example,
 "Which 5 countries have the largest GDP?" or "Label the cities and zoom to Tokyo".
 On desktop, the default **Project folder** access lets the assistant open supported data and
 create new exports in the saved project's folder. A project saved in your home folder or above

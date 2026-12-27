@@ -72,6 +72,9 @@ pub struct AssistantState {
     /// Startup layout waits for the initial key read unless the user chooses it first.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) settings_pending: Option<String>,
+    /// The choices shown until an AI is chosen (desktop).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) start: crate::assistantstart::Start,
     pub(crate) show_key: bool,
     /// Keys are remembered only when the user says so.
     pub(crate) remember_key: bool,
@@ -396,28 +399,16 @@ pub(crate) fn notice_agent_access_upgrade(app: &mut RustGisApp) {
     save_pref(app, LEGACY_AGENTS_AUTO, "off");
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn outside_access_picker(ui: &mut egui::Ui, label: &str, level: AssistantAccess) -> Option<AssistantAccess> {
-    let folder_hint = tl!("Also opens supported files and creates new exports in the saved project's folder.");
-    let full_hint = tl!(
-        "Also uses files, the internet, scripts and installed plugins until RustGIS closes. Protected files, SQL and changes to app settings still ask."
-    );
-    ui.horizontal_wrapped(|ui| {
-        ui.label(label);
-        let mut picked = None;
-        for (value, name, hint) in [
-            (AssistantAccess::Ask, tl!("Ask"), tl!("Project edits run. Files, the internet, SQL, scripts and plugins ask.")),
-            (AssistantAccess::ProjectFolder, tl!("Project folder"), folder_hint),
-            (AssistantAccess::Full, tl!("Full access"), full_hint),
-        ] {
-            let response = ui.selectable_label(level == value, name).on_hover_text(hint);
-            if response.clicked() {
-                picked = Some(value);
-            }
-        }
-        picked
-    })
-    .inner
+/// Whether Project folder access has a folder to work in, looked up once for each project file.
+pub(crate) fn project_folder(app: &mut RustGisApp) -> Result<(), NoProjectFolder> {
+    if let Some((path, found)) = &app.assistant.folder
+        && *path == app.session.path
+    {
+        return *found;
+    }
+    let found = app.session.assistant_project_folder().map(|_| ());
+    app.assistant.folder = Some((app.session.path.clone(), found));
+    found
 }
 
 /// The explanation and colour when Project folder access falls back to Ask.
@@ -425,11 +416,7 @@ pub fn access_note(app: &mut RustGisApp, theme: &crate::theme::Tokens) -> Option
     if app.assistant.access != AssistantAccess::ProjectFolder {
         return None;
     }
-    if app.assistant.folder.as_ref().is_none_or(|(path, _)| *path != app.session.path) {
-        let found = app.session.assistant_project_folder().map(|_| ());
-        app.assistant.folder = Some((app.session.path.clone(), found));
-    }
-    match app.assistant.folder.as_ref()?.1 {
+    match project_folder(app) {
         Ok(()) => None,
         Err(NoProjectFolder::Unsaved) => Some((tl!("Asks before opening or writing files until the project is saved."), theme.text_dim)),
         Err(NoProjectFolder::TooBroad) => {
@@ -551,8 +538,12 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
         .filter(|p| provider::usable_choice(p, cfg!(target_arch = "wasm32")))
         // The first provider with a key in the environment (a ChatGPT sign-in and Ollama Cloud are
         // chosen, not assumed).
-        .or_else(|| provider::first_keyed(Config::from_env).map(str::to_string))
-        .unwrap_or_else(|| "anthropic".into());
+        .or_else(|| provider::first_keyed(Config::from_env).map(str::to_string));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.assistant.start.unchosen = provider.is_none() && crate::assistantstart::desktop(app);
+    }
+    let provider = provider.unwrap_or_else(|| "anthropic".into());
     let mut cfg = load_config(app, &provider, ctx);
     say_unread_pause(app, &provider);
     #[cfg(not(target_arch = "wasm32"))]
@@ -619,6 +610,8 @@ fn init_settings(app: &mut RustGisApp, cfg: &Config) {
     let missing = cfg.missing().is_some();
     app.assistant.settings = missing;
     app.assistant.provider_closed = !missing && pref(app, "assistant_provider_closed").as_deref() == Some("on");
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::assistantstart::begin(app, cfg);
 }
 
 /// Says a saved pause for `provider` this version doesn't read (a newer one's), once a session for
@@ -700,7 +693,7 @@ type SignInRead = (Option<chatgpt::Binding>, Slot<SignInResult>);
 /// Starts reading the selected ChatGPT sign-in on a worker; [`poll_sign_in`] applies it. With
 /// `checking`, it only says whether that sign-in is still there (after a failed request).
 #[cfg(not(target_arch = "wasm32"))]
-fn read_sign_in(app: &mut RustGisApp, checking: Option<chatgpt::Binding>, ctx: &egui::Context) {
+pub(crate) fn read_sign_in(app: &mut RustGisApp, checking: Option<chatgpt::Binding>, ctx: &egui::Context) {
     let slot: Slot<SignInResult> = Slot::default();
     let (out, ctx) = (slot.clone(), ctx.clone());
     let spawned = std::thread::Builder::new().name("rustgis-chatgpt-sign-in".into()).spawn(move || {
@@ -755,6 +748,7 @@ pub(crate) fn poll_sign_in(app: &mut RustGisApp, ctx: &egui::Context) {
     app.assistant.sign_in_read = None;
     let Some(cfg) = app.assistant.agent.as_ref().map(|a| a.config.clone()).filter(Config::login) else { return };
     let (read, warning) = read;
+    let warned = warning.is_some();
     if let Some(warning) = warning {
         sign_in_store_error(app, warning);
     }
@@ -770,6 +764,17 @@ pub(crate) fn poll_sign_in(app: &mut RustGisApp, ctx: &egui::Context) {
         // its way is dropped.
         let mut next = cfg;
         forget_sign_in(app, &mut next);
+        crate::assistantstart::forget_page(app);
+        // The desktop's page covers the conversation, and with it why the message failed: said there
+        // too, unless the model list or this read of the saved accounts says why already.
+        let listed = app.assistant.models_error.as_ref().is_some_and(|e| e.recovery == rustgis_assistant::Recovery::SignIn);
+        if crate::assistantstart::desktop(app)
+            && !listed
+            && !warned
+            && let Some(Entry::Error(why)) = app.assistant.messages().last()
+        {
+            app.assistant.login_error = Some(why.clone());
+        }
         apply_config(app, next);
         app.assistant.settings = true;
         return;
@@ -801,7 +806,13 @@ fn reading(app: &RustGisApp, provider: &str) -> bool {
 
 /// Persists ordinary settings; desktop secrets are queued for the keychain worker.
 pub(crate) fn save_config(app: &mut RustGisApp, c: &Config, ctx: &egui::Context) {
-    save_pref(app, provider::PROVIDER_PREF, &c.provider);
+    #[cfg(not(target_arch = "wasm32"))]
+    let tried = crate::assistantstart::only_tried(app, &c.provider);
+    #[cfg(target_arch = "wasm32")]
+    let tried = false;
+    if !tried {
+        save_pref(app, provider::PROVIDER_PREF, &c.provider);
+    }
     save_pref(app, &format!("assistant_model_{}", c.provider), c.model.trim());
     save_pref(app, &provider::url_pref(&c.provider), c.base_url.trim());
     if c.provider == "openrouter" {
@@ -1010,6 +1021,9 @@ pub(crate) fn signed_in(app: &mut RustGisApp, c: &chatgpt::Credentials, ctx: &eg
     app.assistant.catalog.clear();
     app.assistant.models_error = None;
     if c.plan_allowed() {
+        // Chosen by it, also while its page is still open.
+        save_pref(app, provider::PROVIDER_PREF, &cfg.provider);
+        crate::assistantstart::chosen(app, &cfg);
         list_models(app, &cfg, ctx);
     } else {
         app.assistant.models_slot = None;
@@ -1658,9 +1672,24 @@ pub fn send(app: &mut RustGisApp, text: String, ctx: &egui::Context) {
 fn send_from(app: &mut RustGisApp, text: String, from_box: bool, ctx: &egui::Context) {
     ensure_loaded(app, ctx);
     // No text and no picture, ready or being read (Enter on an empty box): nothing to send, and
-    // nothing waiting is disturbed.
+    // nothing waiting is disturbed, nor a page closed.
     let pictures = &app.assistant.pictures;
     if text.trim().is_empty() && !pictures.any() && !pictures.reading() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if !crate::assistantstart::may_send(app) {
+        if !from_box && !text.trim().is_empty() {
+            // Under what the box holds, with those commands asked for after it: in order, also with
+            // ones that come later.
+            let state = &mut app.assistant;
+            let draft = std::mem::take(&mut state.input);
+            let mut lines = if draft.trim().is_empty() { Vec::new() } else { vec![draft] };
+            lines.push(text.trim().to_string());
+            lines.append(&mut state.asked);
+            state.input = lines.join("\n");
+        }
+        app.session.notify(tl!("The message waits in the message box: set up an AI, then send it from there."), false);
         return;
     }
     if app.assistant.busy() {
@@ -1977,7 +2006,7 @@ pub fn pause_choice(cfg: &mut Config, after: Option<u32>) {
 
 /// Puts a message that isn't being sent into the input box: as the draft when the box is empty
 /// or already holds it, above newer typing otherwise. A message of pictures alone adds no line.
-fn to_box(state: &mut AssistantState, text: &str) {
+pub(crate) fn to_box(state: &mut AssistantState, text: &str) {
     let (text, draft) = (text.trim(), state.input.trim());
     if text.is_empty() || draft == text {
         return;
@@ -2044,8 +2073,8 @@ pub(crate) fn fold_provider(app: &mut RustGisApp, closed: bool) {
 /// takes), and drops what was read for the one before.
 pub fn choose_provider(app: &mut RustGisApp, cfg: &mut Config, id: &str, ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        app.assistant.login = None;
+    if app.assistant.login.take().is_some() {
+        app.session.notify(tl!("Sign-in cancelled."), false);
     }
     // Switching providers is also a focus change: save the previous key first.
     if app.assistant.unsaved {
@@ -2142,6 +2171,7 @@ pub(crate) fn choose_account(app: &mut RustGisApp, cfg: &mut Config, account: &c
             app.assistant.catalog.clear();
             app.assistant.models_slot = None;
             app.assistant.models_error = None;
+            app.assistant.login_error = None;
             if !cfg.key.is_empty() {
                 list_models(app, cfg, ctx);
             }
