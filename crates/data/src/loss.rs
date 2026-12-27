@@ -569,6 +569,12 @@ loss_codes! {
         "A number or time was rounded to what the format or the field holds.",
         "Keep the source file where finer values matter, or write to a format that holds them (times finer than the format keeps, numbers past a dBase field's precision, or whole numbers past 2^53 in a decimal field)."
     ),
+    ChangedDateType => (
+        "changed.date-type",
+        Changed,
+        "A date was changed to a date and time at midnight UTC, because the format it was sent in has no type for dates.",
+        "Use only the day of these values where the data is read, or make the field a date there.",
+    ),
     ChangedGridStep => (
         "changed.grid-step",
         Changed,

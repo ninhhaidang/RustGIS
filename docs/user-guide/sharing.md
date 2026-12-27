@@ -273,11 +273,53 @@ already written.
 
 ## Publishing to GeoLens
 
-**Publish › Share As › To GeoLens** publishes a feature layer to a [GeoLens](https://getgeolens.com)
+**Publish › Share As › Web Layer › To GeoLens…** (the arrow beside **Web Layer**, whose button
+still shares the layer as files) publishes a feature layer to a [GeoLens](https://getgeolens.com)
 server (publish contract 2, GeoLens 1.36 or later) as a dataset, and publishes it again to the
-same dataset after edits. It runs in the desktop app, the command line and Python; the browser
-can't write the file it uploads. The app's pane and ribbon button are still to come, so for now
-it runs as commands.
+same dataset after edits. It opens the **To GeoLens** pane, also in **View › Windows**. It runs in
+the desktop app, the command line and Python; the browser can't write the file it uploads.
+
+In the pane, choose the layer (the selected one to start with) and a saved GeoLens connection; none
+is chosen for you. Only feature layers can be published this way, so rasters and tables aren't in
+the list. When the connection has no API key, or GeoLens doesn't accept it, **Edit Connection…**
+opens its settings: enter the key there and save. **Analyze** lists what would be published: the
+features and how many the definition query leaves out, the query itself, the fields, the format, the
+coordinate system, the size against the server's limit, and each loss or warning with its code and
+what to do. **Save
+Project** keeps the dataset's key; then **Publish**. When the server warns, the pane stops and
+shows the first 20 warnings and how many more there are. **Accept and Publish** goes ahead despite
+all of them, for that one publish only, and lists every code it accepts; the pane says when that
+includes warnings it doesn't show. A publish can accept at most 64 different codes; with more, the
+pane doesn't offer it. The next publish is checked again. When publishing finishes, use **Copy
+Link** or **Open** to reach the dataset. Warnings from the server's import are listed there too;
+**Messages** also keeps the server's address and each warning's internal name. New datasets are
+private. Your organization's admins may still have access. Once the layer is published, **Publish
+as New** records a new key for it, leaving that dataset as it is. After the map is renamed, or the
+layer is removed and added again under the same name, the pane offers **Update Existing Dataset**,
+which runs Analyze for the earlier dataset so the next Publish updates it. It is offered only when
+one earlier item matches and no other layer could be the one published; after the layer itself is
+renamed, name the item in the command, as below. When a project's GeoLens items were published
+through a connection this computer doesn't have, the pane asks before its first request to that
+server, once per opened project. The pane's progress and **Cancel** are those of the export under
+way, also in the status bar; while the server imports the upload there is nothing to count, so the
+pane names that step instead. What it shows stays while the pane is closed. The sections below
+say what each step does, as commands.
+
+**Description** and **Tags** are optional; separate tags with commas. GeoLens takes up to 5000
+characters of description and 100 of each tag, and RustGIS sends at most 100 tags. Over a limit,
+nothing is published until you shorten the text, and the pane says so under the field. When a field
+is empty, RustGIS sends nothing for it and a republish keeps what the dataset already has. A typed
+description goes with every publish while the project is open. When GeoLens applies the publish, it
+replaces the dataset's, including one edited in GeoLens, with no warning. Tags are added to the
+dataset's own, so remove one in GeoLens. RustGIS doesn't save this text in the project. A repeated
+tag is sent once, and control characters are sent as spaces (line breaks in the description are
+kept), without a notice. In a command, give them as `"description"` and `"tags"`; tags are
+comma-separated text or a list, and a list entry that holds a comma is refused.
+
+A field's alias goes with every publish as the field's title in GeoLens and replaces the title it has
+there, including one edited in GeoLens, with no warning. A field without an alias keeps its title. An
+alias removed in RustGIS therefore stays in GeoLens until you change it there. GeoLens takes 500
+titles for a dataset; Analyze and Publish say how many aliases are left out past that.
 
 It needs a saved OGC API connection to the server's `/api` address (`https://gis.example.org/api`),
 its login an API key with the `publish` scope in the `X-Api-Key` header:
@@ -297,18 +339,17 @@ its login an API key with the `publish` scope in the `X-Api-Key` header:
    layer's item and its key in the saved project file, since the key is kept there: save it after
    Analyze, as a project closed without saving the key loses it, and the next publish would make a
    second dataset. Other changes not saved yet don't stop it. It exports and uploads the layer, sends the
-   publish manifest as a dry run, then publishes it and follows the server's import. A new dataset
-   is private; publishing again updates it and keeps its sharing. The shared item keeps the
-   dataset's id and page.
+   publish manifest for the server to check, then publishes it and follows the server's import. A
+   new dataset is private. Publishing again updates it and keeps its sharing settings. The shared
+   item keeps the dataset's id and page.
 
-Every publish also sets the dataset's status in GeoLens, as GeoLens's publish manifest requires
-one each time: the last of the server's statuses (such as `published`), or the first (`draft`)
-when the server asks for metadata before publishing. A status changed in GeoLens since the last
-publish is set back by the next one.
+RustGIS sends a dataset status on every publish, including updates. It uses the last of the
+server's statuses (such as `published`), or the first (`draft`) when the server asks for metadata
+before publishing. Republishing can overwrite a status changed in GeoLens.
 
-The dry run stops the publish at any warning, with nothing published, and says each warning's
-code. RustGIS asks the server to cancel the upload; one the server doesn't cancel stays until
-GeoLens removes it as unclaimed. Publish again with those codes accepted to go ahead:
+Any warning from the server's check stops the publish, with nothing published, and RustGIS says
+each warning's code. RustGIS asks the server to cancel the upload; one the server doesn't cancel
+stays until GeoLens removes it as unclaimed. Publish again with those codes accepted to go ahead:
 `{"layer":"parcels","connection":"GeoLens","accept":["A053"]}`. A key that belongs to someone
 else's dataset (`A050`) is refused: **Analyze** with `"asNew": true` records a new item with a new
 key, and a publish naming that item (`"item"`) makes a new dataset. While the earlier item is
@@ -329,7 +370,11 @@ Publish as new. After the map is renamed, the layer's next publish asks the same
 Renaming a layer doesn't rename its item, so the renamed layer's next Analyze would make a new
 dataset. Analyze says so and lists the items whose layer name no layer has now; name the old item
 (`"item"`) in Analyze once and it takes the layer's new name. Both commands refuse an item recorded
-for another layer still in the project, and Publish refuses an item that names another layer, so
+for another layer still in the project, also after that layer's map is renamed, or removed with a
+copy of it kept. If another map then has a layer with the same name and layer id, as a copy does,
+they can't tell which layer the item is for and refuse both: rename or remove the other layer, then
+name the item in Analyze. If a layer was renamed together with its map and another layer now has
+its old name, rename that one first too. Publish refuses an item that names another layer, so
 moving an item to a layer is always that Analyze step.
 
 A project keeps up to 1,000 shared items. When it is full, the oldest file share goes off the list
@@ -340,8 +385,23 @@ the dataset on the server. With no other item for the layer on that server, the 
 Analyze records a new item and key, and its publish makes a new dataset; with another (one
 published as new), publishes go to that item's dataset.
 
+When the server's answer to the final request is lost, unreadable or contradictory, or the
+connection is logged out before it comes, Publish says it is unconfirmed (`publish.unconfirmed`):
+check GeoLens before trying again. The item then counts as sent from this project. Save the project
+before copying it, so that the copy asks before updating that dataset. If the project was closed
+before the answer came, its item doesn't record that. A connection added or changed, or another
+project opened, while the server works doesn't turn a publish it accepted into a failure.
+
+FlatGeobuf has no date type, so a date field arrives as a date and time at midnight UTC. Analyze
+and Publish each name those fields in one notice
+([`changed.date-type`](loss-codes.md#changed.date-type)), which doesn't stop the publish. With
+`--strict`, run Analyze first: a [strict](../cli.md#strict-runs) Publish stops only after the
+dataset is on the server. `--allow changed.date-type` accepts the change. When the server takes no
+FlatGeobuf, RustGIS sends a GeoPackage, which keeps a date a date, and there is no notice.
+
 Errors RustGIS finds itself carry a code of its own, such as `publish.scope` or `publish.size`;
-codes such as `A053` come from GeoLens.
+codes such as `A053` come from GeoLens. A command that finds no API key for the connection, or whose
+key GeoLens doesn't accept, starts its error with `(publish.login)`.
 
 Cancel stops a publish before the server is told to publish it, and asks the server to cancel the
 upload; pressed just as RustGIS sends the request to publish, it can come too late, and the publish

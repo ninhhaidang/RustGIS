@@ -585,7 +585,7 @@ share.geodataService map? path?
 share.jobs
 share.linkChart relationship? path?
 share.locator layer? fields? path?
-share.publishGeoLens layer? connection item? update? accept?
+share.publishGeoLens layer? connection item? update? accept? description? tags?
 share.removeItem item
 share.replaceWebLayer item? layer?
 share.saveWebLinkChart item? relationship?

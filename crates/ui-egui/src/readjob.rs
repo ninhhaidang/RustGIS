@@ -3104,8 +3104,7 @@ mod tests {
 
         // These commands have no direct desktop route. An ID call can still hold the window
         // (#5705), even if a pane or dialog has a worker for the same command.
-        const EXCEPTIONS: &[(&str, &str)] =
-            &[("share.analyzeGeoLens", "Runs inline by ID (#5705)"), ("share.publishGeoLens", "Runs inline by ID (#5705)")];
+        const EXCEPTIONS: &[(&str, &str)] = &[];
 
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         let mut sites = Dataset::new("sites", GeometryType::Point, vec![Field::new("site", FieldType::Integer)]);

@@ -20,6 +20,8 @@ pub trait Probe: Send + Sync {
     fn begin(&self, total: u64);
     /// Counts `n` more items of the step done.
     fn advance(&self, n: u64);
+    /// Starts a step with nothing to count, such as waiting for a server's work, called `name`.
+    fn wait(&self, _name: &'static str) {}
 }
 
 thread_local! {
@@ -67,6 +69,11 @@ pub fn also_stop_when(stop: Arc<std::sync::atomic::AtomicBool>) -> Installed {
                 p.advance(n);
             }
         }
+        fn wait(&self, name: &'static str) {
+            if let Some(p) = &self.0 {
+                p.wait(name);
+            }
+        }
     }
     let before = CURRENT.with(|c| c.borrow().clone());
     install(Some(Arc::new(Either(before, stop))))
@@ -77,6 +84,16 @@ pub fn begin(total: usize) {
     CURRENT.with(|c| {
         if let Some(p) = c.borrow().as_ref() {
             p.begin(total as u64);
+        }
+    });
+}
+
+/// Starts a step with nothing to count, called `name` for the user (in English): the count before
+/// it is over.
+pub fn wait(name: &'static str) {
+    CURRENT.with(|c| {
+        if let Some(p) = c.borrow().as_ref() {
+            p.wait(name);
         }
     });
 }

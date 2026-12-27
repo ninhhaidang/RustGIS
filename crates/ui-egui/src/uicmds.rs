@@ -75,6 +75,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::listed("ui.layout.window", "Layout Window", "Publish › Export"),
     UiCommand::listed("ui.pane.directions", "Directions", "Home › Navigate"),
     UiCommand::listed("ui.pane.bookmarks", "Bookmarks Pane", "Home › Navigate › Bookmarks"),
+    UiCommand { web: false, ..UiCommand::listed("ui.pane.geolens", "To GeoLens", "Publish › Share As › Web Layer") },
     UiCommand::listed("ui.theme", "Toggle Dark Mode", "Settings › Theme"),
     UiCommand::listed("ui.themeFile", "Follow the System", "Settings › Theme"),
     UiCommand { web: false, ..UiCommand::listed("ui.themeLoad", "Load a Theme from File…", "Settings › Theme") },

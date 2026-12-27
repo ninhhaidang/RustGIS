@@ -658,7 +658,7 @@ fn secret_name(key: &str) -> bool {
 /// Whether the name is an HTTP credential header: its value is always a scheme and a credential
 /// (or, for cookies, a list of them), however many words it holds.
 fn credential_header(key: &str) -> bool {
-    ["authorization", "proxyauthorization", "wwwauthenticate", "proxyauthenticate", "cookie", "setcookie"]
+    ["authorization", "proxyauthorization", "wwwauthenticate", "proxyauthenticate", "cookie", "setcookie", "xapikey"]
         .iter()
         .any(|name| key_is(key, name))
 }
@@ -1330,6 +1330,16 @@ mod tests {
         assert_eq!(redact("https://host/data?sig=abc: HTTP 503"), "https://host/data[query and the rest omitted]");
         let connection = redact("Server=localhost;User ID=alice;Password='hidden;more'");
         assert!(!connection.contains("alice") && !connection.contains("hidden"), "{connection}");
+    }
+
+    #[test]
+    fn a_key_header_in_a_sentence_loses_its_whole_value() {
+        for input in ["The server said X-Api-Key: hidden and more hidden", "refused, x-api-key : hidden (try again)"] {
+            let shown = redact(input);
+            assert!(!shown.contains("hidden") && shown.contains(REDACTED), "{shown}");
+        }
+        let help = "Send the key in the X-Api-Key header, then try again";
+        assert_eq!(redact(help), help);
     }
 
     /// `<Null>` is a tag to the redactor wherever it is, quoted or in a notice's words, so what

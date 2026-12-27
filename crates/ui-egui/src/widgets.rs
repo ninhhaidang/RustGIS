@@ -732,6 +732,54 @@ fn small_drawn(
     resp
 }
 
+/// A small ribbon button with a fixed primary command and an alternatives menu behind an arrow
+/// beside it, as [`big_split_menu`] is for a large one: the label and descriptions are translated
+/// here, `menu_label` names the arrow for assistive technology, and both parts are keyboard
+/// focusable. Returns the primary and arrow responses, in that order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn small_split_menu(
+    ui: &mut Ui,
+    app: &mut RustGisApp,
+    icon: &str,
+    label: &str,
+    desc: &str,
+    id: &str,
+    params: Value,
+    menu_label: &str,
+    menu_desc: &str,
+    menu: impl FnOnce(&mut Ui, &mut RustGisApp),
+) -> (Response, Response) {
+    let (menu_label, menu_desc) = (tl!(menu_label), tl!(menu_desc));
+    let t = Tokens::get(ui.ctx());
+    let on = enabled(app, id);
+    let why = if on { None } else { why_disabled(app, id) };
+    let (primary, arrow) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let primary = small_drawn(ui, app, icon, label, desc, id, &params, false, on, why);
+            let arrow = ui.allocate_exact_size(vec2(16.0, 22.0), Sense::click()).1;
+            (primary, arrow)
+        })
+        .inner;
+    arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), menu_label));
+    let popup_id = egui::Popup::default_response_id(&arrow);
+    bg(ui, arrow.rect, &arrow, egui::Popup::is_id_open(ui.ctx(), popup_id), &t);
+    let x = arrow.rect.min.x;
+    ui.painter().line_segment([pos2(x, arrow.rect.min.y + 4.0), pos2(x, arrow.rect.max.y - 4.0)], Stroke::new(1.0, t.border));
+    caret(ui.painter(), arrow.rect.center(), if ui.is_enabled() { t.text } else { t.text_disabled });
+    for resp in [&primary, &arrow] {
+        if resp.has_focus() {
+            ui.painter().rect_stroke(resp.rect, CornerRadius::same(6), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+        }
+    }
+    let arrow = tooltip(app, arrow, menu_label, menu_desc, "ui.menu", &Value::Null);
+    if primary.clicked() && on {
+        let _ = app.run_by_user(id, params);
+    }
+    show_menu(&arrow, egui::PopupCloseBehavior::CloseOnClick, |ui| menu(ui, app));
+    (primary, arrow)
+}
+
 /// A large button that opens a menu.
 pub fn big_menu(ui: &mut Ui, app: &mut RustGisApp, icon: &str, label: &str, desc: &str, menu: impl FnOnce(&mut Ui, &mut RustGisApp)) {
     let resp = big(ui, app, icon, label, desc, "ui.menu", Value::Null, false, true);

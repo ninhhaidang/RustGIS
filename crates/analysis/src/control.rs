@@ -10,8 +10,8 @@
 //! that wait on a tool with no way to stop it (a script, the assistant, the web app).
 
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A running tool's cancel flag and progress, shared between the tool and whoever runs it.
 #[derive(Debug, Default)]
@@ -19,6 +19,8 @@ pub struct Control {
     cancel: AtomicBool,
     done: AtomicU64,
     total: AtomicU64,
+    /// What the current step waits for, when it has nothing to count.
+    waiting: Mutex<Option<&'static str>>,
     /// Someone can stop the run while it goes ([`Control::stoppable`]).
     stoppable: bool,
     /// Cancelled as soon as its run starts ([`Control::cancelled_once_started`]).
@@ -105,6 +107,20 @@ impl Control {
         let total = self.total.load(Ordering::Relaxed);
         (total > 0).then(|| (self.done.load(Ordering::Relaxed).min(total), total))
     }
+
+    /// What the tool's current step waits for, in English, when it is one that doesn't count.
+    pub fn waiting(&self) -> Option<&'static str> {
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a step: one of `total` items, or one that waits.
+    fn start_step(&self, total: u64, waiting: Option<&'static str>) {
+        if self.counting() {
+            self.done.store(0, Ordering::Relaxed);
+            self.total.store(total, Ordering::Relaxed);
+            *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = waiting;
+        }
+    }
 }
 
 /// The same flag and count reach the data crate's writers (an export run under the control):
@@ -114,15 +130,15 @@ impl rustgis_data::progress::Probe for Control {
         self.looked_at()
     }
     fn begin(&self, total: u64) {
-        if self.counting() {
-            self.done.store(0, Ordering::Relaxed);
-            self.total.store(total, Ordering::Relaxed);
-        }
+        self.start_step(total, None);
     }
     fn advance(&self, n: u64) {
         if self.counting() {
             self.done.fetch_add(n, Ordering::Relaxed);
         }
+    }
+    fn wait(&self, name: &'static str) {
+        self.start_step(0, Some(name));
     }
 }
 
@@ -174,6 +190,11 @@ impl rustgis_data::progress::Probe for Progress {
     fn advance(&self, n: u64) {
         if let Some(control) = &self.control {
             rustgis_data::progress::Probe::advance(control.as_ref(), n);
+        }
+    }
+    fn wait(&self, name: &'static str) {
+        if let Some(control) = &self.control {
+            rustgis_data::progress::Probe::wait(control.as_ref(), name);
         }
     }
 }
@@ -277,8 +298,7 @@ pub(crate) fn check() -> Result<(), Cancelled> {
 pub(crate) fn begin(total: usize) {
     CURRENT.with(|c| {
         if let Some(c) = c.borrow().as_ref().filter(|c| c.counting()) {
-            c.done.store(0, Ordering::Relaxed);
-            c.total.store(total as u64, Ordering::Relaxed);
+            c.start_step(total as u64, None);
         }
     });
 }
@@ -315,6 +335,28 @@ pub(crate) fn advance(n: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step that waits has a name and no count, through the writers' probe too; the next counted
+    /// step takes its place.
+    #[test]
+    fn a_step_that_waits_has_a_name_instead_of_a_count() {
+        use rustgis_data::progress;
+        use std::sync::atomic::AtomicBool;
+        let control = Control::new();
+        let _probe = install_progress(Some(control.clone()));
+        progress::begin(4);
+        progress::step(3).unwrap();
+        assert_eq!((control.progress(), control.waiting()), (Some((3, 4)), None));
+        progress::without_counting(|| progress::wait("Not this one"));
+        assert_eq!((control.progress(), control.waiting()), (Some((3, 4)), None));
+        {
+            let _stop = progress::also_stop_when(Arc::new(AtomicBool::new(false)));
+            progress::wait("The server works");
+        }
+        assert_eq!((control.progress(), control.waiting()), (None, Some("The server works")));
+        progress::begin(2);
+        assert_eq!((control.progress(), control.waiting()), (Some((0, 2)), None));
+    }
 
     /// A control cancelled once its run starts passes the check before the work, is cancelled for
     /// the work's own looks, and counts them: work that looks stops, work that doesn't is seen.

@@ -17,6 +17,9 @@ const POINTS: &str = r#"{"type":"FeatureCollection","features":[
 {"type":"Feature","properties":{"n":1,"name":"a"},"geometry":{"type":"Point","coordinates":[1,1]}},
 {"type":"Feature","properties":{"n":2,"name":"b"},"geometry":{"type":"Point","coordinates":[2,2]}}]}"#;
 
+/// A manifest to publish, not only to check.
+const APPLIED: &str = "applied";
+
 /// A request the stand-in was sent.
 #[derive(Clone, Debug)]
 struct Asked {
@@ -56,6 +59,10 @@ struct Behaviour {
     apply_errors: bool,
     /// How many warnings without a message or kind a completed job lists.
     untold_job_warnings: usize,
+    /// Take no FlatGeobuf, only GeoPackages.
+    only_gpkg: bool,
+    /// Answer requests to this path (or `APPLIED`) with this status and this body.
+    instead: Option<(&'static str, u16, Value)>,
 }
 
 #[derive(Default)]
@@ -94,6 +101,8 @@ impl GeoLens {
             errors: 0,
             apply_errors: false,
             untold_job_warnings: 0,
+            only_gpkg: false,
+            instead: None,
         }));
         let (st, be) = (state.clone(), behaviour.clone());
         std::thread::spawn(move || {
@@ -159,14 +168,19 @@ fn read(stream: &mut std::net::TcpStream) -> Option<Asked> {
 
 fn answer(asked: &Asked, st: &mut State, be: &Behaviour) -> (u16, String) {
     if asked.key.as_deref() != Some(KEY) {
-        return (401, json!({"detail": "Not authenticated"}).to_string());
+        return (401, json!({"type": "about:blank", "title": "Unauthorized", "status": 401, "detail": "Not authenticated"}).to_string());
+    }
+    if let Some((_, status, body)) = be.instead.as_ref().filter(|(path, ..)| {
+        *path == asked.path || (*path == APPLIED && asked.path.ends_with("/manifest/apply") && asked.json()["dry_run"] == false)
+    }) {
+        return (*status, body.to_string());
     }
     let job = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
     match (asked.method.as_str(), asked.path.as_str()) {
         ("GET", "/api/capabilities/") => {
             let caps = json!({
                 "publish_contract": be.contract,
-                "upload": {"max_file_size_bytes": 1 << 20, "allowed_extensions": [".fgb", ".gpkg", ".zip"], "presigned": false},
+                "upload": {"max_file_size_bytes": 1 << 20, "allowed_extensions": if be.only_gpkg { vec![".gpkg"] } else { vec![".fgb", ".gpkg", ".zip"] }, "presigned": false},
                 "status_order": ["draft", "ready", "internal", "published"],
                 "flags": {"require_metadata_for_publish": false},
                 "me": {"username": "publisher", "permissions": ["read", "upload"], "key": {"scope": "publish", "expires_at": null}},
@@ -391,6 +405,28 @@ fn geolens_publish_stops_at_a_warning_and_goes_ahead_with_it_accepted() {
     assert_eq!(published["status"], "created", "{published}");
     assert_eq!(server.applied().len(), 1);
     assert!(s.run("share.publishGeoLens", &json!({"layer": "pontos", "connection": c, "accept": "A053"})).is_err());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_refuses_too_long_a_description_or_tags_before_any_request() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("limits");
+    let (mut s, c) = session(&server, &d);
+    s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("l.rgis")})).unwrap();
+    server.forget();
+    let many: Vec<String> = (0..101).map(|n| n.to_string()).collect();
+    for (name, value, limit) in
+        [("description", json!("x".repeat(5001)), "5000"), ("tags", json!(["x".repeat(101)]), "100"), ("tags", json!(many), "100")]
+    {
+        let mut p = json!({"layer": "pontos", "connection": c});
+        p[name] = value;
+        let error = s.run("share.publishGeoLens", &p).unwrap_err();
+        assert!(error.contains(&format!("is {limit}.")), "{error}");
+    }
+    assert!(server.paths().is_empty(), "{:?}", server.paths());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -720,6 +756,250 @@ fn geolens_publish_tells_same_named_layers_apart_by_their_items() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn geolens_publish_refuses_an_opened_copy_with_the_same_map_name_and_layer_id() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("same-map-name");
+    let (mut s, c) = session(&server, &d);
+    let path = d.0.join("maps.rgis");
+    let id = s.map().layer_by_name("pontos").unwrap().id;
+    let params = json!({"connection": c, "layer": id});
+    let first = s.run("share.analyzeGeoLens", &params).unwrap();
+    s.run("project.save", &json!({"path": path})).unwrap();
+    let named = json!({"connection": c, "layer": id, "item": first["item"]});
+    s.run("share.publishGeoLens", &named).unwrap();
+    s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+    s.run("layer.definitionQuery", &json!({"layer": id, "where": "n = 2"})).unwrap();
+    s.run("project.save", &Value::Null).unwrap();
+
+    // Duplicate Map picks distinct names, but an existing project can supply both under one name.
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["maps"][1]["name"] = file["maps"][0]["name"].clone();
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    s.run("project.open", &json!({"path": path})).unwrap();
+    assert_eq!(s.map().name, s.project.maps[0].name);
+    assert_eq!(s.project.maps[0].layer(id).unwrap().definition_query, None);
+    assert_eq!(s.map().layer(id).unwrap().definition_query.as_deref(), Some("n = 2"));
+
+    // The pane supplies the item id automatically when its saved map and layer id match.
+    server.forget();
+    let kept = geolens_items(&s);
+    for command in ["share.publishGeoLens", "share.analyzeGeoLens"] {
+        for p in [&named, &params] {
+            let error = s.run(command, p).unwrap_err();
+            assert!(error.contains("distinct names"), "{command}: {error}");
+        }
+    }
+    assert!(server.asked().is_empty());
+    assert_eq!(geolens_items(&s), kept);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_refuses_a_layer_id_reused_in_an_empty_map_with_the_same_name() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("reused-map-layer");
+    let (mut s, c) = session(&server, &d);
+    let name = s.map().name.clone();
+    let original = s.map().instance_id();
+    let id = s.map().layer_by_name("pontos").unwrap().id;
+    let params = json!({"connection": c, "layer": id});
+    let first = s.run("share.analyzeGeoLens", &params).unwrap();
+    let named = json!({"connection": c, "layer": id, "item": first["item"]});
+    s.run("project.save", &json!({"path": d.0.join("maps.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &named).unwrap();
+    let kept = geolens_items(&s);
+    server.forget();
+
+    s.project.maps.insert(0, rustgis_map::Map::new(name.clone()));
+    s.project.active_map += 1;
+    assert_eq!(s.map().instance_id(), original);
+    let error = s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": id, "asNew": true})).unwrap_err();
+    assert!(error.contains("distinct names"), "{error}");
+    assert!(server.asked().is_empty());
+    assert_eq!(geolens_items(&s), kept);
+
+    // The two maps never contain this id at the same time.
+    s.run("layer.remove", &json!({"layer": id})).unwrap();
+    assert!(s.map().layer(id).is_none());
+    s.run("map.activate", &json!({"name": name})).unwrap();
+    assert_ne!(s.map().instance_id(), original);
+    let added = s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+    assert_eq!(added["layer"], id);
+    s.run("layer.definitionQuery", &json!({"layer": id, "where": "n = 2"})).unwrap();
+    for p in [&named, &params] {
+        let error = s.run("share.publishGeoLens", p).unwrap_err();
+        assert!(error.contains("distinct names"), "{error}");
+    }
+    assert!(server.asked().is_empty());
+    assert_eq!(geolens_items(&s), kept);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_analyze_refuses_an_owner_hidden_behind_an_empty_map_of_the_same_name() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("owner-after-empty-map");
+    let (mut s, c) = session(&server, &d);
+    let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    let empty = rustgis_map::Map::new(s.map().name.clone());
+    s.project.maps.insert(0, empty);
+    s.project.active_map += 1;
+    s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+    server.forget();
+    let error = s.run("share.analyzeGeoLens", &named).unwrap_err();
+    assert!(error.contains("distinct names"), "{error}");
+    assert!(server.asked().is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_requires_analyze_after_a_copy_takes_the_old_map_name() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("renamed-map");
+    let (mut s, c) = session(&server, &d);
+    let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("map.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &json!({"connection": c})).unwrap();
+    let params = json!({"connection": c, "layer": "pontos"});
+    s.run("map.rename", &json!({"name": "Original"})).unwrap();
+    assert!(s.run("share.publishGeoLens", &params).unwrap_err().contains("recorded for another layer"));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.run("share.publishGeoLens", &params).unwrap()["status"], "updated");
+    s.run("edit.redo", &Value::Null).unwrap();
+    s.run("map.duplicate", &json!({"name": "Map"})).unwrap();
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    server.forget();
+    assert!(s.run("share.publishGeoLens", &named).unwrap_err().contains("share.analyzeGeoLens"));
+    s.run("map.remove", &json!({"name": "Original"})).unwrap();
+    for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+        let error = s.run(command, &params).unwrap_err();
+        assert!(error.contains("recorded for another layer"), "{command}: {error}");
+    }
+    assert!(server.asked().is_empty());
+    s.run("edit.undo", &Value::Null).unwrap();
+    // The copy's layer has the same name and id, so neither takes the item until one is renamed.
+    for map in ["Original", "Map"] {
+        s.run("map.activate", &json!({"name": map})).unwrap();
+        assert!(s.run("share.analyzeGeoLens", &named).unwrap_err().contains("matches two layers named pontos"), "{map}");
+    }
+    s.run("layer.rename", &json!({"layer": "pontos", "name": "copied"})).unwrap();
+    s.run("map.activate", &json!({"name": "Original"})).unwrap();
+    assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
+    s.run("map.activate", &json!({"name": "Map"})).unwrap();
+    s.run("layer.rename", &json!({"layer": "copied", "name": "pontos"})).unwrap();
+    server.forget();
+    for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+        let error = s.run(command, &named).unwrap_err();
+        assert!(error.contains("a layer still in the project"), "{command}: {error}");
+    }
+    assert!(server.asked().is_empty());
+    s.run("map.activate", &json!({"name": "Original"})).unwrap();
+    let again = s.run("share.publishGeoLens", &named).unwrap();
+    assert_eq!(again["datasetId"], "dataset-1");
+    assert_eq!(server.applied()[0]["datasets"][0]["key"], first["datasetKey"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_keeps_a_newer_item_across_map_rename_undo_redo_and_rollback() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-history");
+    let (mut s, c) = session(&server, &d);
+    s.run("map.rename", &json!({"name": "Original"})).unwrap();
+    let params = json!({"connection": c, "layer": "pontos"});
+    let first = s.run("share.analyzeGeoLens", &params).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("history.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &params).unwrap();
+    s.run("edit.undo", &Value::Null).unwrap();
+    let remote = geolens_items(&s)[0].remote.clone().unwrap();
+    assert_eq!(remote.dataset_id.as_deref(), Some("dataset-1"));
+    assert_eq!(first["datasetKey"], remote.dataset_key);
+    assert!(s.run("share.publishGeoLens", &params).unwrap_err().contains("recorded for another layer"));
+    s.run("edit.redo", &Value::Null).unwrap();
+    assert_eq!(s.run("share.publishGeoLens", &params).unwrap()["status"], "updated");
+    let failed = s.guarded("Task", true, |s| {
+        s.run("map.rename", &json!({"name": "Temporary"}))?;
+        Err("a later step failed".into())
+    });
+    assert_eq!(failed.unwrap_err(), "a later step failed");
+    assert_eq!(s.map().name, "Original");
+    assert_eq!(s.run("share.publishGeoLens", &params).unwrap()["status"], "updated");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_requires_an_explicit_item_after_a_removed_maps_name_is_reused() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("removed-map");
+    let (mut s, c) = session(&server, &d);
+    let params = json!({"connection": c, "layer": "pontos"});
+    let first = s.run("share.analyzeGeoLens", &params).unwrap();
+    let project = d.0.join("removed.rgis");
+    s.run("project.save", &json!({"path": project})).unwrap();
+    s.run("share.publishGeoLens", &params).unwrap();
+    s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+    server.forget();
+    s.run("map.remove", &json!({"name": "Map"})).unwrap();
+    s.run("map.rename", &json!({"name": "Map"})).unwrap();
+    assert!(s.run("share.publishGeoLens", &params).unwrap_err().contains("recorded for another layer"));
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.run("edit.undo", &Value::Null).unwrap();
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    assert!(s.run("share.publishGeoLens", &named).unwrap_err().contains("a layer still in the project"));
+    s.run("edit.redo", &Value::Null).unwrap();
+    s.run("edit.redo", &Value::Null).unwrap();
+    s.run("project.save", &Value::Null).unwrap();
+    s.run("project.open", &json!({"path": project})).unwrap();
+    for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+        let error = s.run(command, &params).unwrap_err();
+        assert!(error.contains("recorded for another layer"), "{command}: {error}");
+    }
+    assert!(server.asked().is_empty());
+    let recovered = s.run("share.analyzeGeoLens", &named).unwrap();
+    assert_eq!(recovered["datasetKey"], first["datasetKey"]);
+    assert_eq!(s.run("share.publishGeoLens", &params).unwrap()["datasetId"], "dataset-1");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_offline_removal_requires_analyze_after_deletion_or_rename() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("offline-map");
+    let (mut s, c) = session(&server, &d);
+    let area = json!({"name": "Field"});
+    s.run("offline.download", &json!({"name": "Field", "extent": [0, 0, 3, 3]})).unwrap();
+    s.run("offline.open", &area).unwrap();
+    let offline = s.map().name.clone();
+    let params = json!({"connection": c, "layer": "pontos"});
+    let first = s.run("share.analyzeGeoLens", &params).unwrap();
+    server.forget();
+    s.run("offline.remove", &area).unwrap();
+    s.run("map.rename", &json!({"name": offline})).unwrap();
+    let error = s.run("share.analyzeGeoLens", &params).unwrap_err();
+    assert!(error.contains("recorded for another layer"), "{error}");
+    assert!(server.asked().is_empty());
+
+    // If the original has gone, removing the area keeps the offline map under a new name.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.run("map.remove", &json!({"name": "Map"})).unwrap();
+    s.run("offline.remove", &area).unwrap();
+    assert_eq!(s.map().name, "Field (kept)");
+    assert!(s.run("share.analyzeGeoLens", &params).unwrap_err().contains("recorded for another layer"));
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn geolens_publish_finds_a_renamed_layers_item_when_named() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
@@ -749,6 +1029,32 @@ fn geolens_publish_finds_a_renamed_layers_item_when_named() {
     assert_eq!(geolens_items(&s).len(), 1);
     let again = s.run("share.publishGeoLens", &json!({"connection": c, "layer": "spots"})).unwrap();
     assert_eq!(again["datasetId"], "dataset-1", "{again}");
+}
+
+/// A rename leaves the item its old name until Analyze names the item for the layer again. When
+/// both happen while a publish runs, its end keeps the new name.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_keeps_the_name_analyze_gave_its_item_meanwhile() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("renamed-meanwhile");
+    let (mut s, c) = session(&server, &d);
+    let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+    let names = |s: &Session| -> Vec<(String, String)> { geolens_items(s).into_iter().map(|i| (i.source, i.name)).collect() };
+    let run = export_start(&mut s, "share.publishGeoLens", &json!({"connection": c})).unwrap();
+    let started = run.started();
+    let done = run.run(&Control::new());
+    s.run("layer.rename", &json!({"layer": "pontos", "name": "points"})).unwrap();
+    assert_eq!(names(&s), [("pontos".to_string(), "pontos".to_string())]);
+    s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "points", "item": first["item"]})).unwrap();
+    export_land(&mut s, started, done).unwrap();
+    assert_eq!(names(&s), [("points".to_string(), "points".to_string())]);
+    let again = s.run("share.publishGeoLens", &json!({"connection": c, "layer": "points"})).unwrap();
+    assert_eq!((again["status"].as_str(), again["datasetId"].as_str()), (Some("updated"), Some("dataset-1")), "{again}");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -884,6 +1190,147 @@ fn geolens_publish_refuses_as_new_and_another_layers_item() {
     assert!(server.asked().is_empty(), "nothing is sent");
 }
 
+/// A layer whose map was renamed, or that lives on in a copy of a removed map, still has its dataset:
+/// another layer can't take the item, however it is named.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_refuses_another_layers_item_after_its_map_is_renamed_or_removed() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for removed in [false, true] {
+        let server = GeoLens::new();
+        let d = dir("detached-item");
+        let (mut s, c) = session(&server, &d);
+        let owner = s.map().layer_by_name("pontos").unwrap().id;
+        let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+        s.run("project.save", &json!({"path": d.0.join("d.rgis")})).unwrap();
+        s.run("share.publishGeoLens", &json!({"connection": c})).unwrap();
+        let added = s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+        s.run("layer.rename", &json!({"layer": added["layer"], "name": "Roads"})).unwrap();
+        if removed {
+            s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+            s.run("map.remove", &json!({"name": "Map"})).unwrap();
+        } else {
+            s.run("map.rename", &json!({"name": "Copy"})).unwrap();
+        }
+        // A layer of the same name in another map isn't the one published either.
+        s.run("map.new", &json!({"name": "Other"})).unwrap();
+        s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+        s.run("layer.rename", &json!({"layer": "pontos", "name": "first"})).unwrap();
+        let namesake = s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap()["layer"].clone();
+        assert_ne!(namesake, owner);
+        server.forget();
+        let detached = geolens_items(&s)[0].remote.clone().unwrap().map;
+        // A project saved before this check can name a map that is gone.
+        for map in [detached.as_str(), "Gone"] {
+            s.project.shared[0].remote.as_mut().unwrap().map = map.to_string();
+            let kept = geolens_items(&s);
+            for (at, layer) in [("Copy", json!("Roads")), ("Other", namesake.clone()), ("Other", json!("first"))] {
+                s.run("map.activate", &json!({"name": at})).unwrap();
+                let id = s.layer_id(&json!({"layer": layer})).unwrap();
+                assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, id), None, "{at} {layer}");
+                for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+                    let error = s.run(command, &json!({"connection": c, "layer": layer, "item": first["item"]})).unwrap_err();
+                    let whose = if layer == namesake { "matches two layers named pontos" } else { "is pontos's" };
+                    assert!(
+                        error.contains(&format!("shared item 1 {whose}")) && error.contains("a layer still in the project (map Copy)"),
+                        "{command} {at} {layer}: {error}"
+                    );
+                    assert!(error.contains("\"asNew\": true"), "{error}");
+                }
+            }
+            assert_eq!(geolens_items(&s), kept);
+        }
+        assert!(server.asked().is_empty(), "nothing is sent");
+        // The layer itself takes its item back.
+        s.run("map.activate", &json!({"name": "Copy"})).unwrap();
+        assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, owner), Some(1));
+        let again = s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos", "item": first["item"]})).unwrap();
+        assert_eq!(again["datasetKey"], first["datasetKey"]);
+    }
+}
+
+/// Layer ids are per map: a layer of another file with the item's name and layer id isn't its layer.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_refuses_an_item_two_layers_of_one_name_and_id_could_have() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("same-name-and-id");
+    let (mut s, c) = session(&server, &d);
+    let id = s.map().layer_by_name("pontos").unwrap().id;
+    let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("s.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &json!({"connection": c})).unwrap();
+    s.run("map.rename", &json!({"name": "Plan"})).unwrap();
+    s.run("map.new", &json!({"name": "Other"})).unwrap();
+    s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+    assert_eq!(s.map().layer_by_name("pontos").unwrap().id, id);
+    server.forget();
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    // As the rename leaves it, and as an older RustGIS saved it.
+    for map in ["", "Map"] {
+        s.project.shared[0].remote.as_mut().unwrap().map = map.to_string();
+        let kept = geolens_items(&s);
+        for (at, other) in [("Other", "Plan"), ("Plan", "Other")] {
+            s.run("map.activate", &json!({"name": at})).unwrap();
+            assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, id), None, "{at}");
+            for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+                let error = s.run(command, &named).unwrap_err();
+                assert!(
+                    error.contains(&format!(
+                        "two layers named pontos: this one (map {at}) and a layer still in the project (map {other}). Rename or remove"
+                    )),
+                    "{command} {at}: {error}"
+                );
+            }
+        }
+        assert_eq!(geolens_items(&s), kept);
+    }
+    assert!(server.asked().is_empty(), "nothing is sent");
+    s.run("map.activate", &json!({"name": "Other"})).unwrap();
+    s.run("layer.rename", &json!({"layer": "pontos", "name": "others"})).unwrap();
+    s.run("map.activate", &json!({"name": "Plan"})).unwrap();
+    assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, id), Some(1));
+    assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
+}
+
+/// FlatGeobuf has no date type: Analyze and Publish each say once which fields change, as a loss.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_names_the_date_fields_flatgeobuf_changes() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("dates");
+    let (mut s, c) = session(&server, &d);
+    let code = rustgis_data::loss::LossCode::ChangedDateType;
+    let said = |s: &mut Session, command: &str, layer: &str| -> Vec<String> {
+        let mark = s.notice_mark();
+        s.run(command, &json!({"connection": c, "layer": layer})).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(code)).map(|n| n.text.clone()).collect()
+    };
+    let (analyze, publish) = ("share.analyzeGeoLens", "share.publishGeoLens");
+    assert_eq!(said(&mut s, analyze, "pontos"), Vec::<String>::new());
+    let dated = d.0.join("dated.geojson");
+    std::fs::write(
+        &dated,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"built":"2026-03-05","seen":"2026-03-05T10:00:00","closed":"2026-04-01"},"geometry":{"type":"Point","coordinates":[1,1]}}]}"#,
+    )
+    .unwrap();
+    s.run("layer.addData", &json!({"path": dated})).unwrap();
+    // GeoJSON has no dates, so its text is made some.
+    for f in &mut s.map_mut().layers.iter_mut().find(|l| l.name == "dated").unwrap().dataset.fields {
+        f.ty = if f.name == "seen" { rustgis_data::FieldType::DateTime } else { rustgis_data::FieldType::Date };
+    }
+    let changed = ["dated: 2 date fields arrive as a date and time at midnight UTC, as FlatGeobuf has no date type: 'built', 'closed'"];
+    assert_eq!(said(&mut s, analyze, "dated"), changed);
+    s.run("project.save", &json!({"path": d.0.join("dates.rgis")})).unwrap();
+    assert_eq!(said(&mut s, publish, "dated"), changed);
+    assert_eq!(server.applied().len(), 1);
+    server.behaviour.lock().unwrap().only_gpkg = true;
+    assert_eq!(said(&mut s, analyze, "dated"), Vec::<String>::new(), "a GeoPackage keeps dates");
+    assert_eq!(said(&mut s, publish, "dated"), Vec::<String>::new());
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn geolens_publish_follows_a_job_until_it_ends() {
@@ -945,9 +1392,11 @@ fn geolens_publish_says_a_warning_without_a_code_cant_be_accepted() {
     let (mut s, c) = session(&server, &d);
     s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
     s.run("project.save", &json!({"path": d.0.join("w.rgis")})).unwrap();
-    server.behaviour.lock().unwrap().warnings = vec![""];
-    let error = s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err();
-    assert!(error.contains("A warning without a code can't be accepted") && !error.contains("\"accept\": []"), "{error}");
+    for code in ["", "B001"] {
+        server.behaviour.lock().unwrap().warnings = vec!["A053", code];
+        let error = s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err();
+        assert!(error.contains("A warning without a code such as A053 can't be accepted") && !error.contains("\"accept\": ["), "{error}");
+    }
     assert!(server.applied().is_empty());
 }
 
@@ -967,6 +1416,112 @@ fn geolens_publish_refuses_a_layer_whose_definition_query_cant_be_read() {
         assert!(error.contains("pontos: its definition query can't be read"), "{command}: {error}");
     }
     assert!(!server.paths().iter().any(|p| p.contains("/ingest/")), "nothing is uploaded: {:?}", server.paths());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_analyze_refuses_a_renamed_or_removed_target_at_delivery() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    for (change, args) in [
+        ("map.rename", json!({"name": "Changed"})),
+        ("map.remove", json!({"name": "Map"})),
+        ("layer.rename", json!({"layer": "pontos", "name": "Changed"})),
+        ("layer.remove", json!({"layer": "pontos"})),
+    ] {
+        let d = dir(change);
+        let (mut s, c) = session(&server, &d);
+        let params = json!({"connection": c, "layer": "pontos"});
+        s.run("share.analyzeGeoLens", &params).unwrap();
+        let run = export_start(&mut s, "share.analyzeGeoLens", &params).unwrap();
+        let started = run.started();
+        let done = run.run(&Control::new());
+        if change == "map.remove" {
+            s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+        }
+        s.run(change, &args).unwrap();
+        if change == "map.remove" {
+            s.run("map.rename", &json!({"name": "Map"})).unwrap();
+        }
+        let kept = geolens_items(&s);
+        let error = export_land(&mut s, started, done).unwrap_err();
+        assert!(error.contains("share.analyzeGeoLens again"), "{change}: {error}");
+        assert_eq!(geolens_items(&s), kept, "{change}");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_analyze_cannot_take_an_item_whose_owner_undo_restored() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("restored-owner");
+    let (mut s, c) = session(&server, &d);
+    let params = json!({"connection": c, "layer": "pontos"});
+    let first = s.run("share.analyzeGeoLens", &params).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("owner.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &params).unwrap();
+    let published = geolens_items(&s);
+    s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+    s.run("map.remove", &json!({"name": "Map"})).unwrap();
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    let run = export_start(&mut s, "share.analyzeGeoLens", &named).unwrap();
+    let started = run.started();
+    let done = run.run(&Control::new());
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.map().name, "Copy");
+    assert_eq!(geolens_items(&s), published);
+    server.forget();
+    let error = export_land(&mut s, started, done).unwrap_err();
+    assert!(error.contains("a layer still in the project"), "{error}");
+    assert_eq!(geolens_items(&s), published);
+    assert!(s.run("share.publishGeoLens", &named).unwrap_err().contains("a layer still in the project"));
+    assert!(server.asked().is_empty());
+    s.run("map.activate", &json!({"name": "Map"})).unwrap();
+    assert_eq!(s.run("share.publishGeoLens", &named).unwrap()["datasetId"], "dataset-1");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_analyze_cannot_record_a_key_if_the_target_becomes_ambiguous() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("ambiguous-while-analyzing");
+    let (mut s, c) = session(&server, &d);
+    let run = export_start(&mut s, "share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    let started = run.started();
+    let done = run.run(&Control::new());
+    let original = s.map().name.clone();
+    s.project.maps.push(rustgis_map::Map::new(original));
+    let error = export_land(&mut s, started, done).unwrap_err();
+    assert!(error.contains("distinct names"), "{error}");
+    assert!(geolens_items(&s).is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_analyze_records_the_original_map_after_a_switch_to_its_copy() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-switch");
+    let (mut s, c) = session(&server, &d);
+    let run = export_start(&mut s, "share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    let started = run.started();
+    let done = run.run(&Control::new());
+    s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+    let first = export_land(&mut s, started, done).unwrap();
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    assert!(s.run("share.analyzeGeoLens", &named).unwrap_err().contains("a layer still in the project"));
+    s.run("map.activate", &json!({"name": "Map"})).unwrap();
+    assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1201,4 +1756,92 @@ fn geolens_publish_counts_job_warnings_without_a_message() {
     let said: Vec<&str> = s.notices.iter().map(|n| n.text.as_str()).collect();
     assert!(said.iter().any(|t| t.ends_with(": job warning 0")), "{said:?}");
     assert!(said.iter().any(|t| t.ends_with(": 2 more warning(s) without a message")), "{said:?}");
+}
+
+/// GeoLens shows a field's alias as the field's title. A field without one keeps the title it has
+/// there, so nothing is sent for it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("aliases");
+    let (mut s, c) = session(&server, &d);
+    let project = d.0.join("aliases.rgis");
+    let publish = |s: &mut Session, layer: &str| -> Vec<String> {
+        let mark = s.notice_mark();
+        for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+            s.run(command, &json!({"connection": c, "layer": layer})).unwrap();
+            s.run("project.save", &json!({"path": project})).unwrap();
+        }
+        s.notices_since(mark).iter().filter(|n| n.text.contains("field alias")).map(|n| n.text.clone()).collect()
+    };
+    let named = |s: &mut Session, layer: &str, alias: &dyn Fn(usize) -> Option<String>| {
+        let layer = s.map_mut().layers.iter_mut().find(|l| l.name == layer).unwrap();
+        for (i, f) in layer.dataset.fields.iter_mut().enumerate() {
+            f.alias = alias(i);
+        }
+    };
+    named(&mut s, "pontos", &|i| (i == 0).then(|| " Number of\nsites ".into()));
+    assert_eq!(publish(&mut s, "pontos"), Vec::<String>::new());
+    assert_eq!(server.applied()[0]["datasets"][0]["attributes"], json!([{"source_name": "n", "title": "Number of sites"}]));
+    for none in [None, Some("n".to_string()), Some("  ".into())] {
+        named(&mut s, "pontos", &|i| none.clone().filter(|_| i == 0));
+        server.forget();
+        publish(&mut s, "pontos");
+        assert!(server.applied()[0]["datasets"][0].get("attributes").is_none(), "{none:?}: {:?}", server.applied());
+    }
+
+    let wide = d.0.join("wide.geojson");
+    let properties: serde_json::Map<String, Value> = (0..502).map(|n| (format!("f{n:03}"), json!(n))).collect();
+    let feature = json!({"type": "Feature", "properties": properties, "geometry": {"type": "Point", "coordinates": [1, 1]}});
+    std::fs::write(&wide, json!({"type": "FeatureCollection", "features": [feature]}).to_string()).unwrap();
+    s.run("layer.addData", &json!({"path": wide})).unwrap();
+    named(&mut s, "wide", &|i| Some(format!("Field {i}")));
+    server.forget();
+    let left = "wide: 2 field alias(es) aren't published, so GeoLens shows those fields' names: it takes 500 for a dataset";
+    assert_eq!(publish(&mut s, "wide"), [left, left], "Analyze says it, then Publish");
+    assert_eq!(server.applied()[0]["datasets"][0]["attributes"].as_array().unwrap().len(), 500);
+}
+
+/// A login GeoLens can't use is said with the way out, and another refusal by its reason; neither
+/// repeats the JSON of the answer.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_says_what_is_wrong_with_the_login_instead_of_the_servers_answer() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("logins");
+    let (mut s, c) = session(&server, &d);
+    s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("logins.rgis")})).unwrap();
+    let refused = "(publish.login) GeoLens didn't accept the connection's API key: it may be missing, mistyped, expired or revoked. Edit the connection, enter a working key and save it (connection.login).";
+    let instead = |answer: Option<(&'static str, u16, Value)>| server.behaviour.lock().unwrap().instead = answer;
+    let problem = |status: u16, detail: Value| json!({"type": "about:blank", "title": "Refused", "status": status, "detail": detail});
+    let (caps, upload, apply) = ("/api/capabilities/", "/api/ingest/upload", "/api/ingest/manifest/apply");
+    // Answered as to someone without a login.
+    instead(Some((caps, 200, json!({"publish_contract": 2, "me": null}))));
+    assert_eq!(s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap_err(), refused);
+    for path in [caps, upload, apply, APPLIED] {
+        instead(Some((path, 401, problem(401, json!("Not authenticated")))));
+        assert_eq!(s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err(), refused, "{path}");
+        instead(Some((path, 403, problem(403, json!("Uploads are \"closed\"\ntoday")))));
+        let error = s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err();
+        assert_eq!(error, "GeoLens refused the request: Uploads are \"closed\" today (http status 403)", "{path}");
+    }
+    // Without a reason to quote, the answer stands.
+    instead(Some((caps, 422, problem(422, json!([{"msg": "too long"}])))));
+    assert!(s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap_err().starts_with("http status: 422"));
+    instead(None);
+
+    s.run("connection.login", &json!({"id": c, "apiKey": "another-key", "allowInsecure": true})).unwrap();
+    assert_eq!(s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap_err(), refused);
+    let bare = json!({"kind": "ogcapi", "name": "Town GIS", "address": server.api, "auth": "header", "keyName": "X-Api-Key"});
+    let bare = s.run("connection.new", &bare).unwrap()["id"].clone();
+    server.forget();
+    assert_eq!(
+        s.run("share.analyzeGeoLens", &json!({"connection": bare})).unwrap_err(),
+        "(publish.login) The connection Town GIS has no API key to send. Edit the connection, enter a GeoLens API key and save it (connection.login)."
+    );
+    assert!(server.asked().is_empty(), "nothing is asked without the key");
 }

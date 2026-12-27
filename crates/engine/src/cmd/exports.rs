@@ -1222,14 +1222,19 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
         let written_path = done.as_ref().ok().and_then(|wrote| wrote.written_path.clone());
         let notes = done.as_ref().ok().map(Wrote::completion_notes).unwrap_or_default();
         let losses = done.as_ref().ok().map(Wrote::losses).unwrap_or_default();
-        let finished = s.finish_export(&owner, |s| match done {
+        // A publish that returned a result had sent its final request.
+        let sent = command == super::geolens::PUBLISH_COMMAND && done.is_ok();
+        let land = |s: &mut Session| match done {
             Ok(wrote) => said(s, wrote),
             Err(why) => {
                 outcome = Outcome::ProjectUnchanged;
                 Err(why)
             }
-        });
-        finished.unwrap_or_else(|why| {
+        };
+        if sent {
+            return s.finish_sent(&owner, land).map_err(super::geolens::unconfirmed)?;
+        }
+        s.finish_export(&owner, land).unwrap_or_else(|why| {
             say_refused_losses(s, written_path.as_deref(), &losses);
             Err(completion_with_notes(command, written_path.as_deref(), &notes, why))
         })
@@ -1241,7 +1246,9 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
     // Its failure said once, under the command, as `Session::run` says one.
     if let Err(e) = &landed {
         let text = Session::redacted(e);
-        if !s.notices_since(mark).iter().any(|n| n.error && n.text == text.as_str()) {
+        if e.starts_with(super::geolens::STOPPED_AT_WARNINGS) {
+            s.warn(e.as_str());
+        } else if !s.notices_since(mark).iter().any(|n| n.error && n.text == text.as_str()) {
             s.notify_redacted(text, true);
         }
     }

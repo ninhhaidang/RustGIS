@@ -2655,6 +2655,17 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
                 Value::Null,
                 app.ui.right == Some(RightPane::Annotation),
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            small(
+                ui,
+                app,
+                "web_map",
+                "To GeoLens",
+                "Show or hide the To GeoLens pane: publish a layer to a GeoLens server.",
+                "ui.pane.geolens",
+                Value::Null,
+                app.ui.right == Some(RightPane::GeoLens),
+            );
         });
         big(
             ui,
@@ -3499,6 +3510,22 @@ fn share_groups(app: &mut RustGisApp, ui: &mut Ui) {
             false,
         );
         col(ui, |ui| {
+            // To a file at a click, the everyday case; to a GeoLens server from the arrow, where the
+            // desktop app can write the file it uploads.
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::widgets::small_split_menu(
+                ui,
+                app,
+                "export_layer",
+                "Web Layer",
+                "Share the selected layer as an OGC API Features collection with its style.",
+                "ui.share",
+                json!({"kind": "webLayer"}),
+                "Web Layer options",
+                "Share the layer somewhere other than a file.",
+                |ui, app| menu_item(ui, app, "web_map", "To GeoLens…", "ui.pane.geolens", json!({"open": true})),
+            );
+            #[cfg(target_arch = "wasm32")]
             small(
                 ui,
                 app,

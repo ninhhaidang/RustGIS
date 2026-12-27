@@ -239,6 +239,7 @@ pub fn commands() -> Vec<C> {
             let i = required_map_at(s,p)?;
             let named = super::layout::maps_layouts_name(&s.project);
             let gone = s.project.maps.remove(i).name;
+            detach_published_layers(s, &gone);
             // Deleting another map keeps the one in view (a map tab's close button).
             let active = s.project.active_map;
             if i < active {
@@ -327,9 +328,22 @@ fn duplicate_map(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"name": name}))
 }
 
-/// Points layout map frames, presentation map pages and offline areas at a renamed map (#287),
-/// so they keep finding it.
+/// Clears the map in the GeoLens items recorded for layers of map `old`, renamed or removed: a
+/// duplicate has the same layer ids and may take its name. The layer ids stay, so a detached item
+/// still needs Analyze with the item named, even when the layer names match.
+pub(super) fn detach_published_layers(s: &mut Session, old: &str) {
+    for r in s.project.shared.iter_mut().filter_map(|i| i.remote.as_mut()) {
+        if r.layer_id.is_some() && r.map == old {
+            r.map.clear();
+        }
+    }
+}
+
+/// Keeps references to a renamed map pointing to it.
 pub(crate) fn follow_renamed_map(s: &mut Session, old: &str, new: &str) {
+    if old != new {
+        detach_published_layers(s, old);
+    }
     let renamed = |m: &mut String| {
         if m.eq_ignore_ascii_case(old) {
             *m = new.to_string();

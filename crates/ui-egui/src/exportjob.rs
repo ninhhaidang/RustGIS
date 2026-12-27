@@ -297,11 +297,15 @@ fn land_export(app: &mut RustGisApp) -> bool {
     let on = started.started_on();
     let (landed, outcome) = exports::export_land_with_outcome(&mut app.session, started, done);
     if let Err(error) = &landed
+        && !error.starts_with(rustgis_engine::cmd::geolens::STOPPED_AT_WARNINGS)
         && !(cancelled
             && rustgis_engine::data::error::ErrorCode::from_message(error)
                 == Some(rustgis_engine::data::error::ErrorCode::OperationCancelled))
     {
         app.session.keep_background_failure(mark, command, error, on, outcome);
+    }
+    if crate::geolensui::COMMANDS.contains(&command) {
+        crate::geolensui::landed(app, command, &landed, mark);
     }
     if let Ok(answer) = &landed {
         if let Some(step) = table_step {
@@ -552,6 +556,25 @@ pub fn stop(app: &mut RustGisApp, wait: std::time::Duration) {
     let end = std::time::Instant::now() + wait;
     while job.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none() && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// How far export `command` has come, when it is the one under way: its current step's progress
+/// when its work counts, and whether Cancel can still stop it.
+pub(crate) fn progress_of(app: &RustGisApp, command: &str) -> Option<(Option<(u64, u64)>, bool)> {
+    let job = app.export_job.as_ref().filter(|job| job.command == command)?;
+    Some((job.control.progress(), !job.control.is_cancelled()))
+}
+
+/// What the step of export `command` under way waits for, when it has nothing to count.
+pub(crate) fn waiting_of(app: &RustGisApp, command: &str) -> Option<&'static str> {
+    app.export_job.as_ref().filter(|job| job.command == command)?.control.waiting()
+}
+
+/// Cancels export `command` when it is the one under way, as the status bar's Cancel does.
+pub(crate) fn cancel(app: &RustGisApp, command: &str) {
+    if let Some(job) = app.export_job.as_ref().filter(|job| job.command == command) {
+        job.control.cancel();
     }
 }
 

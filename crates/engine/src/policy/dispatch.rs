@@ -474,6 +474,14 @@ impl Session {
         self.check_export_delivery(c)?;
         self.resume_checked(c, f)
     }
+    /// Delivers what a server already took: nothing changed here since can take it back, so an
+    /// account, source or project check would only hide it. The caller is still checked, and `f` must
+    /// need no login and find what it records on by an identity of its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_sent<T>(&mut self, c: &Continuation, f: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
+        self.check_delivery_owner(c)?;
+        self.resume_checked(c, f)
+    }
     /// Exported bytes own their snapshot; a native map switch cannot retarget their delivery.
     /// Scoped delivery retains its original map, sources, accounts and live owner.
     pub(crate) fn check_export_delivery(&self, c: &Continuation) -> Result<(), String> {

@@ -64,6 +64,8 @@ mod fill_editor;
 #[cfg(not(target_arch = "wasm32"))]
 mod fontloading;
 mod geocodeui;
+#[cfg(not(target_arch = "wasm32"))]
+mod geolensui;
 mod geolibreui;
 mod geometrycalc;
 mod georefcrs;
@@ -1496,6 +1498,8 @@ pub enum RightPane {
     WebData,
     /// A plugin's panel: the one `UiState::plugin_panel` names.
     Plugin,
+    /// Publish › Share As › Web Layer › To GeoLens: a layer published to a GeoLens server.
+    GeoLens,
 }
 
 /// A Unique Values field choice scoped to the layer and renderer that opened it.
@@ -1849,6 +1853,9 @@ pub struct UiState {
     pub nav: navui::State,
     /// The Bookmarks pane: its filter and the bookmark being edited.
     pub bookmarks: bookmarkpane::State,
+    /// The To GeoLens pane: what is chosen in it and what its last runs said, kept while it is closed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) geolens: geolensui::State,
     /// The plugin panel pane: whose panel it shows, and a slider being dragged.
     pub plugin_panel: pluginpanel::State,
     /// The plugin command dialog open, and each one's last values.
@@ -2108,6 +2115,8 @@ impl Default for UiState {
             geocode: Default::default(),
             nav: Default::default(),
             bookmarks: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            geolens: Default::default(),
             plugin_panel: Default::default(),
             plugin_dialog: Default::default(),
             plugin_start: Default::default(),
@@ -5712,6 +5721,15 @@ impl RustGisApp {
             if id == "project.open" {
                 return readjob::run(self, "project.open", params);
             }
+            // Publishing to GeoLens exports the layer and talks to the server: on a thread of its
+            // own, with progress and Cancel, the connection's login opened first as the command
+            // opens it when it runs here.
+            if let Some(command) = ["share.analyzeGeoLens", "share.publishGeoLens"].into_iter().find(|c| *c == id) {
+                return self.dispatch_background_start(command, params, |app, command, params| {
+                    rustgis_engine::cmd::geolens::open_login(&mut app.session, &params)?;
+                    exportjob::start(app, command, params)
+                });
+            }
             // The same writer the export dialogs use. Save offered to a download service and
             // conversion returning text need their inline answers. A map export waits inline
             // for a pending style view, which must move the map before the export captures it.
@@ -5726,7 +5744,6 @@ impl RustGisApp {
                     }
                     true
                 }
-                "share.analyzeGeoLens" | "share.publishGeoLens" => true,
                 _ => false,
             };
             if !export_inline && let Some((command, _)) = rustgis_engine::cmd::exports::runs_in_background(id) {
@@ -7025,6 +7042,13 @@ impl RustGisApp {
             "ui.pane.directions" => toggle_right(&mut self.ui, RightPane::Directions),
             "ui.pane.webData" => toggle_right(&mut self.ui, RightPane::WebData),
             "ui.pane.bookmarks" => toggle_right(&mut self.ui, RightPane::Bookmarks),
+            // Opened from Web Layer's menu (`"open": true`), toggled from View › Windows.
+            #[cfg(not(target_arch = "wasm32"))]
+            "ui.pane.geolens" if p.get("open").and_then(Value::as_bool) == Some(true) => self.ui.open_right(RightPane::GeoLens),
+            #[cfg(not(target_arch = "wasm32"))]
+            "ui.pane.geolens" => toggle_right(&mut self.ui, RightPane::GeoLens),
+            #[cfg(target_arch = "wasm32")]
+            "ui.pane.geolens" => return Err(tl!("Publishing to GeoLens runs in the desktop app.").into()),
             "ui.pane.format" => toggle_right(&mut self.ui, RightPane::Format),
             // The Georeference section on a raster layer, from its right-click menu; asks before dropping
             // the points of another.

@@ -6000,16 +6000,35 @@ impl Session {
         self.undo.iter().chain(&self.redo).flat_map(|step| &step.0.shared).chain(&self.project.shared).map(|i| i.id).max().unwrap_or(0)
     }
 
-    /// After undo, redo or a failed command's rollback swaps the project: the shared items
-    /// published to a server stay as they are in `before`, as restoring the project doesn't change
-    /// the server, and each holds the key its next publish updates by. One `share.removeItem`
-    /// took out comes back when the restored project is from before the removal, and goes when
-    /// it is from after. Returns whether the restored project took a different list, which then
-    /// needs saving.
+    /// Restoring a project keeps the latest server state and dataset keys while restoring
+    /// local map bindings. Items removed by `share.removeItem` return only
+    /// when restoring a state before their removal. Returns whether the list needs saving.
     fn keep_shared_remote(&mut self, before: &Project) -> bool {
         let removed =
             |p: &Project, i: &cmd::sharing::SharedItem| i.remote.as_ref().is_some_and(|r| p.removed_shared_keys.contains(&r.dataset_key));
         let mut live: Vec<_> = before.shared.iter().filter(|i| i.remote.is_some() && !removed(&self.project, i)).cloned().collect();
+        // Copies share layer ids. A live binding survives only if it still names the same layer.
+        for item in &mut live {
+            let Some(r) = item.remote.as_mut() else { continue };
+            let Some(id) = r.layer_id else { continue };
+            let owner = |p: &Project, name: &str| {
+                let map = p.maps.iter().find(|m| m.name == name)?;
+                Some(crate::policy::LayerKey::of(map, map.layer(id)?))
+            };
+            if !r.map.is_empty() && owner(before, &r.map) == owner(&self.project, &r.map) {
+                continue;
+            }
+            r.map.clear();
+            // Undo of a rename or removal can bring the original binding back.
+            if let Some(saved) = self.project.shared.iter().find(|i| i.id == item.id).and_then(|i| i.remote.as_ref())
+                && saved.dataset_key == r.dataset_key
+                && saved.layer_id == Some(id)
+                && let Some(restored) = owner(&self.project, &saved.map)
+                && owner(before, &saved.map) != Some(restored)
+            {
+                r.map.clone_from(&saved.map);
+            }
+        }
         let back: Vec<_> =
             self.project.shared.iter().filter(|i| removed(before, i) && !live.iter().any(|l| l.id == i.id)).cloned().collect();
         live.extend(back);

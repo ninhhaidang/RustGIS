@@ -194,6 +194,7 @@ pub(crate) fn right_title(pane: RightPane) -> (&'static str, &'static str) {
         RightPane::WebData => ("Web Data", "ui.pane.webData"),
         // Its tab says whose panel it is (see `right_name`).
         RightPane::Plugin => ("Plugin", "ui.pane.plugin"),
+        RightPane::GeoLens => ("To GeoLens", "ui.pane.geolens"),
     }
 }
 
@@ -262,6 +263,10 @@ pub(crate) fn pane_body(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: 
             RightPane::LayerProperties => crate::layerprops::show(app, ui, t),
             RightPane::Plugin => crate::pluginpanel::show(app, ui, t),
             RightPane::WebData => web_data(app, ui),
+            #[cfg(not(target_arch = "wasm32"))]
+            RightPane::GeoLens => crate::geolensui::show(app, ui, t),
+            #[cfg(target_arch = "wasm32")]
+            RightPane::GeoLens => {}
         });
     });
 }

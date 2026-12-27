@@ -43,12 +43,13 @@ fn pane_command(pane: RightPane) -> Option<&'static str> {
         RightPane::Format => "ui.pane.format",
         RightPane::Labeling => "ui.pane.labeling",
         RightPane::LayerProperties => "ui.pane.layerProperties",
+        RightPane::GeoLens => "ui.pane.geolens",
         // Opened by section, by service and by a plugin: the first two are surfaces of their own.
         RightPane::Workflows | RightPane::WebData | RightPane::Plugin => return None,
     })
 }
 
-const PANES: [RightPane; 25] = [
+const PANES: [RightPane; 26] = [
     RightPane::Geoprocessing,
     RightPane::Symbology,
     RightPane::History,
@@ -74,6 +75,7 @@ const PANES: [RightPane; 25] = [
     RightPane::Format,
     RightPane::Labeling,
     RightPane::LayerProperties,
+    RightPane::GeoLens,
 ];
 
 /// The dialogs that open on the sample project. Natural Earth isn't one: it downloads as it opens.

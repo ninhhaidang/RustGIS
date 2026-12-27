@@ -872,6 +872,14 @@ A number or time was rounded to what the format or the field holds.
 
 **What to do:** Keep the source file where finer values matter, or write to a format that holds them (times finer than the format keeps, numbers past a dBase field's precision, or whole numbers past 2^53 in a decimal field).
 
+### `changed.date-type` { #changed.date-type }
+
+A date was changed to a date and time at midnight UTC, because the format it was sent in has no type for dates.
+
+**Where you see it:** publishing a layer with date fields to GeoLens as FlatGeobuf (Analyze and Publish).
+
+**What to do:** Use only the day of these values where the data is read, or make the field a date there.
+
 ### `changed.grid-step` { #changed.grid-step }
 
 A map frame's graticule or measured grid was drawn at a wider step than asked, because its step was too fine for the frame: it would have taken more than about 200 lines (400 across, for a graticule's step across of its own), or 100 lines each way for a measured grid.

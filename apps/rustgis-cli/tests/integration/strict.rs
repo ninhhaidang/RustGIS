@@ -356,3 +356,54 @@ fn a_strict_run_passes_a_compound_system_rustgis_wrote() {
         assert!(vertical.to_string().contains(recorded), "{crs}: {vertical}");
     }
 }
+
+/// Analyze reports what a GeoLens upload changes, so a strict run stops before the publish.
+#[test]
+fn a_strict_geolens_analyze_stops_before_anything_is_sent() {
+    use std::io::{Read, Write};
+    let dir = super::TempDir::new("strict-geolens");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/api", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    let serve = move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 16 << 10];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+            let capabilities = line.starts_with("GET /api/capabilities/");
+            seen.lock().unwrap().push(line);
+            let (status, body) = if capabilities {
+                let body = r#"{"publish_contract":2,"upload":{"max_file_size_bytes":1048576,"allowed_extensions":[".fgb"],"presigned":false},"status_order":["draft","published"],"flags":{"require_metadata_for_publish":false},"me":{"username":"p","permissions":["read","upload"],"key":{"scope":"publish"}}}"#;
+                (200, body)
+            } else {
+                (503, "{}")
+            };
+            let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    };
+    std::thread::Builder::new().name("geolens stand-in".into()).spawn(serve).unwrap();
+    let run = |args: &[&str]| {
+        let out = super::command(&dir, &[&["run", "--no-plugins"], args].concat()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    std::fs::write(
+        dir.0.join("sites.geojson"),
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[1,1]}}]}"#,
+    )
+    .unwrap();
+    let new = format!(r#"connection.new={{"kind":"ogcapi","name":"GeoLens","address":"{address}","auth":"header","keyName":"X-Api-Key"}}"#);
+    let login = r#"connection.login={"id":"GeoLens","apiKey":"glk-synthetic-publish-key","allowInsecure":true}"#;
+    let field = r#"edit.addField={"layer":"sites","name":"built","type":"date"}"#;
+    let analyze = r#"share.analyzeGeoLens={"layer":"sites","connection":"GeoLens"}"#;
+    let publish = r#"share.publishGeoLens={"layer":"sites","connection":"GeoLens"}"#;
+    let steps = ["--data", "sites.geojson", "--cmd", &new, "--cmd", login, "--cmd", field, "--cmd", analyze];
+    let (code, err) = run(&[&["--strict"], &steps[..], &["--cmd", publish]].concat());
+    assert_eq!(code, Some(3), "{err}");
+    assert!(err.contains("changed.date-type (1 notice)"), "{err}");
+    let asked = std::mem::take(&mut *asked.lock().unwrap());
+    assert!(!asked.is_empty() && asked.iter().all(|line| line.starts_with("GET ")), "{asked:?}");
+    let (code, err) = run(&[&["--strict", "--allow", "changed.date-type"], &steps[..]].concat());
+    assert_eq!(code, Some(0), "{err}");
+}
