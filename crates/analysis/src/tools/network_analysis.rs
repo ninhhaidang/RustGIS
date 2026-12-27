@@ -3,7 +3,7 @@
 //! or at fewer of those places when asked ([`crate::network::Joins`]), and each line's length, on the
 //! WGS 84 ellipsoid, is multiplied by its cost field's value.
 use super::*;
-use crate::network::{Graph, Joins, Placed, Search, Start};
+use crate::network::{Graph, Joins, Placed, Search, Speed, Start, Travel, way_of};
 pub(super) mod trace;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,13 +36,25 @@ struct Network<'a> {
     ds: &'a Dataset,
     graph: Graph,
     unit_m: f64,
+    /// Whether costs are minutes ([`MINUTES`]); lengths are then in kilometres.
+    minutes: bool,
     snap_m: f64,
     notes: Vec<String>,
     /// Features and segments left out of the network or point placement.
     losses: Vec<rustgis_data::loss::LossMessage>,
 }
 
-/// Reads the `network`, `costField`, `connect`, `levelField`, `units` and `snapDistance` parameters and builds (or reuses)
+/// The unit of a travel time, among the network tools' units of length.
+pub(super) const MINUTES: &str = "Minutes";
+/// The speed of a line that gives none, in km/h, where none is asked for: a walk.
+const WALK_KMH: f64 = 5.0;
+
+/// Whether parameter `key` carries a non-null, non-empty value (including JSON numbers).
+fn param_given(p: &Json, key: &str) -> bool {
+    p.get(key).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()))
+}
+
+/// Reads the `network`, `costField`, `speedField`, `speed`, `onewayField`, `connect`, `levelField`, `units` and `snapDistance` parameters and builds (or reuses)
 /// the graph over the network's selected lines, counting lines with no cost or closed by it, and
 /// segments with invalid coordinates, in notices. An error when no line is left to search.
 fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>, String> {
@@ -50,18 +62,30 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
     if ds.geometry_type != GeometryType::Polyline {
         return Err(format!("{tool} searches a line layer; '{}' holds no lines", ds.name));
     }
-    let cost_field =
-        match s(p, "costField").trim() {
-            "" => None,
-            name => Some(ds.field_index(name).ok_or_else(|| {
-                rustgis_data::error::ErrorCode::FieldNotFound.message(format!("'{}' has no field named '{name}'", ds.name))
-            })?),
-        };
+    let field = |key: &str| match s(p, key).trim() {
+        "" => Ok(None),
+        name => ds
+            .field_index(name)
+            .map(Some)
+            .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("'{}' has no field named '{name}'", ds.name))),
+    };
+    let cost_field = field("costField")?;
+    let speed_field = field("speedField")?;
+    let oneway = field("onewayField")?;
     let joins = Joins::read(ds, p)?;
-    let unit_m = to_metres(1.0, s(p, "units"))?;
-    let snap_m = match p.get("snapDistance").filter(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty())) {
-        None => SNAP_M,
-        Some(_) => num(p, "snapDistance").filter(|d| *d >= 0.0).ok_or("Snap Distance must be a number of metres, 0 or more")?,
+    let minutes = s(p, "units").eq_ignore_ascii_case(MINUTES);
+    let unit_m = if minutes { 1.0 } else { to_metres(1.0, s(p, "units"))? };
+    if !minutes && speed_field.is_some() {
+        return Err(format!("{tool}: a speed gives travel times; set Units to {MINUTES}"));
+    }
+    let usual = match param_given(p, "speed") {
+        false => WALK_KMH,
+        true => num(p, "speed").filter(|v| *v > 0.0 && *v <= 1e5).ok_or("Speed must be a number of km/h above 0")?,
+    };
+    let travel = Travel { cost: cost_field, time: minutes.then_some(Speed { field: speed_field, usual }), oneway };
+    let snap_m = match param_given(p, "snapDistance") {
+        false => SNAP_M,
+        true => num(p, "snapDistance").filter(|d| *d >= 0.0).ok_or("Snap Distance must be a number of metres, 0 or more")?,
     };
     let mut rows = rows(inp, p, "network", ds);
     rows.sort_unstable();
@@ -101,7 +125,48 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
             notes.push(format!("{tool}: {closed} line(s) of '{}' cost zero or less in {field}, and are closed", ds.name));
         }
     }
-    let graph = Graph::of(ds, &rows, cost_field, joins)?;
+    if speed_field.is_some() || oneway.is_some() {
+        let (mut slow, mut closed, mut closed_way, mut unread) = (0usize, 0usize, 0usize, 0usize);
+        for &r in &rows {
+            crate::control::check()?;
+            if !has_segment(r) {
+                continue;
+            }
+            match speed_field.map(|fi| ds.value(r, fi).as_f64()) {
+                Some(Some(v)) if v.is_finite() && v > 0.0 => {}
+                Some(Some(_)) => closed += 1,
+                Some(None) => slow += 1,
+                None => {}
+            }
+            if let Some(fi) = oneway {
+                match way_of(ds.value(r, fi)) {
+                    Some(0) => closed_way += 1,
+                    Some(_) => {}
+                    None => unread += 1,
+                }
+            }
+        }
+        let mut lost = |code, text: String| losses.push(rustgis_data::loss::LossMessage { code, text: format!("{tool}: {text}") });
+        if slow > 0 {
+            lost(
+                rustgis_data::loss::LossCode::ApproximatedTravelTime,
+                format!("{slow} line(s) of '{}' give no speed, and were taken at {usual} km/h", ds.name),
+            );
+        }
+        if unread > 0 {
+            lost(
+                rustgis_data::loss::LossCode::AssumedTravelDirection,
+                format!("{unread} line(s) of '{}' have a one-way value that isn't understood, and were taken as open both ways", ds.name),
+            );
+        }
+        if closed > 0 {
+            notes.push(format!("{tool}: {closed} line(s) of '{}' have a speed of zero or less, and are closed", ds.name));
+        }
+        if closed_way > 0 {
+            notes.push(format!("{tool}: {closed_way} line(s) of '{}' are closed by their one-way value", ds.name));
+        }
+    }
+    let graph = Graph::of(ds, &rows, travel, joins)?;
     notes.extend(graph.join_notes(ds, joins).into_iter().map(|note| format!("{tool}: {note}")));
     if graph.overflowing() > 0 {
         let field = cost_field.and_then(|fi| ds.fields.get(fi)).map_or("", |f| f.name.as_str());
@@ -131,7 +196,7 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
         let why = if said.is_empty() { String::new() } else { format!(" ({})", said.join("; ")) };
         return Err(format!("'{}' has no lines to search{why}", ds.name));
     }
-    Ok(Network { ds, graph, unit_m, snap_m, notes, losses })
+    Ok(Network { ds, graph, unit_m, minutes, snap_m, notes, losses })
 }
 
 fn point_rows(inp: &dyn Inputs, p: &Json, key: &str, ds: &Dataset) -> Vec<usize> {
@@ -371,7 +436,24 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
     let mut net = network(inp, p, TOOL)?;
     let breaks = breaks(p)?;
     let limits: Vec<f64> = breaks.iter().map(|b| b * net.unit_m).collect();
-    let (facilities, _) = place(inp, p, "facilities", None, &mut net, TOOL)?;
+    let facilities: Vec<(Option<u64>, Placed)> = match map_point(p)? {
+        Some(_) if param_given(p, "facilities") => return Err(format!("{TOOL}: give Facilities or a Point, not both")),
+        Some(at) => {
+            let placed = net.graph.place(at, net.snap_m, false)?.ok_or_else(|| {
+                format!("{TOOL}: the point lies more than {} from '{}'", rustgis_geom::format_distance(net.snap_m), net.ds.name)
+            })?;
+            vec![(None, placed)]
+        }
+        None if !param_given(p, "facilities") => return Err(format!("{TOOL}: give Facilities or a Point")),
+        None => place(inp, p, "facilities", None, &mut net, TOOL)?.0.into_iter().map(|(id, at)| (Some(id), at)).collect(),
+    };
+    let polygons = match s(p, "outputType").trim() {
+        "" => false,
+        t => match OUTPUT_TYPES.iter().position(|o| o.eq_ignore_ascii_case(t)) {
+            Some(i) => i == 1,
+            None => return Err(format!("{TOOL}: Output must be one of {}", OUTPUT_TYPES.join(", "))),
+        },
+    };
     let graph = &net.graph;
     let starts: Vec<Start> = facilities.iter().enumerate().flat_map(|(i, (_, at))| graph.starts(at, i)).collect();
     let mut search = Search::new(graph);
@@ -385,6 +467,9 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
     }
     for v in on.values_mut() {
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    if polygons {
+        return areas(p, net, &breaks, &limits, &search, &on);
     }
     // Each line's parts in each band, from each facility, joined where they meet.
     let seg_count = graph.segments();
@@ -444,6 +529,8 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
                         if c.is_nan() || c <= 0.0 {
                             continue;
                         }
+                        // A one-way piece is reached only from the end it is entered by.
+                        let (ca, cb) = (if sg.ahead { ca } else { f64::INFINITY }, if sg.back { cb } else { f64::INFINITY });
                         for (band, facility, from, to) in bands(ca, cb, c, la, lb, &limits) {
                             let (start, end) = (along(a, b, from), along(a, b, to));
                             let lines = local.entry((sg.row, band, facility)).or_default();
@@ -494,7 +581,7 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
             let Some(f) = ds.features.row(row) else { continue };
             reached.insert(facility);
             let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.value(i).to_value()).collect();
-            let fid = facilities.get(facility).map_or(Value::Null, |(id, _)| Value::Int(id.cast_signed()));
+            let fid = facilities.get(facility).and_then(|(id, _)| *id).map_or(Value::Null, |id| Value::Int(id.cast_signed()));
             let from = if band == 0 { 0.0 } else { breaks.get(band - 1).copied().unwrap_or(0.0) };
             attrs.extend([fid, Value::Float(from), Value::Float(breaks.get(band).copied().unwrap_or(0.0))]);
             out.push(Some(Geometry::Line(held(lines)?)), attrs);
@@ -508,6 +595,229 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
         out.features.len(),
         reached.len(),
         facilities.len()
+    )];
+    messages.append(&mut net.notes);
+    Ok(ToolResult { findings: None, losses: std::mem::take(&mut net.losses), output: Output::Layer(out), messages })
+}
+
+/// Service Area's `outputType`: the lines reached, or the areas around them.
+pub(super) const OUTPUT_TYPES: &[&str] = &["Lines", "Polygons"];
+/// How far from the reached lines an area goes when no distance is given, in metres.
+const TRIM_M: f64 = 100.0;
+
+/// The `point` parameter: a place on the map to measure from, `lon, lat` or `[lon, lat]`.
+fn map_point(p: &Json) -> Result<Option<Coord>, String> {
+    let bad = || "Point must be a longitude and a latitude, such as -90.05, 35.15".to_string();
+    let v: Vec<f64> = match p.get("point") {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::String(t)) if t.trim().is_empty() => return Ok(None),
+        Some(Json::String(t)) => t.split(',').map(|v| v.trim().parse().map_err(|_| bad())).collect::<Result<_, _>>()?,
+        Some(Json::Array(a)) => a.iter().map(|v| v.as_f64().ok_or_else(bad)).collect::<Result<_, _>>()?,
+        Some(_) => return Err(bad()),
+    };
+    match v.as_slice() {
+        &[x, y] if x.is_finite() && x.abs() <= 180.0 && y.abs() <= 90.0 => Ok(Some(Coord::new(x, y))),
+        _ => Err(bad()),
+    }
+}
+
+/// Service Area's polygons: for each break, the area within `trimDistance` metres of the lines
+/// reached at that cost or less from any facility. The largest comes first, so the smaller ones
+/// draw over it.
+fn areas(
+    p: &Json,
+    mut net: Network<'_>,
+    breaks: &[f64],
+    limits: &[f64],
+    search: &Search,
+    on: &HashMap<usize, Vec<(f64, Coord, usize)>>,
+) -> Result<ToolResult, String> {
+    const TOOL: &str = "Service Area";
+    let trim = match param_given(p, "trimDistance") {
+        false => TRIM_M,
+        true => num(p, "trimDistance").filter(|d| *d > 0.0 && *d <= 1e6).ok_or("Trim Distance must be a number of metres above 0")?,
+    };
+    let limit = limits.last().copied().unwrap_or(0.0);
+    let graph = &net.graph;
+    // One job-wide memory budget covering piece storage (including growth peaks), one Surface
+    // contour pass, and cumulative output polygons retained across all breaks.
+    let job_budget = rustgis_data::memory::planned(256 << 20, usize::MAX, 1);
+    const PIECE_SIZE: usize = std::mem::size_of::<(Coord, f64, Coord, f64)>();
+    let piece_budget = (job_budget / 2).max(PIECE_SIZE);
+    let grow_pieces = |pieces: &mut Vec<(Coord, f64, Coord, f64)>| -> Result<(), String> {
+        if pieces.len() < pieces.capacity() {
+            return Ok(());
+        }
+        let cur = pieces.capacity();
+        // Account for both the existing buffer and its grown replacement during reallocation.
+        let max_next = (piece_budget / PIECE_SIZE).saturating_sub(cur);
+        if max_next <= cur {
+            return Err(format!(
+                "{TOOL}: too many reached segments to build polygons in available memory; use smaller breaks or output Lines"
+            ));
+        }
+        let target = cur.max(1024).saturating_mul(2).min(max_next);
+        pieces.try_reserve_exact(target.saturating_sub(pieces.len())).map_err(|_| {
+            format!("{TOOL}: too many reached segments to build polygons in available memory; use smaller breaks or output Lines")
+        })
+    };
+    // Each reached piece and the cost at its ends, from the end it is reached by.
+    let mut pieces: Vec<(Coord, f64, Coord, f64)> = Vec::new();
+    let mut stops: Vec<(Coord, f64)> = Vec::new();
+    let mut skipped_segments = 0usize;
+    let mut area = Extent::EMPTY;
+    crate::control::begin(graph.segments());
+    let mut pace = crate::control::Pace::default();
+    for i in 0..graph.segments() {
+        if pace.stop(1) {
+            return Err(crate::control::Cancelled.into());
+        }
+        if i % 4096 == 0 {
+            crate::control::reached(i);
+        }
+        let Some(sg) = graph.segment(i) else { continue };
+        stops.clear();
+        stops.push((sg.from, search.cost(sg.a)));
+        stops.extend(on.get(&i).into_iter().flatten().map(|&(_, at, _)| (at, 0.0)));
+        stops.push((sg.to, search.cost(sg.b)));
+        let mut seg_skipped = false;
+        for w in stops.windows(2) {
+            let &[(a, ca), (b, cb)] = w else { continue };
+            let reach_ahead = sg.ahead && ca <= limit;
+            let reach_back = sg.back && cb <= limit;
+            if !reach_ahead && !reach_back {
+                continue;
+            }
+            let c = rustgis_geom::wgs84_distance_m(a, b) * sg.weight;
+            // A line across the antimeridian has no one place on the grid.
+            if !c.is_finite() || (a.x - b.x).abs() > 180.0 {
+                seg_skipped = true;
+                continue;
+            }
+            if reach_ahead {
+                grow_pieces(&mut pieces)?;
+                let (end, end_cost) =
+                    if ca + c <= limit || c <= 0.0 { (b, ca + c) } else { (along(a, b, ((limit - ca) / c).clamp(0.0, 1.0)), limit) };
+                area.expand(a);
+                area.expand(end);
+                pieces.push((a, ca, end, end_cost));
+            }
+            if reach_back {
+                grow_pieces(&mut pieces)?;
+                let (start, start_cost) =
+                    if cb + c <= limit || c <= 0.0 { (a, cb + c) } else { (along(b, a, ((limit - cb) / c).clamp(0.0, 1.0)), limit) };
+                area.expand(start);
+                area.expand(b);
+                pieces.push((start, start_cost, b, cb));
+            }
+        }
+        skipped_segments += usize::from(seg_skipped);
+    }
+    crate::control::finish();
+    if skipped_segments > 0 {
+        net.losses.push(rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::DroppedGeometry,
+            text: format!(
+                "{TOOL}: {skipped_segments} reached segment(s) of '{}' cross the antimeridian or have no finite cost, and were left out of the polygon area",
+                net.ds.name
+            ),
+        });
+    }
+    if pieces.is_empty() {
+        if skipped_segments > 0 {
+            return Err(format!(
+                "{TOOL}: every reached segment of '{}' crosses the antimeridian or has no finite cost, so no polygon could be built",
+                net.ds.name
+            ));
+        }
+        return Err(format!("{TOOL}: nothing is reached within {} of the facilities", breaks.last().copied().unwrap_or(0.0)));
+    }
+    let pieces_bytes = pieces.capacity().saturating_mul(PIECE_SIZE);
+    let grid_budget = job_budget.saturating_sub(pieces_bytes);
+    // Reserve up to three quarters of remaining budget for one grid pass so room stays for output polygons.
+    let cell_bytes = crate::network::reach::CELL_BYTES as usize;
+    let max_cells = ((grid_budget / 4).saturating_mul(3) / cell_bytes).min(crate::network::reach::max_surface_cells()).max(1);
+    let requested_cell_m = trim / 4.0;
+    let mut surface = crate::network::reach::Surface::new_with_max_cells(area, requested_cell_m, 0.0, trim, max_cells)
+        .map_err(|e| format!("{TOOL}: {e}"))?;
+    if surface.cell_m() > trim {
+        return Err(format!(
+            "{TOOL}: the reached area is too wide for a {trim} m trim distance (grid spacing would be {:.1} m); use a larger Trim Distance or smaller breaks",
+            surface.cell_m()
+        ));
+    }
+    if surface.coarsened() {
+        net.losses.push(rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::ApproximatedAreaGrid,
+            text: format!(
+                "{TOOL}: polygon grid spacing was coarsened from {requested_cell_m:.1} m to {:.1} m to stay within memory",
+                surface.cell_m()
+            ),
+        });
+    }
+    let surface_work_bytes = surface.size().0.saturating_mul(surface.size().1).saturating_mul(cell_bytes);
+    surface.set_lines(pieces);
+    let cell = surface.cell_m();
+    let ds = net.ds;
+    let mut out = Dataset::new(
+        out_name(p, format!("{}_ServiceArea", ds.name)),
+        GeometryType::Polygon,
+        ["from_break", "to_break"].map(|n| Field::new(n, FieldType::Double)).into_iter().collect(),
+    );
+    let to_own = Crs::LonLat.to(ds.coord_crs())?;
+    let mut retained_bytes = 0usize;
+    let polygon_bytes = |parts: &[Vec<Vec<Coord>>], cap: usize| -> usize {
+        cap.saturating_mul(std::mem::size_of::<Vec<Vec<Coord>>>()).saturating_add(
+            parts
+                .iter()
+                .map(|poly| {
+                    poly.capacity()
+                        .saturating_mul(std::mem::size_of::<Vec<Coord>>())
+                        .saturating_add(poly.iter().map(|ring| ring.capacity().saturating_mul(std::mem::size_of::<Coord>())).sum::<usize>())
+                })
+                .sum::<usize>(),
+        )
+    };
+    // Build breaks largest-first directly into `out` so intermediate polygons are never kept across breaks.
+    for (&limit_val, &to) in limits.iter().zip(breaks).rev() {
+        if pieces_bytes.saturating_add(retained_bytes).saturating_add(surface_work_bytes) > job_budget {
+            return Err(format!(
+                "{TOOL}: service area polygons exceed available memory across breaks; use fewer breaks or a larger Trim Distance"
+            ));
+        }
+        let polygons = surface.within(limit_val).map_err(|e| format!("{TOOL}: {e}"))?;
+        let held: Option<Vec<Vec<Vec<Coord>>>> = polygons
+            .into_iter()
+            .map(|polygon| polygon.into_iter().map(|ring| ring.into_iter().map(|c| to_own.point(c)).collect()).collect())
+            .collect();
+        let held =
+            held.ok_or_else(|| format!("{TOOL}: the area can't be held in {}, the system of '{}'", ds.coord_crs().label(), ds.name))?;
+        if !held.is_empty() {
+            retained_bytes = retained_bytes.saturating_add(polygon_bytes(&held, held.capacity()));
+            if pieces_bytes.saturating_add(retained_bytes) > job_budget {
+                return Err(format!(
+                    "{TOOL}: service area polygons exceed available memory across breaks; use fewer breaks or a larger Trim Distance"
+                ));
+            }
+            out.push(Some(Geometry::Polygon(held)), vec![Value::Float(0.0), Value::Float(to)]);
+        }
+    }
+    if out.features.is_empty() {
+        return Err(format!("{TOOL}: no polygon could be built within {trim} m of the reached lines; use a larger Trim Distance"));
+    }
+    out.held_in = ds.coord_crs();
+    out.crs = ds.crs;
+    let units = if s(p, "units").is_empty() { "Kilometers" } else { s(p, "units") };
+    let grid = if cell >= 10.0 {
+        format!("{cell:.0}")
+    } else if cell >= 1.0 {
+        format!("{cell:.1}")
+    } else {
+        format!("{cell:.3}")
+    };
+    let mut messages = vec![format!(
+        "{TOOL}: {} area(s), each within {trim} m of the lines reached at its break or less, in {units}, drawn on a {grid} m grid",
+        out.features.len(),
     )];
     messages.append(&mut net.notes);
     Ok(ToolResult { findings: None, losses: std::mem::take(&mut net.losses), output: Output::Layer(out), messages })
@@ -542,6 +852,8 @@ pub(super) fn od_cost_matrix_on(inp: &dyn Inputs, p: &Json, threads: Option<usiz
     let destinations = other.as_ref().unwrap_or(&origins);
     let per_origin = count.map_or(destinations.len(), |n| n.min(destinations.len()));
     let (graph, unit_m) = (&net.graph, net.unit_m);
+    // A travel time's length, which no unit of length was asked for, is in kilometres.
+    let length_m = if net.minutes { 1000.0 } else { unit_m };
     let limit = cutoff.map_or(f64::INFINITY, |c| c * unit_m);
     let budget = rustgis_data::memory::planned(256 << 20, usize::MAX, 1);
     // Conservative pre-allocation + running budget check for the destination index (`at_node`,
@@ -837,7 +1149,7 @@ pub(super) fn od_cost_matrix_on(inp: &dyn Inputs, p: &Json, threads: Option<usiz
         for (rank, &(j, cost, length)) in row.iter().enumerate() {
             crate::control::check()?;
             let did = destinations.get(j).map_or(Value::Null, |(d, _)| id(*d));
-            out.push(None, vec![id(*oid), did, Value::Int(rank as i64 + 1), Value::Float(cost / unit_m), Value::Float(length / unit_m)]);
+            out.push(None, vec![id(*oid), did, Value::Int(rank as i64 + 1), Value::Float(cost / unit_m), Value::Float(length / length_m)]);
         }
     }
     let units = if s(p, "units").is_empty() { "Kilometers" } else { s(p, "units") };
@@ -907,6 +1219,319 @@ mod tests {
             for extra in [("connect", "Line ends"), ("levelField", "level")] {
                 assert_eq!(run(Some(extra)), (2, false), "{tool} {extra:?}");
             }
+        }
+    }
+
+    /// A square block about 1,110 m a side on the equator: its south side one-way east, its east
+    /// side one-way north, the others both ways, each with a speed.
+    fn block() -> Dataset {
+        let fields = vec![Field::new("oneway", FieldType::Text), Field::new("kmh", FieldType::Double)];
+        let mut ds = Dataset::new("streets", GeometryType::Polyline, fields);
+        for (line, way, kmh) in [
+            ([c(0., 0.), c(0.01, 0.)], "yes", Some(60.0)),
+            ([c(0.01, 0.01), c(0.01, 0.)], "-1", Some(60.0)),
+            ([c(0.01, 0.01), c(0., 0.01)], "no", Some(30.0)),
+            ([c(0., 0.01), c(0., 0.)], "", None),
+        ] {
+            let kmh = kmh.map_or(Value::Null, Value::Float);
+            ds.push(Some(Geometry::Line(vec![line.to_vec()])), vec![Value::Text(way.into()), kmh]);
+        }
+        ds
+    }
+
+    fn matrix(extra: Json) -> crate::ToolResult {
+        let corners = points("corners", &[Some(c(0., 0.)), Some(c(0.01, 0.)), Some(c(0.004, 0.)), Some(c(0.006, 0.))]);
+        let mut p = json!({"network": "streets", "origins": "corners", "destinations": "corners", "units": "Meters"});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        crate::run("odCostMatrix", &map(vec![block(), corners]), &p).unwrap()
+    }
+
+    fn cost(r: &crate::ToolResult, from: i64, to: i64) -> f64 {
+        let ds = dataset(r);
+        let number = |row: usize, field: usize| ds.value(row, field).as_f64().unwrap();
+        let rows = 0..ds.features.len();
+        let first = rows.clone().map(|r| number(r, 0)).fold(f64::INFINITY, f64::min) as i64;
+        rows.into_iter().find(|r| number(*r, 0) as i64 == first + from && number(*r, 1) as i64 == first + to).map(|r| number(r, 3)).unwrap()
+    }
+
+    #[test]
+    fn one_way_lines_are_travelled_one_way() {
+        let (ew, ns) = (dist(c(0., 0.), c(0.01, 0.)), dist(c(0., 0.), c(0., 0.01)));
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1.0, "{a} {b}");
+        let free = matrix(json!({}));
+        near(cost(&free, 1, 0), ew);
+        let r = matrix(json!({"onewayField": "oneway"}));
+        near(cost(&r, 0, 1), ew);
+        // Back only the long way round.
+        near(cost(&r, 1, 0), ew + 2.0 * ns);
+        // On the one-way side itself: ahead along it, back all the way round.
+        near(cost(&r, 2, 3), 0.2 * ew);
+        near(cost(&r, 3, 2), 0.8 * ew + ew + 2.0 * ns);
+        assert!(r.losses.is_empty());
+        let r = crate::run(
+            "serviceArea",
+            &map(vec![block(), points("at", &[Some(c(0.004, 0.))])]),
+            &json!({"network": "streets", "facilities": "at", "breaks": "600", "units": "Meters", "onewayField": "oneway"}),
+        )
+        .unwrap();
+        near(dataset(&r).features.iter().map(length).sum(), 600.0);
+    }
+
+    #[test]
+    fn travel_times_come_from_speeds() {
+        let r = matrix(json!({"units": "Minutes", "speedField": "kmh", "speed": 6, "onewayField": "oneway"}));
+        let (ew, ns) = (dist(c(0., 0.), c(0.01, 0.)), dist(c(0., 0.), c(0., 0.01)));
+        assert!((cost(&r, 0, 1) - ew / 1000.0).abs() < 0.001);
+        // North at 60 km/h, west at 30, south on a line that gives no speed at 6.
+        assert!((cost(&r, 1, 0) - (ns / 1000.0 + ew / 500.0 + ns / 100.0)).abs() < 0.01);
+        assert!(r.losses.iter().any(|l| l.code == rustgis_data::loss::LossCode::ApproximatedTravelTime && l.text.contains("1 line(s)")));
+        // Without a speed field, every line intentionally uses the configured uniform Speed
+        // (5 km/h by default), so no per-feature speed approximation occurs and no notice is emitted.
+        let r = matrix(json!({"units": "Minutes"}));
+        assert!((cost(&r, 0, 1) - ew * 0.06 / 5.0).abs() < 0.001 && r.losses.is_empty());
+        let inputs = map(vec![block(), points("at", &[Some(c(0., 0.))])]);
+        for bad in
+            [json!({"speedField": "kmh"}), json!({"units": "Minutes", "speed": 0}), json!({"units": "Hours"}), json!({"onewayField": "x"})]
+        {
+            let mut p = json!({"network": "streets", "origins": "at", "destinations": "at"});
+            for (k, v) in bad.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            assert!(crate::run("odCostMatrix", &inputs, &p).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn one_way_values_as_road_data_writes_them() {
+        let way = |v: Value| way_of((&v).into());
+        for (v, ways) in [("yes", 1), ("-1", 2), ("FT", 1), ("tf", 2), ("B", 3), ("no", 3), ("", 3), ("N", 0)] {
+            assert_eq!(way(Value::Text(v.into())), Some(ways), "{v}");
+        }
+        assert_eq!((way(Value::Int(1)), way(Value::Int(-1)), way(Value::Null)), (Some(1), Some(2), Some(3)));
+        assert_eq!(way(Value::Text("sometimes".into())), None);
+        assert_eq!(way(Value::Float(f64::NAN)), None);
+        assert_eq!(way(Value::Float(f64::INFINITY)), None);
+        assert_eq!(way(Value::Date(rustgis_data::Date::from_ymd(2026, 1, 1).unwrap())), None);
+        let mut ds = block();
+        ds.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(0., -0.01)]])), vec![Value::Text("sometimes".into()), Value::Null]);
+        let r = crate::run(
+            "serviceArea",
+            &map(vec![ds, points("at", &[Some(c(0., 0.))])]),
+            &json!({"network": "streets", "facilities": "at", "breaks": "1", "onewayField": "oneway"}),
+        )
+        .unwrap();
+        assert!(
+            r.losses.iter().any(|l| l.code == rustgis_data::loss::LossCode::AssumedTravelDirection && l.text.contains("isn't understood"))
+        );
+        assert!(!r.losses.iter().any(|l| l.code == rustgis_data::loss::LossCode::ApproximatedTravelTime));
+        assert!(!r.messages.iter().any(|m| m.contains("closed by their one-way value")));
+
+        // Lines closed by `N` are counted in a note and excluded from snapping so a parallel open line is used instead.
+        let mut closed_ds = block();
+        closed_ds.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(0., -0.01)]])), vec![Value::Text("N".into()), Value::Null]);
+        let r = crate::run(
+            "serviceArea",
+            &map(vec![closed_ds, points("at", &[Some(c(0., 0.))])]),
+            &json!({"network": "streets", "facilities": "at", "breaks": "1", "onewayField": "oneway"}),
+        )
+        .unwrap();
+        assert!(
+            r.messages.iter().any(|m| m.contains("1 line(s)") && m.contains("closed by their one-way value")),
+            "expected one-way closed note, got {:?}",
+            r.messages
+        );
+
+        let mut parallel = Dataset::new("streets", GeometryType::Polyline, vec![Field::new("oneway", FieldType::Text)]);
+        parallel.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(0.01, 0.)]])), vec![Value::Text("N".into())]);
+        parallel.push(Some(Geometry::Line(vec![vec![c(0., 0.0001), c(0.01, 0.0001)]])), vec![Value::Text("no".into())]);
+        let r = crate::run(
+            "serviceArea",
+            &map(vec![parallel, points("at", &[Some(c(0., 0.))])]),
+            &json!({"network": "streets", "facilities": "at", "breaks": "500", "units": "Meters", "onewayField": "oneway"}),
+        )
+        .unwrap();
+        assert_eq!(dataset(&r).features.len(), 1, "must snap to open parallel line instead of N-closed line");
+        assert!(dataset(&r).features.iter().map(length).sum::<f64>() > 400.0);
+    }
+
+    #[test]
+    fn zero_length_connections_work_on_one_way_lines() {
+        // Row 0 is one-way A -> B; row 1 is two-way A <-> C; row 2 is two-way B <-> D; row 3 is reverse-only E <- F.
+        let fields = vec![Field::new("oneway", FieldType::Text)];
+        let mut ds = Dataset::new("streets", GeometryType::Polyline, fields);
+        ds.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(0.01, 0.)]])), vec![Value::Text("yes".into())]);
+        ds.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(0., 0.01)]])), vec![Value::Text("no".into())]);
+        ds.push(Some(Geometry::Line(vec![vec![c(0.01, 0.), c(0.01, 0.01)]])), vec![Value::Text("no".into())]);
+        ds.push(Some(Geometry::Line(vec![vec![c(0., 0.02), c(0.01, 0.02)]])), vec![Value::Text("-1".into())]);
+
+        // Facility at A snaps to row 0 (one-way A -> B) with zero distance to A, and must still reach C via A <-> C.
+        let sa = crate::run(
+            "serviceArea",
+            &map(vec![ds.clone(), points("a", &[Some(c(0., 0.))])]),
+            &json!({"network": "streets", "facilities": "a", "breaks": "500", "units": "Meters", "onewayField": "oneway"}),
+        )
+        .unwrap();
+        let sa_ds = dataset(&sa);
+        let way_col = sa_ds.field_index("oneway").unwrap();
+        let mut reached_ways: Vec<&str> = (0..sa_ds.features.len()).filter_map(|r| sa_ds.value(r, way_col).as_str()).collect();
+        reached_ways.sort_unstable();
+        assert_eq!(reached_ways, vec!["no", "yes"], "must reach both A->B (yes) and A<->C (no) from A");
+
+        // Invalid fallback speed on Travel::time closes lines instead of producing negative weights.
+        let bad_speed = Travel { cost: None, time: Some(Speed { field: None, usual: -5.0 }), oneway: None };
+        let rows: Vec<usize> = (0..ds.features.len()).collect();
+        assert!(crate::network::shortest_route_held(&ds, &rows, c(0., 0.), c(0.01, 0.), bad_speed, Joins::default(), 100.0).is_err());
+
+        // Destination at B snaps to row 0 (one-way A -> B) with zero distance to B, and must be reachable from D via D <-> B.
+        // Coincident interior points on reverse-only row 3 must also reach each other at zero cost.
+        let pts = points("pts", &[Some(c(0.01, 0.01)), Some(c(0.01, 0.)), Some(c(0.005, 0.02))]);
+        let od = crate::run(
+            "odCostMatrix",
+            &map(vec![ds.clone(), pts]),
+            &json!({"network": "streets", "origins": "pts", "destinations": "pts", "units": "Meters", "onewayField": "oneway"}),
+        )
+        .unwrap();
+        let ns = dist(c(0.01, 0.01), c(0.01, 0.));
+        assert!((cost(&od, 0, 1) - ns).abs() < 1.0, "D -> B must succeed even when B snaps to one-way A->B");
+        assert!(cost(&od, 2, 2).abs() < 1e-6, "coincident interior point on reverse-only line must have zero cost");
+
+        // Shortest route between coincident interior points on a reverse-only line must also succeed at zero cost.
+        let rows: Vec<usize> = (0..ds.features.len()).collect();
+        let travel = Travel { cost: None, time: None, oneway: Some(0) };
+        let route =
+            crate::network::shortest_route_held(&ds, &rows, c(0.005, 0.02), c(0.005, 0.02), travel, Joins::default(), 100.0).unwrap();
+        assert!(route.cost.abs() < 1e-6);
+    }
+
+    #[test]
+    fn service_area_polygons_edge_cases_and_notices() {
+        // Numeric facilities id combined with point must be rejected.
+        let inputs = map(vec![block(), points("at", &[Some(c(0., 0.))])]);
+        assert!(
+            crate::run("serviceArea", &inputs, &json!({"network": "streets", "point": "0,0", "facilities": 1, "breaks": "1"}),).is_err()
+        );
+
+        // Narrow trimDistance (< 5 m) on a local street resolves into a non-empty polygon with no coarsening notice.
+        let narrow = crate::run(
+            "serviceArea",
+            &inputs,
+            &json!({"network": "streets", "point": "0, 0", "breaks": "500", "units": "Meters", "outputType": "Polygons", "trimDistance": 1.0}),
+        )
+        .unwrap();
+        assert_eq!(dataset(&narrow).features.len(), 1);
+        assert!(narrow.losses.is_empty(), "clean local run should emit no losses: {:?}", narrow.losses);
+
+        // Partially reached very long segment expands polygon extent only to the reached portion, keeping fine resolution.
+        let mut long_net = Dataset::new("long", GeometryType::Polyline, vec![]);
+        long_net.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(10.0, 0.)]])), vec![]);
+        let partial = crate::run(
+            "serviceArea",
+            &map(vec![long_net]),
+            &json!({"network": "long", "point": "0, 0", "breaks": "500", "units": "Meters", "outputType": "Polygons", "trimDistance": 10.0}),
+        )
+        .unwrap();
+        assert_eq!(dataset(&partial).features.len(), 1);
+        assert!(partial.losses.is_empty(), "partial reach should not coarsen grid: {:?}", partial.losses);
+
+        // Antimeridian-crossing reached segment is counted and reported with DroppedGeometry.
+        let mut anti = Dataset::new("anti", GeometryType::Polyline, vec![]);
+        anti.push(Some(Geometry::Line(vec![vec![c(179.99, 0.), c(179.995, 0.)]])), vec![]);
+        anti.push(Some(Geometry::Line(vec![vec![c(179.995, 0.), c(-179.995, 0.)]])), vec![]);
+        let anti_res = crate::run(
+            "serviceArea",
+            &map(vec![anti]),
+            &json!({"network": "anti", "point": "179.99, 0", "breaks": "5000", "units": "Meters", "outputType": "Polygons", "trimDistance": 100.0}),
+        )
+        .unwrap();
+        assert_eq!(dataset(&anti_res).features.len(), 1);
+        assert!(
+            anti_res
+                .losses
+                .iter()
+                .any(|l| l.code == rustgis_data::loss::LossCode::DroppedGeometry && l.text.contains("1 reached segment(s)")),
+            "expected DroppedGeometry notice for antimeridian segment, got {:?}",
+            anti_res.losses
+        );
+
+        // Trim distance too small to resolve over a huge reached extent returns an actionable error rather than an empty layer.
+        let mut huge = Dataset::new("huge", GeometryType::Polyline, vec![]);
+        huge.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(10.0, 10.0)]])), vec![]);
+        assert!(
+            crate::run(
+                "serviceArea",
+                &map(vec![huge]),
+                &json!({"network": "huge", "point": "0, 0", "breaks": "2000", "units": "Kilometers", "outputType": "Polygons", "trimDistance": 1.0}),
+            )
+            .is_err()
+        );
+
+        // Point-mode line output leaves facility_fid Null instead of synthesizing row 0.
+        let pt_lines =
+            crate::run("serviceArea", &inputs, &json!({"network": "streets", "point": "0, 0", "breaks": "500", "units": "Meters"}))
+                .unwrap();
+        let pt_ds = dataset(&pt_lines);
+        let fid_col = pt_ds.field_index("facility_fid").unwrap();
+        assert!(!pt_ds.features.is_empty());
+        for row in 0..pt_ds.features.len() {
+            assert_eq!(pt_ds.value(row, fid_col).to_value(), Value::Null, "point mode must leave facility_fid null");
+        }
+
+        // Neither Facilities nor Point names both options in its error.
+        let missing = crate::run("serviceArea", &inputs, &json!({"network": "streets", "breaks": "1"})).unwrap_err();
+        assert!(missing.contains("give Facilities or a Point"), "{missing}");
+
+        // Partially reached segment whose unclipped far-end cost overflows f64::MAX still renders its reachable portion.
+        let mut extreme = Dataset::new("extreme", GeometryType::Polyline, vec![Field::new("cost", FieldType::Double)]);
+        extreme.push(Some(Geometry::Line(vec![vec![c(0., 0.), c(0.01, 0.), c(0.02, 0.)]])), vec![Value::Float(1e305)]);
+        let ext_res = crate::run(
+            "serviceArea",
+            &map(vec![extreme]),
+            &json!({"network": "extreme", "point": "0, 0", "breaks": "1.5e308", "units": "Meters", "costField": "cost", "outputType": "Polygons", "trimDistance": 50.0}),
+        )
+        .unwrap();
+        let ext_ds = dataset(&ext_res);
+        assert_eq!(ext_ds.features.len(), 1);
+        let max_x = match ext_ds.features.geometry(0) {
+            Some(Geometry::Polygon(parts)) => parts.iter().flatten().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
+            _ => f64::NEG_INFINITY,
+        };
+        assert!(max_x > 0.012, "partially reached second segment should appear in polygon (max_x={max_x})");
+    }
+
+    #[test]
+    fn service_areas_as_polygons_from_a_point_on_the_map() {
+        let inputs = map(vec![block(), points("at", &[Some(c(0., 0.))])]);
+        let run = |p: Json| crate::run("serviceArea", &inputs, &p);
+        let r = run(json!({"network": "streets", "point": "0, 0.0005", "breaks": "300, 600", "units": "Meters", "outputType": "Polygons", "trimDistance": 50})).unwrap();
+        let ds = dataset(&r);
+        assert_eq!(ds.geometry_type, GeometryType::Polygon);
+        assert_eq!(
+            (0..ds.features.len()).map(|r| ds.value(r, 1).as_f64()).collect::<Vec<_>>(),
+            [Some(600.0), Some(300.0)],
+            "largest first"
+        );
+        // Two arms from the corner, 100 m wide with round ends.
+        let areas: Vec<f64> = (0..ds.features.len())
+            .map(|r| match ds.features.geometry(r) {
+                Some(Geometry::Polygon(parts)) => {
+                    parts.iter().flatten().map(|r| rustgis_geom::wgs84_ring_perimeter_area_m2(r).1).sum::<f64>().abs()
+                }
+                _ => 0.0,
+            })
+            .collect();
+        assert!((areas[0] / 126_000.0 - 1.0).abs() < 0.03, "{areas:?}");
+        assert!((areas[1] / 66_000.0 - 1.0).abs() < 0.04, "{areas:?}");
+        for bad in [
+            json!({"network": "streets", "breaks": "1"}),
+            json!({"network": "streets", "breaks": "1", "point": "0,0", "facilities": "at"}),
+            json!({"network": "streets", "breaks": "1", "point": "0"}),
+            json!({"network": "streets", "breaks": "1", "point": "5,5"}),
+            json!({"network": "streets", "breaks": "1", "point": "0,0", "outputType": "Points"}),
+            json!({"network": "streets", "breaks": "1", "point": "0,0", "outputType": "Polygons", "trimDistance": -1}),
+        ] {
+            assert!(run(bad.clone()).is_err(), "{bad}");
         }
     }
 

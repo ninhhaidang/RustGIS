@@ -1888,7 +1888,7 @@ network, as the Network Analysis workflow's route does: lines join [where their 
 line's length is measured on the WGS 84 ellipsoid, and a **Cost Field** multiplies it (a line with
 no number there costs its length, and one costing 0 or less is closed; each is counted in a
 notice). If multiplying by a positive cost overflows, the tool closes the line and reports
-`dropped.feature`. Every line can be travelled both ways. The network's selection is honoured, and the graph
+`dropped.feature`. Every line can be travelled both ways unless a [One-Way Field](#travel-times-and-one-way-lines) says otherwise. The network's selection is honoured, and the graph
 is reused while the lines don't change, shared with routes: a network held in a projected system
 is converted to longitude/latitude only to build it, not on every run.
 
@@ -1901,12 +1901,35 @@ within the largest. Each line is cut where it passes a break and where another f
 nearer, so each part keeps the line's attributes and adds `facility_fid` (the nearest facility),
 `from_break` and `to_break`. With several facilities, each part belongs to the nearest one only.
 
+With **Output** (`outputType`) set to `Polygons`, Service Area draws areas instead: one polygon for
+each break, covering everything within **Trim Distance** metres (`trimDistance`, 100 by default) of a
+line reached at that cost or less from any facility. The largest comes first, so the smaller ones draw
+over it. The edges follow a grid whose spacing the message gives; if memory forces a coarser grid than
+a quarter of Trim Distance, an `approximated.area-grid` notice reports the spacing used (and if even
+the coarsened grid cannot resolve Trim Distance, the run returns an error). Reached segments that cross
+the antimeridian or have no finite cost are left out of polygon output with a `dropped.geometry` notice.
+**Point** (`point`), a longitude and latitude, measures from a place on the map instead of a facilities
+layer.
+
 OD Cost Matrix makes a table with a row for each origin and destination the network connects:
 `origin_fid`, `destination_fid`, `rank` (1 for the cheapest from that origin), `cost` and
 `length` in **Units** (they differ only with a cost field). **Cutoff** leaves out destinations
 costing more, and **Destinations to Find** keeps only the cheapest few from each origin. Pairs the
 network doesn't connect have no row, and a notice counts them. The origins are searched on several
 threads on the desktop; a matrix may hold up to 10 million rows.
+
+#### Travel times and one-way lines
+
+Set **Units** to `Minutes` to count travel time. **Speed Field** (`speedField`) holds each line's speed
+in km/h, and **Speed** (`speed`) is that of lines that give none: 5 km/h, a walk, unless you change it.
+When **Speed Field** is empty, every line is travelled at that uniform **Speed** with no approximation
+notice. When **Speed Field** is set, lines that lack a usable speed fall back to **Speed** and are
+counted in an `approximated.travel-time` notice; a speed of 0 or less closes a line. A Cost Field
+still multiplies the time. OD Cost Matrix then gives `cost` in minutes and `length` in kilometres.
+
+**One-Way Field** (`onewayField`) says which way each line may be travelled: 1 or `yes` as it is drawn,
+−1 against that, 0, `no` or empty both ways. The codes `FT`, `TF`, `B` and `N` (closed) are read too.
+Another value leaves the line open both ways, with an `assumed.travel-direction` notice.
 
 #### Where lines join
 

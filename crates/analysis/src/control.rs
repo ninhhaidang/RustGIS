@@ -216,6 +216,12 @@ pub struct Cancelled;
 /// its own "… was cancelled" message, which names the tool and how far it came.
 pub(crate) const CANCELLED: &str = "cancelled";
 
+impl From<Cancelled> for rustgis_data::DataError {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
+    }
+}
+
 impl From<Cancelled> for String {
     fn from(_: Cancelled) -> String {
         CANCELLED.into()

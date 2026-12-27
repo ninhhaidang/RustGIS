@@ -895,6 +895,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("tabulateIntersection", json!({"zones": "Countries", "classes": "Squares", "includeEmptyZones": true})),
         ("traceNetwork", json!({"network": "Rivers", "starts": "Cities", "direction": "connected", "snapDistance": 100000})),
         ("serviceArea", json!({"network": "Rivers", "facilities": "Cities", "breaks": "50", "snapDistance": 100000})),
+        (
+            "serviceArea",
+            json!({"network": "Rivers", "facilities": "Cities", "breaks": "50", "snapDistance": 100000, "outputType": "Polygons", "trimDistance": 20000}),
+        ),
         ("odCostMatrix", json!({"network": "Rivers", "origins": "Cities", "destinations": "Cities", "count": 1, "snapDistance": 100000})),
         ("a5Grid", json!({"system": "S2", "resolution": 4, "area": "Input Layer", "input": "Countries"})),
         ("a5Grid", json!({"system": "Hexagon", "resolution": 3, "area": "Input Layer", "input": "Countries"})),

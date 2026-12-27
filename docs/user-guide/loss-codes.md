@@ -997,6 +997,22 @@ A companion file was left behind and may no longer match the data written.
 
 Approximated means data was kept as a close stand-in for the original.
 
+### `approximated.travel-time` { #approximated.travel-time }
+
+A travel time was worked out with something assumed: a line with no usable speed was travelled at the tool's configured Speed.
+
+**Where you see it:** Service Area and OD Cost Matrix in Minutes with a Speed Field where some lines give no usable speed.
+
+**What to do:** Add the missing speeds to the network layer's speed field, or set Speed to the value you want for lines without one.
+
+### `approximated.area-grid` { #approximated.area-grid }
+
+A reached-area polygon was drawn on a coarser grid than its trim distance asked for, to stay within memory, so its outline is rougher than the requested spacing.
+
+**Where you see it:** Service Area with Output set to Polygons when the reached extent is too large for a grid at a quarter of Trim Distance.
+
+**What to do:** Use smaller breaks or a larger Trim Distance, or run on a computer with more free memory, for a finer polygon outline.
+
 ### `approximated.datum` { #approximated.datum }
 
 A datum RustGIS does not shift was treated as WGS 84, so places may be a little off.
@@ -1420,3 +1436,11 @@ A Shapefile's `.shx` index couldn't be read or isn't one, so RustGIS paired its 
 **Where you see it:** adding a Shapefile, read whole or in place, when its `.shx` sidecar is damaged, truncated, or not a regular file.
 
 **What to do:** Repair or rebuild the Shapefile's .shx index, or remove a corrupt .shx if file order is intended, then add the layer again.
+
+### `assumed.travel-direction` { #assumed.travel-direction }
+
+A line's one-way value was not understood, so RustGIS took the line as open both ways.
+
+**Where you see it:** Service Area and OD Cost Matrix with a One-Way Field containing values RustGIS does not recognize.
+
+**What to do:** Write the one-way field using supported values (1, yes, FT or F as drawn; -1, reverse, TF or T against it; 0, no, B, both or empty for both ways; N or none for closed).

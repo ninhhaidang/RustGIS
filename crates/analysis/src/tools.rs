@@ -73,6 +73,33 @@ const LEVEL_FIELD: P = P {
     help: "Each line's level as a number, such as 1 for a bridge; empty is 0. Lines at different levels join only where both end.",
 };
 
+/// The network tools' units: lengths, or a travel time.
+const NETWORK_UNITS: &[&str] = &["Kilometers", "Meters", "Miles", "Feet", network_analysis::MINUTES];
+const SPEED_FIELD: P = P {
+    name: "speedField",
+    label: "Speed Field",
+    kind: K::NumericField,
+    required: false,
+    default: "",
+    help: "How fast each line is travelled, in km/h, for travel times in Minutes. Lines with 0 or less are closed.",
+};
+const SPEED: P = P {
+    name: "speed",
+    label: "Speed (km/h)",
+    kind: K::Number,
+    required: false,
+    default: "5",
+    help: "For travel times in Minutes: the speed of lines that give none. 5 km/h is a walk.",
+};
+const ONEWAY_FIELD: P = P {
+    name: "onewayField",
+    label: "One-Way Field",
+    kind: K::Field,
+    required: false,
+    default: "",
+    help: "Which way each line may be travelled: 1 or yes as it is drawn, -1 against that, 0, no or empty both ways. FT, TF, B and N are read too.",
+};
+
 /// The separator CONCATENATE joins values with, in the tools that take a statistics list.
 const SEPARATOR: P = P {
     name: "separator",
@@ -465,7 +492,7 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "serviceArea",
         name: "Service Area",
         toolbox: "Analysis › Network",
-        summary: "Finds the lines reachable within one or more travel costs of points, along a line network.",
+        summary: "Finds the lines, or the areas around them, reachable within one or more distances or travel times of points, along a line network.",
         params: &[
             P {
                 name: "network",
@@ -479,9 +506,17 @@ pub static TOOLS: &[ToolSpec] = &[
                 name: "facilities",
                 label: "Facilities",
                 kind: K::PointLayer,
-                required: true,
+                required: false,
                 default: "",
-                help: "The points to measure from. Each is moved onto the nearest line.",
+                help: "The points to measure from. Each is moved onto the nearest line. Leave empty to measure from Point.",
+            },
+            P {
+                name: "point",
+                label: "Point",
+                kind: K::Text,
+                required: false,
+                default: "",
+                help: "A place on the map to measure from instead of Facilities: longitude, latitude.",
             },
             P {
                 name: "breaks",
@@ -491,7 +526,14 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "\"1, 2, 5\"",
                 help: "Costs to stop at, separated by commas, in the units below. Each part of a line is labelled with the band it lies in and the facility nearest to it.",
             },
-            P { name: "units", label: "Units", kind: K::Choice(UNITS), required: false, default: "\"Kilometers\"", help: "" },
+            P {
+                name: "units",
+                label: "Units",
+                kind: K::Choice(NETWORK_UNITS),
+                required: false,
+                default: "\"Kilometers\"",
+                help: "Minutes counts travel time, at the speeds below.",
+            },
             P {
                 name: "costField",
                 label: "Cost Field",
@@ -500,6 +542,9 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "",
                 help: "Multiplies each line's length, so breaks count weighted distance. Empty counts the length alone; 0 or less closes a line.",
             },
+            SPEED_FIELD,
+            SPEED,
+            ONEWAY_FIELD,
             CONNECT,
             LEVEL_FIELD,
             P {
@@ -510,6 +555,22 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "1000",
                 help: "How far a facility may be moved onto the network, in metres. Farther ones are left out.",
             },
+            P {
+                name: "outputType",
+                label: "Output",
+                kind: K::Choice(network_analysis::OUTPUT_TYPES),
+                required: false,
+                default: "\"Lines\"",
+                help: "Lines: the parts of lines reached. Polygons: for each break, the area around everything reached within it (an isochrone, in Minutes).",
+            },
+            P {
+                name: "trimDistance",
+                label: "Trim Distance (m)",
+                kind: K::Number,
+                required: false,
+                default: "100",
+                help: "For Polygons: how far from the reached lines the area goes, in metres.",
+            },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: network_analysis::service_area,
@@ -518,7 +579,7 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "odCostMatrix",
         name: "OD Cost Matrix",
         toolbox: "Analysis › Network",
-        summary: "Measures the cost and length of the cheapest way along a line network from each origin to each destination.",
+        summary: "Measures the cost (a distance or travel time) and length of the cheapest way along a line network from each origin to each destination.",
         params: &[
             P {
                 name: "network",
@@ -544,7 +605,14 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "",
                 help: "Each is moved onto the nearest line.",
             },
-            P { name: "units", label: "Units", kind: K::Choice(UNITS), required: false, default: "\"Kilometers\"", help: "" },
+            P {
+                name: "units",
+                label: "Units",
+                kind: K::Choice(NETWORK_UNITS),
+                required: false,
+                default: "\"Kilometers\"",
+                help: "Minutes counts travel time, at the speeds below.",
+            },
             P {
                 name: "costField",
                 label: "Cost Field",
@@ -569,6 +637,9 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "",
                 help: "Keeps only this many of the cheapest destinations from each origin. Empty: all.",
             },
+            SPEED_FIELD,
+            SPEED,
+            ONEWAY_FIELD,
             CONNECT,
             LEVEL_FIELD,
             P {
