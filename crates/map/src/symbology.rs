@@ -1340,6 +1340,9 @@ pub struct LegendEntry {
     pub count: Option<u64>,
     /// Its row shows a marker size, not a class: a layout legend can draw such rows nested (#3347).
     pub sized: bool,
+    /// Where the numbers RustGIS wrote in `label` start, in bytes: a layout with a decimal comma
+    /// writes those with it. None: a value, a name or a text someone gave, kept as written.
+    pub numbers_from: Option<usize>,
 }
 
 impl LegendEntry {
@@ -1355,6 +1358,14 @@ impl LegendEntry {
             && self.sized == other.sized
     }
 
+    /// Writes the numbers RustGIS put in the label with a decimal comma ([`fmt_num`] groups no
+    /// thousands, so there is no other mark to swap).
+    pub fn decimal_comma(&mut self) {
+        if let Some((head, numbers)) = self.numbers_from.and_then(|at| self.label.split_at_checked(at)) {
+            self.label = format!("{head}{}", numbers.replace('.', ","));
+        }
+    }
+
     /// A class's row, with the stacked strokes and fills it has of its own, if any.
     fn class(label: String, symbol: Symbol, strokes: Option<&Vec<LineStroke>>, fills: Option<&Vec<FillLayer>>) -> Self {
         LegendEntry {
@@ -1365,12 +1376,22 @@ impl LegendEntry {
             fallback: false,
             count: None,
             sized: false,
+            numbers_from: None,
         }
     }
 
     /// A row with no stacked strokes or fills of its own.
     pub fn plain(label: String, symbol: Symbol) -> Self {
-        LegendEntry { label, symbol, strokes: Vec::new(), fills: Vec::new(), fallback: false, count: None, sized: false }
+        LegendEntry {
+            label,
+            symbol,
+            strokes: Vec::new(),
+            fills: Vec::new(),
+            fallback: false,
+            count: None,
+            sized: false,
+            numbers_from: None,
+        }
     }
 }
 
@@ -2355,6 +2376,7 @@ impl Renderer {
                 fallback: true,
                 count: None,
                 sized: false,
+                numbers_from: None,
             });
         }
         merge_alike(v)
@@ -2583,6 +2605,7 @@ impl Renderer {
                     fallback: true,
                     count: None,
                     sized: false,
+                    numbers_from: None,
                 });
                 v
             }
@@ -2593,9 +2616,11 @@ impl Renderer {
                     .zip(symbols)
                     .enumerate()
                     .map(|(i, (b, s))| {
-                        let label = class_labels.get(&i).cloned().unwrap_or_else(|| range_label(lo, *b));
+                        let own = class_labels.get(&i);
+                        let label = own.cloned().unwrap_or_else(|| range_label(lo, *b));
                         lo = *b;
-                        LegendEntry::class(label, *s, class_strokes.get(&i), class_fills.get(&i))
+                        let row = LegendEntry::class(label, *s, class_strokes.get(&i), class_fills.get(&i));
+                        LegendEntry { numbers_from: own.is_none().then_some(0), ..row }
                     })
                     .collect()
             }
@@ -2603,7 +2628,7 @@ impl Renderer {
                 // Each at the size its value is drawn at.
                 let row = |v: f64| {
                     let size = crate::symbol_by::scaled_size(v, *min, *max, *min_size, *max_size, crate::symbol_by::SizeScaling::Area);
-                    LegendEntry { sized: true, ..LegendEntry::plain(fmt_num(v), Symbol { size, ..*base }) }
+                    LegendEntry { sized: true, numbers_from: Some(0), ..LegendEntry::plain(fmt_num(v), Symbol { size, ..*base }) }
                 };
                 let (low, high) = if max < min { (*max, *min) } else { (*min, *max) };
                 // Without a range `scaled_size` can use, every feature is drawn at one size: one row (#5809).

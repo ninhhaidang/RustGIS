@@ -61,7 +61,7 @@ fn drawn(
     pm.fill(tiny_skia::Color::from_rgba8(behind.r(), behind.g(), behind.b(), 255));
     crate::canvas::with_canvas(&mut pm, |c| {
         let r = Rect::from_xywh(0.0, 0.0, w * 4.0, h * 4.0).unwrap();
-        legend_headed(c, r, map, (("", ""), columns, LegendFit::Manual, (&[], details)), None, o, INK, 4.0);
+        legend_headed(c, r, map, (("", ""), columns, LegendFit::Manual, (&[], details)), None, o, INK, 4.0, false);
     });
     let said = crate::approximations::take().into_iter().map(|n| (n.loss, n.text)).collect();
     (pm, (LINES_AT.take().unwrap_or_default(), said))

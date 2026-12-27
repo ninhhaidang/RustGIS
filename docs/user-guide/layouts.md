@@ -263,9 +263,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     `"legendBox": "always"` keeps it white. A legend in a side column or on a card keeps its box
     (`legendBox` is `true`).
   - **Decimal comma**: `"decimal": ","` prints the graticule, scale bar and colorbar numbers and
-    `{scale}` with a decimal comma and points between thousands (`0,05`, `1:6.300.000`).
+    `{scale}` with a decimal comma and points between thousands (`0,05`, `1:6.300.000`). A legend's
+    Proportional Symbols values, Graduated Colors ranges and sizes by field take the decimal comma
+    only, as the legend writes no thousands separators (`9,5M`, `9999`).
     `layout.page={"decimal": ","}` sets it on any layout; `"."` restores decimal points.
-    This changes generated numbers, not numbers typed into text.
+    This changes generated numbers, not numbers typed into text. A classified raster's legend
+    labels keep their points.
   - **Language**: `"language": "pt"` or `"es"` writes the sheet's own words in Portuguese or
     Spanish: the two headings ("FONTES", "REFERÊNCIA CARTOGRÁFICA"), the reference lines
     ("Projeção: UTM fuso 24S"), the default credit ("Feito com o RustGIS · {date}") and `{date}`
@@ -865,7 +868,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   - **Class labels** (`"classLabels"`, or the boxes in the Layers section): the legend's own text for a
     class, leaving the layer, the Layers pane and every other legend as they are:
     `layout.update {"element": 3, "classLabels": {"Roads": {"Primary": "Main roads"}}}`.
-    A class is named by the label the layer shows for it, a range or `<all other values>` included;
+    A class is named by the label the layer shows for it, a range or `<all other values>` included
+    (a range or number with its points, as the layer shows it, on a layout with a decimal comma too);
     its text is up to 200 characters. A text for the missing-value row shows when `"showNoData"` is
     on. Each entry replaces that class's text; `null` or `""` shows the layer's label again, a
     layer's `null` all of its own, and `{}` every layer's. A layer or class that isn't there is

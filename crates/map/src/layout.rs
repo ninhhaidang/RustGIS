@@ -759,7 +759,9 @@ pub struct Layout {
     pub guides: Guides,
     /// Numbers its surrounds print (graticule, scale bar and colorbar labels, `{scale}`) take a
     /// decimal comma and a point between thousands (`0,05`, `1:6.300.000`), as maps in Portuguese,
-    /// Spanish, French or German do; off, the other way round.
+    /// Spanish, French or German do; off, the other way round. A legend's Graduated Colors,
+    /// Proportional Symbols and size-by numbers, written without thousands separators, take the
+    /// decimal comma only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decimal_comma: bool,
     /// Its texts' `{date}` reads day first, `04/12/2026`, as Portuguese and Spanish sheets write it

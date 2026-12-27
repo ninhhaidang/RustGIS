@@ -1812,6 +1812,7 @@ pub(super) fn legend_rows_headed<'a>(
             let eclipsed_label = title.is_some() && class_label.is_some();
             if let Some(text) = title.or(class_label) {
                 en.label.clone_from(text);
+                en.numbers_from = None;
             }
             // After the text the row shows, whoever's it is.
             if let Some(n) = en.count {
@@ -2045,7 +2046,19 @@ pub(super) fn legend_missing(
     ink: Rgba,
     ppp: f64,
 ) -> (bool, Option<Fitted>) {
-    legend_headed(pm, r, map, ((title, subtitle), columns, fit, (&[], None)), drawn, opts, ink, ppp)
+    legend_headed(pm, r, map, ((title, subtitle), columns, fit, (&[], None)), drawn, opts, ink, ppp, false)
+}
+
+/// Writes with a decimal comma the numbers RustGIS put in the class and size rows' labels, once
+/// everything that names a class by its label has.
+fn decimal_commas(rows: &mut [LegendRow]) {
+    for row in rows {
+        match row {
+            LegendRow::Class(_, en, _) => en.decimal_comma(),
+            LegendRow::Sizes(_, block) => block.iter_mut().for_each(|(en, _)| en.decimal_comma()),
+            _ => {}
+        }
+    }
 }
 
 /// The legend of a frame's map: its title, and its rows ([`legend_rows_headed`]) under it in
@@ -2059,8 +2072,9 @@ pub(super) fn legend_missing(
 /// heights and texts once a size. Under its `headings` (#5196), each is drawn over its block of
 /// rows, and a block isn't split across columns unless it is taller than one.
 ///
-/// Whether a picture of its rows was still on its way, and what they were drawn at ([`Fitted`]),
-/// which an export says when they don't fit ([`unfitted_legends`]).
+/// With `comma`, the page's decimal comma ([`Layout::decimal_comma`]), the numbers RustGIS writes in
+/// its rows' labels take it. Whether a picture of its rows was still on its way, and what they were
+/// drawn at ([`Fitted`]), which an export says when they don't fit ([`unfitted_legends`]).
 pub(super) fn legend_headed(
     pm: &mut Canvas,
     r: Rect,
@@ -2070,6 +2084,7 @@ pub(super) fn legend_headed(
     opts: LegendOptions,
     ink: Rgba,
     ppp: f64,
+    comma: bool,
 ) -> (bool, Option<Fitted>) {
     let ppp = ppp as f32;
     let mut y = r.y();
@@ -2100,7 +2115,10 @@ pub(super) fn legend_headed(
         head.push((subtitle.to_string(), (r.x(), y + line / 2.0), pt, ink, opts.face));
         y += line;
     }
-    let (rows, missing, _) = legend_rows_headed(map, drawn, &opts, rows);
+    let (mut rows, missing, _) = legend_rows_headed(map, drawn, &opts, rows);
+    if comma {
+        decimal_commas(&mut rows);
+    }
     let sides = symbol_sides(&rows, opts.scale);
     let room_h = (r.bottom() - y) / ppp;
     // As set; or the columns and size a fit picks, its rows measured at that size already and laid

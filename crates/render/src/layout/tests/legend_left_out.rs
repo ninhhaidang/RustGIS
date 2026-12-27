@@ -133,7 +133,7 @@ fn a_heading_counts_apart_from_a_layer_of_its_name() {
         // Room for no row: every one is left out.
         let r = Rect::from_xywh(0.0, 0.0, 400.0, 1.0).unwrap();
         let rows = (("", ""), 1, LegendFit::Manual, (&headings[..], None));
-        fitted = legend::legend_headed(c, r, &map, rows, None, opts(true), INK, 1.0).1;
+        fitted = legend::legend_headed(c, r, &map, rows, None, opts(true), INK, 1.0, false).1;
     });
     let left_out = fitted.expect("a legend is fitted").left_out;
     // Beta's head and class, under no heading; the heading; Water's head and 8 classes.

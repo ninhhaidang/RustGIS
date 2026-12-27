@@ -156,6 +156,7 @@ impl SizeBy {
                 fallback: false,
                 count: None,
                 sized: true,
+                numbers_from: Some(self.field.len() + 1),
             })
             .collect()
     }
@@ -188,6 +189,7 @@ impl SizeBy {
                     fallback: false,
                     count: None,
                     sized: true,
+                    numbers_from: Some(self.field.len() + 1),
                 }
             })
             .collect()

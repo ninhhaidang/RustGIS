@@ -12,6 +12,7 @@ mod grid_halo;
 mod grid_labels_outside;
 mod grid_step_y;
 mod legend_breaks;
+mod legend_decimal;
 mod legend_details;
 mod legend_effects;
 mod legend_flush;

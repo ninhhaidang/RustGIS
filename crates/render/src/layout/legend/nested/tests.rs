@@ -675,7 +675,7 @@ fn nested_sizes_leave_out_their_details_and_say_so() {
         crate::canvas::with_canvas(&mut Pixmap::new(300, 300).unwrap(), |c| {
             let r = Rect::from_xywh(0.0, 0.0, 300.0, 300.0).unwrap();
             let head = (("", ""), 1, LegendFit::Manual, (&[][..], Some(&given)));
-            legend_headed(c, r, &map, head, None, options(sizes), INK, 1.0);
+            legend_headed(c, r, &map, head, None, options(sizes), INK, 1.0, false);
         });
         let lines = crate::layout::tests::LINES_DRAWN.take().unwrap_or_default();
         assert!(lines.iter().any(|(t, _)| t == shown), "{lines:?}");

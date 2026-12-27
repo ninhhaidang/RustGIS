@@ -42,7 +42,7 @@ fn a_legend_draws_each_heading_over_its_block_in_the_maps_order() {
     let mut pm = Pixmap::new(600, 600).unwrap();
     crate::canvas::with_canvas(&mut pm, |c| {
         let r = Rect::from_xywh(0.0, 0.0, 600.0, 600.0).unwrap();
-        legend_headed(c, r, &map, (("Legend", ""), 1, LegendFit::Manual, (&headings, None)), None, o, INK, 1.0);
+        legend_headed(c, r, &map, (("Legend", ""), 1, LegendFit::Manual, (&headings, None)), None, o, INK, 1.0, false);
     });
     let lines = LINES_DRAWN.take().unwrap_or_default();
     let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
@@ -68,7 +68,7 @@ fn a_legend_without_headings_draws_as_before() {
     let mut pm = Pixmap::new(300, 300).unwrap();
     crate::canvas::with_canvas(&mut pm, |c| {
         let r = Rect::from_xywh(0.0, 0.0, 300.0, 300.0).unwrap();
-        legend_headed(c, r, &map, (("Legend", ""), 2, LegendFit::Manual, (&[], None)), None, opts(true), INK, 1.0);
+        legend_headed(c, r, &map, (("Legend", ""), 2, LegendFit::Manual, (&[], None)), None, opts(true), INK, 1.0, false);
     });
     let at = |t: &str, x: f32, y: f32, px: f32| (t.to_string(), x, y, px);
     let drawn: Vec<_> =
@@ -232,7 +232,7 @@ fn a_heading_without_room_for_its_first_entry_is_not_drawn() {
         let mut pm = Pixmap::new(300, 300).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| {
             let r = Rect::from_xywh(0.0, 0.0, 300.0, room).unwrap();
-            legend_headed(c, r, &map, (("", ""), 1, LegendFit::Manual, (&headings, None)), None, o, INK, 1.0);
+            legend_headed(c, r, &map, (("", ""), 1, LegendFit::Manual, (&headings, None)), None, o, INK, 1.0, false);
         });
         LINES_DRAWN.take().unwrap_or_default().into_iter().map(|(t, _)| t).collect::<Vec<_>>()
     };

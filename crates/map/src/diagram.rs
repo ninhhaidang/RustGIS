@@ -292,6 +292,7 @@ impl DiagramSettings {
                 fallback: false,
                 count: None,
                 sized: false,
+                numbers_from: None,
             })
             .collect()
     }

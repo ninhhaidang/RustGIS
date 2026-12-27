@@ -1235,8 +1235,17 @@ fn draw_page(
                     // that drew the legend, not an earlier one a retry or an eviction could outdate.
                     let ink = color.unwrap_or(INK);
                     let rows = (&headings.list[..], Some(class_details));
-                    let (missing, fitted) =
-                        legend_headed(&mut pm, r, map, ((title, subtitle), *columns, *fit, rows), drawn, opts, ink, ppp);
+                    let (missing, fitted) = legend_headed(
+                        &mut pm,
+                        r,
+                        map,
+                        ((title, subtitle), *columns, *fit, rows),
+                        drawn,
+                        opts,
+                        ink,
+                        ppp,
+                        layout.decimal_comma,
+                    );
                     let missing = missing && on_canvas;
                     pending.legends |= missing;
                     // One leaving rows out, for an export to say ([`unfitted_legends`]).
