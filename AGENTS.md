@@ -1,14 +1,10 @@
 # RustGIS — instructions for agents
 
-RustGIS is a fast, free and open-source GIS in pure Rust for mapping, analyzing and sharing
-geospatial data, on the desktop and in the browser. Its architecture: layered crates, everything
-is a command, a thin egui front end, headless screenshots for UI work.
+RustGIS is a GIS in pure Rust for the desktop, the browser and phones: layered crates, everything
+is a command, a thin egui front end.
 
 Before picking work, read [ROADMAP.md](ROADMAP.md) (check Underway) and
 [CONTRIBUTING.md](CONTRIBUTING.md) (what to coordinate first).
-
-## Where to read more
-Before changing code in one of these areas, read its file: it holds the rules that apply only there.
 
 | Before changing | Read |
 |---|---|
@@ -20,57 +16,44 @@ Before changing code in one of these areas, read its file: it holds the rules th
 
 ## Never crash
 - No `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!` or `unsafe` in non-test code.
-- Input from files and command parameters is hostile: `get()` over indexing, clamp sizes,
-  bound recursion. `Session::run` and `analysis::run` catch an escaped panic only as a last
-  resort, and the hostile-parameter tests fail on one they catch.
+- Input from files and command parameters is hostile: `get()` over indexing, clamp sizes, bound
+  recursion. The panic catch in `Session::run` and `analysis::run` is a last resort.
 - Every crash fix gets a regression test.
 
 ## Never silent
-- A reader, writer, tool or command that drops, truncates or approximates data says what, how
-  much and where: Z values dropped, field names cut, a CRS assumed, features skipped.
+- Anything that drops, truncates or approximates data says what, how much and where, once per kind
+  with a count. Unusable results are errors.
 - Report a loss with a `LossCode` (`Session::notify_loss` or `notify_counted` in the engine,
-  `Note::loss` in readers and writers, `ToolResult::losses` in tools), so `--strict`, Python and
-  MCP see it; a loss no code fits gets a new one. Plain `Session::notify` is for what isn't a
-  loss, such as an ignored parameter or a "may". One notice per kind with a count; `eprintln!`
-  alone doesn't count. Unusable results are errors.
-- Test both ways: lossy input gives the notice and its code, clean input none. Existing silent
-  losses are bugs.
+  `Note::loss` in readers and writers, `ToolResult::losses` in tools), adding a code if none fits.
+  Plain `Session::notify` is for what isn't a loss. `eprintln!` alone doesn't count as a notice.
+- Test both ways: lossy input gives the notice and its code, clean input none.
 - A file or setting from a newer RustGIS is refused or kept unchanged, never saved again without
   what this version couldn't read ([saved files](docs/maintaining.md#saved-files-and-settings)).
 
 ## Never hold the window
-On the desktop, a command whose work grows with its input (features, cells, tiles, files,
-requests) runs off the UI thread, with progress and Cancel (#1562). The browser has one thread and
-is out of scope.
-- Use an existing background path (tools go through `gp::tool_start`; the command declarations
-  are in [`crates/engine/AGENTS.md`](crates/engine/AGENTS.md)).
-- The work looks at Cancel between items of its long loops (`control::check`, `Pace`,
-  `progress::check`) and counts its progress. Where progress can't be measured, a busy indicator
-  without a count is fine; Cancel is not optional.
-- A command that must run on the UI thread says why in its doc comment, and so does a long step
-  without a check (one union, one read).
+- On the desktop, work that grows with its input runs off the UI thread on an existing background
+  path (tools use `gp::tool_start`), with progress and Cancel.
+- It checks Cancel between items of its long loops (`control::check`, `Pace`, `progress::check`).
+  Without a measurable total, a busy indicator will do; Cancel is not optional.
+- A command that must run on the UI thread, or a long step without a check, says why in a comment.
 
 ## Use the threads
-Work that splits into independent parts runs on several threads where practical:
-- the same output as one thread, bit for bit; one thread below a size threshold and in the browser;
-- in `analysis`, the shared helpers (`parallel::for_each_row`, `try_map`, `try_map_on`);
-  everywhere, the thread count from `rustgis_data::threads` (it follows the user's setting), never a fixed number, and
-  scratch memory within `memory::thread_scratch`;
-- a thread the OS refuses costs speed, not the run, and ends only the job that needed it
-  (`Builder::spawn_scoped`, `Builder::spawn`; `work_off_frame` in `ui-egui`).
+- Split independent work over threads where practical, with output identical to one thread. Use one
+  thread below a size threshold and in the browser.
+- In `analysis`, use `parallel::for_each_row`, `try_map` or `try_map_on`. Elsewhere, take the thread
+  count from `rustgis_data::threads`, and spawn with `std::thread::Builder`.
+- A thread the OS refuses costs speed, not the run, and ends only the job that needed it
+  (`work_off_frame` in `ui-egui`).
+- Keep scratch memory within `memory::thread_scratch`.
 
 ## Size for real data
-Real data dwarfs the sample project: a parcel layer of half a million rows and a hundred fields
-loads at about 2.5 GB, national layers run to tens of millions of rows and more, and a 1 m
-elevation model of 1,000 km² is a billion cells. When a change stores, copies or compares layer
-data, give in the pull request what it holds as a multiple of the layer, as `cargo xtask memory`
-measures.
-- Memory follows what an operation changes or produces: an Undo step, a version, a sync base or a
-  cache holds only the changed rows or shares storage with the original. New work adds no second
-  full copy of a layer or raster; #2431 measured what one costs.
-- Work that grows with its input goes in pieces (chunks, tiles, slices) that it doesn't keep, or
-  sizes its limit with `memory::planned` and refuses past it with a way out, such as filtering or
-  clipping first. Running out of memory partway counts as a crash.
+- Design for half a million rows of a hundred fields (about 2.5 GB), tens of millions of rows, and
+  rasters of a billion cells. Running out of memory counts as a crash.
+- An Undo step, version, sync base or cache holds only the changed rows or shares storage. Never add
+  a second full copy of a layer or raster.
+- Work in pieces that you don't keep, or size the limit with `memory::planned` and refuse past it with a way out.
+- A change that stores, copies or compares layer data gives its cost in the pull request as a
+  multiple of the layer (`cargo xtask memory`).
 
 ## Architecture
 | Layer | Crate | Job |
@@ -85,58 +68,46 @@ measures.
 | L7 | `ui-touch` | the phone interface around `ui-egui`'s map view |
 | apps | `rustgis`, `rustgis-cli`, `rustgis-web`, `rustgis-python`, `rustgis-mobile` | desktop, command line, browser, Python package, Android and iOS |
 
-A crate depends only on lower layers, and nothing below L6 on egui, eframe or rfd
-(`cargo xtask layers`).
-- **Everything is a command**: a `CommandSpec` in `crates/engine/src/cmd/*.rs`, or a `ui.*`
-  command in `crates/ui-egui/src/uicmds.rs`. The ribbon, shortcuts, command search and CLI dispatch
-  by id. Commands never open dialogs.
-- **Command ingress**: root `Session::run` is trusted native User dispatch; every other adapter
-  (Assistant, MCP, plugins, imported items, continuations) carries its policy scope. See
-  [`crates/engine/AGENTS.md`](crates/engine/AGENTS.md) and, for web message handlers, the
-  [embedding-page limitations](SECURITY.md#embedding-page-command-boundary).
-- **Never break wasm**: everything below `apps/` builds for `wasm32-unknown-unknown`. Use
-  `web_time`, not `std::time`; file access goes through `Services` on the web. Put code only the
-  desktop calls behind `#[cfg(not(target_arch = "wasm32"))]`, or it is dead code in the browser
-  build, which CI builds with warnings as errors:
-  `RUSTFLAGS='-D warnings' cargo build --locked --target wasm32-unknown-unknown -p rustgis-web`.
-- **Interface text is translatable**: user-visible literals through `tl!("…")` and messages
-  through `i18n::fmt`, never `format!`. Command ids, data and the CLI are never translated.
+- A crate depends only on lower layers, and nothing below L6 on egui, eframe or rfd.
+- **Everything is a command**: a `CommandSpec` in `crates/engine/src/cmd/*.rs`, or a `ui.*` command in
+  `crates/ui-egui/src/uicmds.rs`. Commands never open dialogs.
+- **Only native user actions are trusted**: every other caller of `Session::run` (Assistant, MCP,
+  plugins, imported items, continuations) carries its policy scope. Web message handlers also follow
+  the [embedding-page limitations](SECURITY.md#embedding-page-command-boundary).
+- **Never break wasm**: use `web_time`, not `std::time`; on the web, files go through `Services`. Put
+  desktop-only code behind `#[cfg(not(target_arch = "wasm32"))]`. The local checks don't build it,
+  so run
+  `RUSTFLAGS='-D warnings' cargo check --locked --target wasm32-unknown-unknown -p rustgis-web`.
+- **Interface text is translatable**: `tl!("…")` and `i18n::fmt`, never `format!`. Command ids, data
+  and the CLI are never translated.
 
 ## Reach every surface
-A change that works where you tried it is often missing elsewhere. Before calling it done, say in
-the pull request which of these it reaches and why the rest don't apply:
-- the desktop app, the browser (file access through `Services`), the command line, Python, the
-  phone (the touch interface, `ui-touch`);
-- the ribbon, shortcuts and command search; the Assistant and MCP (do their tool descriptions
-  show the new option?); plugins;
-- the way back: what you add can be undone, removed or reopened.
+Say in the pull request which of these the change reaches, and why the rest don't apply: desktop,
+browser, command line, Python, phone; ribbon, shortcuts, command search; the Assistant and MCP,
+including their tool descriptions; plugins; and the way back (undo, remove, reopen).
 
-## Assets
+## Provenance
 - No third-party vendor icons, images, styles, fonts, help text or code. Icons are drawn in
-  code (`icons.rs`), and every asset file has a row in `ATTRIBUTION.md`.
-- Never copy or translate code from GPL, LGPL or other copyleft projects (such as GRASS, QGIS or
-  GEOS) into RustGIS, by hand or with an AI tool. Implementing a published algorithm is fine: cite
-  the paper or standard. Name in the pull request any project whose code you followed (see
-  [CONTRIBUTING.md](CONTRIBUTING.md#where-code-comes-from)).
-- Screenshots and other images are not committed here: they live in
-  [opengeos/rustgis-assets](https://github.com/opengeos/rustgis-assets) and docs link to them by URL.
+  `icons.rs`. Every asset file has a row in `ATTRIBUTION.md`; the check covers only images and
+  fonts.
+- Never copy or translate code from GPL, LGPL or other copyleft projects (GRASS, QGIS, GEOS), by hand
+  or with an AI tool. Implement published algorithms and cite them. Name any project whose code you
+  followed ([CONTRIBUTING.md](CONTRIBUTING.md#where-code-comes-from)).
+- Don't commit screenshots or other images here: the docs' images live in
+  [opengeos/rustgis-assets](https://github.com/opengeos/rustgis-assets), linked by URL.
 
 ## Checks
-Run `cargo xtask changed` while you work (the checks of `cargo xtask ci` on the packages your
-branch changes) and `cargo xtask ci` before every commit. A failing check says what to do: do
-that, and never loosen the check, its list or its limit to get past it.
+Run `cargo xtask changed` while you work and `cargo xtask ci` before every commit. A failing check
+says what to do; never loosen a check, its list or its limit to pass.
 - A test that needs GDAL or DuckDB skips with `if !gdal::test_runs().unwrap() { return; }`
-  (`duckdb::`, `raster::gdal::`), never on `available()` or `usable()`: CI's GDAL and DuckDB job
-  fails a missing program only through `test_runs()`.
-- After changing dependencies, run `cargo xtask notices`: the release build, not the pull
-  request, fails on stale `THIRD-PARTY-LICENSES.txt` files. A new dependency also needs a licence
-  `deny.toml` allows (CI runs `cargo deny check licenses`).
-- Pull requests run CI on Linux. Label one that touches platform-specific code, paths or file
-  dialogs `ci:windows` or `ci:macos`, or `ci:full` for every platform and the release build.
+  (`duckdb::`, `raster::gdal::`), never on `available()` or `usable()`.
+- A new dependency needs a licence `deny.toml` allows. After changing dependencies, run
+  `cargo xtask notices`.
+- Label a pull request that touches platform-specific code, paths or file dialogs `ci:windows`,
+  `ci:macos` or `ci:full`; otherwise CI runs only on Linux.
 
 ## This file
-A rule here applies to every task, and no check can enforce it. If a check can, write the check
-and put the fix in its failure message instead. A rule for one area goes in that area's
-`AGENTS.md`, and a procedure for one moment is a skill in `.agents/skills`. A pull request that
-adds a check takes out the lines it makes redundant. Any other new rule goes under "Suggested
-AGENTS.md additions" in the pull request description, and a maintainer decides.
+Only rules for every task. Leave out what a check enforces, unless breaking it means redoing the work
+or only CI catches it. A rule for one area goes in that area's `AGENTS.md`, and a procedure is a
+skill in `.agents/skills`. Suggest a new rule under "Suggested AGENTS.md additions" in the pull
+request; a maintainer decides.
