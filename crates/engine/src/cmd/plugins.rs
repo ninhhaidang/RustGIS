@@ -644,13 +644,28 @@ impl<'a> Bridge<'a> {
         // plugin returns reads its rings around a pole as their smaller side. Counted from the
         // layer, before a system asked for moves them.
         if l.dataset.polygon_on_left {
-            let rings = rustgis_plugins::tools::rings_losing_side(&l.dataset, slice.iter().copied())?;
-            if rings > 0 {
+            let scan = rustgis_plugins::tools::rings_losing_side(&l.dataset, slice.iter().copied())?;
+            if scan.changing > 0 {
+                let least = if scan.unchecked > 0 { "at least " } else { "" };
+                let apart = if scan.unchecked > 0 {
+                    format!("; {} ring(s) couldn't be checked: a place of theirs can't be converted to longitude/latitude", scan.unchecked)
+                } else {
+                    String::new()
+                };
                 self.s.notify_loss(
                     rustgis_data::loss::LossCode::DroppedRingSide,
                     format!(
-                        "host.features: the source of {} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {rings} ring(s) going around a pole read as their smaller side in a layer the plugin adds from them",
-                        l.name
+                        "host.features: the source of {} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {least}{} ring(s) going around a pole read as their smaller side in a layer the plugin adds from them{apart}",
+                        l.name, scan.changing
+                    )
+                    .into(),
+                );
+            } else if scan.unchecked > 0 {
+                self.s.notify_loss(
+                    rustgis_data::loss::LossCode::DroppedRingSide,
+                    format!(
+                        "host.features: the rings of {} couldn't be checked: {} ring(s) have a place that can't be converted to longitude/latitude, so whether they read as their smaller side is unknown",
+                        l.name, scan.unchecked
                     )
                     .into(),
                 );
@@ -1605,6 +1620,16 @@ mod tests {
             }
             crate::cmd::layer::add_dataset(&mut s, ds);
         }
+        // A missing place in a layer held in a geographic system other than longitude/latitude
+        // can't be checked: the side is unknown, and the notice still carries the loss code.
+        let mut ring: Vec<rustgis_geom::Coord> =
+            [(10.0, 10.0), (f64::NAN, 10.0), (10.0, 20.0)].iter().map(|(x, y)| rustgis_geom::Coord::new(*x, *y)).collect();
+        ring.push(rustgis_geom::Coord::new(10.0, 10.0));
+        let mut ds = Dataset::new("Unchecked", GeometryType::Polygon, vec![]);
+        ds.push(Some(rustgis_data::Geometry::Polygon(vec![vec![ring]])), vec![]);
+        ds.polygon_on_left = true;
+        ds.hold_in(rustgis_data::raster::Crs::Epsg(4269)).unwrap();
+        crate::cmd::layer::add_dataset(&mut s, ds);
         let mark = s.notice_mark();
         for name in ["Plain", "East"] {
             Between { s: &mut s, plugin: plugin.clone() }.call("host.features", &json!({"layer": name})).unwrap();
@@ -1612,6 +1637,10 @@ mod tests {
         assert_eq!(s.notices_since(mark).iter().filter(dropped).count(), 0);
         Between { s: &mut s, plugin: plugin.clone() }.call("host.features", &json!({"layer": "Polar"})).unwrap();
         assert_eq!(s.notices_since(mark).iter().filter(dropped).count(), 1);
+        let mark = s.notice_mark();
+        Between { s: &mut s, plugin: plugin.clone() }.call("host.features", &json!({"layer": "Unchecked"})).unwrap();
+        let notes: Vec<_> = s.notices_since(mark).iter().filter(dropped).collect();
+        assert!(notes.len() == 1 && notes[0].text.contains("Unchecked") && notes[0].text.contains("unknown"), "{notes:?}");
         let mark = s.notice_mark();
         Between { s: &mut s, plugin }.call("host.features", &json!({"layer": "Left"})).unwrap();
         let notes: Vec<_> = s.notices_since(mark).iter().filter(dropped).collect();

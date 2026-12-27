@@ -210,8 +210,9 @@ struct InputFields {
     counted: HashSet<*const rustgis_data::Dataset>,
     changes: rustgis_data::io::FieldRenames,
     /// The layers whose polygons lie on the left of their rings, and how many of the rings sent
-    /// would be read as another side.
+    /// would be read as another side, or couldn't be checked.
     left_rings: Vec<(String, usize)>,
+    unchecked_rings: Vec<(String, usize)>,
     /// The datasets whose rings were looked at (not `counted`, which is the field names').
     looked_at: HashSet<*const rustgis_data::Dataset>,
 }
@@ -219,40 +220,40 @@ struct InputFields {
 /// The rings among the `rows` of `ds` that would be read as another side once its source's
 /// statement that its polygons lie on the left of their rings is gone (#1354): GeoJSON doesn't say
 /// it. A layer held in a projected system is looked at in longitude/latitude, as its rings are read.
+/// The scan also counts the rings it couldn't check, with a place that can't be converted to
+/// longitude/latitude.
 ///
 /// # Errors
 ///
-/// When the run is cancelled ([`rustgis_data::progress`]), or the layer's system can't be converted.
-pub fn rings_losing_side(ds: &rustgis_data::Dataset, rows: impl Iterator<Item = usize>) -> Result<usize, String> {
-    use rustgis_data::raster::Crs;
+/// When the run is cancelled ([`rustgis_data::progress`]), the layer's system can't be converted,
+/// or there isn't enough memory for a ring's longitude/latitude copy
+/// ([`rustgis_data::RingSideStop::OutOfMemory`]).
+pub fn rings_losing_side(ds: &rustgis_data::Dataset, rows: impl IntoIterator<Item = usize>) -> Result<rustgis_data::RingSideScan, String> {
     // A local engineering drawing has no poles.
-    if !ds.polygon_on_left || ds.coord_crs() == Crs::Engineering {
-        return Ok(0);
+    if !ds.ring_side_scan_applies() {
+        return Ok(rustgis_data::RingSideScan::default());
     }
-    let held = ds.coord_crs();
-    let from = match held {
-        Crs::LonLat => None,
-        _ => Some(held.transformer().map_err(|e| format!("{}: its system ({}) can't be converted: {e}", ds.name, held.label()))?),
-    };
-    let changes = |ring: &[rustgis_data::Coord], hole: bool| match &from {
-        None => rustgis_geom::loop_changes_side(ring, hole),
-        Some(tf) => {
-            // Not noted: a count keeps none of the places.
-            let ring: Option<Vec<_>> = ring.iter().map(|&c| tf.to_lonlat_unnoted(c)).collect();
-            ring.is_some_and(|ring| rustgis_geom::loop_changes_side(&ring, hole))
+    // Vertices between looks at Cancel; a ring counts as 4096 more, so small rings add up too.
+    const PACE: usize = 1 << 22;
+    let (mut work, mut buf) = (PACE, Vec::new());
+    let mut pace = |added: usize| {
+        work = work.saturating_add(added);
+        if work >= PACE {
+            work = 0;
+            rustgis_data::progress::check().is_err()
+        } else {
+            false
         }
     };
-    let mut rings = 0usize;
-    for (k, row) in rows.enumerate() {
-        if k % 4096 == 0 && rustgis_data::progress::check().is_err() {
-            return Err("cancelled".into());
-        }
-        let Some(rustgis_data::Geometry::Polygon(polys)) = ds.features.geometry(row) else { continue };
-        for (n, ring) in polys.iter().flat_map(|rings| rings.iter().enumerate()) {
-            rings += usize::from(changes(ring, n > 0));
+    let scan = ds.ring_side_scan(rows, rustgis_data::RingSideRule::PerRing, &mut buf, &mut pace);
+    match scan.stop {
+        None => Ok(scan),
+        Some(rustgis_data::RingSideStop::Cancelled) => Err("cancelled".into()),
+        Some(rustgis_data::RingSideStop::OutOfMemory(e)) => Err(format!("{}: not enough memory to check the rings: {e}", ds.name)),
+        Some(rustgis_data::RingSideStop::Unconverted { held, why }) => {
+            Err(format!("{}: its system ({}) can't be converted: {why}", ds.name, held.label()))
         }
     }
-    Ok(rings)
 }
 
 impl InputFields {
@@ -261,13 +262,16 @@ impl InputFields {
     /// their rings is gone (#1354): the GeoJSON a tool is given doesn't say it. A layer held in a
     /// projected system is looked at in longitude/latitude, as its rings are read.
     fn count_left_rings(&mut self, name: &str, ds: &rustgis_data::Dataset, rows: &[usize]) -> Result<(), String> {
-        if !ds.polygon_on_left || !self.looked_at.insert(std::ptr::from_ref(ds)) {
+        if !ds.ring_side_scan_applies() || !self.looked_at.insert(std::ptr::from_ref(ds)) {
             return Ok(());
         }
-        let rings =
-            if rows.is_empty() { rings_losing_side(ds, 0..ds.features.len()) } else { rings_losing_side(ds, rows.iter().copied()) }?;
-        if rings > 0 {
-            self.left_rings.push((name.to_string(), rings));
+        let all = 0..if rows.is_empty() { ds.features.len() } else { 0 };
+        let scan = rings_losing_side(ds, rows.iter().copied().chain(all))?;
+        if scan.changing > 0 {
+            self.left_rings.push((name.to_string(), scan.changing));
+        }
+        if scan.unchecked > 0 {
+            self.unchecked_rings.push((name.to_string(), scan.unchecked));
         }
         Ok(())
     }
@@ -275,13 +279,32 @@ impl InputFields {
     /// The one notice for all the layers counted, or `None` when no ring is affected.
     fn ring_side_loss(&self) -> Option<rustgis_data::loss::LossMessage> {
         let rings: usize = self.left_rings.iter().map(|(_, n)| n).sum();
-        let names = self.left_rings.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-        (rings > 0).then(|| rustgis_data::loss::LossMessage {
-            code: rustgis_data::loss::LossCode::DroppedRingSide,
-            text: format!(
-                "plugin tool input: the source of {names} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {rings} ring(s) going around a pole will be read as their smaller side in what the tool returns"
-            ),
-        })
+        let unchecked: usize = self.unchecked_rings.iter().map(|(_, n)| n).sum();
+        if rings == 0 && unchecked == 0 {
+            return None;
+        }
+        let listed = |list: &[(String, usize)]| list.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        let text = if rings > 0 {
+            let least = if unchecked > 0 { "at least " } else { "" };
+            let apart = if unchecked > 0 {
+                format!(
+                    "; {unchecked} ring(s) of {} couldn't be checked: a place of theirs can't be converted to longitude/latitude",
+                    listed(&self.unchecked_rings)
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "plugin tool input: the source of {} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {least}{rings} ring(s) going around a pole will be read as their smaller side in what the tool returns{apart}",
+                listed(&self.left_rings)
+            )
+        } else {
+            format!(
+                "plugin tool input: the rings of {} couldn't be checked: {unchecked} ring(s) have a place that can't be converted to longitude/latitude, so whether they read as their smaller side is unknown",
+                listed(&self.unchecked_rings)
+            )
+        };
+        Some(rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::DroppedRingSide, text })
     }
 }
 
@@ -1035,5 +1058,36 @@ mod tests {
         let gj_in = layer_geojson_in(&inputs, "layer", "A", rustgis_data::raster::Crs::LonLat, &mut fields_in).unwrap();
         assert_eq!(gj_in["features"].as_array().map(Vec::len), Some(0));
         assert!(fields_in.ring_side_loss().is_none());
+    }
+
+    /// A ring with a place that can't be converted is counted apart, and a layer in a system that
+    /// can't be converted is refused rather than read as longitude/latitude (#5990).
+    #[test]
+    fn rings_losing_side_counts_unchecked_rings_and_refuses_a_system_it_cant_convert() {
+        let cap: Vec<Coord> = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+        let bad: Vec<Coord> =
+            [(10.0, 10.0), (1000.0, 10.0), (1000.0, 1000.0), (10.0, 10.0)].iter().map(|(x, y)| Coord::new(*x, *y)).collect();
+        let mut ds = Dataset::new("caps", GeometryType::Polygon, vec![]);
+        ds.push(Some(Geometry::Polygon(vec![vec![cap, bad]])), vec![]);
+        ds.polygon_on_left = true;
+        ds.held_in = Crs::Epsg(4269);
+        let scan = rings_losing_side(&ds, 0..ds.features.len()).unwrap();
+        assert_eq!((scan.changing, scan.unchecked), (1, 1));
+        let mut fields = InputFields::default();
+        fields.count_left_rings("caps", &ds, &[]).unwrap();
+        let loss = fields.ring_side_loss().unwrap();
+        assert!(loss.code == rustgis_data::loss::LossCode::DroppedRingSide, "{loss:?}");
+        assert!(loss.text.contains("at least 1 ring(s)") && loss.text.contains("1 ring(s) of caps couldn't be checked"), "{}", loss.text);
+        ds.held_in = Crs::Epsg(65535);
+        let err = rings_losing_side(&ds, 0..ds.features.len()).unwrap_err();
+        assert!(err.contains("its system (EPSG:65535) can't be converted"), "{err}");
+        // A layer with no rings in an unconvertible system has nothing to check and does not fail.
+        let mut empty = Dataset::new("empty", GeometryType::Polygon, vec![]);
+        empty.push(None, vec![]);
+        empty.push(Some(Geometry::Polygon(vec![])), vec![]);
+        empty.polygon_on_left = true;
+        empty.held_in = Crs::Epsg(65535);
+        let empty_scan = rings_losing_side(&empty, 0..empty.features.len()).unwrap();
+        assert_eq!((empty_scan.changing, empty_scan.unchecked), (0, 0));
     }
 }

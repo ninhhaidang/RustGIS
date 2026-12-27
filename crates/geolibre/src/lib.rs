@@ -943,8 +943,9 @@ struct InputFields {
     counted: std::collections::HashSet<*const Dataset>,
     changes: rustgis_data::io::FieldRenames,
     /// The layers whose polygons lie on the left of their rings, how many of the rings staged would
-    /// be read as another side, and the datasets looked at.
+    /// be read as another side, how many couldn't be checked, and the datasets looked at.
     left_rings: Vec<(String, usize)>,
+    unchecked_rings: Vec<(String, usize)>,
     looked_at: std::collections::HashSet<*const Dataset>,
 }
 
@@ -957,34 +958,38 @@ impl InputFields {
         // Vertices between looks at Cancel; a ring counts as 4096 more, so small rings add up too.
         const PACE: usize = 1 << 22;
         // A local engineering drawing has no poles.
-        if !ds.polygon_on_left || ds.coord_crs() == Crs::Engineering || !self.looked_at.insert(std::ptr::from_ref(ds)) {
+        if !ds.ring_side_scan_applies() || !self.looked_at.insert(std::ptr::from_ref(ds)) {
             return Ok(());
         }
-        let from = (ds.coord_crs() != Crs::LonLat).then(|| ds.coord_crs().transformer().ok()).flatten();
-        let changes = |ring: &[Coord], hole: bool| match &from {
-            None => rustgis_geom::loop_changes_side(ring, hole),
-            Some(tf) => {
-                let ring: Option<Vec<Coord>> = ring.iter().map(|&c| tf.to_lonlat(c)).collect();
-                ring.is_some_and(|ring| rustgis_geom::loop_changes_side(&ring, hole))
+        let all = 0..if rows.is_empty() { ds.features.len() } else { 0 };
+        // Starting full: Cancel is looked at before the first ring.
+        let (mut work, mut buf) = (PACE, Vec::new());
+        let mut pace = |added: usize| {
+            work = work.saturating_add(added);
+            if work >= PACE {
+                work = 0;
+                rustgis_data::progress::check().is_err()
+            } else {
+                false
             }
         };
-        let count = if rows.is_empty() { ds.features.len() } else { rows.len() };
-        // Starting full: Cancel is looked at before the first ring.
-        let (mut rings, mut work) = (0usize, PACE);
-        for k in 0..count {
-            let row = if rows.is_empty() { Some(k) } else { rows.get(k).copied() };
-            let Some(Geometry::Polygon(polys)) = row.and_then(|i| ds.features.geometry(i)) else { continue };
-            for (n, ring) in polys.iter().flat_map(|rings| rings.iter().enumerate()) {
-                work = work.saturating_add(ring.len()).saturating_add(PACE / 1024);
-                if work >= PACE {
-                    work = 0;
-                    rustgis_data::progress::check().map_err(|e| format!("{name}: {e}"))?;
-                }
-                rings += usize::from(changes(ring, n > 0));
+        let scan = ds.ring_side_scan(rows.iter().copied().chain(all), rustgis_data::RingSideRule::PerRing, &mut buf, &mut pace);
+        match scan.stop {
+            None => {}
+            Some(rustgis_data::RingSideStop::Cancelled) => return Err(format!("{name}: {}", rustgis_data::DataError::Cancelled)),
+            Some(rustgis_data::RingSideStop::OutOfMemory(e)) => {
+                return Err(rustgis_data::error::ErrorCode::OutOfMemory
+                    .message(format!("{name}: not enough memory to check the rings of the layer: {e}")));
+            }
+            Some(rustgis_data::RingSideStop::Unconverted { held, why }) => {
+                return Err(format!("{name}: its system ({}) can't be converted: {why}", held.label()));
             }
         }
-        if rings > 0 {
-            self.left_rings.push((name.to_string(), rings));
+        if scan.changing > 0 {
+            self.left_rings.push((name.to_string(), scan.changing));
+        }
+        if scan.unchecked > 0 {
+            self.unchecked_rings.push((name.to_string(), scan.unchecked));
         }
         Ok(())
     }
@@ -992,15 +997,36 @@ impl InputFields {
     /// The one notice for all the layers counted, or `None` when no ring is affected.
     fn ring_side_note(&self, tool: &str) -> Option<Note> {
         let rings: usize = self.left_rings.iter().map(|(_, n)| n).sum();
-        let names = self.left_rings.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-        (rings > 0).then(|| {
-            Note::loss(
+        let unchecked: usize = self.unchecked_rings.iter().map(|(_, n)| n).sum();
+        if rings == 0 && unchecked == 0 {
+            return None;
+        }
+        let listed = |list: &[(String, usize)]| list.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        if rings > 0 {
+            let least = if unchecked > 0 { "at least " } else { "" };
+            let apart = if unchecked > 0 {
+                format!(
+                    "; {unchecked} ring(s) of {} couldn't be checked: a place of theirs can't be converted to longitude/latitude",
+                    listed(&self.unchecked_rings)
+                )
+            } else {
+                String::new()
+            };
+            return Some(Note::loss(
                 LossCode::DroppedRingSide,
                 format!(
-                    "{tool}: the source of {names} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {rings} ring(s) going around a pole will be read as their smaller side by the tool"
+                    "{tool}: the source of {} says its polygons lie on the left of their rings, which GeoJSON doesn't carry: {least}{rings} ring(s) going around a pole will be read as their smaller side by the tool{apart}",
+                    listed(&self.left_rings)
                 ),
-            )
-        })
+            ));
+        }
+        Some(Note::loss(
+            LossCode::DroppedRingSide,
+            format!(
+                "{tool}: the rings of {} couldn't be checked: {unchecked} ring(s) have a place that can't be converted to longitude/latitude, so whether they read as their smaller side is unknown",
+                listed(&self.unchecked_rings)
+            ),
+        ))
     }
 }
 

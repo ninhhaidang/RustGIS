@@ -1141,6 +1141,56 @@ fn counting_left_rings_stops_at_cancel() {
     assert!(fields.left_rings.is_empty());
 }
 
+/// The look for rings that lose their side refuses a layer whose system can't be converted, and
+/// counts apart a ring it can't check (#5990).
+#[test]
+fn counting_left_rings_names_a_system_it_cant_convert_and_unchecked_rings() {
+    let cap: Vec<Coord> = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+    let mut odd = Dataset::new("odd", rustgis_data::GeometryType::Polygon, vec![]);
+    odd.push(Some(Geometry::Polygon(vec![vec![cap.clone()]])), vec![]);
+    odd.polygon_on_left = true;
+    odd.held_in = Crs::Epsg(65535);
+    let mut fields = InputFields::default();
+    let err = fields.count_left_rings("odd", &odd, &[]).unwrap_err();
+    assert!(err.contains("its system (EPSG:65535) can't be converted"), "{err}");
+    assert!(fields.left_rings.is_empty() && fields.unchecked_rings.is_empty());
+    // A place past 90° in a geographic system can't be given in longitude/latitude: the ring is
+    // counted apart, and the note says the figure is at least what could be checked.
+    let bad: Vec<Coord> = [(10.0, 10.0), (1000.0, 10.0), (1000.0, 1000.0), (10.0, 10.0)].iter().map(|(x, y)| Coord::new(*x, *y)).collect();
+    let mut ds = Dataset::new("caps", rustgis_data::GeometryType::Polygon, vec![]);
+    ds.push(Some(Geometry::Polygon(vec![vec![cap, bad.clone()]])), vec![]);
+    ds.polygon_on_left = true;
+    ds.held_in = Crs::Epsg(4269);
+    fields.count_left_rings("caps", &ds, &[]).unwrap();
+    assert_eq!(fields.left_rings, vec![("caps".to_string(), 1)]);
+    assert_eq!(fields.unchecked_rings, vec![("caps".to_string(), 1)]);
+    let note = fields.ring_side_note("Buffer").unwrap();
+    assert!(note.loss == Some(LossCode::DroppedRingSide), "{note:?}");
+    assert!(note.text.contains("at least 1 ring(s)") && note.text.contains("1 ring(s) of caps couldn't be checked"), "{}", note.text);
+    // No ring of a layer could be checked: the note says the side is unknown and carries the code
+    // too.
+    let mut only = Dataset::new("loose", rustgis_data::GeometryType::Polygon, vec![]);
+    only.push(Some(Geometry::Polygon(vec![vec![bad]])), vec![]);
+    only.polygon_on_left = true;
+    only.held_in = Crs::Epsg(4269);
+    let mut fields = InputFields::default();
+    fields.count_left_rings("loose", &only, &[]).unwrap();
+    assert!(fields.left_rings.is_empty());
+    assert_eq!(fields.unchecked_rings, vec![("loose".to_string(), 1)]);
+    let note = fields.ring_side_note("Buffer").unwrap();
+    assert!(note.loss == Some(LossCode::DroppedRingSide), "{note:?}");
+    assert!(note.text.contains("the rings of loose couldn't be checked") && note.text.contains("unknown"), "{}", note.text);
+    // A layer with no rings in an unconvertible system has nothing to check and does not fail.
+    let mut empty = Dataset::new("empty", rustgis_data::GeometryType::Polygon, vec![]);
+    empty.push(None, vec![]);
+    empty.push(Some(Geometry::Polygon(vec![])), vec![]);
+    empty.polygon_on_left = true;
+    empty.held_in = Crs::Epsg(65535);
+    let mut fields = InputFields::default();
+    fields.count_left_rings("empty", &empty, &[]).unwrap();
+    assert!(fields.ring_side_note("Buffer").is_none());
+}
+
 /// The browser's path, with no runner: prepare a run, then finish it from files a runner
 /// would have written.
 #[test]
