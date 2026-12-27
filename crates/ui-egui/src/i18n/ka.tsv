@@ -2514,6 +2514,7 @@ GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zip-ში შეკუმშული Shapefile, KML, GPX ან GeoTIFF, 512 მბ-მდე.
 GeoLens	GeoLens
 GeoLens connection	GeoLens-ის კავშირი
+GeoLens is importing it…	GeoLens აიმპორტებს…
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
 GeoLibre installation cancelled	GeoLibre-ის ინსტალაცია გაუქმდა

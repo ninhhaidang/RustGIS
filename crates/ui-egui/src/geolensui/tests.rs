@@ -2206,6 +2206,10 @@ fn the_import_is_named_while_the_server_works() {
     h.run_steps(2);
     assert!(h.query_by_label("GeoLens is importing it…").is_some() && h.query_by_label("Publishing…").is_none());
     assert_eq!(crate::exportjob::progress_of(h.state(), super::PUBLISH), Some((None, true)), "no bar, and Cancel");
+    let step = crate::exportjob::waiting_of(h.state(), super::PUBLISH).unwrap();
+    for lang in crate::i18n::Lang::all().filter(|l| l.code() != "en") {
+        assert_ne!(crate::i18n::tr(lang, step), step, "{} has no translation of {step:?}", lang.code());
+    }
     server.state.lock().unwrap().job_reply = None;
     wait_landed(&mut h, "Publish");
     assert!(h.query_by_label("Published").is_some());

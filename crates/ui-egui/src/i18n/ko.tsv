@@ -2514,6 +2514,7 @@ GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zip으로 압축한 Shapefile, KML, GPX 또는 GeoTIFF, 최대 512 MB.
 GeoLens	GeoLens
 GeoLens connection	GeoLens 연결
+GeoLens is importing it…	GeoLens에서 가져오는 중…
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
 GeoLibre installation cancelled	GeoLibre 설치를 취소했습니다

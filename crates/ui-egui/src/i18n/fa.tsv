@@ -2514,6 +2514,7 @@ GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	فرمت‌های GeoJSON، CSV، GeoParquet، FlatGeobuf، GeoPackage، Shapefileهای zip‌شده، KML، GPX یا GeoTIFF، تا 512 MB.
 GeoLens	GeoLens
 GeoLens connection	اتصال GeoLens
+GeoLens is importing it…	GeoLens در حال واردکردن آن است…
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
 GeoLibre installation cancelled	نصب GeoLibre لغو شد

@@ -2514,6 +2514,7 @@ GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, Shapefile ທີ່ບີບອັດເປັນ zip, KML, GPX ຫຼື GeoTIFF, ຂະໜາດສູງສຸດ 512 MB.
 GeoLens	GeoLens
 GeoLens connection	ການເຊື່ອມຕໍ່ GeoLens
+GeoLens is importing it…	GeoLens ກຳລັງນຳເຂົ້າມັນ…
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
 GeoLibre installation cancelled	ຍົກເລີກການຕິດຕັ້ງ GeoLibre ແລ້ວ
