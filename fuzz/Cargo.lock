@@ -343,7 +343,7 @@ dependencies = [
  "encoding_rs",
  "fast-float2",
  "log",
- "quick-xml",
+ "quick-xml 0.42.0",
  "serde",
  "zip",
 ]
@@ -1103,9 +1103,29 @@ dependencies = [
  "rand 0.10.3",
  "rand_pcg",
  "robust",
- "rstar",
+ "rstar 0.12.2",
  "sif-itree",
  "spade",
+]
+
+[[package]]
+name = "geo"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43cad1d88f3185936357649ac8f332585d859b2cda6725ba362afb1ccfc25452"
+dependencies = [
+ "float_next_after 2.0.0",
+ "geo-types",
+ "geographiclib-rs",
+ "i_overlay 9.2.1",
+ "log",
+ "num-traits",
+ "rand 0.10.3",
+ "rand_pcg",
+ "robust",
+ "rstar 0.14.0",
+ "sif-itree",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1119,14 +1139,15 @@ dependencies = [
 
 [[package]]
 name = "geo-types"
-version = "0.7.20"
+version = "0.7.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "777d18aa0f12f8b285331cd867133ee14422b3f023f6d388034c47d43e28786a"
+checksum = "c180387602f8ab649c98dd5e9540e42cdb40a62455fc4790f4d80e15d31daac5"
 dependencies = [
  "approx",
  "num-traits",
  "rayon",
- "rstar",
+ "rstar 0.12.2",
+ "rstar 0.14.0",
  "serde",
  "spade",
  "thiserror 2.0.21",
@@ -1214,14 +1235,14 @@ dependencies = [
 
 [[package]]
 name = "h3o"
-version = "0.11.1"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e09e90732a210d62fb37ce0452cac2b999aeff4ebd1998b53cf45290175b39b5"
+checksum = "be934f91d65c49f22cb3260f4fa4eb7980f59769f2181c312e929047101e34f2"
 dependencies = [
  "ahash",
  "either",
  "float_eq",
- "geo",
+ "geo 0.34.0",
  "geo-traits",
  "h3o-bit",
  "libm",
@@ -1298,6 +1319,16 @@ name = "heapless"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
+dependencies = [
+ "hash32",
+ "stable_deref_trait",
+]
+
+[[package]]
+name = "heapless"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
 dependencies = [
  "hash32",
  "stable_deref_trait",
@@ -1613,6 +1644,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.7",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1864,9 +1935,9 @@ dependencies = [
 
 [[package]]
 name = "lzma-rust2"
-version = "0.26.1"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
 
 [[package]]
 name = "md-5"
@@ -2254,6 +2325,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "postgres"
 version = "0.19.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2363,6 +2449,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "encoding_rs",
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
  "memchr",
 ]
 
@@ -2580,8 +2675,20 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "421400d13ccfd26dfa5858199c30a5d76f9c54e0dba7575273025b43c5175dbb"
 dependencies = [
- "heapless",
+ "heapless 0.8.0",
  "num-traits",
+ "smallvec",
+]
+
+[[package]]
+name = "rstar"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d95c33d01e9acee7be3363f99e9ef88b1a587186e81e03843fbe39d77d9a0c1f"
+dependencies = [
+ "heapless 0.9.4",
+ "num-traits",
+ "ordered-float",
  "smallvec",
 ]
 
@@ -2630,11 +2737,11 @@ dependencies = [
 
 [[package]]
 name = "rustgis-analysis"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "a5",
  "foldhash 0.2.0",
- "geo",
+ "geo 0.33.1",
  "h3o",
  "log",
  "rustgis-data",
@@ -2647,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-data"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2658,10 +2765,12 @@ dependencies = [
  "flatgeobuf",
  "foldhash 0.2.0",
  "futures-core",
- "geo",
+ "geo 0.33.1",
  "geozero",
  "i_overlay 9.2.1",
  "image",
+ "jiff",
+ "jiff-tzdb",
  "laz",
  "lerc-core",
  "lerc-reader",
@@ -2670,7 +2779,7 @@ dependencies = [
  "mysql",
  "parquet",
  "postgres",
- "quick-xml",
+ "quick-xml 0.43.0",
  "roxmltree",
  "rusqlite",
  "rustfft",
@@ -2705,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-engine"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -2740,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-geom"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "geographiclib-rs",
  "serde",
@@ -2748,11 +2857,11 @@ dependencies = [
 
 [[package]]
 name = "rustgis-map"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
- "geo",
+ "geo 0.33.1",
  "roxmltree",
  "rustgis-data",
  "rustgis-geom",
@@ -2764,12 +2873,13 @@ dependencies = [
 
 [[package]]
 name = "rustgis-plugins"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "log",
  "rustgis-analysis",
  "rustgis-data",
+ "rustgis-geom",
  "rustix",
  "serde",
  "serde_json",
@@ -2782,7 +2892,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-render"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
@@ -2810,11 +2920,11 @@ dependencies = [
 
 [[package]]
 name = "rustgis-tiles"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
- "geo",
+ "geo 0.33.1",
  "getrandom 0.4.3",
  "image",
  "log",
@@ -3092,9 +3202,9 @@ dependencies = [
 
 [[package]]
 name = "sevenz-rust2"
-version = "0.28.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ab5b2612d7dfdab380507d98c3264f332cd4a4a125de4d853f258c455acdbd0"
+checksum = "efc3f083f72b3e6eb599b32659a3fad0297d5b0eb36ba219c56c7143c3fc768d"
 dependencies = [
  "crc32fast",
  "js-sys",

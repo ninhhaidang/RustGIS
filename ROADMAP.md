@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-21 (v0.12.0). Reviewed at each release; if this date is old, trust the
+_Last reviewed: 2026-12-27 (v0.13.0). Reviewed at each release; if this date is old, trust the
 linked issues over this page._
 
 This page lists the work planned for RustGIS and where help is most useful; details of each item
@@ -105,12 +105,14 @@ features build on.
 - What a project holds by default, its own data or links to it
   ([poll #1660](https://github.com/opengeos/RustGIS/discussions/1660)), and storage that opens a
   large project without reading it whole. _Decide first._
-- Time zones for dates (the date types, files and database providers are in;
-  [#853](https://github.com/opengeos/RustGIS/issues/853) has the plan): a time without a zone
-  stays as written; where an instant is needed, an assumed zone is saved in the project, never
-  written into the data. Then recovering a project with an invalid date.
-- Z coordinates kept from the data and written back, Phase 1 of
-  [#726](https://github.com/opengeos/RustGIS/issues/726). _Decide first_ (it changes `Coord`).
+- Recovering a project with an invalid date
+  ([#853](https://github.com/opengeos/RustGIS/issues/853) has the plan for dates; the date types,
+  files, database providers and a time zone for a field's date-times without one are in).
+- Heights and measures in the formats and tools that still leave them out, and heights converted
+  between vertical systems, the rest of Phase 1 of
+  [#726](https://github.com/opengeos/RustGIS/issues/726) (projects, GeoPackage, FlatGeobuf,
+  GeoParquet, PostGIS, ArcGIS layers and several tools keep both today, GeoJSON and TopoJSON heights
+  only).
 - Persistent attribute joins and virtual fields. _Decide first_ (they change `Feature`; needs an
   issue).
 
@@ -165,7 +167,8 @@ In the order of the work: add data, style it, edit it, analyse it, lay it out an
 ### Add data
 - Georeferencer: a side-by-side window and more output formats
   ([#609](https://github.com/opengeos/RustGIS/issues/609)) (control points picked on the image
-  and the map, a transformation picker and each point's residual are done).
+  and the map, a transformation picker, each point's residual, moving the scan into place and
+  control point files are done).
 - ArcGIS: browsing a signed-in portal's own content (Hub search, sign-in and adding by address
   work today); Esri JSON for layers that offer neither protocol buffers nor GeoJSON (older
   servers; GeoJSON is asked for whenever `supportedQueryFormats` lacks PBF, in
@@ -236,7 +239,7 @@ attributes kept.
   workflow over the GeoLibre suite's network tools, once their results are checked against known
   answers. Follow the [ribbon guidelines](docs/contributing.md#ribbon-guidelines) for where it
   goes.
-- Hot-spot statistics (Getis-Ord Gi\*), and emerging hot spots on the time slider.
+- Emerging hot spots on the time slider (Hot Spot Analysis with Getis-Ord Gi\* is done).
 - Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields
   (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer
   or the view, today).
@@ -250,7 +253,7 @@ attributes kept.
 
 ### 3D scenes
 - A scene with a free camera and each layer's elevation mode (on the ground, relative, absolute),
-  Phase 2 of [#726](https://github.com/opengeos/RustGIS/issues/726), after the Z design above.
+  Phase 2 of [#726](https://github.com/opengeos/RustGIS/issues/726), on the heights that layers now keep.
 - LiDAR point layers (LAS/LAZ/COPC, read today as points) drawn at their heights in the scene.
 - Terrain from several layers ([#1310](https://github.com/opengeos/RustGIS/issues/1310)).
 - 3D objects and 3D Tiles follow.
