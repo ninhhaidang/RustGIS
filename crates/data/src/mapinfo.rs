@@ -64,8 +64,27 @@ fn coordsys(w: &[String]) -> std::result::Result<Option<Crs>, String> {
     let num = |i: usize| parts.get(i).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse::<f64>().ok());
     let ty = num(0).ok_or("a CoordSys without a projection type")? as i64;
     let datum = num(1).unwrap_or(104.0) as i64;
+    // `x' = Ax + By + C`, `y' = Dx + Ey + F` between the system and the file's coordinates.
+    if up.iter().any(|x| x == "AFFINE") {
+        return Err("a CoordSys with an Affine transformation isn't read: coordinates are kept as they are".into());
+    }
     if ty == 1 {
-        return Ok(Some(Crs::LonLat));
+        // Longitude/latitude on the datum the clause names. NAD27's is up to some 100 m from WGS
+        // 84's; the others are taken as WGS 84, as the WKT reader takes them.
+        return match datum {
+            104 | 0 | 74 | 116 | 33 => Ok(Some(Crs::LonLat)),
+            62 => Crs::from_epsg(4267).map(Some).ok_or_else(|| "NAD27 isn't known: longitude/latitude is taken as WGS 84's".into()),
+            other => Err(format!("MapInfo datum {other} isn't read: longitude/latitude is taken as WGS 84's")),
+        };
+    }
+    // Web Mercator: WGS 84 coordinates on MapInfo's datum for a sphere.
+    if (ty, datum) == (10, 157) {
+        let metres = parts.get(2).is_some_and(|u| u.eq_ignore_ascii_case("m"));
+        return if metres && num(3) == Some(0.0) {
+            Ok(Some(Crs::WebMercator))
+        } else {
+            Err("a Web Mercator CoordSys that isn't in metres from Greenwich isn't read: coordinates are kept as they are".into())
+        };
     }
     // Other datums (custom ones also carry their shift parameters ahead of the projection's)
     // would place the data wrongly: it is kept as it is, and said.
@@ -73,6 +92,8 @@ fn coordsys(w: &[String]) -> std::result::Result<Option<Crs>, String> {
         104 | 0 => "+datum=WGS84",
         74 => "+datum=NAD83",
         62 => "+datum=NAD27",
+        // GDA94, which EPSG gives no shift from WGS 84.
+        116 => "+ellps=GRS80 +towgs84=0,0,0",
         33 => "+ellps=GRS80",
         other => return Err(format!("MapInfo datum {other} isn't read: coordinates are kept as they are")),
     };
@@ -992,6 +1013,65 @@ mod tests {
         let (ds, rep) = read(custom, None, "c").unwrap();
         assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(500000.0, 4649776.0))));
         assert!(rep.messages.iter().any(|m| m.contains("datum 999")), "{rep:?}");
+    }
+
+    /// Longitude/latitude keeps the datum its `CoordSys` names, and one that isn't read is said.
+    #[test]
+    fn longitude_latitude_keeps_its_datum() {
+        let read = |coordsys: &str| read(&format!("CoordSys {coordsys}\nData\nPoint -100 40\n"), None, "d").unwrap();
+        let placed = |ds: Dataset| match ds.in_lonlat().unwrap().features[0].geometry {
+            Some(Geometry::Point(c)) => c,
+            ref other => panic!("{other:?}"),
+        };
+        for (datum, crs) in [(104, Crs::LonLat), (33, Crs::LonLat), (62, Crs::Epsg(4267)), (74, Crs::LonLat), (116, Crs::LonLat)] {
+            let (ds, report) = read(&format!("Earth Projection 1, {datum}"));
+            assert_eq!(ds.held_in, crs, "datum {datum}");
+            assert!(report.messages.is_empty(), "datum {datum}: {:?}", report.messages);
+            // As the file holds it, whatever its datum.
+            assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(-100.0, 40.0))), "datum {datum}");
+        }
+        // NAD27 is tens of metres from WGS 84 there (0.0004 degrees of longitude is 34 m).
+        let nad27 = placed(read("Earth Projection 1, 62").0);
+        assert!((nad27.x + 100.0).abs() > 3e-4 && (nad27.x + 100.0).abs() < 6e-4, "{nad27:?}");
+        for datum in [28, 157] {
+            let (ds, report) = read(&format!("Earth Projection 1, {datum}"));
+            assert_eq!(ds.held_in, Crs::LonLat, "datum {datum}");
+            let note = report.messages.iter().find(|m| m.contains(&format!("datum {datum} isn't read"))).unwrap();
+            assert_eq!(note.loss, Some(crate::loss::LossCode::AssumedCrs), "datum {datum}");
+        }
+    }
+
+    /// Web Mercator (datum 157) and GDA94 (116) are read, and an `Affine` clause, which moves every
+    /// coordinate, isn't passed over.
+    #[test]
+    fn web_mercator_gda94_and_affine_systems() {
+        let read = |coordsys: &str, at: &str| read(&format!("CoordSys {coordsys}\nData\nPoint {at}\n"), None, "w").unwrap();
+        let placed = |ds: Dataset| match ds.in_lonlat().unwrap().features[0].geometry {
+            Some(Geometry::Point(c)) => c,
+            ref other => panic!("{other:?}"),
+        };
+        let (ds, report) = read("Earth Projection 10, 157, \"m\", 0", "1113194.9079327357 5621521.486192066");
+        assert_eq!(ds.held_in, Crs::WebMercator);
+        assert!(report.messages.is_empty(), "{:?}", report.messages);
+        let at = placed(ds);
+        assert!((at.x - 10.0).abs() < 1e-9 && (at.y - 45.0).abs() < 1e-9, "{at:?}");
+        // MGA zone 55's central meridian, 10,000 km south of its false northing.
+        let (ds, report) = read("Earth Projection 8, 116, \"m\", 147, 0, 0.9996, 500000, 10000000", "500000 5823955");
+        assert!(report.messages.is_empty(), "{:?}", report.messages);
+        let at = placed(ds);
+        assert!((at.x - 147.0).abs() < 1e-9 && (at.y + 37.7).abs() < 0.1, "{at:?}");
+        for coordsys in [
+            "Earth Projection 8, 104, \"m\", 15, 0, 0.9996, 500000, 0 Affine Units \"m\", 1, 0, 1000, 0, 1, 2000",
+            "Earth Projection 1, 104 Affine Units \"degree\", 1, 0, 1, 0, 1, 2",
+            "Earth Projection 10, 157, \"km\", 0",
+            "Earth Projection 10, 157, \"m\", 9",
+            "Earth Projection 10, 157, \"m\", x",
+            "Earth Projection 10, 157, \"m\"",
+        ] {
+            let (ds, report) = read(coordsys, "1 2");
+            assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(1.0, 2.0))));
+            assert_eq!(report.messages.iter().map(|m| m.loss).collect::<Vec<_>>(), [Some(crate::loss::LossCode::AssumedCrs)], "{coordsys}");
+        }
     }
 
     #[test]
