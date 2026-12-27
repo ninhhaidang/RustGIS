@@ -205,9 +205,10 @@ These are known limits. Where RustGIS can tell one applies, it says so:
   heights as fields. A compound system places data by its horizontal part.
 - **Vertical systems.** A layer read from a format whose heights are kept (above) records the
   vertical system its file gives them in: in a GeoPackage's, FlatGeobuf's or GeoParquet's system,
-  in a Shapefile's `.prj` (a compound system, or after its own, `,VERTCS[…]`), or by a compound EPSG
-  code. Heights without one are recorded as in an unknown one. It is only
-  recorded: heights are never converted. Exports to GeoPackage, FlatGeobuf and GeoParquet write it
+  in a Shapefile's `.prj` (a compound system, or after its own, `,VERTCS[…]`), in an ArcGIS layer's
+  description (not when it is read in GeoJSON, which says so), or by a compound EPSG code. Heights
+  without one are recorded as in an unknown one. It is only recorded: heights are never converted.
+  Exports to GeoPackage, FlatGeobuf and GeoParquet write it
   beside the horizontal system, as one compound system: EPSG's when it has one for the two
   (`EPSG:7415` for RD New with NAP heights), otherwise a compound definition without a code
   (GeoParquet still needs an EPSG code for the horizontal system). An

@@ -297,6 +297,43 @@ fn infinite_heights_are_said() {
     }
 }
 
+/// What reading the file at `path` in place says: a read, and a visit a chunk at a time.
+fn in_place(path: &Path) -> [crate::loss::Notes; 2] {
+    let src = ShpSource::open_path(path, "t").unwrap();
+    let read = src.read(&Request { extent: None, limit: usize::MAX, own: None }).unwrap();
+    [read.notes, src.visit_chunks(None, 1 << 20, &mut |_| Ok(())).unwrap().notes]
+}
+
+/// A measure of minus infinity is below -1e38, so the format's "no data", and isn't said, whichever
+/// way the file is read; one of plus infinity is.
+#[test]
+fn a_measure_of_minus_infinity_is_no_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.shp");
+    let line = Geometry::Line(vec![vec![c(1.0, 1.0), c(2.0, 2.0)]]);
+    for (kind, g, m) in
+        [(GeometryType::Point, Geometry::Point(c(1.0, 1.0)), vec![1234.5]), (GeometryType::Polyline, line, vec![1234.5, 1.0])]
+    {
+        crate::io::write_path(&layer(kind, &[(g, zm(None, Some(&m)))]), &path).unwrap();
+        let written = std::fs::read(&path).unwrap();
+        for (value, said) in [(f64::INFINITY, 1), (f64::NEG_INFINITY, 0)] {
+            // The record's range, where it has one, and its measure.
+            let mut bytes = written.clone();
+            for at in 100..bytes.len() - 7 {
+                if bytes[at..at + 8] == 1234.5f64.to_le_bytes() {
+                    bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            std::fs::write(&path, bytes).unwrap();
+            let (_, report) = crate::io::read_path(&path).unwrap();
+            for notes in [report.messages].into_iter().chain(in_place(&path)) {
+                let lost = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedZm)).count();
+                assert_eq!(lost, said, "{kind:?} {value}: {notes:?}");
+            }
+        }
+    }
+}
+
 /// A missing height of a vertex, part or ring that isn't written isn't said.
 #[test]
 fn heights_are_missing_only_where_a_vertex_is_written() {

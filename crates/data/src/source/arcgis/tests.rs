@@ -36,6 +36,8 @@ struct Opts {
     description: Option<&'static str>,
     /// Its points have Z values (1, sent as 100), given when asked for (`returnZ`).
     z: bool,
+    /// With `z`, only pages at or past this offset carry Z values.
+    z_from_offset: usize,
     /// It answers every page from the start, whatever its offset.
     ignores_offset: bool,
     /// An empty page names no fields.
@@ -74,6 +76,7 @@ impl Default for Opts {
             sql: true,
             description: None,
             z: false,
+            z_from_offset: 0,
             ignores_offset: false,
             empty_without_fields: false,
             padded: false,
@@ -106,6 +109,7 @@ fn service_with(host: &str, opts: Opts) -> (String, Arc<Asked>) {
         sql,
         description,
         z,
+        z_from_offset,
         ignores_offset,
         empty_without_fields,
         padded,
@@ -189,7 +193,7 @@ fn service_with(host: &str, opts: Opts) -> (String, Arc<Asked>) {
                 parts.push(field("BAD", 4));
             }
         }
-        let z = z && value("returnZ").as_deref() == Some("true");
+        let z = z && offset >= z_from_offset && value("returnZ").as_deref() == Some("true");
         if z {
             parts.insert(1, number(10, 1));
         }
@@ -407,6 +411,73 @@ fn heights_are_asked_for_and_kept_by_views_and_visits() {
     let flat = open_blocking(&format!("{query}&returnZ=false")).unwrap();
     let b = read(&flat, Request { extent: Some(small_view()), limit: 1000, own: None }).unwrap();
     assert!(b.features.len() == 16 && !b.features.iter().any(high));
+}
+
+/// The vertical system the layer's description names goes with its heights into a copy of it (#726);
+/// one EPSG doesn't have is said once.
+#[test]
+fn the_vertical_system_of_the_description_is_recorded() {
+    let layer = |says: &str| -> &'static str {
+        Box::leak(
+            format!(
+                r#"{{"name":"Points","objectIdField":"OBJECTID","maxRecordCount":30,"supportedQueryFormats":"JSON, PBF","geometryType":"esriGeometryPoint","useStandardizedQueries":true,"advancedQueryCapabilities":{{"supportsPagination":true}}{says}}}"#
+            )
+            .into_boxed_str(),
+        )
+    };
+    let nap = crate::crs_block::CrsBlock::of_epsg(5709);
+    let unknown = Some(crate::crs_block::CrsBlock::unknown());
+    let cases = [
+        (r#","hasZ":true,"sourceSpatialReference":{"wkid":4326,"vcsWkid":5709}"#, true, nap.clone(), nap.clone(), 0),
+        (r#","hasZ":true,"sourceSpatialReference":{"wkid":4326,"vcsWkid":115700}"#, true, unknown.clone(), unknown.clone(), 1),
+        (r#","sourceSpatialReference":{"wkid":4326,"vcsWkid":115700}"#, true, unknown.clone(), unknown.clone(), 1),
+        (r#","sourceSpatialReference":{"wkid":4326,"vcsWkid":115700}"#, false, unknown.clone(), None, 0),
+        (r#","hasZ":true"#, true, None, unknown.clone(), 0),
+        (r#","hasZ":false,"sourceSpatialReference":{"wkid":4326,"vcsWkid":115700}"#, false, None, None, 0),
+    ];
+    for (i, (says, z, given, recorded, said)) in cases.into_iter().enumerate() {
+        let opts = Opts { z, description: Some(layer(says)), ..Opts::default() };
+        let (query, _) = service_with(&format!("arcgis-vertical-{i}.test"), opts);
+        let src = open_blocking(&query).unwrap();
+        assert_eq!(src.info().crs_block, given, "{says}");
+        let (ds, report) = crate::source::materialize(&src).unwrap();
+        assert_eq!(ds.crs_block, recorded, "{says}");
+        let losses = report.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count();
+        assert_eq!(losses, said, "{says}: {:?}", report.messages);
+    }
+    // `features_query` forces `returnGeometry=true`, so a query with `returnGeometry=false` still
+    // records the description's vertical system for the fetched heights.
+    let (query, _) = service_with(
+        "arcgis-vertical-retgeom.test",
+        Opts {
+            z: true,
+            description: Some(layer(r#","hasZ":true,"sourceSpatialReference":{"wkid":4326,"vcsWkid":5709}"#)),
+            ..Opts::default()
+        },
+    );
+    let src = open_blocking(&format!("{query}&returnGeometry=false")).unwrap();
+    assert_eq!(src.info().crs_block, nap);
+    let (ds, _) = crate::source::materialize(&src).unwrap();
+    assert_eq!(ds.crs_block, nap);
+    // When `hasZ` is omitted and heights appear only on a later page, the unsupported vertical
+    // system notice is emitted when a read or chunk visit encounters those heights.
+    let (query, _) = service_with(
+        "arcgis-vertical-late-z.test",
+        Opts {
+            z: true,
+            z_from_offset: 30,
+            description: Some(layer(r#","sourceSpatialReference":{"wkid":4326,"vcsWkid":115700}"#)),
+            ..Opts::default()
+        },
+    );
+    let src = open_blocking(&query).unwrap();
+    assert_eq!(src.info().crs_block, unknown);
+    assert_eq!(src.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count(), 0);
+    let batch = read(&src, Request { extent: None, limit: 1000, own: None }).unwrap();
+    assert_eq!(batch.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count(), 1);
+    let (ds, report) = crate::source::materialize(&src).unwrap();
+    assert_eq!(ds.crs_block, unknown);
+    assert_eq!(report.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count(), 1);
 }
 
 #[test]

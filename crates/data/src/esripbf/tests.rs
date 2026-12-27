@@ -22,6 +22,15 @@ fn err(bytes: &[u8]) -> String {
     }
 }
 
+/// The heights of an answer opened by itself are in a vertical system it doesn't say (#726).
+#[test]
+fn heights_are_recorded_as_in_an_unknown_vertical_system() {
+    let (tall, _) = read(&page_with_z(&[1], false, "OBJECTID"), "t").unwrap();
+    assert_eq!(tall.crs_block, Some(crate::crs_block::CrsBlock::unknown()));
+    let (flat, _) = read(&page(&[1], false, "OBJECTID"), "t").unwrap();
+    assert_eq!(flat.crs_block, None);
+}
+
 /// Two points with every kind of field, as the services of the date test answered (2026-11-02):
 /// dates as `sint64` milliseconds, object ids as `uint` or `uint64`, date-only values as text.
 fn points() -> Vec<u8> {

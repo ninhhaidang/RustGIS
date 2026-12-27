@@ -1303,7 +1303,7 @@ fn values_at(c: &[u8]) -> std::result::Result<Option<ValuesAt>, ()> {
 fn record_infinite_zm(c: &[u8]) -> std::result::Result<bool, ()> {
     let Some(ValuesAt { n, z, m }) = values_at(c)? else { return Ok(false) };
     let value = |list: Option<usize>, i: usize| list.and_then(|at| le_f64(c, at + i * 8)).unwrap_or(f64::NAN);
-    Ok((0..n).any(|i| value(z, i).is_infinite() || value(m, i).is_infinite()))
+    Ok((0..n).any(|i| crate::io::infinite_zm(value(z, i), value(m, i))))
 }
 
 /// `geometry`, which [`parse_shape`] read from record `c`, with the heights and measures `c` gives
@@ -1324,11 +1324,13 @@ fn with_values_from<I: Iterator<Item = (f64, f64)>>(
     n: usize,
     values: impl Fn() -> I,
 ) -> Result<std::result::Result<(Shape, bool), ()>> {
-    let (zm, any_infinite) = crate::io::shapefile_zm(n, values).map_err(|_| bad("not enough memory for a shape's Z/M values"))?;
-    Ok(match zm {
-        Some(zm) => Shape::with_zm(geometry, zm).map(|s| (s, any_infinite)).map_err(|_| ()),
-        None => Ok((Shape::flat(geometry), any_infinite)),
-    })
+    let no_memory = |_| bad("not enough memory for a shape's Z/M values");
+    let (zm, any_infinite) = crate::io::shapefile_zm(n, values).map_err(no_memory)?;
+    let shape = match zm {
+        Some(zm) => Shape::try_with_zm(geometry, zm).map_err(no_memory)?,
+        None => Some(Shape::flat(geometry)),
+    };
+    Ok(shape.map(|s| (s, any_infinite)).ok_or(()))
 }
 
 /// The most [`with_values`] allocates for record `c`: one list of its heights and measures.

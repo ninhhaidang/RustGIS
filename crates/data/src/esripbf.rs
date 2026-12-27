@@ -246,6 +246,8 @@ pub fn read(bytes: &[u8], name: &str) -> Result<(Dataset, ReadReport)> {
             format!("the service sent {} features only (its record limit); the rest aren't in this answer", page.dataset.features.len()),
         ));
     }
+    // An answer doesn't say the vertical system of its heights.
+    page.dataset.record_vertical(None);
     Ok((page.dataset, page.report))
 }
 
