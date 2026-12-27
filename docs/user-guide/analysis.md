@@ -2544,8 +2544,12 @@ distance are checked separately for each request. The cache holds at most one gr
 
 Rasters these make are kept in the project. **Environments** (`gp.env`) set an extent from the map
 view, full extent, a layer or a longitude/latitude box (or `null` to clear it). For tools that
-honour it, this restricts an unselected main feature input by bounding-box intersection, not by
-clipping its geometry; an existing selection takes precedence and overlay inputs stay whole.
+honour it, this restricts an unselected main feature input (`target`, `input`, `polygons`, `zones`,
+or every layer in Merge's `inputs`) by bounding-box intersection, not by clipping its geometry; an
+existing selection takes precedence, except on Summarize Within's `polygons`, whose selection it
+ignores, and overlay inputs stay whole. Tools that read a whole layer instead, such as the network
+tools (a cut network would break routes), the Select tools and raster tools, say in the run that the
+environment's extent wasn't used.
 The environment can also set a projected coordinate system for the Geostatistical Wizard's rasters
 (`gp.env={"crs": "EPSG:32616"}`, or **Set Coordinate System**; `null` clears it), and
 `cellSize` is then in its units. That cell size is kept apart from the cell size in degrees, so an

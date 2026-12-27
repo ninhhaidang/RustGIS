@@ -294,7 +294,10 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, fields: &mut InputF
     }
     let ds = inputs.dataset(name).ok_or_else(|| format!("no layer named '{name}'"))?;
     let sel = inputs.selection(name);
-    fields.count_left_rings(name, ds, sel)?;
+    let empty = inputs.is_empty_selection(name);
+    if !empty {
+        fields.count_left_rings(name, ds, sel)?;
+    }
     // GeoJSON is longitude/latitude, whatever system the layer holds its coordinates in; a local
     // engineering drawing, with no place there, goes in its own metres, named so (#1971).
     let mut encode = |sent: &rustgis_data::Dataset| {
@@ -310,7 +313,7 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, fields: &mut InputF
         }
         Ok(rustgis_data::io::to_geojson(&*sent.in_lonlat()?))
     };
-    if sel.is_empty() {
+    if sel.is_empty() && !empty {
         return encode(ds);
     }
     // The selected rows as columns, sharing the parts whose every row is selected, rather than a
@@ -387,8 +390,17 @@ fn layer_geojson_in(
         .filter(|o| o.features.len() == ds.features.len() && o.coord_crs().to(crs).is_ok_and(|to| to.is_identity()))
         .unwrap_or(ds);
     let sel = inputs.selection(name);
-    fields.count_left_rings(name, ds, sel)?;
-    let rows: Vec<usize> = if sel.is_empty() { (0..src.features.len()).collect() } else { sel.to_vec() };
+    let empty = inputs.is_empty_selection(name);
+    if !empty {
+        fields.count_left_rings(name, ds, sel)?;
+    }
+    let rows: Vec<usize> = if empty {
+        Vec::new()
+    } else if sel.is_empty() {
+        (0..src.features.len()).collect()
+    } else {
+        sel.to_vec()
+    };
     let (sent, member) = rustgis_data::asked_crs::features_in(src, &rows, Some(crs)).map_err(|e| format!("{key}: {e}"))?;
     if !sent.features.is_empty() && fields.counted.insert(std::ptr::from_ref(ds)) {
         fields.changes.add_geojson(&sent);
@@ -981,5 +993,47 @@ mod tests {
             "expected grouped plain note with count and output names, got: {}",
             res.messages[0]
         );
+    }
+
+    #[test]
+    fn layer_geojson_honors_explicitly_empty_selection() {
+        struct EmptyScopeInputs {
+            ds: rustgis_data::Dataset,
+            empty: bool,
+        }
+        impl Inputs for EmptyScopeInputs {
+            fn dataset(&self, layer: &str) -> Option<&rustgis_data::Dataset> {
+                (layer == "A").then_some(&self.ds)
+            }
+            fn selection(&self, _layer: &str) -> &[usize] {
+                &[]
+            }
+            fn is_empty_selection(&self, layer: &str) -> bool {
+                self.empty && layer == "A"
+            }
+        }
+        let mut ds = rustgis_data::Dataset::new("A", rustgis_data::GeometryType::Polygon, vec![]);
+        // A polygon ring looping around the north pole with polygon_on_left=true.
+        ds.polygon_on_left = true;
+        ds.push_next(
+            Some(rustgis_data::Geometry::Polygon(vec![vec![vec![
+                rustgis_data::Coord::new(0.0, 80.0),
+                rustgis_data::Coord::new(120.0, 80.0),
+                rustgis_data::Coord::new(-120.0, 80.0),
+                rustgis_data::Coord::new(0.0, 80.0),
+            ]]])),
+            vec![],
+        );
+
+        let inputs = EmptyScopeInputs { ds, empty: true };
+        let mut fields = InputFields::default();
+        let gj = layer_geojson(&inputs, "layer", "A", &mut fields).unwrap();
+        assert_eq!(gj["features"].as_array().map(Vec::len), Some(0));
+        assert!(fields.ring_side_loss().is_none());
+
+        let mut fields_in = InputFields::default();
+        let gj_in = layer_geojson_in(&inputs, "layer", "A", rustgis_data::raster::Crs::LonLat, &mut fields_in).unwrap();
+        assert_eq!(gj_in["features"].as_array().map(Vec::len), Some(0));
+        assert!(fields_in.ring_side_loss().is_none());
     }
 }
