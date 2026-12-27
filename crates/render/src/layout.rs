@@ -1225,7 +1225,11 @@ fn draw_page(
                         size,
                         text_size: *text_size,
                         sizes: *sizes,
-                        patch: Patch { shape: patch_shape.kept(), ..Patch::new(*patch_width, *patch_height) },
+                        patch: Patch {
+                            shape: patch_shape.kept(),
+                            paper: paper_under(layout, e),
+                            ..Patch::new(*patch_width, *patch_height)
+                        },
                         wrap: *wrap_width,
                         face: legend_face(*font, font_name.as_deref()),
                         styles: *styles,

@@ -5326,8 +5326,8 @@ impl Session {
         }
     }
 
-    /// Says, once, the legends just read that give a class a code or a text (#5196), which are kept
-    /// and not drawn.
+    /// Says, once, the legends just read that give a class a text (#5196), which is kept and not
+    /// drawn.
     pub(crate) fn say_class_texts_undrawn(&mut self, legends: usize) {
         let count = u32::try_from(legends).unwrap_or(u32::MAX);
         self.notify_counted(Some(rustgis_data::loss::LossCode::DroppedLegendDetail), crate::project::CLASS_TEXTS_UNDRAWN, count);

@@ -841,7 +841,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     (white behind a dark text, dark behind a light one, each level by its own colour) unless picked,
     and its **Halo width** is how far it reaches beyond the letters (0 to 10 points, 1 by default).
     Every halo goes under the whole legend, so a wide one covers no text or patch. Patches, the
-    lines to nested marker sizes and web layers' legend pictures take none, and the columns and a
+    codes in them, the lines to nested marker sizes and web layers' legend pictures take none, and the columns and a
     **Fit** don't change. Turned off, the colour and width are kept. PDF and SVG keep it as vector.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
@@ -940,15 +940,26 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     `"showCounts"` still writes the count after a title. A class with no title keeps its row as it
     was, and a hidden one shows none. At most 200 characters a title, for 1000 classes; more is
     refused, and so is a layer the map hasn't or a class its layer doesn't list. `null` or `{}`
-    takes off all a class has (a blank or `null` `"title"` takes off the title alone, keeping a
-    file's code and text), a layer's `null` or `{}` all of its classes', and `{}` the whole
+    takes off all a class has (a blank or `null` `"code"` or `"title"` takes off that one alone, and
+    one the command doesn't name stays), a layer's `null` or `{}` all of its classes', and `{}` the whole
     legend's. Sizes drawn one inside another (`"sizes": "nested"`) keep their labels, which is said
-    when the legend is drawn. Titles follow a renamed layer as its class labels do; when a class's
+    when the legend is drawn. Codes and titles follow a renamed layer as its class labels do; when a class's
     own label changes, its title waits for it under the old one, as its class label does. A project
     or layout file with such a legend lists it in its `requires`, and longer titles (past 200
-    characters), codes (past 20) and texts (past 1000) in one are cut on opening, and said. A code
-    or a text a file gives a class (`code`, `text`) is kept and not drawn, which is said on opening
-    it and when the legend is drawn.
+    characters), codes (past 20) and texts (past 1000) in one are cut on opening, and said. A
+    text a file gives a class (`text`) is kept and not drawn, which is said on opening it and when
+    the legend is drawn.
+  - **Class codes** (`"code"` in `"classDetails"`, set by commands): a map unit's code, written in the
+    middle of its class's patch:
+    `layout.update {"element": 3, "patchWidth": 24, "classDetails": {"Geology": {"Qa": {"code": "Qa", "title": "Alluvium"}}}}`.
+    It is black or white, whichever stands out more from the patch over the page's paper
+    or the legend's background (a map under a legend with no background isn't looked at), in the
+    labels' font and size, or smaller to fit inside the patch's outline; a class with a code and no title keeps its
+    label, or its `"classLabels"` text. At most 20 characters. One that would be written at less than
+    half the labels' size is left out: a larger patch (`"patchWidth"`, `"patchHeight"`) makes room for it. So is that
+    of a line or point row, which has no box to write it in (a line's can be given one, with
+    `"shape": "box"` in `"patches"`), and that of sizes drawn one inside another. What is left out is
+    said when the legend is drawn.
   - **Patches** (`"patches"`, or the colour button beside a class in the Layers section): a patch
     of the legend's own for a layer or a class, drawn in place of its symbol's colours while the map
     keeps the symbol, a white outline on white paper say:

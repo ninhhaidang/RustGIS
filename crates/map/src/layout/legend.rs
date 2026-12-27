@@ -162,9 +162,9 @@ pub const MAX_LEGEND_CODE_CHARS: usize = 20;
 /// The most characters of the text a legend writes under a class's title (#5196).
 pub const MAX_LEGEND_TEXT_CHARS: usize = 1000;
 
-/// What a legend holds for a class (#5196), each empty when not given: a `title` drawn in bold in
-/// place of its label, and a `code` and `text` kept as they are from files that carry them (not
-/// drawn by this version).
+/// What a legend holds for a class (#5196), each empty when not given: a `code` written in its patch,
+/// a `title` drawn in bold in place of its label, and a `text` kept as it is from files that carry
+/// one (not drawn by this version).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ClassDetail {
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -192,12 +192,12 @@ impl ClassDetail {
 
     /// Whether it writes nothing.
     pub fn is_blank(&self) -> bool {
-        self.title.trim().is_empty() && !self.has_texts()
+        [&self.code, &self.title, &self.text].iter().all(|t| t.trim().is_empty())
     }
 
-    /// Whether it has a code or a text.
-    pub fn has_texts(&self) -> bool {
-        [&self.code, &self.text].iter().any(|t| !t.trim().is_empty())
+    /// Whether it has a text.
+    pub fn has_text(&self) -> bool {
+        !self.text.trim().is_empty()
     }
 
     /// Each part cut to its limit, a blank one emptied. Whether any was cut.

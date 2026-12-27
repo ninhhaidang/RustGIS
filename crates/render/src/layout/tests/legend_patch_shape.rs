@@ -19,7 +19,7 @@ fn red_polygon(outline: f32, fills: Vec<rustgis_map::fills::FillLayer>) -> Map {
 }
 
 fn patch(width: f32, height: f32, shape: LegendPatchShape) -> Patch {
-    Patch { width, height, shape }
+    Patch { width, height, shape, ..Patch::default() }
 }
 
 /// The legend of `map` in a 300 × 300 box at 4 pixels a point, drawn on white.

@@ -705,7 +705,7 @@ pub struct Project {
     /// `read_notices` and never saved.
     #[serde(skip)]
     pub(crate) styles_unread: usize,
-    /// Legends a read found with a class's code or text ([`CLASS_TEXTS_UNDRAWN`]), consumed by
+    /// Legends a read found with a class's text ([`CLASS_TEXTS_UNDRAWN`]), consumed by
     /// the session with `read_notices` and never saved.
     #[serde(skip)]
     pub(crate) class_texts_undrawn: usize,
@@ -4318,9 +4318,9 @@ pub(crate) fn shared_files_lost<'a>(maps: impl Iterator<Item = &'a mut Map>) -> 
 pub(crate) const STYLES_UNREAD: &str =
     "{n} legend(s) whose title, layer-name or label weight, colour or size couldn't be read were left unset";
 
-/// The loss said for legends a read found with a class's code or text (#5196), counted.
+/// The loss said for legends a read found with a class's text (#5196), counted.
 pub(crate) const CLASS_TEXTS_UNDRAWN: &str =
-    "{n} legend(s) give classes a code or a text (classDetails), which are kept but not drawn: a legend draws their titles alone";
+    "{n} legend(s) give classes a text (classDetails), which is kept but not drawn: a legend draws their codes and titles alone";
 
 /// The loss said for layout elements whose halo a read couldn't take in full (#3722): how many,
 /// and in which of `layouts`, each given with its count. `None` when there are none.

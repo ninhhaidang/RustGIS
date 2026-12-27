@@ -1165,18 +1165,20 @@ pub(super) struct Patch {
     pub(super) height: f32,
     /// The shape of a polygon, raster class or geometry-less row's (#3835).
     pub(super) shape: rustgis_map::layout::LegendPatchShape,
+    /// What the page shows behind it, which a code in it is read against (#5196).
+    pub(super) paper: Rgba,
 }
 
 impl Default for Patch {
     fn default() -> Self {
-        Patch { width: LEGEND_SWATCH, height: LEGEND_PATCH_HEIGHT, shape: Default::default() }
+        Patch { width: LEGEND_SWATCH, height: LEGEND_PATCH_HEIGHT, shape: Default::default(), paper: Rgba::rgb(0xFF, 0xFF, 0xFF) }
     }
 }
 
 impl Patch {
     /// The patch a legend saves `width` and `height` for.
     pub(super) fn new(width: f64, height: f64) -> Self {
-        Patch { width: width as f32, height: height as f32, shape: Default::default() }
+        Patch { width: width as f32, height: height as f32, ..Patch::default() }
     }
 
     /// The height of a line or polygon row, in a legend `size` times the default: its patch and
@@ -1633,7 +1635,7 @@ pub(super) fn legend_rows_missing<'a>(
 /// under them shows, each as `"<heading>": layer '<name>'` or `"<heading>": class '<label>' of
 /// '<layer>'`.
 ///
-/// Under `details` (#5196), a class's row bears its title in place of its label.
+/// Under `details` (#5196), a class's row bears its title in place of its label, and its code.
 pub(super) fn legend_rows_headed<'a>(
     map: &'a Map,
     drawn: Option<&[(u32, Vec<LegendEntry>)]>,
@@ -2374,14 +2376,31 @@ pub(super) fn legend_column(
                         // Its room: its indent and what lies left of the column, and the gap before its label.
                         (ppp, across, (lead + swatch_in, label_in - swatch_in)),
                     );
-                    undrawn.count(
-                        given
-                            .detail
-                            .filter(|d| d.has_texts())
-                            .map(|_| details::Unwritten::Texts)
-                            .into_iter()
-                            .chain(given.eclipsed_label.then_some(details::Unwritten::Label)),
-                    );
+                    if let Some(code) = given.detail.map(|d| d.code.trim()).filter(|c| !c.is_empty()) {
+                        // A line or a marker has no box to write it in.
+                        if matches!(gt, GeometryType::Point | GeometryType::Polyline) {
+                            undrawn.count([details::Unwritten::NoBox]);
+                        } else {
+                            let cell = (r.x() + swatch_in, top, sw, own);
+                            let face = level_face(label, opts.face, false);
+                            let px = LEGEND_LABEL_PT * size * label.factor() * 1.33 * ppp;
+                            let k = l.size_factor(opts.scale);
+                            let edge = if s.stroke.a() > 0 { s.stroke_width.max(0.0) * ppp * k } else { 0.0 };
+                            if let Some((x, y, px)) = swatch::swatch_box(cell, across)
+                                .and_then(|area| details::code_at(code, (area, across.shape, edge), px, face))
+                            {
+                                let at = (ppp, across, k, edge);
+                                let behind = (map.layer_opacity(l), opts.patch.paper);
+                                let under = details::under_code(l, (&s, fills), (sw, own), at, behind);
+                                let ink = rustgis_map::layout::chart_ink_on(under, opts.patch.paper);
+                                legend_line(pm, code, (x, y), px, ink, face, text);
+                            } else {
+                                undrawn.count([details::Unwritten::Cramped]);
+                            }
+                        }
+                    }
+                    undrawn.count(given.detail.filter(|d| d.has_text()).map(|_| details::Unwritten::Text));
+                    undrawn.count(given.eclipsed_label.then_some(details::Unwritten::Label));
                 }
                 let at = (r.x() + sw + label_in, top + own / 2.0);
                 let pt = LEGEND_LABEL_PT * size * label.factor() * 1.33 * ppp;

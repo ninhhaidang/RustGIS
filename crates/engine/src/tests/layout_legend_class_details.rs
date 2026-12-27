@@ -1,5 +1,5 @@
 //! What a legend writes for a class (#5196): given class by class as one undo step, refused when
-//! wrong, following a renamed layer, saved with its capability; a file's code and text kept.
+//! wrong, following a renamed layer, saved with its capability; a file's text kept.
 
 use super::*;
 use rustgis_data::loss::LossCode;
@@ -23,8 +23,8 @@ fn give(s: &mut Session, legend: u64, given: Value) {
     s.run("layout.update", &json!({"element": legend, "classDetails": given})).unwrap();
 }
 
-/// A class's details replace all it had; `null`, `{}` and blank texts take them off, and taking off
-/// isn't checked against what the layer lists.
+/// A class's code and title are given apart, one not named staying; `null`, `{}` and blank texts take
+/// them off, and taking off isn't checked against what the layer lists.
 #[test]
 fn details_are_given_class_by_class_undone_and_taken_off() {
     let (mut s, legend) = laid_out();
@@ -45,6 +45,15 @@ fn details_are_given_class_by_class_undone_and_taken_off() {
     assert_eq!(details(&s, legend), kept);
     give(&mut s, legend, json!({"Countries": {"Africa": {"title": "A"}, "Asia": null, "Gone": null}}));
     assert_eq!(details(&s, legend), json!({"Countries": {"Africa": {"title": "A"}}}));
+    for (given, left) in [
+        (json!({"code": "Af"}), json!({"code": "Af", "title": "A"})),
+        (json!({"title": "B"}), json!({"code": "Af", "title": "B"})),
+        (json!({"title": null}), json!({"code": "Af"})),
+        (json!({"code": " ", "title": "C"}), json!({"title": "C"})),
+    ] {
+        give(&mut s, legend, json!({"Countries": {"Africa": given}}));
+        assert_eq!(details(&s, legend), json!({"Countries": {"Africa": left}}));
+    }
     for off in [json!({"Countries": {"Africa": {}}}), json!({"Countries": null}), json!({})] {
         give(&mut s, legend, json!({"Countries": {"Africa": {"title": "A"}}}));
         give(&mut s, legend, off);
@@ -64,8 +73,9 @@ fn wrong_details_are_refused_and_change_nothing() {
         (json!({"Countries": {"africa": {"title": "b"}}}), "'Countries' lists no class 'africa'"),
         (json!({"Rivers": {"a": {"title": "b"}}}), "'Rivers' has no classes to give details"),
         (africa(json!({"title": "x".repeat(201)})), "a class's title is at most 200 characters ('Africa' of 'Countries' has 201)"),
-        (africa(json!({"title": "a", "code": "b"})), "a class's details are its title: a legend draws no 'code' for one"),
-        (africa(json!({"text": "b"})), "a class's details are its title: a legend draws no 'text' for one"),
+        (africa(json!({"code": "x".repeat(21)})), "a class's code is at most 20 characters ('Africa' of 'Countries' has 21)"),
+        (africa(json!({"code": "a", "text": "b"})), "a class's details are its code and title: a legend draws no 'text' for one"),
+        (africa(json!({"code": 3})), "classDetails is an object"),
         (africa(json!({"title": 3})), "classDetails is an object"),
         (africa(json!(3)), "classDetails is an object"),
         (africa(json!("Af")), "classDetails is an object"),
@@ -133,7 +143,21 @@ fn a_files_class_with_both_leaves_the_others_free() {
         let err = run(json!({key: {" COUNTRIES": {"Africa": given}}})).unwrap_err();
         assert!(err.contains("'Africa' of 'Countries' has a text in classLabels and a title"), "{err}");
     }
+    // Its code alone doesn't touch the title.
+    run(json!({"classDetails": {"Countries": {"Africa": {"code": "Af"}}}})).unwrap();
     run(json!({"classDetails": {"Countries": {"Africa": null}}})).unwrap();
+}
+
+/// An SVG has the code as text in the legend, as it has the title.
+#[test]
+fn a_code_is_written_in_an_svg() {
+    let (mut s, legend) = laid_out();
+    give(&mut s, legend, json!({"Countries": {"Africa": {"code": "Af", "title": "The south"}}}));
+    let layout = s.project.layouts[0].clone();
+    let (svg, _) = crate::render::svg::layout_svg(&layout, &mut s.project.maps, 72.0, &Default::default()).unwrap();
+    for text in ["Af", "The south"] {
+        assert!(svg.contains(&format!(r#"aria-label="{text}""#)), "{text}");
+    }
 }
 
 #[test]
@@ -154,17 +178,17 @@ fn details_follow_a_renamed_or_removed_layer_and_are_said_when_lost() {
     assert_eq!(details(&s, legend), Value::Null);
 }
 
-/// A code and a text a file gives beside a title are kept, though not drawn, which is said on opening
+/// A text a file gives beside a code and a title is kept, though not drawn, which is said on opening
 /// it: a title given since takes the place of the title alone.
 #[test]
-fn a_files_code_and_text_are_kept_and_said_not_to_be_drawn() {
+fn a_files_text_is_kept_and_said_not_to_be_drawn() {
     let (mut s, legend) = laid_out();
     let mut saved = serde_json::to_value(&s.project).unwrap();
     let of_file = json!({"Countries": {"Africa": {"code": "Af", "title": "T", "text": "t"}, "Asia": {"code": "As"}}});
     let elements = saved["layouts"][0]["elements"].as_array_mut().unwrap();
     elements.iter_mut().find(|e| e["id"] == json!(legend)).unwrap()["kind"]["Legend"]["class_details"] = of_file.clone();
     let layout = saved["layouts"][0].to_string();
-    let said = "1 legend(s) give classes a code or a text (classDetails), which are kept but not drawn: a legend draws their titles alone";
+    let said = "1 legend(s) give classes a text (classDetails), which is kept but not drawn: a legend draws their codes and titles alone";
     let told = |s: &Session| s.notices.iter().filter(|n| n.text == said && n.loss == Some(LossCode::DroppedLegendDetail)).count();
     s.notices.clear();
     s.run("layout.import", &json!({"text": layout})).unwrap();
@@ -183,18 +207,18 @@ fn a_files_code_and_text_are_kept_and_said_not_to_be_drawn() {
     }
     give(&mut s, legend, json!({"Countries": {"Africa": {"title": "South"}, "Asia": null}}));
     assert_eq!(details(&s, legend), json!({"Countries": {"Africa": {"code": "Af", "title": "South", "text": "t"}}}));
-    // A blank or null title clears only the title, keeping the file's code and text.
+    // A blank or null title clears only the title, keeping the code and the file's text.
     give(&mut s, legend, json!({"Countries": {"Africa": {"title": " "}}}));
     assert_eq!(details(&s, legend), json!({"Countries": {"Africa": {"code": "Af", "text": "t"}}}));
     give(&mut s, legend, json!({"Countries": {"Africa": {"title": "South"}}}));
     give(&mut s, legend, json!({"Countries": {"Africa": {"title": null}}}));
     assert_eq!(details(&s, legend), json!({"Countries": {"Africa": {"code": "Af", "text": "t"}}}));
-    // `{}` takes off all the class holds, including the file's code and text.
+    // `{}` takes off all the class holds, including the file's text.
     give(&mut s, legend, json!({"Countries": {"Africa": {}}}));
     assert_eq!(details(&s, legend), Value::Null);
 }
 
-/// A legend with titles needs a reader that knows them, in a project, a saved command or a layout
+/// A legend with codes or titles needs a reader that knows them, in a project, a saved command or a layout
 /// file, which brings them along; an empty or blank one doesn't.
 #[test]
 fn details_require_their_capability_and_travel_in_a_layout_file() {
@@ -222,6 +246,7 @@ fn details_require_their_capability_and_travel_in_a_layout_file() {
         ("layout.update", json!({"element": 3, "classDetails": {}}), &[]),
         ("layout.import", json!({"text": layout}), &[TITLES]),
         ("layout.import", json!({"text": layout.replace("\"title\":\"t\"", "\"title\":\" \"")}), &[]),
+        ("layout.update", json!({"element": 3, "classDetails": {"Countries": {"Africa": {"code": "Af"}}}}), &[TITLES]),
         ("script.run", script(&titled), &[TITLES]),
     ] {
         let mut p = Project::default();
