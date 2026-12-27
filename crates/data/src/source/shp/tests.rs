@@ -2172,6 +2172,34 @@ fn a_cancelled_unpack_leaves_nothing_behind() {
     });
 }
 
+/// Cancel ends the wait for a folder another RustGIS holds, and leaves the copies of ended
+/// processes to the next unpack (#6016).
+#[test]
+fn cancel_stops_the_wait_for_the_unpack_folder_and_its_clearing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let idx = tmp.path().join("idx");
+    let root = idx.join("zip-shp");
+    let abandoned = root.join("zip-shp-1-left");
+    cache::with_index_dir(idx, || {
+        std::fs::create_dir_all(&abandoned).unwrap();
+        // Cancel on the second check: the first passes, the folder is found held, and the check
+        // after the retry ends the wait.
+        let cancelled_on_the_second_check = || {
+            let probe = std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(1), ..Default::default() });
+            let _probe = crate::progress::install(Some(probe));
+            matches!(super::unpack::create_workspace(1), Err(super::unpack::UnpackError::Cancelled))
+        };
+        let held = cache::directory_lock(&root).unwrap();
+        assert!(cancelled_on_the_second_check(), "while another holds the folder");
+        drop(held);
+        // With the folder had, the second check is the clearing's: it stops before the next copy.
+        assert!(cancelled_on_the_second_check());
+        assert!(abandoned.exists(), "left for the next unpack");
+        assert!(super::unpack::create_workspace(1).is_ok());
+        assert!(!abandoned.exists(), "cleared by the next unpack");
+    });
+}
+
 /// A zipped Shapefile's `.prj` counts once against what the zip may inflate to: one whose
 /// members take the whole budget is unpacked, one past it isn't. A local engineering `.prj` reads
 /// it whole, unless a system is given, which replaces the `.prj`.

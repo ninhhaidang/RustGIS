@@ -6,7 +6,7 @@
 //! releases the lock and deletes the folder. What an ended process left is removed at the next
 //! start or unpack, under the cache folder's lock; a folder whose owner still runs is left alone.
 
-use super::cache::{Flock, directory_lock, index_dir, index_fallback_dir, lease_file, try_directory_lock};
+use super::cache::{Flock, index_dir, index_fallback_dir, lease_file, try_directory_lock};
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ const OWNER_LOCK: &str = "owner.lock";
 const OWNER_MARKER: &[u8] = b"RustGIS zip-shp workspace v1\n";
 const SWEEP_CAP: usize = 4096;
 const CHUNK_BYTES: usize = 64 << 10;
+/// How often a folder another RustGIS holds is asked for again.
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 /// The most the folder's unpacked copies may hold together; past it a zip is read as on main.
 const CACHE_LIMIT: u64 = 8 << 30;
 
@@ -117,6 +119,10 @@ fn sweep_locked(root: &Path) -> Swept {
     let mut folders =
         entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(DIR_PREFIX) && e.file_type().is_ok_and(|t| t.is_dir()));
     for entry in folders.by_ref().take(SWEEP_CAP) {
+        if crate::progress::check().is_err() {
+            swept.complete = false;
+            return swept;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         let ended = match lease_file(&path.join(OWNER_LOCK), false) {
@@ -162,12 +168,23 @@ fn size_text(bytes: u64) -> String {
 /// A new private, locked folder with room for `need` bytes on its disk and within the limit,
 /// counting what unpacks under way still have to write. Its name carries `need`, so another
 /// process's check counts it before its bytes are on disk.
-fn create_workspace(need: u64) -> Result<Arc<UnpackWorkspace>, UnpackError> {
+pub(super) fn create_workspace(need: u64) -> Result<Arc<UnpackWorkspace>, UnpackError> {
     let fallback = UnpackError::Fallback;
     let root = unpack_dir().ok_or_else(|| fallback("the index cache folder is the system's temporary folder".to_string()))?;
-    let directory = directory_lock(&root).map_err(|e| fallback(format!("{} can't be used ({e})", root.display())))?;
+    let unusable = |e: io::Error| fallback(format!("{} can't be used ({e})", root.display()));
+    // Another RustGIS may hold the folder while it clears gigabytes: asked again, so Cancel ends
+    // the wait.
+    let directory = loop {
+        crate::progress::check().map_err(|_| UnpackError::Cancelled)?;
+        match try_directory_lock(&root).map_err(unusable)? {
+            Some(directory) => break directory,
+            None => std::thread::sleep(LOCK_RETRY),
+        }
+    };
     let at = directory.root.display();
     let swept = sweep_locked(&directory.root);
+    // Cancel stops the clearing between copies; the next unpack clears the rest.
+    crate::progress::check().map_err(|_| UnpackError::Cancelled)?;
     // What the folders past the count hold is unknown: none is made beside them.
     if !swept.complete {
         return Err(fallback(format!("{at} holds more than {SWEEP_CAP} unpacked copies to count")));
