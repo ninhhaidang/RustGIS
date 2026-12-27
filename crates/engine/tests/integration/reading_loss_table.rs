@@ -42,7 +42,7 @@ enum Check {
 use Check::{Cases, Gdal, Unchecked};
 
 /// Rows still without a case.
-const UNCHECKED: usize = 18;
+const UNCHECKED: usize = 19;
 
 /// Why rows have no case yet.
 const PARQUET: &str = "needs a binary fixture: RustGIS doesn't write it, and the GDAL CI installs has no Parquet driver";
@@ -51,6 +51,7 @@ const LARGE: &str = "needs a fixture past the limit";
 const ZIP_LAYERS: &str = "a case would pass the 32 layers a ZIP reads, so `read_routes.rs` would fail it";
 const AREA: &str = "only a read of an area loses it, and `layer.addData` reads the whole file";
 const CASE: &str = "needs a file system that tells upper from lower case, which Windows' and macOS's don't";
+const BUDGET: &str = "the whole-read budget is a setting a case doesn't lower; `io.rs`'s tests give it a budget";
 const IN_PLACE: &str = "only a read in place counts it: `layer.addData` reads these files whole, and leaves the feature out";
 
 /// (reader, what its format can hold, what reading does, the cases that show it).
@@ -78,6 +79,7 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
     ("Shapefile", "a companion file under two spellings", Loses(DroppedShapefileCompanion), Unchecked(CASE)),
     ("Shapefile", "shapes with no place in longitude/latitude", Loses(DroppedGeometry), Gdal(&["Shapefile: a shape with no place in longitude/latitude"])),
     ("Shapefile", "a .shx that can't be followed, so shapes are paired with rows in file order", Loses(AssumedShapefileOrder), Gdal(&["Shapefile: a .shx that isn't one"])),
+    ("Shapefile", "a layer of a zip past the whole-read budget, beside layers that are read", Loses(DroppedOverLimit), Unchecked(BUDGET)),
     ("FileGDB", "heights or measures", Loses(DroppedZm), Cases(&["FileGDB: a height"])),
     ("FileGDB", "curved segments", Loses(ApproximatedCurve), Gdal(&["FileGDB: a curved segment"])),
     ("FileGDB", "multipatches", Loses(ApproximatedMultipatch), Gdal(&["FileGDB: a multipatch"])),

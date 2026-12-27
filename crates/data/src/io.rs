@@ -8963,7 +8963,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         // unchecked, as [`read_zip_shapefile`] does.
         let fixed = shx.as_ref().map_or(0, |e| e.size).saturating_add(2 * crate::zip::STREAM_BYTES as u64);
         if fixed > rows.left as u64 {
-            skipped.push(format!("{n} ({})", rows.refusal(&name)));
+            over_limit.push(format!("{n} ({})", rows.refusal(&name)));
             continue;
         }
         let mut advisory = crate::loss::Notes::new();
@@ -8988,7 +8988,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         let out_of_order = shx.as_deref().is_some_and(|shx| !shx_in_file_order(shx));
         let held = if out_of_order { shp.size } else { 0 };
         let Some(left) = (rows.left as u64).checked_sub(fixed.saturating_add(held)) else {
-            skipped.push(format!("{n} ({})", rows.refusal(&name)));
+            over_limit.push(format!("{n} ({})", rows.refusal(&name)));
             continue;
         };
         let left = usize::try_from(left).unwrap_or(usize::MAX);
@@ -9001,7 +9001,11 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
             crate::zip::Member::new(archive.reader(), entry).map(|m| m.held_whole_up_to(most)).map_err(archive_error)
         };
         let parts = ZipShapefile { shp: member(shp, held)?, shx, dbf: member(dbf, 0)?, prj, cpg: cpg.clone() };
-        let too_large = || rows.refusal(&name);
+        let over_budget = std::cell::Cell::new(false);
+        let too_large = || {
+            over_budget.set(true);
+            rows.refusal(&name)
+        };
         let read = read_zip_shapefile(parts, &name, crs, encoding, advise, left, &too_large).map_err(archive_error)?;
         match read {
             Ok((mut dataset, mut report)) => {
@@ -9012,6 +9016,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
                 out.push(ZipLayerRead::whole(LayerRead { dataset, report, styles: Vec::new(), group: None }));
             }
             Err(DataError::Cancelled) => return Err(DataError::Cancelled),
+            Err(e) if over_budget.get() => over_limit.push(format!("{n} ({e})")),
             Err(e) => skipped.push(format!("{n} ({e})")),
         }
     }
@@ -18887,6 +18892,38 @@ mod tests {
         assert!(e.contains("p: the whole-read budget is"), "{e}");
         let e = read(&edited(false, &[("p.shp", 0x3000_0000)]), old_count / 2).unwrap_err();
         assert!(e.contains("p.shp is damaged"), "{e}");
+    }
+
+    #[test]
+    fn a_zipped_shapefile_left_out_for_the_budget_beside_others_has_its_loss_code() {
+        let mut members = Vec::new();
+        for (name, rows) in [("a", 1), ("b", 6 * crate::columns::PART)] {
+            let mut ds = Dataset::new(name, GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+            for r in 0..rows {
+                ds.push(Some(Geometry::Point(Coord::new(r as f64, 1.0))), vec![Value::Int(r as i64)]);
+            }
+            let (zip, _) = write_bytes(&ds, "zip").unwrap();
+            members.extend(crate::zip::read(&zip).unwrap());
+        }
+        let zip = crate::zip::write(&members).unwrap();
+        // Refused before its members are inflated, and as its rows are read.
+        for budget in [2 * crate::zip::STREAM_BYTES as u64 + 10_000, 2 * crate::zip::STREAM_BYTES as u64 + 200_000, 64 << 20] {
+            let layers =
+                read_zip_source("p.zip", &zip[..], &CsvOptions::default(), &mut csv_memory_budget(), None, &mut ZipRows::within(budget))
+                    .unwrap();
+            let over: Vec<&str> = layers
+                .iter()
+                .flat_map(|l| l.report.messages.iter())
+                .filter(|m| m.loss == Some(crate::loss::LossCode::DroppedOverLimit))
+                .map(|m| m.text.as_str())
+                .collect();
+            if budget == 64 << 20 {
+                assert_eq!((layers.len(), over.len()), (2, 0), "{over:?}");
+            } else {
+                assert_eq!(layers.len(), 1, "{budget}");
+                assert!(over.len() == 1 && over[0].contains("b.shp (b: the whole-read budget is"), "{budget}: {over:?}");
+            }
+        }
     }
 
     /// A zipped Shapefile read as its members inflate is checked and bounded as when they were held
