@@ -140,3 +140,22 @@ fn release_memory_lets_go_of_a_merge_undo_steps_hold() {
         .count();
     assert_eq!(in_steps, 0, "no step keeps a merge");
 }
+
+/// Release Memory lets a merge go where only a checkpoint holds it, as with an Undo step (#4884).
+#[test]
+fn release_memory_lets_go_of_a_merge_checkpoints_hold() {
+    let mut s = world();
+    s.run("layer.mergeFeatures", &json!({"layer": "Countries", "on": true})).unwrap();
+    draw(&mut s);
+    s.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+    s.run("layer.remove", &json!({"layer": "Countries"})).unwrap();
+    // As after 200 more changes: no Undo step holds the layer any more.
+    s.undo.clear();
+    let kept = |s: &Session| {
+        let layers = s.undo_memory.checkpoints.iter().flat_map(|c| c.project.maps.iter().flat_map(|m| &m.layers));
+        layers.filter(|l| l.name == "Countries" && l.holds_merged()).count()
+    };
+    assert_eq!(kept(&s), 1);
+    s.release_memory();
+    assert_eq!(kept(&s), 0);
+}

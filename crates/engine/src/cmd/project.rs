@@ -31,6 +31,14 @@ pub fn commands() -> Vec<C> {
             .key("Mod+Y")
             .view()
             .when(|s| if s.can_redo() { None } else { Some("nothing to redo") }),
+        C::new("project.checkpoint", "Save Checkpoint", "Project", crate::checkpoints::take).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Edits))
+            .view()
+            .params(r#"{"name": string} → {name, replaced, count} (keeps the project as it is now, in memory until it closes, to go back to with project.restore: layers, styles, labels, layouts, data held in the project and the view; data read from files and databases isn't copied. A name used before is replaced. Up to 10 are kept, within the undoBytes budget: the oldest are dropped, and said)"#),
+        C::new("project.checkpoints", "List Checkpoints", "Project", crate::checkpoints::list).roles(&[]).effects(crate::policy::Effects::NONE)
+            .view()
+            .params(r#"{} → [{name, time: milliseconds since 1970 (UTC), bytes: memory it holds beyond the open project}] (the project's checkpoints, oldest first)"#),
+        C::new("project.restore", "Restore Checkpoint", "Project", crate::checkpoints::restore).roles(&[]).effects(crate::policy::Effects::NONE)
+            .params(r#"{"name": string} → {name, savedSince: [layer name]} (brings the project back to a checkpoint as one Undo step, keeping its file and without saving it. Files written and database edits saved since stay as they are, and the notice names the layers saved to a database or read again since. An agent can't restore a checkpoint the user has changed the project since)"#),
         C::new("tool.set", "Set Map Tool", "Home › Navigate", set_tool).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
             .params(r#"{"tool": "explore"|"select"|"selectPolygon"|"selectLasso"|"selectRadius"|"zoomIn"|"measure"|"measureArea"|"createPoint"|"createLine"|"createPolygon"|"editVertices"|"rotatedBox"|"circle"|"cutPolygon"|"reshape"|"graphicPoint"|"graphicText"|"graphicLine"|"graphicCurve"|"graphicFreehand"|"graphicPolygon"|"graphicLasso"|"graphicRectangle"|"graphicCircle"|"graphicEllipse"|"graphicPicture"}"#),
@@ -1629,6 +1637,7 @@ fn download(s: &mut Session, command: &str, path: PathBuf, rename: bool) -> CmdR
         let done = format!("Download offered: {file}. The browser doesn't say whether it saved the file.");
         let taken: Box<dyn FnOnce(&mut Session) + Send> = Box::new(move |s: &mut Session| {
             if name != old && s.project.name == old {
+                s.name_checkpoints(&old, &name);
                 s.project.name = name;
                 s.mark_unsaved();
             }

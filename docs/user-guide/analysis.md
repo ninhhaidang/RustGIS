@@ -2688,6 +2688,14 @@ It keeps the newest Undo step even if that step alone exceeds the memory budget.
 time each limit causes steps to be dropped in a project. Edits can still create a
 temporary full copy of a layer.
 
+A script or an agent can name a state to go back to: `project.checkpoint={"name": "before relief"}`
+keeps the project as it is, in memory until it closes, `project.checkpoints` lists what is kept, and
+`project.restore={"name": "before relief"}` brings it back as one Undo step, however many changes
+came since. It keeps the project's file and doesn't save. Files written and edits saved to a
+GeoPackage or PostGIS since then stay as they are, and an agent can't restore over changes you made.
+Up to 10 checkpoints are kept, within a budget of their own the size of `undoBytes`; the oldest are
+dropped, and a message names them.
+
 Before an edit of a layer's or table's features or fields, RustGIS checks that this copy fits
 beside what it already holds: the open layers, tables and rasters, what only Undo and Redo keep,
 and the copies of edits still running in the background, all within three quarters of the

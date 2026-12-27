@@ -463,6 +463,12 @@ Some unsaved changes couldn't be restored after RustGIS closed unexpectedly. Cop
 
 **What to do:** Do the step the message names, and any after it, again. If no step is named, do your last changes again. If the copy needs a newer version, update RustGIS to restore it.
 
+### `dropped.checkpoints` { #dropped.checkpoints }
+
+The oldest checkpoints of the project were dropped, past the number or the memory kept for them.
+
+**What to do:** Save a copy of the project for any state you need to keep longer.
+
 ### `dropped.session-commands` { #dropped.session-commands }
 
 A session script leaves out commands, or has them only as comments: the session log no longer held them (past its limit, cleared, or run while it was off), or they can't be run as they ran (they failed, their parameters were cut or had secrets taken out, or a file they read is gone).

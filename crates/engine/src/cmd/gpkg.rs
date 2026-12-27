@@ -421,6 +421,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         s.saved_over.retain(rustgis_map::source::Versions::held_elsewhere);
         s.saved_over.push(edit.versions);
+        s.database_saves.push(name.clone());
         reset_sources(s, path, table, Some(rows_written));
         let written = s.notice_mark();
         s.notify(

@@ -357,6 +357,7 @@ pub(crate) struct Before {
     merge: Option<u64>,
     new_map_basemap: Option<rustgis_map::Basemap>,
     map_uses_view: bool,
+    restores: u64,
 }
 
 impl Before {
@@ -374,6 +375,7 @@ impl Before {
             merge,
             new_map_basemap: (id == "map.new").then_some(s.new_map_basemap).flatten(),
             map_uses_view: id == "map.new" && s.project.coordinate_system.is_some(),
+            restores: s.restores,
         })
     }
 
@@ -454,7 +456,9 @@ impl Before {
             record.shape = Some(Shape::of(&s.project));
             if let Ok(bytes) = encode(&record) {
                 // A later checkpoint keeps imported data even if its input file goes away.
-                let checkpoint = !record.inputs.is_empty() || matches!(id, "edit.undo" | "edit.redo");
+                // Replaying can't restore a checkpoint, by itself or in a script.
+                let restored = self.restores != s.restores;
+                let checkpoint = !record.inputs.is_empty() || matches!(id, "edit.undo" | "edit.redo") || restored;
                 return Recorded::Entry { bytes, checkpoint, before: self.state };
             }
             record.stop = Some(Stop::Size);
@@ -685,6 +689,9 @@ impl Replay {
             }
         } else if !spec.changes_project() || !spec.mutates {
             return Err(refuse("it can't be repeated safely"));
+        }
+        if id == "project.restore" {
+            return Err(refuse("it went back to a checkpoint, which isn't kept after RustGIS closes"));
         }
         let previous_context = context.apply(s).map_err(refuse)?;
         let previous_basemap = s.new_map_basemap;
@@ -970,6 +977,52 @@ mod tests {
         };
         assert_eq!(replay.step(&mut restored, &bytes).err().unwrap().reason, "it used your default raster style");
         assert_eq!(restored.map().layers.len(), 1);
+    }
+
+    /// Replaying can't go back to a checkpoint, so a script that restored one gets a fresh
+    /// recovery copy, as the command by itself does (#4884).
+    #[test]
+    fn a_script_that_restores_a_checkpoint_takes_a_recovery_copy() {
+        let mut live = Session::new(Project::default());
+        live.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+        let captured = Arc::new(Mutex::new(None));
+        let out = captured.clone();
+        live.on_journal = Some(Box::new(move |_, event| *out.lock().unwrap() = Some(event)));
+        let script = "layout.new\nproject.restore {\"name\": \"a\"}\nproject.rename {\"name\": \"after\"}";
+        live.run("script.run", &json!({"script": script})).unwrap();
+        let Recorded::Entry { checkpoint, .. } = captured.lock().unwrap().take().unwrap() else { panic!("no entry") };
+        assert!(checkpoint);
+        // What comes after, without a restore, takes none for it.
+        live.run("project.rename", &json!({"name": "later"})).unwrap();
+        let Recorded::Entry { checkpoint, .. } = captured.lock().unwrap().take().unwrap() else { panic!("no entry") };
+        assert!(!checkpoint);
+    }
+
+    /// Replaying a checkpoint restore is refused both at top level and if reached during replay
+    /// inside another command (#4884).
+    #[test]
+    fn replaying_a_script_that_restores_a_checkpoint_is_refused() {
+        let mut live = Session::new(Project::default());
+        let base = live.state();
+        live.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+        let captured = Arc::new(Mutex::new(None));
+        let out = captured.clone();
+        live.on_journal = Some(Box::new(move |_, event| *out.lock().unwrap() = Some(event)));
+        live.run("project.restore", &json!({"name": "a"})).unwrap();
+        let Recorded::Entry { bytes, checkpoint: true, .. } = captured.lock().unwrap().take().unwrap() else {
+            panic!("expected a journal checkpoint for project.restore");
+        };
+        let mut restored = Session::new(Project::default());
+        let mut replay = Replay::new(base, &restored);
+        let err = replay.step(&mut restored, &bytes).unwrap_err();
+        assert_eq!(err.reason, "it went back to a checkpoint, which isn't kept after RustGIS closes");
+        // Even if a checkpoint with that name exists in the replay session, a nested restore while
+        // `journal_replay` is active is refused too.
+        restored.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+        restored.journal_replay = Some(Check { shape: Shape::of(&restored.project), inputs: None });
+        let err = restored.run("project.restore", &json!({"name": "a"})).unwrap_err();
+        restored.journal_replay = None;
+        assert_eq!(err, "it went back to a checkpoint, which isn't kept after RustGIS closes");
     }
 
     #[test]

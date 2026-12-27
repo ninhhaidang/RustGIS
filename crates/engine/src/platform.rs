@@ -31,6 +31,7 @@ impl crate::Session {
         if self.file_identity != snapshot.project {
             return;
         }
+        self.name_checkpoints(was, name);
         for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
             if step.4 == snapshot.state && step.0.name == was {
                 step.0.name = name.to_string();

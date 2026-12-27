@@ -7,6 +7,7 @@
 
 pub mod attention;
 pub mod box_edit;
+mod checkpoints;
 pub mod circle_edit;
 pub mod cmd;
 pub mod connections;
@@ -1059,6 +1060,8 @@ struct PutAside {
     opened: u64,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    checkpoints: Vec<checkpoints::Checkpoint>,
+    database_saves: Vec<String>,
     back: Vec<Camera>,
     forward: Vec<Camera>,
     last_camera: Option<Camera>,
@@ -1600,6 +1603,17 @@ pub struct Session {
     /// How many of the commands running now restore the project if they fail: a replacement is
     /// put aside only under one of them, as only then can it be rolled back.
     restorable: u32,
+    /// Edits and history moves the user made, which an agent doesn't restore a checkpoint over
+    /// (#4884).
+    user_steps: u64,
+    /// The layers saved to a GeoPackage or PostGIS, or reloaded/repaired from their source, in
+    /// order: restoring a checkpoint names those changed since it, in the project or not.
+    pub(crate) database_saves: Vec<String>,
+    /// How many times a checkpoint was restored, for the recovery journal.
+    restores: u64,
+    /// Shared record of streamed layers left empty and editable-layer row IDs brought back by a
+    /// checkpoint restore in the running command/script (#4884).
+    restored_checkpoint: Option<std::sync::Arc<checkpoints::Restored>>,
     /// File writes committed inside the outer command, retained through layer removal or a
     /// project replacement so its rollback can restore the current source-file record.
     published_syncs: Vec<(u64, String, rustgis_data::sync::Synced)>,
@@ -1886,15 +1900,19 @@ fn strip_windows(p: &mut Project) {
 
 /// The first streamed layer whose features or fields differ between two versions of a project
 /// for a reason other than a read of its source. Each map is compared with its own earlier
-/// version, wherever it now is among the maps (`map.move`, #2802).
-fn edited_streamed(before: &Project, after: &Project) -> Option<String> {
+/// version, wherever it now is among the maps (`map.move`, #2802). Layers in
+/// `restored_empty_streamed` were left empty by a checkpoint restore in this command, so staying
+/// empty with the same schema is a layer to read again, not an edit (#4884).
+fn edited_streamed(before: &Project, after: &Project, restored_empty_streamed: &[(u64, u32)]) -> Option<String> {
     let schema = |l: &rustgis_map::Layer| l.dataset.fields.iter().map(|f| (f.name.clone(), f.ty)).collect::<Vec<_>>();
     let earlier = |ma: &rustgis_map::Map| before.maps.iter().find(|mb| mb.instance_id() == ma.instance_id());
     for (mb, ma) in after.maps.iter().filter_map(|ma| Some((earlier(ma)?, ma))) {
+        let map_id = ma.instance_id();
         for la in ma.layers.iter().filter(|l| l.is_streamed()) {
             let Some(lb) = mb.layers.iter().find(|l| l.id == la.id && l.is_streamed()) else { continue };
             let reads = |l: &rustgis_map::Layer| l.source.as_ref().map(|s| s.reads);
-            if reads(la) == reads(lb) && (la.dataset.features != lb.dataset.features || schema(la) != schema(lb)) {
+            let restored_empty = la.dataset.features.is_empty() && restored_empty_streamed.contains(&(map_id, la.id));
+            if reads(la) == reads(lb) && ((!restored_empty && la.dataset.features != lb.dataset.features) || schema(la) != schema(lb)) {
                 return Some(la.name.clone());
             }
         }
@@ -1904,7 +1922,7 @@ fn edited_streamed(before: &Project, after: &Project) -> Option<String> {
 
 /// The reconciliation set preallocates for every old key. Estimate the power-of-two buckets
 /// at a 7/8 load factor, one control byte per bucket, and padding for a control group.
-fn source_id_set_bytes(rows: usize) -> usize {
+pub(crate) fn source_id_set_bytes(rows: usize) -> usize {
     if rows == 0 {
         return 0;
     }
@@ -1917,7 +1935,12 @@ fn source_id_set_bytes(rows: usize) -> usize {
 /// changed. They take ids past every key instead. Layers whose rows were loaded or saved again by
 /// the command (their versions replaced) are left alone. Session-only constructions follow the
 /// final ID; a full destination cache shard rejects the command through the usual rollback.
-fn fresh_source_ids(before: &Project, after: &mut Project, constructions: &mut construction::Cache) -> Result<(), String> {
+fn fresh_source_ids(
+    before: &Project,
+    after: &mut Project,
+    restored: &[(u64, u32, std::collections::HashSet<u64>)],
+    constructions: &mut construction::Cache,
+) -> Result<(), String> {
     // Each map with its own earlier version, wherever it now is (`map.move`, #2802).
     for ma in after.maps.iter_mut() {
         let map = ma.instance_id();
@@ -1937,6 +1960,11 @@ fn fresh_source_ids(before: &Project, after: &mut Project, constructions: &mut c
             let mut had = std::collections::HashSet::new();
             had.try_reserve(rows.len()).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
             had.extend(rows.rows().map(|f| f.id()));
+            // Rows a checkpoint brought back had their keys when it was taken (#4884).
+            if let Some((_, _, ids)) = restored.iter().find(|(m, l, _)| *m == map && *l == la.id) {
+                had.try_reserve(ids.len()).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
+                had.extend(ids.iter().copied());
+            }
             let reused: Vec<usize> = (0..la.dataset.features.len())
                 .filter(|&i| la.dataset.features.row(i).is_some_and(|f| !had.contains(&f.id()) && loaded(f.id())))
                 .collect();
@@ -2320,6 +2348,10 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             journal_command_caller: None,
             restorable: 0,
+            user_steps: 0,
+            database_saves: Vec::new(),
+            restores: 0,
+            restored_checkpoint: None,
             published_syncs: Vec::new(),
             actor: None,
             back: Vec::new(),
@@ -2775,7 +2807,7 @@ impl Session {
     /// Drops what is kept only to draw again sooner, for a system short of memory (a phone says
     /// so): the tile and drawing caches ([`render::release_memory`]), the drawing copies of the
     /// layers switched off, their merged features too, also where a snapshot shares them, and the
-    /// merged features Undo and Redo steps hold that no layer shown shares. Each is made or
+    /// merged features Undo, Redo and checkpoints hold that no layer shown shares. Each is made or
     /// fetched again when next wanted; layers, results and Undo history are kept.
     pub fn release_memory(&mut self) {
         crate::render::release_memory();
@@ -2784,8 +2816,9 @@ impl Session {
             layer.clear_cache();
         }
         let shown: Vec<&rustgis_map::Layer> = self.project.maps.iter().flat_map(|map| &map.layers).filter(|layer| layer.visible).collect();
-        for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            for layer in step.0.maps.iter_mut().flat_map(|map| &mut map.layers) {
+        let steps = self.undo.iter_mut().chain(self.redo.iter_mut()).map(|step| &mut step.0);
+        for project in steps.chain(self.undo_memory.checkpoints.iter_mut().map(|c| &mut c.project)) {
+            for layer in project.maps.iter_mut().flat_map(|map| &mut map.layers) {
                 if !shown.iter().any(|live| live.shares_merged_with(layer)) {
                     layer.release_merged();
                 }
@@ -3195,6 +3228,10 @@ impl Session {
             step.0.discard_import_reservation(token);
             step.8 = undo_memory::SnapshotMemory::of(&step.0);
         }
+        for checkpoint in &mut self.undo_memory.checkpoints {
+            checkpoint.project.discard_import_reservation(token);
+            checkpoint.remeasure();
+        }
     }
 
     /// Why command `id` can't run with `params` now, judged as [`Session::run`] judges it: against
@@ -3506,7 +3543,9 @@ impl Session {
         if kept > 0 && !self.undo_memory.fits_as_is(&self.project, &self.undo, &self.redo, full_copy, kept, self.state) {
             self.kept_read.clear();
         }
-        match self.undo_memory.make_room(&self.project, &mut self.undo, &mut self.redo, full_copy, calculation, self.state) {
+        let made = self.undo_memory.make_room(&self.project, &mut self.undo, &mut self.redo, full_copy, calculation, self.state);
+        self.say_dropped_checkpoints();
+        match made {
             Ok((aside, copy)) => Ok(Some(RoomMade {
                 count: aside.as_ref().map_or(0, undo_memory::Aside::len),
                 slot: std::sync::Arc::new(std::sync::Mutex::new(aside)),
@@ -3714,8 +3753,12 @@ impl Session {
         let unchanged = std::mem::replace(&mut self.request_only, outer);
         let moved = before.is_some_and(|before| self.restored() != before);
         let kept = !spec.atomic || matches!(res, Ok(Ok(_)));
+        let edited = moved || (spec.mutates && kept && !unchanged);
         self.shared_steps.requested |= unchanged;
-        self.shared_steps.edited |= moved || (spec.mutates && kept && !unchanged);
+        self.shared_steps.edited |= edited;
+        if edited && !self.is_agent_caller() {
+            self.user_steps = self.user_steps.wrapping_add(1);
+        }
         self.keep_open_layout();
         res.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
@@ -3747,6 +3790,8 @@ impl Session {
         let construction_snapshot = self.constructions.clone();
         let trust = (self.trusted_tasks.clone(), self.trusted_models.clone(), self.trusted_notebooks.clone());
         let state = self.state;
+        let start_user_steps = self.user_steps;
+        let saved_restored = self.restored_checkpoint.clone();
         // The merge key asked for applies to this command only, whatever it does; and to a
         // command run by itself, not to those it runs.
         let merge = if self.depth == 0 { self.merge.take() } else { None };
@@ -3811,11 +3856,15 @@ impl Session {
         // A command that changed a streamed layer's features or fields (not by reading its
         // source) would lose the change at the next read: undone, with a way to edit it instead.
         let res = match (&res, &snapshot) {
-            (Ok(_), Some(snap)) => match edited_streamed(snap, &self.project) {
-                Some(name) => Err(streamed_refusal(label, &name)),
-                None if self.request_only => res,
-                None => fresh_source_ids(snap, &mut self.project, &mut self.constructions).and(res),
-            },
+            (Ok(_), Some(snap)) => {
+                let empty_streamed = self.restored_checkpoint.as_deref().map_or(&[][..], |r| &r.empty_streamed);
+                let source_ids = self.restored_checkpoint.as_deref().map_or(&[][..], |r| &r.source_ids);
+                match edited_streamed(snap, &self.project, empty_streamed) {
+                    Some(name) => Err(streamed_refusal(label, &name)),
+                    None if self.request_only => res,
+                    None => fresh_source_ids(snap, &mut self.project, source_ids, &mut self.constructions).and(res),
+                }
+            }
             _ => res,
         };
         // Queued for download in a project the command opened, then gave up for the one before.
@@ -3881,6 +3930,9 @@ impl Session {
                 }
                 self.redo.clear();
                 self.state = self.new_state();
+                if !self.is_agent_caller() && self.user_steps == start_user_steps {
+                    self.user_steps = self.user_steps.wrapping_add(1);
+                }
             }
             (Err(_), Some(snap)) => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -3923,6 +3975,13 @@ impl Session {
                 self.constructions = construction_snapshot;
                 self.sync_policy_generation();
                 self.state = state;
+                for checkpoint in &mut self.undo_memory.checkpoints {
+                    if checkpoint.user_steps > start_user_steps {
+                        checkpoint.user_steps = u64::MAX;
+                    }
+                }
+                self.user_steps = start_user_steps;
+                self.restored_checkpoint = saved_restored;
                 if let Some(c) = counts {
                     self.edit_counts = c;
                 }
@@ -4041,6 +4100,7 @@ impl Session {
         // Nested guards leave their losses pending: only after the outermost rollback has
         // withdrawn completion notices may these go to ordinary notice consumers.
         if self.depth == 0 {
+            self.restored_checkpoint = None;
             self.flush_loss_notices();
         }
         if mutates {
@@ -4083,6 +4143,8 @@ impl Session {
             opened: self.opened,
             undo: take(&mut self.undo),
             redo: take(&mut self.redo),
+            checkpoints: take(&mut self.undo_memory.checkpoints),
+            database_saves: take(&mut self.database_saves),
             back: take(&mut self.back),
             forward: take(&mut self.forward),
             last_camera: self.last_camera.take(),
@@ -4149,6 +4211,8 @@ impl Session {
             opened: _,
             undo,
             redo,
+            checkpoints,
+            database_saves,
             back,
             forward,
             last_camera,
@@ -4204,6 +4268,8 @@ impl Session {
         } = *a;
         self.constructions = constructions;
         (self.undo, self.redo, self.back, self.forward, self.last_camera) = (undo, redo, back, forward, last_camera);
+        self.undo_memory.checkpoints = checkpoints;
+        self.database_saves = database_saves;
         self.history_projection = history_projection;
         (self.state, self.saved) = (state, saved);
         (self.project_starts, self.history_from_file) = (project_starts, history_from_file);
@@ -5862,6 +5928,7 @@ impl Session {
         if let Some(notice) = self.undo_memory.trim(&self.project, &mut self.undo, &mut self.redo) {
             self.notify_text(notice, false);
         }
+        self.trim_checkpoints();
     }
 
     /// Waits for a pending restore before moving the history stacks so revocation leaves them intact.
@@ -5884,14 +5951,19 @@ impl Session {
         Ok(Value::Null)
     }
 
-    /// Restores the newest Undo snapshot, keeping the outgoing project's allocations for Redo.
-    pub(crate) fn undo(&mut self) -> bool {
-        // A step moved inside a command that fails is somewhere else in the history after it.
-        self.attempt.disturbed = true;
-        self.merged = None;
-        let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.undo.pop() else { return false };
+    /// Puts `p` in the project's place, for Undo, Redo or a restored checkpoint, keeping what a
+    /// swap doesn't take back. Returns the project swapped out, the layout open in it, its trust
+    /// and its constructions.
+    fn swap_project(
+        &mut self,
+        p: Project,
+        saved: Option<usize>,
+        trust: (policy::Trust, policy::Trust, policy::Trust),
+        constructions: construction::Cache,
+        mut files: Option<&mut ProjectFiles>,
+    ) -> (Project, Option<usize>, (policy::Trust, policy::Trust, policy::Trust), construction::Cache) {
         let (open, was) = (self.open_layout_name(), self.active_layout);
-        let mut cur = std::mem::replace(&mut self.project, p);
+        let cur = std::mem::replace(&mut self.project, p);
         let old_constructions = std::mem::replace(&mut self.constructions, constructions);
         let old_trust = (
             std::mem::replace(&mut self.trusted_tasks, trust.0),
@@ -5914,11 +5986,42 @@ impl Session {
         self.keep_read_notes(&cur);
         self.keep_synced(&cur);
         // Only within one project: a step that opened another (a task's) swaps whole projects.
+        if files.as_ref().is_some_and(|f| f.identity != self.file_identity) {
+            self.undo_memory.checkpoints.clear();
+            self.undo_memory.dropped_checkpoints.clear();
+        }
         if files.as_ref().is_none_or(|f| f.identity == self.file_identity) && self.keep_shared_remote(&cur) {
             self.mark_unsaved();
         }
-        let mut kept = self.keep_read_rows(&mut cur);
-        kept.extend(self.keep_drawn_geometry(&cur));
+        (cur, was, old_trust, old_constructions)
+    }
+
+    /// Whether the current call comes from the Assistant, an agent, a plugin, or an attributed
+    /// actor rather than the user (#4884). Shared by `user_steps` accounting and checkpoint
+    /// restore protection so plugins can restore their own checkpoints while user and user-item
+    /// edits remain protected.
+    pub(crate) fn is_agent_caller(&self) -> bool {
+        self.policy_agent() || self.policy_plugin() || self.actor.is_some()
+    }
+
+    /// The layers a swap left with the rows or geometry they had, by instance id.
+    fn keep_swapped_rows(&mut self, before: &mut Project) -> Vec<u64> {
+        let mut kept = self.keep_read_rows(before);
+        kept.extend(self.keep_drawn_geometry(before));
+        kept
+    }
+
+    /// Restores the newest Undo snapshot, keeping the outgoing project's allocations for Redo.
+    pub(crate) fn undo(&mut self) -> bool {
+        // A step moved inside a command that fails is somewhere else in the history after it.
+        self.attempt.disturbed = true;
+        self.merged = None;
+        let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.undo.pop() else { return false };
+        let (mut cur, was, old_trust, old_constructions) = self.swap_project(p, saved, trust, constructions, files.as_mut());
+        if !self.is_agent_caller() {
+            self.user_steps = self.user_steps.wrapping_add(1);
+        }
+        let kept = self.keep_swapped_rows(&mut cur);
         let allocations = undo_memory::SnapshotMemory::of(&cur);
         self.redo.push((
             cur,
@@ -5941,35 +6044,11 @@ impl Session {
         self.attempt.disturbed = true;
         self.merged = None;
         let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.redo.pop() else { return false };
-        let (open, was) = (self.open_layout_name(), self.active_layout);
-        let mut cur = std::mem::replace(&mut self.project, p);
-        let old_constructions = std::mem::replace(&mut self.constructions, constructions);
-        let old_trust = (
-            std::mem::replace(&mut self.trusted_tasks, trust.0),
-            std::mem::replace(&mut self.trusted_models, trust.1),
-            std::mem::replace(&mut self.trusted_notebooks, trust.2),
-        );
-        if let Some(files) = &mut files {
-            std::mem::swap(&mut self.file_identity, &mut files.identity);
-            std::mem::swap(&mut self.path, &mut files.path);
-            std::mem::swap(&mut self.opened_package, &mut files.opened_package);
+        let (mut cur, was, old_trust, old_constructions) = self.swap_project(p, saved, trust, constructions, files.as_mut());
+        if !self.is_agent_caller() {
+            self.user_steps = self.user_steps.wrapping_add(1);
         }
-        self.project.keep_table_ids(&cur);
-        self.project.keep_layer_ids(&cur);
-        self.project.keep_field_ids(&cur);
-        self.keep_field_floors();
-        self.reopen_layout(open, saved);
-        self.keep_time_position(&cur);
-        self.keep_tile_pick(&cur);
-        self.keep_headers_said(&cur);
-        self.keep_read_notes(&cur);
-        self.keep_synced(&cur);
-        // Only within one project: a step that opened another (a task's) swaps whole projects.
-        if files.as_ref().is_none_or(|f| f.identity == self.file_identity) && self.keep_shared_remote(&cur) {
-            self.mark_unsaved();
-        }
-        let mut kept = self.keep_read_rows(&mut cur);
-        kept.extend(self.keep_drawn_geometry(&cur));
+        let kept = self.keep_swapped_rows(&mut cur);
         let allocations = undo_memory::SnapshotMemory::of(&cur);
         self.undo.push((
             cur,
@@ -5986,11 +6065,14 @@ impl Session {
         true
     }
 
-    /// After undo or redo swaps the project: each map's time slider stays on the step it was
-    /// moved to (moving through time isn't an undo step), its other settings as restored.
+    /// After undo, redo or checkpoint restore swaps the project: each surviving map's time slider
+    /// stays on the step it was moved to (moving through time isn't an undo step), matching by map
+    /// identity so renames and reorders keep the slider position too.
     fn keep_time_position(&mut self, before: &Project) {
-        for (m, old) in self.project.maps.iter_mut().zip(&before.maps).filter(|(m, o)| m.name == o.name) {
-            if let (Some(t), Some(at)) = (m.time.as_mut(), old.time.as_ref().map(|t| t.current)) {
+        for m in &mut self.project.maps {
+            if let Some(old) = before.maps.iter().find(|o| o.instance_id() == m.instance_id())
+                && let (Some(t), Some(at)) = (m.time.as_mut(), old.time.as_ref().map(|t| t.current))
+            {
                 t.go_to(at);
                 m.apply_time();
             }
@@ -6047,7 +6129,9 @@ impl Session {
     /// The highest shared item id the project or a step of its Undo and Redo holds.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn highest_shared_id(&self) -> u32 {
-        self.undo.iter().chain(&self.redo).flat_map(|step| &step.0.shared).chain(&self.project.shared).map(|i| i.id).max().unwrap_or(0)
+        let kept = self.undo_memory.checkpoints.iter().flat_map(|c| &c.project.shared);
+        let history = self.undo.iter().chain(&self.redo).flat_map(|step| &step.0.shared);
+        history.chain(kept).chain(&self.project.shared).map(|i| i.id).max().unwrap_or(0)
     }
 
     /// Binds a published map's `item` to its map in the restored project: the map itself, whatever
@@ -6301,7 +6385,8 @@ impl Session {
     /// Saved model revisions reachable through project Undo or Redo. The
     /// Designer uses these to retire old confirmations when history is pruned.
     pub fn model_history_revisions<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u64> + 'a {
-        self.undo.iter().chain(&self.redo).map(move |step| step.0.model_revision(name))
+        let kept = self.undo_memory.checkpoints.iter().map(move |c| c.project.model_revision(name));
+        self.undo.iter().chain(&self.redo).map(move |step| step.0.model_revision(name)).chain(kept)
     }
 
     /// How many changes can be undone.

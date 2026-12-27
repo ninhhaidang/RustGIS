@@ -467,6 +467,8 @@ profile.autoComplete layer samples? points
 profile.create layer points samples?
 profile.crossSection layer samples? points at? width?
 project.addFolder path
+project.checkpoint name
+project.checkpoints
 project.clearLog
 project.connections
 project.coordinateSystem crs? fromFirstLayer?
@@ -484,6 +486,7 @@ project.openText text fileName? package?
 project.package path
 project.removeFolder path
 project.rename name
+project.restore name
 project.sample
 project.save path?
 project.saveAs path

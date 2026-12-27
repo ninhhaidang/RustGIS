@@ -53,6 +53,8 @@ pub(crate) fn is_logged(s: &Session, id: &str, params: &Value) -> bool {
             | "project.new"
             | "project.sample"
             | "project.openText"
+            // Logged so a script made of the log has the checkpoint its restore names.
+            | "project.checkpoint"
     ) {
         return true;
     }

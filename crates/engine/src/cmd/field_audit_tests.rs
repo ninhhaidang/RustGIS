@@ -2640,3 +2640,62 @@ fn a_home_projects_offline_map_saved_with_a_table_link_opens_without_it() {
     assert!(opened.run("gpkg.saveEdits", &json!({"layer": "R"})).is_err());
     assert_eq!(roads(&gpkg), 10);
 }
+
+/// A row deleted and saved after a checkpoint comes back with its own id (#4884), and the restore
+/// names the layer whose file keeps the deletion.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_restored_checkpoint_keeps_row_ids_and_names_what_was_saved() {
+    let temp = Temp::new("checkpoint-save");
+    let gpkg = roads_gpkg(&temp.0);
+    let mut s = Session::new(crate::project::Project::default());
+    s.run("gpkg.addLayer", &json!({"path": gpkg, "table": "roads", "name": "R"})).unwrap();
+    let r = layer(&s, "R");
+    let ids = |s: &Session| s.map().layer(r).unwrap().dataset.features.iter().map(|f| f.id).collect::<Vec<_>>();
+    let before = ids(&s);
+    s.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+    let delete = |s: &mut Session| {
+        s.run("select.rows", &json!({"layer": r, "rows": [0]})).unwrap();
+        s.run("edit.delete", &Value::Null).unwrap();
+    };
+    // Not saved yet: the row is still the file's, and mustn't come back as a new one.
+    delete(&mut s);
+    assert_eq!(s.run("project.restore", &json!({"name": "a"})).unwrap()["savedSince"], json!([]));
+    assert_eq!(ids(&s), before);
+    // Removing the layer and restoring in one script (shared transaction) still keeps row ids.
+    delete(&mut s);
+    let script = "layer.remove {\"layer\": \"R\"}\nproject.restore {\"name\": \"a\"}";
+    s.run("script.run", &json!({"script": script})).unwrap();
+    assert_eq!(ids(&s), before);
+    delete(&mut s);
+    s.run("gpkg.saveEdits", &json!({"layer": "R"})).unwrap();
+    let mark = s.notice_mark();
+    let out = s.run("project.restore", &json!({"name": "a"})).unwrap();
+    assert_eq!(out["savedSince"], json!(["R"]));
+    assert_eq!(ids(&s), before);
+    let said = s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(said.contains("Saved or read again from their source since: R."), "{said}");
+    // A layer no longer there, or not yet there at the checkpoint, keeps what it saved too. The
+    // restored layer is from before a save, so it is added anew to save again.
+    s.run("layer.remove", &json!({"layer": "R"})).unwrap();
+    s.run("gpkg.addLayer", &json!({"path": gpkg, "table": "roads", "name": "R"})).unwrap();
+    let r = layer(&s, "R");
+    s.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+    let delete = |s: &mut Session| {
+        s.run("select.rows", &json!({"layer": r, "rows": [0]})).unwrap();
+        s.run("edit.delete", &Value::Null).unwrap();
+    };
+    delete(&mut s);
+    s.run("gpkg.saveEdits", &json!({"layer": "R"})).unwrap();
+    s.run("layer.remove", &json!({"layer": "R"})).unwrap();
+    assert_eq!(s.run("project.restore", &json!({"name": "a"})).unwrap()["savedSince"], json!(["R"]));
+    s.run("layer.remove", &json!({"layer": "R"})).unwrap();
+    s.run("project.checkpoint", &json!({"name": "b"})).unwrap();
+    assert_eq!(s.run("project.restore", &json!({"name": "b"})).unwrap()["savedSince"], json!([]));
+    s.run("gpkg.addLayer", &json!({"path": gpkg, "table": "roads", "name": "Later"})).unwrap();
+    let later = layer(&s, "Later");
+    s.run("select.rows", &json!({"layer": later, "rows": [0]})).unwrap();
+    s.run("edit.delete", &Value::Null).unwrap();
+    s.run("gpkg.saveEdits", &json!({"layer": "Later"})).unwrap();
+    assert_eq!(s.run("project.restore", &json!({"name": "b"})).unwrap()["savedSince"], json!(["Later"]));
+}

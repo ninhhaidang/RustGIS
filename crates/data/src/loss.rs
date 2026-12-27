@@ -143,6 +143,12 @@ loss_codes! {
         "Some unsaved changes couldn't be restored after RustGIS closed unexpectedly. Copies skipped because they are damaged or need a newer version stay on disk.",
         "Do the step the message names, and any after it, again. If no step is named, do your last changes again. If the copy needs a newer version, update RustGIS to restore it.",
     ),
+    DroppedCheckpoints => (
+        "dropped.checkpoints",
+        Dropped,
+        "The oldest checkpoints of the project were dropped, past the number or the memory kept for them.",
+        "Save a copy of the project for any state you need to keep longer.",
+    ),
     DroppedSessionCommands => (
         "dropped.session-commands",
         Dropped,

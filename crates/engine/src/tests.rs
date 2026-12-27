@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 use crate::{Project, RunResult, Session, sample};
 
+#[path = "tests/checkpoints.rs"]
+mod checkpoints;
 #[path = "tests/layout_page_noted.rs"]
 mod layout_page_noted;
 
