@@ -140,7 +140,7 @@ pub(super) fn read_with_nodata(
     crate::progress::check()?;
     let mut rounded = 0u64;
     let uncounted = Uncounted::new(nodata_exact, sidecar_nodata);
-    for (i, t) in tokens.take(n).enumerate() {
+    for (i, t) in tokens.by_ref().take(n).enumerate() {
         let v =
             t.parse::<f32>().map_err(|_| bad(&format!("value {} ('{}') isn't a number", i + 1, t.chars().take(20).collect::<String>())))?;
         rounded += u64::from(!held(t, v, uncounted));
@@ -152,6 +152,16 @@ pub(super) fn read_with_nodata(
     crate::progress::step(data.len() % 1024)?;
     if data.len() != n {
         return Err(bad("fewer values than ncols × nrows"));
+    }
+    // Values past the grid the header describes are left out: with too small an `ncols` the rows after
+    // the first are shifted, with too small an `nrows` the grid is cut short. Only numbers count, as a
+    // DOS end-of-file byte or a remark after the grid is no value.
+    let mut extra = 0u64;
+    for (i, t) in tokens.enumerate() {
+        if i.is_multiple_of(1024) {
+            crate::progress::check()?;
+        }
+        extra += u64::from(t.parse::<f32>().is_ok());
     }
     let top = y + dy * h as f64;
     let mut assumed = false;
@@ -176,6 +186,13 @@ pub(super) fn read_with_nodata(
         r.lost.push(crate::loss::Note::loss(
             crate::loss::LossCode::AssumedCrs,
             super::assumed_wgs84_note(crs_issue.unwrap_or("it doesn't say its coordinate system (a .prj file next to an ASCII grid does)")),
+        ));
+    }
+    if extra > 0 {
+        let what = if extra == 1 { "1 value past them was".to_string() } else { format!("{extra} values past them were") };
+        r.lost.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedCells,
+            format!("the header gives {w} × {h} cells and {what} left out: if ncols is wrong, the rows after the first are shifted; if nrows is, the grid is cut short"),
         ));
     }
     if rounded > 0 {
@@ -280,6 +297,27 @@ mod tests {
         let text = format!("ncols 4096\nnrows 1\nxllcorner 0\nyllcorner 0\ncellsize 0.001\n{}", "1 ".repeat(4096));
         assert!(matches!(read(&text, "grid", Some(Crs::LonLat)), Err(DataError::Cancelled)));
         assert_eq!(stop.0.load(Ordering::Relaxed), 1024);
+    }
+
+    /// Values past `ncols` × `nrows` are left out with a notice: a header that says too few columns
+    /// otherwise gives a grid of the wrong shape in silence.
+    #[test]
+    fn values_past_the_grid_are_said() {
+        let read = |values: &str| {
+            let text = format!("ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n{values}");
+            read(&text, "grid", Some(Crs::LonLat)).unwrap()
+        };
+        for (values, said) in [("1 2 3\n4 5 6\n", "2 values past them were left out"), ("1 2\n3 4\n5", "1 value past them was left out")] {
+            let r = read(values);
+            assert_eq!(r.value(0, 1, 1), Some(4.0));
+            assert_eq!(r.lost.len(), 1, "{:?}", r.lost);
+            assert!(r.lost[0].contains("2 × 2 cells") && r.lost[0].contains(said), "{:?}", r.lost);
+            assert_eq!(r.lost[0].loss, Some(crate::loss::LossCode::DroppedCells));
+        }
+        // blank lines, a DOS end-of-file byte and a remark are no values
+        for clean in ["1 2\n3 4\n\n", "1 2\n3 4\n\u{1a}", "1 2\n3 4\nend of grid\n"] {
+            assert!(read(clean).lost.is_empty(), "{clean:?}");
+        }
     }
 
     #[test]
