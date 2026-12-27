@@ -267,7 +267,8 @@ fn member_names_in_notices_are_bounded_and_clean() {
     let bytes = zip(&[(long.as_str(), tiff(1.0)), (control, tiff(2.0))]);
     let e = read_zip_layers("t.zip", &bytes, &CsvOptions::default()).map(|_| ()).unwrap_err().to_string();
     assert!(!e.chars().any(char::is_control), "{e:?}");
-    assert!(e.contains(&format!("{}…", "n".repeat(80))) && !e.contains(&"n".repeat(81)), "{e}");
+    // The middle goes, so the extension stays in sight.
+    assert!(e.contains(&format!("{}…{}.tif", "n".repeat(40), "n".repeat(36))) && !e.contains(&"n".repeat(41)), "{e}");
     assert!(e.contains("a[31mbc.tif"), "{e}");
     // The name asked for is bounded too, and more than 20 members are counted.
     let e = read_zip_geotiff("t.zip", &bytes, &format!("{}.tif", "q".repeat(300))).map(|_| ()).unwrap_err().to_string();
@@ -276,6 +277,23 @@ fn member_names_in_notices_are_bounded_and_clean() {
     let many = rustgis_data::zip::write(&many).unwrap();
     let e = read_zip_layers("t.zip", &many, &CsvOptions::default()).map(|_| ()).unwrap_err().to_string();
     assert!(e.contains("25 GeoTIFF members not added (m00.tif") && e.contains("m19.tif, and 5 more)"), "{e}");
+}
+
+#[test]
+fn the_member_a_notice_suggests_is_one_layer_takes() {
+    let folder = "a".repeat(100);
+    for names in [
+        vec![format!("{folder}/dem.tif")],
+        vec!["b/slope.tif".to_string(), format!("{folder}/dem.tif")],
+        vec![format!("{folder}/dem.tif"), "dem.tif".to_string()],
+    ] {
+        let members: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (n.as_str(), tiff(1.0))).collect();
+        let bytes = zip(&members);
+        let e = read_zip_layers("t.zip", &bytes, &CsvOptions::default()).map(|_| ()).unwrap_err().to_string();
+        let after = e.split_once("such as ").expect("a suggestion").1;
+        let suggested = after.split("; ").next().unwrap_or(after);
+        assert!(read_zip_geotiff("t.zip", &bytes, suggested).is_ok(), "{e}");
+    }
 }
 
 #[test]
