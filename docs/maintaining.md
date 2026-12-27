@@ -237,7 +237,9 @@ needs nothing.
 The `model-layer-lists` capability protects array inputs on multi-layer step ports, wired
 names containing a semicolon and tool results feeding multi-layer ports. A result can inherit
 a semicolon from its source or get one at run time. Older runners split one such name into
-several layers. A text list of ordinary names still needs no capability.
+several layers. The same capability protects a literal such as `" %1 "` on a single-layer
+port because older converters trim it and connect the first step instead. A text list of
+ordinary names still needs no capability.
 
 Every capability a saved command can need, except `table-export-order` (no tool node runs
 `share.exportTable`), also reads a `model.run` whose `graph` is given inline, in a saved task step,

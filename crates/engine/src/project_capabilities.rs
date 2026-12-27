@@ -3512,12 +3512,12 @@ const MODEL_LAYER_LISTS: &str = "model-layer-lists";
 
 /// Older graph runners join wired names with semicolons. An unavailable tool
 /// may also take a list, so keep the boundary until its ports can be checked.
-fn takes_list(tool: &str, port: &str) -> bool {
+fn layer_port(tool: &str, port: &str, require_many: bool) -> bool {
     let Some(resolved) = rustgis_analysis::resolve_published(tool) else {
         // Command payloads such as a legend's layer order are not tool inputs.
         return crate::cmd::spec(tool).is_none();
     };
-    resolved.spec().params.iter().any(|p| p.name == port && crate::model::port_kind(p.kind).is_some_and(|(_, many)| many))
+    resolved.spec().params.iter().any(|p| p.name == port && crate::model::port_kind(p.kind).is_some_and(|(_, many)| !require_many || many))
 }
 
 fn wired_lists<'a>(
@@ -3535,7 +3535,7 @@ fn wired_lists<'a>(
     }
     edges
         .filter(|(from, _, _)| names.contains(from) || by_id.contains_key(from))
-        .any(|(_, to, port)| by_id.get(to).is_some_and(|tool| takes_list(tool, port)))
+        .any(|(_, to, port)| by_id.get(to).is_some_and(|tool| layer_port(tool, port, true)))
 }
 
 fn graph_needs_layer_lists(graph: &ModelGraph) -> bool {
@@ -3568,7 +3568,10 @@ fn step_needs_layer_lists(id: &str, params: &Value) -> bool {
             // a reference all differ from older readers on multi-layer ports.
             let text_ref = value.as_str().is_some_and(|s| s.split(';').any(|part| crate::model::step_reference(part.trim()).is_some()));
             let list = value.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string));
-            (text_ref || list) && takes_list(id, key)
+            // A single-layer port also used to trim before recognizing a
+            // reference. Only a padded literal changes meaning there.
+            let padded = value.as_str().is_some_and(|s| s != s.trim() && crate::model::step_reference(s.trim()).is_some());
+            (text_ref || list) && layer_port(id, key, !padded)
         })
     })
 }
@@ -6102,7 +6105,12 @@ mod tests {
         });
         assert!(requires("model-layer-lists", "model.run", json!({"graph": duplicate_id})));
 
-        // Text lists containing a step reference (or padded reference) now stay literal on list ports.
+        // A padded reference stays literal even on a single-layer port.
+        for (key, value, expected) in [("input", " %1 ", true), ("input", "%1", false), ("output", " %1 ", false)] {
+            let step = [ModelStep { tool: "buffer".into(), params: json!({(key): value}) }];
+            assert_eq!(model_capabilities(&step, None).contains(&"model-layer-lists"), expected);
+            assert_eq!(requires("model-layer-lists", "model.new", json!({"steps":step})), expected);
+        }
         for literal in ["%1;Countries", " %1 "] {
             let step = [ModelStep { tool: "merge".into(), params: json!({"inputs": literal}) }];
             assert_eq!(model_capabilities(&step, None), ["model-layer-lists"], "{literal}");
