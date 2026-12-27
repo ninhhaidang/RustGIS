@@ -576,7 +576,7 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Result<S
         Renderer::Proportional { field, base, min_size, max_size, min, max } => match column(ds, field).filter(|_| kind == Geom::Point) {
             Some((i, f)) => {
                 config = Some(proportional(f, base, (*min_size, *max_size), (*min, *max), &mut out, loss));
-                if (0..ds.features.len()).any(|r| ds.value(r, i).as_f64().is_none()) {
+                if lacks_number(ds, i)? {
                     loss.add(
                         "style",
                         LossKind::SymbolStyle,
@@ -622,6 +622,19 @@ pub(super) fn shows_at_no_zoom(
         loss.add(part, kind, format!("{what} at no scale: its scale range ends before it starts, so it isn't drawn in RustGIS or GeoLens"));
     }
     empty
+}
+
+/// Whether any feature has no number in the field.
+fn lacks_number(ds: &Dataset, fi: usize) -> Result<bool, String> {
+    for row in 0..ds.features.len() {
+        if row.is_multiple_of(4096) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        }
+        if ds.value(row, fi).as_f64().is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn contains_text(ds: &Dataset, fi: usize, text: &str) -> Result<bool, String> {

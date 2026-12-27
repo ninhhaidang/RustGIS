@@ -1015,6 +1015,19 @@ fn a_graduated_style_checks_for_cancel_while_scanning_empty_values() {
 }
 
 #[test]
+fn proportional_symbols_check_for_cancel_while_looking_for_an_empty_value() {
+    let (mut m, id) = map_with(&POINTS.replace("null", "300"), "sites");
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = Renderer::proportional(&l.dataset, &[], "population", sym("fee5d9", "ffffff", 0.5, 6.0)).unwrap();
+    let mut row = vec![rustgis_data::Value::Null; l.dataset.fields.len()];
+    row[l.dataset.field_index("population").unwrap()] = rustgis_data::Value::Int(200);
+    for _ in 0..8192 {
+        l.dataset.push_next(None, row.clone());
+    }
+    assert_cancelled_scanning(&m);
+}
+
+#[test]
 fn unique_values_check_for_cancel_while_looking_for_a_literal_null() {
     let (mut m, id) = map_with(POLYGONS, "parcels");
     let l = m.layer_mut(id).unwrap();
