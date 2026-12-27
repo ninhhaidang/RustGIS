@@ -880,14 +880,20 @@ pub fn reveal_in_filter(app: &mut RustGisApp, id: u32) {
     }
 }
 
-/// The filter's text as matched: trimmed and lowercased (empty: no filter).
+/// The filter's text as matched: trimmed, without case or accents, as the table's filter
+/// (empty: no filter). A filter of accents alone is kept as typed, or it would show everything.
 fn filter_query(text: &str) -> String {
-    text.trim().to_lowercase()
+    let typed = text.trim();
+    let folded = rustgis_engine::plugins::TreeNode::fold(typed);
+    if folded.is_empty() { typed.to_lowercase() } else { folded }
 }
 
-/// Whether a name passes the filter `q` (from [`filter_query`]): it contains it, ignoring case.
+/// Whether a name passes the filter `q` (from [`filter_query`]): it contains it, ignoring case
+/// and accents.
 fn filter_shows(q: &str, name: &str) -> bool {
-    q.is_empty() || name.to_lowercase().contains(q)
+    let fold = rustgis_engine::plugins::TreeNode::fold;
+    // As typed only for a filter of accents alone, which the fold leaves nothing of.
+    q.is_empty() || if fold(q).is_empty() { name.to_lowercase().contains(q) } else { fold(name).contains(q) }
 }
 
 /// The Layers pane: the name filter and the view buttons, then the map's entry (right-click for
@@ -13945,6 +13951,15 @@ pub(crate) mod tests {
         assert_eq!(q, "ci");
         assert!(filter_shows(&q, "Cities") && !filter_shows(&q, "Countries"));
         assert!(filter_shows(&filter_query("   "), "Anything"), "an empty filter shows everything");
+        // Accents, composed or typed apart, don't matter either way round.
+        for typed in ["arbol", "Árbol", "A\u{301}rbol"] {
+            assert!(filter_shows(&filter_query(typed), "\u{c1}rboles") && filter_shows(&filter_query(typed), "A\u{301}rboles"), "{typed}");
+        }
+        let accent = filter_query("\u{301}");
+        assert!(filter_shows(&accent, "A\u{301}rboles") && !filter_shows(&accent, "Arboles"), "an accent alone matches as typed");
+        assert!(!filter_shows(&accent, "Cities"), "an accent alone isn't an empty filter");
+        // A voiced kana stays itself, typed apart too, as in the table's filter.
+        assert!(!filter_shows(&filter_query("\u{304b}"), "\u{304b}\u{3099}"), "a voiced kana isn't the plain one");
     }
 
     /// The active layer follows the Layers filter (#300): a layer it hides stops being active and
