@@ -3118,10 +3118,6 @@ mod tests {
         use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType};
         use rustgis_engine::map::{Layer, design::Elevation, source::SourceLayer};
 
-        // These commands have no direct desktop route. An ID call can still hold the window
-        // (#5705), even if a pane or dialog has a worker for the same command.
-        const EXCEPTIONS: &[(&str, &str)] = &[];
-
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         let mut sites = Dataset::new("sites", GeometryType::Point, vec![Field::new("site", FieldType::Integer)]);
         sites.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![rustgis_engine::data::Value::Int(1)]);
@@ -3162,7 +3158,6 @@ mod tests {
 
         app.reads_off_frame = true;
         app.probe_background_dispatch = true;
-        let mut missing = Vec::new();
         for command in rustgis_engine::cmd::all().into_iter().filter(|c| c.declares_background_work()) {
             let id = command.id;
             // Exercise inputs that make each conditional route eligible.
@@ -3193,18 +3188,8 @@ mod tests {
                 // Standalone table edits require a table selector.
                 answer = app.run_inner(id, json!({"table": "Table"})).unwrap();
             }
-            if answer.is_null() {
-                missing.push(id);
-            } else {
-                assert_eq!(answer, json!(id), "desktop dispatch routed the wrong command");
-            }
+            assert_eq!(answer, json!(id), "desktop dispatcher must route {id}");
         }
-        missing.sort_unstable();
-        assert_eq!(
-            missing,
-            EXCEPTIONS.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
-            "route new background commands through the desktop dispatcher or document an exception, and remove exceptions for commands now routed"
-        );
     }
 
     /// Zoom To Layer on a database read in place with a definition query asks it for the extent

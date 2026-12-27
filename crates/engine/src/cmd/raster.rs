@@ -4882,6 +4882,15 @@ pub(super) fn write_geotiff_with_guidance(
     wrote_geotiff(r, bi, false, path, cog, band_hint, None)
 }
 
+/// Writes `bands` of `r` to `path` as a colour Cloud Optimized GeoTIFF
+/// ([`raster::cogwrite::write_file_rgb`]), and says what the file holds, as
+/// [`write_geotiff_with_guidance`] does; `which` says which bands they are.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn write_rgb_geotiff(r: &Raster, bands: &[usize], path: &str, which: &str) -> Result<super::exports::Wrote, String> {
+    let cog = raster::cogwrite::write_file_rgb(r, bands, Path::new(path)).map_err(|e| super::exports::data_error(&e, path))?;
+    Ok(wrote_with_note(r, path, Some(cog), &bands_note(r, bands, false, which, None), None))
+}
+
 /// The band instruction of a file a tool writes of its result ([`write_geotiff_with_guidance`]).
 pub(super) const RESULT_BAND: &str = "export the resulting layer with share.exportRaster and give \"band\" for another, or \"all\"";
 
@@ -5066,6 +5075,17 @@ fn wrote_geotiff(
     summary: Option<&raster::ExportSummary>,
 ) -> Result<super::exports::Wrote, String> {
     let note = geotiff_note(r, bi, every, cog.is_some(), band_hint, summary)?;
+    Ok(wrote_with_note(r, path, cog, &note, summary))
+}
+
+/// What writing `r` to `path` answers, `note` said of what the file holds.
+fn wrote_with_note(
+    r: &Raster,
+    path: &str,
+    cog: Option<raster::cogwrite::CogInfo>,
+    note: &str,
+    summary: Option<&raster::ExportSummary>,
+) -> super::exports::Wrote {
     let mut v = match r.overview {
         Some((fw, fh)) => json!({"path": path, "width": r.width, "height": r.height, "overviewOf": [fw, fh]}),
         None => json!({"path": path}),
@@ -5073,8 +5093,8 @@ fn wrote_geotiff(
     if let (Some(o), Some(c)) = (v.as_object_mut(), cog) {
         o.insert("cog".into(), json!({"overviews": c.levels.len().saturating_sub(1), "bigTiff": c.big, "bytes": c.bytes}));
     }
-    let notes = export_notes(path, r, &note, summary);
-    Ok(super::exports::Wrote {
+    let notes = export_notes(path, r, note, summary);
+    super::exports::Wrote {
         answer: v,
         diagnostics: Vec::new(),
         refused_notes: Default::default(),
@@ -5088,7 +5108,7 @@ fn wrote_geotiff(
         crs_used: Vec::new(),
         #[cfg(not(target_arch = "wasm32"))]
         crs_converted: Vec::new(),
-    })
+    }
 }
 
 /// Writes a tool's raster file, a Cloud Optimized GeoTIFF, and reports the same export notes as
@@ -5110,10 +5130,6 @@ fn geotiff_note(
     band_hint: &str,
     summary: Option<&raster::ExportSummary>,
 ) -> Result<String, String> {
-    let mut note = match r.overview {
-        Some((fw, fh)) => format!(" (the {} × {} overview of the {fw} × {fh} raster)", r.width, r.height),
-        None => String::new(),
-    };
     // Values changed when the file was read are written as they are held: those of the bands the
     // writer writes, as it chooses them.
     let bands = if let Some(s) = summary {
@@ -5124,6 +5140,19 @@ fn geotiff_note(
         raster::cogwrite::written_bands(r, bi).map_err(|e| e.to_string())?
     } else {
         raster::geotiff::written_bands(r, bi)
+    };
+    let which = if bands != [bi] { "its colour bands" } else { band_hint };
+    Ok(bands_note(r, &bands, every, which, summary))
+}
+
+/// What a GeoTIFF of `bands` of `r` (`every`: all of them) keeps, changes or leaves out; `which`
+/// says which bands they are, when they aren't all. A band a colour image has twice is said once.
+fn bands_note(r: &Raster, bands: &[usize], every: bool, which: &str, summary: Option<&raster::ExportSummary>) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let bands: Vec<usize> = bands.iter().copied().filter(|b| seen.insert(*b)).collect();
+    let mut note = match r.overview {
+        Some((fw, fh)) => format!(" (the {} × {} overview of the {fw} × {fh} raster)", r.width, r.height),
+        None => String::new(),
     };
     let written: u64 = bands.iter().filter_map(|b| r.rounded.get(*b)).sum();
     if written > 0 {
@@ -5148,7 +5177,6 @@ fn geotiff_note(
             ));
         }
     } else if bands.len() < r.bands.len() {
-        let which = if bands != [bi] { "its colour bands" } else { band_hint };
         note.push_str(&format!("; {} of its {} bands written ({which})", bands.len(), r.bands.len()));
     }
     // The file keeps the first written band's class names only (as dataset `CLASS_` items).
@@ -5161,7 +5189,7 @@ fn geotiff_note(
     if spaced > 0 {
         note.push_str(&format!("; {spaced} band or class name(s) held control characters, written as spaces"));
     }
-    Ok(note)
+    note
 }
 
 /// The layer's `f32` value in full, as the shortest text that reads back the same `f32`, not a

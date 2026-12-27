@@ -166,6 +166,17 @@ fn gdal_reads_every_system_colour_and_tile_we_write() {
         let r = raster((3, 2), bands, utm, None, ColorHint::Rgb { alpha }, PixelType::UInt8);
         wrong.extend(written(&r, utm.1, false, ExportOptions::default()));
     }
+    // Bands picked for a colour image: in another order, one twice, and a fourth as its alpha.
+    let picked_from =
+        gray((3, 2), (0..5u8).map(|b| (0..6).map(|i| f32::from(b * 40 + i)).collect()).collect(), utm, None, PixelType::UInt8);
+    let dir = tempfile::tempdir().unwrap();
+    for picked in [&[2, 0, 1][..], &[3, 3, 1], &[4, 2, 0, 3]] {
+        let path = dir.path().join("picked.tif");
+        cogwrite::write_file_rgb(&picked_from, picked, &path).unwrap();
+        let drawn = Raster { color: ColorHint::Rgb { alpha: picked.len() == 4 }, ..picked_from.clone() };
+        let found = differences(&path, &drawn, utm.1, picked, PixelType::UInt8, None);
+        wrong.extend(found.into_iter().map(|w| format!("bands {picked:?} as colour: {w}")));
+    }
     // More than a tile each way, and the last ones part full.
     let cells = (0..520 * 515).map(|i| (i % 251) as f32 + 0.5).collect();
     wrong.extend(written(&gray((520, 515), vec![cells], utm, None, PixelType::Float32), utm.1, false, ExportOptions::default()));

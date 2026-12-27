@@ -294,16 +294,16 @@ pane doesn't offer it. The next publish is checked again. When publishing finish
 Link** or **Open** to reach the dataset. Warnings from the server's import are listed there too;
 **Messages** also keeps the server's address and each warning's internal name. New datasets are
 private. Your organization's admins may still have access. Once the layer is published, **Publish
-as New** records a new key for it, leaving that dataset as it is. After the map is renamed, or the
-layer is removed and added again under the same name, the pane offers **Update Existing Dataset**,
-which runs Analyze for the earlier dataset so the next Publish updates it. It is offered only when
-one earlier item matches and no other layer could be the one published; after the layer itself is
-renamed, name the item in the command, as below. When a project's GeoLens items were published
-through a connection this computer doesn't have, the pane asks before its first request to that
-server, once per opened project. The pane's progress and **Cancel** are those of the export under
-way, also in the status bar; while the server imports the upload there is nothing to count, so the
-pane names that step instead. What it shows stays while the pane is closed. The sections below
-say what each step does, as commands.
+as New** records a new key for it, leaving that dataset as it is. After the layer is removed and
+added again under the same name, or its map is deleted and a copy is left, the pane offers **Update
+Existing Dataset**, which runs Analyze for the earlier dataset so the next Publish updates it. It
+is offered only when one earlier item matches and no other layer could be the one published; after
+the layer itself is renamed, name the item in the command, as below. When a project's GeoLens items
+were published through a connection this computer doesn't have, the pane asks before its first
+request to that server, once per opened project. The pane's progress and **Cancel** are those of
+the export under way, also in the status bar; while the server imports the upload there is nothing
+to count, so the pane names that step instead. What it shows stays while the pane is closed. The
+sections below say what each step does, as commands.
 
 **Description** and **Tags** are optional; separate tags with commas. GeoLens takes up to 5000
 characters of description and 100 of each tag, and RustGIS sends at most 100 tags. Over a limit,
@@ -319,7 +319,9 @@ comma-separated text or a list, and a list entry that holds a comma is refused.
 A field's alias goes with every publish as the field's title in GeoLens and replaces the title it has
 there, including one edited in GeoLens, with no warning. A field without an alias keeps its title. An
 alias removed in RustGIS therefore stays in GeoLens until you change it there. GeoLens takes 500
-titles for a dataset; Analyze and Publish say how many aliases are left out past that.
+titles for a dataset, each up to 500 characters; Analyze and Publish say how many aliases are left
+out or cut past that. They also say when a layer's name is cut to the length GeoLens takes, and for a
+map the names of the map, its groups and its bookmarks.
 
 It needs a saved OGC API connection to the server's `/api` address (`https://gis.example.org/api`),
 its login an API key with the `publish` scope in the `X-Api-Key` header:
@@ -354,7 +356,9 @@ stays until GeoLens removes it as unclaimed. Publish again with those codes acce
 else's dataset (`A050`) is refused: **Analyze** with `"asNew": true` records a new item with a new
 key, and a publish naming that item (`"item"`) makes a new dataset. While the earlier item is
 still in the project, every publish of the layer names the item. A layer last published from another project file
-needs `"update": true` to update that dataset from this one. A layer read from the same GeoLens
+needs `"update": true` to update that dataset from this one. So does one whose dataset the server
+already has though this project holds no record of sending it, as in a copy of the project saved
+before the publish. A layer read from the same GeoLens
 server is already there, so nothing is uploaded; when its address names the dataset, Analyze
 links to it.
 
@@ -365,7 +369,8 @@ published as new), which item is whose is unclear, so the commands ask for the i
 then name its item each time. Analyze also records which layer the item is for (its map and the
 layer's id there), so a different layer given the name of one renamed or removed since doesn't
 publish to that layer's dataset unasked: the commands ask for Analyze with the item named, or for
-Publish as new. After the map is renamed, the layer's next publish asks the same once.
+Publish as new. When the map is renamed, its layers keep their items, unless another map has the
+old name.
 
 Renaming a layer doesn't rename its item, so the renamed layer's next Analyze would make a new
 dataset. Analyze says so and lists the items whose layer name no layer has now; name the old item
@@ -373,16 +378,18 @@ dataset. Analyze says so and lists the items whose layer name no layer has now; 
 for another layer still in the project, also after that layer's map is renamed, or removed with a
 copy of it kept. If another map then has a layer with the same name and layer id, as a copy does,
 they can't tell which layer the item is for and refuse both: rename or remove the other layer, then
-name the item in Analyze. If a layer was renamed together with its map and another layer now has
-its old name, rename that one first too. Publish refuses an item that names another layer, so
-moving an item to a layer is always that Analyze step.
+name the item in Analyze. If a layer was renamed, its map deleted with a copy left, and another
+layer now has its old name, rename that one first too. Publish refuses an item that names another
+layer, so moving an item to a layer is always that Analyze step.
 
 A project keeps up to 1,000 shared items. When it is full, the oldest file share goes off the list
-to make room (its file stays, and RustGIS says which went), but GeoLens items stay, so a project of
-only GeoLens items refuses new shares. `share.removeItem`
-(`{"item": 3}`) takes an item out of the project's list, and Undo brings it back. It doesn't delete
-the dataset on the server. With no other item for the layer on that server, the layer's next
-Analyze records a new item and key, and its publish makes a new dataset; with another (one
+to make room (its file stays, and RustGIS says which went), but GeoLens items stay, also those
+only analyzed, so a project of only GeoLens items refuses new shares. The Shared Items pane leaves
+out the items not published yet; `share.jobs` lists every item with its id, and says
+`"published": false` for those. `share.removeItem` (`{"item": 3}`) takes an item out of the
+project's list, and Undo brings it back. It doesn't delete the dataset on the server. With no other
+item for the layer on that server, the layer's next Analyze records a new item and key, and its
+publish makes a new dataset; with another (one
 published as new), publishes go to that item's dataset.
 
 When the server's answer to the final request is lost, unreadable or contradictory, or the
@@ -410,3 +417,112 @@ a shared item that points to a dataset on a server. A project that lists GeoLens
 `shared-item-remote`, which an older RustGIS refuses rather than dropping the keys. The temporary
 file is removed when the run ends, unless the app is killed first or the system refuses to remove
 it.
+
+### Publishing a whole map
+
+With `"target": "webMap"` the same two commands publish a map: its feature and raster layers as
+datasets, and a GeoLens map that shows them in the same order and groups with their styles,
+labels, pop-ups, filters, visible scales, bookmarks and basemap. They run in the command line, in
+Python and from the desktop app's Script pane; the **To GeoLens** pane publishes single layers.
+The server must be GeoLens 1.36 or later.
+
+1. **Analyze** (`share.analyzeGeoLens {"target":"webMap","connection":"GeoLens"}`, with `"map"`
+   for a map other than the active one) reads the server's capabilities and sends nothing of the
+   map. It lists every layer: whether it is uploaded, shown from the server's own dataset or left
+   out, whether it is hidden on the map, its fields, its definition query, and whether its dataset
+   is made or updated. It also lists the layers a republish takes off the map, and each thing
+   GeoLens can't show the same way. It records the map's shared item, with the map's key and one
+   key for each uploaded layer.
+2. Save the project, which now holds those keys.
+3. **Publish** (`share.publishGeoLens {"target":"webMap","connection":"GeoLens"}`) sends what
+   Analyze listed. If a layer, a field or a definition query changed since, or a hidden layer was
+   shown, it refuses (`publish.changed`) until Analyze has listed the map again. These don't need a
+   new Analyze: styles, the layers' order, web tile layers, bookmarks, the view and basemap, the
+   map's name, layer groups' names, edits to rows, and a layer's data moved to another place with
+   the same file name and fields. The sharing and description are what Publish is given.
+
+A layer that is hidden, or in a hidden group, is left out unless this map's publish has sent it
+before; one published only on its own is left out too. Analyze lists the ones it leaves out. To publish one, name it:
+`share.analyzeGeoLens {"target":"webMap","connection":"GeoLens","includeHidden":["Draft survey"]}`.
+It goes to the GeoLens map as a hidden layer, and later publishes keep it without being told. Fields
+hidden in the attribute table are uploaded: delete a field to keep it off the server. A definition
+query leaves its rows out of the upload. A web tile layer that is switched off is left out, and
+nothing about it is sent.
+
+Rasters are uploaded as cloud-optimised GeoTIFFs of what the project holds: for a large file read in
+place, that is an overview, which the publish says. A layer read from the same GeoLens server isn't
+uploaded. The map shows the server's dataset as it is there, without edits made in RustGIS and
+without the layer's definition query, which Analyze lists as a loss.
+
+The project's tables have no geometry and aren't published: Analyze and Publish name them.
+
+Scale limits go as web map zooms, which stand for those scales at the equator. At 60 degrees north or
+south, a limit of 1:100,000 takes effect at 1:50,000.
+
+A map or dataset deleted in GeoLens is made again by the next publish, at a new address, and Publish
+says so.
+
+`"description"` gives the GeoLens map a description. More than 2,000 characters is refused. Leave it
+out and the map keeps the one it has there.
+
+`"map"`, `"includeHidden"`, `"sharing"`, `"shareWithGroups"` and `"styling"` are for a map, and
+`"layer"` and `"tags"` for a single layer. Each is refused with the other target.
+
+New maps and datasets are private. `"sharing"` (`"private"`, `"internal"` for the organization, or
+`"public"`) and `"shareWithGroups"` (names or ids of GeoLens groups) set who can see the map and the
+datasets it uploads; `"shareWithGroups": []` shares them with no group. Leave either out and the
+server keeps what each item has. When a publish would let more people see something, it stops with code `A057` until
+`"accept"` lists that code. A layer added to a map that is already shared is private until a publish
+names the sharing again, and the publish says so (`A056`). A key with only the `publish` scope can't
+make anything public or widen who sees an item that is already there: use a key with full access, or
+do that in GeoLens. GeoLens doesn't lower the sharing of a dataset while another map shared with
+more people shows it. Some GeoLens versions also refuse to lower the sharing of a map and its
+datasets in one publish (`A056`): lower the map's sharing in GeoLens first.
+
+A new map gets a thumbnail: the map's own, or one drawn of its view. A republish sends a new one when
+the map has its own or its layers changed, but a key with only the `publish` scope can't replace one.
+
+A layer published on its own and in a map is one dataset on the server, unless one of them was
+published with `"asNew": true`, which makes a dataset of its own. Each publish replaces its
+dataset's rows, so the last one decides which rows it holds. When a layer has two items of its own on the
+server, Analyze of the map names both and stops: take the one the map isn't to use off the list with
+`share.removeItem`.
+
+A layer can't take the dataset that a published map shows another layer from, even with that dataset's
+`"item"`. This also applies when Undo brings back a map whose copy took over its item or a layer's: the
+message names the map that shows the dataset. Analyze and publish that map again to give its layer a
+dataset of its own, or publish this layer as new. That map's publish stops at `A059`, as its earlier
+layer leaves the GeoLens map for the new one.
+
+Publishing again updates the same map and datasets, found by their keys, so a map renamed in RustGIS
+keeps its GeoLens map, which takes the new name. A copy of the map publishes as a map of its own. The
+item of a deleted map belongs to no map until Undo brings the map back, or until Analyze names it for
+another map with `"item"`. A map that one step (a task or a script) first analyzed and then removed
+comes back with Undo, but its item doesn't belong to it: name the item in Analyze before you publish
+the map again.
+
+A republish stops, with nothing published, at:
+
+- a layer that is no longer on the map (`A059`). Accepting it takes the layer off the GeoLens map;
+  its dataset stays on the server.
+- data edited in GeoLens since the last publish (`A053`), which accepting overwrites.
+
+Styling edited in GeoLens is kept, and Publish says so. `"styling": "replace"` puts this map's
+styling in its place.
+
+The map is sent with its datasets, and again once they are imported if GeoLens had to import any. If
+the run stops between the two, because of a cancel or a failed import, the error names each dataset
+sent and how its import ended, and the shared item is marked as sent. Save the project and publish
+again: the same keys update the same datasets instead of making more.
+
+When the server's answer is lost, or it can't say how an import ended, the error starts with
+`(publish.unconfirmed)`: GeoLens may have the map, or a part of it. Look there before you publish
+again.
+
+Each thing GeoLens has no setting for is a [loss notice](loss-codes.md#dropped.layer): graphics
+layers, web tile layers, layers with no features and basemaps the server doesn't offer are left out,
+and styling that GeoLens draws another way is named with its layer. The same list goes to the server,
+which writes it in the map's notes. Layouts aren't published.
+
+With `--strict`, run Analyze first: a strict Publish stops only after the map is on the server. A loss
+found while a layer's file is made is first said by Publish.

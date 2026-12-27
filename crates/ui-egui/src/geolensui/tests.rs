@@ -133,6 +133,7 @@ fn answer(line: &str, key: Option<&str>, body: &[u8], st: &mut Server) -> (u16, 
         "GET /api/capabilities/" => (
             200,
             json!({
+                "server": {"version": "1.36.0"},
                 "publish_contract": 2,
                 "upload": {"max_file_size_bytes": 50 << 20, "allowed_extensions": [".fgb", ".gpkg"]},
                 "status_order": ["draft", "published"],
@@ -710,6 +711,34 @@ fn a_refused_first_key_can_be_replaced_only_by_an_explicit_new_publish() {
 }
 
 #[test]
+fn a_layer_two_maps_have_datasets_for_can_be_published_as_new() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    let c = ready(&mut h, &server);
+    choose_connection(&mut h);
+    for as_new in [false, true] {
+        h.state_mut().session.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap", "asNew": as_new})).unwrap();
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("Publish as New").is_none());
+    click(&mut h, "Analyze");
+    assert!(h.query_all_by_label_contains("each have their own dataset").next().is_some());
+    assert_words(&shown(&h));
+    assert!(disabled(&h, "Publish"));
+    click(&mut h, "Publish as New");
+    h.state_mut().session.run("project.save", &json!({"path": dir.path().join("two.rgis")})).unwrap();
+    h.run_steps(2);
+    click(&mut h, "Publish");
+    let shared = &h.state().session.project.shared;
+    let key = &shared.last().unwrap().remote.as_ref().unwrap().dataset_key;
+    assert!(shared[..2].iter().flat_map(|i| &i.remote.as_ref().unwrap().datasets).all(|d| d.key != *key));
+    let applied = server.applied();
+    assert_eq!((applied.len(), &applied[0]["datasets"][0]["key"]), (1, &json!(key)));
+}
+
+#[test]
 fn an_explicit_apply_rejection_releases_the_upload() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
@@ -799,8 +828,10 @@ fn awkward_warnings_are_read_from_the_engines_own_sentence() {
     click(&mut h, "Analyze");
     h.state_mut().session.run("project.save", &json!({"path": dir.path().join("p.rgis")})).unwrap();
 
-    server.state.lock().unwrap().warnings =
-        vec![edited("Roads (2024); draft"), ("A054".into(), "Read this. Publish again with \"accept\": [\"A999\"] to go ahead".into())];
+    server.state.lock().unwrap().warnings = vec![
+        edited("Roads (2024); draft"),
+        ("A054".into(), "Read this. Publish again with \"accept\" listing \"A999\" to go ahead".into()),
+    ];
     click(&mut h, "Publish");
     let (codes, rows, why) = stop(&h);
     assert_eq!(codes, ["A053", "A054"], "only the engine's closing sentence names the codes");
@@ -1109,6 +1140,8 @@ fn project_item(h: &mut Harness<'static, RustGisApp>, server: &GeoLens) -> Strin
             project: String::new(),
             map: String::new(),
             layer_id: None,
+            datasets: Vec::new(),
+            analyzed: String::new(),
         }),
     });
     choose_connection(h);
@@ -1264,6 +1297,19 @@ fn a_late_refusal_and_its_update_question_stay_with_the_original_item() {
     assert_eq!(applied[0]["datasets"][0]["key"].as_str(), Some(fresh.as_str()));
 }
 
+/// A map published from another computer names its server too.
+#[test]
+fn a_server_only_a_published_map_names_is_asked_about_first() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let mut h = harness();
+    project_item(&mut h, &server);
+    h.state_mut().session.project.shared[0].kind = "geolensMap".into();
+    click(&mut h, "Analyze");
+    assert!(h.query_by_label_contains("through a connection this computer doesn't have").is_some());
+    assert!(server.paths().is_empty(), "nothing is sent while it asks");
+}
+
 /// A project that names a server it was published to from another computer asks before the
 /// first request to it, and sends nothing until the user agrees.
 #[test]
@@ -1406,6 +1452,33 @@ fn a_publish_refused_for_another_project_asks_to_update() {
     control(&h, "Publish").click_accesskit();
     h.run_steps(3);
     assert_eq!(stop(&h).0, ["A053"]);
+    assert_eq!(server.applied().len(), 2);
+}
+
+#[test]
+fn a_dataset_the_server_already_has_is_updated_after_a_yes() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    ready(&mut h, &server);
+    choose_connection(&mut h);
+    click(&mut h, "Analyze");
+    let path = dir.path().join("p.rgis");
+    h.state_mut().session.run("project.save", &json!({"path": path})).unwrap();
+    let never = h.state().session.project.shared.clone();
+    click(&mut h, "Publish");
+    assert_eq!(server.applied().len(), 1);
+
+    // As in a copy saved before that publish: the key is there, and nothing says it was sent.
+    h.state_mut().session.project.shared = never;
+    h.run_steps(2);
+    click(&mut h, "Publish");
+    assert_eq!(server.applied().len(), 1, "nothing goes over the other copy's data unasked");
+    assert_words(&shown(&h));
+    click(&mut h, "Update It…");
+    assert!(h.query_by_label_contains("GeoLens already has this layer's dataset").is_some());
+    click(&mut h, "Update It");
     assert_eq!(server.applied().len(), 2);
 }
 
@@ -1645,7 +1718,7 @@ fn an_edit_keeps_how_the_last_publish_ended() {
     assert!(h.query_by_label("Published").is_none());
 }
 
-/// A map renamed, or a layer removed and added again, leaves its item to nobody: the pane offers to
+/// A map deleted, or a layer removed and added again, leaves its item to nobody: the pane offers to
 /// go on with that dataset, and does so only when asked.
 #[test]
 fn a_dataset_whose_layer_or_map_is_gone_can_be_updated() {
@@ -1658,6 +1731,11 @@ fn a_dataset_whose_layer_or_map_is_gone_can_be_updated() {
     assert!(h.query_by_label("Update Existing Dataset").is_none());
     let map = h.state().session.map().name.clone();
     h.state_mut().session.run("map.rename", &json!({"map": map, "name": "Renamed"})).unwrap();
+    h.run_steps(2);
+    assert!(!disabled(&h, "Publish") && h.query_by_label("Update Existing Dataset").is_none(), "a renamed map's layer keeps its dataset");
+    // A copy of the map, once the map is gone.
+    h.state_mut().session.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+    h.state_mut().session.run("map.remove", &json!({"name": "Renamed"})).unwrap();
     h.run_steps(2);
     assert!(disabled(&h, "Publish"));
     click(&mut h, "Update Existing Dataset");
@@ -1749,6 +1827,7 @@ fn import_warnings_reach_the_user_as_sentences() {
         {"kind": "reserved_rename", "details": [{"original": "fid", "renamed": "src_fid"}, {"original": "a\nb", "renamed": "id"}]},
         {"kind": "dbf_truncation_collision", "details": [{"truncated": "population", "originals": ["population_2020", "population_2021"]}]},
         {"kind": "zm_dropped", "details": {"features": 4}},
+        {"kind": "manifest_attribute_unmatched", "details": {"source_names": ["gid"]}},
         {"kind": "mercator_clip", "details": {"dropped_features": 0, "clipped_features": 0, "clip_skipped": true}},
         {"kind": "later_kind", "details": {"features": 4}},
     ]}));
@@ -1761,6 +1840,7 @@ fn import_warnings_reach_the_user_as_sentences() {
         "GeoLens renamed fields whose names it can't use: \"fid\" is now \"src_fid\", \"a b\" is now \"id\" (reserved_rename)",
         "Field names cut to 10 characters came out the same, so fields may have been merged: \"population_2020\", \"population_2021\" became \"population\" (dbf_truncation_collision)",
         "GeoLens didn't keep the Z or M values of 4 feature(s); their X and Y are unchanged (zm_dropped)",
+        "GeoLens couldn't match these fields to its columns, so their aliases aren't shown there: \"gid\" (manifest_attribute_unmatched)",
         "GeoLens didn't check the shapes against Web Mercator's limits (longitude ±180°, latitude ±85.06°), so any outside them may not show on its maps (mercator_clip)",
         "GeoLens gave no readable text for its import warning later_kind",
     ] {
@@ -1999,6 +2079,25 @@ fn the_pane_names_its_buttons_and_no_command() {
     let said = shown(&h);
     assert_words(&said);
     assert!(said.ends_with(". Choose Publish as New to give this layer a dataset of its own"), "{said}");
+}
+
+/// The pane's own words in an engine message are in the interface's language.
+#[test]
+fn the_panes_words_in_a_refusal_are_translated() {
+    use crate::i18n::{Lang, current, set_current};
+    use rustgis_engine::plugins;
+    let words = [("analyze again", "erneut analysieren"), (". Choose Publish as New to give this layer a dataset of its own", ". Als neu")];
+    let pkg = plugins::Package::from_zip(&plugins::testing::translating_package("geolens-words", &words)).unwrap();
+    plugins::load(pkg, "test").unwrap();
+    let before = current();
+    set_current(Lang::from_code("de").unwrap());
+    let renamed = super::in_words("Rename one and run share.analyzeGeoLens again.");
+    let several = super::in_words(
+        "Two match; name the item to publish to its dataset, or publish this layer as new (\"asNew\": true), then name its item",
+    );
+    set_current(before);
+    plugins::unload("geolens-words");
+    assert_eq!((renamed.as_str(), several.as_str()), ("Rename one and erneut analysieren.", "Two match. Als neu"));
 }
 
 /// The engine's refusals that ask for Analyze name the command; in the pane they name the step.

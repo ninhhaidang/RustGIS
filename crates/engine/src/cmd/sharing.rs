@@ -72,7 +72,41 @@ pub struct SharedItem {
     pub remote: Option<RemoteItem>,
 }
 
-/// A shared item's dataset on a server. It never holds a key or a token.
+impl SharedItem {
+    /// Whether it was shared: an item of a server holds its keys from the Analyze before its first
+    /// publish.
+    pub fn published(&self) -> bool {
+        self.remote.as_ref().is_none_or(|r| !r.project.is_empty() || r.dataset_id.is_some())
+    }
+
+    /// Whether `other` is this item, in another state of the project.
+    pub(crate) fn is_same(&self, other: &SharedItem) -> bool {
+        let key = |i: &SharedItem| i.remote.as_ref().map(|r| r.dataset_key.clone());
+        self.id == other.id && key(self) == key(other)
+    }
+
+    /// Takes what the server has from `last`, a later state of this item, and keeps its name, map
+    /// and layer.
+    pub(crate) fn keep_published(&mut self, last: &SharedItem) {
+        let was = std::mem::replace(self, last.clone());
+        (self.name, self.source) = (was.name, was.source);
+        if let Some((r, was)) = self.remote.as_mut().zip(was.remote) {
+            (r.map, r.layer_id) = (was.map, was.layer_id);
+        }
+    }
+
+    /// Binds a published map's item to the map named `map`; empty: to none, keeping its name.
+    pub(crate) fn bind_map(&mut self, map: &str) {
+        if let Some(r) = self.remote.as_mut() {
+            r.map = map.to_string();
+        }
+        if !map.is_empty() {
+            (self.source, self.name) = (map.to_string(), map.to_string());
+        }
+    }
+}
+
+/// A shared item's dataset, or a map, on a server. It never holds a key or a token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemoteItem {
     /// The server's address, without credentials.
@@ -93,12 +127,48 @@ pub struct RemoteItem {
     pub map: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_id: Option<u32>,
+    /// A map's datasets: the key each uploaded layer is sent to, set by Analyze, those a later
+    /// publish left off the map included, as they stay on the server. A layer read from the server
+    /// has no key, only its dataset's id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<MapDataset>,
+    /// A digest of the layers, fields and definition queries a map's last Analyze listed: Publish
+    /// sends only what was listed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub analyzed: String,
 }
 
-/// Error returned when the project already holds `MAX_ITEMS` shared items and all are remote.
+/// One layer's dataset a map's publish sent ([`RemoteItem::datasets`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapDataset {
+    pub key: String,
+    /// Set once the server has said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The layer's id in the map.
+    pub layer_id: u32,
+    /// What it reads (its kind and file), which a rename leaves alone: another layer that takes
+    /// the same id has another.
+    pub reads: String,
+    /// The layer's name when it was last sent, or listed for its first publish.
+    pub layer: String,
+    /// Whether the server may hold it: a publish got as far as sending its manifest.
+    #[serde(default)]
+    pub sent: bool,
+    /// The project that sent this dataset, when different from the map's last publish.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+    /// Whether the last map published shows it.
+    #[serde(default)]
+    pub shown: bool,
+}
+
+/// Error returned when the project already holds `MAX_ITEMS` shared items and all are remote. An
+/// analyzed one counts: its key may be on the server, sent by a copy of the project or before the
+/// project was closed without saving.
 fn shared_room_error() -> String {
     format!(
-        "the project already lists {MAX_ITEMS} shared items, all of them published to a server; the key of each is what its next publish updates by, so none is removed for this one: take one out with share.removeItem"
+        "the project already lists {MAX_ITEMS} shared items, each published to a server or analyzed for one; the key of each is what its next publish updates by, so none is removed for this one: take one out with share.removeItem. share.jobs lists them all with their ids, also those not published yet (\"published\": false), which the Shared Items pane doesn't show"
     )
 }
 
@@ -295,7 +365,19 @@ pub fn commands() -> Vec<C> {
         share_as("share.webScene", "Web Scene", web_scene, r#"{"map"?: name, "path"?: "*.gltf" (polygons extruded by their layer's extrusion)}"#),
         share_as("share.linkChart", "Web Link Chart", web_link_chart, r#"{"relationship"?: name (default: every relationship), "path"?: "*.html"}"#),
         C::new("share.jobs", "Jobs", "Publish › Share As", |s, _| {
-            let items: Vec<Value> = s.project.shared.iter().rev().map(|i| serde_json::to_value(i).unwrap_or(Value::Null)).collect();
+            let items: Vec<Value> = s
+                .project
+                .shared
+                .iter()
+                .rev()
+                .map(|i| {
+                    let mut v = serde_json::to_value(i).unwrap_or(Value::Null);
+                    if i.remote.is_some() {
+                        v["published"] = json!(i.published());
+                    }
+                    v
+                })
+                .collect();
             Ok(json!({"items": items, "stores": s.project.data_stores}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view(),
@@ -305,7 +387,7 @@ pub fn commands() -> Vec<C> {
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
             .when(need_items)
-            .params(r#"{"item": id} → takes the item out of the project's list. Its file, or its dataset on a server, stays; a layer published to GeoLens again makes a new dataset"#),
+            .params(r#"{"item": id} → takes the item out of the project's list. Its file, or its dataset on a server, stays; a layer published to GeoLens again makes a new dataset, or goes on with the one its map was published with (share.analyzeGeoLens with "asNew": true makes a new one)"#),
         C::new("share.dataStore", "Data Stores", "Publish › Manage", data_store).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(r#"{"name"?, "path"?: folder, "remove"?: name (no parameters: list them)}"#),
         upload_cmd,
         save_web_scene,
@@ -1382,8 +1464,8 @@ fn remove_item(s: &mut Session, p: &Value) -> CmdResult {
     let n = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())).ok_or("item must be a shared item's id")?;
     let at = s.project.shared.iter().position(|i| u64::from(i.id) == n).ok_or_else(|| format!("no shared item {n}"))?;
     let item = s.project.shared.remove(at);
-    if let Some(r) = &item.remote {
-        s.project.removed_shared_keys.push(r.dataset_key.clone());
+    if item.remote.is_some() {
+        s.project.removed_shared.push(item.clone());
     }
     Ok(json!({"removed": item.id, "name": item.name, "kind": item.kind, "server": item.remote.as_ref().map(|r| r.server.clone())}))
 }
@@ -3414,6 +3496,8 @@ mod tests {
                     project: String::new(),
                     map: String::new(),
                     layer_id: None,
+                    datasets: Vec::new(),
+                    analyzed: String::new(),
                 }),
             })
             .collect();

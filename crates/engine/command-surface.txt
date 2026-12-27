@@ -575,7 +575,7 @@ service.groupPlan url? type? name? group? layer? sourceOnly? text? documents? co
 service.import url type? name? text? documents? responses? connection? anonymous?
 service.layers url type? text? documents? connection? filter? anonymous?
 service.refresh group? layer? text? documents? responses? connection? anonymous?
-share.analyzeGeoLens layer? connection item? asNew?
+share.analyzeGeoLens layer? connection item? asNew? target? map? includeHidden?
 share.dataStore name? path? remove?
 share.export3d layer? path heightField? height? zScale?
 share.exportLayer layer? path crs? mode? tableName? geoparquet? covering? spatialOrder?
@@ -586,7 +586,7 @@ share.geodataService map? path?
 share.jobs
 share.linkChart relationship? path?
 share.locator layer? fields? path?
-share.publishGeoLens layer? connection item? update? accept? description? tags?
+share.publishGeoLens layer? connection item? update? accept? target? map? description? tags? sharing? shareWithGroups? styling?
 share.removeItem item
 share.replaceWebLayer item? layer?
 share.saveWebLinkChart item? relationship?

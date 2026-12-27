@@ -442,6 +442,13 @@ pub fn package(id: &str, permissions: &[&str]) -> Vec<u8> {
     zip_of(&[("plugin.json", manifest(id, permissions).as_bytes()), ("plugin.wasm", &wasm())])
 }
 
+/// A `.rgplugin` package of the test module whose German translations are `words`.
+pub fn translating_package(id: &str, words: &[(&str, &str)]) -> Vec<u8> {
+    let mut m: serde_json::Value = serde_json::from_str(&manifest(id, &[])).unwrap_or_default();
+    m["i18n"] = serde_json::json!({"de": words.iter().copied().collect::<std::collections::BTreeMap<_, _>>()});
+    zip_of(&[("plugin.json", m.to_string().as_bytes()), ("plugin.wasm", &wasm())])
+}
+
 /// A skills package (no code) with the given skills, each a `SKILL.md` naming and describing it.
 pub fn skills_package(id: &str, skills: &[&str]) -> Vec<u8> {
     let manifest = serde_json::json!({"id": id, "name": format!("Skills {id}"), "version": "1.0.0", "runtime": "skills", "skills": skills})

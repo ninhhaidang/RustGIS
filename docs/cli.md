@@ -130,6 +130,17 @@ rustgis-cli run --use-saved-secrets --project parcels.rgis \
   --save parcels.rgis
 ```
 
+With `"target":"webMap"` both commands take the whole map instead of a layer
+([Publishing a whole map](user-guide/sharing.md#publishing-a-whole-map)):
+
+```sh
+rustgis-cli run --use-saved-secrets --project atlas.rgis \
+  --cmd 'share.analyzeGeoLens={"target":"webMap","connection":"GeoLens"}' \
+  --cmd 'project.save' \
+  --cmd 'share.publishGeoLens={"target":"webMap","connection":"GeoLens"}' \
+  --save atlas.rgis
+```
+
 An ArcGIS token is pasted with `connection.login {"id":"c1","token":"…"}`. A token made from a user
 name and password (`connection.generateToken`) lands only when `connection.tokenStatus` asks, so it
 suits a session that keeps asking, such as Python or the app, more than one `--cmd` per run.

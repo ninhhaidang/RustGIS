@@ -265,6 +265,7 @@ pub const CAPABILITIES: &[&str] = &[
     POINT_DISPLACEMENT,
     DISPLACEMENT_CENTRE_OUTLINE,
     SHARED_ITEM_REMOTE,
+    SHARED_ITEM_MAP,
     "raster-class-style",
     "raster-classify-manual",
     "layout-element-shadow",
@@ -354,6 +355,10 @@ pub(crate) const DISPLACEMENT_CENTRE_OUTLINE: &str = "displacement-centre-outlin
 /// A shared item published to a server (`SharedItem::remote`, #3262): an older reader would save
 /// the project again without its dataset key, and the next publish would make a second dataset.
 pub(crate) const SHARED_ITEM_REMOTE: &str = "shared-item-remote";
+/// A map published to a server, with the dataset each of its layers was sent to
+/// (`RemoteItem::datasets`). An older reader would save the project without them, and a layer that
+/// later takes an earlier one's id would replace its dataset.
+pub(crate) const SHARED_ITEM_MAP: &str = "shared-item-map";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// A date-time field with a time zone set (`Field::zone`, #1994): an older reader would compare its
@@ -699,11 +704,11 @@ pub struct Project {
     /// the project so that Undo and a rolled-back command restore it with the layers.
     #[serde(skip)]
     pub(crate) first_layer: FirstLayerSeen,
-    /// The dataset keys of shared items `share.removeItem` took out: never saved, and kept with
-    /// the project so that Undo past the removal brings the item back and Redo takes it again,
-    /// though Undo otherwise keeps items on a server as they are.
+    /// The items on a server that `share.removeItem` took out: never saved, and kept with the
+    /// project so that Undo past the removal brings the item back as it was last published and Redo
+    /// takes it again, though Undo otherwise keeps items on a server as they are.
     #[serde(skip)]
-    pub(crate) removed_shared_keys: Vec<String>,
+    pub(crate) removed_shared: Vec<crate::cmd::sharing::SharedItem>,
     /// Read-time adjustments (labels, diagrams, layouts), consumed by the session and never saved.
     #[serde(skip)]
     pub(crate) read_notices: Vec<(ReadPart, ReadNotice)>,
@@ -1862,7 +1867,7 @@ impl Project {
     pub fn new(name: impl Into<String>) -> Self {
         Project {
             first_layer: FirstLayerSeen::default(),
-            removed_shared_keys: Vec::new(),
+            removed_shared: Vec::new(),
             read_notices: Vec::new(),
             styles_unread: 0,
             class_texts_undrawn: 0,
@@ -2002,6 +2007,20 @@ impl Project {
     /// which takes its place (undo, redo): the counter never goes back.
     pub(crate) fn keep_table_ids(&mut self, other: &Project) {
         self.next_table_id = self.next_table_id.max(other.next_table_id);
+    }
+
+    /// Keeps the next layer id of each map published to GeoLens, from another state of the
+    /// project, in this one, which takes its place (undo, redo, a failed command): it only goes up,
+    /// so a layer added after an Undo never takes the id of one undone, which the map's item may still name.
+    pub(crate) fn keep_layer_ids(&mut self, other: &Project) {
+        let published = |name: &str| {
+            other.shared.iter().any(|i| i.kind == crate::cmd::geolens::MAP_KIND && i.remote.as_ref().is_some_and(|r| r.map == name))
+        };
+        for m in &mut self.maps {
+            if let Some(was) = other.maps.iter().find(|o| o.instance_id() == m.instance_id() && published(&o.name)) {
+                m.keep_layer_ids(was);
+            }
+        }
     }
 
     /// Keeps the ids field packages hold, recorded in another state of the project, in this one,
@@ -4480,7 +4499,7 @@ impl Durable for Project {
     fn prepare(&self, p: &mut Prepare<'_>) {
         let Self {
             first_layer: _,
-            removed_shared_keys: _,
+            removed_shared: _,
             read_notices: _,
             styles_unread: _,
             class_texts_undrawn: _,

@@ -96,6 +96,9 @@ impl Project {
         if self.shared.iter().any(|item| item.remote.is_some()) {
             required.push(super::SHARED_ITEM_REMOTE);
         }
+        if self.shared.iter().any(|item| item.kind == crate::cmd::geolens::MAP_KIND && item.remote.is_some()) {
+            required.push(super::SHARED_ITEM_MAP);
+        }
         for name in style_capabilities(&self.styles) {
             if !required.contains(&name) {
                 required.push(name);
@@ -4670,7 +4673,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
 fn project_any_saved_crs(project: &Project, pred: impl Fn(rustgis_data::raster::Crs) -> bool + Copy) -> bool {
     let Project {
         first_layer: _,
-        removed_shared_keys: _,
+        removed_shared: _,
         read_notices: _,
         styles_unread: _,
         class_texts_undrawn: _,

@@ -168,6 +168,12 @@ still identify private data, so review copied diagnostics before sharing them.
   project's GeoLens items were published through a connection this computer doesn't have, the
   pane asks before its first request to that server, once per opened project. See
   [Publishing to GeoLens](user-guide/sharing.md#publishing-to-geolens).
+- Publishing a whole map to GeoLens (`share.publishGeoLens` with `"target": "webMap"`) sends the
+  same for every feature layer on the map, each raster's data, the
+  map's name, description, view, bookmarks, styles, groups and layer names, a small picture of the map, and a list
+  of what doesn't carry over. Hidden layers are left out unless you name them or this map's own
+  publish has sent them before. **Analyze** lists the layers and fields first and sends none of it. See
+  [Publishing a whole map](user-guide/sharing.md#publishing-a-whole-map).
 - Web data, remote rasters, cloud storage, database connections and online catalogs contact
   their configured servers. Searches may send keywords, coordinates, an area of interest,
   dates or filters; authenticated connections also send the credentials or tokens required by

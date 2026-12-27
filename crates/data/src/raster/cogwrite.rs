@@ -623,63 +623,63 @@ fn plan(r: &Raster, band: usize) -> Result<Plan> {
     plan_inner(r, band, true)
 }
 
-fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
-    let int_nodata = |max: f64| r.nodata.filter(|d| (0.0..=max).contains(d) && d.fract() == 0.0).map(|d| f64::from(d as u16));
-    // The type of a set of bands: bytes, else 16-bit when that is what they are, else floats.
-    let sample_of = |bands: &[usize]| {
-        let bytes = bands.iter().all(|b| fits_bytes(r, *b));
-        let shorts = bands.iter().all(|b| fits_shorts(r, *b));
-        if r.data_type == "UInt16" && shorts {
-            Some(Sample::UInt16)
-        } else if bytes {
-            Some(Sample::UInt8)
-        } else {
-            None
-        }
+/// The no-data value of `r` when whole-number samples up to `max` hold it.
+fn int_nodata(r: &Raster, max: f64) -> Option<f64> {
+    r.nodata.filter(|d| (0.0..=max).contains(d) && d.fract() == 0.0).map(|d| f64::from(d as u16))
+}
+
+/// The whole-number type of a set of bands: 16-bit when that is what they are, else bytes; none
+/// when they are written as floats.
+fn sample_of(r: &Raster, bands: &[usize]) -> Option<Sample> {
+    if r.data_type == "UInt16" && bands.iter().all(|b| fits_shorts(r, *b)) {
+        Some(Sample::UInt16)
+    } else if bands.iter().all(|b| fits_bytes(r, *b)) {
+        Some(Sample::UInt8)
+    } else {
+        None
+    }
+}
+
+/// `bands` of `r` as a colour image: red, green and blue first, the last one alpha with
+/// `has_alpha`.
+fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Plan {
+    let color_bands = bands.get(..bands.len().saturating_sub(usize::from(has_alpha))).unwrap_or_default();
+    let mut plan = Plan {
+        sample: Sample::Float32,
+        rgb: true,
+        alpha: has_alpha.then_some(color_bands.len()),
+        nodata: r.nodata,
+        palette: None,
+        categorical: false,
+        stepped: false,
+        white_is_zero: false,
+        scale_alpha: false,
+        bands: Vec::new(),
     };
+    // An alpha band that can't share the colour bands' type keeps its place in a float file rather
+    // than being dropped.
+    if let Some(sample) = sample_of(r, color_bands).filter(|s| !has_alpha || sample_of(r, &bands) == Some(*s)) {
+        let nodata = int_nodata(r, if sample == Sample::UInt8 { 255.0 } else { 65_535.0 });
+        // Pixels with no value need a way to say so: alpha (see-through, in tile_samples), or a
+        // no-data value the samples hold. Otherwise they are written as floats, with NaN.
+        let n = r.width as usize * r.height as usize;
+        let holes = color_bands.iter().any(|b| r.bands.get(*b).is_some_and(|band| band.stats.count < n));
+        if has_alpha || !holes || nodata.is_some() {
+            (plan.sample, plan.nodata) = (sample, nodata);
+        }
+    }
+    plan.bands = bands;
+    plan
+}
+
+fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
+    let int_nodata = |max: f64| int_nodata(r, max);
+    let sample_of = |bands: &[usize]| sample_of(r, bands);
     if matches!(r.color, ColorHint::Rgb { .. }) && r.bands.len() >= 3 {
         // A fourth band is alpha only when the raster says so (RGB and near-infrared isn't).
         let has_alpha = r.bands.len() >= 4 && matches!(r.color, ColorHint::Rgb { alpha: true });
         let rgbi = r.bands.len() == 4 && !has_alpha;
-        let color_bands: Vec<usize> = (0..if rgbi { 4 } else { 3 }).collect();
-        if let Some(sample) = sample_of(&color_bands) {
-            let alpha = has_alpha && sample_of(&[0, 1, 2, 3]) == Some(sample);
-            let max = if sample == Sample::UInt8 { 255.0 } else { 65_535.0 };
-            // Pixels with no value need a way to say so: alpha (see-through, in tile_samples), or a
-            // no-data value the samples hold. Otherwise they are written as floats, with NaN.
-            let n = r.width as usize * r.height as usize;
-            let holes = color_bands.iter().copied().any(|b| r.bands.get(b).is_some_and(|band| band.stats.count < n));
-            // An alpha band that can't share the colour bands' type keeps its place through the
-            // float plan below rather than being dropped.
-            if alpha == has_alpha && (alpha || !holes || int_nodata(max).is_some()) {
-                return Ok(Plan {
-                    bands: (0..if alpha || rgbi { 4 } else { 3 }).collect(),
-                    sample,
-                    rgb: true,
-                    alpha: alpha.then_some(3),
-                    nodata: int_nodata(max),
-                    palette: None,
-                    categorical: false,
-                    stepped: false,
-                    white_is_zero: false,
-                    scale_alpha: false,
-                });
-            }
-        }
-        let alpha = has_alpha;
-        let n = if alpha || rgbi { 4 } else { 3 };
-        return Ok(Plan {
-            bands: (0..n).collect(),
-            sample: Sample::Float32,
-            rgb: true,
-            alpha: alpha.then_some(3),
-            nodata: r.nodata,
-            palette: None,
-            categorical: false,
-            stepped: false,
-            white_is_zero: false,
-            scale_alpha: false,
-        });
+        return Ok(colour_plan(r, (0..if has_alpha || rgbi { 4 } else { 3 }).collect(), has_alpha));
     }
     if matches!(r.color, ColorHint::GrayAlpha) && r.bands.len() >= 2 {
         let sample = sample_of(&[0, 1]).unwrap_or(Sample::Float32);
@@ -1393,15 +1393,21 @@ fn build_head(levels: &[Vec<Entry>], big: bool) -> Head {
     Head { bytes: out, patches }
 }
 
-/// Writes a raster as a cloud-optimised GeoTIFF into `out` (which must be empty: offsets are from
-/// its start). `band` (0-based) is the band of a raster that isn't a colour one.
-pub fn write_to<W: Write + Seek>(r: &Raster, band: usize, flavour: Flavour, out: &mut W) -> Result<CogInfo> {
+/// Whether `r` lies on the ground as a GeoTIFF's tags can say it.
+fn check_placed(r: &Raster) -> Result<()> {
     // A scan's place is only where it was laid on the view: not coordinates to write into a file.
     r.require_coordinates().map_err(missing_georeferencing)?;
     let gt = r.transform;
     if gt.pixel_height > 0.0 || gt.pixel_width < 0.0 {
         return Err(err("only north-up rasters can be exported for now"));
     }
+    Ok(())
+}
+
+/// Writes a raster as a cloud-optimised GeoTIFF into `out` (which must be empty: offsets are from
+/// its start). `band` (0-based) is the band of a raster that isn't a colour one.
+pub fn write_to<W: Write + Seek>(r: &Raster, band: usize, flavour: Flavour, out: &mut W) -> Result<CogInfo> {
+    check_placed(r)?;
     let plan = plan(r, band)?;
     write_plan_to(r, &plan, flavour, out)
 }
@@ -1415,11 +1421,7 @@ pub fn write_to_as<W: Write + Seek>(
     flavour: Flavour,
     out: &mut W,
 ) -> Result<(CogInfo, ExportSummary)> {
-    r.require_coordinates().map_err(missing_georeferencing)?;
-    let gt = r.transform;
-    if gt.pixel_height > 0.0 || gt.pixel_width < 0.0 {
-        return Err(err("only north-up rasters can be exported for now"));
-    }
+    check_placed(r)?;
     let (plan, summary) = plan_with(r, band, options)?;
     let info = write_plan_to(r, &plan, flavour, out)?;
     Ok((info, summary))
@@ -1835,6 +1837,11 @@ pub fn written_bands(r: &Raster, band: usize) -> Result<Vec<usize>> {
     Ok(plan(r, band)?.bands)
 }
 
+/// Whether [`write`] and [`write_file`] write `r`'s samples, given `band`, as floating point.
+pub fn writes_floats(r: &Raster, band: usize) -> Result<bool> {
+    Ok(matches!(plan(r, band)?.sample, Sample::Float32 | Sample::Float64))
+}
+
 /// A raster as the bytes of a cloud-optimised GeoTIFF (for the browser, which downloads them).
 pub fn write(r: &Raster, band: usize) -> Result<Vec<u8>> {
     write_with_info(r, band).map(|(bytes, _)| bytes)
@@ -1874,6 +1881,17 @@ pub fn write_with_info_as_within(
 /// renamed into place, so an interrupted write never truncates an existing file.
 pub fn write_file(r: &Raster, band: usize, path: &Path) -> Result<CogInfo> {
     write_file_with(path, |w| write_to(r, band, Flavour::Auto, w))
+}
+
+/// Writes `bands` of `r` to `path` as [`write_file`] does, as the red, green and blue of a colour
+/// image, in that order, then its alpha when there are four. They are read where they are, so no
+/// band is copied.
+pub fn write_file_rgb(r: &Raster, bands: &[usize], path: &Path) -> Result<CogInfo> {
+    if !matches!(bands.len(), 3 | 4) || bands.iter().any(|b| *b >= r.bands.len()) {
+        return Err(err("a colour image needs three bands of the raster, or four with its alpha"));
+    }
+    check_placed(r)?;
+    write_file_with(path, |w| write_plan_to(r, &colour_plan(r, bands.to_vec(), bands.len() > 3), Flavour::Auto, w))
 }
 
 /// [`write_file`] with explicit pixel-type / NoData options.
@@ -2599,6 +2617,33 @@ mod tests {
             self.seeks += 1;
             self.check(Refuse::Seek(self.seeks))?;
             self.bytes.seek(position)
+        }
+    }
+
+    #[test]
+    fn an_empty_colour_selection_with_alpha_has_no_bands() {
+        let r = utm(1, 1, vec![vec![0.0]], ColorHint::Gray, "UInt8", None);
+        assert!(colour_plan(&r, Vec::new(), true).bands.is_empty());
+    }
+
+    /// Bands picked for a colour image go in the order given, the fourth as alpha, and one may be
+    /// given twice; what isn't three bands of the raster is refused.
+    #[test]
+    fn a_colour_image_of_picked_bands_has_them_in_the_order_given() {
+        let bands = (0..5).map(|b| vec![b as f32 * 10.0 + 5.0; 4]).collect();
+        let r = utm(2, 2, bands, ColorHint::Gray, "UInt8", None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.tif");
+        for (picked, alpha) in [(vec![2, 0, 1], false), (vec![1, 1, 1], false), (vec![4, 2, 0, 3], true)] {
+            write_file_rgb(&r, &picked, &path).unwrap();
+            let back = geotiff::read(std::fs::File::open(&path).unwrap(), "s.tif").unwrap();
+            assert_eq!((&back.color, back.data_type.as_str()), (&ColorHint::Rgb { alpha }, "UInt8"), "{picked:?}");
+            let firsts: Vec<f32> = back.bands.iter().map(|b| b.data[0]).collect();
+            assert_eq!(firsts, picked.iter().map(|b| *b as f32 * 10.0 + 5.0).collect::<Vec<_>>());
+        }
+        // Too few, one the raster doesn't have, and a fifth, which has no place in a colour image.
+        for refused in [&[0, 1][..], &[0, 1, 5], &[0, 1, 2, 3, 4]] {
+            assert!(write_file_rgb(&r, refused, &path).is_err(), "{refused:?}");
         }
     }
 

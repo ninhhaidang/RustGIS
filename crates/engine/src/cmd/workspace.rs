@@ -332,7 +332,7 @@ pub fn commands() -> Vec<C> {
             }
             super::layout::say_map_texts(s, &named);
             if let Some(gone) = gone {
-                super::navigate::detach_published_layers(s, &gone);
+                super::navigate::detach_published(s, &gone);
                 super::presentation::say_pages_without_their_map(s, super::presentation::PagesOf::Map(&gone));
             }
             Ok(Value::Null)

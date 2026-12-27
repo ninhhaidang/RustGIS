@@ -567,7 +567,7 @@ fn decode_png(png: &[u8], max_side: u32) -> Option<egui::ColorImage> {
 /// Shared items (Publish › Share As › Jobs) with their Manage tools, and the data stores.
 pub fn shares(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     message(app, ui, t);
-    let items = app.session.project.shared.clone();
+    let items: Vec<_> = app.session.project.shared.iter().filter(|i| i.published()).cloned().collect();
     if items.is_empty() {
         ui.label(
             egui::RichText::new(tl!("Nothing shared yet. Publish › Share As makes web maps, layers, styles, scenes and more.")).weak(),
@@ -576,8 +576,12 @@ pub fn shares(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     for it in items.iter().rev() {
         egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.border)).corner_radius(4).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let label = rustgis_engine::cmd::sharing::KINDS.iter().find(|k| k.0 == it.kind).map_or("File", |k| k.2);
-            ui.label(egui::RichText::new(crate::i18n::shaped(&format!("{} · {}", it.name, tl_raw!(label)))).font(semibold(12.0)));
+            let label = match it.kind.as_str() {
+                "geolens" => tl_raw!("GeoLens layer"),
+                "geolensMap" => tl_raw!("GeoLens map"),
+                kind => rustgis_engine::cmd::sharing::KINDS.iter().find(|k| k.0 == kind).map_or_else(|| tl_raw!("File"), |k| tl_raw!(k.2)),
+            };
+            ui.label(egui::RichText::new(crate::i18n::shaped(&format!("{} · {label}", it.name))).font(semibold(12.0)));
             ui.label(egui::RichText::new(&it.path).small().color(t.text_dim));
             let manage = match it.kind.as_str() {
                 "webMap" => Some(("Save Web Map", "share.saveWebMap")),
@@ -691,6 +695,31 @@ mod tests {
                 assert!(end <= right + 0.5, "{label} ends at {end}, past the fields' {right}");
             }
         }
+    }
+
+    /// Analyze keeps an item for what it lists, before anything is published.
+    #[test]
+    fn the_shared_items_leave_out_one_only_analyzed() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        for (id, kind, name, project) in
+            [(1, "geolensMap", "Sent", "/a.rgis"), (2, "geolensMap", "Listed", ""), (3, "geolens", "Cities", "/a.rgis")]
+        {
+            let item = json!({"id": id, "kind": kind, "name": name, "source": name, "path": "", "created": 0.0, "updated": 0.0, "bytes": 0,
+                "remote": {"server": "https://gis.example.org/api", "connection": "c", "dataset_key": format!("k{id}"), "project": project}});
+            app.session.project.shared.push(serde_json::from_value(item).unwrap());
+        }
+        app.run("ui.pane.shares", Value::Null).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        assert!(h.query_by_label("Sent · GeoLens map").is_some() && h.query_by_label("Cities · GeoLens layer").is_some());
+        assert!(h.query_by_label_contains("Listed").is_none());
     }
 
     #[test]

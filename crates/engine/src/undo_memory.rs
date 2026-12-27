@@ -200,7 +200,7 @@ fn shallow_buffer_bytes(project: &Project) -> usize {
     add(vec_bytes(&project.notebooks));
     add(vec_bytes(&project.dl_models));
     add(vec_bytes(&project.shared));
-    add(vec_bytes(&project.removed_shared_keys));
+    add(vec_bytes(&project.removed_shared));
     add(vec_bytes(&project.data_stores));
     add(vec_bytes(&project.read_notices));
     add(vec_bytes(&project.first_layer.pending));
@@ -263,21 +263,24 @@ fn shallow_buffer_bytes(project: &Project) -> usize {
             }
         }
     }
-    for item in &project.shared {
+    for item in project.shared.iter().chain(&project.removed_shared) {
         for text in [&item.kind, &item.name, &item.source, &item.path] {
             add(block(text.capacity()));
         }
         if let Some(remote) = &item.remote {
-            for text in [&remote.server, &remote.connection, &remote.dataset_key, &remote.project, &remote.map]
+            for text in [&remote.server, &remote.connection, &remote.dataset_key, &remote.project, &remote.map, &remote.analyzed]
                 .into_iter()
                 .chain(&remote.dataset_id)
             {
                 add(block(text.capacity()));
             }
+            add(vec_bytes(&remote.datasets));
+            for d in &remote.datasets {
+                for text in [&d.key, &d.reads, &d.layer, &d.project].into_iter().chain(&d.id) {
+                    add(block(text.capacity()));
+                }
+            }
         }
-    }
-    for key in &project.removed_shared_keys {
-        add(block(key.capacity()));
     }
     for store in &project.data_stores {
         add(block(store.name.capacity()));
@@ -1106,7 +1109,7 @@ mod tests {
     fn named_project_collections_charge_their_owned_members() {
         use crate::cmd::{
             imagery::Workspace,
-            sharing::{DataStore, SharedItem},
+            sharing::{DataStore, MapDataset, RemoteItem, SharedItem},
         };
         use crate::project::{Job, Model, ModelEdge, ModelGraph, ModelNode, ModelStep, StyleItem, Task, TaskStep};
         use rustgis_map::{
@@ -1184,8 +1187,9 @@ mod tests {
                     project.reports.push(report);
                     (18, 0)
                 }
-                "shared" => {
-                    project.shared.push(SharedItem {
+                "shared" | "removed" => {
+                    let items = if family == "shared" { &mut project.shared } else { &mut project.removed_shared };
+                    items.push(SharedItem {
                         id: 1,
                         kind: text(),
                         name: text(),
@@ -1195,13 +1199,32 @@ mod tests {
                         updated: 0.0,
                         bytes: 0,
                         this_session: false,
-                        remote: None,
+                        remote: Some(RemoteItem {
+                            server: text(),
+                            connection: text(),
+                            dataset_key: text(),
+                            dataset_id: Some(text()),
+                            project: text(),
+                            map: text(),
+                            layer_id: None,
+                            analyzed: text(),
+                            datasets: {
+                                let mut datasets = Vec::with_capacity(1024);
+                                datasets.push(MapDataset {
+                                    key: text(),
+                                    id: Some(text()),
+                                    layer_id: 1,
+                                    reads: text(),
+                                    layer: text(),
+                                    sent: true,
+                                    project: text(),
+                                    shown: true,
+                                });
+                                datasets
+                            },
+                        }),
                     });
-                    (4, 0)
-                }
-                "removed" => {
-                    project.removed_shared_keys.push(text());
-                    (1, 0)
+                    (16, 1024 * size_of::<MapDataset>())
                 }
                 "stores" => {
                     project.data_stores.push(DataStore { name: text(), path: text(), this_session: false });
