@@ -160,6 +160,10 @@ view) as a script that makes the same request without RustGIS. Pick the kind:
 | R (`.R`) | R 4.1 or later, httr2 | one POST |
 | Rust (`.rs`) | `cargo add ureq serde_json` | one POST |
 
+pystac-client first checks that the API's landing page advertises Item Search. On an API that answers
+`/search` without advertising it, the search works in the pane, but the Python script and the notebook stop
+with `DoesNotConformTo` before they search. Export the bash, cmd, R or Rust script there instead.
+
 The script holds the search the pane describes: its body is the one the app posts to the API's
 `/search`. A script always asks with a POST, which a STAC API takes; the pane itself asks with a GET
 for a search with no drawn area, so a server that only answers a GET won't answer the script. The bash, cmd, R and Rust scripts ask for the first page
