@@ -155,6 +155,17 @@ pub fn is_package(path: &str) -> bool {
         && !rustgis_engine::data::raster::aig::is_grid_path(trimmed)
 }
 
+/// Whether [`add_file`] takes `path` by the route that waits for a project being read to open
+/// (the listing and `layer.addData`): not a project, a template, a connection file or a drawing,
+/// which are read or asked about at once.
+pub(crate) fn waits_for_the_open(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    rustgis_engine::project::open_command(path) == "layer.addData"
+        && !lower.ends_with(".rgistemplate")
+        && !lower.ends_with(".sde")
+        && !rustgis_engine::data::dxf::is_dxf_name(path)
+}
+
 /// Adds a file the user dropped, picked or double-clicked: a project opens, and a file with
 /// several layers asks which first (when the setting says to).
 pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
@@ -286,12 +297,20 @@ fn open_data(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
     let folder = app.session.packages_folder_for(path);
     #[cfg(target_arch = "wasm32")]
     let folder = None;
-    let slot = list_in_background(path, folder, stop.clone(), wake, |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work));
     let opened = app.session.opened;
     #[cfg(not(target_arch = "wasm32"))]
     let follows_open = crate::reading_a_project(app);
+    #[cfg(target_arch = "wasm32")]
+    let follows_open = false;
+    // Asked for while a project opens: listed once it has ([`follow_open`]), as a relative path is
+    // read from its folder.
+    let (slot, listed) =
+        if follows_open { (Default::default(), path.to_string()) } else { start_listing(&app.session, path, folder, stop.clone(), wake) };
+    // Keyed by the path as given, as it is read before the chooser takes the listed one.
+    #[cfg(not(target_arch = "wasm32"))]
+    let chosen = app.session.package_folder_chosen(path);
     app.ui.choosing.push(Chooser {
-        path: path.to_string(),
+        path: listed,
         listing: Some(slot),
         layers: Vec::new(),
         datasets: false,
@@ -304,12 +323,30 @@ fn open_data(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         follows_open,
         #[cfg(not(target_arch = "wasm32"))]
-        folder: app.session.package_folder_chosen(path),
+        folder: chosen,
         #[cfg(target_arch = "wasm32")]
         folder: None,
         stop,
     });
     Ok(json!({"choosing": path}))
+}
+
+/// Starts [`list_in_background`] on a thread for `path`, read from the open project's folder
+/// when relative, as Add Data reads it (#5992). Also gives the path listed, which the chooser adds
+/// by, made full (from the working folder for a project not yet saved), so a Save As while it is
+/// open doesn't change the file added.
+fn start_listing(
+    session: &rustgis_engine::Session,
+    path: &str,
+    folder: Option<std::path::PathBuf>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: Option<egui::Context>,
+) -> (crate::Slot<Result<Value, String>>, String) {
+    let params = json!({"path": path});
+    let params = session.command_paths("layer.addData", &params);
+    let path = rustgis_engine::cmd::given_paths::from_working_folder(params["path"].as_str().unwrap_or(path));
+    let slot = list_in_background(&path, folder, stop, wake, |slot, work| crate::work_off_frame("rustgis-list-layers", slot, work));
+    (slot, path)
 }
 
 /// Lists `path`'s layers (and Add Data's question about it) off the frame: a geodatabase's or
@@ -453,6 +490,10 @@ pub(crate) fn follow_open(app: &mut RustGisApp, was: u64) {
     for c in app.ui.choosing.iter_mut().filter(|c| c.follows_open && c.opened == was) {
         c.opened = opened;
         c.follows_open = false;
+        let folder = c.folder.clone().or_else(|| app.session.packages_folder_for(&c.path));
+        let (slot, listed) = start_listing(&app.session, &c.path, folder, c.stop.clone(), app.frame_ctx.clone());
+        c.listing = Some(slot);
+        c.path = listed;
     }
     for a in app.ui.folder_asks.iter_mut().filter(|a| a.follows_open && a.opened == was) {
         a.opened = opened;
@@ -1258,6 +1299,84 @@ mod tests {
         h.run_steps(2);
         assert!(h.state().ui.choosing.is_empty());
         assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "the listing is told to stop");
+    }
+
+    /// A relative path is listed from the open project's folder, as Add Data reads it, and one
+    /// asked for while a project opens from the folder of the project that opens (#5992).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_relative_path_is_listed_from_the_project_it_is_added_to() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+        let mut ds = Dataset::new("points", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 1.0))), vec![V::Text("p".into())]);
+        let landed = |app: &mut RustGisApp| {
+            let slot = app.ui.choosing[0].listing.clone().expect("a listing");
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if let Some(listed) = slot.lock().unwrap().take() {
+                    return listed.expect("listed")["layers"].clone();
+                }
+                assert!(std::time::Instant::now() < end, "the listing never landed");
+                std::thread::yield_now();
+            }
+        };
+        let saved = |dir: &std::path::Path| {
+            let mut session = Session::new(Project::default());
+            session.run("project.saveAs", &json!({"path": dir.join("p.rgis").display().to_string()})).unwrap();
+            session
+        };
+        let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // A file of the same name in each folder, told apart by its tables.
+        two_table_gpkg(&ds, &new.path().join("rel-5992.gpkg"));
+        rustgis_engine::data::io::write_path(&ds, &old.path().join("rel-5992.gpkg")).unwrap();
+
+        // As a saved file source adds it, by the path it holds.
+        let mut app = RustGisApp::new(saved(new.path()));
+        add_file(&mut app, "rel-5992.gpkg").unwrap();
+        assert_eq!(landed(&mut app), json!(["a", "b"]));
+        let listed = new.path().join("rel-5992.gpkg").display().to_string();
+        assert_eq!(app.ui.choosing[0].path, listed, "added by the path listed");
+        // A Save As elsewhere while the chooser is open: still that file.
+        app.session.run("project.saveAs", &json!({"path": old.path().join("q.rgis").display().to_string()})).unwrap();
+        assert_eq!(app.ui.choosing[0].path, listed);
+
+        // Asked for while a project opens: listed from the folder of the one that opens.
+        let mut h = harness(RustGisApp::new(saved(old.path())));
+        h.state_mut().reads_off_frame = true;
+        h.state_mut().run("project.open", json!({"path": new.path().join("p.rgis").display().to_string()})).unwrap();
+        assert!(crate::reading_a_project(h.state()), "the project is read on its own thread");
+        h.state_mut().run("ui.addFile", json!({"path": "rel-5992.gpkg"})).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while h.state().ui.choosing.first().is_some_and(|c| c.layers.is_empty()) {
+            assert!(std::time::Instant::now() < end, "the listing never landed");
+            h.step();
+            std::thread::yield_now();
+        }
+        let listed: Vec<&str> = h.state().ui.choosing.iter().flat_map(|c| &c.layers).map(|(name, _)| name.as_str()).collect();
+        assert_eq!(listed, ["a", "b"]);
+    }
+
+    /// Only data waits for an open with its path as given: the rest is read at once, from the
+    /// folder its path is resolved against (#5992).
+    #[test]
+    fn only_data_waits_for_an_open() {
+        for data in ["a.gpkg", "a.gdb", "a.shp", "a.tif", "a.ppkx"] {
+            assert!(waits_for_the_open(data), "{data}");
+        }
+        for at_once in ["a.rgis", "a.rgistemplate", "a.SDE", "a.dxf"] {
+            assert!(!waits_for_the_open(at_once), "{at_once}");
+        }
+    }
+
+    /// With no saved project, a relative path is listed from the working folder and added by its
+    /// full path, so a first save elsewhere doesn't change the file (#5992).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unsaved_projects_relative_path_is_made_full() {
+        let mut app = RustGisApp::new(Session::new(Project::default()));
+        add_file(&mut app, "rel-5992-none.gpkg").unwrap();
+        let full = std::env::current_dir().unwrap().join("rel-5992-none.gpkg").display().to_string();
+        assert_eq!(app.ui.choosing[0].path, full);
     }
 
     /// The setting: off, a file is added whole without listing it; it is kept as a preference.
