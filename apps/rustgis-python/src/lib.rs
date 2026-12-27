@@ -344,7 +344,7 @@ impl Engine {
             // it did when each geometry was converted on its own.
             // A geometry with a place that can't be given there is left out, and counted.
             let to = found.dataset.lonlat_conversion();
-            let (mut unplaced, mut measured) = (0usize, 0usize);
+            let (mut unplaced, mut measured, mut high) = (0usize, 0usize, 0usize);
             for r in found.selection.iter().filter_map(|&i| found.dataset.features.row(i)) {
                 // Of the row in the layer: one left out without its geometry loses its measures too.
                 measured += rustgis_engine::data::ZmHeld::Heights.left_out([r]);
@@ -363,6 +363,7 @@ impl Engine {
                 // Converted vertex for vertex, so its heights and measures are the copy's too, and
                 // `drops` counts nothing: they are dropped only for another number of vertices.
                 if let (Some(shape), Some(g)) = (shape, ds.features.geometry(at).cloned()) {
+                    high += usize::from(rustgis_engine::data::has_height(r));
                     let mut drops = rustgis_engine::data::ZmDrops::default();
                     ds.features.set_shape(at, Some(shape.moved(g, &mut drops)), &mut drops);
                 }
@@ -371,13 +372,27 @@ impl Engine {
             // The selected rows lack what the layer's do: said of the layer, whose system and body
             // the copy in longitude/latitude no longer holds, at the selected rows' places.
             let target = format!("{} as GeoJSON", ds.name);
-            // The measures GeoJSON leaves out are counted in the selected rows alone.
+            // The measures and the vertical system GeoJSON leaves out are of the selected rows alone.
+            let vertical = rustgis_engine::data::vertical_left_out_of(
+                &found.dataset,
+                high,
+                &target,
+                rustgis_engine::data::raster::Crs::LonLat,
+                rustgis_engine::data::ZmHeld::Heights,
+            );
+            // `Both` suppresses the whole-layer measure note (`measured` counts selected rows
+            // below); any vertical note is filtered out in favour of `vertical` above.
             for note in rustgis_engine::data::export_notes_holding(
                 [(&found.dataset, ds.extent())],
                 &target,
                 rustgis_engine::data::raster::Crs::LonLat,
                 rustgis_engine::data::ZmHeld::Both,
             ) {
+                if note.loss != Some(rustgis_engine::data::loss::LossCode::DroppedVerticalCrs) {
+                    session.say(note);
+                }
+            }
+            if let Some(note) = vertical {
                 session.say(note);
             }
             if let Some(note) = rustgis_engine::data::zm_left_out_of(&ds.name, measured, &target, rustgis_engine::data::ZmHeld::Heights) {

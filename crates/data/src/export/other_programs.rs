@@ -580,3 +580,225 @@ fn gdal_reads_and_writes_the_heights_and_measures_of_our_exports() {
         }
     }
 }
+
+/// A point with a height in the vertical system `vertical`, held in longitude/latitude.
+fn raised(vertical: Option<u32>) -> Dataset {
+    let at = Geometry::Point(Coord::new(5.387, 52.155));
+    let mut ds = Dataset::new("raised", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    ds.push_next(Some(at.clone()), vec![Value::Text("N1".into())]);
+    let shape = crate::Shape::with_zm(at, crate::Zm::new(Some(vec![7.5]), None).unwrap()).unwrap();
+    ds.features.set_shape(0, Some(shape), &mut crate::ZmDrops::default());
+    ds.crs_block = vertical.map(|code| crate::crs_block::CrsBlock::of_epsg(code).unwrap());
+    ds
+}
+
+/// The systems heights are written in: the vertical one, the horizontal one exported to, and EPSG's
+/// compound code for the two, when it has one.
+const VERTICAL: [(u32, Crs, Option<u16>); 5] = [
+    (5709, Crs::Epsg(28992), Some(7415)),
+    (3855, Crs::LonLat, Some(9518)),
+    (5709, Crs::LonLat, None),
+    // In feet.
+    (6360, Crs::Epsg(26915), None),
+    (5703, Crs::WebMercator, None),
+];
+
+/// A layer's heights are written with their vertical system, whole, in chunks and into a GeoPackage
+/// there is, by EPSG's compound code when it has one, and read back in it at the same place (#726).
+/// Nothing is said, as nothing is lost.
+#[test]
+fn an_export_is_read_back_in_the_vertical_system_of_its_heights() {
+    use crate::source::parquet::{GeoParquetVersion, ParquetLayout};
+    let dir = tempfile::tempdir().unwrap();
+    for (vertical, crs, code) in VERTICAL {
+        let ds = raised(Some(vertical));
+        let at = crs.transformer().unwrap().from_lonlat(Coord::new(5.387, 52.155)).unwrap();
+        let mut files: Vec<_> = ["gpkg", "fgb", "parquet"].into_iter().flat_map(|ext| export(&ds, ext, crs, dir.path())).collect();
+        let native = dir.path().join(format!("native-{vertical}-{}.parquet", crs.epsg()));
+        let layout = ParquetLayout { version: GeoParquetVersion::V2_0, ..Default::default() };
+        crate::io::write_path_placed(&ds, &native, crs, &GpkgTable::default(), layout).unwrap();
+        files.push(native);
+        // Beside a table in the horizontal system alone, twice: the second finds the first's entry.
+        let shared = dir.path().join(format!("shared-{vertical}-{}.gpkg", crs.epsg()));
+        crate::io::write_path_in(&raised(None), &shared, crs).unwrap();
+        for name in ["one", "two"] {
+            let table = GpkgTable { mode: crate::io::GpkgMode::AddTable, name: Some(name.into()) };
+            let (written, _) = crate::io::write_path_placed(&ds, &shared, crs, &table, ParquetLayout::default()).unwrap();
+            let said = written.notes.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs));
+            assert!(!said, "{:?}", written.notes);
+        }
+        let conn = rusqlite::Connection::open(&shared).unwrap();
+        let ids: Vec<i64> = ["raised", "one", "two"]
+            .map(|t| conn.query_row("SELECT srs_id FROM gpkg_contents WHERE table_name = ?1", [t], |r| r.get(0)).unwrap())
+            .into();
+        assert!(ids[0] != ids[1] && ids[1] == ids[2], "{ids:?}");
+        assert!(code.is_none_or(|code| ids[1] == i64::from(code)), "{ids:?}");
+        let tables = ["raised", "one"].map(|t| (shared.clone(), Some(t)));
+        for (file, table) in files.into_iter().map(|f| (f, None)).chain(tables) {
+            let what = format!("{vertical} {crs:?} {} {table:?}", file.display());
+            let src = crate::source::open_path(&file, table).unwrap();
+            let (read, _) = crate::source::materialize(src.as_ref()).unwrap();
+            let assumed: Vec<_> = src.info().notes.iter().filter(|n| n.loss.is_some()).collect();
+            assert!(assumed.is_empty(), "{what}: {assumed:?}");
+            let block = read.crs_block.as_ref().unwrap();
+            if table == Some("raised") {
+                assert!(block.is_unknown(), "{what}: {block:?}");
+                continue;
+            }
+            assert!(block.same_system(ds.crs_block.as_ref().unwrap()), "{what}: {block:?}");
+            assert_eq!(read.crs.map_or(4326, |c| c.epsg()), code.unwrap_or(crs.epsg()), "{what}");
+            let row = read.features.rows().next().unwrap();
+            assert_eq!(row.zm().and_then(|zm| zm.z()), Some([7.5].as_slice()), "{what}");
+            // As it is held: in the file's system or in degrees.
+            let Some(Geometry::Point(p)) = row.geometry() else { panic!("{what}") };
+            let (want, by) = if read.held_in == Crs::LonLat { (Coord::new(5.387, 52.155), 1e-9) } else { (at, 1e-6) };
+            assert!((p.x - want.x).abs() < by && (p.y - want.y).abs() < by, "{what}: {p:?}, not {want:?} (held in {:?})", read.held_in);
+        }
+    }
+}
+
+/// Heights in an unknown vertical system, and a layer without one, name none in the file.
+#[test]
+fn an_export_names_no_vertical_system_it_does_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut unknown = raised(None);
+    unknown.crs_block = Some(crate::crs_block::CrsBlock::unknown());
+    for ds in [unknown, raised(None)] {
+        for file in ["gpkg", "fgb", "parquet"].into_iter().flat_map(|ext| export(&ds, ext, Crs::Epsg(28992), dir.path())) {
+            let src = crate::source::open_path(&file, None).unwrap();
+            assert_eq!(
+                (src.info().coordinate_system(), src.info().crs_block.clone()),
+                (Some(Crs::Epsg(28992)), None),
+                "{}",
+                file.display()
+            );
+        }
+    }
+}
+
+/// GDAL finds the vertical system of our exports' heights beside the horizontal one, and what it
+/// writes of them we read in it.
+#[test]
+fn gdal_reads_and_writes_the_vertical_system_of_our_exports() {
+    if !crate::source::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (vertical, crs, epsg) in VERTICAL {
+        let ds = raised(Some(vertical));
+        let block = ds.crs_block.as_ref().unwrap();
+        for file in ["gpkg", "fgb"].into_iter().flat_map(|ext| export(&ds, ext, crs, dir.path())) {
+            let what = format!("{vertical} {crs:?} {}", file.display());
+            let run = |program: &str, args: &[&std::ffi::OsStr]| {
+                let out = Command::new(crate::source::gdal::program(program).unwrap()).args(args).output().unwrap();
+                assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
+                out.stdout
+            };
+            let info: Json = serde_json::from_slice(&run("ogrinfo", &["-json".as_ref(), "-ro".as_ref(), file.as_os_str()])).unwrap();
+            let system = &info["layers"][0]["geometryFields"][0]["coordinateSystem"]["projjson"];
+            assert_eq!(system["type"], "CompoundCRS", "{what}: {system}");
+            // GDAL gives the parts of a system it knows by code no codes of their own.
+            let (part, code) = (&system["components"][0], crs.epsg());
+            assert!(part["id"]["code"] == json!(code) || epsg.is_some_and(|epsg| system["id"]["code"] == json!(epsg)), "{what}: {system}");
+            let found = crate::crs_block::CrsBlock::of_projjson(system).unwrap().unwrap();
+            assert_eq!(found.name(), block.name(), "{what}: {system}");
+            let theirs = file.with_extension("theirs.gpkg");
+            run("ogr2ogr", &[theirs.as_os_str(), file.as_os_str()]);
+            let (read, _) = crate::io::read_path(&theirs).unwrap();
+            assert!(read.crs_block.as_ref().unwrap().same_system(block), "{what}: {:?}", read.crs_block);
+        }
+    }
+}
+
+/// DuckDB reads the vertical system of our GeoParquet exports beside the horizontal one, in 1.1 and
+/// 2.0, and what it writes of them we read back in it.
+#[test]
+fn duckdb_reads_and_writes_the_vertical_system_of_our_geoparquet() {
+    use crate::source::parquet::{GeoParquetVersion, ParquetLayout};
+    if !crate::source::duckdb::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let run = |sql: String| {
+        let out = Command::new(crate::source::duckdb::program().unwrap()).args(["-json", "-c", &format!("LOAD spatial; {sql}")]).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{sql}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    for (vertical, crs, epsg) in VERTICAL {
+        let ds = raised(Some(vertical));
+        let block = ds.crs_block.as_ref().unwrap();
+        for version in [GeoParquetVersion::V1_1, GeoParquetVersion::V2_0] {
+            let layout = ParquetLayout { version, ..Default::default() };
+            let ours = dir.path().join(format!("{vertical}-{}-{version:?}.parquet", crs.epsg()));
+            let theirs = dir.path().join(format!("{vertical}-{}-{version:?}.theirs.parquet", crs.epsg()));
+            crate::io::write_path_placed(&ds, &ours, crs, &GpkgTable::default(), layout).unwrap();
+            let what = format!("{vertical} {crs:?} {version:?}");
+            let from = ours.display().to_string().replace('\'', "''");
+            let to = theirs.display().to_string().replace('\'', "''");
+            let rows: Json = serde_json::from_slice(&run(format!(
+                "SELECT typeof(geometry) AS geometry_type, ST_Z(geometry) AS z FROM read_parquet('{from}')"
+            )))
+            .unwrap();
+            assert_eq!(rows[0]["z"], json!(7.5), "{what}: {rows}");
+            let named = rows[0]["geometry_type"].as_str().unwrap();
+            let raw = named
+                .strip_prefix("GEOMETRY('")
+                .and_then(|s| s.strip_suffix("')"))
+                .unwrap_or_else(|| panic!("{what}: unexpected DuckDB geometry type {named}"))
+                .replace("''", "'");
+            // DuckDB names a system it has a code for by the code alone.
+            if let Some(epsg) = epsg {
+                assert_eq!(raw, format!("EPSG:{epsg}"), "{what}");
+            } else {
+                let system: Json = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{what}: {e}: {raw}"));
+                let horizontal = &system["components"][0]["id"]["code"];
+                assert_eq!((&system["type"], horizontal), (&json!("CompoundCRS"), &json!(crs.epsg())), "{what}: {system}");
+                let found = crate::crs_block::CrsBlock::of_projjson(&system).unwrap().unwrap();
+                assert!(found.same_system(block), "{what}: {system}");
+            }
+            run(format!("COPY (SELECT name, geometry FROM read_parquet('{from}')) TO '{to}' (FORMAT parquet)"));
+            let (read, _) = crate::io::read_path(&theirs).unwrap();
+            // It writes a system it has a code for as PROJ defines it, whose parts have no codes.
+            let found = read.crs_block.as_ref().unwrap();
+            assert!(found.name() == block.name() && (epsg.is_some() || found.same_system(block)), "{what}: {found:?}");
+        }
+    }
+}
+
+/// A file made by GDAL, which gives a system as WKT2 too, takes a table in a compound one, in an
+/// entry of its own: one whose WKT2 says something else isn't it.
+#[test]
+fn a_compound_system_is_added_to_a_geopackage_with_wkt2_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.gpkg");
+    let ds = raised(Some(5709));
+    crate::io::write_path_in(&raised(None), &path, Crs::LonLat).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let text = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    // As GDAL declares it, without a default.
+    let table = text("SELECT sql FROM sqlite_master WHERE name = 'gpkg_spatial_ref_sys'");
+    let columns = table.trim_end().strip_suffix(')').unwrap().replacen("gpkg_spatial_ref_sys", "srs", 1);
+    conn.execute_batch(&format!(
+        "{columns}, definition_12_063 TEXT NOT NULL); INSERT INTO srs SELECT *, 'undefined' FROM gpkg_spatial_ref_sys;
+         PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; DROP TABLE gpkg_spatial_ref_sys; ALTER TABLE srs RENAME TO gpkg_spatial_ref_sys;"
+    ))
+    .unwrap();
+    drop(conn);
+    for (name, entries) in [("one", 1), ("two", 1), ("three", 2)] {
+        if name == "three" {
+            // The entry the two share now says as WKT2 that it gives no heights.
+            let flat = r#"GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],CS[ellipsoidal,2],AXIS["latitude",north],AXIS["longitude",east],ANGLEUNIT["degree",0.0174532925199433]]"#;
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute("UPDATE gpkg_spatial_ref_sys SET definition_12_063 = ?1 WHERE definition LIKE 'COMPD_CS%'", [flat]).unwrap();
+        }
+        let table = GpkgTable { mode: crate::io::GpkgMode::AddTable, name: Some(name.into()) };
+        crate::io::write_path_placed(&ds, &path, Crs::LonLat, &table, Default::default()).unwrap();
+        let src = crate::source::open_path(&path, Some(name)).unwrap();
+        let block = src.info().crs_block.clone();
+        assert!(block.as_ref().is_some_and(|b| b.same_system(ds.crs_block.as_ref().unwrap())), "{name}: {block:?}");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let count = "SELECT count(*) FROM gpkg_spatial_ref_sys WHERE definition LIKE 'COMPD_CS%'";
+        assert_eq!(conn.query_row(count, [], |r| r.get::<_, i64>(0)).unwrap(), entries, "{name}");
+    }
+}

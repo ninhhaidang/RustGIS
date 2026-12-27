@@ -215,7 +215,7 @@ fn heights_read_record_their_vertical_system_or_that_it_is_unknown() {
     }
 }
 
-/// An export of heights in a known vertical system says the file isn't written with it (#726), and one
+/// An export of heights to a format that can't hold their known vertical system says so (#726), and one
 /// to a system that names another, or of heights in an unknown one, that they aren't converted; not
 /// one without heights, of heights in an unknown system where the file names none, in x and y only
 /// (which says the heights are left out), or in the system that has them.
@@ -237,7 +237,11 @@ fn an_export_says_the_vertical_system_it_leaves_out() {
     assert!(nap.is_some());
     let rd_nap = Crs::from_epsg(7415).unwrap();
     for (ds, crs, held, said) in [
-        (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Both, 1),
+        (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Both, 0),
+        (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::HeightsOrNan, 0),
+        (of(Some(0.0), nap.clone()), Crs::from_epsg(28992).unwrap(), ZmHeld::Both, 0),
+        // A local system has no place on the Earth for one.
+        (of(Some(0.0), nap.clone()), Crs::Engineering, ZmHeld::Both, 1),
         (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Heights, 1),
         (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Neither, 0),
         (of(Some(0.0), nap.clone()), rd_nap, ZmHeld::Both, 0),

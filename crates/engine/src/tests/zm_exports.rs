@@ -1134,22 +1134,28 @@ fn a_layer_added_records_its_vertical_system_whole_or_in_place() {
     let dir = dir("vertical");
     let nap = CrsBlock::of_epsg(5709);
     assert!(nap.is_some());
+    let grid = rustgis_data::raster::wkt::to_wkt(rustgis_data::raster::Crs::from_epsg(28992).unwrap()).unwrap();
+    let local = format!(r#"COMPD_CS["RD New + site height",{grid},VERT_CS["site height",VERT_DATUM["Site datum",2005],UNIT["metre",1]]]"#);
     let mut ds = Dataset::new("t", GeometryType::Point, vec![]);
     let at = Geometry::Point(Coord::new(155_000.0, 463_000.0));
     ds.push(Some(at.clone()), vec![]);
     ds.features.set_shape(0, Some(Shape::with_zm(at, Zm::new(Some(vec![5.0]), None).unwrap()).unwrap()), &mut ZmDrops::default());
     let mut s = Session::new(Project::default());
-    for (name, code, definition, wanted) in
-        [("defined", 7415, true, nap.clone()), ("coded", 7415, false, nap.clone()), ("flat", 28992, true, Some(CrsBlock::unknown()))]
-    {
+    for (name, code, definition, wanted) in [
+        ("defined", 7415, None, nap.clone()),
+        ("coded", 7415, Some("undefined"), nap.clone()),
+        // Not taken as the vertical system its code has.
+        ("unreadable", 7415, Some(local.as_str()), Some(CrsBlock::unknown())),
+        ("flat", 28992, None, Some(CrsBlock::unknown())),
+    ] {
         let crs = rustgis_data::raster::Crs::from_epsg(code).unwrap();
         ds.crs = Some(crs);
         ds.held_in = crs;
         let path = dir.join(format!("{name}.gpkg"));
         rustgis_data::io::write_path_in(&ds, &path, crs).unwrap();
-        if !definition {
+        if let Some(definition) = definition {
             let c = rusqlite::Connection::open(&path).unwrap();
-            c.execute("UPDATE gpkg_spatial_ref_sys SET definition = 'undefined' WHERE srs_id = ?1", [code]).unwrap();
+            c.execute("UPDATE gpkg_spatial_ref_sys SET definition = ?1 WHERE srs_id = ?2", rusqlite::params![definition, code]).unwrap();
         }
         for stream in [false, true] {
             let (_, said) = run(&mut s, "layer.addData", &json!({"path": path, "stream": stream}));

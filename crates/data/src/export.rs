@@ -597,6 +597,7 @@ fn write_chunks_as(
     };
     let mut feed = |add: &mut dyn FnMut(&[Feature]) -> Result<()>| feed_owned(true, &mut |chunk| add(&chunk));
     let mut table = None;
+    let file_crs = crate::file_crs::FileCrs::of(layer, crs);
     let mut unfit = Vec::new();
     let mut date_messages = Vec::new();
     let (mut format_notes, mut declaration_changes) = (crate::loss::Notes::new(), crate::io::DeclarationChanges::Unchanged);
@@ -618,7 +619,8 @@ fn write_chunks_as(
         #[cfg(not(target_arch = "wasm32"))]
         "gpkg" => {
             // Every feature is written: one of another kind makes the column GEOMETRY.
-            table = Some(crate::source::gpkg::write_features_in(&layer.name, geometry_type, &layer.fields, path, crs, gpkg, &mut feed)?);
+            table =
+                Some(crate::source::gpkg::write_features_in(&layer.name, geometry_type, &layer.fields, path, &file_crs, gpkg, &mut feed)?);
             0
         }
         #[cfg(target_arch = "wasm32")]
@@ -639,11 +641,11 @@ fn write_chunks_as(
             Ok::<_, DataError>(0)
         })?,
         "fgb" => write_atomic_with(path, |out| {
-            crate::source::fgb::write_features(&layer.name, geometry_type, &layer.fields, crs, out, &mut feed)
+            crate::source::fgb::write_features(&layer.name, geometry_type, &layer.fields, file_crs.clone(), out, &mut feed)
         })?,
         _ => write_atomic_with(path, |out| {
             let (_, counts, messages) =
-                crate::source::parquet::write_features_laid(layout, geometry_type, &layer.fields, crs, out, &mut feed)?;
+                crate::source::parquet::write_features_laid(layout, geometry_type, &layer.fields, file_crs.clone(), out, &mut feed)?;
             unfit = counts;
             date_messages = messages;
             Ok::<_, DataError>(0)

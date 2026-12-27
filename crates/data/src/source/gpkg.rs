@@ -5,6 +5,7 @@
 
 use super::gpkg_blob::{field_type, is_empty_blob, is_whole_empty_blob, split_blob};
 use super::{Batch, FeatureSource, Reproject, Request, Sampler, SourceInfo, clamp_limit, stride};
+use crate::file_crs::FileCrs;
 use crate::raster::Crs;
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
 use rusqlite::types::ValueRef;
@@ -1734,6 +1735,7 @@ pub fn write_in(ds: &crate::Dataset, path: &Path, crs: Crs) -> Result<()> {
 pub fn write_table_in(ds: &crate::Dataset, path: &Path, crs: Crs, target: &GpkgTable) -> Result<GpkgWritten> {
     let name = target.name.as_deref().unwrap_or(&ds.name);
     let pinned = pinned_time()?;
+    let crs = &FileCrs::of(ds, crs);
     if let Some(replace) = into_existing(path, target)? {
         return add::write_features(path, name, table_kind(ds), &ds.fields, crs, replace, pinned, &mut |put| {
             ds.features.visit_row_chunks(put)
@@ -1789,7 +1791,7 @@ pub(crate) fn write_features_in(
     geometry_type: GeometryType,
     fields: &[Field],
     path: &Path,
-    crs: Crs,
+    crs: &FileCrs,
     target: &GpkgTable,
     feed: &mut dyn FnMut(&mut dyn FnMut(&[crate::Feature]) -> Result<()>) -> Result<()>,
 ) -> Result<GpkgWritten> {
@@ -1936,7 +1938,7 @@ fn destination_error(path: &Path, error: std::io::Error) -> DataError {
 
 /// Builds a whole layer's GeoPackage on `conn`, its table `name` chosen from all its features;
 /// returns the table's name as written.
-fn build(conn: &Connection, ds: &crate::Dataset, name: &str, crs: Crs, pinned: Option<i64>) -> Result<String> {
+fn build(conn: &Connection, ds: &crate::Dataset, name: &str, crs: &FileCrs, pinned: Option<i64>) -> Result<String> {
     let multi_points = ds.features.rows().any(crate::RowRef::is_multi_point);
     let kind = table_kind(ds);
     let mixed = ds.features.rows().any(|f| other_kind(f, kind));
@@ -2092,7 +2094,7 @@ fn create(
     name: &str,
     geometry_type: GeometryType,
     fields: &[Field],
-    crs: Crs,
+    crs: &FileCrs,
     multi_points: bool,
     mixed: bool,
     first: &[crate::RowRef<'_>],
@@ -2127,7 +2129,7 @@ fn create(
         // GeoPackage readers take an EPSG system by its code; a custom one has only its WKT
         // (`undefined` when it has none).
         let org = if crs.epsg() > 0 { "EPSG" } else { "NONE" };
-        let wkt = crate::raster::wkt::to_wkt(crs);
+        let wkt = crs.wkt();
         conn.execute(
             "INSERT INTO gpkg_spatial_ref_sys VALUES (?1, ?2, ?3, ?2, ?4, '')",
             rusqlite::params![crs.label(), srs_id, org, wkt.as_deref().unwrap_or("undefined")],

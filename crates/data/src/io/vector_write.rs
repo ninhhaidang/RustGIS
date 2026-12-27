@@ -104,7 +104,9 @@ pub(crate) fn flatgeobuf(
     placing: &mut Placing<'_>,
     out: &mut (dyn std::io::Write + Send),
 ) -> Result<usize> {
-    crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crs, out, &mut |add| placing.visit(ds, add))
+    crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crate::file_crs::FileCrs::of(ds, crs), out, &mut |add| {
+        placing.visit(ds, add)
+    })
 }
 
 pub(crate) fn parquet(

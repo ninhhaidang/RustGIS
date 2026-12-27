@@ -644,6 +644,34 @@ def test_selected_rows_say_the_measures_of_one_that_loses_its_geometry():
     assert not [text for text, _ in other.notices() if "M values" in text]
 
 
+def test_selected_rows_say_the_vertical_system_geojson_leaves_out():
+    s = rustgis.Session()
+    s.add_geojson(POINTS, name="gauges")
+    project = json.loads(s.project_json())
+    project["requires"] = ["feature-heights", "crs-block"]
+    dataset = project["maps"][0]["layers"][0]["dataset"]
+    dataset["features"][0]["z"] = [7.5]
+    dataset["crs_block"] = {"vertical": {
+        "type": "VerticalCRS",
+        "name": "NAP height",
+        "datum": {"type": "VerticalReferenceFrame", "name": "Normaal Amsterdams Peil"},
+        "coordinate_system": {"subtype": "vertical", "axis": [
+            {"name": "Gravity-related height", "abbreviation": "H", "direction": "up", "unit": "metre"}
+        ]},
+        "id": {"authority": "EPSG", "code": 5709},
+    }}
+    other = rustgis.Session()
+    other.run("project.openText", text=json.dumps(project))
+    layer = other["gauges"]
+    # Of the rows selected: one with a height, then those without.
+    for where, count in (("name = 'Hong Kong'", 1), ("name <> 'Hong Kong'", 0)):
+        layer.select(where)
+        other.notices()
+        layer.to_geojson(selected=True)
+        said = [text for text, _ in other.notices()]
+        assert len([text for text in said if "NAP height" in text]) == count, (where, said)
+
+
 def test_a_layer_of_another_session_is_refused(sample):
     other = rustgis.Session(sample=True)
     stranger = other["Cities"]

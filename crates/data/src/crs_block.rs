@@ -143,6 +143,12 @@ impl CrsBlock {
         }
     }
 
+    /// The vertical system's EPSG code, when its definition gives one.
+    pub(crate) fn epsg(&self) -> Option<u32> {
+        let Vertical::System(map) = &self.0.vertical else { return None };
+        code(map).filter(|(authority, _)| authority == "EPSG").and_then(|(_, code)| code.parse().ok())
+    }
+
     /// The vertical system's name (`NAVD88 height`), when one is known.
     pub fn name(&self) -> Option<&str> {
         match &self.0.vertical {

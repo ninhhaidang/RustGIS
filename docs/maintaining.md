@@ -948,11 +948,11 @@ A layer or table may also record the vertical coordinate system of its heights i
 `VerticalCRS`, or `{"vertical": "unknown"}` when it has heights in a system the file didn't give.
 Its horizontal system is `held_in`, so the two can't disagree. The block is recorded, not applied:
 converting the layer into another system leaves it as it is. Projects, map files and layer files
-with one require `crs-block`, a window onto a streamed source too, since reading the source again
-doesn't give it back. A vertical system this version can't use, or a word other than `unknown`, is
-taken as unknown, said once as the file is read (`assumed.vertical-crs`), and saved again unchanged.
-Nothing writes the block yet: the reader came first, and heights (#726) and `held_in` (#2032) move
-into it later. A coordinate epoch is left for a capability of its own.
+with one require `crs-block`, a window onto a streamed source too. A vertical system this version
+can't use, or a word other than `unknown`, is taken as unknown, said once as the file is read
+(`assumed.vertical-crs`), and saved again unchanged. Reading a file with heights records it
+(`Dataset::record_vertical`), and exports to GeoPackage, FlatGeobuf and GeoParquet write it into the
+file's own system (`file_crs`). A coordinate epoch is left for a capability of its own.
 
 A layer or table whose source says each polygon lies on the left of its rings (GeoParquet's
 `"orientation": "counterclockwise"`, SQL Server's `geography`) is saved with `polygon_on_left: true`
