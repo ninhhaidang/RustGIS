@@ -7,6 +7,8 @@
 //! with byte shuffle), zlib, gzip, zstd and LZ4. Every count, size and length in a store is
 //! hostile input and bounded.
 
+mod cells;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -356,6 +358,18 @@ fn unsupported(codecs: &[Codec]) -> Option<String> {
     })
 }
 
+/// Whether what `codec` decodes to isn't sized by what it encodes: a compressor, or a shard.
+fn varies(codec: &Codec) -> bool {
+    !matches!(codec, Codec::Bytes { .. } | Codec::Shuffle(_) | Codec::Crc32c | Codec::FixedScaleOffset { .. })
+}
+
+/// Whether undoing `codecs` can hold a stage larger than the chunk, up to [`MAX_CHUNK_FILE`]: with
+/// one compressor inside another, only the inner one's output is sized by the chunk.
+fn unsized_stage(codecs: &[Codec]) -> bool {
+    codecs.iter().filter(|c| varies(c)).count() > 1
+        || codecs.iter().any(|c| matches!(c, Codec::Sharding { codecs, .. } if unsized_stage(codecs)))
+}
+
 /// Undoes `codecs` on a chunk of `shape` values of type `dtype`: its values' bytes (as many as
 /// the shape holds, never more) and their byte order. `fill` stands for a shard's missing chunks.
 /// Size-preserving steps, CRC32C's four bytes and a fixed scale and offset (its `astype` for its
@@ -373,8 +387,7 @@ fn decode_chunk(codecs: &[Codec], bytes: &[u8], shape: &[u64], dtype: DType, fil
     // In encoding order, the fixed-size prefix gives the first variable codec's output size
     // when decoded. Each checksum is part of that output until its own decoder removes it, and
     // a fixed scale and offset stores the same number of values as `astype`.
-    let first_variable =
-        codecs.iter().position(|c| !matches!(c, Codec::Bytes { .. } | Codec::Shuffle(_) | Codec::Crc32c | Codec::FixedScaleOffset { .. }));
+    let first_variable = codecs.iter().position(varies);
     let known_limit = codecs.iter().take(first_variable.unwrap_or(codecs.len())).try_fold(want, |limit, c| match c {
         Codec::Crc32c => limit.checked_add(4).ok_or_else(too_large),
         Codec::FixedScaleOffset { astype, out, .. } => (limit / out.size).checked_mul(astype.size).ok_or_else(too_large),
@@ -2080,11 +2093,14 @@ fn axis(v: &[f64]) -> Option<(f64, f64)> {
     even.then_some((first - step / 2.0, step))
 }
 
-/// Decodes the chunks a [`plan`] named (missing ones are the fill value) into a raster.
-/// `crs` is used when the store doesn't say its coordinate system. A store whose coordinate
-/// arrays are in degrees is in the geographic system it gives (ED50, another body's), else WGS 84.
-pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, name: &str, crs: Option<Crs>) -> Result<Raster> {
-    let a = store.array(&plan.var).ok_or_else(|| bad("the variable is gone"))?;
+/// `a`'s CF scale and offset: 1 and 0 where it gives none.
+fn scaling(a: &Array) -> (f64, f64) {
+    (attr_f64(a, "scale_factor").unwrap_or(1.0), attr_f64(a, "add_offset").unwrap_or(0.0))
+}
+
+/// The cells of `plan`'s slice as `a` stores them, row by row, from its `chunks`, and how many `f32`
+/// doesn't hold exactly.
+fn cells_of(a: &Array, plan: &Plan, chunks: &HashMap<String, Vec<u8>>) -> Result<(Vec<f32>, u64)> {
     let win = plan.window;
     let (h, w) = ((win.y1 - win.y0) as usize, (win.x1 - win.x0) as usize);
     let mut grid = super::filled(w, h, f32::NAN)?;
@@ -2096,7 +2112,7 @@ pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, n
     let unit = inner.map_or(&a.chunks, |(i, _, _)| i);
     // A shard's chunks along each dimension, and the shards' indexes as read, by shard key.
     let per: Vec<u64> = inner.map_or_else(Vec::new, |(i, _, _)| a.chunks.iter().zip(i).map(|(s, i)| s / i.max(&1)).collect());
-    let mut indexes: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    let indexes: std::sync::Mutex<HashMap<String, Arc<Vec<(u64, u64)>>>> = Default::default();
     let (cy, cx) = (unit.get(plan.y).copied().unwrap_or(1).max(1), unit.get(plan.x).copied().unwrap_or(1).max(1));
     let nd = a.shape.len();
     // Values meaning "no data", before any scaling, as xarray reads them: the CF attributes, and a
@@ -2109,16 +2125,37 @@ pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, n
     let v2_fill = if a.zarr_format == 2 { a.fill_exact } else { None };
     let mut missing: Vec<Exact> = [v2_fill, attr_exact(a, "_FillValue"), attr_exact(a, "missing_value")].into_iter().flatten().collect();
     missing.dedup();
-    let scale = attr_f64(a, "scale_factor").unwrap_or(1.0);
-    let offset = attr_f64(a, "add_offset").unwrap_or(0.0);
-    let mut found = 0usize;
-    // Values f32 doesn't hold exactly: stored ones (Int32 or Int64 past 16,777,216, Float64
-    // digits), or scaled ones whose f32 no longer gives back the stored value.
-    let scaled = scale != 1.0 || offset != 0.0;
-    let mut rounded = 0u64;
+    let (scale, offset) = scaling(a);
+    let unpack = cells::Unpack { missing, scale, offset };
+    let table: std::sync::OnceLock<(DType, Option<cells::Table>)> = std::sync::OnceLock::new();
     let size = |d: usize| unit.get(d).copied().unwrap_or(1).max(1);
-    for gy in win.y0 / cy..win.y1.div_ceil(cy) {
+    // The threads: each takes a row of chunks, whose cells are its own rows of the grid, and holds
+    // a chunk of it decoded; those left over share a chunk's rows.
+    let bands = win.y0 / cy..win.y1.div_ceil(cy);
+    let chunk_bytes = unit.iter().fold(a.dtype.size as u64, |n, c| n.saturating_mul(*c));
+    // One at a time where decoding may take far more than the chunk's own size, not known until then.
+    let affordable = if unsized_stage(inner.map_or(&a.codecs, |(_, codecs, _)| codecs)) {
+        1
+    } else {
+        1 + crate::memory::thread_scratch() / usize::try_from(chunk_bytes.saturating_mul(2)).unwrap_or(usize::MAX).max(1)
+    };
+    let most = super::threads_for(w.saturating_mul(h));
+    let threads = most.min(usize::try_from(bands.end.saturating_sub(bands.start)).unwrap_or(most)).min(affordable).max(1);
+    let within = (most / threads).max(1);
+    // Each row of chunks with its rows of the grid.
+    let mut rest = grid.as_mut_slice();
+    let mut strips: Vec<(u64, &mut [f32])> = Vec::new();
+    for gy in bands {
+        let rows = (gy + 1).saturating_mul(cy).min(win.y1) - (gy * cy).max(win.y0);
+        let (strip, more) =
+            std::mem::take(&mut rest).split_at_mut_checked(rows as usize * w).ok_or_else(|| bad("the window is too large"))?;
+        strips.push((gy, strip));
+        rest = more;
+    }
+    let made = cells::each(strips.into_iter(), threads, |(gy, strip)| {
+        let (mut found, mut rounded) = (0usize, 0u64);
         for gx in win.x0 / cx..win.x1.div_ceil(cx) {
+            crate::progress::check()?;
             let idx: Vec<u64> = (0..nd)
                 .map(|d| match d {
                     d if d == plan.y => gy,
@@ -2147,11 +2184,18 @@ pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, n
                 (None, Some((i, _, index))) => {
                     let Some((key, c)) = &shard else { continue };
                     let Some(raw) = chunks.get(&format!("{key}#index")) else { continue };
-                    if !indexes.contains_key(key) {
-                        let count = per.iter().product::<u64>() as usize;
-                        indexes.insert(key.clone(), shard_index(raw, count, index).map_err(|e| read_error(key, e))?);
-                    }
-                    if indexes.get(key).and_then(|x| x.get(*c)).is_some_and(|&e| e != (u64::MAX, u64::MAX)) {
+                    let mut held = indexes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let places = match held.get(key) {
+                        Some(places) => places.clone(),
+                        None => {
+                            let count = per.iter().product::<u64>() as usize;
+                            let places = Arc::new(shard_index(raw, count, index).map_err(|e| read_error(key, e))?);
+                            held.insert(key.clone(), places.clone());
+                            places
+                        }
+                    };
+                    drop(held);
+                    if places.get(*c).is_some_and(|&e| e != (u64::MAX, u64::MAX)) {
                         return Err(bad(format!("{}: a chunk of shard {key} wasn't read", a.path)));
                     }
                     let n = i.iter().product::<u64>() as usize;
@@ -2176,61 +2220,60 @@ pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, n
                 s
             };
             let base: u64 = (0..nd).filter(|d| *d != plan.y && *d != plan.x).map(|d| local[d] * strides[d]).sum();
-            for ly in 0..cy {
-                let row = gy * cy + ly;
-                if row < win.y0 {
-                    continue;
-                }
-                if row >= win.y1 {
-                    break;
-                }
-                for lx in 0..cx {
-                    let col = gx * cx + lx;
-                    if col < win.x0 {
-                        continue;
-                    }
-                    if col >= win.x1 {
-                        break;
-                    }
-                    let i = base + ly * strides[plan.y] + lx * strides[plan.x];
-                    let at = usize::try_from(i).ok().and_then(|i| i.checked_mul(dt.size));
-                    let Some(b) = at.and_then(|at| vals.get(at..at + dt.size)) else { continue };
-                    let v = dt.value(b);
-                    // Whole numbers are compared exactly: past 2^53 `v` has already been rounded.
-                    let value = dt.whole(b).map_or(Exact::Float(v), Exact::Whole);
-                    let is_missing = missing.iter().any(|m| m.same(value));
-                    let out = if v.is_nan() || is_missing {
-                        f32::NAN
-                    } else {
-                        let x = v * scale + offset;
-                        let f = x as f32;
-                        // A packed whole number is held when unscaling its f32 gives it back exactly.
-                        // Float32 or narrower storage states no more precision than f32 holds, so
-                        // scaling it is counted only when it leaves f32's range (overflowing to
-                        // infinity, or a nonzero value to 0). A scaled Float64 (or anything scaled
-                        // by 0) is held when f32 holds the scaled value.
-                        let held = match dt.whole(b) {
-                            _ if !scaled => dt.held_as_f32(b),
-                            // A finite stored value scaled past f32's range (or f64's) is counted,
-                            // whatever its type; a stored infinity stays one.
-                            _ if v.is_finite() && f.is_infinite() => false,
-                            Some(i) if scale != 0.0 => ((f64::from(f) - offset) / scale).round() as i128 == i,
-                            None if dt.size <= 4 => !(f == 0.0 && x != 0.0),
-                            _ => f64::from(f) == x,
-                        };
-                        rounded += u64::from(!held);
-                        f
-                    };
-                    if let Some(g) = grid.get_mut((row - win.y0) as usize * w + (col - win.x0) as usize) {
-                        *g = out;
+            let (dt, table) = {
+                let (of, table) = table.get_or_init(|| (dt, unpack.table(dt, w.saturating_mul(h))));
+                (dt, table.as_ref().filter(|_| *of == dt))
+            };
+            // The chunk's columns and rows in the window, and its cells there.
+            let (x0, x1) = ((gx * cx).max(win.x0), (gx + 1).saturating_mul(cx).min(win.x1));
+            let top = (gy * cy).max(win.y0);
+            let (stride_y, stride_x) = (strides[plan.y], strides[plan.x]);
+            let (from, columns) = ((x0 - win.x0) as usize, (x1 - x0) as usize);
+            let fill = |first: usize, rows: &mut [f32]| {
+                let mut n = 0;
+                for (r, row) in rows.chunks_mut(w.max(1)).enumerate() {
+                    let ly = top + (first + r) as u64 - gy * cy;
+                    let at = base + ly * stride_y + (x0 - gx * cx) * stride_x;
+                    let bytes = usize::try_from(at).ok().and_then(|i| i.checked_mul(dt.size)).and_then(|at| vals.get(at..));
+                    if let (Some(bytes), Some(out)) = (bytes, row.get_mut(from..from + columns)) {
+                        n += unpack.row(dt, table, bytes, stride_x as usize, out);
                     }
                 }
+                n
+            };
+            let run = (strip.len() / w.max(1)).div_ceil(within).max(1);
+            if within > 1 && columns.saturating_mul(strip.len() / w.max(1)) >= super::PARALLEL_VALUES {
+                let runs = strip.chunks_mut(run * w).enumerate();
+                for n in cells::each(runs, within, |(k, rows)| Ok(fill(k * run, rows)))? {
+                    rounded += n;
+                }
+            } else {
+                rounded += fill(0, strip);
             }
         }
+        Ok((found, rounded))
+    })?;
+    let mut found = 0usize;
+    let mut rounded = 0u64;
+    for (f, n) in made {
+        found += f;
+        rounded += n;
     }
     if found == 0 {
         return Err(DataError::NoChunks(a.path.clone()));
     }
+    Ok((grid, rounded))
+}
+
+/// Decodes the chunks a [`plan`] named (missing ones are the fill value) into a raster.
+/// `crs` is used when the store doesn't say its coordinate system. A store whose coordinate
+/// arrays are in degrees is in the geographic system it gives (ED50, another body's), else WGS 84.
+pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, name: &str, crs: Option<Crs>) -> Result<Raster> {
+    let a = store.array(&plan.var).ok_or_else(|| bad("the variable is gone"))?;
+    let win = plan.window;
+    let (h, w) = ((win.y1 - win.y0) as usize, (win.x1 - win.x0) as usize);
+    let (scale, offset) = scaling(a);
+    let (mut grid, rounded) = cells_of(a, plan, chunks)?;
     // Georeferencing from the spatial:transform, else from the coordinate arrays.
     let coords = |p: &Option<String>, start: u64, end: u64| -> Result<Option<(Vec<f64>, &Array)>> {
         match p.as_ref().and_then(|p| store.array(p)) {
@@ -3425,6 +3468,55 @@ mod tests {
         assemble(&store, &p, &chunks, "v", None).unwrap().rounded
     }
 
+    /// Chunks converted on several threads, one or several chunks high, make what one thread does,
+    /// and each cell is the stored value at its place.
+    #[test]
+    fn several_threads_make_the_cells_one_does() {
+        let (h, w) = (1100u64, 1300u64);
+        for ((cy, cx), order) in [((300u64, 400u64), "C"), ((300, 400), "F"), ((h, w), "C"), ((7, w), "C")] {
+            let axis = |n: u64| serde_json::json!({"shape": [n], "chunks": [n], "dtype": "<f8", "compressor": null, "fill_value": null, "filters": null, "order": "C", "zarr_format": 2});
+            let meta = serde_json::json!({"metadata": {
+                ".zgroup": {"zarr_format": 2},
+                "v/.zarray": {"shape": [h, w], "chunks": [cy, cx], "dtype": ">i2", "compressor": null, "fill_value": -1, "filters": null, "order": order, "zarr_format": 2},
+                "v/.zattrs": {"_ARRAY_DIMENSIONS": ["lat","lon"], "scale_factor": 0.1, "missing_value": 77},
+                "lat/.zarray": axis(h), "lat/.zattrs": {"_ARRAY_DIMENSIONS": ["lat"], "units": "degrees_north"},
+                "lon/.zarray": axis(w), "lon/.zattrs": {"_ARRAY_DIMENSIONS": ["lon"], "units": "degrees_east"},
+            }, "zarr_consolidated_format": 1});
+            let store = parse_store(&[(".zmetadata".into(), meta.to_string().into_bytes())]).unwrap();
+            let stored = |y: u64, x: u64| if y < h && x < w { (y * 31 + x * 7) as i16 } else { 9 };
+            let mut chunks: HashMap<String, Vec<u8>> = HashMap::new();
+            for gy in 0..h.div_ceil(cy) {
+                for gx in 0..w.div_ceil(cx) {
+                    let (outer, inner) = if order == "C" { (cy, cx) } else { (cx, cy) };
+                    let at = |o: u64, i: u64| if order == "C" { (gy * cy + o, gx * cx + i) } else { (gy * cy + i, gx * cx + o) };
+                    let bytes = (0..outer).flat_map(|o| (0..inner).map(move |i| at(o, i))).flat_map(|(y, x)| stored(y, x).to_be_bytes());
+                    // One chunk isn't written.
+                    if (gy, gx) != (1, 1) {
+                        chunks.insert(format!("v/{gy}.{gx}"), bytes.collect());
+                    }
+                }
+            }
+            let f64s = |n: u64, from: f64, by: f64| (0..n).flat_map(|i| (from + i as f64 * by).to_le_bytes()).collect::<Vec<u8>>();
+            chunks.insert("lat/0".into(), f64s(h, 60.0, -0.05));
+            chunks.insert("lon/0".into(), f64s(w, 0.0, 0.05));
+            let p = plan(&store, &Selection { variable: "v".into(), index: vec![], window: None }).unwrap();
+            let one = crate::threads::within_share(1, usize::MAX, || assemble(&store, &p, &chunks, "v", None).unwrap());
+            let many = assemble(&store, &p, &chunks, "v", None).unwrap();
+            let bits = |r: &Raster| r.bands[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert!(bits(&one) == bits(&many) && one.rounded == many.rounded && one.lost == many.lost, "{cy} x {cx} {order}");
+            for (y, x) in [(0, 0), (299, 400), (650, 1299), (1099, 5), (h - 1, w - 1)] {
+                let want = match stored(y, x) {
+                    -1 | 77 => f32::NAN,
+                    v => (f64::from(v) * 0.1) as f32,
+                };
+                assert_eq!(many.bands[0].data[(y * w + x) as usize].to_bits(), want.to_bits(), "{y} {x} of {cy} x {cx} {order}");
+            }
+            if (cy, cx) == (300, 400) {
+                assert!(many.bands[0].data[(400 * w + 500) as usize].is_nan(), "a chunk never written is empty");
+            }
+        }
+    }
+
     #[test]
     fn whole_no_data_values_are_compared_exactly() {
         for (file, samples, _, counted) in crate::raster::NODATA_WHOLE_CASES {
@@ -4340,6 +4432,16 @@ mod tests {
         assert_eq!(to_f16(1.0), 0x3c00);
         assert_eq!(f16(to_f16(-2.5)), -2.5);
         assert_eq!(DType::parse_v2(">i2").unwrap().encode(-2.0, false), vec![0xff, 0xfe]);
+    }
+
+    /// A chain whose middle stage can be far larger than the chunk is decoded one chunk at a time.
+    #[test]
+    fn only_a_compressor_inside_another_has_an_unsized_stage() {
+        let little = || Codec::Bytes { little: true };
+        assert!(!unsized_stage(&[]) && !unsized_stage(&[little(), Codec::Shuffle(4), Codec::Zstd, Codec::Crc32c]));
+        assert!(unsized_stage(&[little(), Codec::Gzip, Codec::Zlib]) && unsized_stage(&[Codec::Blosc, Codec::Crc32c, Codec::Lz4]));
+        let shard = |codecs: Vec<Codec>| [Codec::Sharding { inner: vec![1], codecs, index: vec![], index_at_end: true }];
+        assert!(!unsized_stage(&shard(vec![little(), Codec::Zstd])) && unsized_stage(&shard(vec![little(), Codec::Gzip, Codec::Zstd])));
     }
 
     /// An intermediate gzip member can be one byte larger than its final chunk. The outer

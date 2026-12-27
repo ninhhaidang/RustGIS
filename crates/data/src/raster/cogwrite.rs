@@ -348,6 +348,29 @@ pub(super) fn plan_export(
     for &bi in bands {
         let band = r.bands.get(bi).ok_or_else(|| wrap_err(format!("the raster has no band {}", bi + 1)))?;
         let is_alpha = alpha_band == Some(bi);
+        // Floats written as floats, with no alpha and a no-data value to find: nothing is rounded
+        // or clipped, so only what is used is looked for, a run at a time.
+        if float_target && track_auto && alpha_band.is_none() {
+            let orig = orig_fits.map_or(f32::NAN, |o| o as f32);
+            let cands = FLOAT32_CANDIDATES.map(|c| f64::from(c) as f32);
+            for run in band.data.chunks(1 << 20) {
+                crate::progress::check()?;
+                let (mut valid, mut at_orig, mut at_cand) = (0u32, false, [false; FLOAT32_CANDIDATES.len()]);
+                for &v in run {
+                    let ok = r.is_valid(v);
+                    valid += u32::from(ok);
+                    at_orig |= ok & (v == orig);
+                    for (hit, c) in at_cand.iter_mut().zip(&cands) {
+                        *hit |= ok & (v == *c);
+                    }
+                }
+                valid_cells += u64::from(valid);
+                has_invalid |= (valid as usize) < run.len();
+                orig_hit |= at_orig;
+                f32_cand_hit.iter_mut().zip(at_cand).for_each(|(a, b)| *a |= b);
+            }
+            continue;
+        }
         for (i, &v) in band.data.iter().enumerate() {
             if seen.is_multiple_of(1 << 20) {
                 crate::progress::check()?;
@@ -958,6 +981,48 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
     }
 }
 
+/// The cells of a row of an overview of one band with no alpha, as [`block`] makes each: working
+/// space kept from row to row.
+#[derive(Default)]
+struct RowMeans {
+    sums: Vec<(f64, u32)>,
+    out: Vec<f32>,
+}
+
+impl RowMeans {
+    /// Row `oy`'s cells `cells`, inside the overview, of a level with `factor` of `data`, `r`'s band.
+    /// Each cell's pixels are added in [`block`]'s order (by rows, left to right), so its mean is
+    /// the same to the bit; NaN where none is valid.
+    fn of(&mut self, r: &Raster, data: &[f32], categorical: bool, factor: usize, cells: Range<usize>, oy: usize) -> &[f32] {
+        let (w, h) = (r.width as usize, r.height as usize);
+        let (y0, y1) = (oy * factor, (oy * factor + factor).min(h));
+        let (x0, x1) = (cells.start * factor, (cells.end * factor).min(w));
+        let line = |y: usize| data.get(y * w + x0..y * w + x1).unwrap_or_default();
+        self.out.clear();
+        if factor == 1 || categorical {
+            // The pixel in the middle of each block.
+            let row = line(y0 + y1.saturating_sub(y0) / 2);
+            let middle = |b: &[f32]| b.get(b.len() / 2).copied().filter(|v| r.is_valid(*v)).unwrap_or(f32::NAN);
+            self.out.extend(row.chunks(factor).map(middle));
+        } else {
+            self.sums.clear();
+            self.sums.resize(cells.len(), (0.0, 0));
+            for y in y0..y1 {
+                for ((sum, n), run) in self.sums.iter_mut().zip(line(y).chunks(factor)) {
+                    for &v in run {
+                        if r.is_valid(v) {
+                            *sum += f64::from(v);
+                            *n += 1;
+                        }
+                    }
+                }
+            }
+            self.out.extend(self.sums.iter().map(|&(sum, n)| if n > 0 { (sum / f64::from(n)) as f32 } else { f32::NAN }));
+        }
+        &self.out
+    }
+}
+
 /// A tile's samples, uncompressed and interleaved. Pixels past the image's edge, and pixels with
 /// no valid value, are the no-data value (0 for bytes, NaN for floats, when there is none).
 fn tile_samples(r: &Raster, plan: &Plan, lv: &Level, tx: u32, ty: u32) -> Vec<u8> {
@@ -969,6 +1034,22 @@ fn tile_samples(r: &Raster, plan: &Plan, lv: &Level, tx: u32, ty: u32) -> Vec<u8
     let src_opaque = super::alpha_max(&r.data_type);
     let dst_opaque = plan.sample.alpha_max();
     let rescale = plan.scale_alpha && !plan.sample.is_float() && src_opaque != dst_opaque;
+    // One Float32 band with no alpha is what its cells are, or their means, written as they are;
+    // with a type chosen for the file, a mean that comes to its no-data value moves off it below.
+    if let (Sample::Float32, None, [b], false) =
+        (plan.sample, plan.alpha, plan.bands.as_slice(), plan.scale_alpha && plan.nodata.is_some() && lv.factor > 1)
+        && let Some(band) = r.bands.get(*b)
+    {
+        let mut means = RowMeans::default();
+        let ox = tx as usize * t;
+        let across = (lv.w as usize).saturating_sub(ox).min(t);
+        for oy in (0..t).map(|y| ty as usize * t + y) {
+            let row = if oy < lv.h as usize { means.of(r, &band.data, plan.categorical, lv.factor, ox..ox + across, oy) } else { &[] };
+            raw.extend(row.iter().flat_map(|v| if v.is_nan() { pad as f32 } else { *v }.to_le_bytes()));
+            raw.extend(std::iter::repeat_n((pad as f32).to_le_bytes(), t - row.len()).flatten());
+        }
+        return raw;
+    }
     let mut px = vec![f32::NAN; spp];
     for y in 0..t {
         let oy = ty as usize * t + y;
@@ -2728,6 +2809,51 @@ mod tests {
         let mut out = vec![0.0; p.bands.len()];
         block(&r, &p, 2, 0, 0, &mut out);
         assert!((out[3] - 127.5).abs() < 1.0, "{out:?}");
+    }
+
+    /// The tiles of a band of floats, made row by row, hold what [`block`] gives for each cell, to
+    /// the bit: at every level, past the image's edges, over empty cells, for means and classes.
+    #[test]
+    fn a_float_bands_tiles_are_its_blocks() {
+        let (w, h) = (1301u32, 647u32);
+        let mut x = 0x9e37_79b9u32;
+        let data: Vec<f32> = (0..w * h)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                match x % 11 {
+                    0 => f32::NAN,
+                    1 => -9999.0,
+                    2 if i > 400_000 => f32::INFINITY,
+                    3 => -0.0,
+                    // A corner with no value at all.
+                    _ if i % w > 1200 && i / w > 500 => f32::NAN,
+                    _ => (x >> 8) as f32 * 1e-3 - 5000.0,
+                }
+            })
+            .collect();
+        for nodata in [None, Some(-9999.0)] {
+            let r = utm(w, h, vec![data.clone()], ColorHint::Gray, "Float32", nodata);
+            for (categorical, factor) in [(false, 1), (false, 2), (false, 4), (false, 8), (true, 1), (true, 2), (true, 8)] {
+                let p = Plan { categorical, ..plan(&r, 0).unwrap() };
+                assert_eq!((p.sample, p.nodata), (Sample::Float32, nodata));
+                let lv = Level::new(w.div_ceil(factor), h.div_ceil(factor), factor as usize);
+                for (tx, ty) in (0..lv.down).flat_map(|ty| (0..lv.across).map(move |tx| (tx, ty))) {
+                    let made = tile_samples(&r, &p, &lv, tx, ty);
+                    let mut want = Vec::new();
+                    for (y, x) in (0..TILE).flat_map(|y| (0..TILE).map(move |x| (ty * TILE + y, tx * TILE + x))) {
+                        let mut px = [f32::NAN];
+                        if y < lv.h && x < lv.w {
+                            block(&r, &p, lv.factor, x as usize, y as usize, &mut px);
+                        }
+                        let v = if px[0].is_nan() { nodata.unwrap_or(f64::NAN) as f32 } else { px[0] };
+                        want.extend(v.to_le_bytes());
+                    }
+                    assert!(made == want, "tile {tx} {ty} by {factor}, classes {categorical}, no-data {nodata:?}");
+                }
+            }
+        }
     }
 
     /// An overview's pixel is the mean of the pixels with a value it covers: none, NaN or infinite

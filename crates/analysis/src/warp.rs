@@ -7,9 +7,13 @@
 //! position in the image and sampled there; cells whose position falls outside the image are
 //! no data.
 //!
-//! The way back to the image is computed exactly at every [`STEP`]th cell of a row and linearly
-//! between, as GDAL's approximate transformer does: where the midpoint of a stretch is off by more
-//! than [`TOLERANCE`] image pixels, the whole stretch is computed exactly.
+//! The way back to the image is computed exactly at five places of a stretch of a row, up to
+//! [`LONG`] cells: its ends, middle and quarters. The cells between are placed on the curve of the
+//! fourth degree through the five. Where the parabola through the ends and the middle is off by more
+//! than [`TOLERANCE`] image pixels at a quarter, the stretch is halved, and one of [`STEP`] cells
+//! computed exactly. Only the quarters are compared with the parabola, so this bounds the cells
+//! between no further than the way back is smooth: on the maps the tests compare cell by cell, none
+//! lies more than [`TOLERANCE`] off its exact position.
 
 use std::collections::HashMap;
 
@@ -18,16 +22,19 @@ use rustgis_geom::Coord;
 
 use crate::georef::Fit;
 
-/// Cells between exact computations of the way back to the image.
+/// The cells of a stretch of the way back to the image that isn't halved further.
 const STEP: usize = 8;
-/// The most, in image pixels, a linearly placed midpoint may be off.
-const TOLERANCE: f64 = 0.125;
+/// The most cells between two exact transforms, where the way back bends little.
+const LONG: usize = 256;
+/// The most, in image pixels, a stretch's parabola may be off the exact position at its quarters. Straight lines within
+/// 0.125, as GDAL's default, gave 2.7 % of the cells of a UTM map the pixel beside theirs.
+const TOLERANCE: f64 = 0.0005;
 /// Points along each side of the image when its footprint is measured.
 const EDGE_POINTS: usize = 64;
 /// Divisions of the image each way for the lattice of points inside it.
 const INTERIOR_POINTS: usize = 32;
 /// What one output column costs in working buffers, in `f32` samples: its image position (24
-/// bytes) and its share of the exact nodes (4 bytes).
+/// bytes), and 4 bytes of room.
 const COLUMN_COST: f64 = 7.0;
 
 /// The way from an output coordinate back to an image position, shared by the threads that make
@@ -197,6 +204,42 @@ impl Sampler<'_> {
                 *o = o.round();
             }
         }
+    }
+
+    /// The one band sampled where its rows are the image's own and nothing weighs or adds to it,
+    /// with the image's size: [`Sampler::plain`] then gives what [`Sampler::sample`] does.
+    fn plain_band(&self) -> Option<(&[f32], usize, usize)> {
+        let [band] = self.r.bands.as_slice() else { return None };
+        let (w, h) = self.grid.size();
+        let (w, h) = (w as usize, h as usize);
+        let plain = self.alpha.is_none() && self.grid.is_upright() && self.method != Resampling::Cubic && w > 0 && h > 0;
+        (plain && band.data.len() == w.checked_mul(h)?).then_some((band.data.as_slice(), w, h))
+    }
+
+    /// [`Sampler::sample`] of the band [`Sampler::plain_band`] gives.
+    #[inline]
+    fn plain(&self, (data, w, h): (&[f32], usize, usize), c: f64, row: f64) -> f32 {
+        // The position is inside the image, so it is never below 0 and casting it takes its floor.
+        let at = |i: usize, j: usize| data.get(j.min(h - 1) * w + i.min(w - 1)).copied().filter(|v| self.r.is_valid(*v));
+        let Some(centre) = at((c + 1e-10) as usize, (row + 1e-10) as usize) else { return f32::NAN };
+        if self.method == Resampling::Nearest {
+            return centre;
+        }
+        let (u, v) = (c - 0.5, row - 0.5);
+        let (i0, j0) = (u.floor(), v.floor());
+        let (fu, fv) = (u - i0, v - j0);
+        // The first pixel's far neighbour is itself.
+        let (i, j) = (i0.max(0.0) as usize, j0.max(0.0) as usize);
+        let (i1, j1) = ((i0 + 1.0) as usize, (j0 + 1.0) as usize);
+        let (mut sum, mut weight) = (0.0f64, 0.0f64);
+        for (i, j, w) in [(i, j, (1.0 - fu) * (1.0 - fv)), (i1, j, fu * (1.0 - fv)), (i, j1, (1.0 - fu) * fv), (i1, j1, fu * fv)] {
+            if let Some(v) = at(i, j) {
+                sum += f64::from(v) * w;
+                weight += w;
+            }
+        }
+        let out = if weight > 1e-12 { (sum / weight) as f32 } else { f32::NAN };
+        if self.round && out.is_finite() { out.round() } else { out }
     }
 
     fn bilinear(&self, b: usize, index: &dyn Fn(i64, i64) -> Option<usize>, i0: i64, j0: i64, fu: f64, fv: f64) -> f32 {
@@ -701,11 +744,10 @@ pub fn mode_max_covered_pixels(src_w: u32, src_h: u32, src_t: GeoTransform, src_
         let x_at = |i: usize| dst.min_x + i as f64 * dst.cell_x;
         let mut top = vec![None; ow + 1];
         let mut bottom = vec![None; ow + 1];
-        let mut nodes = Vec::new();
-        row_positions(&x_at, dst.max_y, &source, &mut nodes, &mut top);
+        row_positions(&x_at, dst.max_y, &source, &mut top);
         let mut max_covered = 0usize;
         for oy in 0..oh {
-            row_positions(&x_at, dst.max_y - (oy + 1) as f64 * dst.cell_y, &source, &mut nodes, &mut bottom);
+            row_positions(&x_at, dst.max_y - (oy + 1) as f64 * dst.cell_y, &source, &mut bottom);
             for ox in 0..ow {
                 let corners = (top.get(ox), top.get(ox + 1), bottom.get(ox + 1), bottom.get(ox));
                 let (Some(Some(tl)), Some(Some(tr)), Some(Some(br)), Some(Some(bl))) = corners else { continue };
@@ -1085,55 +1127,102 @@ impl<'a> Iterator for Rows<'a> {
 impl ExactSizeIterator for Rows<'_> {}
 
 /// The image positions of the `out.len()` points `x_at(i)` along the row `y` of output
-/// coordinates: exact every [`STEP`] points, and linear between where the midpoint of a stretch
-/// is within [`TOLERANCE`] of exact (otherwise exact throughout the stretch).
-fn row_positions(
-    x_at: &dyn Fn(usize) -> f64,
-    y: f64,
-    source: &Source,
-    nodes: &mut Vec<(usize, Option<(f64, f64)>)>,
-    out: &mut [Option<(f64, f64)>],
-) {
-    let n = out.len();
-    if n == 0 {
-        return;
-    }
-    nodes.clear();
-    let mut i = 0;
-    loop {
-        nodes.push((i, source(x_at(i), y)));
-        if i + 1 >= n {
-            break;
+/// coordinates: exact at the ends, the middle and the quarters of stretches of up to [`LONG`]
+/// points, and on the [`Curve`] through those five between. A stretch is taken when the parabola
+/// through its ends and middle is within [`TOLERANCE`] at the quarters. Otherwise it is halved, down
+/// to [`STEP`] points, which are then exact throughout. The next stretch is up to twice as long as
+/// one that was taken.
+fn row_positions(x_at: &dyn Fn(usize) -> f64, y: f64, source: &Source, out: &mut [Option<(f64, f64)>]) {
+    let Some(last) = out.len().checked_sub(1) else { return };
+    let exact = |i: usize| source(x_at(i), y);
+    let mut set = |i: usize, p: Option<(f64, f64)>| {
+        if let Some(slot) = out.get_mut(i) {
+            *slot = p;
         }
-        i = (i + STEP).min(n - 1);
-    }
-    for pair in nodes.windows(2) {
-        let [(a, pa), (b, pb)] = pair else { continue };
-        let linear = match (pa, pb) {
-            (Some(pa), Some(pb)) if b - a >= 2 => {
-                let mid = a + (b - a) / 2;
-                let t = (mid - a) as f64 / (b - a) as f64;
-                let guess = (pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t);
-                source(x_at(mid), y).is_some_and(|m| (m.0 - guess.0).abs().max((m.1 - guess.1).abs()) <= TOLERANCE)
+    };
+    let (mut a, mut pa) = (0, exact(0));
+    set(0, pa);
+    let mut long = LONG;
+    while a < last {
+        let mut b = (a + long).min(last);
+        let mut pb = exact(b);
+        let curve = loop {
+            let n = b - a;
+            if n < STEP {
+                break None;
             }
-            (Some(_), Some(_)) => true,
-            _ => false,
+            let mid = a + n / 2;
+            let middle = exact(mid);
+            if let (Some(p), Some(m), Some(q)) = (pa, middle, pb) {
+                let t = |at: usize| (at - a) as f64 / n as f64;
+                let curve = Curve::through(p, (t(mid), m), q);
+                // How far a quarter's exact position is from the parabola, where it is near.
+                let off = |at: usize| {
+                    let (e, c) = (exact(at)?, curve.at(t(at)));
+                    let off = (e.0 - c.0, e.1 - c.1);
+                    (off.0.abs().max(off.1.abs()) <= TOLERANCE).then_some((t(at), off))
+                };
+                if let Some(first) = off(a + n / 4)
+                    && let Some(third) = off(b - n / 4)
+                {
+                    break Some(curve.bent_to(first, third));
+                }
+            }
+            if n == STEP {
+                break None;
+            }
+            (b, pb) = if n / 2 >= STEP { (mid, middle) } else { (a + STEP, exact(a + STEP)) };
         };
-        for k in *a..*b {
-            let t = (k - a) as f64 / (b - a) as f64;
-            let c = match (linear, pa, pb) {
-                (true, Some(pa), Some(pb)) => Some((pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t)),
-                _ => source(x_at(k), y),
-            };
-            if let Some(slot) = out.get_mut(k) {
-                *slot = c;
-            }
+        let n = b - a;
+        for k in a + 1..b {
+            set(k, curve.as_ref().map_or_else(|| exact(k), |c| Some(c.at((k - a) as f64 / n as f64))));
         }
+        set(b, pb);
+        (a, pa) = (b, pb);
+        long = if curve.is_some() { (n * 2).clamp(STEP, LONG) } else { STEP };
     }
-    if let Some((last, p)) = nodes.last()
-        && let Some(c) = out.get_mut(*last)
-    {
-        *c = *p;
+}
+
+/// The way between two positions, `t` from 0 to 1: a parabola through a third position, or with
+/// [`Curve::bent_to`] the polynomial of the fourth degree through five.
+struct Curve {
+    x: Bend,
+    y: Bend,
+}
+
+/// One coordinate of a [`Curve`]: `start + t (along + (t - 1) (bend + (t - middle) (skew + twist t)))`.
+struct Bend {
+    start: f64,
+    along: f64,
+    middle: f64,
+    bend: f64,
+    skew: f64,
+    twist: f64,
+}
+
+impl Curve {
+    /// Through `p` at 0, `m` at its own place strictly between, and `q` at 1.
+    fn through(p: (f64, f64), (middle, m): (f64, (f64, f64)), q: (f64, f64)) -> Self {
+        let one = |p: f64, m: f64, q: f64| {
+            let along = q - p;
+            Bend { start: p, along, middle, bend: (m - p - middle * along) / (middle * (middle - 1.0)), skew: 0.0, twist: 0.0 }
+        };
+        Self { x: one(p.0, m.0, q.0), y: one(p.1, m.1, q.1) }
+    }
+
+    /// The parabola moved at two more places, each on its own side of the middle, by what is given.
+    fn bent_to(self, (a, off_a): (f64, (f64, f64)), (b, off_b): (f64, (f64, f64))) -> Self {
+        let one = |c: Bend, off_a: f64, off_b: f64| {
+            let (u, v) = (off_a / (a * (a - 1.0) * (a - c.middle)), off_b / (b * (b - 1.0) * (b - c.middle)));
+            let twist = (v - u) / (b - a);
+            Bend { skew: u - twist * a, twist, ..c }
+        };
+        Self { x: one(self.x, off_a.0, off_b.0), y: one(self.y, off_a.1, off_b.1) }
+    }
+
+    fn at(&self, t: f64) -> (f64, f64) {
+        let one = |c: &Bend| c.start + t * (c.along + (t - 1.0) * (c.bend + (t - c.middle) * (c.skew + c.twist * t)));
+        (one(&self.x), one(&self.y))
     }
 }
 
@@ -1153,6 +1242,9 @@ fn sampled(
     let (ow, oh) = (g.width, g.height);
     let method = if matches!(r.color, ColorHint::Palette(_)) { Resampling::Nearest } else { method };
     let sampler = Sampler { grid: canvas.grid, r, method, alpha: canvas.alpha_src, round: !r.data_type.starts_with("Float") };
+    // One band as stored, with no alpha made for it: what [`Canvas::set`] writes, cell by cell.
+    let plain = sampler.plain_band().filter(|_| canvas.out_bands == 1);
+    let empty = if canvas.clear { 0.0 } else { canvas.outside };
     let mut bands = canvas.bands(ow, oh)?;
     if ow == 0 {
         return canvas.finish(r, g, bands, Method::Sample(method), name);
@@ -1166,16 +1258,30 @@ fn sampled(
         Resampling::Cubic => 16,
     };
     let work = ow.saturating_mul(oh).saturating_mul(canvas.nb.saturating_mul(reads).saturating_add(2));
-    // A thread's scratch: the row's image positions and its exact nodes.
+    // A thread's scratch: the row's image positions.
     let threads = threads.unwrap_or_else(|| crate::parallel::threads_for_rows(oh, work, ow.saturating_mul(28)));
     crate::control::begin(oh);
     crate::parallel::for_each_row(
         Rows::of(&mut bands, ow),
         threads,
-        || (vec![None; ow], Vec::new(), vec![f32::NAN; canvas.nb]),
-        |(coords, nodes, px), oy, mut line| {
+        || (vec![None; ow], vec![f32::NAN; canvas.nb]),
+        |(coords, px), oy, mut line| {
             let y = g.max_y - (oy as f64 + 0.5) * g.cell_y;
-            row_positions(&x_at, y, source, nodes, coords);
+            row_positions(&x_at, y, source, coords);
+            if let (Some(plain), [cells]) = (plain, line.as_mut_slice()) {
+                for (cell, at) in cells.iter_mut().zip(coords.iter()) {
+                    if let Some((c, row)) = *at
+                        && c >= 0.0
+                        && row >= 0.0
+                        && c < w
+                        && row < h
+                    {
+                        let v = sampler.plain(plain, c, row);
+                        *cell = if v.is_nan() { empty } else { v };
+                    }
+                }
+                return;
+            }
             for (ox, c) in coords.iter().enumerate() {
                 let Some((c, row)) = *c else { continue };
                 if !(c >= 0.0 && row >= 0.0 && c < w && row < h) {
@@ -1223,7 +1329,7 @@ fn aggregated(
     let each = Aggregate { r, canvas: &canvas, nearest, mode, round, wrap, eastward: g.cell_x > 0.0 };
     // A cell's work in `MIN_ROW_WORK`'s units (some 30 ns): its corners, and the pixels it takes
     // per band (the source's pixels, shared among the cells that cover them).
-    // A thread's scratch: two edges of corners and their exact nodes.
+    // A thread's scratch: two edges of corners.
     let threads = threads.unwrap_or_else(|| aggregated_threads(w, h, ow, oh, canvas.nb));
     crate::control::begin(oh);
     crate::parallel::for_each_row(
@@ -1233,7 +1339,6 @@ fn aggregated(
             last: None,
             top: vec![None; ow + 1],
             bottom: vec![None; ow + 1],
-            nodes: Vec::new(),
             values: vec![Vec::new(); canvas.nb],
             weights: vec![Vec::new(); canvas.nb],
             sums: vec![(0.0, 0.0); canvas.nb],
@@ -1241,14 +1346,14 @@ fn aggregated(
             pace: crate::control::Pace::default(),
         },
         |s, oy, mut line| {
-            let Corners { last, top, bottom, nodes, .. } = &mut *s;
+            let Corners { last, top, bottom, .. } = &mut *s;
             // The row's top edge is the bottom of the one before, when this thread made it.
             if last.is_some_and(|l| l + 1 == oy) {
                 std::mem::swap(top, bottom);
             } else {
-                row_positions(&x_at, g.max_y - oy as f64 * g.cell_y, source, nodes, top);
+                row_positions(&x_at, g.max_y - oy as f64 * g.cell_y, source, top);
             }
-            row_positions(&x_at, g.max_y - (oy + 1) as f64 * g.cell_y, source, nodes, bottom);
+            row_positions(&x_at, g.max_y - (oy + 1) as f64 * g.cell_y, source, bottom);
             *last = Some(oy);
             each.row(s, &mut line);
         },
@@ -1263,7 +1368,6 @@ struct Corners {
     /// A row's cell corners: its top edge, then its bottom edge (the next row's top).
     top: Vec<Option<(f64, f64)>>,
     bottom: Vec<Option<(f64, f64)>>,
-    nodes: Vec<(usize, Option<(f64, f64)>)>,
     values: Vec<Vec<f32>>,
     /// Each value's weight: a colour counts as much as its pixel is opaque, as bilinear weighs it.
     weights: Vec<Vec<f32>>,
@@ -2062,6 +2166,123 @@ mod tests {
             let image = footprint_in(&r, crs);
             assert_eq!((area.is_ok(), image.is_ok()), (valid, valid), "bounds: {area:?}; footprint: {image:?}");
         }
+    }
+
+    /// The plain way to sample one band gives what the general one does, to the bit: at the image's
+    /// edges, on the edges between pixels and beside empty cells, whole numbers and not.
+    #[test]
+    fn a_plain_band_samples_as_any() {
+        let (w, h) = (9u32, 7u32);
+        let values: Vec<f32> = (0..w * h).map(|i| if i % 7 == 3 { f32::NAN } else { (i * i) as f32 * 0.37 - 40.0 }).collect();
+        for data_type in ["Float32", "Int16"] {
+            let r = utm(w, h, values.clone(), data_type);
+            for method in [Resampling::Nearest, Resampling::Bilinear] {
+                let sampler = Sampler { grid: r.file_grid(), r: &r, method, alpha: None, round: data_type == "Int16" };
+                let band = sampler.plain_band().unwrap();
+                let places = |n: u32| {
+                    let n = f64::from(n);
+                    (0..=(n * 8.0) as u32)
+                        .map(|i| f64::from(i) / 8.0)
+                        .chain((0..=n as u32).map(|i| f64::from(i) - 1e-11))
+                        .filter(move |p| (0.0..n).contains(p))
+                };
+                for (c, row) in places(w).flat_map(|c| places(h).map(move |row| (c, row))) {
+                    let mut out = [0.0f32];
+                    sampler.sample(c, row, &mut out);
+                    assert_eq!(sampler.plain(band, c, row).to_bits(), out[0].to_bits(), "{data_type} {method:?} at {c}, {row}");
+                }
+            }
+            assert!(Sampler { grid: r.file_grid(), r: &r, method: Resampling::Cubic, alpha: None, round: false }.plain_band().is_none());
+        }
+    }
+
+    /// Each placed cell is within the tolerance of exact, on maps that hold a pole, cross the
+    /// antimeridian or run past a projection's edge, and a cell has a place exactly where the
+    /// projection gives one.
+    #[test]
+    fn row_positions_stay_within_the_tolerance() {
+        let sinusoidal = Crs::parse("+proj=sinu +lon_0=0 +R=6371007.181 +units=m +no_defs").unwrap();
+        let epsg = |c| Crs::from_epsg(c).unwrap();
+        // A source's pixel in its units, and a map: its system, west, north, cell, columns and rows.
+        let maps = [
+            (Crs::LonLat, 0.25, epsg(3031), -9e6, 9e6, 20_011.3, 900, 900),
+            (Crs::LonLat, 0.01, epsg(3413), -1.2e5, 1.1e5, 517.7, 450, 430),
+            (Crs::LonLat, 0.1, epsg(3413), -9e6, 9e6, 40_003.0, 450, 450),
+            (Crs::LonLat, 0.1, epsg(3035), -2e6, 8e6, 15_000.0, 900, 700),
+            (Crs::LonLat, 0.1, sinusoidal, -2.2e7, 1.1e7, 50_000.0, 880, 440),
+            (sinusoidal, 463.3, Crs::LonLat, -10.0, 90.0, 0.05, 900, 1800),
+            (sinusoidal, 5000.0, epsg(3857), -2.1e7, 2.1e7, 50_000.0, 840, 840),
+            (epsg(3857), 1000.0, epsg(3031), -4e6, 4e6, 9_000.0, 900, 900),
+            (epsg(32632), 60.0, Crs::LonLat, 3.0, 60.0, 0.013, 900, 900),
+            (epsg(3413), 1000.0, Crs::LonLat, -200.0, 95.0, 0.4, 1000, 200),
+            (epsg(2154), 100.0, epsg(3857), -2e6, 8e6, 3_000.0, 900, 900),
+        ];
+        for (from, pixel, to, west, north, cell, columns, rows) in maps {
+            let re = Reproject::new(from, to).unwrap();
+            let source = |x: f64, y: f64| {
+                let (px, py) = re.back(x, y)?;
+                (px.is_finite() && py.is_finite()).then_some((px / pixel, -py / pixel))
+            };
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let counted = |x: f64, y: f64| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                source(x, y)
+            };
+            let x_at = |i: usize| west + (i as f64 + 0.5) * cell;
+            let (mut out, mut worst, mut placed) = (vec![None; columns], 0.0f64, 0);
+            for row in 0..rows {
+                let y = north - (row as f64 + 0.5) * cell;
+                out.fill(None);
+                row_positions(&x_at, y, &counted, &mut out);
+                for (i, got) in out.iter().enumerate() {
+                    let want = source(x_at(i), y);
+                    assert_eq!(got.is_some(), want.is_some(), "{} to {}: cell {i}, {row}", from.label(), to.label());
+                    if let (Some(got), Some(want)) = (got, want) {
+                        placed += 1;
+                        worst = worst.max((got.0 - want.0).abs()).max((got.1 - want.1).abs());
+                    }
+                }
+            }
+            let share = calls.into_inner() as f64 / (columns * rows) as f64;
+            println!("{} to {}: worst {worst:.7} pixels over {placed} cells, {share:.3} exact transforms a cell", from.label(), to.label());
+            assert!(placed > 0 && worst <= TOLERANCE, "{} to {}: {worst} pixels", from.label(), to.label());
+        }
+    }
+
+    /// A MODIS tile on a UTM grid: the cells take the pixels they do by the exact transformation, from
+    /// few exact transforms. Straight stretches within an eighth of a pixel gave 2.7 % of them the
+    /// pixel beside.
+    #[test]
+    fn a_utm_grid_takes_the_exact_pixels() {
+        let sinusoidal = Crs::parse("+proj=sinu +lon_0=0 +R=6371007.181 +units=m +no_defs").unwrap();
+        let re = Reproject::new(sinusoidal, Crs::from_epsg(32721).unwrap()).unwrap();
+        // Tile h12v09, from the equator to 10° S: 4800 × 4800 pixels.
+        let (west, pixel) = (-6_671_703.118, 231.656_358_264);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let source = |x: f64, y: f64| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (px, py) = re.back(x, y)?;
+            Some(((px - west) / pixel, -py / pixel))
+        };
+        let x_at = |i: usize| 65_000.0 + (i as f64 + 0.5) * 231.0;
+        let (mut out, mut asked, mut cells) = (vec![None; 4_800], 0, 0usize);
+        let (mut beside, mut worst) = (0usize, 0.0f64);
+        for row in 0..60 {
+            let y = 10_000_000.0 - (f64::from(row) * 79.0 + 0.5) * 231.0;
+            let before = calls.load(std::sync::atomic::Ordering::Relaxed);
+            row_positions(&x_at, y, &source, &mut out);
+            asked += calls.load(std::sync::atomic::Ordering::Relaxed) - before;
+            for (i, got) in out.iter().enumerate() {
+                let (got, want) = (got.unwrap(), source(x_at(i), y).unwrap());
+                cells += 1;
+                worst = worst.max((got.0 - want.0).abs()).max((got.1 - want.1).abs());
+                beside += usize::from(got.0.floor() != want.0.floor() || got.1.floor() != want.1.floor());
+            }
+        }
+        // Numbers of their own, so that a larger `TOLERANCE` doesn't carry the test along.
+        assert!(worst <= 0.0005, "{worst} pixels");
+        assert!(beside * 10_000 <= cells, "{beside} of {cells} cells take the pixel beside theirs");
+        assert!(asked * 20 <= cells, "{asked} exact transforms for {cells} cells");
     }
 
     /// Rows made on several threads are those made on one, bit for bit, for every method: each

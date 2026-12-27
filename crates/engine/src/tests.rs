@@ -37653,6 +37653,30 @@ fn dem_tiles_mosaic_clip_by_polygon_share_a_stretch_and_report_overviews() {
     assert_eq!((m.value(0, 0, 0), m.value(0, 9, 9), m.value(0, 19, 9)), (Some(100.0), Some(909.0), None));
     let written = rustgis_data::raster::read_path(std::path::Path::new(&path)).unwrap();
     assert_eq!((written.width, written.height, written.crs), (20, 10, utm));
+    // The file is the one the layer keeps, a plain GeoTIFF.
+    let kept = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().written_file().unwrap();
+    let file = std::fs::read(&path).unwrap();
+    assert!(**kept == file && file == rustgis_data::raster::geotiff::write(&m, 0).unwrap());
+    // So is a colour mosaic's, of whole numbers and not, with alpha and without.
+    for (bands, data_type, half) in [(3, "UInt8", 0.0), (4, "UInt8", 0.0), (3, "Float32", 0.5), (4, "UInt16", 0.0)] {
+        let name = format!("rgb{bands}{data_type}");
+        for (side, x0) in [("a", 360_000.0), ("b", 361_000.0)] {
+            let gt = GeoTransform { origin_x: x0, origin_y: 5_700_000.0, pixel_width: 100.0, pixel_height: -100.0 };
+            let band =
+                |b: usize| (0..100).map(|i| if b == 3 && i % 7 == 0 { 0.0 } else { (i + b * 20) as f32 + half }).collect::<Vec<f32>>();
+            let colour = ColorHint::Rgb { alpha: bands == 4 };
+            let r = Raster::new(format!("{name}{side}"), 10, 10, (0..bands).map(band).collect(), gt, utm, None, colour, data_type).unwrap();
+            let bytes = geotiff::write_all(&r).unwrap();
+            let layer = rustgis_map::RasterLayer::from_bytes(r, format!("{name}{side}.tif"), bytes);
+            crate::cmd::raster::add_raster(&mut s, &format!("{name}{side}"), layer).unwrap();
+        }
+        let path = dir.join(format!("{name}.tif")).display().to_string();
+        let inputs = [format!("{name}a"), format!("{name}b")];
+        let v = s.run("raster.mosaic", &json!({"inputs": inputs, "name": name, "path": path})).unwrap();
+        let m = raster(&s, &v);
+        assert_eq!(m.bands.len(), bands, "{name}");
+        assert!(std::fs::read(&path).unwrap() == geotiff::write(&m, 0).unwrap(), "{name}");
+    }
     // An input naming its band otherwise than the first is said; the mosaic keeps the first's.
     let over = s.map().layer_by_name("over").unwrap().id;
     let named = |s: &mut Session, band: &str| {

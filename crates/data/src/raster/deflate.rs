@@ -12,9 +12,10 @@
 //! the longest matches. Classes (predictor 1), whose codes repeat across rows and in patterns,
 //! keep `miniz_oxide`'s match search at its default level.
 //!
-//! Code lengths are limited to 15 bits by package-merge (Larmore and Hirschberg, "A fast
-//! algorithm for optimal length-limited Huffman codes", JACM 37(3), 1990). The output depends only
-//! on the bytes and their layout: not on the CPU, the thread count or the run.
+//! Code lengths are Huffman's, or, where one would pass 15 bits, limited by package-merge (Larmore
+//! and Hirschberg, "A fast algorithm for optimal length-limited Huffman codes", JACM 37(3), 1990).
+//! The output depends only on the bytes and their layout: not on the CPU, the thread count or the
+//! run.
 
 /// Code-length alphabet order (RFC 1951 §3.2.7).
 const CL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
@@ -309,52 +310,68 @@ impl<'a> SliceBitWriter<'a> {
     }
 }
 
-/// Package-Merge length-limited canonical Huffman coding (Larmore & Hirschberg 1990).
-/// Returns `(lens, codes)` where `codes[s]` is bit-reversed (LSB-first) for RFC 1951.
-fn build_huffman<const N: usize>(freqs: &[u32; N], max_bits: usize) -> ([u8; N], [u16; N]) {
-    let mut active = [(0u64, 0u16); N];
-    let mut n = 0usize;
-    for (s, &f) in freqs.iter().enumerate() {
-        if f > 0
-            && let Some(slot) = active.get_mut(n)
-        {
-            *slot = (u64::from(f), s as u16);
-            n += 1;
+/// The code lengths of Huffman's own tree for `active` (each symbol's count and number, least
+/// first, three or more), into `lens`; `false`, with nothing written, when one would be longer than
+/// `max_bits`. The two least of the counts left and the trees made so far join, a count before a
+/// tree of the same weight: trees come in order of weight, so nothing is searched for, and the
+/// lengths are those [`limited_lengths`] gives, in a fraction of its time.
+fn plain_lengths<const N: usize>(active: &[(u64, u16)], max_bits: usize, lens: &mut [u8; N]) -> bool {
+    let n = active.len();
+    // Each tree's weight, and the tree each symbol and each tree was joined into.
+    let (mut weight, mut leaf, mut tree) = ([0u64; N], [0u16; N], [0u16; N]);
+    let (mut li, mut ti) = (0usize, 0usize);
+    let joins = n.saturating_sub(1);
+    for k in 0..joins {
+        let mut sum = 0u64;
+        for _ in 0..2 {
+            let count = active.get(li).map(|a| a.0);
+            let made = weight.get(ti).copied().filter(|_| ti < k);
+            match (count, made) {
+                (Some(c), made) if made.is_none_or(|m| c <= m) => {
+                    sum = sum.saturating_add(c);
+                    if let Some(l) = leaf.get_mut(li) {
+                        *l = k as u16;
+                    }
+                    li += 1;
+                }
+                (_, Some(m)) => {
+                    sum = sum.saturating_add(m);
+                    if let Some(t) = tree.get_mut(ti) {
+                        *t = k as u16;
+                    }
+                    ti += 1;
+                }
+                _ => return false,
+            }
+        }
+        if let Some(w) = weight.get_mut(k) {
+            *w = sum;
         }
     }
-    let mut lens = [0u8; N];
-    let mut codes = [0u16; N];
-    if n == 0 {
-        return (lens, codes);
+    // Depths from the root, the last tree, down; the least count is deepest.
+    let mut depth = [0u16; N];
+    let under = |depth: &[u16; N], at: u16| depth.get(usize::from(at)).map_or(u16::MAX, |d| d.saturating_add(1));
+    for t in (0..joins.saturating_sub(1)).rev() {
+        let d = tree.get(t).map_or(u16::MAX, |up| under(&depth, *up));
+        if let Some(slot) = depth.get_mut(t) {
+            *slot = d;
+        }
     }
-    if n == 1 {
-        if let Some(l) = lens.get_mut(usize::from(active[0].1)) {
-            *l = 1;
-        }
-        return (lens, codes);
+    if leaf.first().is_none_or(|l| usize::from(under(&depth, *l)) > max_bits) {
+        return false;
     }
-    if n == 2 {
-        let s0 = usize::from(active[0].1);
-        let s1 = usize::from(active[1].1);
-        let (lo, hi) = if s0 < s1 { (s0, s1) } else { (s1, s0) };
-        if let Some(l) = lens.get_mut(lo) {
-            *l = 1;
+    for (&(_, sym), l) in active.iter().zip(&leaf) {
+        if let Some(slot) = lens.get_mut(usize::from(sym)) {
+            *slot = under(&depth, *l) as u8;
         }
-        if let Some(l) = lens.get_mut(hi) {
-            *l = 1;
-        }
-        if let Some(c) = codes.get_mut(lo) {
-            *c = 0;
-        }
-        if let Some(c) = codes.get_mut(hi) {
-            *c = 1;
-        }
-        return (lens, codes);
     }
+    true
+}
 
-    let active = active.get_mut(..n).unwrap_or(&mut []);
-    active.sort_unstable();
-
+/// The code lengths of at most `max_bits` for `active` (as [`plain_lengths`] takes it) with the
+/// fewest bits in all, by package-merge (Larmore and Hirschberg 1990), into `lens`.
+fn limited_lengths<const N: usize>(active: &[(u64, u16)], max_bits: usize, lens: &mut [u8; N]) {
+    let n = active.len();
     let mut packages: Vec<(u32, u32)> = Vec::with_capacity(n.saturating_mul(max_bits));
     let mut cur: Vec<(u64, u32)> = active.iter().enumerate().map(|(i, &(w, _))| (w, i as u32)).collect();
     let mut next: Vec<(u64, u32)> = Vec::with_capacity(n.saturating_mul(2));
@@ -418,6 +435,56 @@ fn build_huffman<const N: usize>(freqs: &[u32; N], max_bits: usize) -> ([u8; N],
         if let (Some(&cnt), Some(slot)) = (counts.get(i), lens.get_mut(usize::from(sym))) {
             *slot = cnt as u8;
         }
+    }
+}
+
+/// Canonical Huffman coding with lengths of at most `max_bits`.
+/// Returns `(lens, codes)` where `codes[s]` is bit-reversed (LSB-first) for RFC 1951.
+fn build_huffman<const N: usize>(freqs: &[u32; N], max_bits: usize) -> ([u8; N], [u16; N]) {
+    let mut active = [(0u64, 0u16); N];
+    let mut n = 0usize;
+    for (s, &f) in freqs.iter().enumerate() {
+        if f > 0
+            && let Some(slot) = active.get_mut(n)
+        {
+            *slot = (u64::from(f), s as u16);
+            n += 1;
+        }
+    }
+    let mut lens = [0u8; N];
+    let mut codes = [0u16; N];
+    if n == 0 {
+        return (lens, codes);
+    }
+    if n == 1 {
+        if let Some(l) = lens.get_mut(usize::from(active[0].1)) {
+            *l = 1;
+        }
+        return (lens, codes);
+    }
+    if n == 2 {
+        let s0 = usize::from(active[0].1);
+        let s1 = usize::from(active[1].1);
+        let (lo, hi) = if s0 < s1 { (s0, s1) } else { (s1, s0) };
+        if let Some(l) = lens.get_mut(lo) {
+            *l = 1;
+        }
+        if let Some(l) = lens.get_mut(hi) {
+            *l = 1;
+        }
+        if let Some(c) = codes.get_mut(lo) {
+            *c = 0;
+        }
+        if let Some(c) = codes.get_mut(hi) {
+            *c = 1;
+        }
+        return (lens, codes);
+    }
+
+    let active = active.get_mut(..n).unwrap_or(&mut []);
+    active.sort_unstable();
+    if !plain_lengths(active, max_bits, &mut lens) {
+        limited_lengths(active, max_bits, &mut lens);
     }
 
     // Canonical bit-reversed codes (RFC 1951 §3.2.2).
@@ -922,6 +989,53 @@ mod tests {
             }
         }
         assert_eq!(kraft, 1u64 << 15);
+    }
+
+    /// Huffman's tree gives package-merge's lengths wherever none passes the limit, so the files
+    /// are the same bytes; where one does, it says so.
+    #[test]
+    fn plain_lengths_are_the_limited_ones() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let (mut plain, mut past) = (0, 0);
+        for round in 0..30_000 {
+            let n = 3 + (next() % 284) as usize;
+            // Flat, tied, skewed by different amounts, and noise's counts.
+            let mut active: Vec<(u64, u16)> = (0..n)
+                .map(|s| {
+                    let f = match round % 5 {
+                        0 => 1 + next() % 4,
+                        1 => 1 + next() % 65_535,
+                        2 => 1 + (65_535 >> (next() % 16)),
+                        3 => 1 + (next() % 65_535) / (1 + s as u64 * s as u64),
+                        _ => 200 + next() % 50,
+                    };
+                    (f, s as u16)
+                })
+                .collect();
+            active.sort_unstable();
+            for bits in [15, 7] {
+                if 1 << bits < n {
+                    continue;
+                }
+                let (mut a, mut b) = ([0u8; 286], [0u8; 286]);
+                limited_lengths(&active, bits, &mut b);
+                if plain_lengths(&active, bits, &mut a) {
+                    assert_eq!(a, b, "{bits} bits, {active:?}");
+                    plain += 1;
+                } else {
+                    assert_eq!(a, [0; 286]);
+                    assert_eq!(b.iter().max(), Some(&(bits as u8)));
+                    past += 1;
+                }
+            }
+        }
+        assert!(plain > 1000 && past > 100, "{plain} {past}");
     }
 
     #[test]

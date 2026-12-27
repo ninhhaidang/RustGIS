@@ -4920,16 +4920,20 @@ pub(super) fn write_cog_staged(
 
 /// [`write_geotiff_with_guidance`]'s plain GeoTIFF, written beside `path` and put in its place when
 /// the returned file is committed, as [`write_cog_staged`]'s is. It is encoded in memory first, as
-/// `share.exportRaster`'s plain one is; Cancel is looked at as it is encoded and every megabyte
-/// written.
+/// `share.exportRaster`'s plain one is, unless `encoded` is that file already; Cancel is looked at as
+/// it is encoded and every megabyte written.
 pub(super) fn write_plain_staged(
     r: &Raster,
     bi: usize,
     path: &str,
     band_hint: &str,
+    encoded: Option<&[u8]>,
 ) -> Result<(super::exports::Wrote, rustgis_data::io::StagedWrite), String> {
     use std::io::Write;
-    let bytes = raster::geotiff::write(r, bi).map_err(|e| super::exports::data_error(&e, path))?;
+    let bytes: std::borrow::Cow<'_, [u8]> = match encoded {
+        Some(bytes) => bytes.into(),
+        None => raster::geotiff::write(r, bi).map_err(|e| super::exports::data_error(&e, path))?.into(),
+    };
     let look = || rustgis_data::progress::check().map_err(std::io::Error::other);
     let (staged, ()) = rustgis_data::io::stage_streamed(Path::new(path), |w| {
         for piece in bytes.chunks(1 << 20) {

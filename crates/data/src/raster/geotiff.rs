@@ -3792,6 +3792,13 @@ fn encode_as(
     let cell = |bi: usize, i: usize| r.bands.get(bi).and_then(|b| b.data.get(i)).copied().unwrap_or(f32::NAN);
     super::cogwrite::write_strips(strips, out, |rows, buf| {
         let width = w as usize;
+        // One Float32 band: its cells as they are, the empty ones the no-data value.
+        if let (super::PixelType::Float32, None, [b]) = (target, alpha_pos, written.as_slice())
+            && let Some(cells) = r.bands.get(*b).and_then(|b| b.data.get(rows.start * width..rows.end * width))
+        {
+            buf.extend(cells.iter().flat_map(|v| if r.is_valid(*v) { *v } else { fill as f32 }.to_le_bytes()));
+            return Ok(());
+        }
         for i in rows.start * width..rows.end * width {
             // A colour with no value is see-through (alpha 0), never a pixel that reads as real.
             let hole =

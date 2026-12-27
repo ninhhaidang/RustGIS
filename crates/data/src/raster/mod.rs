@@ -869,6 +869,29 @@ impl Tally {
         let mut bits = if b.small_ints { vec![0u64; 1024] } else { Vec::new() };
         let mut distinct = std::collections::BTreeSet::new();
         let mut track = b.whole;
+        if !b.small_ints && !track {
+            // Only the bins: a run's are worked out together, without a branch, then counted. A
+            // cell left out goes in one bin more than there are.
+            let mut counts = [0u64; HISTOGRAM_BINS + 1];
+            let mut bins = [0u16; 512];
+            for (r, run) in data.chunks(bins.len()).enumerate() {
+                let first = start + r * bins.len();
+                for (j, (bin, &v)) in bins.iter_mut().zip(run).enumerate() {
+                    // [`round_positive`] of a place within the bins, which `i32` holds.
+                    let at = ((v as f64 - b.min) * b.k).clamp(0.0, HISTOGRAM_BINS as f64 - 1.0);
+                    let whole = at as i32;
+                    let at = whole + i32::from(at - f64::from(whole) >= 0.5);
+                    *bin = if valid(first + j, v) { at as u16 } else { HISTOGRAM_BINS as u16 };
+                }
+                for bin in bins.iter().take(run.len()) {
+                    if let Some(c) = counts.get_mut(usize::from(*bin)) {
+                        *c += 1;
+                    }
+                }
+            }
+            counts.iter().zip(&mut histogram).for_each(|(c, h)| *h = *c);
+            return Tally { histogram, bits, distinct, track };
+        }
         for (j, &v) in data.iter().enumerate() {
             if !valid(start + j, v) {
                 continue;
@@ -3368,6 +3391,12 @@ impl SampleGrid {
         oriented_size(self.orientation, self.width, self.height)
     }
 
+    /// Whether its rows are the band's, left to right and top to bottom: [`SampleGrid::index`] is
+    /// then `row * width + col`.
+    pub fn is_upright(self) -> bool {
+        self.orientation == Orientation::NoTransforms
+    }
+
     /// The band index of a sample within this grid. Filter neighbours in file
     /// order as well, including the choice of a pixel exactly on a boundary.
     pub fn index(self, col: usize, row: usize) -> Option<usize> {
@@ -4293,6 +4322,31 @@ pub(crate) mod tests {
             assert!(is_elevation_name(&format!("x.{ext}")), "{ext}");
         }
         assert!(!is_elevation_name("x.tif") && !is_elevation_name("hgt") && !is_elevation_name(""));
+    }
+
+    /// The histogram worked out in runs puts each value in the bin it falls in alone, halves up.
+    #[test]
+    fn a_run_of_bins_is_each_values_bin() {
+        let mut data: Vec<f32> = (0..5000).map(|i| (i as f32 * 0.37).sin() * 1e4).collect();
+        // On the halves between bins, and past both ends, as a stored range narrower than f32's is.
+        data.extend((0..=510).map(|i| i as f32 * 0.5));
+        data.extend([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN, -0.0, -9999.0, f32::MIN_POSITIVE]);
+        let valid = |i: usize, v: f32| v.is_finite() && v != -9999.0 && i % 97 != 5;
+        for (min, k) in [
+            (0.0, 1.0),
+            (-1e4, 255.0 / 2e4),
+            (f64::from(f32::MIN), 255.0 / (2.0 * f64::from(f32::MAX))),
+            (0.0, 0.0),
+            (0.0, f64::INFINITY),
+            (100.0, 1.0),
+        ] {
+            let mut want = vec![0u64; HISTOGRAM_BINS];
+            for (_, &v) in data.iter().enumerate().filter(|(i, v)| valid(i + 3, **v)) {
+                want[(round_positive((f64::from(v) - min) * k) as usize).min(HISTOGRAM_BINS - 1)] += 1;
+            }
+            let b = Binning { min, k, small_ints: false, whole: false };
+            assert_eq!(Tally::run(3, &data, &valid, b).histogram, want, "from {min} by {k}");
+        }
     }
 
     /// A large band's statistics, counted on any number of threads, are those of one pass on
