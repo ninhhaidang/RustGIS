@@ -1083,6 +1083,13 @@ mod tests {
         let ds = table(Some("America/Chicago"), &["2026-03-08T03:30:00", "2026-03-08T02:30:00", "2026-03-08T04:00:00"]);
         assert_eq!((get(&ds, "UNIQUE").as_str(), get(&ds, "MIN").as_str()), ("3", "2026-03-08T02:30:00"));
         assert_eq!(groups(&ds), [vec![1], vec![0], vec![2]]);
+        // Tied for MODE and MINORITY, the skipped 02:30 is the lowest, not the 03:30 it falls at.
+        let ds = table(Some("America/Chicago"), &["2026-03-08T03:30:00", "2026-03-08T02:30:00", "2026-03-08T09:30:00Z"]);
+        for stat in ["MODE", "MINORITY", "MIN"] {
+            assert_eq!(get(&ds, stat), "2026-03-08T02:30:00", "{stat}");
+            let checked = checked_compute(Stat::parse(stat).unwrap(), &checked_column(&ds, &rows, 0, false).unwrap(), "").unwrap();
+            assert_eq!(checked.to_string(), "2026-03-08T02:30:00", "{stat}, checked");
+        }
     }
 
     /// Every named statistic and the percentiles read back under their own names, in any case, and

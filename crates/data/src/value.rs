@@ -55,12 +55,26 @@ pub struct Field {
 }
 
 /// A moment as values are matched and ordered by it ([`ValueRef::same_moment_key`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Moment {
     /// Microseconds since 1970, UTC.
     pub at: i64,
     /// The clock time it was written as, when clocks in its field's zone skip that time.
     pub skipped: Option<i64>,
+}
+
+/// By instant; at one instant a skipped time, whose clock time reads earlier than the one it falls
+/// at, comes first.
+impl Ord for Moment {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.at, self.skipped.is_none(), self.skipped).cmp(&(other.at, other.skipped.is_none(), other.skipped))
+    }
+}
+
+impl PartialOrd for Moment {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Field {
