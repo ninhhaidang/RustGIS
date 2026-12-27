@@ -1163,26 +1163,30 @@ fn with_vertical_system(
     if contributing.iter().filter_map(|read| read.ds).all(|ds| ds.crs_block.is_none()) {
         return Ok(r);
     }
-    let mut read: Vec<Option<&CrsBlock>> = Vec::new();
+    let mut read: Vec<(Option<&CrsBlock>, rustgis_data::raster::Crs)> = Vec::new();
     for layer in &contributing {
         if let Some(ds) = layer.ds
             && inputs.read_heights(layer)?
-            && !read.contains(&ds.crs_block.as_ref())
         {
-            read.push(ds.crs_block.as_ref());
+            let entry = (ds.crs_block.as_ref(), ds.held_in);
+            let datumless_ellipsoidal = entry.0.is_some_and(CrsBlock::is_ellipsoidal) && entry.1.geographic_code().is_none();
+            if datumless_ellipsoidal || !read.contains(&entry) {
+                read.push(entry);
+            }
         }
     }
     // Each with every other, so the layers' order doesn't matter: a definition without a code can be
     // the same as two others that aren't the same as each other.
-    let Some(first) = read.first().copied() else { return Ok(r) };
-    let same = read.iter().enumerate().all(|(i, a)| {
-        read.iter().skip(i + 1).all(|b| match (a, b) {
+    let Some((first, _)) = read.first().copied() else { return Ok(r) };
+    let same = read.iter().enumerate().all(|(i, &(a, held_a))| {
+        read.iter().skip(i + 1).all(|&(b, held_b)| match (a, b) {
+            (Some(a), Some(b)) if a.is_ellipsoidal() && b.is_ellipsoidal() => same_ellipsoid(held_a, held_b),
             (Some(a), Some(b)) => a.same_system(b),
             (a, b) => a.is_none() && b.is_none(),
         })
     });
     // With its code where any gives it.
-    let known = read.iter().flatten().find(|block| block.has_code()).copied().or(first);
+    let known = read.iter().filter_map(|(block, _)| *block).find(|block| block.has_code()).or(first);
     let block = if same { known.cloned() } else { Some(CrsBlock::unknown()) };
     let made: Vec<&mut Dataset> = match &mut r.output {
         Output::Layer(ds) | Output::Update { dataset: ds, .. } => vec![ds],
@@ -1203,7 +1207,7 @@ fn with_vertical_system(
         }
     }
     // (One this version can't use is lost too: the layer it came from keeps it.)
-    if recorded && !same && read.iter().flatten().any(|block| **block != CrsBlock::unknown()) {
+    if recorded && !same && read.iter().filter_map(|(block, _)| *block).any(|block| *block != CrsBlock::unknown()) {
         r.losses.push(rustgis_data::loss::LossMessage {
             code: rustgis_data::loss::LossCode::DroppedVerticalCrs,
             text: format!(
@@ -1213,6 +1217,13 @@ fn with_vertical_system(
         });
     }
     Ok(r)
+}
+
+/// Whether two coordinate systems share one ellipsoid: one geographic datum by EPSG code. A system
+/// with none (an engineering drawing, a definition without a datum) has no known ellipsoid, so it
+/// is the same as no other.
+fn same_ellipsoid(a: rustgis_data::raster::Crs, b: rustgis_data::raster::Crs) -> bool {
+    a.geographic_code().is_some_and(|code| b.geographic_code() == Some(code))
 }
 
 /// Whether any of `rows` of `ds` (`None` for all) has a height at a vertex, not only the lack of one

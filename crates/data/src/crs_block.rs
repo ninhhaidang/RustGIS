@@ -1,7 +1,7 @@
 //! A dataset's coordinate system block (`crs_block`, #1853 piece 7): what a dataset's
 //! coordinate system says beyond the horizontal one it holds its geometry in
-//! ([`crate::Dataset::held_in`]). It records the vertical system its heights are in, or that it
-//! has heights in a vertical system the file didn't give.
+//! ([`crate::Dataset::held_in`]). It records the vertical system its heights are in, that they are
+//! above the ellipsoid, or that it has heights in a vertical system the file didn't give.
 //!
 //! The horizontal system is never written here, so the block can't contradict `held_in`: a
 //! compound system (`EPSG:25832+5783`) is `held_in` with this block's vertical part. The vertical
@@ -26,7 +26,8 @@ impl Serialize for CrsBlock {
         use serde::ser::SerializeStruct;
         let mut st = s.serialize_struct("SavedCrsBlock", 1)?;
         match &self.0.vertical {
-            Vertical::Unknown => st.serialize_field("vertical", &UnknownWord::Unknown)?,
+            Vertical::Unknown => st.serialize_field("vertical", &VerticalWord::Unknown)?,
+            Vertical::Ellipsoidal => st.serialize_field("vertical", &VerticalWord::Ellipsoidal)?,
             Vertical::System(map) => st.serialize_field("vertical", map)?,
             Vertical::Unusable(saved) => st.serialize_field("vertical", saved)?,
         }
@@ -60,10 +61,12 @@ struct Inner {
 enum Vertical {
     /// The dataset has heights, in a vertical system the file didn't give.
     Unknown,
+    /// The heights are above the ellipsoid of the dataset's own datum.
+    Ellipsoidal,
     /// A PROJJSON `VerticalCRS`, kept as it was read.
     System(serde_json::Map<String, serde_json::Value>),
     /// A vertical system this version can't use (from a newer RustGIS, a hand edit), or a word
-    /// other than `unknown`: taken as unknown, and saved again as it was read.
+    /// other than `unknown` and `ellipsoidal`: taken as unknown, and saved again as it was read.
     Unusable(SavedVertical),
 }
 
@@ -82,6 +85,17 @@ impl CrsBlock {
     /// Heights in a vertical system the file didn't give.
     pub fn unknown() -> Self {
         Self::of(Vertical::Unknown, false)
+    }
+
+    /// Heights above the ellipsoid of the dataset's own datum, as GPS gives them: they have no
+    /// vertical system of their own.
+    pub fn ellipsoidal() -> Self {
+        Self::of(Vertical::Ellipsoidal, false)
+    }
+
+    /// Whether its heights are above the ellipsoid ([`CrsBlock::ellipsoidal`]).
+    pub fn is_ellipsoidal(&self) -> bool {
+        self.0.vertical == Vertical::Ellipsoidal
     }
 
     /// Heights in the vertical system `projjson` gives: a PROJJSON `VerticalCRS` terrio-crs reads,
@@ -153,14 +167,14 @@ impl CrsBlock {
     pub fn name(&self) -> Option<&str> {
         match &self.0.vertical {
             Vertical::System(map) => map.get("name").and_then(serde_json::Value::as_str),
-            Vertical::Unknown | Vertical::Unusable(_) => None,
+            Vertical::Unknown | Vertical::Ellipsoidal | Vertical::Unusable(_) => None,
         }
     }
 
     /// Whether the dataset has heights in a vertical system the file didn't give, or one this
     /// version can't use.
     pub fn is_unknown(&self) -> bool {
-        !matches!(self.0.vertical, Vertical::System(_))
+        matches!(self.0.vertical, Vertical::Unknown | Vertical::Unusable(_))
     }
 
     /// Whether it gives its vertical system's code, which tells it from another of the same definition.
@@ -168,9 +182,10 @@ impl CrsBlock {
         matches!(&self.0.vertical, Vertical::System(map) if code(map).is_some())
     }
 
-    /// Whether the two give the same vertical system: both unknown, one this version can't use saved
-    /// alike in both, or known by one code (`EPSG:5703`) however each file's program wrote it out, or,
-    /// when one gives no code, by one definition.
+    /// Whether the two give the same vertical system: both unknown, both above the ellipsoid (of one
+    /// datum only when the two datasets are held in one: compare `held_in` too), one this version
+    /// can't use saved alike in both, or known by one code (`EPSG:5703`) however each file's program
+    /// wrote it out, or, when one gives no code, by one definition.
     pub fn same_system(&self, other: &Self) -> bool {
         let (Vertical::System(a), Vertical::System(b)) = (&self.0.vertical, &other.0.vertical) else {
             return self == other;
@@ -194,7 +209,7 @@ impl CrsBlock {
     pub fn projjson(&self) -> Option<String> {
         match &self.0.vertical {
             Vertical::System(map) => serde_json::to_string(map).ok(),
-            Vertical::Unknown | Vertical::Unusable(_) => None,
+            Vertical::Unknown | Vertical::Ellipsoidal | Vertical::Unusable(_) => None,
         }
     }
 
@@ -254,7 +269,7 @@ struct SavedCrsBlock {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 enum SavedVertical {
-    Unknown(UnknownWord),
+    Known(VerticalWord),
     /// A PROJJSON `VerticalCRS` (PROJJSON v0.7).
     System(serde_json::Map<String, serde_json::Value>),
     /// A word a later release may give, kept as it is.
@@ -264,9 +279,11 @@ enum SavedVertical {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
-enum UnknownWord {
+enum VerticalWord {
     /// Heights in a vertical system the file didn't give.
     Unknown,
+    /// Heights above the ellipsoid of the dataset's own datum.
+    Ellipsoidal,
 }
 
 impl From<SavedCrsBlock> for CrsBlock {
@@ -275,7 +292,8 @@ impl From<SavedCrsBlock> for CrsBlock {
     /// layer's copies), and marked [`CrsBlock::unread`] for the read to say.
     fn from(saved: SavedCrsBlock) -> Self {
         match saved.vertical {
-            SavedVertical::Unknown(UnknownWord::Unknown) => Self::unknown(),
+            SavedVertical::Known(VerticalWord::Unknown) => Self::unknown(),
+            SavedVertical::Known(VerticalWord::Ellipsoidal) => Self::ellipsoidal(),
             SavedVertical::System(map) => {
                 let text = serde_json::to_string(&map).ok().filter(|text| text.len() <= MAX_PROJJSON_BYTES);
                 if text.is_some_and(|text| check(&map, &text).is_ok()) {
@@ -406,7 +424,7 @@ mod tests {
     fn a_read_again_gives_its_own_vertical_system() {
         let (nap, navd88) = (CrsBlock::of_epsg(5709), CrsBlock::of_epsg(5703));
         assert!(nap.is_some() && navd88.is_some());
-        let newer: CrsBlock = serde_json::from_value(serde_json::json!({"vertical": "ellipsoidal"})).unwrap();
+        let newer: CrsBlock = serde_json::from_value(serde_json::json!({"vertical": "newer"})).unwrap();
         for read in [navd88.clone(), Some(CrsBlock::unknown()), None] {
             assert_eq!(CrsBlock::read_again(nap.as_ref(), read.clone()), read);
             assert_eq!(CrsBlock::read_again(None, read.clone()), read);
@@ -424,6 +442,19 @@ mod tests {
         let back: CrsBlock = serde_json::from_value(saved).unwrap();
         assert!(back.is_unknown() && !back.unread());
         assert_eq!(back.projjson(), None);
+    }
+
+    /// Heights above the ellipsoid are a word of their own, neither unknown nor a vertical system.
+    #[test]
+    fn heights_above_the_ellipsoid_are_saved_as_a_word() {
+        let block = CrsBlock::ellipsoidal();
+        let saved = serde_json::to_value(&block).unwrap();
+        assert_eq!(saved, serde_json::json!({"vertical": "ellipsoidal"}));
+        let back: CrsBlock = serde_json::from_value(saved).unwrap();
+        assert!(back == block && back.is_ellipsoidal() && !back.is_unknown() && !back.unread());
+        assert_eq!((back.name(), back.projjson(), back.vertical_axis()), (None, None, None));
+        assert!(back.same_system(&block) && !back.same_system(&CrsBlock::unknown()));
+        assert!(!CrsBlock::unknown().is_ellipsoidal() && !CrsBlock::of_epsg(5709).unwrap().is_ellipsoidal());
     }
 
     #[test]

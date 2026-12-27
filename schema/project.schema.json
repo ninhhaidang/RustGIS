@@ -899,7 +899,7 @@
     "SavedVertical": {
       "anyOf": [
         {
-          "$ref": "#/$defs/UnknownWord"
+          "$ref": "#/$defs/VerticalWord"
         },
         {
           "additionalProperties": true,
@@ -1093,15 +1093,6 @@
       ],
       "type": "object"
     },
-    "UnknownWord": {
-      "oneOf": [
-        {
-          "const": "unknown",
-          "description": "Heights in a vertical system the file didn't give.",
-          "type": "string"
-        }
-      ]
-    },
     "Value": {
       "oneOf": [
         {
@@ -1185,6 +1176,20 @@
             "DateTime"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "VerticalWord": {
+      "oneOf": [
+        {
+          "const": "unknown",
+          "description": "Heights in a vertical system the file didn't give.",
+          "type": "string"
+        },
+        {
+          "const": "ellipsoidal",
+          "description": "Heights above the ellipsoid of the dataset's own datum.",
+          "type": "string"
         }
       ]
     }

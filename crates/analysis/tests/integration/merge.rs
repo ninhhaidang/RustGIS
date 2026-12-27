@@ -211,4 +211,24 @@ fn merged_heights_are_in_the_vertical_system_the_layers_agree_on() {
     for order in [["X", "Y"], ["Y", "X"]] {
         assert_eq!(block_of(&layers, "merge", json!({"inputs": order})), coded(5703), "{order:?}");
     }
+    // Ellipsoidal heights agree only when both layers are on the same datum.
+    let ellipsoidal = Some(CrsBlock::ellipsoidal());
+    let merge_ellipsoidal = |held_a: rustgis_data::raster::Crs, held_b: rustgis_data::raster::Crs| {
+        let mut a = tall("A", &ellipsoidal, Some(5.0));
+        a.held_in = held_a;
+        let mut b = tall("B", &ellipsoidal, Some(7.0));
+        b.held_in = held_b;
+        let layers = Layers { data: HashMap::from([("A".into(), a), ("B".into(), b)]), ..Default::default() };
+        let r = rustgis_analysis::run("merge", &layers, &json!({"inputs": ["A", "B"]})).unwrap();
+        let said: Vec<_> = r.losses.iter().map(|l| l.code).collect();
+        let Output::Layer(ds) = r.output else { panic!("expected a layer") };
+        (ds.crs_block, said)
+    };
+    use rustgis_data::raster::Crs;
+    assert_eq!(merge_ellipsoidal(Crs::LonLat, Crs::Epsg(32632)), (ellipsoidal.clone(), vec![]));
+    assert_eq!(merge_ellipsoidal(Crs::Epsg(25832), Crs::Epsg(25832)), (ellipsoidal.clone(), vec![]));
+    assert_eq!(merge_ellipsoidal(Crs::LonLat, Crs::Epsg(25832)), (unknown.clone(), lost.clone()));
+    assert_eq!(merge_ellipsoidal(Crs::Epsg(32632), Crs::Epsg(25832)), (unknown.clone(), lost.clone()));
+    assert_eq!(merge_ellipsoidal(Crs::Engineering, Crs::LonLat), (unknown.clone(), lost.clone()));
+    assert_eq!(merge_ellipsoidal(Crs::Engineering, Crs::Engineering), (unknown, lost));
 }

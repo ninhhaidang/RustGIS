@@ -953,11 +953,13 @@ streamed source, is saved as before and requires nothing (#2032 C2d).
 
 A layer or table may also record the vertical coordinate system of its heights in a block beside
 `held_in` (`crs_block`, `Dataset::crs_block`, #1853 piece 7): `{"vertical": {…}}` with a PROJJSON
-`VerticalCRS`, or `{"vertical": "unknown"}` when it has heights in a system the file didn't give.
+`VerticalCRS`, `{"vertical": "unknown"}` when it has heights in a system the file didn't give, or
+`{"vertical": "ellipsoidal"}` for heights above the ellipsoid of the layer's own datum, which a
+release from before that word takes as unknown and keeps.
 Its horizontal system is `held_in`, so the two can't disagree. The block is recorded, not applied:
 converting the layer into another system leaves it as it is. Projects, map files and layer files
 with one require `crs-block`, a window onto a streamed source too. A vertical system this version
-can't use, or a word other than `unknown`, is taken as unknown, said once as the file is read
+can't use, or any other word, is taken as unknown, said once as the file is read
 (`assumed.vertical-crs`), and saved again unchanged. Reading a file with heights records it
 (`Dataset::record_vertical`), and exports to GeoPackage, FlatGeobuf and GeoParquet write it into the
 file's own system (`file_crs`). A coordinate epoch is left for a capability of its own.

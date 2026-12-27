@@ -657,6 +657,24 @@ impl Crs {
         }
     }
 
+    /// The EPSG code of the 2D geographic coordinate system this system's datum belongs to
+    /// (`4326` for WGS 84 and its UTM zones, `4258` for ETRS89), or `None` when none is known.
+    pub fn geographic_code(self) -> Option<u32> {
+        match self {
+            Crs::LonLat | Crs::WebMercator => Some(4326),
+            Crs::Epsg(c) => terrio_crs::SpatialRef::from_epsg(u32::from(c)).ok()?.geographic_code(),
+            Crs::Custom(_) => {
+                let d = self.custom_def()?;
+                let sr = match &d.wkt {
+                    Some(w) => super::wkt::spatial_ref_of_wkt(w),
+                    None => terrio_crs::SpatialRef::from_proj4(&format!("{} +type=crs", d.proj4)).ok()?,
+                };
+                sr.geographic_code()
+            }
+            Crs::Engineering => None,
+        }
+    }
+
     /// Text [`Crs::parse`] reads back as this system: `EPSG:32645`, `ENGINEERING`, or a custom
     /// one's definition.
     pub fn code(self) -> String {
