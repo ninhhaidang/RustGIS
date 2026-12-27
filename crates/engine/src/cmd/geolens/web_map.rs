@@ -1178,13 +1178,27 @@ impl Record {
     /// Marks the items as sent, whichever project they are in: their keys say they are the ones.
     /// None when the map's item is gone. When a newer map publish has already landed (`stale`),
     /// sent dataset keys are still preserved without overwriting newer map metadata or `shown`.
-    fn mark<'a>(&self, s: &'a mut Session, stale: bool) -> Option<&'a mut SharedItem> {
+    /// What a newer publish sent keeps its record too, whether or not that one wrote the map. Its
+    /// publisher stays as well, unless this one `wrote` the map from another project: the map's
+    /// publisher is who an update is confirmed against.
+    fn mark<'a>(&self, s: &'a mut Session, stale: bool, wrote: bool) -> Option<&'a mut SharedItem> {
+        // The empty dataset key is the publish itself, which may have sent no dataset at all.
+        let newest = s.geolens_datasets_published.entry((self.key.clone(), String::new())).or_insert(self.seq);
+        let publisher_stale = stale || *newest > self.seq;
+        *newest = self.seq.max(*newest);
+        let mut newer = Vec::new();
         for d in &self.datasets {
+            let at = (self.key.clone(), d.key.clone());
+            if s.geolens_datasets_published.get(&at).is_some_and(|&n| n > self.seq) {
+                newer.push(d.key.as_str());
+                continue;
+            }
+            s.geolens_datasets_published.insert(at, self.seq);
             mark_dataset_sent(s, &self.server, &d.key, &self.project, &self.connection, |i| d.mark_layer(i));
         }
         let item = sent_item(s, self.id, MAP_KIND, &self.server, &self.key)?;
         let r = item.remote.as_mut()?;
-        if !stale {
+        if !publisher_stale || (wrote && !stale && r.project != self.project) {
             // A partial publish from a copy can leave some datasets with their previous publisher.
             if r.project != self.project {
                 for d in r.datasets.iter_mut().filter(|d| d.sent && !d.key.is_empty() && d.project.is_empty()) {
@@ -1204,12 +1218,12 @@ impl Record {
             }
             if let Some(d) = r.datasets.get_mut(at) {
                 d.sent = true;
-                if stale {
+                if stale || newer.contains(&taken.key.as_str()) {
                     if d.id.is_none() {
                         d.id.clone_from(&taken.dataset);
                     }
                 } else {
-                    d.project.clear();
+                    d.project = if r.project == self.project { String::new() } else { self.project.clone() };
                     d.id = taken.id_after(d.id.take());
                     d.layer.clone_from(&taken.layer);
                 }
@@ -1252,7 +1266,7 @@ impl Record {
                 said(s, &mut Value::Null)?;
             }
             let stale = s.geolens_map_published.get(&self.key).is_some_and(|&n| n > self.seq);
-            if self.mark(s, stale).is_none() {
+            if self.mark(s, stale, false).is_none() {
                 self.say_missing(s);
             }
             Err(why)
@@ -1943,10 +1957,16 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             let stale = s.geolens_map_published.get(&record.key).is_some_and(|&n| n > record.seq);
             if !stale {
                 s.geolens_map_published.insert(record.key.clone(), record.seq);
-                s.geolens_map_published
-                    .retain(|k, _| s.project.shared.iter().any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == *k)));
+                // An item Undo took out can come back, so its records stay.
+                let kept = |key: &str| {
+                    let mut items = s.project.shared.iter().chain(&s.project.removed_shared);
+                    items.any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == key))
+                };
+                s.geolens_map_published.retain(|k, _| kept(k));
+                // By the items, not the maps written: a map only stopped publishes reached has none.
+                s.geolens_datasets_published.retain(|(map, _), _| kept(map));
             }
-            match record.mark(s, stale) {
+            match record.mark(s, stale, true) {
                 Some(i) if !stale => {
                     if let Some(r) = i.remote.as_mut() {
                         r.dataset_id = if created { map_id.clone() } else { map_id.clone().or(r.dataset_id.take()) };
