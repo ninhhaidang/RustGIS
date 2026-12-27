@@ -1013,6 +1013,47 @@ fn user_deleted_row_with_heights_is_not_counted_as_trigger_removed() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A layer made from selected features has their heights and measures, row for row in the order they
+/// were selected, whether ascending (shared parts) or out of order (row-by-row copy), and from a
+/// streamed layer's view rows as well.
+#[test]
+fn a_layer_made_from_a_selection_keeps_heights_and_measures() {
+    let mut s = session();
+    let of = |ds: &Dataset| ds.features.rows().map(|r| (r.geometry().cloned(), r.zm().cloned())).collect::<Vec<_>>();
+    let all = of(&s.map().layers[0].dataset);
+    // `feature_heights.rgis` holds one feature with Z and M, one with neither, and one with Z alone.
+    assert_eq!(all.iter().filter(|(_, zm)| zm.as_ref().is_some_and(|zm| zm.z().is_some() && zm.m().is_some())).count(), 1);
+    assert_eq!(all.iter().filter(|(_, zm)| zm.as_ref().is_some_and(|zm| zm.z().is_some() && zm.m().is_none())).count(), 1);
+    assert_eq!(all.iter().filter(|(_, zm)| zm.is_none()).count(), 1);
+    let id = s.map().layers[0].id;
+    for order in [(0..all.len()).collect::<Vec<_>>(), (0..all.len()).rev().collect::<Vec<_>>()] {
+        s.map_mut().layer_mut(id).unwrap().selection = order.clone();
+        let made = s.run("select.layerFromSelection", &json!({"layer": id})).unwrap()["layer"].as_u64().unwrap() as u32;
+        let made = &s.map().layer(made).unwrap().dataset;
+        let expected: Vec<_> = order.iter().map(|&i| all[i].clone()).collect();
+        assert_eq!(of(made), expected);
+        assert_eq!(made.features.rows().map(|r| r.id()).collect::<Vec<_>>(), (1..=made.features.len() as u64).collect::<Vec<_>>());
+    }
+    // From rows loaded for the view of a streamed GeoPackage layer as well.
+    let dir = dir("selection-streamed");
+    s.active_layer = Some(id);
+    let path = dir.join("wells.gpkg").to_string_lossy().into_owned();
+    s.run("share.exportLayer", &json!({"path": path})).unwrap();
+    let (_, said) = run(&mut s, "layer.addData", &json!({"path": path, "stream": true}));
+    assert!(said.is_empty(), "{said:?}");
+    let streamed_id = s.map().layers.iter().max_by_key(|l| l.id).unwrap().id;
+    assert!(s.map().layer(streamed_id).unwrap().is_streamed());
+    s.map_mut().sync_sources(&rustgis_geom::Extent::new(-180.0, -90.0, 180.0, 90.0), 1000.0, true);
+    let streamed_all = of(&s.map().layer(streamed_id).unwrap().dataset);
+    assert_eq!(streamed_all, all);
+    s.map_mut().layer_mut(streamed_id).unwrap().selection = (0..all.len()).rev().collect();
+    let made = s.run("select.layerFromSelection", &json!({"layer": streamed_id})).unwrap()["layer"].as_u64().unwrap() as u32;
+    let made = &s.map().layer(made).unwrap().dataset;
+    assert_eq!(of(made), all.into_iter().rev().collect::<Vec<_>>());
+    assert_eq!(made.features.rows().map(|r| r.id()).collect::<Vec<_>>(), (1..=made.features.len() as u64).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Exported to a GeoPackage and added again, whole or in place, the features have what they had; a
 /// GeoJSON file made from the layer read in place says the measures it leaves out, as one made from
 /// the rows does.
