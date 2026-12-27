@@ -3446,13 +3446,14 @@ pub(crate) fn scaled_ignored(s: &mut Session, p: &Value, why: &'static str) {
 /// Says `"scaled"` was ignored after reading a GeoPackage: a `2d-gridded-coverage`'s scale and
 /// offset are always applied (so `"scaled": false` is ignored), a `tiles` image pyramid has raster
 /// bands without scale or offset (so `"scaled"` has no effect and nothing is lost), and a
-/// GeoPackage that gave only feature layers has no raster bands to scale.
-fn gpkg_scaled_ignored(s: &mut Session, p: &Value, added_raster: bool, added_coverage: bool) {
+/// GeoPackage with no raster table to add has no raster bands to scale. Raster tables that could
+/// not be read have their own notice.
+fn gpkg_scaled_ignored(s: &mut Session, p: &Value, has_rasters: bool, added_coverage: bool) {
     if added_coverage {
         if !scaled(p) {
             scaled_ignored(s, p, SCALED_GPKG);
         }
-    } else if !added_raster {
+    } else if !has_rasters {
         scaled_ignored(s, p, SCALED_NO_BANDS);
     }
 }
@@ -6899,9 +6900,8 @@ fn add_source_prepared(
         tables_added += 1;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let (added_raster, added_coverage) = if has_rasters {
+    let added_coverage = if has_rasters {
         let mut raster_failures: Vec<String> = Vec::new();
-        let mut added_raster = false;
         let mut added_coverage = false;
         let mut add_one_raster = |s: &mut Session,
                                   table_name: String,
@@ -6934,7 +6934,6 @@ fn add_source_prepared(
                         moved |= s.project.active_map != before;
                     }
                     tables_added += 1;
-                    added_raster = true;
                     if data_type == RasterDataType::GriddedCoverage {
                         added_coverage = true;
                     }
@@ -6972,14 +6971,14 @@ fn add_source_prepared(
             s.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedFeature, format!("{label}: {reason}")));
         }
         gpkg_raster_crs_ignored(s, p, &label);
-        (added_raster, added_coverage)
+        added_coverage
     } else {
-        (false, false)
+        false
     };
     #[cfg(target_arch = "wasm32")]
-    let (added_raster, added_coverage) = (false, false);
+    let added_coverage = false;
     if is_gpkg {
-        gpkg_scaled_ignored(s, p, added_raster, added_coverage);
+        gpkg_scaled_ignored(s, p, has_rasters, added_coverage);
     }
     // A local engineering drawing's tables and the others land on maps of their own (#1971): the
     // ids are each map's, so those on the map in view are the layers, the rest named by map.

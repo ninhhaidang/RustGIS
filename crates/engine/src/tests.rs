@@ -24182,6 +24182,26 @@ fn geopackage_scaled_notice_depends_on_raster_or_vector_layers() {
     s.run("layer.addData", &json!({"path": tiles_and_coverage_gpkg, "layer": "r_scaled", "scaled": false, "qgisStyle": false})).unwrap();
     let said = scaled_notices(&s, mark);
     assert!(said.len() == 1 && said[0].text == SCALED_GPKG, "{said:?}");
+
+    // 7. A raster table that can't be read: its own notice says so, and nothing says the file has
+    // no raster bands.
+    let unreadable_gpkg = dir.join("unreadable.gpkg");
+    writer.run("share.exportLayer", &json!({"layer": "Cities", "path": unreadable_gpkg, "tableName": "cities"})).unwrap();
+    rusqlite::Connection::open(&unreadable_gpkg)
+        .unwrap()
+        .execute_batch("INSERT INTO gpkg_contents (table_name, data_type) VALUES ('broken', 'tiles');")
+        .unwrap();
+    let unreadable_b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&unreadable_gpkg).unwrap());
+    for (command, params) in [
+        ("layer.addData", json!({"path": unreadable_gpkg, "scaled": false, "qgisStyle": false})),
+        ("layer.addDataBytes", json!({"fileName": "unreadable.gpkg", "data": unreadable_b64, "scaled": true})),
+    ] {
+        let mark = s.notice_mark();
+        s.run(command, &params).unwrap();
+        assert!(s.notices_since(mark).iter().any(|n| n.text.contains("1 raster table(s) not added: 'broken'")), "{command}");
+        let said = scaled_notices(&s, mark);
+        assert!(said.is_empty(), "{command}: {said:?}");
+    }
 }
 
 fn area_review_fixture() -> (Session, u32) {
