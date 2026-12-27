@@ -257,8 +257,11 @@ fn a_zips_own_notices_reach_the_layer_picked() {
     let kml = br##"<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark><GroundOverlay><name>o</name><Icon><href>p.png</href></Icon><LatLonBox><north>1</north><south>0</south><east>1</east><west>0</west></LatLonBox></GroundOverlay></Document></kml>"##;
     // Its first layer from another member, then from the same member as the layer picked.
     let two = br##"<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark><Placemark><LineString><coordinates>0,0 1,1</coordinates></LineString></Placemark><GroundOverlay><name>o</name><Icon><href>p.png</href></Icon><LatLonBox><north>1</north><south>0</south><east>1</east><west>0</west></LatLonBox></GroundOverlay></Document></kml>"##;
-    let cases: [(&[(&str, &[u8])], &str, &str); 2] =
-        [(&[("a.csv", b"id,x,y\n1,1,2\n"), ("b.kml", kml)], "b", "b.kml (1)"), (&[("a.kml", two)], "lines", "a.kml (1)")];
+    let cases: [(&[(&str, &[u8])], &str, &str); 3] = [
+        (&[("a.csv", b"id,x,y\n1,1,2\n"), ("b.kml", kml)], "b", "b.kml (1)"),
+        (&[("a.kml", two)], "lines", "a.kml (1)"),
+        (&[("a.kml", two)], "points", "a.kml (1)"),
+    ];
     for (i, (members, pick, named)) in cases.into_iter().enumerate() {
         let entries: Vec<(String, Vec<u8>)> = members.iter().map(|(n, b)| (n.to_string(), b.to_vec())).collect();
         let path = dir.join(format!("trip{i}.zip"));
@@ -275,6 +278,128 @@ fn a_zips_own_notices_reach_the_layer_picked() {
             // Said once, whichever layer is picked.
             let overlays: Vec<&String> = said.iter().filter(|n| n.contains("1 ground overlay (picture) isn't drawn")).collect();
             assert!(overlays.len() == 1 && overlays[0].contains(named), "{i} {layer:?}: {said:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The losses a file's layers had and the file's own, as [`a_layer_picked_says_its_own_losses`]
+/// expects them: the layer picked (`None` for all) and what is said, each in part.
+type SaidByPick = [(Option<&'static str>, &'static [&'static str])];
+
+/// A layer picked from a GPX, KML or GeoRSS file says what it lost itself and what the file lost
+/// that no layer holds, and nothing the other layers lost: by its path, in a zip, as bytes and
+/// as text (#5639). All the layers together say what they always did.
+#[test]
+fn a_layer_picked_says_its_own_losses() {
+    let gpx = r#"<gpx><wpt lat="1" lon="2"><link href="x"/></wpt><wpt lat="x" lon="2"/>
+<rte><hdop>1</hdop><rtept lat="1" lon="2"/><rtept lat="3" lon="4"/><rtept lat="bad" lon="4"/></rte>
+<trk><src>gps</src><trkseg><trkpt lat="1" lon="2"><extensions><hr>90</hr></extensions></trkpt><trkpt lat="3" lon="4"/></trkseg><trkseg><trkpt lat="5" lon="6"/></trkseg></trk></gpx>"#;
+    let kml = r#"<kml><Document><Placemark><TimeStamp><when>2026</when></TimeStamp><Point><coordinates>1,2 3,4</coordinates></Point></Placemark>
+<Placemark><MultiGeometry><LineString><coordinates>0,0 1,1</coordinates></LineString><LineString><coordinates>5,5</coordinates></LineString></MultiGeometry><Snippet>s</Snippet></Placemark>
+<Placemark><Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 1,0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+<NetworkLink><Link><href>more.kml</href></Link></NetworkLink></Document></kml>"#;
+    let rss = r#"<rss xmlns:georss="http://www.georss.org/georss"><channel>
+<item><title>a</title><georss:point>1 2</georss:point><georss:elev>9</georss:elev></item>
+<item><title>b</title><georss:line>1 2 3 4</georss:line><georss:radius>5</georss:radius></item>
+<item><title>c</title><georss:line>1 2</georss:line></item>
+<item><title>d</title></item></channel></rss>"#;
+    let cases: [(&str, &str, &SaidByPick); 3] = [
+        (
+            "a.gpx",
+            gpx,
+            &[
+                (
+                    None,
+                    &[
+                        "1 GPX track segment",
+                        "1 GPX route point",
+                        "left out: hdop on 1 route, src on 1 track, extensions on 1 track point, link on 1 waypoint",
+                        "1 point, route or track without",
+                    ],
+                ),
+                (Some("waypoints"), &["left out: link on 1 waypoint", "1 point, route or track without"]),
+                (Some("routes"), &["1 GPX route point", "left out: hdop on 1 route"]),
+                (Some("tracks"), &["1 GPX track segment", "left out: src on 1 track"]),
+                (Some("a track points"), &["left out: extensions on 1 track point"]),
+            ],
+        ),
+        (
+            "a.kml",
+            kml,
+            &[
+                (
+                    None,
+                    &[
+                        "1 KML line part",
+                        "1 excess KML Point coordinate tuple",
+                        "left out: Snippet on 1 placemark, TimeStamp on 1 placemark",
+                        "1 link to another KML file",
+                        "1 placemarks without a geometry",
+                    ],
+                ),
+                (
+                    Some("points"),
+                    &[
+                        "1 excess KML Point coordinate tuple",
+                        "left out: TimeStamp on 1 placemark",
+                        "1 link to another KML file",
+                        // The polygon left out is in no layer: the file gives none of polygons.
+                        "1 placemarks without a geometry",
+                    ],
+                ),
+                (
+                    Some("lines"),
+                    &[
+                        "1 KML line part",
+                        "left out: Snippet on 1 placemark",
+                        "1 link to another KML file",
+                        "1 placemarks without a geometry",
+                    ],
+                ),
+            ],
+        ),
+        (
+            "a.georss",
+            rss,
+            &[
+                (None, &["1 items had places", "1 items have no place", "left out: elev on 1 item, radius on 1 item"]),
+                (Some("points"), &["1 items have no place", "left out: elev on 1 item"]),
+                (Some("lines"), &["1 items had places", "1 items have no place", "left out: radius on 1 item"]),
+            ],
+        ),
+    ];
+    let dir = std::env::temp_dir().join(format!("rustgis-read-routes-own-losses-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text, picks) in cases {
+        let path = dir.join(file);
+        std::fs::write(&path, text).unwrap();
+        let zip = dir.join(format!("{file}.zip"));
+        std::fs::write(&zip, rustgis_engine::data::zip::write(&[(file.to_string(), text.as_bytes().to_vec())]).unwrap()).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(text);
+        for (pick, want) in picks {
+            for (command, mut p) in [
+                ("layer.addData", json!({"path": path})),
+                ("layer.addData", json!({"path": zip})),
+                ("layer.addDataBytes", json!({"fileName": file, "data": data})),
+                ("layer.addDataText", json!({"fileName": file, "text": text})),
+            ] {
+                if let Some(l) = pick {
+                    p["layer"] = json!(l);
+                }
+                let mut s = Session::new(Project::default());
+                let mark = s.notice_mark();
+                s.run(command, &p).unwrap();
+                let said: Vec<String> = s.notices_since(mark).iter().filter(|n| n.loss().is_some()).map(|n| n.text.clone()).collect();
+                // A list of details is compared to its end, as it may not go on with another layer's,
+                // and any other notice from its start, where its count is.
+                let says = |n: &str, w: &str| {
+                    if w.starts_with("left out: ") { n.ends_with(w) } else { n.strip_prefix("a: ").unwrap_or(n).starts_with(w) }
+                };
+                let as_wanted = said.len() == want.len() && want.iter().all(|w| said.iter().any(|n| says(n, w)));
+                assert!(as_wanted, "{command} {} {pick:?}: {said:#?}", p["path"]);
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

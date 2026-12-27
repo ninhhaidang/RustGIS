@@ -1509,6 +1509,10 @@ pub struct ReadReport {
     /// What a read that gives each geometry type its own layer moved out of the dataset: a dataset
     /// for each other type ([`source::split::materialize`]). Empty for any other read.
     pub split: Vec<Dataset>,
+    /// What this layer says when it is taken without the file's others, for a reader that says the
+    /// losses of the whole file with its first layer (GPX, KML, GeoRSS): its own losses, and those
+    /// no layer the file gives holds. `None` when `messages` and `skipped` are that already.
+    pub alone: Option<Box<ReadReport>>,
 }
 
 /// An extrusion a reader suggests for a layer of polygons: heights from one field, on a base from

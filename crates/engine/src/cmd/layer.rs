@@ -3896,6 +3896,8 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
             let (full, reads) = read?;
             // City models and OSM keep the file-wide report on their first layer. A feature-service
             // PBF has only one layer, so this flag does not transfer any report for it.
+            // The browser sets it for every file but a zip: `add_picked` passes over a reader that
+            // tells each layer's losses apart, as the KML, GPX and GeoRSS ones do.
             #[cfg(not(target_arch = "wasm32"))]
             let whole = is_city_model_path(path) || path.to_ascii_lowercase().ends_with(".pbf");
             #[cfg(target_arch = "wasm32")]
@@ -4064,8 +4066,8 @@ fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _): KmlFile
             read
         })
         .collect();
-    // The first layer's notices are the document's: kept with a layer picked, as read whole.
-    add_picked(s, p, &full, reads, true, overlays, None)
+    // Each layer has what is said of it alone, as read whole: nothing to carry over.
+    add_picked(s, p, &full, reads, false, overlays, None)
 }
 
 /// Says a document's ground overlays aren't added: with a layer picked, or as they couldn't be read.
@@ -5329,8 +5331,7 @@ pub(crate) fn add_layers(
     if dxf {
         return add_reads(s, p, file_name, reads, overlays, zoom);
     }
-    // A KML's first layer holds what the document says too, kept with a later layer picked.
-    let whole = kml || rustgis_data::io::is_city_model(file_name, bytes) || rustgis_data::osm::looks_like_osm_pbf(bytes);
+    let whole = rustgis_data::io::is_city_model(file_name, bytes) || rustgis_data::osm::looks_like_osm_pbf(bytes);
     add_picked(s, p, file_name, reads, whole, overlays, zoom)
 }
 
@@ -5353,12 +5354,14 @@ fn add_picked(
         // A city model's first layer holds what the file as a whole says, after its own one
         // notice: that its heights were dropped (it has no other). OSM has no such height notice.
         // In a zip, a model is the one member that gives several layers, and it says so for its own layers only.
+        // A reader that tells each layer's losses apart (`alone`) needs nothing carried over.
         let same = |a: &rustgis_data::io::LayerRead, b: &rustgis_data::io::LayerRead| a.dataset.source == b.dataset.source;
         let file_wide: Vec<(Option<String>, rustgis_data::ReadReport)> = reads
             .iter()
             .enumerate()
             .filter(|(i, r)| {
                 !pick(&r.dataset.name)
+                    && r.report.alone.is_none()
                     && !reads.iter().take(*i).any(|o| same(o, r))
                     && (whole || (lower.ends_with(".zip") && reads.iter().skip(i + 1).any(|o| same(o, r))))
             })
@@ -5390,6 +5393,17 @@ fn add_picked(
         reads.retain(|r| pick(&r.dataset.name));
         if reads.is_empty() {
             return Err(format!("{file_name}: no layer '{want}' (layers: {})", names.join(", ")));
+        }
+        for kept in &mut reads {
+            // The first layer's report has the whole file's losses: say only the picked one's.
+            let Some(alone) = kept.report.alone.take() else { continue };
+            kept.report.skipped = alone.skipped;
+            let said = std::mem::replace(&mut kept.report.messages, alone.messages);
+            // On a zip's first layer, what the zip says of itself stays.
+            if lower.ends_with(".zip") {
+                let prefix = format!("{file_name}: ");
+                kept.report.messages.extend(said.iter().filter(|n| n.text.starts_with(&prefix)).cloned());
+            }
         }
         if let Some(kept) = reads.first_mut() {
             kept.report.messages.extend(zip_wide);

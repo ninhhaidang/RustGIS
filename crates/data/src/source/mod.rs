@@ -2122,6 +2122,7 @@ fn batch_report(src: &dyn FeatureSource, batch: Batch) -> ReadReport {
         extrusion: None,
         columns_lacking: None,
         split: Vec::new(),
+        alone: None,
     };
     let null_text = null_text_note(&info.fields, &null_text);
     let not_utf8 = not_utf8_note(&info.fields, &not_utf8, src.text_encoding());

@@ -257,7 +257,9 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
     let mut room = budget.saturating_sub(kept.get());
 
     let mut layers = Vec::new();
-    for (i, &k) in present.iter().enumerate() {
+    let mut given = Vec::new();
+    let mut heights = Vec::new();
+    for &k in &present {
         let (Some((kind, label)), Some(Some(builder)), Some(types)) = (KINDS.get(k), builders.get_mut(k).map(Option::take), typed.get(k))
         else {
             continue;
@@ -269,21 +271,17 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
         }
         let mut dataset = Dataset::new(title, *kind, fields);
         dataset.features = builder.finish();
-        let mut report = ReadReport::default();
-        if i == 0 {
-            reader.notes(&name, &renamed, has_ids, &mut report);
-        }
         let zm_rows = tally.zm.get(k).copied().unwrap_or_default();
-        if zm_rows > 0 {
+        heights.push((zm_rows > 0).then(|| {
             dataset.zm_dropped = true;
-            report.messages.push(crate::loss::Note::loss(
-                crate::loss::LossCode::DroppedZm,
-                format!("{}: {}", dataset.name, crate::zm_note(Some(zm_rows as u64))),
-            ));
-        }
+            let text = format!("{}: {}", dataset.name, crate::zm_note(Some(zm_rows as u64)));
+            crate::loss::Note::loss(crate::loss::LossCode::DroppedZm, text)
+        }));
         let styles = tally.used.get(k).into_iter().flatten().filter_map(|id| reader.styles.get(id).map(|s| (id.clone(), *s))).collect();
-        layers.push(Layer { dataset, report, styles });
+        layers.push(Layer { dataset, report: ReadReport::default(), styles });
+        given.extend(super::BITS.get(k));
     }
+    reader.say(&name, &renamed, has_ids, &given, &mut layers, heights);
     let overlays = if pictures { doc.pictures(scan.overlays, scan.all_overlays, &mut room)? } else { Ok((Vec::new(), 0, 0)) };
     doc.version.check(&doc.file, &file_name)?;
     Ok(FileRead { layers, overlays, room, _reserved: reserved, stamp: Stamp(doc.version) })
@@ -1087,6 +1085,8 @@ mod tests {
                     assert_eq!(a.dataset.zm_dropped, b.dataset.zm_dropped);
                     assert_eq!(a.report.messages, b.report.messages, "{}", a.dataset.name);
                     assert_eq!(a.report.skipped, b.report.skipped);
+                    let alone = |l: &Layer| l.report.alone.as_deref().map(|r| (r.messages.clone(), r.skipped));
+                    assert_eq!(alone(a), alone(b), "{}", a.dataset.name);
                     assert_eq!(a.styles, b.styles, "{}", a.dataset.name);
                 }
             }

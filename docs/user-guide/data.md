@@ -79,6 +79,10 @@ explanation; materialize these columns or select a feature table explicitly. A f
 attribute or tile tables is refused with the count. Selecting a feature table explicitly adds only
 that table.
 
+One layer of a GPX, KML, KMZ or GeoRSS file picked with `"layer"` brings the notices of what that
+layer lost, and of what no layer holds, such as a feed's items with no place. What the other layers
+lost isn't said.
+
 On the desktop, **Home › Add › Add Data › Add Folder…** connects a folder to the Browser; the web
 app does not offer folder connections.
 On the desktop, a file Add Data reads whole (a GeoTIFF or another raster, one GDAL converts, a
