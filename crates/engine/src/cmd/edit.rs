@@ -3,6 +3,7 @@
 
 use rustgis_data::error::ErrorCode;
 use rustgis_data::loss::LossCode;
+use rustgis_data::zone::{Unclear, Zone};
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Shape, Value, ValueRef};
 use serde_json::{Value as Json, json};
 
@@ -55,6 +56,11 @@ pub fn commands() -> Vec<C> {
         C::new("edit.fieldAlias", "Rename Column", "Attribute Table", field_alias).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "alias"?: string|null (the column's display name, at most 255 characters; the field keeps its name; empty, null or left out shows the name again)}"#),
+        C::new("edit.fieldTimeZone", "Set Time Zone", "Attribute Table", field_time_zone).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+            .scoped_read(crate::ScopedRead::Native)
+            .read_ahead("Set Time Zone", true, |s, p, _| Ok(time_zone_ahead(s, p).into()))
+            .when(need_layer_or_table)
+            .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (a date-time field; the exact name first; a name matching several fields only ignoring case is refused), "zone"?: string|null (the IANA time zone its date-times without one are in, such as "America/Chicago": read where they are compared with date-times that have one, on the time slider and when saved to PostGIS; the values stay as written; null, empty or left out takes them as UTC again)} → {field, zone, skipped (values clocks there skip, taken as the later moment), repeated (values they show twice, taken as the earlier one)}"#),
         C::new("edit.convertField", "Convert Field to Dates", "Attribute Table", convert_field).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .table_edit("Convert Field", convert_field)
             .when(need_layer_or_table)
@@ -232,7 +238,7 @@ pub(super) fn point_geometry(s: &Session, p: &Json) -> Result<(Option<u32>, rust
 
 /// What an edit command changes: a layer, or a standalone table (by its position among the
 /// project's tables).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Layer(u32),
     Table(usize),
@@ -1916,6 +1922,111 @@ fn field_alias(s: &mut Session, p: &Json) -> CmdResult {
     let field = data_mut(s, t)?.fields.get_mut(fi).ok_or("no such field")?;
     field.alias = alias.filter(|a| !a.is_empty() && *a != field.name).map(str::to_string);
     Ok(json!({"field": field.name, "alias": field.alias}))
+}
+
+/// The time zone this computer is set to, offered when one is set on a field and never read for a
+/// value: asked of the system once.
+pub fn system_time_zone() -> Option<Zone> {
+    static ZONE: std::sync::OnceLock<Option<Zone>> = std::sync::OnceLock::new();
+    *ZONE.get_or_init(|| iana_time_zone::get_timezone().ok().and_then(|name| Zone::find(&name)))
+}
+
+/// The clock times of a field counted for [`field_time_zone`] on a worker, and what they were
+/// counted from.
+struct ZoneCount {
+    /// The project ([`Session::opened`]) and the layer or table it was asked for: with none named,
+    /// another may be the active one by the time it lands.
+    of: (u64, Target),
+    rows: rustgis_data::Features,
+    column: usize,
+    zone: Option<Zone>,
+    unclear: Result<Unclear, String>,
+}
+
+/// What `edit.fieldTimeZone`'s parameters name: the data, its field and the zone.
+fn time_zone_target(s: &Session, p: &Json) -> Result<(Target, usize, Option<Zone>), String> {
+    let t = target(s, p)?;
+    let fi = field_of(s, t, ps(p, "field").ok_or("field is required")?)?;
+    let zone = match p.get("zone") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(z)) if z.trim().is_empty() => None,
+        Some(Json::String(z)) => Some(Zone::named(z)?),
+        Some(_) => return Err("zone is a time zone's name, such as America/Chicago, or null for none".into()),
+    };
+    let field = data(s, t)?.fields.get(fi).ok_or("no such field")?;
+    if field.ty != FieldType::DateTime {
+        let hint = if field.ty == FieldType::Text { ": convert it to date-times first (edit.convertField)" } else { "" };
+        return Err(format!("'{}' is a {} field, and only a date-time field has a time zone{hint}", field.name, field.ty.label()));
+    }
+    Ok((t, fi, zone))
+}
+
+const ZONE_COUNT: &str = "edit.fieldTimeZone";
+
+/// How many of column `fi`'s date-times without a zone aren't one moment in `zone`.
+fn count_unclear(rows: &rustgis_data::Features, fi: usize, zone: Zone) -> Result<Unclear, String> {
+    let mut unclear = Unclear::default();
+    rustgis_data::progress::begin(rows.len());
+    for r in 0..rows.len() {
+        rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
+        if let rustgis_data::ValueRef::DateTime(t) = rows.value(r, fi)
+            && t.offset().is_none()
+        {
+            unclear.count(zone.offset(t.micros()).1);
+        }
+    }
+    Ok(unclear)
+}
+
+/// Counts them on a worker, which has none to count when the zone is cleared. The rows are shared
+/// with the layer or table, not copied. A request that is wrong gives nothing: the command says why.
+fn time_zone_ahead(s: &Session, p: &Json) -> Option<super::reads::ReadWork> {
+    let (t, column, zone) = time_zone_target(s, p).ok()?;
+    let of = (s.opened, t);
+    let rows = data(s, t).ok()?.features.clone();
+    let retained = s.undo_memory.readers().retain(rows.pieces().collect());
+    Some(super::reads::ahead("Set Time Zone", ZONE_COUNT.into(), move || {
+        let _retained = retained;
+        let unclear = zone.map_or(Ok(Unclear::default()), |zone| count_unclear(&rows, column, zone));
+        ZoneCount { of, rows, column, zone, unclear }
+    }))
+}
+
+/// `edit.fieldTimeZone`: says which time zone a field's date-times without one are in. Only the
+/// field list changes: the values stay as written, and are read there where a moment is needed.
+/// Those that aren't one moment there are counted and said, on a worker in the desktop app. A
+/// layer read in place has only its features in view to count, and says so.
+fn field_time_zone(s: &mut Session, p: &Json) -> CmdResult {
+    let (t, fi, zone) = time_zone_target(s, p)?;
+    let ds = data(s, t)?;
+    let what = format!("{}: '{}'", rustgis_data::io::dbf_notice_name(&ds.name), ds.fields.get(fi).map_or("", |f| f.name.as_str()));
+    let in_view = ds.windowed.then_some(ds.features.len());
+    let ahead = super::reads::take::<ZoneCount>(s, ZONE_COUNT);
+    let rows = &data(s, t)?.features;
+    let unclear = match (ahead, zone) {
+        (Some(a), _) if a.of == (s.opened, t) && a.column == fi && a.zone == zone && a.rows.shares(rows) => a.unclear?,
+        // Counting again here would hold the window.
+        (Some(_), _) => return Err(format!("{what}: the data changed while its date-times were checked: set the time zone again")),
+        (None, Some(zone)) => count_unclear(rows, fi, zone)?,
+        (None, None) => Unclear::default(),
+    };
+    let field = data_mut(s, t)?.fields.get_mut(fi).ok_or("no such field")?;
+    field.zone = zone;
+    let name = field.name.clone();
+    if let Some(zone) = zone {
+        for note in unclear.notes(&what, zone) {
+            s.say(note);
+        }
+        if let Some(n) = in_view {
+            s.notify(
+                format!(
+                    "{what}: only the {n} features in view were checked for times clocks in {zone} skip or show twice, as the layer is read in place"
+                ),
+                false,
+            );
+        }
+    }
+    Ok(json!({"field": name, "zone": zone, "skipped": unclear.skipped, "repeated": unclear.repeated}))
 }
 
 /// `edit.deleteField`: removes a field and the references to it (symbology and its expressions

@@ -90,6 +90,7 @@ pub mod wkb;
 pub mod xml;
 pub mod zip;
 pub mod zip_range;
+pub mod zone;
 
 pub use date::{Date, DateTime};
 pub use geometry::{AMBIGUOUS_WHY, Geometry, GeometryType, Measure, VertexId, ambiguous_area_message, pole_loop_count, pole_loop_message};
@@ -97,7 +98,8 @@ pub use geometry_z::{CoordZ, GeometryZ, Inserted};
 pub use row_access::{LeftOutZm, PerVertex, RowRef, RowsIter, SavedValues, Values};
 pub use rustgis_geom::{Coord, Extent};
 pub use shape::{Shape, Zm, ZmDrops, ZmError};
-pub use value::{Field, FieldType, Value, ValueRef};
+pub use value::{Field, FieldType, Moment, Value, ValueRef};
+pub use zone::Zone;
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -2122,6 +2124,32 @@ fn layer_list(names: &[&str]) -> String {
     format!("{} layers ({shown}{more})", names.len())
 }
 
+/// What writing `layers` to `target` leaves out of the time zones set on their date-time fields
+/// ([`Field::zone`]): one notice naming the fields and their zones, or `None` when none has one.
+/// It counts fields and not values, as a layer read in place holds only some of its rows. A
+/// PostGIS table's `timestamptz` takes the moments themselves and says none of this.
+pub fn zones_left_out_note<'a>(layers: impl IntoIterator<Item = &'a Dataset>, target: &str) -> Option<loss::Note> {
+    let mut named: Vec<String> = Vec::new();
+    let mut n = 0usize;
+    for ds in layers {
+        for (field, zone) in ds.fields.iter().filter_map(|f| f.zone.map(|zone| (f, zone))) {
+            n = n.saturating_add(1);
+            if named.len() < 5 {
+                named.push(format!("'{}' of {} ({})", field.name, ds.name, zone.name()));
+            }
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    let more = if n > named.len() { format!(" and {} more", n - named.len()) } else { String::new() };
+    let text = format!(
+        "{target}: the time zone of {n} field(s) is left out: {}{more}. Date-times without a zone are written as they read, so another program may take them as UTC",
+        named.join(", ")
+    );
+    Some(loss::Note::loss(loss::LossCode::DroppedTimeZone, text))
+}
+
 /// What `what` (an export to a file, a copy, a package: "{target}") says of the `n` features of
 /// `layer` it took without their geometry, as a place of each can't be given in
 /// longitude/latitude ([`Dataset::in_lonlat_leaving_out`]). `None` for none.
@@ -2140,6 +2168,7 @@ pub fn unplaced_note(target: &str, layer: &str, n: usize) -> Option<loss::Note> 
 /// ([`export_notes_holding`] for one that holds more). The notices:
 /// - Z or M values dropped on import ([`zm_export_note`]), and those left out now
 ///   ([`zm_left_out_note`]); and heights written for some of a feature's vertices only.
+/// - The time zones set on date-time fields ([`zones_left_out_note`]).
 /// - Positions only approximate, because their system had no shift to WGS 84
 ///   ([`raster::Crs::lacks_datum_shift`]). Nothing is said when they are written back in it.
 /// - Another body's longitude/latitude written as the Earth's, or its system written without the
@@ -2167,6 +2196,7 @@ pub fn export_notes_holding<'a>(
     let layers: Vec<_> = layers.into_iter().collect();
     let mut notes: loss::Notes = zm_export_note(layers.iter().map(|(ds, _)| *ds), target).into_iter().collect();
     notes.extend(zm_left_out_note(layers.iter().map(|(ds, _)| *ds), target, held));
+    notes.extend(zones_left_out_note(layers.iter().map(|(ds, _)| *ds), target));
     notes.extend(layers.iter().filter_map(|(ds, _)| heights_in_part_of(&ds.name, held.heights_in_part(ds.features.rows()), target)));
     notes.extend(layers.iter().filter_map(|(ds, _)| {
         let with = usize::from(held != ZmHeld::Neither && ds.features.rows().any(has_height));
@@ -2910,6 +2940,21 @@ impl Dataset {
     /// Value of `field` for feature `row` (Null when out of range).
     pub fn value(&self, row: usize, field: usize) -> ValueRef<'_> {
         self.features.value(row, field)
+    }
+
+    /// The time zone field `field`'s date-times without one are in, where one is set.
+    pub fn zone_of(&self, field: usize) -> Option<Zone> {
+        self.fields.get(field).and_then(|f| f.zone)
+    }
+
+    /// [`zone_of`](Self::zone_of), where `rows` hold date-times both with a zone of their own and
+    /// without: only then are statistics by moment ([`ValueRef::moment_key`]) and not by the clock
+    /// times as written. Reads no row of a field without a zone, and otherwise stops at the first
+    /// of each kind: one flat look at a column, so it doesn't check Cancel.
+    /// `rows` are those the statistics take: another's zone mustn't change how theirs compare.
+    pub fn mixed_zone(&self, field: usize, rows: impl IntoIterator<Item = usize>) -> Option<Zone> {
+        let zone = self.zone_of(field)?;
+        zone::mixed(rows.into_iter().map(|r| self.value(r, field))).then_some(zone)
     }
 
     /// The box around its features' geometry, in its own coordinates ([`Dataset::coord_crs`]), as

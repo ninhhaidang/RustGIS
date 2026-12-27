@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 pub(crate) use rustgis_data::value::cmp_number;
 use rustgis_data::value::cmp_values;
-use rustgis_data::{Dataset, FieldType, Value, ValueRef};
+use rustgis_data::{Dataset, FieldType, Moment, Value, ValueRef, Zone};
 use serde_json::Value as Json;
 
 /// A statistic of a field's values within a group.
@@ -197,20 +197,21 @@ pub(crate) enum KeyPart<'a> {
     Bool(bool),
     Date(rustgis_data::Date),
     /// A date-time's instant: the same moment at different offsets is one group.
-    DateTime(i64),
+    DateTime(Moment),
 }
 
 /// The key under which `v` is equal to the values `==` finds equal to it (−0 to 0), or `None`
 /// for a NaN, which `==` finds equal to no value: each one is a group of its own (Dissolve's).
 /// [`group_rows`] groups every NaN together instead, with [`key_part`].
-pub(crate) fn equal_key<'a>(v: impl Into<ValueRef<'a>>) -> Option<KeyPart<'a>> {
+pub(crate) fn equal_key<'a>(v: impl Into<ValueRef<'a>>, zone: Option<Zone>) -> Option<KeyPart<'a>> {
     let v = v.into();
-    (!matches!(v, ValueRef::Float(f) if f.is_nan())).then(|| key_part(v))
+    (!matches!(v, ValueRef::Float(f) if f.is_nan())).then(|| key_part(v, zone))
 }
 
-/// A value's group key.
-pub(crate) fn key_part<'a>(v: impl Into<ValueRef<'a>>) -> KeyPart<'a> {
-    match v.into() {
+/// A value's group key; with a `zone` ([`Dataset::mixed_zone`]), a date-time's by moment.
+pub(crate) fn key_part<'a>(v: impl Into<ValueRef<'a>>, zone: Option<Zone>) -> KeyPart<'a> {
+    let v = v.into();
+    match v {
         ValueRef::Null => KeyPart::Null,
         ValueRef::Int(i) => KeyPart::Int(i),
         ValueRef::Float(f) if f.is_nan() => KeyPart::Float(f64::NAN.to_bits()),
@@ -218,7 +219,7 @@ pub(crate) fn key_part<'a>(v: impl Into<ValueRef<'a>>) -> KeyPart<'a> {
         ValueRef::Text(t) => KeyPart::Text(t),
         ValueRef::Bool(b) => KeyPart::Bool(b),
         ValueRef::Date(d) => KeyPart::Date(d),
-        ValueRef::DateTime(t) => KeyPart::DateTime(t.sort_key()),
+        ValueRef::DateTime(t) => KeyPart::DateTime(v.same_moment_key(zone).unwrap_or(Moment { at: t.sort_key(), skipped: None })),
     }
 }
 
@@ -228,8 +229,9 @@ pub(crate) fn key_part<'a>(v: impl Into<ValueRef<'a>>) -> KeyPart<'a> {
 pub fn group_rows(ds: &Dataset, rows: &[usize], keys: &[usize]) -> Vec<Group> {
     let mut index: HashMap<Vec<KeyPart<'_>>, usize> = HashMap::new();
     let mut groups: Vec<Group> = Vec::new();
+    let zones: Vec<Option<Zone>> = keys.iter().map(|&k| ds.mixed_zone(k, rows.iter().copied())).collect();
     for &r in rows {
-        let hashed: Vec<KeyPart> = keys.iter().map(|&k| key_part(ds.value(r, k))).collect();
+        let hashed: Vec<KeyPart> = keys.iter().zip(&zones).map(|(&k, &zone)| key_part(ds.value(r, k), zone)).collect();
         // The key's values are copied only for a new group (its hash borrows them).
         let g = match index.get(&hashed) {
             Some(&g) => g,
@@ -252,8 +254,15 @@ pub fn group_rows(ds: &Dataset, rows: &[usize], keys: &[usize]) -> Vec<Group> {
             g.rows.push(r);
         }
     }
-    groups.sort_by(|a, b| cmp_keys(&a.key, &b.key));
-    groups
+    if zones.iter().all(Option::is_none) {
+        groups.sort_by(|a, b| cmp_keys(&a.key, &b.key, &[], &[]));
+        return groups;
+    }
+    // Each key's moments are found once, not at every comparison: a zone's offset takes a lookup.
+    let moments = |g: &Group| g.key.iter().zip(&zones).map(|(v, zone)| zone.and_then(|z| v.view().moment_key(Some(z)))).collect();
+    let mut keyed: Vec<(Vec<Option<i64>>, Group)> = groups.into_iter().map(|g| (moments(&g), g)).collect();
+    keyed.sort_by(|(am, a), (bm, b)| cmp_keys(&a.key, &b.key, am, bm));
+    keyed.into_iter().map(|(_, g)| g).collect()
 }
 
 /// Orders group keys value by value ([`cmp_values`]): nulls, then numbers (true and false as 1 and 0) by value,
@@ -261,8 +270,15 @@ pub fn group_rows(ds: &Dataset, rows: &[usize], keys: &[usize]) -> Vec<Group> {
 /// then by character code. Numbers equal in value are ordered by
 /// kind (1 before 1.0). This is a total order, whatever mix of kinds a field holds (text that reads
 /// as a number is still text), so the order never depends on the records'.
-fn cmp_keys(a: &[Value], b: &[Value]) -> Ordering {
-    a.iter().zip(b).map(|(x, y)| cmp_values(x, y)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+///
+/// `a_moments` and `b_moments` give each value's moment, where its field orders dates by moment.
+fn cmp_keys(a: &[Value], b: &[Value], a_moments: &[Option<i64>], b_moments: &[Option<i64>]) -> Ordering {
+    let one = |(i, (x, y)): (usize, (&Value, &Value))| {
+        let moment = |of: &[Option<i64>]| of.get(i).copied().flatten();
+        let moments = moment(a_moments).zip(moment(b_moments));
+        moments.map_or(Ordering::Equal, |(x, y)| x.cmp(&y)).then_with(|| cmp_values(x, y))
+    };
+    a.iter().zip(b).enumerate().map(one).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
 }
 
 /// One field's values within a group, without its nulls, in record order.
@@ -290,6 +306,9 @@ pub struct Column {
     /// For a date field, its values beside their texts, in the same order: what MIN, MAX, FIRST,
     /// LAST, MODE and MINORITY give. Empty for other fields.
     dates: Vec<Value>,
+    /// The time zone those without one are in, when they are compared by moment
+    /// ([`Dataset::mixed_zone`]).
+    zone: Option<Zone>,
 }
 
 /// Columns are equal when their values are: the sorted caches don't count.
@@ -300,9 +319,23 @@ impl PartialEq for Column {
 }
 
 impl Column {
+    /// What one of [`dates`](Self::dates) is compared by.
+    fn moment(&self, date: &Value) -> Option<Moment> {
+        date.view().same_moment_key(self.zone)
+    }
+
     /// A column of `values`, in record order, and `nulls` records without one.
     pub fn new(values: Values, nulls: usize) -> Column {
-        Column { values, nulls, whole: Vec::new(), rounded_texts: 0, sorted: OnceCell::new(), exact: OnceCell::new(), dates: Vec::new() }
+        Column {
+            values,
+            nulls,
+            whole: Vec::new(),
+            rounded_texts: 0,
+            sorted: OnceCell::new(),
+            exact: OnceCell::new(),
+            dates: Vec::new(),
+            zone: None,
+        }
     }
 
     /// How many values were read from a whole number written as text, in digits, past the i64
@@ -441,6 +474,7 @@ fn read_column<E>(
         // Only when every value is a date, so the two lists line up.
         if dates.len() == column_len(&column) {
             column.dates = dates;
+            column.zone = ds.mixed_zone(field, rows.iter().copied());
         }
         check()?;
         Ok(column)
@@ -520,7 +554,7 @@ pub(crate) fn checked_compute(stat: Stat, column: &Column, separator: &str) -> R
                 if position % 4096 == 0 {
                     crate::control::check()?;
                 }
-                keys.extend(date.temporal_key());
+                keys.extend(column.moment(date));
             }
             let mut keys = checked_sorted(&keys, Ord::cmp)?;
             keys.dedup();
@@ -528,8 +562,8 @@ pub(crate) fn checked_compute(stat: Stat, column: &Column, separator: &str) -> R
             return Ok(count(keys.len()));
         }
         if matches!(stat, Stat::Mode | Stat::Minority) {
-            let dates = checked_sorted(&column.dates, |a, b| a.temporal_key().cmp(&b.temporal_key()))?;
-            let value = pick_run_by(&dates, stat == Stat::Mode, |a, b| a.temporal_key() == b.temporal_key()).cloned().unwrap_or_default();
+            let dates = checked_sorted(&column.dates, |a, b| column.moment(a).cmp(&column.moment(b)))?;
+            let value = pick_run_by(&dates, stat == Stat::Mode, |a, b| column.moment(a) == column.moment(b)).cloned().unwrap_or_default();
             crate::control::check()?;
             return Ok(value);
         }
@@ -601,7 +635,7 @@ pub fn compute(stat: Stat, column: &Column, separator: &str) -> Value {
         // A date field's distinct instants: the same moment at different offsets is one, as in
         // grouping.
         (Stat::Unique, _) if !column.dates.is_empty() => {
-            let mut keys: Vec<i64> = column.dates.iter().filter_map(Value::temporal_key).collect();
+            let mut keys: Vec<Moment> = column.dates.iter().filter_map(|x| column.moment(x)).collect();
             keys.sort_unstable();
             keys.dedup();
             count(keys.len())
@@ -612,15 +646,15 @@ pub fn compute(stat: Stat, column: &Column, separator: &str) -> Value {
         (Stat::Min | Stat::Max | Stat::First | Stat::Last | Stat::Mode | Stat::Minority, Values::Texts(_)) if !column.dates.is_empty() => {
             let d = &column.dates;
             let picked = match stat {
-                Stat::Min => d.iter().min_by_key(|x| x.temporal_key()),
-                Stat::Max => d.iter().max_by_key(|x| x.temporal_key()),
+                Stat::Min => d.iter().min_by_key(|x| column.moment(x)),
+                Stat::Max => d.iter().max_by_key(|x| column.moment(x)),
                 Stat::First => d.first(),
                 Stat::Last => d.last(),
                 // The most or least common instant, counted as UNIQUE counts them.
                 _ => {
                     let mut by_instant: Vec<&Value> = d.iter().collect();
-                    by_instant.sort_by_key(|x| x.temporal_key());
-                    return pick_run_by(&by_instant, stat == Stat::Mode, |a, b| a.temporal_key() == b.temporal_key())
+                    by_instant.sort_by_key(|x| column.moment(x));
+                    return pick_run_by(&by_instant, stat == Stat::Mode, |a, b| column.moment(a) == column.moment(b))
                         .map_or(Value::Null, |x| (*x).clone());
                 }
             };
@@ -1010,6 +1044,45 @@ mod tests {
         assert_eq!(get("UNIQUE"), "2");
         assert_eq!(get("MODE"), "2026-03-05T12:00:00Z");
         assert_eq!(get("MINORITY"), "2026-03-06T00:00:00Z");
+    }
+
+    /// A field with a time zone counts, orders and groups its date-times by moment only where some
+    /// have a zone of their own and some don't: 08:00 in Chicago is 14:00Z, after 13:00Z. All
+    /// without one, they stay as they read, the repeated and skipped hours included.
+    #[test]
+    fn mixed_date_times_are_read_in_their_fields_zone() {
+        let table = |zone: Option<&str>, values: &[&str]| {
+            let field = Field { zone: zone.and_then(Zone::find), ..Field::new("ts", FieldType::DateTime) };
+            let mut ds = Dataset::new("t", GeometryType::None, vec![field]);
+            for t in values {
+                ds.push(None, vec![Value::parse(t, FieldType::DateTime)]);
+            }
+            ds
+        };
+        let rows = [0, 1, 2];
+        let get = |ds: &Dataset, stat: &str| compute(Stat::parse(stat).unwrap(), &column(ds, &rows, 0, false), ", ").to_string();
+        let mixed = ["2026-03-05T08:00:00", "2026-03-05T14:00:00Z", "2026-03-05T13:00:00Z"];
+        let ds = table(Some("America/Chicago"), &mixed);
+        for (stat, want) in [("UNIQUE", "2"), ("MIN", "2026-03-05T13:00:00Z"), ("MODE", "2026-03-05T08:00:00")] {
+            assert_eq!(get(&ds, stat), want, "{stat}");
+            let checked = checked_compute(Stat::parse(stat).unwrap(), &checked_column(&ds, &rows, 0, false).unwrap(), "").unwrap();
+            assert_eq!(checked.to_string(), want, "{stat}, checked");
+        }
+        let groups = |ds: &Dataset| group_rows(ds, &rows, &[0]).into_iter().map(|g| g.rows).collect::<Vec<_>>();
+        assert_eq!(groups(&ds), [vec![2], vec![0, 1]]);
+        // No zone set: the clock time is UTC, the earliest.
+        let ds = table(None, &mixed);
+        assert_eq!((get(&ds, "UNIQUE").as_str(), get(&ds, "MIN").as_str()), ("3", "2026-03-05T08:00:00"));
+        assert_eq!(groups(&ds), [vec![0], vec![2], vec![1]]);
+        // Clocks skip 02:30 there: a value with an offset doesn't make it 03:30.
+        let ds = table(Some("America/Chicago"), &["2026-03-08T03:30:00", "2026-03-08T02:30:00", "2026-03-08T08:30:00Z"]);
+        assert_eq!(get(&ds, "UNIQUE"), "2");
+        assert_eq!(checked_compute(Stat::Unique, &checked_column(&ds, &rows, 0, false).unwrap(), "").unwrap().to_string(), "2");
+        assert_eq!(groups(&ds), [vec![1], vec![0, 2]]);
+        // Beside 03:30 it stays a time of its own, and the earlier.
+        let ds = table(Some("America/Chicago"), &["2026-03-08T03:30:00", "2026-03-08T02:30:00", "2026-03-08T04:00:00"]);
+        assert_eq!((get(&ds, "UNIQUE").as_str(), get(&ds, "MIN").as_str()), ("3", "2026-03-08T02:30:00"));
+        assert_eq!(groups(&ds), [vec![1], vec![0], vec![2]]);
     }
 
     /// Every named statistic and the percentiles read back under their own names, in any case, and

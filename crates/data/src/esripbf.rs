@@ -354,7 +354,7 @@ pub fn read_page_within(bytes: &[u8], name: &str, limit: usize) -> Result<Page> 
         // Only a field that's kept counts toward the UTF-8 notice: a left-out name isn't shown.
         tally.not_utf8 += usize::from(!utf8);
         columns.push(Some((fields.len(), read_as)));
-        fields.push(Field { name, ty: read_as.field_type(), alias });
+        fields.push(Field { alias, ..Field::new(name, read_as.field_type()) });
     }
     let mut omitted = Vec::new();
     if repeated > 0 {

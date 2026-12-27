@@ -21,6 +21,149 @@ fn test_postgis_url() -> Option<String> {
     Some(url.strip_prefix("postgres:").filter(|r| !r.starts_with("//")).unwrap_or(&url).to_string())
 }
 
+/// Date-times without a zone go into a `timestamptz` column as the moment their field's time zone
+/// makes them, by the server's own reckoning; with none set they go in as UTC, and that notice
+/// offers to set one. A `timestamp` column holds them as written either way (#1994).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_time_zone_live() {
+    /// Drops the test's tables, however the test ends.
+    struct Cleanup(String, String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(mut c) = postgres::Client::connect(&self.0, postgres::NoTls) {
+                let _ = c.batch_execute(&format!("DROP TABLE IF EXISTS public.{0}; DROP TABLE IF EXISTS public.{0}_out", self.1));
+            }
+        }
+    }
+    let Some(url) = test_postgis_url() else { return };
+    let mut db = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let table = format!("rustgis_zone_test_{}", std::process::id());
+    let _cleanup = Cleanup(url.clone(), table.clone());
+    db.batch_execute(&format!(
+        "CREATE TABLE public.{table} (id int PRIMARY KEY, seen timestamptz, wall timestamp, short timestamptz(0), geom geometry(Point, 4326));
+         INSERT INTO public.{table} SELECT n, '2020-01-01Z', '2020-01-01', NULL, ST_SetSRID(ST_MakePoint(n, n), 4326) FROM generate_series(1, 4) n;"
+    ))
+    .unwrap();
+    let mut held = |sql: &str| -> Vec<String> { db.query(sql, &[]).unwrap().iter().map(|r| r.get(0)).collect() };
+    let as_utc = |table: &str, column: &str| {
+        format!("SELECT to_char({column} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') FROM public.{table} ORDER BY id")
+    };
+
+    let mut s = crate::common::new_session(Project::default());
+    s.run("pg.connect", &json!({"connection": url})).unwrap();
+    let r = s.run("pg.addLayer", &json!({"table": format!("public.{table}"), "name": "T"})).unwrap();
+    let id = r["layers"][0].as_u64().unwrap() as u32;
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    let edit = |s: &mut Session, times: [&str; 4]| {
+        for (key, time) in (1u64..).zip(times) {
+            let row = s.map().layer(id).unwrap().dataset.features.iter().position(|f| f.id == key).unwrap();
+            for field in ["seen", "wall"] {
+                s.run("edit.setValue", &json!({"layer": "T", "row": row, "field": field, "value": time})).unwrap();
+            }
+        }
+    };
+    let texts = |s: &Session, mark: u64| s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+
+    // None set: UTC, said, and the notice knows which field a time zone would settle.
+    edit(&mut s, ["2026-01-05T14:30:00", "2026-07-05T14:30:00", "2026-01-05T14:30:00Z", "2026-01-05T14:30:00"]);
+    let mark = s.notice_mark();
+    s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap();
+    assert_eq!(held(&as_utc(&table, "seen")), ["2026-01-05 14:30", "2026-07-05 14:30", "2026-01-05 14:30", "2026-01-05 14:30"]);
+    let instance = s.map().layer(id).unwrap().instance_id();
+    let offered: Vec<_> =
+        s.notices_since(mark).iter().filter_map(|n| n.unzoned().map(|(l, f)| (l, f.to_string(), n.text.clone()))).collect();
+    assert_eq!(offered.len(), 1, "{:?}", texts(&s, mark));
+    assert_eq!((offered[0].0, offered[0].1.as_str()), (instance, "seen"));
+    assert!(
+        offered[0].2.contains("3 date-times") && offered[0].2.contains("saved as UTC") && offered[0].2.contains("'seen'"),
+        "{}",
+        offered[0].2
+    );
+
+    // The layer holds the moments saved: a zone set now doesn't move them when the row is saved again.
+    s.run("edit.fieldTimeZone", &json!({"layer": "T", "field": "seen", "zone": "Asia/Tokyo"})).unwrap();
+    for row in 0..4 {
+        s.run("edit.setValue", &json!({"layer": "T", "row": row, "field": "wall", "value": "2026-01-08T00:00:00"})).unwrap();
+    }
+    s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap();
+    assert_eq!(held(&as_utc(&table, "seen")), ["2026-01-05 14:30", "2026-07-05 14:30", "2026-01-05 14:30", "2026-01-05 14:30"]);
+
+    // Chicago's: six hours behind in January, five in July; one with a zone of its own stays, and
+    // the server agrees on which moment a repeated hour is.
+    s.run("edit.fieldTimeZone", &json!({"layer": "T", "field": "seen", "zone": "America/Chicago"})).unwrap();
+    edit(&mut s, ["2026-01-05T14:31:00", "2026-07-05T14:31:00", "2026-01-05T14:31:00Z", "2026-11-01T01:30:00"]);
+    let mark = s.notice_mark();
+    s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap();
+    let want = ["2026-01-05 20:31", "2026-07-05 19:31", "2026-01-05 14:31", "2026-11-01 06:30"];
+    assert_eq!(held(&as_utc(&table, "seen")), want);
+    let said = texts(&s, mark);
+    assert!(said.iter().any(|t| t.contains("America/Chicago time")), "{said:?}");
+    assert!(said.iter().any(|t| t.contains("happen") && t.contains("twice")), "{said:?}");
+    assert!(!said.iter().any(|t| t.contains("as UTC")), "{said:?}");
+    assert!(s.notices_since(mark).iter().all(|n| n.unzoned().is_none()));
+    let wall = format!("SELECT to_char(wall, 'YYYY-MM-DD HH24:MI') FROM public.{table} ORDER BY id");
+    assert_eq!(held(&wall), ["2026-01-05 14:31", "2026-07-05 14:31", "2026-01-05 14:31", "2026-11-01 01:30"]);
+
+    // The layer holds the moments saved, so another zone set, or none, moves none of them when an
+    // edit elsewhere in the row is saved, and nothing is said of them again.
+    let row = s.map().layer(id).unwrap().dataset.features.iter().position(|f| f.id == 1).unwrap();
+    let seen = s.map().layer(id).unwrap().dataset.fields.iter().position(|f| f.name == "seen").unwrap();
+    assert_eq!(s.map().layer(id).unwrap().dataset.value(row, seen).to_string(), "2026-01-05T20:31:00Z");
+    for (zone, wall) in [
+        (json!("Asia/Tokyo"), "2026-01-06T00:00:00"),
+        (json!(null), "2026-01-07T00:00:00"),
+        (json!("America/Chicago"), "2026-01-05T14:31:00"),
+    ] {
+        s.run("edit.fieldTimeZone", &json!({"layer": "T", "field": "seen", "zone": zone})).unwrap();
+        s.run("edit.setValue", &json!({"layer": "T", "row": row, "field": "wall", "value": wall})).unwrap();
+        let mark = s.notice_mark();
+        s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap();
+        assert_eq!(held(&as_utc(&table, "seen")), want, "{zone}");
+        assert!(!texts(&s, mark).iter().any(|t| t.contains("'seen'")), "{:?}", texts(&s, mark));
+    }
+
+    // A column of whole seconds rounds: the layer holds what it does. A copy of a row, with that
+    // row's id, takes its own moment and leaves the row's alone.
+    s.run("edit.fieldTimeZone", &json!({"layer": "T", "field": "short", "zone": "America/Chicago"})).unwrap();
+    s.run("edit.setValue", &json!({"layer": "T", "row": row, "field": "short", "value": "2026-01-05T14:30:00.600"})).unwrap();
+    s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap();
+    let ds = |s: &Session| s.map().layer(id).unwrap().dataset.clone();
+    let short = ds(&s).fields.iter().position(|f| f.name == "short").unwrap();
+    assert_eq!(ds(&s).value(row, short).to_string(), "2026-01-05T20:30:01Z");
+    // The end of 9999 in Chicago is in 10000 in UTC, which can't be read back: nothing is saved.
+    s.run("edit.setValue", &json!({"layer": "T", "row": row, "field": "short", "value": "9999-12-31T23:59:59"})).unwrap();
+    let refused = s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap_err();
+    assert!(refused.contains("'short'") && refused.contains("America/Chicago") && refused.contains("Nothing was saved"), "{refused}");
+    assert_eq!(held(&format!("SELECT short::text FROM public.{table} WHERE id = 1")), ["2026-01-05 20:30:01+00"]);
+    s.run("edit.setValue", &json!({"layer": "T", "row": row, "field": "short", "value": "2026-01-05T20:30:01Z"})).unwrap();
+    let mut copy = ds(&s).features.row(row).unwrap().to_feature();
+    let key = ds(&s).fields.iter().position(|f| f.name == "id").unwrap();
+    copy.attrs[key] = rustgis_data::Value::Int(9);
+    copy.attrs[short] = rustgis_data::Value::parse("2026-01-05T08:00:00", rustgis_data::FieldType::DateTime);
+    s.map_mut().layer_mut(id).unwrap().dataset.features.push_row(copy);
+    s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap();
+    assert_eq!(ds(&s).value(row, short).to_string(), "2026-01-05T20:30:01Z");
+    assert_eq!(ds(&s).value(ds(&s).features.len() - 1, short).to_string(), "2026-01-05T14:00:00Z");
+    assert!(ds(&s).features.iter().any(|f| f.id == 9));
+    s.map_mut().layer_mut(id).unwrap().dataset.features.retain_rows(|f| f.id() != 9);
+    s.run("pg.saveEdits", &json!({"layer": "T"})).unwrap();
+
+    // Discarded edits keep the zone, and the name a column is shown by.
+    s.run("edit.fieldAlias", &json!({"layer": "T", "field": "seen", "alias": "First seen"})).unwrap();
+    s.run("pg.discardEdits", &json!({"layer": "T"})).unwrap();
+    let seen = s.map().layer(id).unwrap().dataset.fields.iter().find(|f| f.name == "seen").unwrap();
+    assert_eq!((seen.zone, seen.alias.as_deref()), (rustgis_data::Zone::find("America/Chicago"), Some("First seen")));
+
+    // A new table's column holds the same moments.
+    s.run("pg.exportLayer", &json!({"layer": "T", "table": format!("{table}_out")})).unwrap();
+    let kind =
+        held(&format!("SELECT data_type::text FROM information_schema.columns WHERE table_name = '{table}_out' AND column_name = 'seen'"));
+    assert_eq!(kind, ["timestamp with time zone"]);
+    assert_eq!(held(&as_utc(&format!("{table}_out"), "seen")), want);
+}
+
 /// A table in LV95 is loaded for editing held in LV95, with the table's coordinates exactly; an
 /// attribute edit leaves its geometry as it was, to the bit, and a feature added lands in LV95
 /// where `cs2cs` puts it. A layer held in longitude/latitude, as a project saved by an older

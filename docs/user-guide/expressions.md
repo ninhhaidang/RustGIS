@@ -128,8 +128,9 @@ Rules shared by all of them:
 - **Comparing dates.** A date or date-time field compares with text that is a full ISO 8601
   date (`issued >= '2026-01-01'`, `seen < '2026-03-05T08:00Z'`) as a date. A date is its
   midnight, so `seen = '2026-03-05'` matches midnight only: use a range for the whole day.
-  Date-times with different offsets compare by instant, and one without a zone as if it were
-  UTC; a date is its UTC midnight, so `2026-03-05T01:00+02:00` (2026-03-04 at 23:00 UTC) falls
+  Date-times with different offsets compare by instant, and one without a zone as if it were in
+  its field's [time zone](analysis.md#time-zones), or UTC when none is set. Two values without a zone in
+  the same time zone compare as they read. Without a time zone, a date is its UTC midnight, so `2026-03-05T01:00+02:00` (2026-03-04 at 23:00 UTC) falls
   before `'2026-03-05'`. Converting that date-time into a date field keeps the day it shows,
   2026-03-05. Text that isn't a full date (`'2026'`) compares as text, against the date's ISO text.
   A date compares only with text or another date: against a number (`issued >= 20260101`,

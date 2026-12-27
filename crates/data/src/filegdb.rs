@@ -1073,7 +1073,7 @@ fn read_table_sharing(
             continue;
         }
         let alias = (!f.alias.is_empty() && f.alias != f.name).then(|| f.alias.clone());
-        fields.push(Field { name: f.name.clone(), ty, alias });
+        fields.push(Field { alias, ..Field::new(f.name.clone(), ty) });
         columns.push(i);
     }
     if unreadable > 0 {
@@ -1110,7 +1110,7 @@ fn read_table_sharing(
         };
         let names = [free("z_min"), free("z_max"), free("height")];
         let at = fields.len();
-        fields.extend(names.into_iter().map(|name| Field { name, ty: FieldType::Double, alias: None }));
+        fields.extend(names.into_iter().map(|name| Field::new(name, FieldType::Double)));
         at
     });
     if rows.is_empty() && fields.is_empty() {

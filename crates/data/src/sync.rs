@@ -396,6 +396,7 @@ fn hashes(
     threads: usize,
 ) -> crate::Result<(Option<u64>, Option<u64>)> {
     // Whole Shapefile/GeoJSON reads record fields with no aliases. Clear display-only aliases
+    // and time zones, which only the project holds,
     // when comparing a layer, keeping the serialized form and existing saved digests unchanged.
     let mut fields: Vec<crate::Field> = match order {
         Some(order) => order.iter().filter_map(|&i| ds.fields.get(i).cloned()).collect(),
@@ -403,6 +404,7 @@ fn hashes(
     };
     for field in &mut fields {
         field.alias = None;
+        field.zone = None;
     }
     let (mut a, mut b) = (Fnv(0xcbf2_9ce4_8422_2325), Fnv(0xcbf2_9ce4_8422_2325));
     put(&mut a, &(&fields, &ds.crs));

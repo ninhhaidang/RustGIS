@@ -1375,17 +1375,20 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
             if hidden > 0 && burns.is_empty() && no_polygon == 0 {
                 return Err(format!("{ln}: its definition query hides every feature the tool would read"));
             }
+            // Of the values burned alone: a feature left out doesn't change how they compare.
+            let zone = field.and_then(|(i, _)| ds.zone_of(i)).filter(|_| rustgis_data::zone::mixed(burns.iter().map(|(_, v)| v.view())));
             // A text or date field's values become codes 1 to n, in sorted order: text by its text, dates
             // and date-times by instant (one moment at two offsets is one class, labelled as first seen).
             let text = field.is_some_and(|(_, ty)| ty == FieldType::Text || ty.is_temporal());
             let temporal = field.is_some_and(|(_, ty)| ty.is_temporal());
             #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
             enum ClassKey {
-                Instant(i64),
+                Instant(rustgis_data::Moment),
                 Text(String),
             }
-            let key =
-                |v: &rustgis_data::Value| if temporal { v.temporal_key().map(ClassKey::Instant) } else { text_of(v).map(ClassKey::Text) };
+            let key = |v: &rustgis_data::Value| {
+                if temporal { v.view().same_moment_key(zone).map(ClassKey::Instant) } else { text_of(v).map(ClassKey::Text) }
+            };
             let mut labels = std::collections::BTreeMap::new();
             // Each pass over the features looks at Cancel every few thousand, as the first.
             let look = |k: usize| if k.is_multiple_of(4096) { rustgis_data::progress::check().map_err(|e| e.to_string()) } else { Ok(()) };

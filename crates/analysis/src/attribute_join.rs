@@ -4,7 +4,7 @@
 //! Conforms to RustGIS zero-panic architecture: bounded allocations, typed error handling,
 //! preservation of target ordering, schema preservation, and deterministic collision handling.
 
-use rustgis_data::{Dataset, Field, FieldType, Value, ValueRef};
+use rustgis_data::{Dataset, Field, FieldType, Value, ValueRef, Zone};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -42,6 +42,10 @@ pub enum JoinKey {
     FloatBits(u64),
     /// A date-time's instant, in microseconds since 1970 UTC, under [`KeyComparison::Instant`].
     Instant(i64),
+    /// A clock time that clocks in its field's zone skip, and the moment it is taken as (which tells
+    /// two zones apart), in microseconds since 1970. It equals only the same clock time in that
+    /// zone, never the hour after it.
+    Skipped(i64, i64),
 }
 
 impl JoinKey {
@@ -75,11 +79,16 @@ impl JoinKey {
 
     /// Extracts a [`JoinKey`] for the given comparison: under [`KeyComparison::NumberAsText`] a
     /// whole number is written out in full (`47157000100`, `-5`), so it equals the same digits as text.
-    pub(crate) fn from_value_compared<'a>(v: impl Into<ValueRef<'a>>, comparison: KeyComparison) -> Option<Self> {
+    /// Under [`KeyComparison::Instant`], a date-time without a zone is in `zone`, its field's; one
+    /// that clocks skip there is [`JoinKey::Skipped`].
+    pub(crate) fn from_value_compared<'a>(v: impl Into<ValueRef<'a>>, comparison: KeyComparison, zone: Option<Zone>) -> Option<Self> {
         let v = v.into();
         match (comparison, Self::from_value(v)?) {
             (KeyComparison::NumberAsText, JoinKey::Int(i)) => Some(JoinKey::Text(i.to_string())),
-            (KeyComparison::Instant, _) => v.temporal_key().map(JoinKey::Instant),
+            (KeyComparison::Instant, _) => v.same_moment_key(zone).map(|m| match m.skipped {
+                Some(wall) => JoinKey::Skipped(wall, m.at),
+                None => JoinKey::Instant(m.at),
+            }),
             (_, key) => Some(key),
         }
     }
@@ -92,6 +101,7 @@ impl JoinKey {
             JoinKey::Bool(b) => b.to_string(),
             JoinKey::FloatBits(bits) => f64::from_bits(*bits).to_string(),
             JoinKey::Instant(us) => rustgis_data::DateTime::with_offset(*us, 0).map_or_else(|| us.to_string(), |t| t.to_string()),
+            JoinKey::Skipped(us, _) => rustgis_data::DateTime::local(*us).map_or_else(|| us.to_string(), |t| t.to_string()),
         }
     }
 }
@@ -549,11 +559,12 @@ pub(crate) fn join_field_prepared(
         let src_field = source.fields.get(src_idx).ok_or_else(|| "invalid source field index".to_string())?;
         let proposed = if opts.prefix.is_empty() { src_field.name.clone() } else { format!("{}{}", opts.prefix, src_field.name) };
         let unique_name = make_unique_field(&out.fields, &proposed);
+        // The rest of the field, a date-time's zone included, goes with its values.
         let alias = match &src_field.alias {
             Some(a) if unique_name == proposed => Some(a.clone()),
             _ => None,
         };
-        out.fields.push(Field { name: unique_name, ty: src_field.ty, alias });
+        out.fields.push(Field { name: unique_name, alias, ..src_field.clone() });
     }
 
     // 3. Index source records: Map JoinKey -> source feature index
@@ -561,13 +572,14 @@ pub(crate) fn join_field_prepared(
         crate::control::begin(keys.work(target.features.len(), source.features.len()));
     }
     crate::control::check()?;
+    let (target_zone, source_zone) = (target.zone_of(target_key_idx), source.zone_of(source_key_idx));
     let mut source_index: HashMap<JoinKey, usize> = HashMap::with_capacity(source.features.len());
     let mut duplicate_count = 0usize;
 
     for (s_idx, s_feat) in source.features.rows().enumerate() {
         crate::control::check()?;
         let val = s_feat.value(source_key_idx);
-        if let Some(key) = JoinKey::from_value_compared(val, comparison) {
+        if let Some(key) = JoinKey::from_value_compared(val, comparison, source_zone) {
             match source_index.entry(key) {
                 std::collections::hash_map::Entry::Occupied(mut occ) => {
                     duplicate_count += 1;
@@ -638,7 +650,7 @@ pub(crate) fn join_field_prepared(
         }
 
         let t_val = t_feat.value(target_key_idx);
-        let t_key = JoinKey::from_value_compared(t_val, comparison);
+        let t_key = JoinKey::from_value_compared(t_val, comparison, target_zone);
         let matching_s_idx = t_key.as_ref().and_then(|k| source_index.get(k).copied());
         if matching_s_idx.is_none()
             && comparison == KeyComparison::NumberAsText
@@ -707,7 +719,7 @@ pub(crate) fn join_field_prepared(
         }
         crate::control::advance(1);
         let val = s_feat.value(source_key_idx);
-        let first = JoinKey::from_value_compared(val, comparison).and_then(|k| source_index.get(&k).copied());
+        let first = JoinKey::from_value_compared(val, comparison, source_zone).and_then(|k| source_index.get(&k).copied());
         if first.is_some_and(|first| source_matched.get(first).copied().unwrap_or(false)) {
             continue;
         }
@@ -1279,6 +1291,51 @@ mod tests {
         assert_eq!(JoinKey::Instant(0).display(), "1970-01-01T00:00:00Z");
     }
 
+    /// Keys without a zone are in their own field's, and the fields a join adds keep theirs.
+    #[test]
+    fn date_time_keys_match_in_their_fields_zones() {
+        let t = |s: &str| Value::parse(s, FieldType::DateTime);
+        let matched = |(a, a_zone): (&str, Option<&str>), (b, b_zone): (&str, Option<&str>)| {
+            let mut target = make_table("target", vec![("GEOID", FieldType::DateTime)], vec![vec![t(a)]]);
+            target.fields[0].zone = a_zone.and_then(Zone::find);
+            let mut source =
+                make_table("source", vec![("GEOID", FieldType::DateTime), ("at", FieldType::DateTime)], vec![vec![t(b), t(b)]]);
+            for f in &mut source.fields {
+                f.zone = b_zone.and_then(Zone::find);
+            }
+            let (out, report) = join_field(&target, &source, &key_opts(DuplicateStrategy::First)).unwrap();
+            assert_eq!(out.fields[1].zone, b_zone.and_then(Zone::find));
+            report.matched_records == 1
+        };
+        let (chicago, tokyo) = (Some("America/Chicago"), Some("Asia/Tokyo"));
+        assert!(matched(("2026-03-05T14:30:00", chicago), ("2026-03-05T20:30:00Z", None)));
+        assert!(matched(("2026-03-05T20:30:00", None), ("2026-03-05T14:30:00", chicago)));
+        assert!(matched(("2026-03-05T14:30:00", chicago), ("2026-03-06T05:30:00", tokyo)));
+        assert!(!matched(("2026-03-05T14:30:00", chicago), ("2026-03-05T14:30:00Z", None)));
+        assert!(matched(("2026-03-05T14:30:00", None), ("2026-03-05T14:30:00Z", None)));
+        // Both in one zone, they match as they read: a skipped time isn't the hour after it.
+        assert!(matched(("2026-03-08T02:30:00", chicago), ("2026-03-08T02:30:00", chicago)));
+        assert!(!matched(("2026-03-08T02:30:00", chicago), ("2026-03-08T03:30:00", chicago)));
+        // Another name of the zone is the zone; another zone that skips the same time isn't.
+        assert!(matched(("2026-03-08T02:30:00", chicago), ("2026-03-08T02:30:00", Some("US/Central"))));
+        assert!(!matched(("2026-03-08T02:30:00", chicago), ("2026-03-08T02:30:00", Some("America/New_York"))));
+    }
+
+    /// A record with an offset doesn't change which of the others match: 02:00, which clocks skip
+    /// that day, isn't 03:00.
+    #[test]
+    fn a_time_with_an_offset_does_not_change_how_the_others_match() {
+        let t = |s: &str| Value::parse(s, FieldType::DateTime);
+        let mut target = make_table("target", vec![("GEOID", FieldType::DateTime)], vec![vec![t("2026-03-08T02:00:00")]]);
+        let rows = vec![vec![t("2026-03-08T03:00:00"), Value::Int(1)], vec![t("2026-03-09T00:00:00Z"), Value::Int(2)]];
+        let mut source = make_table("source", vec![("GEOID", FieldType::DateTime), ("n", FieldType::Integer)], rows);
+        for ds in [&mut target, &mut source] {
+            ds.fields[0].zone = Zone::find("America/Chicago");
+        }
+        let (_, report) = join_field(&target, &source, &key_opts(DuplicateStrategy::First)).unwrap();
+        assert_eq!(report.matched_records, 0);
+    }
+
     #[test]
     fn test_date_key_matches_its_iso_text() {
         let target = make_table("target", vec![("GEOID", FieldType::Date)], vec![vec![Value::parse("2026-03-05", FieldType::Date)]]);
@@ -1390,8 +1447,8 @@ mod tests {
         let (out, _) = join_field(&target, &source, &key_opts(DuplicateStrategy::First)).unwrap();
         assert_eq!(out.features[0].attrs[1], Value::Null);
         assert_eq!(out.features[1].attrs[1], Value::Text("hit".into()));
-        assert_eq!(JoinKey::from_value_compared(&Value::Int(5), KeyComparison::Exact), Some(JoinKey::Int(5)));
-        assert_eq!(JoinKey::from_value_compared(&Value::Null, KeyComparison::NumberAsText), None);
+        assert_eq!(JoinKey::from_value_compared(&Value::Int(5), KeyComparison::Exact, None), Some(JoinKey::Int(5)));
+        assert_eq!(JoinKey::from_value_compared(&Value::Null, KeyComparison::NumberAsText, None), None);
     }
 
     #[test]
@@ -1510,7 +1567,7 @@ mod tests {
             GeometryType::None,
             vec![
                 Field::new("id", FieldType::Integer),
-                Field { name: "cost".to_string(), ty: FieldType::Double, alias: Some("Estimated Cost ($)".to_string()) },
+                Field { name: "cost".to_string(), ty: FieldType::Double, alias: Some("Estimated Cost ($)".to_string()), zone: None },
             ],
         );
         source.push(None, vec![Value::Int(1), Value::Float(49.99)]);
@@ -1682,7 +1739,7 @@ mod tests {
             GeometryType::None,
             vec![
                 Field::new("id", FieldType::Integer),
-                Field { name: "cost".to_string(), ty: FieldType::Double, alias: Some("Existing Cost".to_string()) },
+                Field { name: "cost".to_string(), ty: FieldType::Double, alias: Some("Existing Cost".to_string()), zone: None },
             ],
         );
         target.push(None, vec![Value::Int(1), Value::Float(10.0)]);
@@ -1692,7 +1749,7 @@ mod tests {
             GeometryType::None,
             vec![
                 Field::new("id", FieldType::Integer),
-                Field { name: "cost".to_string(), ty: FieldType::Double, alias: Some("Source Cost".to_string()) },
+                Field { name: "cost".to_string(), ty: FieldType::Double, alias: Some("Source Cost".to_string()), zone: None },
             ],
         );
         source.push(None, vec![Value::Int(1), Value::Float(20.0)]);

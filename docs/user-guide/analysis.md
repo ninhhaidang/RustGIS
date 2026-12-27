@@ -140,6 +140,32 @@ tooltip gives. Clear the alias and press Enter to show the field's name again. A
 renamed column is saved with the project and kept when Reload Data reads the layer again, and
 Undo takes the rename back. Scripts and the Assistant rename a column with `edit.fieldAlias`.
 
+<a id="time-zones"></a>
+
+**Time Zone** in the menu of a date-time column says where its values without a zone were recorded,
+such as `America/Chicago`. Layer Properties › Time has the same list with a search box, and a button
+for this computer's time zone. The values stay as written, in the table, labels, sorting and
+exports to files. The zone is read only where a date-time has to be one moment:
+
+- comparing it with a date-time that has a zone, in a query, an expression or a join;
+- on the time slider, so layers from different zones line up;
+- in statistics, grouping and dissolving, when the field has values both with and without a zone;
+- saving to a PostGIS `timestamptz` column. The layer then shows the moment saved, in UTC, so another
+  zone set later doesn't move it.
+
+With none set, such values are taken as UTC. The zone is stored by name in the project, and its rules
+come with RustGIS, so a project gives the same answer on every computer. Where the clocks change,
+a time they skip is the later moment and a time they show twice the earlier one. In joins, grouping,
+statistics and dissolving, a skipped time equals only the same skipped time, not that moment written
+another way. A notice counts such times by field, when you set the zone and when you save to PostGIS.
+Projects with a time zone set need a version of RustGIS that knows it. Undo takes it back. Scripts use `edit.fieldTimeZone`:
+
+```json
+{"layer":"Sightings","field":"seen","zone":"America/Chicago"}
+```
+
+A `zone` of `null` clears it.
+
 **Delete Field** in the same menu removes the field and its values from the layer, with editing on
 or off. A notice says when labels, symbology, a diagram or attribute rules lose it. It is refused
 while the definition query, a display filter or the time slider uses the field. It is greyed on a
@@ -267,7 +293,7 @@ Calculate Field lists only columns reachable by name; a later column whose name 
 by case cannot be changed there.
 
 The `edit.*` commands take the table as `"table"` (its name or id) instead of `"layer"`:
-`edit.setValue`, `edit.addField`, `edit.deleteField`, `edit.convertField`, `edit.calculateField`,
+`edit.setValue`, `edit.addField`, `edit.deleteField`, `edit.convertField`, `edit.fieldTimeZone`, `edit.calculateField`,
 `edit.addFeature` with `"attributes"` and no geometry, which adds a row, and `edit.delete` with
 `"rows"`, which deletes them. `edit.calculateField` also accepts optional `"rows"` in that same
 number-and-run form; omitted or null `"rows"` calculates every row. The attribute-table dialog

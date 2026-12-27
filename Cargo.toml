@@ -44,6 +44,11 @@ web-time = "1"
 # The computer's time zone, for the clock `{date}` and `{time}` print (#4214); `wasmbind` reads
 # the browser's.
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+# Named time zones for date-times without one (#1994): the rules, with where clocks skip or repeat
+# a time, and the IANA database as data built in, so every computer and the browser answer alike.
+# No `std` or `tzdb-*` feature: with one, jiff reads the system's own copy first.
+jiff = { version = "1.1", default-features = false, features = ["alloc"] }
+jiff-tzdb = "1"
 
 # geo / formats / rendering
 geo = "0.33"

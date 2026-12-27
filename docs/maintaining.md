@@ -493,6 +493,12 @@ dBASE text require `dbf-encoding`. Older readers refuse the project before they 
 setting or read a linked Shapefile with a different decoder. An override on a command whose
 source names a format that ignores it adds no requirement.
 
+Projects with a time zone set on a date-time field (`zone` on a field of a layer or table, #1994),
+or with a saved `edit.fieldTimeZone` command that sets one, require `field-time-zone`, so an older
+reader refuses them instead of comparing those date-times as UTC and saving the project without
+the zone. The zone is an IANA name; a reader whose time-zone database lacks it refuses the project,
+naming it.
+
 Projects with a non-empty definition query on a standalone table (`definition_query` on a table in
 `tables`, #4075) require `table-definition-query`, so an older reader refuses them instead of
 opening the table without the query and saving it again without. Saved `layer.definitionQuery`

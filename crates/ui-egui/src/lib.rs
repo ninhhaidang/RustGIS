@@ -5617,6 +5617,10 @@ impl RustGisApp {
             {
                 return readjob::run(self, command, params);
             }
+            // Checking a field's clock times against its new time zone goes over every row.
+            if id == "edit.fieldTimeZone" {
+                return readjob::run(self, "edit.fieldTimeZone", params);
+            }
             // Calculate Geometry asked by the Assistant or an attached agent: on a thread of its own
             // as well (#4568). Its reply is theirs; only the user's run says the count, as before.
             if id == "edit.calculateGeometry" {

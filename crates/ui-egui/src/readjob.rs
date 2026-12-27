@@ -378,7 +378,7 @@ fn run_presented(
     }
     // A field edit given no layer or table works on the active layer: bound to it now, so
     // it lands on that layer and its recorded step names it, whichever layer is active by then.
-    if matches!(command, "edit.convertField" | "edit.addField")
+    if matches!(command, "edit.convertField" | "edit.addField" | "edit.fieldTimeZone")
         && ["layer", "table"].iter().all(|k| p.get(*k).is_none_or(Value::is_null))
         && let Ok(id) = app.session.layer_id(&p)
     {
@@ -432,7 +432,8 @@ fn run_presented(
                 | "select.all"
                 | "select.switch"
         )
-        || (matches!(command, "edit.convertField" | "edit.addField" | "select.byAttributes") && p.get("table").is_none_or(Value::is_null)))
+        || (matches!(command, "edit.convertField" | "edit.addField" | "edit.fieldTimeZone" | "select.byAttributes")
+            && p.get("table").is_none_or(Value::is_null)))
     .then(|| app.session.layer_id(&p).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
     .flatten();
     let notice_mark = app.session.notice_mark();

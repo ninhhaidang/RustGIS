@@ -79,6 +79,9 @@ impl Project {
         if !required.contains(&super::DBF_ENCODING) && self.tables.iter().any(|t| t.dataset.dbf_encoding.is_some()) {
             required.push(super::DBF_ENCODING);
         }
+        if !required.contains(&super::FIELD_TIME_ZONE) && self.tables.iter().any(|t| has_field_time_zone(&t.dataset)) {
+            required.push(super::FIELD_TIME_ZONE);
+        }
         if !required.contains(&super::TABLE_DEFINITION_QUERY)
             && self.tables.iter().any(|t| t.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty()))
         {
@@ -949,6 +952,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-one-row", command_uses_legend_one_row),
     ("layout-picture-source", command_uses_picture_source),
     (super::DBF_ENCODING, command_uses_dbf_encoding),
+    (super::FIELD_TIME_ZONE, command_sets_field_time_zone),
     (super::LIDAR_CRS_OVERRIDE, command_uses_lidar_crs_override),
     (super::PARQUET_COLUMNS, command_uses_parquet_columns),
     (super::PARQUET_CRS_OVERRIDE, command_uses_parquet_crs_override),
@@ -4155,6 +4159,10 @@ fn shares_embedded_files(map: &Map) -> bool {
     map.layers.iter().filter_map(|l| l.raster.as_ref()?.embedded.as_ref()).any(|f| !seen.insert(std::sync::Arc::as_ptr(f)))
 }
 
+fn has_field_time_zone(dataset: &rustgis_data::Dataset) -> bool {
+    dataset.fields.iter().any(|f| f.zone.is_some())
+}
+
 fn has_dbf_encoding(layer: &Layer) -> bool {
     layer.dataset.dbf_encoding.is_some() || layer.source.as_ref().is_some_and(|s| s.dbf_encoding.is_some())
 }
@@ -4355,6 +4363,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.dataset.polygon_on_left, super::POLYGON_ON_LEFT),
         (saves_heights(layer), super::FEATURE_HEIGHTS),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
+        (has_field_time_zone(&layer.dataset), super::FIELD_TIME_ZONE),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
         (has_parquet_columns(layer), super::PARQUET_COLUMNS),
         (has_parquet_crs_override(layer), super::PARQUET_CRS_OVERRIDE),
@@ -4408,6 +4417,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut ranked = false;
     let mut callout_lines = false;
     let mut dbf_encoding = false;
+    let mut field_time_zone = false;
     let mut crs_block = false;
     let mut polygon_on_left = false;
     let mut heights = false;
@@ -4462,6 +4472,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         ranked |= map.layers.iter().any(|l| l.labels.in_order().any(ranks_labels));
         callout_lines |= map.layers.iter().any(|l| l.labels.in_order().any(draws_callouts_anew));
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
+        field_time_zone |= map.layers.iter().any(|l| has_field_time_zone(&l.dataset));
         lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
         parquet_columns |= map.layers.iter().any(has_parquet_columns);
         parquet_crs |= map.layers.iter().any(has_parquet_crs_override);
@@ -4626,6 +4637,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (polygon_on_left, super::POLYGON_ON_LEFT),
         (heights, super::FEATURE_HEIGHTS),
         (dbf_encoding, super::DBF_ENCODING),
+        (field_time_zone, super::FIELD_TIME_ZONE),
         (lidar_crs, super::LIDAR_CRS_OVERRIDE),
         (parquet_columns, super::PARQUET_COLUMNS),
         (parquet_crs, super::PARQUET_CRS_OVERRIDE),
@@ -5008,6 +5020,17 @@ fn command_uses_dbf_encoding(id: &str, params: &Value) -> bool {
         _ => return false,
     }
     dbf_encoding(params).is_ok_and(|encoding| encoding.is_some())
+}
+
+/// A saved `edit.fieldTimeZone` that sets a zone: an older version has no such command, and would
+/// run the steps after it with the date-times taken as UTC.
+fn command_sets_field_time_zone(id: &str, params: &Value) -> bool {
+    let text = |key| params.get(key).and_then(Value::as_str);
+    match id {
+        "script.run" => text("script").is_some_and(|s| script_uses(s, command_sets_field_time_zone)),
+        "edit.fieldTimeZone" => text("zone").is_some_and(|z| !z.trim().is_empty()),
+        _ => false,
+    }
 }
 
 fn command_uses_lidar_crs_override(id: &str, params: &Value) -> bool {
@@ -6597,6 +6620,8 @@ mod tests {
             (&["layout-picture-clip"], "layout.update", json!({"element": 1, "clip": "star"})),
             (&[crate::project::LIDAR_CRS_OVERRIDE], "layer.addData", json!({"path": "survey.las", "crs": "EPSG:31980"})),
             (&[crate::project::DBF_ENCODING], "layer.addData", json!({"path": "places.shp", "encoding": 932})),
+            (&[crate::project::FIELD_TIME_ZONE], "edit.fieldTimeZone", json!({"field": "seen", "zone": "America/Chicago"})),
+            (&[], "edit.fieldTimeZone", json!({"field": "seen", "zone": null})),
             (&[crate::project::PARQUET_COLUMNS], "layer.addUrl", json!({"url": "https://x.org/a.parquet", "columns": ["names.primary"]})),
             (&[crate::project::PARQUET_CRS_OVERRIDE], "layer.addData", json!({"path": "a.parquet", "crs": "EPSG:3857"})),
             (&[], "layer.addData", json!({"path": "a.parquet", "crs": ""})),

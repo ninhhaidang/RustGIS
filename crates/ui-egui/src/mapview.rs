@@ -473,6 +473,9 @@ pub struct Toast {
     /// What is known of the failure it says, when it is a command's own error: what it left, and
     /// what its fix, if it has one, is bound to.
     pub failed: Option<rustgis_engine::data::cmd_error::Failed>,
+    /// The layer, by its incarnation, and field whose date-times it says were taken as UTC, which a
+    /// time zone set on the field settles.
+    pub unzoned: Option<(u64, String)>,
     pub error: bool,
     /// When it came, or was last hovered (it stays while the pointer is on it).
     pub at: f64,
@@ -481,9 +484,9 @@ pub struct Toast {
 }
 
 impl Toast {
-    /// Whether it still shows at `now`: errors stay longer.
+    /// Whether it still shows at `now`: errors, and a notice with something to do, stay longer.
     pub(crate) fn live(&self, now: f64) -> bool {
-        self.details_open || now - self.at < if self.error { 6.0 } else { 3.0 }
+        self.details_open || now - self.at < if self.error || self.unzoned.is_some() { 6.0 } else { 3.0 }
     }
 }
 

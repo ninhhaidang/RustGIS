@@ -26,6 +26,7 @@
 //! each entry: [`functions`], [`VARS`] and [`Kw`]. Whatever helps write expressions reads them too,
 //! and [`complete_at`] asks the parser itself what may come next at a point of the text.
 
+use crate::value::Clock;
 use crate::{Dataset, Measure, Value};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -1883,6 +1884,27 @@ fn same_text(x: &str, y: &str) -> bool {
     }
 }
 
+/// [`eq`], each value with whose clock it is in: dates of a field with a time zone by moment.
+fn eq_in(a: (&Value, Clock), b: (&Value, Clock)) -> bool {
+    match a.0.view().cmp_moments(a.1, b.0.view(), b.1) {
+        Some(o) => o.is_eq(),
+        None => eq(a.0, b.0),
+    }
+}
+
+/// [`compare`], each value with whose clock it is in, as [`eq_in`].
+fn compare_in(a: (&Value, Clock), op: Op, b: (&Value, Clock)) -> Option<bool> {
+    let Some(o) = a.0.view().cmp_moments(a.1, b.0.view(), b.1) else { return compare(a.0, op, b.0) };
+    Some(match op {
+        Op::Eq => o.is_eq(),
+        Op::Ne => o.is_ne(),
+        Op::Lt => o.is_lt(),
+        Op::Le => o.is_le(),
+        Op::Gt => o.is_gt(),
+        Op::Ge => o.is_ge(),
+    })
+}
+
 /// A comparison of two values: unknown when either is null.
 pub(crate) fn compare(a: &Value, op: Op, b: &Value) -> Option<bool> {
     if a.is_null() || b.is_null() {
@@ -2261,11 +2283,23 @@ struct Eval<'a> {
     like_steps: Cell<usize>,
     /// The first error that gave null on this row ([`value_or_fault`]).
     fault: Cell<Option<Fault>>,
+    /// Whose clock the last value read is in: the field's it was read from, as it is or through
+    /// `if`, `coalesce`, `nullif` or `CASE`, for a comparison to know its time zone.
+    clock: Cell<Clock>,
 }
 
 impl<'a> Eval<'a> {
     fn new(ds: &'a Dataset, row: usize, env: &'a Env) -> Self {
-        Eval { ds, feature: None, row, row_offset: env.row_offset, env, like_steps: Cell::new(MAX_ROW_LIKE_STEPS), fault: Cell::new(None) }
+        Eval {
+            ds,
+            feature: None,
+            row,
+            row_offset: env.row_offset,
+            env,
+            like_steps: Cell::new(MAX_ROW_LIKE_STEPS),
+            fault: Cell::new(None),
+            clock: Cell::default(),
+        }
     }
 
     fn field_value(&self, i: usize) -> Cow<'a, Value> {
@@ -2273,6 +2307,17 @@ impl<'a> Eval<'a> {
             Some(feature) => Cow::Borrowed(feature.attrs.get(i).unwrap_or(&Value::Null)),
             None => self.ds.features.row(self.row).and_then(|r| r.stored_value(i)).unwrap_or(Cow::Borrowed(&Value::Null)),
         }
+    }
+
+    /// Whose clock field `i`'s date-times without a zone are in.
+    fn field_clock(&self, i: usize) -> Clock {
+        Clock::Field(self.ds.fields.get(i).and_then(|f| f.zone))
+    }
+
+    /// `e`'s value and whose clock it is in.
+    fn value_in(&self, e: &'a Expr) -> (Cow<'a, Value>, Clock) {
+        let v = self.value(e);
+        (v, self.clock.get())
     }
 
     /// Null, for the error `fault`, kept when it is the row's first.
@@ -2377,12 +2422,13 @@ impl<'a> Eval<'a> {
             }
             Expr::In { field, values, negate } => {
                 let v = self.field_value(*field);
-                (!v.is_null()).then(|| values.iter().any(|x| !x.is_null() && eq(&v, x)) != *negate)
+                let clock = self.field_clock(*field);
+                (!v.is_null()).then(|| values.iter().any(|x| !x.is_null() && eq_in((&v, clock), (x, Clock::Unsaid))) != *negate)
             }
-            Expr::Cmp { field, op, lit } => compare(&self.field_value(*field), *op, lit),
+            Expr::Cmp { field, op, lit } => compare_in((&self.field_value(*field), self.field_clock(*field)), *op, (lit, Clock::Unsaid)),
             Expr::Compare(op, l, r) => {
-                let (a, b) = (self.value(l), self.value(r));
-                compare(&a, *op, &b)
+                let ((a, a_clock), (b, b_clock)) = (self.value_in(l), self.value_in(r));
+                compare_in((&a, a_clock), *op, (&b, b_clock))
             }
             Expr::IsNullExpr { e, negate } => Some(self.value(e).is_null() != *negate),
             Expr::LikeExpr { e, pattern, negate } => {
@@ -2418,17 +2464,21 @@ impl<'a> Eval<'a> {
                 like_within(v_str, p_str, &self.like_steps).map(|m| m != *negate)
             }
             Expr::InExpr { e, list, negate } => {
-                let v = self.value(e);
+                let (v, clock) = self.value_in(e);
                 (!v.is_null()).then(|| {
                     list.iter().any(|x| {
-                        let x = self.value(x);
-                        !x.is_null() && eq(&v, &x)
+                        let (x, x_clock) = self.value_in(x);
+                        !x.is_null() && eq_in((&v, clock), (&x, x_clock))
                     }) != *negate
                 })
             }
             Expr::Between { e, lo, hi, negate } => {
-                let v = self.value(e);
-                let within = match (compare(&v, Op::Ge, &self.value(lo)), compare(&v, Op::Le, &self.value(hi))) {
+                let (v, clock) = self.value_in(e);
+                let beside = |op: Op, e: &'a Expr| {
+                    let (x, x_clock) = self.value_in(e);
+                    compare_in((&v, clock), op, (&x, x_clock))
+                };
+                let within = match (beside(Op::Ge, lo), beside(Op::Le, hi)) {
                     (Some(false), _) | (_, Some(false)) => Some(false),
                     (Some(true), Some(true)) => Some(true),
                     _ => None,
@@ -2447,6 +2497,13 @@ impl<'a> Eval<'a> {
         let v = self.value_of(e);
         let inner = self.fault.get();
         self.fault.set(if v.is_null() { outer.or(inner) } else { outer });
+        // What passes a value on as it is reads it last (`nullif` puts its own back), so the
+        // clock is already that value's. Everything else makes a new one.
+        match e {
+            Expr::Field(i) => self.clock.set(self.field_clock(*i)),
+            Expr::Case { .. } | Expr::Call(Func::If | Func::Coalesce | Func::NullIf, _) => {}
+            _ => self.clock.set(Clock::Unsaid),
+        }
         v
     }
 
@@ -2528,10 +2585,13 @@ impl<'a> Eval<'a> {
             }
             Expr::Case { subject, arms, otherwise } => {
                 // The subject only picks the arm.
-                let subject = subject.as_ref().map(|s| self.deciding(|| self.value(s)));
+                let subject = subject.as_ref().map(|s| self.deciding(|| self.value_in(s)));
                 for (when, then) in arms {
                     let hit = match &subject {
-                        Some(s) => self.deciding(|| compare(s, Op::Eq, &self.value(when))),
+                        Some((s, clock)) => self.deciding(|| {
+                            let (w, w_clock) = self.value_in(when);
+                            compare_in((s, *clock), Op::Eq, (&w, w_clock))
+                        }),
                         None => self.branch(when),
                     };
                     if hit == Some(true) {
@@ -2610,9 +2670,12 @@ impl<'a> Eval<'a> {
             }
             Func::NullIf => {
                 // `b` is only compared with.
-                let b = || args.get(1).map(|b| self.value(b)).unwrap_or(Cow::Owned(Value::Null));
-                let (a, b) = (arg(0), self.deciding(b));
-                if compare(&a, Op::Eq, &b) == Some(true) {
+                let b = || args.get(1).map_or((Cow::Owned(Value::Null), Clock::Unsaid), |b| self.value_in(b));
+                let a = arg(0);
+                let clock = self.clock.get();
+                let (b, b_clock) = self.deciding(b);
+                self.clock.set(clock);
+                if compare_in((&a, clock), Op::Eq, (&b, b_clock)) == Some(true) {
                     Value::Null
                 } else {
                     return a;

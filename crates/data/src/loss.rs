@@ -869,6 +869,12 @@ loss_codes! {
         "An element of an XML file that this reader doesn't keep was left out, such as the extensions, links and satellite counts of GPX points.",
         "Keep the source file. Export the details you need to another format before importing, or read them with a tool that keeps them."
     ),
+    DroppedTimeZone => (
+        "dropped.time-zone",
+        Dropped,
+        "The time zone set on a date-time field was left out of a file, copy or shared item, which holds the clock times as written: a program that reads them as UTC takes them for other moments.",
+        "Tell whoever uses the file which time zone its times are in, or share a project, which keeps the setting. An export to PostGIS writes the moments themselves."
+    ),
     ApproximatedPdfFont => (
         "approximated.pdf-font",
         Approximated,
@@ -958,6 +964,12 @@ loss_codes! {
         Assumed,
         "The computer's time zone could not be read, so {date} and {time} printed the time in UTC.",
         "Set the computer's time zone (on Linux, a TZ that names a zone the system has, or its time zone data installed), then draw or export again."
+    ),
+    AssumedClockTime => (
+        "assumed.clock-time",
+        Assumed,
+        "A date-time field with a time zone set holds clock times that aren't one moment there: skipped when clocks go forward, taken as the later moment, or shown twice when they go back, taken as the earlier one. Or layers merged into one set different time zones on the same field, which then has none, so its clock times are taken as UTC.",
+        "Check those times where the hour matters: write them with their offset from UTC (2026-11-01T01:30:00-06:00) so the intended moment is kept (PostGIS stores timestamptz values in UTC without keeping the original offset), or correct them. For merged layers whose values were recorded in the same zone, set that time zone on the field in each first; if the layers hold values from different local zones, write explicit UTC offsets before merging."
     ),
     AssumedColourDepth => (
         "assumed.colour-depth",

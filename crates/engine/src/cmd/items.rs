@@ -1440,10 +1440,12 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
         "Geoprocessing package",
         rustgis_data::ZmHeld::Heights,
     );
+    let without_zones =
+        rustgis_data::zones_left_out_note(gp_result_layers(s).into_iter().map(|(_, l)| &l.dataset), "Geoprocessing package");
     if let Some(note) = renames.geojson_note("Geoprocessing package") {
         s.say(note);
     }
-    if let Some(note) = without_zm {
+    for note in without_zm.into_iter().chain(without_zones) {
         s.say(note);
     }
     if let Some(said) = rustgis_data::unplaced_note("Geoprocessing package", &unplaced.1.join(", "), unplaced.0) {

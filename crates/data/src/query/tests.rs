@@ -1212,6 +1212,81 @@ fn whole_digit_rounding_with_long_literals() {
     assert!(whole_digits_round("1.2345678901234567891e19"));
 }
 
+/// A field's time zone says which moment its clock times are, wherever they meet a value with
+/// a zone or a clock time of another field; without one they are UTC, as before.
+#[test]
+fn a_fields_time_zone_is_read_where_moments_are_compared() {
+    let dt = |s: &str| Value::parse(s, FieldType::DateTime);
+    let zone = |z: &str| Some(crate::Zone::find(z).unwrap());
+    let fields = [("seen", zone("America/Chicago")), ("utc", None), ("tokyo", zone("Asia/Tokyo")), ("two", zone("America/Chicago"))];
+    let fields = fields.map(|(n, zone)| Field { zone, ..Field::new(n, FieldType::DateTime) });
+    let mut ds = Dataset::new("t", GeometryType::None, fields.to_vec());
+    ds.fields.push(Field::new("day", FieldType::Date));
+    // 14:30 in Chicago in winter is 20:30 UTC, and the next day 05:30 in Tokyo.
+    ds.push(
+        None,
+        vec![
+            dt("2026-03-05T14:30:00"),
+            dt("2026-03-05T20:30:00"),
+            dt("2026-03-06T05:30:00"),
+            dt("2026-03-05T14:30:00"),
+            Value::parse("2026-03-05", FieldType::Date),
+        ],
+    );
+    for (text, want) in [
+        ("seen = '2026-03-05T20:30Z'", true),
+        ("seen < '2026-03-05T20:31Z'", true),
+        ("seen < '2026-03-05T14:31Z'", false),
+        ("'2026-03-05T20:30Z' = seen", true),
+        // A literal without a zone is the field's own clock.
+        ("seen = '2026-03-05T14:30'", true),
+        ("seen >= '2026-03-05' and seen < '2026-03-06'", true),
+        ("seen between '2026-03-05T20:30Z' and '2026-03-05T21:00Z'", true),
+        ("seen between '2026-03-05T14:00Z' and '2026-03-05T15:00Z'", false),
+        ("seen in ('2026-03-05T20:30Z')", true),
+        ("seen not in ('2026-03-05T14:30Z')", true),
+        ("seen in ('2026-03-05T14:30')", true),
+        // Fields against each other, one of them without a zone set.
+        ("seen = utc", true),
+        ("seen = tokyo", true),
+        ("seen = two", true),
+        ("utc = tokyo", true),
+        ("seen > day", true),
+        // Through what passes a value on.
+        ("coalesce(null, seen) = '2026-03-05T20:30Z'", true),
+        ("if(1 = 1, seen, utc) = '2026-03-05T20:30Z'", true),
+        ("if(1 = 2, seen, utc) = '2026-03-05T20:30Z'", true),
+        ("nullif(seen, utc) is null", true),
+        ("nullif(seen, '2026-03-05T14:30Z') = '2026-03-05T20:30Z'", true),
+        ("case seen when '2026-03-05T20:30Z' then 1 else 0 end = 1", true),
+        ("(case when 1 = 1 then seen end) = '2026-03-05T20:30Z'", true),
+        // No zone set: UTC, as always.
+        ("utc = '2026-03-05T20:30Z'", true),
+        ("utc = '2026-03-05T14:30-06:00'", true),
+    ] {
+        let q = parse(text, &ds).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(matches(&q, &ds, 0, &Env::default()), want, "{text}");
+    }
+    // The value itself is the clock time as written.
+    assert_eq!(ds.value(0, 0).to_string(), "2026-03-05T14:30:00");
+}
+
+/// Two clock times of one zone compare as they read, though clocks there skip one of them or
+/// show it twice; beside a moment, a skipped one is the later and a repeated one the earlier.
+#[test]
+fn clock_times_skipped_or_repeated_compare() {
+    let field = |n: &str| Field { zone: crate::Zone::find("America/Chicago"), ..Field::new(n, FieldType::DateTime) };
+    let mut ds = Dataset::new("t", GeometryType::None, vec![field("a"), field("b")]);
+    let dt = |s: &str| Value::parse(s, FieldType::DateTime);
+    ds.push(None, vec![dt("2026-03-08T02:30:00"), dt("2026-03-08T03:30:00")]);
+    ds.push(None, vec![dt("2026-11-01T01:30:00"), dt("2026-11-01T01:30:00")]);
+    let ask = |row: usize, text: &str| matches(&parse(text, &ds).unwrap(), &ds, row, &Env::default());
+    assert!(ask(0, "a < b"));
+    assert!(ask(0, "a = '2026-03-08T08:30Z'"));
+    assert!(ask(1, "a = '2026-11-01T06:30Z'"));
+    assert!(!ask(1, "a = '2026-11-01T07:30Z'"));
+}
+
 #[test]
 fn select_with_diagnostics_checked_matches_and_stops_on_cancel() {
     use crate::{Geometry, progress};

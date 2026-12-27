@@ -172,10 +172,11 @@ fn number_kind(x: f64) -> Option<Kind> {
 }
 
 /// The instant a value names, read as `kind` (`None` for a value that isn't one). Dates and
-/// date-times name theirs whatever the kind, a time without a zone read as UTC.
-pub fn instant<'a>(v: impl Into<ValueRef<'a>>, kind: Kind) -> Option<f64> {
+/// date-times name theirs whatever the kind, a time without a zone read in `zone`, its field's
+/// ([`crate::Field::zone`]), or as UTC without one.
+pub fn instant<'a>(v: impl Into<ValueRef<'a>>, kind: Kind, zone: Option<crate::zone::Zone>) -> Option<f64> {
     let v = v.into();
-    if let Some(us) = v.temporal_key() {
+    if let Some(us) = v.moment_key(zone) {
         return Some(us as f64 / 1000.0);
     }
     let x = match v {
@@ -507,17 +508,17 @@ mod tests {
         let (k, share) = detect(vals.iter(), 500).unwrap_or((Kind::EpochMs, 0.0));
         assert_eq!(k, Kind::Text);
         assert!((share - 2.0 / 3.0).abs() < 1e-9, "{share}");
-        assert_eq!(instant(&Value::Int(1958), Kind::Year), Some(d("1958-01-01")));
-        assert_eq!(instant(&Value::Text("1958".into()), Kind::Text), Some(d("1958-01-01")));
-        assert_eq!(instant(&Value::Int(1_425_168_000), Kind::EpochS), Some(d("2015-03-01")));
-        assert_eq!(instant(&Value::Bool(true), Kind::Text), None);
+        assert_eq!(instant(&Value::Int(1958), Kind::Year, None), Some(d("1958-01-01")));
+        assert_eq!(instant(&Value::Text("1958".into()), Kind::Text, None), Some(d("1958-01-01")));
+        assert_eq!(instant(&Value::Int(1_425_168_000), Kind::EpochS, None), Some(d("2015-03-01")));
+        assert_eq!(instant(&Value::Bool(true), Kind::Text, None), None);
         // Outliers in a field of years or epoch times read as no date, not a far-off one.
         for v in [Value::Int(0), Value::Int(20_150_301), Value::Float(1e18)] {
-            assert_eq!(instant(&v, Kind::Year), None, "{v:?}");
+            assert_eq!(instant(&v, Kind::Year, None), None, "{v:?}");
         }
-        assert_eq!(instant(&Value::Float(1e300), Kind::EpochMs), None);
-        assert_eq!(instant(&Value::Int(42), Kind::EpochMs), None);
-        assert_eq!(instant(&Value::Int(0), Kind::EpochS), None);
+        assert_eq!(instant(&Value::Float(1e300), Kind::EpochMs, None), None);
+        assert_eq!(instant(&Value::Int(42), Kind::EpochMs, None), None);
+        assert_eq!(instant(&Value::Int(0), Kind::EpochS, None), None);
     }
 
     #[test]
@@ -525,8 +526,8 @@ mod tests {
         let vals =
             [Value::parse("2015-03-01", crate::FieldType::Date), Value::parse("2015-03-01T12:00:00+02:00", crate::FieldType::DateTime)];
         assert_eq!(detect(vals.iter(), 500), Some((Kind::Text, 1.0)));
-        assert_eq!(instant(&vals[0], Kind::Year), Some(d("2015-03-01")));
-        assert_eq!(instant(&vals[1], Kind::Text), Some(d("2015-03-01T10:00:00Z")));
+        assert_eq!(instant(&vals[0], Kind::Year, None), Some(d("2015-03-01")));
+        assert_eq!(instant(&vals[1], Kind::Text, None), Some(d("2015-03-01T10:00:00Z")));
     }
 
     #[test]

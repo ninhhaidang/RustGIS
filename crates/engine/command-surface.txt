@@ -105,6 +105,7 @@ edit.elevation mode z? units? surface?
 edit.enable on?
 edit.explode
 edit.fieldAlias layer? table? field alias?
+edit.fieldTimeZone layer? table? field zone?
 edit.flip
 edit.groundToGrid on? scale? rotation?
 edit.merge

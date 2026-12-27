@@ -5237,17 +5237,19 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     // their counts and statistics, and counted.
     let mut not_polygons = 0usize;
     let input_rows = each_once(rows(inp, p, "input", ds));
+    let dissolved = |r: &usize| ds.features.geometry(*r).is_some_and(has_polygon);
+    let zone = fi.and_then(|fi| ds.mixed_zone(fi, input_rows.iter().copied().filter(dissolved)));
     crate::control::begin(input_rows.len());
     for (done, r) in input_rows.into_iter().enumerate() {
         crate::control::check()?;
         crate::control::reached(done);
-        if !ds.features.geometry(r).is_some_and(has_polygon) {
+        if !dissolved(&r) {
             not_polygons += 1;
             continue;
         }
         let value = fi.map_or(ValueRef::Null, |fi| ds.value(r, fi));
         // A NaN equals no value, so each one stays a group of its own; −0 is 0, as it compares.
-        let part = crate::stats::equal_key(value);
+        let part = crate::stats::equal_key(value, zone);
         match part.as_ref().and_then(|k| index.get(k)).and_then(|&g| groups.get_mut(g)) {
             Some(g) => g.1.push(r),
             None => {
@@ -11155,7 +11157,11 @@ fn statistic_fields(ds: &Dataset, requests: &[crate::stats::Request], as_numbers
     let mut out: Vec<Field> = Vec::with_capacity(requests.len());
     for r in requests {
         let (name, ty) = ds.fields.get(r.field).map(|f| (f.name.as_str(), f.ty)).unwrap_or(("", FieldType::Text));
-        let field = Field::new(format!("{}_{name}", r.stat.name()), r.stat.output_type(ty, as_numbers));
+        let mut field = Field::new(format!("{}_{name}", r.stat.name()), r.stat.output_type(ty, as_numbers));
+        // Its earliest or latest is one of its own date-times, in the same zone.
+        if field.ty == FieldType::DateTime {
+            field.zone = ds.zone_of(r.field);
+        }
         if taken.iter().chain(&out).any(|f| f.name.eq_ignore_ascii_case(&field.name)) {
             return Err(format!("the output would have two fields named '{}'", field.name));
         }
@@ -11436,6 +11442,12 @@ pub fn fields_read(tool: &str, param: &str, schema: &Dataset, params: &Json) -> 
     (!keep.is_empty()).then_some(FieldsRead::Selected(keep))
 }
 
+/// A field `name` of type `ty` for values of `source`: date-times keep their field's time zone, as
+/// their clock times are still in it.
+fn date_field_of(source: &Field, name: String, ty: FieldType) -> Field {
+    Field { zone: source.zone.filter(|_| ty == FieldType::DateTime && source.ty == ty), ..Field::new(name, ty) }
+}
+
 /// Pivot Table: a row for each combination of the row fields' values (one row without them), then
 /// a field for each value of the pivot field, sorted by value, holding the value field's values in
 /// that row. Without a statistic, a row and column can hold one record at most, and its value is
@@ -11504,7 +11516,8 @@ fn pivot_table(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let values = columns.iter().map(|c| c.key.first().unwrap_or(&Value::Null));
     let names = pivot_field_names(field_name(pivot), values, &fields);
     let first_pivot_field = fields.len();
-    fields.extend(names.into_iter().map(|name| Field::new(name, ty)));
+    let of = ds.fields.get(value);
+    fields.extend(names.into_iter().map(|name| of.map_or_else(|| Field::new(name.clone(), ty), |of| date_field_of(of, name.clone(), ty))));
     // Cells rounded from whole numbers past 2^53, counted for each pivot field, and the whole
     // numbers written as text past the i64 range that a statistic read as decimals, each once.
     let mut rounded = Rounded::new(columns.len());
@@ -12967,7 +12980,7 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
         let raw = if prefix.is_empty() { jf.name.clone() } else { format!("{prefix}{}", jf.name) };
         let name = unique_field(&out, &raw);
         let ty = merges.iter().find(|m| m.field == orig_idx).map_or(jf.ty, |m| m.field_type(jf.ty));
-        out.fields.push(Field::new(name, ty));
+        out.fields.push(date_field_of(jf, name, ty));
         join_field_indices.push(orig_idx);
     }
     if !distance_field.is_empty() {
@@ -16631,7 +16644,7 @@ mod tests {
     #[test]
     fn feature_vertices_to_points_keeps_same_named_fields() {
         let c = Coord::new;
-        let old = Field { name: "VERTEX_PART_INDEX".into(), ty: FieldType::Text, alias: Some("Old".into()) };
+        let old = Field { name: "VERTEX_PART_INDEX".into(), ty: FieldType::Text, alias: Some("Old".into()), zone: None };
         let mut clash = Dataset::new("clash", GeometryType::Polyline, vec![old.clone(), Field::new("vertex_part", FieldType::Integer)]);
         clash.push(Some(Geometry::Line(vec![vec![c(0.0, 0.0), c(1.0, 1.0)]])), vec![Value::Text("old".into()), Value::Int(9)]);
         let m = Map(HashMap::from([("clash".to_string(), clash)]));
@@ -27706,6 +27719,64 @@ mod tests {
         let empty = Map(HashMap::from([("long".to_string(), Dataset::new("long", GeometryType::None, out.fields.clone()))]));
         let p = serde_json::json!({"input": "long", "pivot": "A", "value": "B"});
         assert_eq!(layer(crate::run("pivotTable", &empty, &p).unwrap()).features.len(), 0);
+    }
+
+    /// A feature Dissolve leaves out doesn't change how the others' date-times group: 02:00, which
+    /// clocks skip that day, is 03:00 only where values with an offset are grouped too.
+    #[test]
+    fn a_feature_dissolve_leaves_out_does_not_merge_the_others() {
+        let seen = Field { zone: rustgis_data::Zone::find("America/Chicago"), ..Field::new("seen", FieldType::DateTime) };
+        let line = |x: f64| Geometry::Line(vec![vec![Coord::new(x, 0.0), Coord::new(x + 1.0, 0.0)]]);
+        for (kind, shapes) in [(GeometryType::Polygon, [0.0, 5.0].map(|x| sq(x, 0.0, 1.0))), (GeometryType::Polyline, [0.0, 5.0].map(line))]
+        {
+            let mut ds = Dataset::new("log", kind, vec![seen.clone()]);
+            let rows = shapes.into_iter().map(Some).chain([None]);
+            for (g, t) in rows.zip(["2026-03-08T02:00:00", "2026-03-08T03:00:00", "2026-03-09T00:00:00Z"]) {
+                ds.push(g, vec![Value::parse(t, FieldType::DateTime)]);
+            }
+            let m = Map(HashMap::from([("log".to_string(), ds)]));
+            let out = layer(crate::run("dissolve", &m, &serde_json::json!({"input": "log", "field": "seen"})).unwrap());
+            assert_eq!(out.features.len(), 2, "{kind:?}");
+            // Nor does one that is dissolved with them.
+            let mut mixed = m.0["log"].clone();
+            mixed.push(mixed.features.geometry(0).cloned(), vec![Value::parse("2026-03-09T00:00:00Z", FieldType::DateTime)]);
+            let m = Map(HashMap::from([("log".to_string(), mixed)]));
+            let out = layer(crate::run("dissolve", &m, &serde_json::json!({"input": "log", "field": "seen"})).unwrap());
+            assert_eq!(out.features.len(), 3, "{kind:?}, mixed");
+        }
+    }
+
+    /// Spatial Join and Pivot Table keep the time zone of the date-times they copy, as Join Field
+    /// does (#1994), and give none to a field of another type.
+    #[test]
+    fn joined_and_pivoted_date_times_keep_their_time_zone() {
+        let zone = rustgis_data::Zone::find("America/Chicago");
+        assert!(zone.is_some());
+        let mut areas = Dataset::new("areas", GeometryType::Polygon, vec![Field::new("d", FieldType::Text)]);
+        areas.push(Some(sq(0.0, 0.0, 1.0)), vec![Value::Text("north".into())]);
+        let seen = Field { zone, ..Field::new("seen", FieldType::DateTime) };
+        let mut log = Dataset::new("log", GeometryType::Point, vec![Field::new("kind", FieldType::Text), seen]);
+        for kind in ["a", "b"] {
+            let at = Value::parse("2026-03-05T14:30:00", FieldType::DateTime);
+            log.push(Some(Geometry::Point(Coord::new(0.5, 0.5))), vec![Value::Text(kind.into()), at]);
+        }
+        let m = Map(HashMap::from([("areas".to_string(), areas), ("log".to_string(), log)]));
+        let held = |tool: &str, p: serde_json::Value| -> Vec<_> {
+            let out = layer(crate::run(tool, &m, &p).unwrap_or_else(|e| panic!("{tool} {p}: {e}")));
+            out.fields.iter().map(|f| (f.name.clone(), f.ty, f.zone)).collect()
+        };
+        let join = |merge: serde_json::Value| {
+            let fields = held("spatialJoin", serde_json::json!({"target": "areas", "join": "log", "merge": merge}));
+            fields.into_iter().find(|f| f.0 == "join_seen").map(|f| (f.1, f.2))
+        };
+        assert_eq!(join(serde_json::json!([])), Some((FieldType::DateTime, zone)));
+        assert_eq!(join(serde_json::json!([{"field": "seen", "rule": "count"}])), Some((FieldType::Integer, None)));
+        let pivot = |statistic: &str| {
+            let fields = held("pivotTable", serde_json::json!({"input": "log", "pivot": "kind", "value": "seen", "statistic": statistic}));
+            fields.into_iter().map(|f| (f.1, f.2)).collect::<Vec<_>>()
+        };
+        assert_eq!(pivot(""), [(FieldType::DateTime, zone); 2]);
+        assert_eq!(pivot("count"), [(FieldType::Integer, None); 2]);
     }
 
     /// Two records for one cell are refused without a statistic, naming the cell; a statistic

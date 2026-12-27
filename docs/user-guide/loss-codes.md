@@ -720,6 +720,14 @@ text that is read.
 
 **What to do:** Keep the source file. Export the details you need to another format before importing, or read them with a tool that keeps them.
 
+### `dropped.time-zone` { #dropped.time-zone }
+
+The time zone set on a date-time field was left out of a file, copy or shared item, which holds the clock times as written: a program that reads them as UTC takes them for other moments.
+
+**Where you see it:** exporting, sharing or copying a layer or table whose field has a [time zone](analysis.md#time-zones) set, to anything but a PostGIS `timestamptz` column; Publish to Source; and saving edits to a GeoPackage or to a PostGIS `timestamp` column, which has no time zone.
+
+**What to do:** Tell whoever uses the file which time zone its times are in, or share a project, which keeps the setting. An export to PostGIS writes the moments themselves.
+
 ### `dropped.relief-tiles` { #dropped.relief-tiles }
 
 Elevation tiles of a hillshade or color-relief layer couldn't be read (a server error, a timeout or a tile that isn't heights), so the ground they cover was drawn flat, without shading or color.
@@ -1361,6 +1369,14 @@ The computer's time zone could not be read, so `{date}` and `{time}` printed the
 **Where you see it:** a layout's texts and a map's graphics texts that hold `{date}` or `{time}`, when a layout or map is exported (PNG, PDF or SVG) or its page drawn: on Windows when the system can't give the time zone's rules, and on Linux when `TZ` names a zone the system doesn't have and none is set up (`/etc/localtime`), as in a bare container.
 
 **What to do:** Set the computer's time zone (on Linux, a TZ that names a zone the system has, or its time zone data installed), then draw or export again.
+
+### `assumed.clock-time` { #assumed.clock-time }
+
+A date-time field with a time zone set holds clock times that aren't one moment there: skipped when clocks go forward, taken as the later moment, or shown twice when they go back, taken as the earlier one. Or layers merged into one set different time zones on the same field, which then has none, so its clock times are taken as UTC.
+
+**Where you see it:** setting a field's time zone (`edit.fieldTimeZone`), saving edits or exporting a layer to a PostGIS `timestamptz` column, and the Merge tool.
+
+**What to do:** Check those times where the hour matters: write them with their offset from UTC (2026-11-01T01:30:00-06:00) so the intended moment is kept (PostGIS stores timestamptz values in UTC without keeping the original offset), or correct them. For merged layers whose values were recorded in the same zone, set that time zone on the field in each first; if the layers hold values from different local zones, write explicit UTC offsets before merging.
 
 ### `assumed.colour-depth` { #assumed.colour-depth }
 

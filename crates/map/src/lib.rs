@@ -837,11 +837,16 @@ impl Layer {
         Self::removed_fields_note(&self.dataset.fields, fresh)
     }
 
-    /// Gives `fresh` fields, read anew, the aliases the layer's own fields of those names have.
-    pub fn keep_aliases(&self, fresh: &mut [rustgis_data::Field]) {
+    /// Gives `fresh` fields, read anew, what the project holds of the layer's own fields of those
+    /// names: their aliases and, for a date-time field, their time zones.
+    pub fn keep_field_settings(&self, fresh: &mut [rustgis_data::Field]) {
         for field in fresh {
-            if let Some(alias) = self.dataset.fields.iter().find(|saved| saved.name == field.name).and_then(|saved| saved.alias.clone()) {
-                field.alias = Some(alias);
+            let Some(saved) = self.dataset.fields.iter().find(|saved| saved.name == field.name) else { continue };
+            if let Some(alias) = &saved.alias {
+                field.alias = Some(alias.clone());
+            }
+            if field.ty == saved.ty {
+                field.zone = saved.zone;
             }
         }
     }

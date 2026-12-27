@@ -1,0 +1,16 @@
+{
+  "format": 2,
+  "requires": ["field-time-zone"],
+  "name": "Time zone of a date-time field",
+  "maps": [],
+  "active_map": 0,
+  "tables": [
+    {
+      "id": 1,
+      "name": "Sightings",
+      "geometry_type": "None",
+      "fields": [{"name": "seen", "ty": "DateTime", "zone": "America/Chicago"}],
+      "features": [{"id": 1, "geometry": null, "attrs": [{"DateTime": "2026-03-05T14:30:00"}]}]
+    }
+  ]
+}

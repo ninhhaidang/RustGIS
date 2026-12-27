@@ -703,7 +703,10 @@ column's default, NULL when it has none. Fields the table has no column for
 aren't saved, and the message names them. A date-time with an offset (`+02:00`) saved to a
 `timestamptz` column keeps its moment, held in UTC; saved to a `timestamp` column, it keeps the
 clock time it shows. Either way its offset isn't kept. A date-time without a zone saved to a
-`timestamptz` column is taken as UTC. The message counts each of these by field. The layer says
+`timestamptz` column is taken in its field's [time zone](analysis.md#time-zones), or as UTC when
+none is set; **Set Time Zone…** on that notice opens the setting, for the values you enter next.
+Either way the layer then shows the moment saved, in UTC. The message counts each of these
+by field. The layer says
 when the database's user can't insert, update or delete the table's rows; saving is then refused.
 
 ```sh

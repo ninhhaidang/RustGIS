@@ -721,6 +721,9 @@ struct ColumnStats {
     /// The layer's definition query it counted under: the count leaves out the rows it hides, so
     /// another query stops it matching.
     query: Option<String>,
+    /// The time zones of the layer's fields: the column's orders its date-times, and another's can
+    /// change which rows the definition query hides.
+    zones: Vec<Option<rustgis_engine::data::Zone>>,
     answer: Value,
     /// Just asked for: its window comes to the front, even if it was open already.
     forward: bool,
@@ -739,6 +742,7 @@ impl ColumnStats {
                     && l.dataset.features.allocation_key().ptr_eq(&self.rows)
                     && self.selection.as_ref().is_none_or(|s| *s == l.selection)
                     && self.query == l.definition_query
+                    && l.dataset.fields.iter().map(|f| f.zone).eq(self.zones.iter().copied())
             })
     }
 }
@@ -768,6 +772,7 @@ pub(crate) fn statistics_landed(app: &mut RustGisApp, landed: crate::Landed) {
         rows: l.dataset.features.allocation_key(),
         selection: (answer.get("selected").and_then(Value::as_bool) == Some(true)).then(|| l.selection.clone()),
         query: l.definition_query.clone(),
+        zones: l.dataset.fields.iter().map(|f| f.zone).collect(),
         answer,
         forward: true,
     });
@@ -1917,6 +1922,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // A column to start renaming; and the rename box closed: with the field and the name
     // typed, or `None` when Escape left it as it was.
     let mut rename_column: Option<usize> = None;
+    let mut time_zone: Option<(usize, Option<rustgis_engine::data::Zone>)> = None;
     let mut renamed: Option<Option<(String, String)>> = None;
     // A cell double-clicked in a column whose name finds another field.
     let mut by_other_name = false;
@@ -2070,6 +2076,30 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                     convert = Some((i, "datetime"));
                                     ui.close();
                                 }
+                            }
+                            // Changes no value, so a layer read in place takes it too.
+                            if fd.ty == rustgis_engine::data::FieldType::DateTime && named {
+                                ui.separator();
+                                use rustgis_engine::data::Zone;
+                                let rows = 1 + Zone::all().count();
+                                crate::widgets::filter_submenu(ui, tl!("Time Zone"), crate::widgets::FilterOf::Other, rows, |ui, list| {
+                                    let own = rustgis_engine::cmd::edit::system_time_zone();
+                                    let all = own.into_iter().chain(Zone::all().filter(|z| Some(*z) != own)).map(Some);
+                                    for zone in std::iter::once(None).chain(all) {
+                                        let name = zone.map_or_else(|| tl!("Not set (UTC)"), Zone::name);
+                                        // `new york` finds `America/New_York`.
+                                        if !list.keeps(&name.replace('_', " ")) && !list.keeps(name) {
+                                            continue;
+                                        }
+                                        if ui.selectable_label(fd.zone == zone, name).clicked() {
+                                            time_zone = (fd.zone != zone).then_some((i, zone));
+                                            ui.close();
+                                        }
+                                    }
+                                })
+                                .on_hover_text(tl!(
+                                    "The zone of the date-times without one, read where they have to be one moment. The values stay as written."
+                                ));
                             }
                             ui.separator();
                             // A layer read in place refuses the edit, as it does Rename Column.
@@ -2355,6 +2385,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // Only the dialog's background scan takes a copy, and only when it opens.
     let convert = convert.and_then(|(i, ty)| field_name(i).map(|name| (i, ty, name, (!streamed).then(|| ds.clone()))));
     let delete_field = delete_field.and_then(field_name);
+    let time_zone = time_zone.and_then(|(i, zone)| field_name(i).map(|name| (name, zone)));
     let rename_column =
         rename_column.and_then(|i| ds.fields.get(i).map(|fd| (i, fd.name.clone(), fd.display().to_string(), ds.fields.clone())));
     // A rename kept with the column shown as it was runs nothing: no Undo step for it.
@@ -2398,6 +2429,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                 let _ = app.run("edit.convertField", params);
             }
         }
+    }
+    if let Some((name, zone)) = time_zone {
+        let _ = app.run("edit.fieldTimeZone", target(json!({"field": name, "zone": zone})));
     }
     if by_other_name {
         app.session.notify(shadowed().to_string(), true);
@@ -5399,6 +5433,52 @@ mod tests {
         }
     }
 
+    /// Time Zone in a date-time column's menu finds a zone by typing and sets it on a standalone
+    /// table's field, an undo step; other columns have no such row.
+    #[test]
+    fn a_date_time_columns_menu_sets_its_time_zone() {
+        use rustgis_engine::data::{Field, FieldType, GeometryType, Zone};
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let mut ds =
+            Dataset::new("log", GeometryType::None, vec![Field::new("seen", FieldType::DateTime), Field::new("day", FieldType::Date)]);
+        ds.push(None, vec![V::parse("2026-03-05T14:30:00", FieldType::DateTime), V::Null]);
+        app.session.table_standalone = Some(app.session.project.add_table(ds));
+        let steps = app.session.undo_depth();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                show(app, ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_label("day").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Rename Column…");
+        assert!(h.query_by_label_contains("Time Zone").is_none(), "a date has no time to place");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        h.get_by_label("seen").click_secondary();
+        h.run_steps(2);
+        h.get_by_label_contains("Time Zone").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search").click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("new york".into()));
+        h.run_steps(4);
+        assert!(h.query_by_label("Asia/Tokyo").is_none(), "filtered out");
+        h.get_by_label("America/New_York").click();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        h.run_steps(2);
+        while crate::readjob::under_way(h.state()).is_some() {
+            assert!(std::time::Instant::now() < end, "the time zone never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the worker's completion is delivered by a real frame
+            h.run_steps(1);
+        }
+        assert_eq!(h.state().session.project.tables[0].dataset.fields[0].zone, Zone::find("America/New_York"));
+        assert_eq!(h.state().session.undo_depth(), steps + 1);
+    }
+
     /// Rename Column… in a header's menu opens its name for typing: Enter shows the column by the
     /// new name, the field and the sort by it kept; Undo shows the field's name again; Escape and
     /// a rename left as it was change nothing and leave no Undo step.
@@ -6183,6 +6263,7 @@ mod tests {
             rows: st.rows.clone(),
             selection: st.selection.clone(),
             query: st.query.clone(),
+            zones: st.zones.clone(),
             answer: Value::Null,
             forward: false,
         };
@@ -6197,6 +6278,27 @@ mod tests {
         app.session.opened += 1;
         prune_views(&mut app);
         assert!(app.table.stats.is_none());
+    }
+
+    /// A time zone set on the column can change which of its date-times is first: what was counted
+    /// before isn't shown, however the zone was set.
+    #[test]
+    fn statistics_of_a_column_whose_time_zone_changed_are_not_kept() {
+        use rustgis_engine::data::{Field, FieldType, GeometryType, Zone};
+        let mut app = RustGisApp::with_sample();
+        let ds =
+            Dataset::new("log", GeometryType::Point, vec![Field::new("seen", FieldType::DateTime), Field::new("at", FieldType::DateTime)]);
+        rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+        let id = app.session.map().layer_by_name("log").map(|l| l.id).unwrap();
+        let answer = app.run("table.statistics", json!({"layer": id, "field": "seen"})).unwrap();
+        statistics_landed(&mut app, crate::Landed::Ran(Ok(answer)));
+        // Another field's too: the definition query may read it.
+        for field in [0, 1] {
+            assert!(app.table.stats.as_ref().unwrap().of(&app, Some(id)));
+            app.session.map_mut().layer_mut(id).unwrap().dataset.fields[field].zone = Zone::find("Asia/Tokyo");
+            assert!(!app.table.stats.as_ref().unwrap().of(&app, Some(id)));
+            app.session.map_mut().layer_mut(id).unwrap().dataset.fields[field].zone = None;
+        }
     }
 
     /// Of two columns of one name, Statistics… counts the one chosen, by its place.

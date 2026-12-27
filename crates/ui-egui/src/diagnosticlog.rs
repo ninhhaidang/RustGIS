@@ -1369,6 +1369,19 @@ pub(crate) fn fix(session: &Session, code: Option<ErrorCode>, failed: &Failed) -
     }
 }
 
+/// The action on a notice that date-times were taken as UTC: Layer Properties, where their field's
+/// time zone is set with this computer's own offered, while the layer is in view and has none set.
+pub(crate) fn zone_fix(session: &Session, instance: u64, field: &str) -> Option<Fix> {
+    let layer = session.map().layers.iter().find(|layer| layer.instance_id() == instance)?;
+    layer.dataset.fields.iter().find(|f| f.name == field && f.zone.is_none())?;
+    Some(Fix {
+        label: tl!("Set Time Zone…"),
+        command: "ui.pane.layerProperties",
+        params: json!({"layer": layer.id, "tab": "time"}),
+        unavailable: None,
+    })
+}
+
 /// What a failed command left, said only when it is known (Q29's third line).
 pub(crate) fn outcome_line(outcome: Outcome) -> Option<&'static str> {
     match outcome {

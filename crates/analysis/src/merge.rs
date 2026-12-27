@@ -28,6 +28,7 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
     let side_loss = if out.polygon_on_left { None } else { ring_side_loss(&names, &layers, inputs, &mut pace)? };
     let mut original_fields: Vec<Field> = Vec::new();
     let mut mappings = Vec::new();
+    let mut zones_differ: Vec<usize> = Vec::new();
     for ds in &layers {
         let mut mapping = Vec::new();
         if attributes {
@@ -46,11 +47,32 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
                         original_fields.push(field.clone());
                         out.fields.len() - 1
                     });
+                // One output field can't say two zones: it says none, and the notice below which.
+                if let Some(out_field) = out.fields.get_mut(index)
+                    && out_field.zone != field.zone
+                    && !out_field.zone.zip(field.zone).is_some_and(|(a, b)| a.same_clock(b))
+                {
+                    out_field.zone = None;
+                    if !zones_differ.contains(&index) {
+                        zones_differ.push(index);
+                    }
+                }
                 mapping.push(index);
             }
         }
         mappings.push(mapping);
     }
+    let zone_loss = (!zones_differ.is_empty()).then(|| {
+        let fields: Vec<String> =
+            zones_differ.iter().filter_map(|&i| out.fields.get(i)).map(|f| format!("'{}'", rustgis_data::io::dbf_notice_name(&f.name))).collect();
+        rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::AssumedClockTime,
+            text: format!(
+                "Merge: the inputs set different time zones on {}, so the merged field has none and its date-times without a zone are taken as UTC",
+                fields.join(", ")
+            ),
+        }
+    });
     let selected = |index: usize| {
         let name = names.get(index).copied().unwrap_or("");
         inputs.selection(name)
@@ -142,7 +164,11 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
     }
     Ok(ToolResult {
         findings: None,
-        losses: side_loss.into_iter().chain(crate::heights::dropped("Merge", zm_dropped, "not every layer merged has them")).collect(),
+        losses: side_loss
+            .into_iter()
+            .chain(crate::heights::dropped("Merge", zm_dropped, "not every layer merged has them"))
+            .chain(zone_loss)
+            .collect(),
         output: Output::Layer(out),
         messages: vec![format!("Merge: {n} features from {} layers", layers.len())],
     })
@@ -323,6 +349,27 @@ mod tests {
         control.cancel();
         let _installed = crate::control::install(Some(control));
         assert_eq!(scan().unwrap_err(), crate::control::CANCELLED);
+    }
+
+    /// A field's time zone is kept where every input agrees; where they don't, the merged field has
+    /// none, said with a code.
+    #[test]
+    fn merge_keeps_a_zone_the_inputs_agree_on() {
+        let layer = |name: &str, zone: Option<&str>| {
+            let field = Field { zone: zone.and_then(rustgis_data::Zone::find), ..Field::new("seen", FieldType::DateTime) };
+            Dataset::new(name, GeometryType::Point, vec![field])
+        };
+        let (chicago, tokyo) = (Some("America/Chicago"), Some("Asia/Tokyo"));
+        for (a, b, kept, said) in [(chicago, chicago, chicago, 0), (chicago, tokyo, None, 1), (None, tokyo, None, 1), (None, None, None, 0)]
+        {
+            let data = [layer("A", a), layer("B", b)].map(|ds| (ds.name.clone(), ds));
+            let inputs = MergeInputs { data: HashMap::from(data), ..Default::default() };
+            let res = run(&inputs, &serde_json::json!({"inputs": ["A", "B"], "attributes": true})).unwrap();
+            let Output::Layer(out) = &res.output else { panic!("expected layer") };
+            assert_eq!(out.fields[0].zone, kept.and_then(rustgis_data::Zone::find), "{a:?} {b:?}");
+            assert_eq!(res.losses.len(), said, "{a:?} {b:?}");
+            assert!(res.losses.iter().all(|l| l.code == rustgis_data::loss::LossCode::AssumedClockTime && l.text.contains("'seen'")));
+        }
     }
 
     /// A layer held in a projected system is looked at in longitude/latitude too: the ring around

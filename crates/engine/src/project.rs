@@ -195,6 +195,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-legend-one-row",
     "layout-picture-source",
     DBF_ENCODING,
+    FIELD_TIME_ZONE,
     LIDAR_CRS_OVERRIDE,
     PARQUET_COLUMNS,
     PARQUET_CRS_OVERRIDE,
@@ -355,6 +356,9 @@ pub(crate) const DISPLACEMENT_CENTRE_OUTLINE: &str = "displacement-centre-outlin
 pub(crate) const SHARED_ITEM_REMOTE: &str = "shared-item-remote";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
+/// A date-time field with a time zone set (`Field::zone`, #1994): an older reader would compare its
+/// clock times as UTC and save the project without the zone.
+pub(crate) const FIELD_TIME_ZONE: &str = "field-time-zone";
 /// A source using an explicit CRS for LAS/LAZ coordinates.
 pub(crate) const LIDAR_CRS_OVERRIDE: &str = "lidar-crs-override";
 /// A GeoParquet layer reading nested columns as fields (`SourceLayer::columns`, #3889): an older

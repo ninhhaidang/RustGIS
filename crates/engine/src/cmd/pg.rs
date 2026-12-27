@@ -170,6 +170,23 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let key_field = fields.iter().position(|f| f.name == edit.key);
         let versions: std::collections::HashMap<u64, i64> = saved.versions.iter().copied().collect();
         if let Some(l) = s.map_mut().layer_mut(id) {
+            if !saved.moments.is_empty() {
+                use rustgis_data::source::edits::SavedRow;
+                // The first row of an id is the loaded one, as `Versions::changes` tells them apart.
+                let mut wanted: std::collections::HashSet<u64> =
+                    saved.moments.iter().filter_map(|(r, ..)| if let SavedRow::Updated(id) = r { Some(*id) } else { None }).collect();
+                let updated: std::collections::HashMap<u64, usize> =
+                    l.dataset.features.rows().enumerate().filter(|(_, f)| wanted.remove(&f.id())).map(|(row, f)| (f.id(), row)).collect();
+                for (saved_row, field, moment) in &saved.moments {
+                    let row = match saved_row {
+                        SavedRow::Updated(id) => updated.get(id),
+                        SavedRow::Inserted(n) => rows.get(*n),
+                    };
+                    if let Some(row) = row {
+                        l.dataset.features.set_value(*row, *field, rustgis_data::Value::DateTime(*moment));
+                    }
+                }
+            }
             for (row, (_, key)) in rows.iter().zip(&saved.inserted) {
                 if l.dataset.features.set_id(*row, *key).is_some()
                     && let Some(i) = key_field
@@ -212,6 +229,11 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         for note in postgis::saved_dates_notes(&fields, &saved, &super::saved_target(&name, &table)) {
             s.say(note);
+        }
+        // The last says which were taken as UTC: a zone set on their field settles it.
+        let taken = saved.assumed_utc.iter().zip(&fields).find(|(n, f)| **n > 0 && f.ty == rustgis_data::FieldType::DateTime);
+        if let Some((_, field)) = taken {
+            s.offer_time_zone(id, &field.name);
         }
         s.retain_written_notices(written);
         Ok(json!({
@@ -372,7 +394,9 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         // `limit` (not `features.len()`) avoids treating skipped undecodable geometries as a cut.
         let partial = editable.matched > limit as u64;
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-        let old_fields = std::mem::replace(&mut l.dataset.fields, src.info().fields.clone());
+        let mut fields = src.info().fields.clone();
+        l.keep_field_settings(&mut fields);
+        let old_fields = std::mem::replace(&mut l.dataset.fields, fields);
         l.dataset.features = editable.features.into();
         // Read again as the table holds it now, which a layer a project saved before RustGIS
         // kept a table's own coordinates takes too.

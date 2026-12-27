@@ -427,6 +427,10 @@ fn gather(ds: &Dataset, t: &Target) -> Result<Done, String> {
         }
     } else {
         let temporal = f.ty.is_temporal();
+        // Date-times with and without a zone are ordered by moment, in the field's zone. Only a
+        // field with one is looked through, and Cancel stops the look, which the count then says.
+        let going = |i: &usize| !i.is_multiple_of(1024) || rustgis_data::progress::check().is_ok();
+        let zone = ds.mixed_zone(fi, (0..rows).take_while(going).filter_map(rows_at).filter(|&r| shown(r)));
         let mut t2 = Texts::default();
         for i in 0..rows {
             if i % 1024 == 0 {
@@ -458,7 +462,7 @@ fn gather(ds: &Dataset, t: &Target) -> Result<Done, String> {
                     t2.distinct.insert(text.to_string());
                 }
             }
-            if temporal && let Some(k) = v.temporal_key() {
+            if temporal && let Some(k) = v.moment_key(zone) {
                 if t2.earliest.as_ref().is_none_or(|(e, _)| k < *e) {
                     t2.earliest = Some((k, text.to_string()));
                 }

@@ -448,7 +448,7 @@ fn install(s: &mut Session, prepared: Prepared, reloading: bool) -> Result<(), S
             let now = u64::try_from(dataset.features.len()).ok();
             let when = if reloading { "before reloading" } else { "before" };
             notes.extend(rustgis_map::source::fewer_features_note(now, before, when));
-            l.keep_aliases(&mut dataset.fields);
+            l.keep_field_settings(&mut dataset.fields);
             let moved = l.labels.in_order().map(|class| class.moved.len()).sum();
             l.labels.default.moved.clear();
             l.labels.classes.iter_mut().for_each(|class| class.moved.clear());

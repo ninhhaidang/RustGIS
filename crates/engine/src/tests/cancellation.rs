@@ -806,6 +806,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     .unwrap();
     let params = json!({"layer":"dated", "field":"day", "type":"date", "format":"%m/%d/%Y"});
     read(&s, "edit.convertField", &params);
+    // Setting a time zone checks every clock time of the field against it (#1994).
+    s.run("layer.addDataText", &json!({"fileName": "seen.csv", "text": "seen\n2024-01-02T03:04:05\n2024-01-02T04:04:05\n"})).unwrap();
+    s.run("edit.convertField", &json!({"table": "seen", "field": "seen", "type": "datetime", "format": "%Y-%m-%dT%H:%M:%S"})).unwrap();
+    read(&s, "edit.fieldTimeZone", &json!({"table": "seen", "field": "seen", "zone": "America/Chicago"}));
     // Calculate Geometry measures the layer's features on the worker (#4568).
     read(
         &s,

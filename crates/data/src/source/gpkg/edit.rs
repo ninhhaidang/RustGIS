@@ -65,6 +65,9 @@ pub struct SavedRows {
     /// Per supplied field, date-times written in UTC that had another offset
     /// ([`crate::io::offset_dates`]): only values the save wrote.
     pub utc_dates: Vec<usize>,
+    /// For each of the layer's fields with a time zone set, the date-times without one of their own
+    /// that were written: the clock time is kept, the field's zone isn't.
+    pub zone_left_out: Vec<usize>,
     /// Per supplied field, date-times written rounded to the millisecond
     /// ([`crate::io::fine_dates`]): only values the save wrote.
     pub fine_dates: Vec<usize>,
@@ -347,6 +350,7 @@ impl EditTable {
         let pk = quote(self.key());
         let mut spatial_changed = !edits.inserts.is_empty() || !edits.deletes.is_empty();
         let mut utc_dates = vec![0usize; fields.len()];
+        let mut zone_left_out = vec![0usize; fields.len()];
         let mut fine_dates = vec![0usize; fields.len()];
         let (mut unread_dates, mut rounded_dates, mut not_utf8) = (Vec::new(), Vec::new(), Vec::new());
         // The geometry, hashed, the save wrote in each row it gave one, or none to a new row.
@@ -370,6 +374,7 @@ impl EditTable {
                     sets.push(format!("{} = ?", quote(columns.get(c).ok_or_else(|| self.shape_error())?)));
                     args.push(sql_value(attr.view(), field.ty));
                     count_utc(&mut utc_dates, &mut fine_dates, i, attr, field.ty);
+                    count_unzoned(&mut zone_left_out, i, attr, field);
                 }
             }
             let old = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
@@ -505,6 +510,7 @@ impl EditTable {
                     names.push(quote(columns.get(c).ok_or_else(|| self.shape_error())?));
                     args.push(sql_value(attr.view(), field.ty));
                     count_utc(&mut utc_dates, &mut fine_dates, i, attr, field.ty);
+                    count_unzoned(&mut zone_left_out, i, attr, field);
                 }
             }
             feature_writes.expect_insert(new_key)?;
@@ -669,6 +675,7 @@ impl EditTable {
             unstored_fields,
             revision,
             utc_dates,
+            zone_left_out,
             fine_dates,
             unread_dates,
             rounded_dates,
@@ -1001,6 +1008,16 @@ fn count_utc(counts: &mut [usize], fine: &mut [usize], i: usize, attr: &Value, t
     // Text in a date field that reads as a date is written as that date.
     let text = matches!(attr, Value::Text(t) if ty.is_temporal() && offset(&Value::parse_stored_counted(t, ty).0));
     if (offset(attr) || text)
+        && let Some(n) = counts.get_mut(i)
+    {
+        *n += 1;
+    }
+}
+
+/// Counts `attr` in field `i` when it is a date-time without a zone and the field has one set.
+fn count_unzoned(counts: &mut [usize], i: usize, attr: &Value, field: &crate::Field) {
+    if field.zone.is_some()
+        && matches!(attr, Value::DateTime(t) if t.offset().is_none())
         && let Some(n) = counts.get_mut(i)
     {
         *n += 1;

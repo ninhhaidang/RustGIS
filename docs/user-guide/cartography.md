@@ -1439,7 +1439,8 @@ ribbon and the layer's right-click menu. A tab per topic shows one part at a tim
 - **Time**, for a feature layer: **Bound to the time slider**, and the **Date field** it is bound
   by (the list shows the fields whose values read as dates, with the share that does). Only the
   features whose date falls in the slider's window draw; the slider's span, step and playback are
-  on [View › Time](workspace.md). Each change undoes on its own.
+  on [View › Time](workspace.md). For each date-time field, its [time zone](analysis.md#time-zones)
+  is set here too. Each change undoes on its own.
 
 Open it with Layers › right-click › **Properties…** or **View › Windows › Layer Properties**;
 **Data › Definition Query** opens it on the Query tab, and **View › Windows › Details** (for a

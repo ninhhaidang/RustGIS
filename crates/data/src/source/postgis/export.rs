@@ -7,7 +7,7 @@
 //! layer's field names are changed to names PostgreSQL takes as they are ([`export_columns`]),
 //! and the changes are given back to be said.
 
-use super::{Conn, Param, count_offset, ident, refs, text_value};
+use super::{Conn, Param, count_offset, ident, refs, text_in_zone};
 use crate::source::edits::Saved;
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, Result, wkb};
 use std::collections::HashSet;
@@ -456,8 +456,8 @@ pub fn export_new_table_filtered(
             }
             for (i, field) in ds.fields.iter().enumerate() {
                 let value = row.value(i);
-                count_offset(&mut saved, i, column_type(field.ty), value);
-                let text = text_value(value);
+                count_offset(&mut saved, i, field.zone, column_type(field.ty), value);
+                let text = text_in_zone(value, field, column_type(field.ty));
                 bytes += text.as_ref().map_or(0, String::len);
                 params.push(Box::new(text));
             }

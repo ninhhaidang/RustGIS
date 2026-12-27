@@ -2388,8 +2388,10 @@ impl PostgisSource {
 
 /// A column a value is written to: the layer's field, its type in the table, and the field of
 /// the rows as read that holds its value.
-struct Target {
+struct Target<'a> {
     field: usize,
+    /// The field itself, whose zone its date-times without one are in.
+    zoned: &'a Field,
     name: String,
     ty: String,
     read: usize,
@@ -2412,6 +2414,59 @@ fn typed(params: &[Typed]) -> Vec<(&(dyn ToSql + Sync), Type)> {
     params.iter().map(|(p, t)| (p.as_ref() as &(dyn ToSql + Sync), t.clone())).collect()
 }
 
+/// [`text_value`] of a value of `field`, for a column of type `column`: a date-time without a zone
+/// going into a `timestamptz` says the offset its field's zone has then, where one is set. Without
+/// it the session's zone (UTC) would be read into it.
+fn text_in_zone(v: crate::ValueRef<'_>, field: &Field, column: &str) -> Option<String> {
+    let text = text_value(v)?;
+    let Some((zone, wall)) = field.zone.filter(|_| holds_moments(column)).zip(unzoned(v)) else { return Some(text) };
+    let (secs, _) = zone.offset(wall.micros());
+    let (sign, off) = (if secs < 0 { '-' } else { '+' }, secs.unsigned_abs());
+    Some(format!("{wall}{sign}{:02}:{:02}:{:02}", off / 3600, off / 60 % 60, off % 60))
+}
+
+/// Whether `v`, a date-time without a zone, is held as a moment by a column of type `column`: the
+/// save then takes back what the column holds ([`Saved::moments`]).
+fn becomes_a_moment(v: &Value, column: &str) -> bool {
+    holds_moments(column) && matches!(v, Value::DateTime(t) if t.offset().is_none())
+}
+
+/// What the columns of `asked` (the layer's fields) hold, from a row that returns each as text in
+/// their order, starting at `first`; the field of one RustGIS can't read back, if any.
+fn moments_held(r: &postgres::Row, first: usize, asked: &[usize]) -> std::result::Result<Vec<(usize, crate::date::DateTime)>, usize> {
+    let mut held = Vec::with_capacity(asked.len());
+    for (n, &field) in asked.iter().enumerate() {
+        let Some(text) = r.try_get::<_, Option<String>>(first + n).ok().flatten() else { continue };
+        match super::server_date(Some(&text), FieldType::DateTime, &mut Vec::new(), 0) {
+            Value::DateTime(t) => held.push((field, t)),
+            _ => return Err(field),
+        }
+    }
+    Ok(held)
+}
+
+/// Whether a column of this type (as `format_type` names it) holds moments: `timestamp with time
+/// zone`, or `timestamptz` as an export names it.
+fn holds_moments(column: &str) -> bool {
+    column.starts_with("timestamp") && !column.ends_with("without time zone")
+}
+
+/// The clock time of a value that is a date-time without a zone, a date (its midnight) or text
+/// that reads as one.
+fn unzoned(v: crate::ValueRef<'_>) -> Option<crate::date::DateTime> {
+    date_time(v).filter(|t| t.offset().is_none())
+}
+
+fn date_time(v: crate::ValueRef<'_>) -> Option<crate::date::DateTime> {
+    match v {
+        crate::ValueRef::DateTime(t) => Some(t),
+        // A date is stored at its midnight, without a zone.
+        crate::ValueRef::Date(d) => Some(crate::date::DateTime::from_date(d)),
+        crate::ValueRef::Text(s) => crate::date::DateTime::parse(s),
+        _ => None,
+    }
+}
+
 /// A value as text for the server to cast to its column's type (`NULL` for none).
 fn text_value(v: crate::ValueRef<'_>) -> Option<String> {
     match v {
@@ -2428,25 +2483,31 @@ fn text_value(v: crate::ValueRef<'_>) -> Option<String> {
 
 /// Counts a date-time written to a column (`column`, its type as `format_type` names it) that
 /// doesn't keep what it says: a `timestamptz` holds the instant in UTC, so an offset isn't kept
-/// ([`Saved::utc_dates`]) and a time without a zone is taken as UTC ([`Saved::assumed_utc`]); a
-/// `timestamp` keeps the clock time, without the offset ([`Saved::zoneless_dates`]). Text in the
+/// ([`Saved::utc_dates`]) and a time without a zone is taken in `zone`, its field's
+/// ([`Saved::in_zone`]), or as UTC when none is set ([`Saved::assumed_utc`]); a
+/// `timestamp` keeps the clock time, without the offset ([`Saved::zoneless_dates`]) or the zone
+/// set on the field ([`Saved::zone_left_out`]). Text in the
 /// field counts when it reads as such a date-time.
-fn count_offset(saved: &mut Saved, field: usize, column: &str, v: crate::ValueRef<'_>) {
+fn count_offset(saved: &mut Saved, field: usize, zone: Option<crate::Zone>, column: &str, v: crate::ValueRef<'_>) {
     if !column.starts_with("timestamp") {
         return;
     }
-    let t = match v {
-        crate::ValueRef::DateTime(t) => Some(t),
-        // A date is stored at its midnight, without a zone.
-        crate::ValueRef::Date(d) => Some(crate::date::DateTime::from_date(d)),
-        crate::ValueRef::Text(s) => crate::date::DateTime::parse(s),
-        _ => None,
-    };
-    let Some(t) = t else { return };
-    let counts = match (column.ends_with("without time zone"), t.offset()) {
-        (true, Some(_)) => &mut saved.zoneless_dates,
-        (false, Some(o)) if o != 0 => &mut saved.utc_dates,
-        (false, None) => &mut saved.assumed_utc,
+    let Some(t) = date_time(v) else { return };
+    let counts = match (holds_moments(column), t.offset(), zone) {
+        (false, Some(_), _) => &mut saved.zoneless_dates,
+        (true, Some(o), _) if o != 0 => &mut saved.utc_dates,
+        (true, None, Some(zone)) => {
+            let shown = zone.offset(t.micros()).1;
+            if saved.unclear.len() <= field {
+                saved.unclear.resize(field + 1, crate::zone::Unclear::default());
+            }
+            if let Some(n) = saved.unclear.get_mut(field) {
+                n.count(shown);
+            }
+            &mut saved.in_zone
+        }
+        (true, None, None) => &mut saved.assumed_utc,
+        (false, None, Some(_)) => &mut saved.zone_left_out,
         _ => return,
     };
     if counts.len() <= field {
@@ -2463,6 +2524,8 @@ fn count_offset(saved: &mut Saved, field: usize, column: &str, v: crate::ValueRe
 pub fn saved_dates_notes(fields: &[Field], saved: &Saved, table: &str) -> Vec<crate::loss::Note> {
     let table: String = table.chars().map(crate::io::dbf_notice_char).collect();
     // An offset left out is a value lost; a date-time without one saved as UTC keeps its clock time.
+    // The one a time zone set on the field would settle comes last.
+    let zoned = in_zones(fields, saved, &table);
     let kinds: [(&[usize], &str, &str, bool); 3] = [
         (&saved.utc_dates, "1 date-time was saved in UTC, without its offset", "date-times were saved in UTC, without their offsets", true),
         (
@@ -2475,7 +2538,7 @@ pub fn saved_dates_notes(fields: &[Field], saved: &Saved, table: &str) -> Vec<cr
     ];
     let why =
         ["(a timestamptz column holds only the moment)", "(a timestamp column has no time zone)", "(a timestamptz column holds a moment)"];
-    kinds
+    let mut notes: Vec<_> = kinds
         .iter()
         .zip(why)
         .filter_map(|((counts, one, many, lost), why)| {
@@ -2486,7 +2549,39 @@ pub fn saved_dates_notes(fields: &[Field], saved: &Saved, table: &str) -> Vec<cr
                 if *lost { crate::loss::Note::loss(crate::loss::LossCode::DroppedValue, text) } else { crate::loss::Note::plain(text) }
             })
         })
-        .collect()
+        .collect();
+    let at = notes.len().saturating_sub(usize::from(saved.assumed_utc.iter().any(|n| *n > 0)));
+    notes.splice(at..at, zoned);
+    notes
+}
+
+/// Of the date-times saved in the zone their field has set: how many, and which clock times
+/// weren't one moment there.
+fn in_zones(fields: &[Field], saved: &Saved, table: &str) -> Vec<crate::loss::Note> {
+    let mut notes = Vec::new();
+    for (field, &n) in fields.iter().zip(&saved.zone_left_out).filter(|(_, n)| **n > 0) {
+        let Some(zone) = field.zone else { continue };
+        let what = if n == 1 { "1 date-time was".into() } else { format!("{n} date-times were") };
+        notes.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedTimeZone,
+            format!(
+                "{table}: {what} saved at the clock time shown, without {zone}, the time zone set on '{}' (a timestamp column has no time zone)",
+                crate::io::dbf_notice_name(&field.name)
+            ),
+        ));
+    }
+    for (i, field) in fields.iter().enumerate() {
+        let (Some(zone), Some(&n)) = (field.zone, saved.in_zone.get(i).filter(|n| **n > 0)) else { continue };
+        let what = if n == 1 { "1 date-time without a time zone was".into() } else { format!("{n} date-times without a time zone were") };
+        let name = crate::io::dbf_notice_name(&field.name);
+        notes.push(crate::loss::Note::plain(format!(
+            "{table}: {what} saved as {zone} time, set on '{name}' (a timestamptz column holds a moment)"
+        )));
+        if let Some(unclear) = saved.unclear.get(i) {
+            notes.extend(unclear.notes(&format!("{table}: '{name}'"), zone));
+        }
+    }
+    notes
 }
 
 impl PostgisSource {
@@ -2625,7 +2720,9 @@ impl PostgisSource {
                     continue;
                 }
                 match (columns.get(&f.name), self.info.fields.iter().position(|g| g.name == f.name)) {
-                    (Some((ty, false, _)), Some(read)) => targets.push(Target { field: i, name: f.name.clone(), ty: ty.clone(), read }),
+                    (Some((ty, false, _)), Some(read)) => {
+                        targets.push(Target { field: i, zoned: f, name: f.name.clone(), ty: ty.clone(), read })
+                    }
                     // Computed by the database.
                     (Some((_, true, _)), _) => {}
                     _ => saved.skipped_fields.push(f.name.clone()),
@@ -2759,14 +2856,20 @@ impl PostgisSource {
                     saved.zm_kept += 1;
                 }
                 let mut sets = Vec::new();
+                // The columns whose moments are taken back, as text, and their fields.
+                let (mut back, mut asked): (Vec<String>, Vec<usize>) = Default::default();
                 let mut params: Vec<Param> = Vec::new();
                 for tg in &targets {
                     let value = f.attrs.get(tg.field).unwrap_or(&Value::Null);
                     if was.and_then(|w| w.row.attrs.get(tg.read)) == Some(value) {
                         continue;
                     }
-                    count_offset(&mut saved, tg.field, &tg.ty, value.view());
-                    params.push(Box::new(text_value(value.view())));
+                    count_offset(&mut saved, tg.field, tg.zoned.zone, &tg.ty, value.view());
+                    if becomes_a_moment(value, &tg.ty) {
+                        back.push(format!("{}::text", ident(&tg.name)));
+                        asked.push(tg.field);
+                    }
+                    params.push(Box::new(text_in_zone(value.view(), tg.zoned, &tg.ty)));
                     sets.push(format!("{} = CAST(${}::text AS {})", ident(&tg.name), params.len(), tg.ty));
                 }
                 // A removed shape isn't written, so nothing of a row read in part is lost, but the
@@ -2805,7 +2908,15 @@ impl PostgisSource {
                 }
                 params.push(Box::new(f.id.cast_signed()));
                 let sql = format!("UPDATE {from} SET {} WHERE {k} = ${}::int8", sets.join(", "), params.len());
-                t.execute(sql.as_str(), &refs(&params))?;
+                if back.is_empty() {
+                    t.execute(sql.as_str(), &refs(&params))?;
+                } else if let Some(r) = t.query_opt(format!("{sql} RETURNING {}", back.join(", ")).as_str(), &refs(&params))? {
+                    let held = match moments_held(&r, 0, &asked) {
+                        Ok(held) => held,
+                        Err(field) => return Ok(Err(self.moment_refused(&what(0, true, f), fields.get(field)))),
+                    };
+                    saved.moments.extend(held.into_iter().map(|(field, t)| (super::edits::SavedRow::Updated(f.id), field, t)));
+                }
                 saved.updated += 1;
                 written.push(f.id.cast_signed());
             }
@@ -2813,6 +2924,7 @@ impl PostgisSource {
             // New rows: their values, the defaults for the rest.
             for (n, f) in edits.inserts.iter().enumerate() {
                 let (mut names, mut values, mut params): (Vec<String>, Vec<String>, Vec<Param>) = Default::default();
+                let (mut back, mut asked) = (format!("{k}::int8"), Vec::new());
                 if let Some(v) = new_key(f) {
                     params.push(Box::new(v));
                     names.push(k.clone());
@@ -2823,8 +2935,12 @@ impl PostgisSource {
                     if *value == Value::Null {
                         continue;
                     }
-                    count_offset(&mut saved, tg.field, &tg.ty, value.view());
-                    params.push(Box::new(text_value(value.view())));
+                    count_offset(&mut saved, tg.field, tg.zoned.zone, &tg.ty, value.view());
+                    if becomes_a_moment(value, &tg.ty) {
+                        back.push_str(&format!(", {}::text", ident(&tg.name)));
+                        asked.push(tg.field);
+                    }
+                    params.push(Box::new(text_in_zone(value.view(), tg.zoned, &tg.ty)));
                     names.push(ident(&tg.name));
                     values.push(format!("CAST(${}::text AS {})", params.len(), tg.ty));
                 }
@@ -2848,11 +2964,17 @@ impl PostgisSource {
                     values.push(self.geometry_in(params.len(), own));
                 }
                 let sql = if names.is_empty() {
-                    format!("INSERT INTO {from} DEFAULT VALUES RETURNING {k}::int8")
+                    format!("INSERT INTO {from} DEFAULT VALUES RETURNING {back}")
                 } else {
-                    format!("INSERT INTO {from} ({}) VALUES ({}) RETURNING {k}::int8", names.join(", "), values.join(", "))
+                    format!("INSERT INTO {from} ({}) VALUES ({}) RETURNING {back}", names.join(", "), values.join(", "))
                 };
-                let id: i64 = t.query_one(sql.as_str(), &refs(&params))?.try_get(0)?;
+                let r = t.query_one(sql.as_str(), &refs(&params))?;
+                let id: i64 = r.try_get(0)?;
+                let held = match moments_held(&r, 1, &asked) {
+                    Ok(held) => held,
+                    Err(field) => return Ok(Err(self.moment_refused(&what(n, false, f), fields.get(field)))),
+                };
+                saved.moments.extend(held.into_iter().map(|(field, t)| (super::edits::SavedRow::Inserted(n), field, t)));
                 saved.inserted.push((f.id, id.cast_unsigned()));
                 written.push(id);
             }
@@ -2873,6 +2995,18 @@ impl PostgisSource {
         })?;
         // Refused: rolled back, nothing saved.
         outcome.map_err(DataError::Format)
+    }
+
+    /// Why [`Self::save`] refuses a date-time of `what`: in its field's zone it is a moment past the
+    /// years RustGIS reads (the end of 9999 in Chicago is in 10000 in UTC), so it would be lost.
+    fn moment_refused(&self, what: &str, field: Option<&Field>) -> String {
+        let name = field.map(|f| crate::io::dbf_notice_name(&f.name)).unwrap_or_default();
+        let zone = field.and_then(|f| f.zone).map_or("UTC", |z| z.name());
+        format!(
+            "{}: a date-time in '{name}' of {what}, taken as {zone} time, is outside the years 1 to 9999 in UTC, which RustGIS can't read back. \
+             Nothing was saved. Give it a time further inside those years, or a zone of its own (Z)",
+            self.table.label()
+        )
     }
 
     /// Why [`Self::save`] refuses a shape the server would convert, one of whose vertices has no
@@ -4276,7 +4410,7 @@ mod tests {
             ("date", Value::parse("2026-03-05", FieldType::Date)),
             ("timestamp with time zone", Value::parse("2026-03-05", FieldType::Date)),
         ] {
-            count_offset(&mut saved, 1, column, v.view());
+            count_offset(&mut saved, 1, None, column, v.view());
         }
         assert_eq!(
             (saved.utc_dates.as_slice(), saved.zoneless_dates.as_slice(), saved.assumed_utc.as_slice()),
@@ -4301,6 +4435,54 @@ mod tests {
             ]
         );
         assert!(saved_dates_notes(&fields, &Saved::default(), "wells").is_empty());
+    }
+
+    /// A date-time without a zone goes into a `timestamptz` at the offset its field's zone has
+    /// then, in summer and in winter, and one that isn't one moment there is said; one with its own
+    /// offset, or going into a column without a zone, is written as it is.
+    #[test]
+    fn unzoned_date_times_are_saved_in_their_fields_zone() {
+        let zone = crate::Zone::find("America/Chicago");
+        let field = Field { zone, ..Field::new("seen", FieldType::DateTime) };
+        let at = |s: &str| Value::parse(s, FieldType::DateTime);
+        let mut saved = Saved::default();
+        for (column, v, want) in [
+            ("timestamp with time zone", at("2026-01-05T14:30:00"), "2026-01-05T14:30:00-06:00:00"),
+            ("timestamptz", at("2026-07-05T14:30:00.25"), "2026-07-05T14:30:00.250-05:00:00"),
+            ("timestamptz", at("2026-03-08T02:30:00"), "2026-03-08T02:30:00-06:00:00"),
+            ("timestamptz", at("2026-11-01T01:30:00"), "2026-11-01T01:30:00-05:00:00"),
+            ("timestamptz", Value::parse("2026-01-05", FieldType::Date), "2026-01-05T00:00:00-06:00:00"),
+            ("timestamptz", at("2026-01-05T14:30:00Z"), "2026-01-05T14:30:00Z"),
+            ("timestamp without time zone", at("2026-01-05T14:30:00"), "2026-01-05T14:30:00"),
+            ("text", at("2026-01-05T14:30:00"), "2026-01-05T14:30:00"),
+        ] {
+            assert_eq!(text_in_zone(v.view(), &field, column).as_deref(), Some(want), "{column}");
+            count_offset(&mut saved, 0, field.zone, column, v.view());
+        }
+        assert_eq!(text_in_zone(crate::ValueRef::Null, &field, "timestamptz"), None);
+        assert!(saved.assumed_utc.is_empty());
+        let clock_time = Some(crate::loss::LossCode::AssumedClockTime);
+        assert_eq!(
+            saved_dates_notes(&[field], &saved, "wells").iter().map(|n| (n.text.as_str(), n.loss)).collect::<Vec<_>>(),
+            [
+                (
+                    "wells: 1 date-time was saved at the clock time shown, without America/Chicago, the time zone set on 'seen' (a timestamp column has no time zone)",
+                    Some(crate::loss::LossCode::DroppedTimeZone)
+                ),
+                (
+                    "wells: 5 date-times without a time zone were saved as America/Chicago time, set on 'seen' (a timestamptz column holds a moment)",
+                    None
+                ),
+                (
+                    "wells: 'seen': 1 date-time doesn't exist in America/Chicago, as clocks go forward past it there: taken as the later moment",
+                    clock_time
+                ),
+                (
+                    "wells: 'seen': 1 date-time happens twice in America/Chicago, as clocks go back there: taken as the earlier moment",
+                    clock_time
+                ),
+            ]
+        );
     }
 
     /// Once a client of a connection is encrypted, the connection is: later reconnects require

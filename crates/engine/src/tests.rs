@@ -129,6 +129,7 @@ mod cube_web;
 #[path = "tests/plugin_summaries.rs"]
 mod plugin_summaries;
 
+mod field_time_zone;
 mod frame_export_limits;
 #[path = "tests/heat_map.rs"]
 mod heat_map;

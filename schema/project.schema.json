@@ -329,6 +329,17 @@
         },
         "ty": {
           "$ref": "#/$defs/FieldType"
+        },
+        "zone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Zone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a date-time field, the time zone its values without one are in (`None`: taken as UTC).\nThe values stay as written; it is read only where one has to be a moment\n([`ValueRef::moment_key`]), and saved in the project, never in the data."
         }
       },
       "required": [
@@ -1192,6 +1203,10 @@
           "type": "string"
         }
       ]
+    },
+    "Zone": {
+      "description": "A time zone's name in the IANA database, such as America/Chicago. The reader refuses one it doesn't know.",
+      "type": "string"
     }
   },
   "$id": "https://raw.githubusercontent.com/opengeos/RustGIS/main/schema/project.schema.json",
@@ -1492,6 +1507,7 @@
           "layout-legend-one-row",
           "layout-picture-source",
           "dbf-encoding",
+          "field-time-zone",
           "lidar-crs-override",
           "parquet-columns",
           "parquet-crs-override",
@@ -1749,6 +1765,7 @@
     "layout-legend-one-row",
     "layout-picture-source",
     "dbf-encoding",
+    "field-time-zone",
     "lidar-crs-override",
     "parquet-columns",
     "parquet-crs-override",

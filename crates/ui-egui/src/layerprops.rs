@@ -569,6 +569,81 @@ fn time(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
             .labelled_by(input_label.id);
     });
     ui.weak(tl!("The slider's span, step and playback are on View › Time."));
+    time_zones(app, ui, l);
+}
+
+/// The time zone of each date-time field's values without one (`edit.fieldTimeZone`, #1994).
+fn time_zones(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    let fields: Vec<_> = l.dataset.fields.iter().enumerate().filter(|(_, f)| f.ty == rustgis_engine::data::FieldType::DateTime).collect();
+    if fields.is_empty() {
+        return;
+    }
+    heading(ui, "Time zones of date-times without one", &Tokens::get(ui.ctx()));
+    let mut chosen = None;
+    for (i, field) in fields {
+        // The command finds a field by its exact name, of which only the first can be changed.
+        let named = l.dataset.fields.iter().position(|f| f.name == field.name) == Some(i);
+        ui.add_enabled_ui(named, |ui| {
+            if let Some(zone) = zone_picker(ui, egui::Id::unique(("layer_properties_zone", l.instance_id(), i)), field) {
+                chosen = Some((field.name.clone(), zone));
+            }
+        });
+    }
+    ui.weak(tl!(
+        "Read where a date-time has to be one moment: beside date-times that have a zone, on the time slider and when saved to PostGIS. The values stay as written."
+    ));
+    if let Some((field, zone)) = chosen {
+        run(app, "edit.fieldTimeZone", json!({"layer": l.id, "field": field, "zone": zone}));
+    }
+}
+
+/// A field's name beside the list of zones it can be in, and with none set this computer's own to
+/// take in one click. Returns the zone picked (`Some(None)` for none).
+fn zone_picker(ui: &mut Ui, id: egui::Id, field: &rustgis_engine::data::Field) -> Option<Option<rustgis_engine::data::Zone>> {
+    use rustgis_engine::data::Zone;
+    let mut picked = None;
+    let own = rustgis_engine::cmd::edit::system_time_zone();
+    ui.horizontal_wrapped(|ui| {
+        let input_label = ui.label(crate::i18n::shaped(field.display()));
+        let search_id = id.with("search");
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(field.zone.map_or_else(|| tl!("Not set (UTC)"), Zone::name))
+            .width(180.0)
+            .height(320.0)
+            .close_behavior(crate::labelpane::SEARCHED_LIST_CLOSES)
+            .show_ui(ui, |ui| {
+                let search = crate::labelpane::list_search(ui, search_id, tl!("Search time zones"));
+                if ui.selectable_label(field.zone.is_none(), tl!("Not set (UTC)")).clicked() {
+                    picked = field.zone.is_some().then_some(None);
+                    crate::labelpane::end_search(ui, search_id);
+                }
+                // `new york` finds `America/New_York`.
+                let search = search.trim().replace(' ', "_");
+                let mut matching = own
+                    .into_iter()
+                    .chain(Zone::all().filter(|z| Some(*z) != own))
+                    .filter(|z| z.name().to_lowercase().contains(&search))
+                    .peekable();
+                if matching.peek().is_none() {
+                    ui.weak(tl!("No time zones match"));
+                }
+                for zone in matching {
+                    let on = field.zone == Some(zone);
+                    if ui.selectable_label(on, zone.name()).clicked() {
+                        picked = (!on).then_some(Some(zone));
+                        crate::labelpane::end_search(ui, search_id);
+                    }
+                }
+            })
+            .response
+            .labelled_by(input_label.id);
+        if let Some(own) = own.filter(|_| field.zone.is_none())
+            && ui.button(crate::i18n::fmt("Use {zone}", &[("zone", own.name())])).on_hover_text(tl!("This computer's time zone")).clicked()
+        {
+            picked = Some(Some(own));
+        }
+    });
+    picked
 }
 
 /// Binds the layer to the time slider (by `field`, or the one most of whose values read as dates),
@@ -1096,6 +1171,56 @@ mod tests {
         h.run();
         let field = h.state().session.map().layer(id).unwrap().time.as_ref().map(|t| t.field.clone());
         assert_eq!(field.as_deref(), Some("when"));
+    }
+
+    /// The Time tab lists each date-time field with its time zone: found by typing, set, and taken
+    /// back to none, an undo step each. A field of whole dates has none to set.
+    #[test]
+    fn the_time_tab_sets_a_fields_time_zone() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, GeometryType, Value, Zone};
+        let mut app = with_cities();
+        let fields = vec![Field::new("seen", FieldType::DateTime), Field::new("day", FieldType::Date)];
+        let mut ds = Dataset::new("Sightings", GeometryType::Point, fields);
+        ds.push(None, vec![Value::parse("2026-03-05T14:30:00", FieldType::DateTime), Value::Null]);
+        let id = app.session.map_mut().add_dataset(ds);
+        app.session.run("layer.select", &json!({"layer": id})).unwrap();
+        let steps = app.session.undo_depth();
+        let mut h = harness(app);
+        h.run();
+        open_tab(&mut h, "Time");
+        assert!(h.query_by_role_and_label(Role::ComboBox, "day").is_none());
+        let zone = |h: &egui_kittest::Harness<'static, RustGisApp>| h.state().session.map().layer(id).unwrap().dataset.fields[0].zone;
+        h.get_by_role_and_label(Role::ComboBox, "seen").click();
+        h.run();
+        h.get_by_role(Role::TextInput).click();
+        h.run();
+        h.event(egui::Event::Text("new york".into()));
+        h.run();
+        assert!(h.query_by_label("Asia/Tokyo").is_none(), "filtered out");
+        h.get_by_label("America/New_York").click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(zone(&h), Zone::find("America/New_York"));
+        assert_eq!(h.state().session.undo_depth(), steps + 1);
+        assert!(h.query_by_label_contains("Use ").is_none(), "one is set: none to suggest");
+        h.get_by_role_and_label(Role::ComboBox, "seen").click();
+        h.run();
+        h.get_by_label("Not set (UTC)").click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(zone(&h), None);
+        assert_eq!(h.state().session.undo_depth(), steps + 2);
+    }
+
+    /// Lets the count of clock times, made off the frame, land.
+    fn settle(h: &mut egui_kittest::Harness<'static, RustGisApp>) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while crate::readjob::under_way(h.state()).is_some() {
+            assert!(std::time::Instant::now() < end, "the time zone never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the harness draws only the pane, so the result is landed by hand
+            crate::readjob::land(h.state_mut());
+        }
+        h.run();
     }
 
     /// A layer with no dates isn't bound, and the notice says why.
