@@ -1,10 +1,11 @@
-//! `cargo xtask attribution`: every image and font file in the repository has a row in
+//! `cargo xtask attribution`: every image, font, data and test file in the repository has a row in
 //! `ATTRIBUTION.md`.
 //!
-//! AGENTS.md says every asset file has a row. The table also lists test data and fixtures, but
-//! not by any rule that a program could apply to every file, so this checks the classes the rule
-//! names: images, icons and fonts. A file is covered when a backticked path in `ATTRIBUTION.md`
-//! (one with a `/`) names it, names a directory above it (a trailing `/` is optional), or matches
+//! AGENTS.md says every asset file has a row. This checks images, icons, fonts and data formats
+//! anywhere, and every file but source and notes below a `tests`, `testdata` or `fixtures`
+//! directory. It can't tell that a row is right, and a `.json`, `.tsv` or `.txt` file anywhere else
+//! may be configuration, so those are for review. A file is covered when a backticked path in
+//! `ATTRIBUTION.md` (one with a `/`) names it, names a directory above it (a trailing `/` is optional), or matches
 //! it as a pattern, in which `*` stands for any characters, `/` included. In a row that ends in `/`
 //! (a directory), a `*` stands for one level instead: `crates/*/fixtures/` covers
 //! `crates/x/fixtures/a/b.png`, not `crates/x/y/fixtures/a.png`. A bare file name (or a
@@ -16,6 +17,19 @@ use std::path::Path;
 /// The extensions of image, icon and font files.
 const ASSET_EXTENSIONS: &[&str] =
     &["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "icns", "svg", "ttf", "otf", "ttc", "woff", "woff2", "eot"];
+
+/// The extensions of data files, which need a row wherever they are, separated by spaces.
+const DATA_EXTENSIONS: &str = "\
+    asc cpg csv dat dbf ddb dem dt0 dt1 dt2 duckdb dwg dxf fgb gdbtable geojson geojsonl geojsons geoparquet \
+    georss gml gpkg gpx grb grb2 grib grib2 gz h5 hdf hdf5 hgt img j2k jp2 kml kmz landxml las laz lpkx mbtiles \
+    mif mpkx mvt nc nc4 ods osm parquet pbf pdf pmtiles points ppkx prj qgs qgz qml rgis rgispkg sde shp shx sld \
+    sqlite tab tif tiff topojson vpc xls xlsb xlsm xlsx zip";
+
+/// The directories that hold test files, in which every file but source and notes needs a row.
+const TEST_DIRECTORIES: &[&str] = &["tests", "testdata", "fixtures"];
+
+/// The extensions of the code beside test files.
+const SOURCE_EXTENSIONS: &[&str] = &["java", "js", "mjs", "py", "rs", "sh", "ts"];
 
 /// Whether `text` matches `pattern`, in which `*` stands for any run of characters.
 fn wildcard(pattern: &str, text: &str) -> bool {
@@ -76,14 +90,23 @@ fn uncovered<'a>(files: &[&'a str], attribution: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// Whether the file's extension is one of an image or a font.
+/// Whether the file needs a row: an image, font or data file by its extension, or a test file that
+/// is not source, a dotfile such as `.gitattributes`, or notes: Markdown named in capitals, such as
+/// `README.md`.
 fn is_asset(file: &str) -> bool {
-    file.rsplit_once('.').is_some_and(|(_, ext)| ASSET_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+    let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+    let ext = name.rsplit_once('.').map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase());
+    let is = |list: &[&str]| list.contains(&ext.as_str());
+    let notes = name.strip_suffix(".md").is_some_and(|stem| !stem.contains(|c: char| c.is_lowercase()));
+    let in_tests = dir.split('/').any(|d| TEST_DIRECTORIES.contains(&d));
+    let test_file = in_tests && !name.starts_with('.') && !notes && !is(SOURCE_EXTENSIONS);
+    is(ASSET_EXTENSIONS) || DATA_EXTENSIONS.split_whitespace().any(|e| e == ext) || test_file
 }
 
-/// The names in `git ls-files -z` output, or an error naming an image or font one that isn't valid
+/// The names in `git ls-files -z` output, or an error naming one that needs a row and isn't valid
 /// UTF-8: the output was decoded lossily, so such a file would otherwise look missing and be
-/// skipped. (A name whose bad bytes are in its extension can't be told from an asset, so it counts; one with no extension is no asset.)
+/// skipped. (A name whose bad bytes are in its extension can't be told from an asset, so it counts; one with no extension counts
+/// only among test files.)
 fn names(listed: &str) -> Result<Vec<&str>, String> {
     let names: Vec<&str> = listed.split('\0').filter(|f| !f.is_empty()).collect();
     let unreadable = |f: &str| {
@@ -96,8 +119,8 @@ fn names(listed: &str) -> Result<Vec<&str>, String> {
     }
 }
 
-/// Runs `cargo xtask attribution`: fails listing each image or font file that is tracked (or new
-/// and not ignored) without a row.
+/// Runs `cargo xtask attribution`: fails listing each image, font, data or test file that is tracked
+/// (or new and not ignored) without a row.
 pub fn run(root: &Path) -> Result<(), String> {
     let attribution = std::fs::read_to_string(root.join("ATTRIBUTION.md")).map_err(|e| format!("ATTRIBUTION.md: {e}"))?;
     let listed = super::changed::git(root, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
@@ -109,8 +132,8 @@ pub fn run(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{}\nattribution: the files above are images or fonts with no row in ATTRIBUTION.md. Add a row \
-         that names each one (or its directory, or a pattern like `dir/*.png`) in backticks, with its author or source and its licence",
+        "{}\nattribution: the files above are images, fonts, data or test files with no row in ATTRIBUTION.md. Add a row \
+         that names each one (or its directory, or a pattern like `dir/*.png`) by its full path in backticks, with its author or source and its licence",
         missing.iter().map(|f| format!("{f}: no row in ATTRIBUTION.md")).collect::<Vec<_>>().join("\n")
     ))
 }
@@ -159,14 +182,35 @@ mod tests {
     }
 
     #[test]
-    fn other_files_and_lookalike_directories_are_not_asset_files() {
+    fn data_anywhere_and_every_test_file_but_source_needs_a_row() {
         let files = [
-            "crates/data/src/lib.rs",
-            "crates/data/tests/data.geojson",
-            "README.md",
-            "crates/map/testdata/generated-more/x.png",
-            "iconsx/a.png",
+            "crates/x/data/areas.GeoJSON",
+            "docs/example.rgis",
+            "crates/x/data/tile.hgt",
+            "crates/x/testdata/server.sde",
+            "crates/x/tests/data/expected.json",
+            "schema/fixtures/plain.rgis",
+            "crates/x/tests/no-extension",
+            "crates/x/tests/data/catalog.v2.md",
+            "crates/x/y/fixtures/expected.toml",
         ];
+        assert_eq!(uncovered(&files, TABLE), files.to_vec());
+        let source = [
+            "crates/x/tests/reads.rs",
+            "crates/x/tests/helpers.ts",
+            "crates/x/testdata/make.py",
+            "crates/x/testdata/README.md",
+            "crates/x/testdata/.gitattributes",
+            "crates/x/src/words.tsv",
+            "crates/x/contests/a.json",
+            "server.json",
+        ];
+        assert_eq!(uncovered(&source, TABLE), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn other_files_and_lookalike_directories_are_not_asset_files() {
+        let files = ["crates/data/src/lib.rs", "README.md", "crates/map/testdata/generated-more/x.png", "iconsx/a.png"];
         assert_eq!(uncovered(&files, TABLE), vec!["crates/map/testdata/generated-more/x.png", "iconsx/a.png"]);
         // A file pattern names files, not what a directory of that name holds.
         assert_eq!(uncovered(&["assets/fonts/x.otf/a.png"], TABLE), vec!["assets/fonts/x.otf/a.png"]);
