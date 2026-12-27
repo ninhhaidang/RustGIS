@@ -449,6 +449,7 @@ impl GpkgSource {
             indexed: rtree.is_some() && !matches!(row_order, RowOrder::Scan),
             notes,
             zm_dropped: false,
+            crs_block: reproject.vertical(),
         };
         info.note_columns(
             &left_out,

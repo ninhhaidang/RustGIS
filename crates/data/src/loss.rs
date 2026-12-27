@@ -212,8 +212,8 @@ loss_codes! {
     DroppedVerticalCrs => (
         "dropped.vertical-crs",
         Dropped,
-        "A coordinate system gives a vertical system for heights that RustGIS does not keep, so heights are read as they are, without it.",
-        "Nothing changes in x and y. Where heights matter, note the vertical system the file names, and compare heights only with data in the same one."
+        "A vertical system for heights is not kept: one a coordinate system gives, so heights are read as they are, without it, or a layer's own, which an exported file does not say.",
+        "Nothing changes in x and y. Where heights matter, note the vertical system the message names, and compare heights only with data in the same one."
     ),
     ChangedStaleSidecar => (
         "changed.stale-sidecar",

@@ -1042,6 +1042,87 @@ fn a_geopackage_brings_back_heights_and_measures() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A layer added whole, read in place or loaded to edit records the vertical system its file gives,
+/// by its definition or by a compound code alone; read in place, heights in an unknown one are
+/// marked so when they are read (#726).
+#[test]
+fn a_layer_added_records_its_vertical_system_whole_or_in_place() {
+    use rustgis_data::crs_block::CrsBlock;
+    let dir = dir("vertical");
+    let nap = CrsBlock::of_epsg(5709);
+    assert!(nap.is_some());
+    let mut ds = Dataset::new("t", GeometryType::Point, vec![]);
+    let at = Geometry::Point(Coord::new(155_000.0, 463_000.0));
+    ds.push(Some(at.clone()), vec![]);
+    ds.features.set_shape(0, Some(Shape::with_zm(at, Zm::new(Some(vec![5.0]), None).unwrap()).unwrap()), &mut ZmDrops::default());
+    let mut s = Session::new(Project::default());
+    for (name, code, definition, wanted) in
+        [("defined", 7415, true, nap.clone()), ("coded", 7415, false, nap.clone()), ("flat", 28992, true, Some(CrsBlock::unknown()))]
+    {
+        let crs = rustgis_data::raster::Crs::from_epsg(code).unwrap();
+        ds.crs = Some(crs);
+        ds.held_in = crs;
+        let path = dir.join(format!("{name}.gpkg"));
+        rustgis_data::io::write_path_in(&ds, &path, crs).unwrap();
+        if !definition {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute("UPDATE gpkg_spatial_ref_sys SET definition = 'undefined' WHERE srs_id = ?1", [code]).unwrap();
+        }
+        for stream in [false, true] {
+            let (_, said) = run(&mut s, "layer.addData", &json!({"path": path, "stream": stream}));
+            assert!(said.is_empty(), "{name} {stream}: {said:?}");
+            let layer = s.map().layers.iter().max_by_key(|l| l.id).unwrap();
+            assert_eq!(layer.is_streamed(), stream);
+            assert_eq!(layer.load_all().unwrap().crs_block, wanted, "{name} {stream}");
+            // Whether there are any is known once they are read.
+            let held = if stream && code == 28992 { None } else { wanted.clone() };
+            assert_eq!(layer.dataset.crs_block, held, "{name} {stream}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A layer whose file is replaced by one with heights in another vertical system records that one
+/// when it is read again: Reload Data on a layer read in place, and Reload Data and Discard Edits on
+/// one loaded to edit. A layer read whole keeps what it was read with (#726).
+#[test]
+fn heights_read_again_have_the_vertical_system_of_their_file() {
+    use rustgis_data::crs_block::CrsBlock;
+    let dir = dir("replaced");
+    let path = dir.join("t.gpkg");
+    let write = |code: u32| {
+        let crs = rustgis_data::raster::Crs::from_epsg(code).unwrap();
+        let mut ds = Dataset::new("t", GeometryType::Point, vec![]);
+        let at = Geometry::Point(Coord::new(155_000.0, 463_000.0));
+        ds.push(Some(at.clone()), vec![]);
+        ds.features.set_shape(0, Some(Shape::with_zm(at, Zm::new(Some(vec![5.0]), None).unwrap()).unwrap()), &mut ZmDrops::default());
+        ds.crs = Some(crs);
+        ds.held_in = crs;
+        let _ = std::fs::remove_file(&path);
+        rustgis_data::io::write_path_in(&ds, &path, crs).unwrap();
+    };
+    let nap = CrsBlock::of_epsg(5709);
+    assert!(nap.is_some());
+    for (editable, command) in [(false, "layer.reloadData"), (true, "layer.reloadData"), (true, "gpkg.discardEdits")] {
+        write(7415);
+        let mut s = Session::new(Project::default());
+        if editable {
+            s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
+        } else {
+            s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap();
+        }
+        let id = s.map().layers[0].id;
+        assert_eq!(s.map().layers[0].dataset.crs_block, nap, "{command} {editable}");
+        write(28992);
+        s.run(command, &json!({"layer": id})).unwrap();
+        let l = &s.map().layers[0];
+        let now = l.load_all().map_or_else(|_| l.dataset.crs_block.clone(), |ds| ds.crs_block);
+        assert_ne!(l.dataset.crs_block, nap, "{command} {editable}");
+        assert_eq!(now, Some(CrsBlock::unknown()), "{command} {editable}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Heights loaded from a GeoPackage to edit are saved back: a height alone corrected, and a row
 /// whose name alone changed left as it was. Read again, both have theirs.
 #[test]

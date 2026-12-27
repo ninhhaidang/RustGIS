@@ -460,8 +460,7 @@ fn install(s: &mut Session, prepared: Prepared, reloading: bool) -> Result<(), S
                 l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol::default_for(dataset.geometry_type, seed));
             }
             dataset.name.clone_from(&l.dataset.name);
-            // The vertical system of its heights, which the source read doesn't give.
-            dataset.crs_block = l.dataset.crs_block.clone();
+            dataset.crs_block = rustgis_data::crs_block::CrsBlock::read_again(l.dataset.crs_block.as_ref(), dataset.crs_block.take());
             l.dataset = dataset;
             l.touch_replacement();
             l.gpkg = Some(edit);

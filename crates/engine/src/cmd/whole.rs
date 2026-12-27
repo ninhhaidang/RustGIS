@@ -45,6 +45,7 @@ impl Whole {
             let mut header = Dataset::new(ds.name.clone(), ds.geometry_type, ds.fields.clone());
             header.zm_dropped = ds.zm_dropped;
             header.source = ds.source.clone();
+            header.crs_block = ds.crs_block.clone();
             let mut copy = Layer::new(l.id, header);
             let mut source = source.clone();
             // Its own read: the live layer keeps the one under way for its view.

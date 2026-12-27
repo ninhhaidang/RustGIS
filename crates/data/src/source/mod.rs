@@ -180,6 +180,10 @@ pub struct SourceInfo {
     pub notes: crate::loss::Notes,
     /// The source has Z or M values, which reading drops (see [`Dataset::zm_dropped`]).
     pub zm_dropped: bool,
+    /// The vertical system the source gives its heights in ([`Dataset::crs_block`]). Whether its
+    /// features have heights, in one it doesn't give, is known once they are read
+    /// ([`Dataset::record_vertical`]).
+    pub crs_block: Option<crate::crs_block::CrsBlock>,
 }
 
 impl SourceInfo {
@@ -2080,6 +2084,7 @@ fn batch_dataset(
     };
     // Held as the source gives its features, in its own system.
     ds.held_in = src.coord_crs();
+    ds.record_vertical(info.crs_block.clone());
     if ds.geometry_type == GeometryType::None
         && let Some(g) = ds.features.rows().find_map(|f| f.geometry())
     {
@@ -2469,6 +2474,8 @@ pub(crate) struct Reproject {
     crs: Crs,
     /// `None` for longitude/latitude.
     t: Option<Transformer>,
+    /// The vertical system the source's definition gives beside it, for its reader to record or say.
+    vertical: Option<crate::crs_block::CrsBlock>,
 }
 
 impl Reproject {
@@ -2536,15 +2543,15 @@ impl Reproject {
                 }
             },
         };
-        Reproject { crs: if t.is_some() { crs } else { Crs::LonLat }, t }
+        Reproject { crs: if t.is_some() { crs } else { Crs::LonLat }, t, vertical: None }
     }
 
     /// From a coordinate system already known to convert (`None` for longitude/latitude).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn known(found: Option<(Crs, Transformer)>) -> Reproject {
         match found {
-            Some((crs, t)) => Reproject { crs, t: Some(t) },
-            None => Reproject { crs: Crs::LonLat, t: None },
+            Some((crs, t)) => Reproject { crs, t: Some(t), vertical: None },
+            None => Reproject { crs: Crs::LonLat, t: None, vertical: None },
         }
     }
 
@@ -2558,6 +2565,18 @@ impl Reproject {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn is_lonlat(&self) -> bool {
         self.t.is_none()
+    }
+
+    /// With the vertical system the source's definition gives beside it.
+    pub(crate) fn with_vertical(mut self, vertical: Option<crate::crs_block::CrsBlock>) -> Reproject {
+        self.vertical = vertical;
+        self
+    }
+
+    /// The vertical system the source's definition gives, else the vertical part of its compound code
+    /// (`EPSG:7415`) ([`SourceInfo::crs_block`]).
+    pub(crate) fn vertical(&self) -> Option<crate::crs_block::CrsBlock> {
+        self.vertical.clone().or_else(|| crate::crs_block::CrsBlock::of_epsg(u32::from(self.crs.epsg())))
     }
 
     pub(crate) fn label(&self) -> String {
@@ -2835,6 +2854,14 @@ pub(crate) struct DeclaredCrs<'a> {
 pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss::Notes) -> Option<Result<Reproject>> {
     let DeclaredCrs { what, organization, code: declared_code, epsg, wkt1, wkt2 } = declared;
     let definition = wkt2.or(wkt1);
+    // The vertical system of the definition read. One that can't be recorded is said, and recorded as
+    // unknown, not as the one a compound code beside it has.
+    let vertical = |definition: Option<&str>, notes: &mut crate::loss::Notes| {
+        let mut said: crate::loss::Notes = definition.and_then(crate::raster::wkt::vertical_note).into_iter().collect();
+        let vertical = definition.and_then(|d| crate::raster::wkt::vertical_recorded(d, &mut said));
+        notes.extend(said.into_iter().map(|n| n.prefixed(what)));
+        vertical
+    };
     if let Some(code) = epsg
         && let Some(crs) = Crs::from_epsg(code)
     {
@@ -2859,8 +2886,8 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
                     notes.extend(passed_over("its WKT1 definition"));
                 }
                 notes.extend(note.map(|n| n.prefixed(what)));
-                notes.extend(named.and_then(crate::raster::wkt::vertical_note).map(|n| n.prefixed(what)));
-                return Some(Ok(Reproject::from_crs(crs, notes)));
+                let vertical = vertical(named, notes);
+                return Some(Ok(Reproject::from_crs(crs, notes).with_vertical(vertical)));
             }
             // Another body's system that can't be read: not returned here, as the definition path
             // below refuses it, and says a WKT2 it passes over.
@@ -2874,9 +2901,9 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
                 if let Some(note) = named.and_then(|d| crate::raster::wkt::unapplied_note(d, crs)) {
                     notes.push(note.prefixed(what));
                 }
-                // Nor is a vertical system the definition gives after its own kept.
-                notes.extend(named.and_then(crate::raster::wkt::vertical_note).map(|n| n.prefixed(what)));
-                return Some(Ok(Reproject::from_crs(crs, notes)));
+                // A vertical system is the definition's, whichever gives the horizontal one.
+                let vertical = vertical(named, notes);
+                return Some(Ok(Reproject::from_crs(crs, notes).with_vertical(vertical)));
             }
         }
     }
@@ -2908,8 +2935,11 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
             definition = wkt1;
             read = crate::raster::wkt::read_wkt_noted(wkt1);
         }
+        let mut vertical = None;
         let crs = match read {
             Ok((crs, said)) => {
+                let mut said = crate::loss::Notes::from(said);
+                vertical = crate::raster::wkt::vertical_recorded(definition, &mut said);
                 notes.extend(said.into_iter().map(|n| n.prefixed(what)));
                 // An IAU code names another body's system, so an Earth definition read in its
                 // place is said.
@@ -2935,7 +2965,7 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
                 Crs::LonLat
             }
         };
-        return Some(Ok(Reproject::from_crs(crs, notes)));
+        return Some(Ok(Reproject::from_crs(crs, notes).with_vertical(vertical)));
     }
     if let Some(reproject) = other_body(None, notes) {
         return Some(reproject);

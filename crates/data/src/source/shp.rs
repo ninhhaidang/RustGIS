@@ -348,6 +348,7 @@ impl ShpSource {
             indexed: index.indexed(),
             notes,
             zm_dropped: false,
+            crs_block: None,
         };
         // PointZ … MultiPointM: the header's type says every shape carries Z or M values.
         if matches!(shape_type, 11 | 13 | 15 | 18 | 21 | 23 | 25 | 28) {

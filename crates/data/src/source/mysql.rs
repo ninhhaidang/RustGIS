@@ -944,6 +944,7 @@ impl MysqlSource {
                 indexed: false,
                 notes,
                 zm_dropped: false,
+                crs_block: None,
             },
             conn,
             table,

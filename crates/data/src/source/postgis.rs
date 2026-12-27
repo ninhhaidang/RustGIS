@@ -1931,6 +1931,7 @@ impl PostgisSource {
                 indexed: false,
                 notes,
                 zm_dropped: false,
+                crs_block: None,
             },
             conn,
             table,
@@ -3331,6 +3332,7 @@ mod tests {
                 indexed: false,
                 notes: Default::default(),
                 zm_dropped: false,
+                crs_block: None,
             },
             conn: Arc::new(Conn::new(postgres::Config::new(), Tls::Disable, true, false, None)),
             table: Table {

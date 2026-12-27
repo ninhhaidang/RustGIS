@@ -368,6 +368,7 @@ mod tests {
             indexed: true,
             notes: Default::default(),
             zm_dropped: false,
+            crs_block: None,
         };
         let source: Arc<dyn FeatureSource> = Arc::new(Empty(info));
         let one = || DrawnBoxes::new(vec![(1, [0.0, 0.0, 1.0, 1.0])], || false);

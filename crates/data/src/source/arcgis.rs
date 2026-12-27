@@ -202,6 +202,7 @@ pub fn open_now(remote: Arc<Remote>) -> Result<ArcgisSource> {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     // What the first answer left out of the layer's fields; each read says what its own features
     // lost ([`Batch::notes`]).

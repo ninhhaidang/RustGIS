@@ -200,16 +200,20 @@ tool's rule.
 These are known limits. Where RustGIS can tell one applies, it says so:
 
 - **Heights and measures.** Z and M values of vector coordinates are dropped on import
-  ([`dropped.zm`](loss-codes.md#dropped.zm)), except those of a GeoPackage, FlatGeobuf,
-  GeoParquet or an ArcGIS layer and the heights of GeoJSON and TopoJSON; city models keep heights as
-  fields. There are no vertical or compound coordinate systems yet (a compound system is read by its
-  horizontal part), so heights that are kept carry no vertical datum. A Shapefile or raster `.prj`,
-  a GDAL `.aux.xml`, a GeoPackage, FlatGeobuf, File Geodatabase, PDF, LAS or LAZ WKT record, or Zarr
-  store whose coordinate system gives heights says their vertical system isn't kept
+  ([`dropped.zm`](loss-codes.md#dropped.zm)), except those of a GeoPackage, FlatGeobuf, GeoParquet
+  or an ArcGIS layer and the heights of GeoJSON and TopoJSON; city models keep heights as fields. A
+  compound system places data by its horizontal part.
+- **Vertical systems.** A layer read from a format whose heights are kept (above) records the
+  vertical system its file gives them in: in a GeoPackage's, FlatGeobuf's or GeoParquet's system, or
+  by a compound EPSG code. Heights without one are recorded as in an unknown one. It is only
+  recorded: heights are never converted, and exports don't write it yet, which they say, as they do
+  when the system exported to names another one. A vertical system EPSG doesn't have can't be
+  recorded, and other readers don't keep theirs: a Shapefile or raster `.prj`, a GDAL `.aux.xml`, a
+  raster GeoPackage, a File Geodatabase, PDF, LAS or LAZ WKT record, or a Zarr store. Each says so
   ([`dropped.vertical-crs`](loss-codes.md#dropped.vertical-crs)), on another body than the Earth
   too, where a vertical system written after the body's own (`…],VERTCS[…]`, as Esri writes it) is
-  refused instead, with the reason. Other readers don't say it yet, such as a GeoTIFF or LAS
-  vertical GeoKey, imported QGIS projects and a tool's coordinate system given as WKT.
+  refused instead, with the reason. Some don't say it yet, such as a GeoTIFF or LAS vertical GeoKey,
+  imported QGIS projects and a tool's coordinate system given as WKT.
 - **Coordinate epochs.** In a system that moves with the ground (ITRF, a WGS 84 realisation), the
   date the coordinates are valid at isn't kept, so positions are read as if the system didn't
   change over time. GeoParquet and GeoPackage files that give an epoch say so

@@ -12472,6 +12472,7 @@ mod tests {
             indexed: false,
             notes: Default::default(),
             zm_dropped: false,
+            crs_block: None,
         };
         let state = std::sync::Arc::new(HeldState::default());
         let source = Held { info, rows: ds.features.to_vec(), state: state.clone(), whole };

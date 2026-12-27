@@ -80,6 +80,7 @@ fn in_place(layer: &mut Layer, reads: Reads) -> Arc<AtomicUsize> {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let passes = Arc::new(AtomicUsize::new(0));
     let Reads { streams, visits, fails, .. } = reads;

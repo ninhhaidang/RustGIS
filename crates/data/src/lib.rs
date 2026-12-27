@@ -1402,6 +1402,26 @@ impl Dataset {
     pub fn saves_zm(&self) -> bool {
         !self.windowed && self.features.any_zm()
     }
+
+    /// Records the vertical system of heights just read ([`Dataset::crs_block`]), once the features
+    /// and their system are set: `given` by the file's definition, else the vertical part of a
+    /// compound code (`EPSG:7415`), else unknown. A geographic 3D code (`EPSG:4979`) says of itself
+    /// that its heights are above the ellipsoid, so nothing is recorded; nor for features none of
+    /// which has a height, so a project of them opens in older releases as it did. A dataset with no
+    /// features (what a piece of a source looks like, for an export in pieces) keeps the one `given`.
+    pub fn record_vertical(&mut self, given: Option<crs_block::CrsBlock>) {
+        if !self.features.rows().any(has_height) {
+            self.crs_block = given.filter(|_| self.features.is_empty());
+            return;
+        }
+        self.crs_block = given.or_else(|| {
+            let code = u32::from(self.crs.unwrap_or(self.held_in).epsg());
+            match crs_block::CrsBlock::of_epsg(code) {
+                None if terrio_crs::SpatialRef::from_epsg(code).is_ok_and(|sr| sr.has_height()) => None,
+                block => Some(block.unwrap_or_else(crs_block::CrsBlock::unknown)),
+            }
+        });
+    }
 }
 
 impl Serialize for Dataset {
@@ -1578,6 +1598,84 @@ impl ZmHeld {
     }
 }
 
+/// Whether the row has a height at any vertex, 0 included: one of NaN is the lack of one.
+pub(crate) fn has_height(row: RowRef<'_>) -> bool {
+    row.zm().and_then(Zm::z).is_some_and(|z| z.iter().any(|z| !z.is_nan()))
+}
+
+/// What a system EPSG has says of the heights in it.
+enum HeightsIn {
+    /// They are in the vertical system of a compound system (`EPSG:7415`).
+    System(crs_block::CrsBlock),
+    /// They are above the ellipsoid of a geographic 3D system (`EPSG:4979`), given by its code.
+    Ellipsoid(u32),
+}
+
+impl HeightsIn {
+    /// `None` for a system in x and y alone, or without an EPSG code.
+    fn of_epsg(code: u32) -> Option<Self> {
+        crs_block::CrsBlock::of_epsg(code).map(HeightsIn::System).or_else(|| {
+            terrio_crs::SpatialRef::from_epsg(code).is_ok_and(|system| system.has_height()).then_some(HeightsIn::Ellipsoid(code))
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (HeightsIn::System(a), HeightsIn::System(b)) => a.same_system(b),
+            (HeightsIn::Ellipsoid(a), HeightsIn::Ellipsoid(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// `'NAVD88 height'`, or `heights above the ellipsoid of EPSG:4979`.
+    fn label(&self) -> String {
+        match self {
+            HeightsIn::System(block) => match block.name() {
+                Some(name) => format!("'{}'", raster::wkt::clip(name)),
+                None => "one this version can't read".into(),
+            },
+            HeightsIn::Ellipsoid(code) => format!("heights above the ellipsoid of EPSG:{code}"),
+        }
+    }
+}
+
+/// What writing `n` features of `layer` with heights to `target`, in `crs`, says of their vertical
+/// system. No height is converted and no format is written with a vertical system of its own, so
+/// what the layer knows of it ([`Dataset::crs_block`], or its system's code) is lost unless `crs`
+/// gives the same; and where `crs` gives another, or the layer doesn't know its own, the heights
+/// written aren't in the one the file names. `None` without heights written, and where neither says
+/// anything of them.
+pub fn vertical_left_out_of(layer: &Dataset, n: usize, target: &str, crs: raster::Crs, held: ZmHeld) -> Option<loss::Note> {
+    if n == 0 || held == ZmHeld::Neither {
+        return None;
+    }
+    let own = match &layer.crs_block {
+        Some(block) if *block == crs_block::CrsBlock::unknown() => None,
+        Some(block) => Some(HeightsIn::System(block.clone())),
+        None => HeightsIn::of_epsg(u32::from(layer.crs.unwrap_or(layer.held_in).epsg())),
+    };
+    let named = HeightsIn::of_epsg(u32::from(crs.epsg()));
+    let text = match (own, named) {
+        (None, None) => return None,
+        (Some(own), Some(named)) if own.same(&named) => return None,
+        // GeoJSON's heights are above the ellipsoid of WGS 84 (RFC 7946 §4), which is what this code is.
+        (Some(HeightsIn::Ellipsoid(4979)), None) if held == ZmHeld::Heights => return None,
+        (Some(own), None) => format!(
+            "{target}: the vertical system of the heights of {} ({}) isn't written: the file doesn't say what they are in",
+            layer.name,
+            own.label()
+        ),
+        (own, Some(named)) => format!(
+            "{target}: the heights of {} are written as they are, not converted: their vertical system is {}, and the one of EPSG:{}, which it is written in, is {}",
+            layer.name,
+            own.map_or_else(|| "not known".into(), |own| own.label()),
+            crs.epsg(),
+            named.label()
+        ),
+    };
+    Some(loss::Note::loss(loss::LossCode::DroppedVerticalCrs, text))
+}
+
 /// What writing `n` features of `whose` to GeoJSON `target` with a height at some of their vertices
 /// only says ([`ZmHeld::heights_in_part`]): the file is right, so it is no loss, but a program that
 /// gives a geometry one number of dimensions (GDAL) reads a height of 0 where there is none.
@@ -1676,6 +1774,10 @@ pub fn export_notes_holding<'a>(
     let mut notes: loss::Notes = zm_export_note(layers.iter().map(|(ds, _)| *ds), target).into_iter().collect();
     notes.extend(zm_left_out_note(layers.iter().map(|(ds, _)| *ds), target, held));
     notes.extend(layers.iter().filter_map(|(ds, _)| heights_in_part_of(&ds.name, held.heights_in_part(ds.features.rows()), target)));
+    notes.extend(layers.iter().filter_map(|(ds, _)| {
+        let with = usize::from(held != ZmHeld::Neither && ds.features.rows().any(has_height));
+        vertical_left_out_of(ds, with, target, crs, held)
+    }));
     let approximate: Vec<&Dataset> =
         layers.iter().map(|(ds, _)| *ds).filter(|ds| ds.crs.is_some_and(|c| c != crs && c.lacks_datum_shift())).collect();
     match approximate.as_slice() {

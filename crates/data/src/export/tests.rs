@@ -69,6 +69,7 @@ impl Runs {
             indexed: false,
             notes: Default::default(),
             zm_dropped: false,
+            crs_block: None,
         };
         Runs {
             info,

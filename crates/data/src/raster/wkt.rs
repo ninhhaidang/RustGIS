@@ -288,20 +288,62 @@ fn compound_vertical(root: &Node) -> Option<&Node> {
     root.nodes().map(unbound).find(|c| is(c, &VERTICAL))
 }
 
-/// What a reader says of the vertical system in `text`, which isn't kept: a `dropped.vertical-crs`
-/// loss naming it. The system is one after the text's own ([`parse_to`]), or the vertical part of a
-/// compound system ([`compound_vertical`]), whichever system is kept: the heights' vertical system
-/// is recorded only in a layer's coordinate system block (#4753), which no reader writes yet.
-/// `None` when there is none.
+/// The vertical system in `text`: one after the text's own ([`parse_to`]), or the vertical part of
+/// a compound system ([`compound_vertical`]). `None` when there is none.
+fn vertical_node(text: &str) -> Option<Node> {
+    trailing_vertical(text).or_else(|| compound_vertical(&parse(text.trim_start_matches('\u{feff}').trim()).ok()?).cloned())
+}
+
+/// What a reader that doesn't record the vertical system in `text` says of it, whichever system is
+/// kept: a `dropped.vertical-crs` loss naming it. A reader that keeps heights records it instead
+/// ([`vertical_recorded`]). `None` when there is none.
 pub fn vertical_note(text: &str) -> Option<Note> {
-    let title = match trailing_vertical(text) {
-        Some(vertical) => vertical.title().to_string(),
-        None => compound_vertical(&parse(text.trim_start_matches('\u{feff}').trim()).ok()?)?.title().to_string(),
-    };
-    Some(Note::loss(
+    vertical_node(text).map(|vertical| vertical_dropped(vertical.title()))
+}
+
+/// The `dropped.vertical-crs` loss of the vertical system named `title`.
+pub(crate) fn vertical_dropped(title: &str) -> Note {
+    Note::loss(
         LossCode::DroppedVerticalCrs,
-        format!("its vertical system for heights ('{}') isn't kept; heights are read as they are", clip(&title)),
-    ))
+        format!("its vertical system for heights ('{}') isn't kept; heights are read as they are", clip(title)),
+    )
+}
+
+/// The vertical system in `text`, for a layer to record beside its heights
+/// ([`crate::Dataset::crs_block`]), taken out of `notes`, which said it isn't kept
+/// ([`vertical_note`]). One that can't be recorded (terrio-crs writes those EPSG has) stays said, and
+/// is recorded as unknown. `None` when the text gives none.
+pub(crate) fn vertical_recorded(text: &str, notes: &mut crate::loss::Notes) -> Option<crate::crs_block::CrsBlock> {
+    use crate::crs_block::CrsBlock;
+    let mut wkt = String::new();
+    write_node(&vertical_node(text)?, &mut wkt);
+    let Some(block) = spatial_ref_of_wkt(&wkt).to_projjson().ok().and_then(|text| CrsBlock::vertical(&text).ok()) else {
+        return Some(CrsBlock::unknown());
+    };
+    notes.retain(|n| n.loss != Some(LossCode::DroppedVerticalCrs));
+    Some(block)
+}
+
+/// `n` as WKT text, after `out`'s.
+fn write_node(n: &Node, out: &mut String) {
+    out.push_str(&n.name);
+    out.push('[');
+    for (i, item) in n.items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        match item {
+            Item::Node(n) => write_node(n, out),
+            Item::Text(t) => {
+                out.push('"');
+                out.push_str(&t.replace('"', "\"\""));
+                out.push('"');
+            }
+            Item::Num(v) => out.push_str(&v.to_string()),
+            Item::Word(w) => out.push_str(w),
+        }
+    }
+    out.push(']');
 }
 
 /// Upper case with spaces, dashes and slashes as underscores, runs of them as one: Esri and EPSG
@@ -2656,34 +2698,14 @@ fn national_datum(datum: Option<&Node>) -> Option<&'static str> {
 /// datum on Greenwich in degrees, under the name Esri writes for it (`D_` as `GCS_`), as PROJ finds a
 /// few by that name only (`GCS_Greenland_1996`, whose Esri datum name alone isn't known).
 fn esri_datum_code(datum: &Node, geog: Option<&Node>) -> Option<u32> {
-    fn write(n: &Node, out: &mut String) {
-        out.push_str(&n.name);
-        out.push('[');
-        for (i, item) in n.items.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            match item {
-                Item::Node(n) => write(n, out),
-                Item::Text(t) => {
-                    out.push('"');
-                    out.push_str(&t.replace('"', "\"\""));
-                    out.push('"');
-                }
-                Item::Num(v) => out.push_str(&v.to_string()),
-                Item::Word(w) => out.push_str(w),
-            }
-        }
-        out.push(']');
-    }
     let mut wkt = String::new();
     match geog {
-        Some(g) => write(g, &mut wkt),
+        Some(g) => write_node(g, &mut wkt),
         None => {
             let base = split_epsg_id_suffix(datum.title()).0;
             let name = format!("GCS_{}", base.strip_prefix("D_").unwrap_or(base));
             wkt = format!(r#"GEOGCS["{}","#, name.replace('"', "\"\""));
-            write(datum, &mut wkt);
+            write_node(datum, &mut wkt);
             wkt.push_str(r#",PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]"#);
         }
     }

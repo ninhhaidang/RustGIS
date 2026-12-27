@@ -437,6 +437,7 @@ fn add_broken(s: &mut Session) -> std::sync::Arc<std::sync::atomic::AtomicUsize>
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let source = rustgis_map::source::SourceLayer::from_path("parcels.shp", None, Box::new(Broken { info, reads: reads.clone() }));
     s.map_mut().add_streamed("Parcels", source);

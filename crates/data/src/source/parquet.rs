@@ -682,6 +682,7 @@ impl ParquetSource {
             indexed: covering.is_some() || native_extent.is_some(),
             notes: column.notes.clone(),
             zm_dropped: false,
+            crs_block: reproject.vertical(),
         };
         info.note_columns(&left_out, LEFT_OUT);
         if let Some(note) = rounded_decimals_note(md, &info.fields, &field_cols) {

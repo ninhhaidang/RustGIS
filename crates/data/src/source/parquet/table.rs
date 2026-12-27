@@ -93,6 +93,7 @@ impl ParquetTable {
             indexed: false,
             notes: Default::default(),
             zm_dropped: false,
+            crs_block: None,
         };
         info.note_columns(
             &left_out,

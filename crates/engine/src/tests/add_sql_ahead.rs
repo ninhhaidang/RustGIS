@@ -670,6 +670,7 @@ fn add_sql_background_materializes_engineering_crs_before_landing() {
                 notes
             },
             zm_dropped: false,
+            crs_block: None,
         },
     };
 

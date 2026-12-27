@@ -208,7 +208,7 @@ impl Column {
             leaf,
             geo,
             native,
-            reproject: Reproject { crs: Crs::LonLat, t: None },
+            reproject: Reproject { crs: Crs::LonLat, t: None, vertical: None },
             notes,
             plain_bbox,
             unknown_crs: false,
@@ -403,11 +403,25 @@ impl Column {
     /// How coordinates in the declared system are placed. Another body's system is said, or
     /// refused when its coordinates aren't longitude/latitude.
     fn resolve(&mut self, said: Said) -> Result<Reproject> {
+        let vertical = match &said {
+            Said::System(crs) => crate::crs_block::CrsBlock::of_projjson(crs),
+            Said::Default | Said::Unknown | Said::Unresolved(_) => None,
+        };
+        let vertical = match vertical.transpose() {
+            Ok(vertical) => vertical,
+            Err(e) => {
+                self.notes.push(Note::loss(
+                    LossCode::DroppedVerticalCrs,
+                    format!("its vertical system for heights can't be read ({}) and isn't kept; heights are read as they are", clip(&e)),
+                ));
+                Some(crate::crs_block::CrsBlock::unknown())
+            }
+        };
         let crs = match self.system(said)? {
             ResolvedSystem::System(crs) => crs,
             ResolvedSystem::PlanetaryFallback => Crs::LonLat,
         };
-        Ok(Reproject::from_crs(crs, &mut self.notes))
+        Ok(Reproject::from_crs(crs, &mut self.notes).with_vertical(vertical))
     }
 
     /// The declared system [`Column::resolve`] places coordinates from, without what converts from
@@ -1370,6 +1384,27 @@ mod tests {
                     "unsupported file type: GeoParquet geometry stored in the {geoarrow}encoding '{encoding}'; RustGIS reads WKB-encoded geometry: open a WKB-encoded copy of the file"
                 )
             );
+        }
+    }
+
+    /// The vertical part of a compound system the metadata declares is recorded (#726), one that
+    /// can't be read is said, and a system without one gives none.
+    #[test]
+    fn a_compound_system_gives_its_vertical_part() {
+        use crate::crs_block::CrsBlock;
+        let projjson = |code| -> Value {
+            serde_json::from_str(&terrio_crs::SpatialRef::from_epsg(code).and_then(|s| s.to_projjson()).unwrap()).unwrap()
+        };
+        let compound = projjson(7415);
+        let mut unreadable = compound.clone();
+        unreadable["components"][1] = json!({"type": "VerticalCRS", "name": "x"});
+        let nap = CrsBlock::of_epsg(5709);
+        assert!(nap.is_some());
+        for (crs, block, lost) in [(compound, nap, 0), (unreadable, Some(CrsBlock::unknown()), 1), (projjson(28992), None, 0)] {
+            let bytes = file(&[("geometry", None)], Coord::new(155_000.0, 463_000.0), &[geo("1.1.0", json!({"crs": crs}))]);
+            let s = ParquetSource::open_bytes(bytes, "t").unwrap();
+            assert_eq!(s.info().crs_block, block, "{crs}");
+            assert_eq!(notes(&s).iter().filter(|(code, _)| *code == Some(LossCode::DroppedVerticalCrs)).count(), lost, "{crs}");
         }
     }
 

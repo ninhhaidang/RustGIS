@@ -341,6 +341,7 @@ impl GeoJsonSource {
             indexed: false,
             notes,
             zm_dropped: scan.extra > 0,
+            crs_block: reproject.vertical(),
         };
         let unreadable = scan.skipped;
         let skipped_collection = scan.skipped_collection;

@@ -174,3 +174,104 @@ fn a_missing_value_is_no_loss_and_heights_in_part_are_said() {
     assert_eq!(texts(&part, ZmHeld::Neither).len(), 1);
     assert!(texts(&part, ZmHeld::HeightsOrNan).is_empty(), "NaN is read as no height");
 }
+
+/// Heights read without their vertical system are marked as in an unknown one, unless the layer's own
+/// code says it: a compound one's vertical part, or the ellipsoid of a geographic 3D one (#726).
+#[test]
+fn heights_read_record_their_vertical_system_or_that_it_is_unknown() {
+    use crate::crs_block::CrsBlock;
+    let position = |crs: &str, at: &str| {
+        let text = format!(
+            r#"{{"type":"FeatureCollection",{crs}"features":[{{"type":"Feature","properties":{{}},"geometry":{{"type":"Point","coordinates":{at}}}}}]}}"#
+        );
+        crate::io::read_geojson(&text, "t").unwrap().0
+    };
+    let named = |code: u32| format!(r#""crs":{{"type":"name","properties":{{"name":"urn:ogc:def:crs:EPSG::{code}"}}}},"#);
+    assert_eq!(position("", "[1,2,3]").crs_block, Some(CrsBlock::unknown()));
+    assert_eq!(position("", "[1,2,0]").crs_block, Some(CrsBlock::unknown()), "0 is a height");
+    assert_eq!(position("", "[1,2]").crs_block, None);
+    assert_eq!(position(&named(28992), "[155000,463000,3]").crs_block, Some(CrsBlock::unknown()));
+    let nap = position(&named(7415), "[155000,463000,3]").crs_block;
+    assert_eq!((nap.is_some(), nap), (true, CrsBlock::of_epsg(5709)));
+    let mut ds = position("", "[1,2,3]");
+    ds.crs = Some(Crs::Epsg(4979));
+    ds.record_vertical(None);
+    assert_eq!(ds.crs_block, None, "its own code gives them");
+    // Of a collection split by geometry type, for the layers with heights only.
+    let mixed = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2,3]},{"type":"LineString","coordinates":[[1,2],[3,4]]}]}}]}"#;
+    let (point, report) = crate::io::read_geojson_for_import(mixed, "t").unwrap();
+    let blocks: Vec<_> = std::iter::once(&point).chain(&report.split).map(|ds| (ds.geometry_type, ds.crs_block.clone())).collect();
+    assert_eq!(blocks.len(), 2);
+    assert!(
+        blocks.contains(&(GeometryType::Point, Some(CrsBlock::unknown()))) && blocks.contains(&(GeometryType::Polyline, None)),
+        "{blocks:?}"
+    );
+    // One the file gives is recorded for features with heights, and for none yet read.
+    let nap = CrsBlock::of_epsg(5709);
+    let empty = Dataset::new("t", GeometryType::Point, vec![]);
+    for (mut ds, recorded) in [(position("", "[1,2,3]"), nap.clone()), (position("", "[1,2]"), None), (empty, nap.clone())] {
+        ds.record_vertical(nap.clone());
+        assert_eq!(ds.crs_block, recorded);
+    }
+}
+
+/// An export of heights in a known vertical system says the file isn't written with it (#726), and one
+/// to a system that names another, or of heights in an unknown one, that they aren't converted; not
+/// one without heights, of heights in an unknown system where the file names none, in x and y only
+/// (which says the heights are left out), or in the system that has them.
+#[test]
+fn an_export_says_the_vertical_system_it_leaves_out() {
+    use crate::crs_block::CrsBlock;
+    let point = || Geometry::Point(c(1.0, 2.0));
+    let of = |z: Option<f64>, block: Option<CrsBlock>| {
+        let mut ds = Dataset::new("t", GeometryType::Point, vec![]);
+        ds.push(Some(point()), vec![]);
+        if let Some(z) = z {
+            let shape = Shape::with_zm(point(), Zm::new(Some(vec![z]), None).unwrap()).unwrap();
+            ds.features.set_shape(0, Some(shape), &mut ZmDrops::default());
+        }
+        ds.crs_block = block;
+        ds
+    };
+    let nap = CrsBlock::of_epsg(5709);
+    assert!(nap.is_some());
+    let rd_nap = Crs::from_epsg(7415).unwrap();
+    for (ds, crs, held, said) in [
+        (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Both, 1),
+        (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Heights, 1),
+        (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Neither, 0),
+        (of(Some(0.0), nap.clone()), rd_nap, ZmHeld::Both, 0),
+        (of(Some(0.0), Some(CrsBlock::unknown())), Crs::LonLat, ZmHeld::Both, 0),
+        (of(Some(f64::NAN), nap.clone()), Crs::LonLat, ZmHeld::Both, 0),
+        (of(None, nap), Crs::LonLat, ZmHeld::Both, 0),
+    ] {
+        let notes = crate::export_notes_holding([(&ds, ds.extent())], "out", crs, held);
+        let lost: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+        assert_eq!(lost.len(), said, "{held:?} {crs:?}: {notes:?}");
+        assert!(lost.iter().all(|n| n.text.contains("'NAP height'")), "{lost:?}");
+    }
+    let navd88 = CrsBlock::of_epsg(5703);
+    let mut ellipsoidal = of(Some(3.0), None);
+    ellipsoidal.crs = Some(Crs::Epsg(4979));
+    let wgs84_3d = Crs::Epsg(4979);
+    let written = |ds: &Dataset, crs: Crs, held: ZmHeld| {
+        let notes = crate::export_notes_holding([(ds, ds.extent())], "out", crs, held);
+        let mut lost = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).map(|n| n.text.clone());
+        lost.next()
+    };
+    for (ds, crs, own, named) in [
+        (of(Some(0.0), navd88.clone()), rd_nap, "'NAVD88 height'", "'NAP height'"),
+        (of(Some(0.0), Some(CrsBlock::unknown())), rd_nap, "not known", "'NAP height'"),
+        (of(Some(0.0), None), rd_nap, "not known", "'NAP height'"),
+        (ellipsoidal.clone(), rd_nap, "heights above the ellipsoid of EPSG:4979", "'NAP height'"),
+        (of(Some(0.0), navd88.clone()), wgs84_3d, "'NAVD88 height'", "heights above the ellipsoid of EPSG:4979"),
+    ] {
+        let said = written(&ds, crs, ZmHeld::Both).unwrap();
+        assert!(said.contains(&format!("their vertical system is {own},")) && said.ends_with(&format!("is {named}")), "{said}");
+        assert_eq!(written(&ds, crs, ZmHeld::Neither), None);
+    }
+    assert_eq!(written(&ellipsoidal, wgs84_3d, ZmHeld::Both), None);
+    assert_eq!(written(&ellipsoidal, Crs::LonLat, ZmHeld::Heights), None, "GeoJSON's heights are those");
+    assert!(written(&ellipsoidal, Crs::LonLat, ZmHeld::Both).unwrap().contains("isn't written"));
+    assert_eq!(written(&of(None, navd88), rd_nap, ZmHeld::Both), None);
+}

@@ -276,6 +276,7 @@ mod tests {
             indexed: false,
             notes: Default::default(),
             zm_dropped: false,
+            crs_block: None,
         }))
     }
 

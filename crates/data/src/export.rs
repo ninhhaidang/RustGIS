@@ -203,6 +203,7 @@ impl<'a> DatasetChunkSource<'a> {
             indexed: false,
             notes: crate::loss::Notes::new(),
             zm_dropped: false,
+            crs_block: None,
         };
         Self { ds, info, order: None }
     }
@@ -425,6 +426,8 @@ fn write_chunks_as(
     // Features whose heights or measures the format leaves out, and those with heights at some of
     // their vertices only.
     let (mut zm_left_out, mut in_part) = (0usize, 0usize);
+    // Whether any had a height, whose vertical system the file isn't written with.
+    let mut heights = false;
     let mut csv = crate::io::CsvLosses::default();
     let mut text = crate::io::TextLosses::default();
     let mut unread_dates = Vec::new();
@@ -459,7 +462,7 @@ fn write_chunks_as(
         beyond_web_mercator = 0;
         unplaced = 0;
         null_numbers = 0;
-        (zm_left_out, in_part) = (0, 0);
+        (zm_left_out, in_part, heights) = (0, 0, false);
         csv = crate::io::CsvLosses::default();
         text = crate::io::TextLosses::default();
         utc_dates.clear();
@@ -542,6 +545,7 @@ fn write_chunks_as(
             }
             // Of the geometries that are written.
             in_part = in_part.saturating_add(zm_held.heights_in_part(chunk.iter().map(Feature::as_row)));
+            heights = heights || (zm_held != crate::ZmHeld::Neither && chunk.iter().map(Feature::as_row).any(crate::has_height));
             total = total.saturating_add(chunk.len());
             null_numbers = null_numbers.saturating_add(numbers_written_as_null(chunk.iter().map(Feature::as_row), &layer.fields, ext));
             if ext == "csv" {
@@ -653,6 +657,7 @@ fn write_chunks_as(
     }
     format_notes.extend(crate::zm_left_out_of(&layer.name, zm_left_out, &path.to_string_lossy(), zm_held));
     format_notes.extend(crate::heights_in_part_of(&layer.name, in_part, &path.to_string_lossy()));
+    format_notes.extend(crate::vertical_left_out_of(layer, usize::from(heights), &path.to_string_lossy(), crs, zm_held));
     Ok((
         Exported {
             written,

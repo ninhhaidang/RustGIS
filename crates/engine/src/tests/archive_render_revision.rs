@@ -116,6 +116,7 @@ fn paused_map(path: &std::path::Path, kind: TileKind) -> (Map, render::View, mps
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let id = map.add_dataset(ds.clone());
     let (paused, receive) = mpsc::sync_channel(1);

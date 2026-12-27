@@ -594,6 +594,7 @@ fn a_read_landing_mid_zoom_is_drawn_off_the_ui_thread() {
         indexed: false,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let (land, landing) = std::sync::mpsc::channel();
     let source = Late(info, ds.features.to_vec(), std::sync::Mutex::new(landing));

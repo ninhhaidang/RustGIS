@@ -314,6 +314,7 @@ impl FgbSource {
             indexed: h.index_node_size() == flatgeobuf::packed_r_tree::PackedRTree::DEFAULT_NODE_SIZE && count > 0,
             notes,
             zm_dropped: false,
+            crs_block: reproject.vertical(),
         };
         info.note_columns(
             &left_out,

@@ -87,6 +87,7 @@ fn streamed_kind(layer: &Layer, size: usize, native: bool) -> Layer {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let mut l = layer.clone();
     l.dataset.features = ds.features.iter().take(1).cloned().collect::<Vec<_>>().into();
@@ -317,6 +318,7 @@ fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
         indexed: false,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let phase = Arc::new(AtomicU8::new(0));
     let dash_info = SourceInfo {
@@ -2081,6 +2083,7 @@ fn a_stopped_frame_reads_no_further_chunk_and_leaves_its_source_unfailed() {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let mut layer = m.layers[0].clone();
@@ -3142,6 +3145,7 @@ fn windowed(layer: &Layer) -> Layer {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let mut l = layer.clone();
     l.dataset.features = ds.features.iter().take(1).cloned().collect::<Vec<_>>().into();
@@ -3311,6 +3315,7 @@ pub(super) fn recording_stream_map(
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let done = std::sync::Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));

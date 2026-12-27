@@ -968,6 +968,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             gpkg_in(fixture_dir, -1),
             Expect::Classified(LossCode::AssumedEngineeringCrs, "local engineering system in metres"),
         ),
+        case(
+            "GeoParquet: a vertical system it can't read",
+            "a.parquet",
+            parquet_compound(false),
+            parquet_compound(true),
+            Expect::Classified(LossCode::DroppedVerticalCrs, "vertical system for heights can't be read"),
+        ),
         case("GeoParquet: a row without geometry", "a.parquet", parquet_rows(false), parquet_rows(true), Expect::Kept),
     ]);
     // Independently encoded shapes: scalar Z, scalar M, and arrays with/without optional M.
@@ -1141,6 +1148,23 @@ fn gpkg_rows(dir: &std::path::Path, unplaced: bool) -> Vec<u8> {
     let path = dir.join(if unplaced { "unplaced.gpkg" } else { "placed.gpkg" });
     rustgis_engine::data::source::gpkg::write(&rows(unplaced), &path).unwrap();
     std::fs::read(path).unwrap()
+}
+
+/// A point in EPSG:7415, a compound system, as a GeoParquet file written by RustGIS; with
+/// `unreadable`, its vertical part has no `coordinate_system`, so no unit.
+fn parquet_compound(unreadable: bool) -> Vec<u8> {
+    use rustgis_engine::data::{Coord, Dataset, Geometry, GeometryType, raster::Crs};
+    let mut ds = Dataset::new("a", GeometryType::Point, Vec::new());
+    ds.push(Some(Geometry::Point(Coord::new(155_000.0, 463_000.0))), Vec::new());
+    let mut bytes = rustgis_engine::data::source::parquet::write_in(&ds, Crs::Epsg(7415)).unwrap();
+    if unreadable {
+        // The vertical part comes after the horizontal one, and the metadata after the data. As
+        // long as before, so nothing else in the file moves.
+        let key = b"\"coordinate_system\"";
+        let at = bytes.windows(key.len()).rposition(|w| w == key).unwrap();
+        bytes[at..at + key.len()].copy_from_slice(b"\"coordinate_nothin\"");
+    }
+    bytes
 }
 
 /// [`rows`] as a GeoParquet file written by RustGIS.

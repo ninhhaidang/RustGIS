@@ -91,9 +91,64 @@ impl CrsBlock {
             return Err(too_long());
         }
         let value: serde_json::Value = serde_json::from_str(projjson).map_err(|e| format!("not PROJJSON: {e}"))?;
-        let serde_json::Value::Object(map) = value else { return Err("not a PROJJSON object".into()) };
+        let serde_json::Value::Object(mut map) = value else { return Err("not a PROJJSON object".into()) };
+        // Of a document of its own: here it is part of a project, as it is part of a compound system.
+        map.remove("$schema");
         check(&map, projjson)?;
         Ok(Self::of(Vertical::System(map), false))
+    }
+
+    /// Heights in the vertical system EPSG's `code` is, or, for a compound system (`EPSG:7415`),
+    /// has as its vertical part. `None` for a system without one.
+    pub fn of_epsg(code: u32) -> Option<Self> {
+        let vertical = |code| terrio_crs::SpatialRef::from_epsg(code).ok()?.to_projjson().ok().and_then(|text| Self::vertical(&text).ok());
+        vertical(code).or_else(|| vertical(terrio_crs::SpatialRef::from_epsg(code).ok()?.compound_parts()?.1))
+    }
+
+    /// The vertical part of the system a PROJJSON `crs` gives: `None` when it has none, and why when
+    /// it can't be recorded. A bound system is read as its source, and a system given only by its
+    /// EPSG code as the registry has it.
+    pub(crate) fn of_projjson(crs: &serde_json::Value) -> Option<Result<Self, String>> {
+        /// Bound systems around a system, at most: a file's text can nest them without end.
+        const DEPTH: usize = 8;
+        fn unbound(mut crs: &serde_json::Value) -> &serde_json::Value {
+            for _ in 0..DEPTH {
+                match crs.get("source_crs").filter(|_| crs.get("type").and_then(|t| t.as_str()) == Some("BoundCRS")) {
+                    Some(source) => crs = source,
+                    None => break,
+                }
+            }
+            crs
+        }
+        let crs = unbound(crs);
+        let Some(parts) = crs.get("components").and_then(|c| c.as_array()) else {
+            let id =
+                crs.get("id").filter(|id| id.get("authority").and_then(|a| a.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("EPSG")))?;
+            let code = id.get("code").and_then(|c| c.as_u64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))?;
+            return Self::of_epsg(u32::try_from(code).ok()?).map(Ok);
+        };
+        let vertical = parts.iter().map(unbound).find(|part| part.get("type").and_then(|t| t.as_str()) == Some("VerticalCRS"))?;
+        Some(serde_json::to_string(vertical).map_err(|e| e.to_string()).and_then(|text| Self::vertical(&text)))
+    }
+
+    /// The block of a dataset whose rows are read again, or replaced by others, from its source:
+    /// what the `read` found, as it is of the rows read, not what the dataset `held`. A value of a
+    /// newer RustGIS this version can't use is kept unless the read found a system it can.
+    pub fn read_again(held: Option<&Self>, read: Option<Self>) -> Option<Self> {
+        match held {
+            Some(held) if matches!(held.0.vertical, Vertical::Unusable(_)) && read.as_ref().is_none_or(Self::is_unknown) => {
+                Some(held.clone())
+            }
+            _ => read,
+        }
+    }
+
+    /// The vertical system's name (`NAVD88 height`), when one is known.
+    pub fn name(&self) -> Option<&str> {
+        match &self.0.vertical {
+            Vertical::System(map) => map.get("name").and_then(serde_json::Value::as_str),
+            Vertical::Unknown | Vertical::Unusable(_) => None,
+        }
     }
 
     /// Whether the dataset has heights in a vertical system the file didn't give, or one this
@@ -288,6 +343,45 @@ mod tests {
     fn depths_say_they_point_down() {
         let msl_depth = terrio_crs::SpatialRef::from_epsg(5715).and_then(|s| s.to_projjson()).unwrap();
         assert!(CrsBlock::vertical(&msl_depth).unwrap().vertical_axis().unwrap().down);
+    }
+
+    #[test]
+    fn a_system_gives_its_vertical_part() {
+        // Amersfoort / RD New + NAP height, by its code alone, as a compound system and bound.
+        let nap = CrsBlock::of_epsg(5709).unwrap();
+        assert_eq!((nap.name(), CrsBlock::of_epsg(7415).as_ref()), (Some("NAP height"), Some(&nap)));
+        assert!(CrsBlock::of_epsg(28992).is_none() && CrsBlock::of_epsg(4326).is_none() && CrsBlock::of_epsg(0).is_none());
+        let compound = terrio_crs::SpatialRef::compound(28992, 5709).and_then(|s| s.to_projjson()).unwrap();
+        let mut compound: serde_json::Value = serde_json::from_str(&compound).unwrap();
+        assert_eq!(CrsBlock::of_projjson(&compound), Some(Ok(nap.clone())));
+        let by_code = serde_json::json!({"id": {"authority": "EPSG", "code": 7415}});
+        assert_eq!(CrsBlock::of_projjson(&by_code), Some(Ok(nap.clone())));
+        let mut bound = serde_json::json!({"type": "BoundCRS", "source_crs": compound.clone()});
+        assert_eq!(CrsBlock::of_projjson(&bound), Some(Ok(nap)));
+        // No vertical part, one that can't be read, and more bound systems than are taken off.
+        assert_eq!(CrsBlock::of_projjson(&compound["components"][0]), None);
+        assert_eq!(CrsBlock::of_projjson(&serde_json::json!(null)), None);
+        compound["components"][1] = serde_json::json!({"type": "VerticalCRS", "name": "x"});
+        assert!(matches!(CrsBlock::of_projjson(&compound), Some(Err(_))));
+        for _ in 0..20 {
+            bound = serde_json::json!({"type": "BoundCRS", "source_crs": bound});
+        }
+        assert_eq!(CrsBlock::of_projjson(&bound), None);
+    }
+
+    #[test]
+    fn a_read_again_gives_its_own_vertical_system() {
+        let (nap, navd88) = (CrsBlock::of_epsg(5709), CrsBlock::of_epsg(5703));
+        assert!(nap.is_some() && navd88.is_some());
+        let newer: CrsBlock = serde_json::from_value(serde_json::json!({"vertical": "ellipsoidal"})).unwrap();
+        for read in [navd88.clone(), Some(CrsBlock::unknown()), None] {
+            assert_eq!(CrsBlock::read_again(nap.as_ref(), read.clone()), read);
+            assert_eq!(CrsBlock::read_again(None, read.clone()), read);
+        }
+        assert_eq!(CrsBlock::read_again(Some(&newer), navd88.clone()), navd88);
+        for read in [Some(CrsBlock::unknown()), None] {
+            assert_eq!(CrsBlock::read_again(Some(&newer), read), Some(newer.clone()));
+        }
     }
 
     #[test]

@@ -1172,6 +1172,7 @@ impl SqlServerSource {
                 indexed: false,
                 notes,
                 zm_dropped: false,
+                crs_block: None,
             },
             conn,
             table,
@@ -1886,6 +1887,7 @@ mod tests {
                 indexed: false,
                 notes: Default::default(),
                 zm_dropped: false,
+                crs_block: None,
             };
             note_zm(&mut info, probe);
             info

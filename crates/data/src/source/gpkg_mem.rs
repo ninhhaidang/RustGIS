@@ -266,6 +266,7 @@ impl GpkgMemSource {
             indexed: false,
             notes,
             zm_dropped: false,
+            crs_block: reproject.vertical(),
         };
         info.note_columns(
             &left_out,

@@ -5077,6 +5077,7 @@ fn settle_geojson(
         ds.zm_dropped = true;
         report.messages.push(extra_numbers_dropped(extra));
     }
+    ds.record_vertical(None);
     Ok((ds, report))
 }
 

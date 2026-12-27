@@ -149,6 +149,7 @@ fn a_streamed_conversion_writes_a_feature_it_cant_place_without_its_geometry_and
         indexed: false,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let mut s = crate::common::new_session(rustgis_engine::Project::default());
     let src = rustgis_map::source::SourceLayer::from_path("far.test", None, Box::new(Far { info, features, crs: None }));
@@ -241,6 +242,7 @@ fn an_update_of_a_streamed_layer_keeps_a_feature_it_cant_place() {
             indexed: false,
             notes: Default::default(),
             zm_dropped: false,
+            crs_block: None,
         };
         let mut s = crate::common::new_session(rustgis_engine::Project::default());
         let src = rustgis_map::source::SourceLayer::from_path("far.test", None, Box::new(Far { info, features, crs: Some(crs) }));

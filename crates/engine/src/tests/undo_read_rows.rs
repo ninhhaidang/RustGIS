@@ -63,6 +63,7 @@ fn counted(reads: &Arc<AtomicUsize>, n: usize) -> Counted {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     Counted { info, ds, reads: reads.clone() }
 }

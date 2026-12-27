@@ -838,6 +838,7 @@ fn materialize_refuses_oversized_and_incomplete_sources() {
             indexed: false,
             notes: Default::default(),
             zm_dropped: false,
+            crs_block: None,
         },
         batch: None,
         read: AtomicBool::new(false),
@@ -902,6 +903,7 @@ fn whole_read_budget_includes_padding_when_a_later_batch_widens() {
         indexed: false,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     });
     assert!(
         matches!(read_chunks(&source, 4096, Some("padding exceeds the budget")), Err(DataError::Format(e)) if e == "padding exceeds the budget")
@@ -946,6 +948,7 @@ fn whole_read_budget_includes_the_packed_tail_a_chunk_decodes() {
         indexed: false,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     });
     // Exactly what the rows hold as read (a clone would trim their text's spare room): enough
     // without the first part's packed text, which leaves room to pack it.
@@ -1113,6 +1116,7 @@ fn workspace_refusal_uses_held_bytes_and_drops_recovered_probes() {
         indexed: false,
         notes: crate::loss::Notes::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let budget = 32u64 << 20;
 
@@ -1741,17 +1745,23 @@ fn custom_srs_reads(path: &Path) -> Vec<(Option<Geometry>, Vec<String>)> {
         .collect()
 }
 
-/// A definition that gives a vertical system after its own (#4785) says it isn't kept, whether
-/// the definition or the EPSG code beside it places the layer; without one, nothing is said.
+/// A definition that gives a vertical system after its own (#4785) has it recorded (#726), whether
+/// the definition or the EPSG code beside it places the layer; one that isn't EPSG's is said not to
+/// be kept, and without one nothing is recorded or said.
 #[test]
-fn a_gpkg_definition_with_heights_after_its_system_says_they_are_not_kept() {
+fn a_gpkg_definition_with_heights_after_its_system_has_them_recorded_or_said() {
     let grid = r#"PROJCS["Hong_Kong_1980_Grid",GEOGCS["GCS_Hong_Kong_1980",DATUM["D_Hong_Kong_1980",SPHEROID["International_1924",6378388.0,297.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",836694.05],PARAMETER["False_Northing",819069.8],PARAMETER["Central_Meridian",114.1785555555556],PARAMETER["Scale_Factor",1.0],PARAMETER["Latitude_Of_Origin",22.31213333333334],UNIT["Meter",1.0]]"#;
     let heights = format!(
         r#"{grid},VERTCS["Hong_Kong_Principal_Datum",VDATUM["Hong_Kong_Principal_Datum"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#
     );
     let p = dir().join("vertcs_beside_a_code.gpkg");
     for (organization, code) in [("EPSG", 2326), ("CUSTOM", 0)] {
-        for (definition, said) in [(heights.as_str(), 1), (grid, 0)] {
+        let local = heights.replace("Hong_Kong_Principal_Datum", "Site_Datum");
+        let navd88 = format!(
+            r#"{grid},VERTCS["NAVD88_height_(ftUS)",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["US survey foot",0.304800609601219],AUTHORITY["EPSG","6360"]]"#
+        );
+        for (definition, said, recorded) in [(local.as_str(), 1, None), (navd88.as_str(), 0, Some("NAVD88 height (ftUS)")), (grid, 0, None)]
+        {
             write_custom_srs_gpkg(&p, organization, code, definition);
             let desktop = open_path(&p, None).unwrap();
             let browser = gpkg_mem::GpkgMemSource::open_shared(Shared(Arc::new(std::fs::read(&p).unwrap())), None).unwrap();
@@ -1759,18 +1769,18 @@ fn a_gpkg_definition_with_heights_after_its_system_says_they_are_not_kept() {
                 let notes = &src.info().notes;
                 let dropped: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
                 assert_eq!(dropped.len(), said, "{organization} {code}: {:?}", notes.texts().collect::<Vec<_>>());
-                assert!(dropped.iter().all(|n| n.text.contains("'Hong_Kong_Principal_Datum'")), "{dropped:?}");
+                assert!(dropped.iter().all(|n| n.text.contains("'Site_Datum'")), "{dropped:?}");
+                assert_eq!(src.info().crs_block.as_ref().and_then(|b| b.name()), recorded, "{organization} {code}");
             }
         }
     }
 }
 
-/// A compound definition (`COMPD_CS`) in a GeoPackage or a FlatGeobuf header says its heights
-/// aren't kept (#4859), beside a horizontal code, a compound one or none, as a vertical system after
-/// the definition's own does (#4815): they are recorded only in a layer's coordinate system block
-/// (#4753). Without heights, nothing is said.
+/// A compound definition (`COMPD_CS`) in a GeoPackage or a FlatGeobuf header has its vertical system
+/// recorded in the layer's coordinate system block (#4753), beside a horizontal code, a compound one
+/// or none. Without one, nothing is recorded. Nothing is lost, so nothing is said.
 #[test]
-fn a_gpkg_compound_definition_says_its_heights_are_not_kept() {
+fn a_gpkg_compound_definition_has_its_heights_recorded() {
     let grid = r#"PROJCS["Hong_Kong_1980_Grid",GEOGCS["GCS_Hong_Kong_1980",DATUM["D_Hong_Kong_1980",SPHEROID["International_1924",6378388.0,297.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",836694.05],PARAMETER["False_Northing",819069.8],PARAMETER["Central_Meridian",114.1785555555556],PARAMETER["Scale_Factor",1.0],PARAMETER["Latitude_Of_Origin",22.31213333333334],UNIT["Meter",1.0]]"#;
     let compound = format!(
         r#"COMPD_CS["Hong Kong 1980 Grid + HKPD height",{grid},VERT_CS["HKPD height",VERT_DATUM["Hong Kong Principal Datum",2005],UNIT["metre",1]]]"#
@@ -1779,11 +1789,13 @@ fn a_gpkg_compound_definition_says_its_heights_are_not_kept() {
     let compound_code = terrio_crs::SpatialRef::from_epsg(7410).ok().and_then(|sr| sr.to_wkt1_strict()).unwrap();
     assert!(compound_code.starts_with("COMPD_CS["), "{compound_code}");
     let p = dir().join("compound_definition.gpkg");
-    for (organization, code, definition, said) in [
-        ("EPSG", 2326, compound.as_str(), 1),
-        ("CUSTOM", 0, compound.as_str(), 1),
-        ("EPSG", 2326, grid, 0),
-        ("EPSG", 7410, compound_code.as_str(), 1),
+    let of = crate::crs_block::CrsBlock::of_epsg;
+    assert!(of(5738).is_some() && of(7410).is_some());
+    for (organization, code, definition, recorded) in [
+        ("EPSG", 2326, compound.as_str(), of(5738)),
+        ("CUSTOM", 0, compound.as_str(), of(5738)),
+        ("EPSG", 2326, grid, None),
+        ("EPSG", 7410, compound_code.as_str(), of(7410)),
     ] {
         write_custom_srs_gpkg(&p, organization, code, definition);
         let desktop = open_path(&p, None).unwrap();
@@ -1797,22 +1809,23 @@ fn a_gpkg_compound_definition_says_its_heights_are_not_kept() {
         for src in [desktop.as_ref(), &browser as &dyn FeatureSource, fgb_desktop.as_ref(), fgb_browser.as_ref()] {
             let notes = &src.info().notes;
             let dropped: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
-            assert_eq!(dropped.len(), said, "{organization} {code}: {:?}", notes.texts().collect::<Vec<_>>());
+            assert!(dropped.is_empty(), "{organization} {code}: {:?}", notes.texts().collect::<Vec<_>>());
+            assert_eq!(src.info().crs_block, recorded, "{organization} {code}");
         }
     }
 }
 
 /// GDAL writes a compound system whose horizontal part is geographic as WKT2 alone, in
-/// `definition_12_063`, with `definition` left `undefined` (#4859): its heights are said not to be
-/// kept there too, beside its EPSG code; without heights, nothing is said.
+/// `definition_12_063`, with `definition` left `undefined` (#4859): its vertical system is recorded
+/// there too, beside its EPSG code.
 #[test]
-fn a_gpkg_wkt2_compound_definition_says_its_heights_are_not_kept() {
+fn a_gpkg_wkt2_compound_definition_has_its_heights_recorded() {
     let wgs84 = r#"GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],AXIS["geodetic latitude (Lat)",north,ORDER[1]],AXIS["geodetic longitude (Lon)",east,ORDER[2]],ANGLEUNIT["degree",0.0174532925199433]]"#;
     let compound = format!(
         r#"COMPOUNDCRS["WGS 84 + EGM2008 height",{wgs84},VERTCRS["EGM2008 height",VDATUM["EGM2008 geoid"],CS[vertical,1],AXIS["gravity-related height (H)",up,LENGTHUNIT["metre",1]]],ID["EPSG",9518]]"#
     );
     let p = dir().join("wkt2_compound_definition.gpkg");
-    for (code, wkt2, said) in [(9518, compound.as_str(), 1), (4326, wgs84, 0)] {
+    for (code, wkt2, recorded) in [(9518, compound.as_str(), Some("EGM2008 height")), (4326, wgs84, None)] {
         write_wkt2_srs_gpkg(&p, "undefined", Some(wkt2), Coord::new(-149.9, 61.2));
         let c = rusqlite::Connection::open(&p).unwrap();
         c.execute("UPDATE gpkg_spatial_ref_sys SET organization = 'EPSG', organization_coordsys_id = ?1", [code]).unwrap();
@@ -1822,8 +1835,8 @@ fn a_gpkg_wkt2_compound_definition_says_its_heights_are_not_kept() {
         for src in [desktop.as_ref(), &browser as &dyn FeatureSource] {
             let notes = &src.info().notes;
             let dropped: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
-            assert_eq!(dropped.len(), said, "EPSG:{code}: {:?}", notes.texts().collect::<Vec<_>>());
-            assert!(dropped.iter().all(|n| n.text.contains("'EGM2008 height'")), "{dropped:?}");
+            assert!(dropped.is_empty(), "EPSG:{code}: {:?}", notes.texts().collect::<Vec<_>>());
+            assert_eq!(src.info().crs_block.as_ref().and_then(|b| b.name()), recorded, "EPSG:{code}");
         }
     }
 }
@@ -8174,6 +8187,7 @@ fn a_failed_area_read_keeps_the_error_that_says_why() {
         indexed: false,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let refused = || DataError::Format(whole_read_refusal(&info, 1 << 20, None));
     let over = || DataError::Format(format!("big: {AREA_OVER_BUDGET}; use a smaller clip area"));
@@ -8283,6 +8297,7 @@ fn an_area_read_in_pieces_refuses_a_thinned_read() {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     let src: Arc<dyn FeatureSource> = Arc::new(Thinned(info));
     let req = Request { extent: Some(Extent::new(0.0, 0.0, 2.0, 2.0)), ..Request::all() };
