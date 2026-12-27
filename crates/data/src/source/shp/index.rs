@@ -65,6 +65,9 @@ fn decode_notes(raw: &str) -> Option<Vec<crate::loss::Note>> {
 }
 
 struct DiskIndex {
+    /// Where the index is kept: in the cache, or in a private folder of its own
+    /// ([`DiskIndex::open_in_workspace`]).
+    path: std::path::PathBuf,
     db: Mutex<Connection>,
     pub count: u64,
     by_shx: bool,
@@ -73,7 +76,8 @@ struct DiskIndex {
     /// Records with no usable box, stored or from their points: left out of `bounds` and of the
     /// R-tree.
     unboxed: u32,
-    _lease: super::cache::Lease,
+    /// The cache's hold on the index; none for one kept in a private folder.
+    _lease: Option<super::cache::Lease>,
 }
 
 fn sql(e: rusqlite::Error) -> crate::DataError {
@@ -148,7 +152,16 @@ impl DiskIndex {
         {
             notes.extend(saved_notes);
             // A reused index adds nothing to the cache, so there is nothing to sweep (#1230).
-            return Ok(Self { db: Mutex::new(db), count: u64::from(count), by_shx: by_shx != 0, covered, bounds, unboxed, _lease: lease });
+            return Ok(Self {
+                path: lease.path().to_path_buf(),
+                db: Mutex::new(db),
+                count: u64::from(count),
+                by_shx: by_shx != 0,
+                covered,
+                bounds,
+                unboxed,
+                _lease: Some(lease),
+            });
         }
         // Building one sweeps each cache folder it tries once: when the index is committed or, if
         // it fails, when it is released or its reservation fails. Abandoned builds and indexes past
@@ -203,7 +216,71 @@ impl DiskIndex {
         lease.commit()?;
         let db = connect(lease.path(), false)?;
         notes.extend(scan_notes);
-        Ok(Self { db: Mutex::new(db), count: u64::from(count), by_shx, covered, bounds: all_bounds, unboxed, _lease: lease })
+        Ok(Self {
+            path: lease.path().to_path_buf(),
+            db: Mutex::new(db),
+            count: u64::from(count),
+            by_shx,
+            covered,
+            bounds: all_bounds,
+            unboxed,
+            _lease: Some(lease),
+        })
+    }
+
+    /// The index of a `.shp` unpacked into a private folder ([`super::unpack::UnpackWorkspace`]),
+    /// built at `db` there rather than in the cache: it goes with the folder, and nothing else
+    /// would use it again.
+    fn open_in_workspace(path: &Path, len: u64, db: &Path, notes: &mut crate::loss::Notes) -> Result<Self> {
+        crate::progress::check()?;
+        #[cfg(test)]
+        super::unpack::check_write(u64::MAX)?;
+        let mut create = std::fs::OpenOptions::new();
+        create.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut create, 0o600);
+        drop(create.open(db)?);
+        let mut conn = connect(db, true)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
+            CREATE TABLE records(id INTEGER PRIMARY KEY, offset INTEGER NOT NULL, len INTEGER NOT NULL);
+            CREATE VIRTUAL TABLE bounds USING rtree(id, x0, x1, y0, y1);",
+        )
+        .map_err(sql)?;
+        let tx = conn.transaction().map_err(sql)?;
+        let (mut covered, mut unboxed) = (0u32, 0u32);
+        let mut all_bounds: Option<[f32; 4]> = None;
+        let (count, by_shx, scan_notes) = {
+            let mut record = tx.prepare("INSERT INTO records VALUES(?1,?2,?3)").map_err(sql)?;
+            let mut bounds = tx.prepare("INSERT INTO bounds VALUES(?1,?2,?3,?4,?5)").map_err(sql)?;
+            let mut paced = Paced::begin(len);
+            scan_boxed(path, len, &crate::sidecar::shx_kind(shx_path(path))?, |id, place, b| {
+                paced.at(id, place)?;
+                record.execute(params![id, place.offset, place.len]).map_err(sql)?;
+                if union(&mut all_bounds, b) {
+                    let [x0, y0, x1, y1] = b;
+                    bounds.execute(params![id, x0, x1, y0, y1]).map_err(sql)?;
+                    covered += 1;
+                } else if not_a_box(b) {
+                    unboxed += 1;
+                }
+                Ok(())
+            })?
+        };
+        tx.commit().map_err(sql)?;
+        drop(conn);
+        let conn = connect(db, false)?;
+        notes.extend(scan_notes);
+        Ok(Self {
+            path: db.to_path_buf(),
+            db: Mutex::new(conn),
+            count: u64::from(count),
+            by_shx,
+            covered,
+            bounds: all_bounds,
+            unboxed,
+            _lease: None,
+        })
     }
 
     pub fn covers_bbox(&self, extent: [f32; 4]) -> bool {
@@ -220,7 +297,7 @@ impl DiskIndex {
     /// A complete render owns its read-only connection, so its callbacks never hold the
     /// interaction connection's mutex. The index lease keeps this immutable file alive.
     fn visit_complete(&self, extent: Option<[f32; 4]>, visit: impl FnMut(u32, Place) -> Result<()>) -> Result<(u64, bool)> {
-        let db = connect(self._lease.path(), false)?;
+        let db = connect(&self.path, false)?;
         match extent.filter(|e| u64::from(self.covered) != self.count || !self.covers_bbox(*e)) {
             Some(e) => self.visit_matches(&db, e, usize::MAX, visit),
             None => self.visit_on(&db, None, u32::MAX as usize, visit),
@@ -230,7 +307,7 @@ impl DiskIndex {
     /// Uses the same read-only connection policy as a complete draw. The extent
     /// bitmap counts once, then visits an even sample in directory order.
     fn visit_sampled(&self, extent: Option<[f32; 4]>, limit: usize, visit: impl FnMut(u32, Place) -> Result<()>) -> Result<(u64, bool)> {
-        let db = connect(self._lease.path(), false)?;
+        let db = connect(&self.path, false)?;
         match extent.filter(|e| u64::from(self.covered) != self.count || !self.covers_bbox(*e)) {
             Some(e) => self.visit_matches(&db, e, limit, visit),
             None => self.visit_on(&db, None, limit, visit),
@@ -582,6 +659,13 @@ impl Index {
             }
         }
     }
+    /// [`Index::open`] for a `.shp` unpacked into a private folder, the index built at `db` there.
+    /// The caller keeps the opening's reads out of the run's inputs. One that can't be built
+    /// fails the open, and the zip is read whole instead.
+    pub fn open_in_workspace(path: &Path, len: u64, db: &Path, notes: &mut crate::loss::Notes) -> Result<Self> {
+        let disk = DiskIndex::open_in_workspace(path, len, db, notes)?;
+        Ok(Self { count: disk.count, by_shx: disk.by_shx, bounds: disk.bounds, unboxed: disk.unboxed, storage: Storage::Disk(disk) })
+    }
     /// The index without a cache: the records' headers scanned now, and again for each read.
     pub(super) fn scanning(path: &Path, len: u64, notes: &mut crate::loss::Notes) -> Result<Self> {
         let at = shx_path(path);
@@ -598,7 +682,7 @@ impl Index {
         match &self.storage {
             Storage::Disk(disk) => {
                 let cap = 8 << 20;
-                let len = std::fs::metadata(disk._lease.path()).ok().and_then(|m| usize::try_from(m.len()).ok()).unwrap_or(cap);
+                let len = std::fs::metadata(&disk.path).ok().and_then(|m| usize::try_from(m.len()).ok()).unwrap_or(cap);
                 len.min(cap).saturating_mul(2).saturating_add(64 << 10)
             }
             Storage::Scan { .. } => crate::memory::allocation_block(BUFFER).saturating_add(crate::memory::allocation_block(SHX_BUFFER)),
@@ -654,7 +738,7 @@ impl Index {
         }
         match &self.storage {
             Storage::Disk(disk) => {
-                let db = connect(disk._lease.path(), false)?;
+                let db = connect(&disk.path, false)?;
                 disk.visit_hits(&db, &hits, matched, visit)
             }
             // Without an index, the record headers are scanned and those numbered visited.

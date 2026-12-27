@@ -16,10 +16,12 @@ use std::sync::atomic::Ordering::Relaxed;
 
 mod cache;
 mod index;
+pub(crate) mod unpack;
 
-#[doc(hidden)]
-pub use cache::use_temporary_index_dir;
 pub use cache::{Emptied, empty_index_cache};
+#[doc(hidden)]
+pub use cache::{use_temporary_index_dir, with_index_dir};
+pub use unpack::{UNPACK_ABOVE, cleanup_abandoned};
 
 use super::{Batch, FeatureSource, Reproject, Request, SourceInfo, clamp_limit};
 use crate::{DataError, Feature, Field, FieldType, Geometry, GeometryType, Result, Value};
@@ -60,6 +62,24 @@ struct Table {
     ldid: u8,
 }
 
+/// The archive a Shapefile read in place was unpacked from ([`ShpSource::open_unpacked`]), and the
+/// private folder it was unpacked into.
+struct ZipOrigin {
+    path: PathBuf,
+    stamp: Option<Stamp>,
+    /// The archive as it was read, recorded as each read's input in place of the unpacked files.
+    fingerprints: std::sync::Arc<Vec<crate::provenance::Fingerprint>>,
+    /// Kept for as long as the source is, then removed with what it holds.
+    _workspace: std::sync::Arc<unpack::UnpackWorkspace>,
+}
+
+/// Where a Shapefile unpacked from an archive keeps its index, and whether the archive held a
+/// `.cst` beside it ([`ShpSource::open_at`]).
+struct Unpacked {
+    index: PathBuf,
+    has_cst: bool,
+}
+
 /// A Shapefile read in place.
 pub struct ShpSource {
     info: SourceInfo,
@@ -83,14 +103,17 @@ pub struct ShpSource {
     stamps: [Option<Stamp>; 3],
     /// The guard it was opened under, checked again at each read ([`crate::open_guard::Kept`]).
     guard: crate::open_guard::Kept,
+    /// The archive it was unpacked from, if it was. After `index`, so the index's connection
+    /// closes before the folder holding it is removed.
+    zip_origin: Option<ZipOrigin>,
 }
 
 /// What a file's metadata says of its version ([`FeatureSource::same_as_opened`]): its size and
 /// modification time and, on Unix, its identity and change time, which a write of the same size
 /// within the clock's step still moves. `None` without a modification time: then no copy of what
 /// was read is trusted.
-#[derive(PartialEq, Eq)]
-struct Stamp {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Stamp {
     len: u64,
     modified: std::time::SystemTime,
     #[cfg(unix)]
@@ -126,10 +149,14 @@ pub fn refuse_whole_read_before_open(shp: &Path, name: &str) -> Result<()> {
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Option<Stamp> {
+    pub(crate) fn of(path: &Path) -> Option<Stamp> {
+        Self::of_metadata(&std::fs::metadata(path).ok()?)
+    }
+
+    /// The version of the file a handle has open, whatever its path names now.
+    pub(crate) fn of_metadata(m: &std::fs::Metadata) -> Option<Stamp> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
-        let m = std::fs::metadata(path).ok()?;
         Some(Stamp {
             len: m.len(),
             modified: m.modified().ok()?,
@@ -179,6 +206,57 @@ impl ShpSource {
         crs: Option<crate::raster::Crs>,
         override_name: Option<&str>,
     ) -> Result<ShpSource> {
+        Self::open_at(path, name, crs, override_name, None)
+    }
+
+    /// Opens the Shapefile `member` of the archive at `zip_path` in place,
+    /// unpacking it once into a private folder ([`crate::io::open_zip_shapefile_member_in_place`]),
+    /// with optional CRS and dBASE encoding overrides.
+    pub fn open_zip_member(
+        zip_path: &Path,
+        member: &str,
+        crs: Option<crate::raster::Crs>,
+        override_name: Option<&str>,
+    ) -> Result<ShpSource> {
+        crate::io::open_zip_shapefile_member_in_place(zip_path, member, crs, override_name)
+    }
+
+    /// Opens a Shapefile unpacked into `workspace` from the archive at `zip_path`: the archive is
+    /// what the open guard checks, what each read records as its input, and what a change is looked
+    /// for in. The unpacked files' reads aren't recorded ([`crate::provenance::without`]).
+    #[expect(clippy::too_many_arguments, reason = "the archive's origin and the Shapefile's overrides")]
+    pub(crate) fn open_unpacked(
+        workspace: std::sync::Arc<unpack::UnpackWorkspace>,
+        zip_path: &Path,
+        zip_stamp: Option<Stamp>,
+        zip_fingerprints: Vec<crate::provenance::Fingerprint>,
+        has_cst: bool,
+        name: &str,
+        crs: Option<crate::raster::Crs>,
+        override_name: Option<&str>,
+    ) -> Result<ShpSource> {
+        crate::open_guard::check(zip_path)?;
+        crate::provenance::record(zip_fingerprints.iter().cloned());
+        let unpacked = Unpacked { index: workspace.path().join("index.sqlite"), has_cst };
+        let shp = workspace.path().join("layer.shp");
+        let mut source = crate::provenance::without(|| Self::open_at(&shp, name, crs, override_name, Some(&unpacked)))?;
+        source.zip_origin = Some(ZipOrigin {
+            path: zip_path.to_path_buf(),
+            stamp: zip_stamp,
+            fingerprints: std::sync::Arc::new(zip_fingerprints),
+            _workspace: workspace,
+        });
+        Ok(source)
+    }
+
+    /// [`ShpSource::open_path_with_encoding`], of one `unpacked` from an archive when given.
+    fn open_at(
+        path: &Path,
+        name: &str,
+        crs: Option<crate::raster::Crs>,
+        override_name: Option<&str>,
+        unpacked: Option<&Unpacked>,
+    ) -> Result<ShpSource> {
         if let Some(c) = crs {
             c.transformer().map_err(DataError::Format)?;
         }
@@ -196,7 +274,8 @@ impl ShpSource {
         // An encoding given for the `.dbf` replaces its `.cpg`, which is then not read.
         let cpg = if override_name.is_none() {
             let cpg = crate::dbf::read_cpg_at(files.existing("cpg").or(files.unreadable("cpg")), table.ldid, &mut notes)?;
-            crate::dbf::unused_cst(cpg.as_deref(), table.ldid, || crate::dbf::has_cst(path), &mut notes);
+            let has_cst = || unpacked.map_or_else(|| crate::dbf::has_cst(path), |u| u.has_cst);
+            crate::dbf::unused_cst(cpg.as_deref(), table.ldid, has_cst, &mut notes);
             cpg
         } else {
             None
@@ -239,7 +318,10 @@ impl ShpSource {
             le_f64(&header, 60).unwrap_or(0.0),
         );
         drop(f);
-        let index = index::Index::open(path, shp_len, &mut notes)?;
+        let index = match unpacked {
+            Some(u) => index::Index::open_in_workspace(path, shp_len, &u.index, &mut notes)?,
+            None => index::Index::open(path, shp_len, &mut notes)?,
+        };
         if table.rows != index.count {
             let matched = if index.by_shx {
                 format!("the .shx lists {} shapes and the .dbf {} rows; rows are matched by the .shx's order", index.count, table.rows)
@@ -357,7 +439,40 @@ impl ShpSource {
         // Points too: each record's own type is read, whatever the header says.
         let boxes = AtomicU8::new(BOXES_UNKNOWN);
         let guard = crate::open_guard::Kept::now();
-        Ok(ShpSource { info, shp: path.to_path_buf(), dbf, shx, shx_spellings, index, table, encoding, reproject, boxes, stamps, guard })
+        Ok(ShpSource {
+            info,
+            shp: path.to_path_buf(),
+            dbf,
+            shx,
+            shx_spellings,
+            index,
+            table,
+            encoding,
+            reproject,
+            boxes,
+            stamps,
+            guard,
+            zip_origin: None,
+        })
+    }
+
+    /// The private folder it was unpacked into, if it was.
+    #[cfg(test)]
+    pub(crate) fn workspace_dir(&self) -> Option<&Path> {
+        self.zip_origin.as_ref().map(|z| z._workspace.path())
+    }
+
+    /// The `.shp` and `.dbf` opened for a read, after the open guard checks them; for one unpacked
+    /// from an archive, the archive checked and recorded as the read's input instead.
+    fn open_cursors(&self) -> Result<(Cursor, Cursor)> {
+        let Some(zip) = &self.zip_origin else {
+            self.guard.check(&self.shp)?;
+            self.guard.check(&self.dbf)?;
+            return Ok((Cursor::open(&self.shp)?, Cursor::open(&self.dbf)?));
+        };
+        self.guard.check(&zip.path)?;
+        crate::provenance::record(zip.fingerprints.iter().cloned());
+        crate::provenance::without(|| Ok((Cursor::open(&self.shp)?, Cursor::open(&self.dbf)?)))
     }
 }
 
@@ -435,10 +550,7 @@ impl ShpSource {
             check(fixed(BUFFER, BUFFER))?;
         }
         let _guard = self.guard.enter();
-        self.guard.check(&self.shp)?;
-        self.guard.check(&self.dbf)?;
-        let mut shp = Cursor::open(&self.shp)?;
-        let mut dbf = Cursor::open(&self.dbf)?;
+        let (mut shp, mut dbf) = self.open_cursors()?;
         let buffered = fixed(shp.f.capacity(), dbf.f.capacity());
         let mut buf = Vec::new();
         let mut row = vec![0u8; self.table.row_len];
@@ -630,10 +742,7 @@ impl FeatureSource for ShpSource {
         }
         let bounds = extent.map(|e| [e.min_x as f32, e.min_y as f32, e.max_x as f32, e.max_y as f32]);
         let _guard = self.guard.enter();
-        self.guard.check(&self.shp)?;
-        self.guard.check(&self.dbf)?;
-        let mut shp = Cursor::open(&self.shp)?;
-        let mut dbf = Cursor::open(&self.dbf)?;
+        let (mut shp, mut dbf) = self.open_cursors()?;
         let mut buf = Vec::new();
         let mut row = vec![0u8; self.table.row_len];
         let mut features = Vec::new();
@@ -773,6 +882,15 @@ impl FeatureSource for ShpSource {
     /// versions ([`Stamp`]) compared with those at opening, the `.shx`'s too.
     fn same_as_opened(&self) -> Result<bool> {
         let _guard = self.guard.enter();
+        // Unpacked from an archive: the archive as it was, and the unpacked files, which nothing
+        // else writes, still there as they were.
+        if let Some(zip) = &self.zip_origin {
+            self.guard.check(&zip.path)?;
+            drop(crate::provenance::open(&zip.path)?);
+            let now = [Stamp::of(&self.shp), Stamp::of(&self.dbf), self.shx.as_deref().and_then(Stamp::of)];
+            let [shp, dbf, _] = &self.stamps;
+            return Ok(zip.stamp.is_some() && Stamp::of(&zip.path) == zip.stamp && shp.is_some() && dbf.is_some() && now == self.stamps);
+        }
         self.guard.check(&self.shp)?;
         self.guard.check(&self.dbf)?;
         drop(crate::provenance::open(&self.shp)?);

@@ -33778,6 +33778,40 @@ fn remove_shp(p: &std::path::Path) {
     }
 }
 
+/// Copied (`"stream": false`) past the whole reader's cap, a Shapefile with more rows than the
+/// whole-read budget holds is refused before its spatial index is built, both when Add Data opens
+/// it as it runs and when the desktop app opens it ahead: no index goes in the cache for a read
+/// refused anyway (`refuse_whole_read_before_open`).
+#[test]
+fn a_shapefile_copied_over_the_read_budget_is_refused_before_its_index_is_built() {
+    let p = line_of_points_shp("over-budget-shp", 200);
+    let dir = std::env::temp_dir().join(format!("rustgis-engine-{}-over-budget-index", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let held = || std::fs::read_dir(&dir).map_or(0, Iterator::count);
+    let rows = 200 * std::mem::size_of::<rustgis_data::Feature>() as u64;
+    let args = json!({"path": p.display().to_string(), "stream": false});
+    rustgis_data::io::with_max_bytes(64, || {
+        rustgis_data::source::shp::with_index_dir(dir.clone(), || {
+            rustgis_data::source::read_budget::with_bytes_for_test(rows - 1, || {
+                // As it runs (the command line, Python, MCP).
+                let mut s = Session::new(Project::default());
+                let e = s.run("layer.addData", &args).unwrap_err();
+                assert!(e.contains("whole-read budget"), "{e}");
+                assert_eq!(held(), 0, "no index built as it runs");
+                // Ahead, as the desktop app reads it.
+                let mut s = Session::new(Project::default());
+                let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &args).unwrap();
+                let read = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+                let e = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+                assert!(e.contains("whole-read budget"), "{e}");
+                assert_eq!(held(), 0, "no index built ahead");
+            })
+        })
+    });
+    remove_shp(&p);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_shapefile_copied_past_the_whole_readers_cap_says_a_record_it_skips() {
     // A record longer than the in-place reader reads is skipped (#1055); copied, the layer says

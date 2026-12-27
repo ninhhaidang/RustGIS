@@ -97,7 +97,6 @@ impl Reserved {
 /// meanwhile, so a second read with a set cap starting before this one ends plans for what is
 /// left, not for the same three-quarters (Automatic's quarter already leaves room for a second).
 pub fn reserve() -> Reserved {
-    #[cfg(test)]
     if let Some(bytes) = TEST_BYTES.with(std::cell::Cell::get) {
         return Reserved { bytes, cap: None, _holding: None };
     }
@@ -109,15 +108,15 @@ pub fn reserve() -> Reserved {
     }
 }
 
-#[cfg(test)]
 thread_local! {
     /// The budget [`reserve`] gives on this thread in a test ([`with_bytes_for_test`]).
     static TEST_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// Runs `f` with [`reserve`] giving `bytes` on this thread, as a smaller computer would.
-#[cfg(test)]
-pub(crate) fn with_bytes_for_test<T>(bytes: u64, f: impl FnOnce() -> T) -> T {
+/// Runs `f` with [`reserve`] giving `bytes` on this thread, as a smaller computer would. For tests,
+/// here and in the crates above.
+#[doc(hidden)]
+pub fn with_bytes_for_test<T>(bytes: u64, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<u64>);
     impl Drop for Restore {
         fn drop(&mut self) {

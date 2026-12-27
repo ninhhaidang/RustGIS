@@ -113,8 +113,14 @@ fn read(dir: &std::path::Path, route: Route, file: &str, content: &[u8], beside:
         return Some(Err(e));
     }
     let notices = s.notices_since(mark);
-    // Linking in place says so; that is the route, not the file.
-    let notices: Vec<_> = notices.iter().filter(|n| route != Route::Stream || !n.text.contains("read in place a view at a time")).collect();
+    // Linking in place says so, and so does a small zip read whole instead; that is the route, not
+    // the file.
+    let notices: Vec<_> = notices
+        .iter()
+        .filter(|n| {
+            route != Route::Stream || !(n.text.contains("read in place a view at a time") || n.text.contains("read whole, not linked"))
+        })
+        .collect();
     let codes: HashSet<LossCode> = notices.iter().filter_map(|n| n.loss()).collect();
     let said = !notices.is_empty();
     // A linked layer's rows come with Load All, which says no loss linking didn't.

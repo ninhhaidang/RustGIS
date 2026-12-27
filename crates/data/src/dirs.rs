@@ -205,6 +205,48 @@ fn documents_in(text: &str, home: &Path) -> Option<PathBuf> {
     (path.is_absolute() && !value.contains(['\\', '`']) && !path.to_string_lossy().contains('$')).then_some(path)
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_DISK_SPACE: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `run` with [`disk_space`] reporting `(free, total)` on this thread (tests only).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn with_disk_space<T>(space: (u64, u64), run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(u64, u64)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_DISK_SPACE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(TEST_DISK_SPACE.with(|cell| cell.replace(Some(space))));
+    run()
+}
+
+/// The free and total bytes of the disk holding `folder` (or the nearest folder above it that is
+/// there): the disk mounted at the longest path it lies under. `None` when the system doesn't say,
+/// and when it lists no disk the folder lies under (a network share named by its server, which the
+/// system's list of disks leaves out, say).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn disk_space(folder: &Path) -> Option<(u64, u64)> {
+    #[cfg(test)]
+    if let Some(space) = TEST_DISK_SPACE.with(std::cell::Cell::get) {
+        return Some(space);
+    }
+    let there = folder.ancestors().find(|f| f.exists())?;
+    // Links resolved on Unix, where a disk is mounted on a folder. Windows' resolved form is
+    // `\\?\C:\…`, which no mount point (`C:\`) prefixes: there the path is only made absolute.
+    let there = if cfg!(unix) { std::fs::canonicalize(there).ok()? } else { std::path::absolute(there).ok()? };
+    let disks = sysinfo::Disks::new_with_refreshed_list_specifics(sysinfo::DiskRefreshKind::nothing().with_storage()).ok()?;
+    disks
+        .iter()
+        .filter(|d| there.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| (d.available_space(), d.total_space()))
+        // A disk that says it holds nothing (some network and virtual ones) doesn't say.
+        .filter(|&(_, total)| total > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

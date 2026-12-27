@@ -304,7 +304,7 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
 /// would otherwise fill the disk before anything noticed. When the free space can't be read (the
 /// system doesn't say, or no disk holds the folder), the unpack goes on, within [`Limits::bytes`].
 fn room_for(shown: &str, packages: &Path, bytes: u64) -> Result<()> {
-    let Some((free, total)) = disk_space(packages) else { return Ok(()) };
+    let Some((free, total)) = dirs::disk_space(packages) else { return Ok(()) };
     let spare = (1u64 << 30).max(total / 20).min(4 << 30);
     if bytes.saturating_add(spare) <= free {
         return Ok(());
@@ -318,29 +318,6 @@ fn room_for(shown: &str, packages: &Path, bytes: u64) -> Result<()> {
         size_text(spare),
         dirs::PACKAGES_ENV
     )))
-}
-
-/// The free and total bytes of the disk holding `folder` (or the nearest folder above it that is
-/// there): the disk mounted at the longest path it lies under. `None` when the system doesn't say,
-/// and when it lists no disk the folder lies under (a network share named by its server, which the
-/// system's list of disks leaves out, say).
-fn disk_space(folder: &Path) -> Option<(u64, u64)> {
-    #[cfg(test)]
-    if let Some(space) = tests::DISK_SPACE.with(std::cell::Cell::get) {
-        return Some(space);
-    }
-    let there = folder.ancestors().find(|f| f.exists())?;
-    // Links resolved on Unix, where a disk is mounted on a folder. Windows' resolved form is
-    // `\\?\C:\…`, which no mount point (`C:\`) prefixes: there the path is only made absolute.
-    let there = if cfg!(unix) { fs::canonicalize(there).ok()? } else { std::path::absolute(there).ok()? };
-    let disks = sysinfo::Disks::new_with_refreshed_list_specifics(sysinfo::DiskRefreshKind::nothing().with_storage()).ok()?;
-    disks
-        .iter()
-        .filter(|d| there.starts_with(d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len())
-        .map(|d| (d.available_space(), d.total_space()))
-        // A disk that says it holds nothing (some network and virtual ones) doesn't say.
-        .filter(|&(_, total)| total > 0)
 }
 
 /// `bytes` for a person: in GiB from 1 GiB, else in MiB.

@@ -25,7 +25,6 @@ pub fn index_max_idle() -> Duration {
     Duration::from_secs(days * 24 * 60 * 60)
 }
 pub fn index_dir() -> PathBuf {
-    #[cfg(test)]
     if let Some(root) = TEST_INDEX_DIR.with(|root| root.borrow().clone()) {
         return root;
     }
@@ -61,13 +60,14 @@ pub fn use_temporary_index_dir() -> PathBuf {
 }
 
 // Test-local routing avoids process-wide environment mutation and interference with
-// parallel tests or the user's persistent indexes. Production always uses the path above.
-#[cfg(test)]
+// parallel tests or the user's persistent indexes. Production never sets it.
 thread_local! {
     static TEST_INDEX_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
-#[cfg(test)]
-pub(crate) fn with_index_dir<T>(root: PathBuf, run: impl FnOnce() -> T) -> T {
+/// Runs `run` with this thread's Shapefile indexes kept in `root`. For tests, here and in the
+/// crates above.
+#[doc(hidden)]
+pub fn with_index_dir<T>(root: PathBuf, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<PathBuf>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -96,7 +96,7 @@ pub fn index_fallback_dir() -> PathBuf {
 /// Unlocking acts on the shared open file description, duplicates included, and
 /// is a no-op for a lock that was never taken.
 #[derive(Debug)]
-struct Flock(File);
+pub(super) struct Flock(File);
 impl std::ops::Deref for Flock {
     type Target = File;
     fn deref(&self) -> &File {
@@ -115,7 +115,7 @@ impl Drop for Flock {
 }
 
 /// Never follow a lease symlink or open a special file, including after a rename race.
-fn lease_file(path: &Path, create: bool) -> io::Result<Flock> {
+pub(super) fn lease_file(path: &Path, create: bool) -> io::Result<Flock> {
     if std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file()) {
         return Err(io::Error::other("cache lease is not a regular file"));
     }
@@ -169,8 +169,8 @@ fn validate_directory(root: &Path) -> io::Result<PathBuf> {
 }
 
 #[derive(Debug)]
-struct Directory {
-    root: PathBuf,
+pub(super) struct Directory {
+    pub(super) root: PathBuf,
     file: Flock,
 }
 
@@ -188,10 +188,19 @@ fn directory_file(root: &Path) -> io::Result<Directory> {
     let file = open_lock(&root.join(".rustgis-cache-v1.lock"))?;
     Ok(Directory { root, file })
 }
-fn directory_lock(root: &Path) -> io::Result<Directory> {
+pub(super) fn directory_lock(root: &Path) -> io::Result<Directory> {
     let directory = directory_file(root)?;
     directory.file.lock()?;
     Ok(directory)
+}
+/// [`directory_lock`], or `None` at once when another process holds it.
+pub(super) fn try_directory_lock(root: &Path) -> io::Result<Option<Directory>> {
+    let directory = directory_file(root)?;
+    match directory.file.try_lock() {
+        Ok(()) => Ok(Some(directory)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
 }
 fn lease_path(path: &Path) -> PathBuf {
     path.with_extension("lease")

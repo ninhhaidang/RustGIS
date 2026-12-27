@@ -2115,6 +2115,15 @@ impl Session {
         // The engine's tests never add Shapefile indexes to the user's cache (#1230).
         #[cfg(all(test, not(target_arch = "wasm32")))]
         rustgis_data::source::shp::use_temporary_index_dir();
+        // Unpacked zips an ended RustGIS left behind go off the window's thread; a running one's
+        // stay, and if the OS refuses the thread the next unpack sweeps instead.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            static UNPACK_CLEANED: std::sync::Once = std::sync::Once::new();
+            UNPACK_CLEANED.call_once(|| {
+                let _ = std::thread::Builder::new().name("zip-shp-cleanup".into()).spawn(rustgis_data::source::shp::cleanup_abandoned);
+            });
+        }
         // Trusted native startup publishes tool schemas before restricted metadata consumers run.
         #[cfg(feature = "geolibre")]
         rustgis_geolibre::register();

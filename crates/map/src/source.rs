@@ -2041,7 +2041,10 @@ impl SourceLayer {
         let mut new = SourceLayer {
             shapefile_crs: self.shapefile_crs,
             lidar_crs: self.lidar_crs.filter(|_| rustgis_data::vpc::is_cloud_path(path)),
-            dbf_encoding: self.dbf_encoding.clone().filter(|_| path.to_ascii_lowercase().ends_with(".shp")),
+            dbf_encoding: self.dbf_encoding.clone().filter(|_| {
+                let lower = path.to_ascii_lowercase();
+                lower.ends_with(".shp") || lower.ends_with(".zip")
+            }),
             // A GeoParquet's nested columns, for a GeoParquet only.
             columns: self
                 .columns
@@ -2874,9 +2877,11 @@ impl SourceLayer {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            let overridden = (self.shapefile_crs.is_some() || self.dbf_encoding.is_some()) && p.to_ascii_lowercase().ends_with(".shp");
+            let lower_p = p.to_ascii_lowercase();
             #[cfg(not(target_arch = "wasm32"))]
-            if p.to_ascii_lowercase().ends_with(".fgb") {
+            let overridden = (self.shapefile_crs.is_some() || self.dbf_encoding.is_some()) && lower_p.ends_with(".shp");
+            #[cfg(not(target_arch = "wasm32"))]
+            if lower_p.ends_with(".fgb") {
                 let path = std::path::Path::new(p);
                 let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
                 let prepared = match &self.gdal {
@@ -2898,6 +2903,23 @@ impl SourceLayer {
                     let path = std::path::Path::new(p);
                     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
                     ParquetSource::open_converted_path(path, name, original, None).map(|src| Box::new(src) as Box<dyn FeatureSource>)
+                } else if lower_p.ends_with(".zip") {
+                    // Only the member saved is unpacked again, never the whole zip. On the desktop,
+                    // `project.open` (`open_ahead`), `layer.reloadData` (`reload_ahead`) and
+                    // `layer.repairSource` (`repair_ahead`) reach this on their read-ahead worker
+                    // threads with Cancel checked every 64 KiB chunk.
+                    match self.table.as_deref() {
+                        Some(member) => rustgis_data::source::shp::ShpSource::open_zip_member(
+                            std::path::Path::new(p),
+                            member,
+                            self.shapefile_crs,
+                            self.dbf_encoding.as_deref(),
+                        )
+                        .map(|src| Box::new(src) as Box<dyn FeatureSource>),
+                        None => Err(rustgis_data::DataError::Format(format!(
+                            "{p}: the saved layer names no Shapefile in the zip; add it again"
+                        ))),
+                    }
                 } else if overridden {
                     let name = std::path::Path::new(p).file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
                     rustgis_data::source::shp::ShpSource::open_path_with_encoding(
