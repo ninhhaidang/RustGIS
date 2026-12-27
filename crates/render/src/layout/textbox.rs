@@ -314,12 +314,12 @@ pub(super) fn draw_turned_box(pm: &mut Canvas, r: Rect, degrees: f32, area: Rect
 /// right-aligned line wider than the element runs out past its left edge, as a left-aligned one
 /// runs past its right.
 ///
-/// A halo that shows ([`TextHalo::drawn`]) is drawn behind every line before any line's text,
-/// so none covers the line above it. Each line's outline is drawn with its letters (#3459).
+/// A halo that shows ([`TextHalo::drawn`]) is one coat round every line, drawn before any line's
+/// text, so none covers the line above it. Each line's outline is drawn with its letters (#3459).
 /// Letters without a fill are filled when there is no outline ([`text::styled_outlined_at`]).
 ///
 /// A justified text's line to spread ([`drawn_lines`]) is drawn a word at a time, its spaces
-/// widened so it ends on the box's right edge ([`spread_line`]); its halo and outline go with each
+/// widened so it ends on the box's right edge ([`spread_line`]); its outline goes with each
 /// word, and on a recording each word stays text. So does each part of a marked text's line
 /// (#5198), in its own look on the line's one baseline, its halo the text's.
 #[expect(clippy::too_many_arguments, reason = "the box, the words and their look, and the page's scale")]
@@ -339,11 +339,8 @@ pub(super) fn text_block<'w>(
     let shift = text_shift(style.valign, f64::from(r.height()), f64::from(px), words.s, f64::from(style.line_spacing)) as f32;
     let mut y = r.y() + shift + px * 0.6;
     let mut placed = Vec::new();
-    // The end in `placed` of each run of touching parts, whose halos are one coat.
-    let mut runs = Vec::new();
     let mut place = |line: Line<'w>, left: f32, y: f32| {
         placed.extend(line.pieces(px, style.face, spacing).map(|p| (p.text, left + p.pen, y + p.down, p.face, p.color)));
-        runs.push(placed.len());
     };
     for (line, spread) in words.lines().take(200) {
         if y > r.y() + r.height() + px {
@@ -371,17 +368,14 @@ pub(super) fn text_block<'w>(
         y += px * 1.25 * style.line_spacing;
     }
     if let Some(halo) = look.halo.drawn(halo_ink(color, placed.iter().map(|p| p.4))) {
-        let mut from = 0;
-        for to in runs {
-            let run: Vec<_> = placed[from..to]
-                .iter()
-                // A part in a clear colour takes none, as a clear text doesn't.
-                .filter(|(.., own)| own.unwrap_or(color).a() > 0)
-                .map(|&(piece, left, y, face, _)| (piece, left, y, face))
-                .collect();
-            text::line_halo_at(pm, &run, px, spacing, halo, ppp as f32);
-            from = to;
-        }
+        // One call, so one coat: a see-through halo doesn't double between words or lines (#5972).
+        let parts: Vec<_> = placed
+            .iter()
+            // A part in a clear colour takes none, as a clear text doesn't.
+            .filter(|(.., own)| own.unwrap_or(color).a() > 0)
+            .map(|&(piece, left, y, face, _)| (piece, left, y, face))
+            .collect();
+        text::line_halo_at(pm, &parts, px, spacing, halo, ppp as f32);
     }
     // The outline's width is in points, as the size is.
     let outline = look.outline.map(|o| (o.color, look.outline_width() * 1.33 * ppp as f32));

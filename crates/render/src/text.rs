@@ -1801,7 +1801,7 @@ pub fn styled_halo_at(pm: &mut Canvas, text: &str, left: f32, cy: f32, px: f32, 
     line_halo_at(pm, &[(text, left, cy, face)], px, spacing, halo, ppp);
 }
 
-/// [`styled_halo_at`] for the parts of a line, each its text, left edge, middle and face: one coat
+/// [`styled_halo_at`] for the parts of a text, each its text, left edge, middle and face: one coat
 /// together, so a see-through one doesn't double where they meet.
 pub(crate) fn line_halo_at(
     pm: &mut Canvas,

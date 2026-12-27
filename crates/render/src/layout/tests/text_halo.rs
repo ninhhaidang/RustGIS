@@ -154,3 +154,23 @@ fn a_turned_texts_wide_halo_is_not_cut() {
         assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{stderr}");
     }
 }
+
+/// A see-through halo is one coat round the whole text: no darker between a justified line's words
+/// or where one line's halo reaches the next (#5972).
+#[test]
+fn a_see_through_halo_is_one_coat_round_the_whole_text() {
+    for (text, justified) in [("II\nII", false), ("I I I I I I I I I I I I I I I I I I I I I I I I", true), ("II II\nII II", false)] {
+        let l = page(text, (5.0, 5.0, 90.0, 50.0), true, |k| {
+            if let ElementKind::Text { halo, justify, wrap, line_spacing, .. } = k {
+                (halo.color, halo.width, *line_spacing) = (Some(Rgba::new(255, 0, 255, 128)), 10.0, 0.8);
+                if justified {
+                    (*justify, *wrap) = (true, true);
+                }
+            }
+        });
+        let pm = render(&l, &mut [], 72.0, &PageInfo::default()).unwrap();
+        let most = pm.pixels().iter().map(|p| p.red()).max().unwrap();
+        // One coat of half magenta on black is 128; two are 192.
+        assert!((120..=132).contains(&most), "{text:?}: {most}");
+    }
+}
