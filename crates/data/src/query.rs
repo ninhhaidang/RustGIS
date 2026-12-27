@@ -1035,8 +1035,9 @@ struct Parser<'a> {
     pos: usize,
     ds: &'a Dataset,
     depth: usize,
-    area_check: OnceCell<Option<String>>,
+    area_check: OnceCell<Result<Option<String>, String>>,
     validate_areas: bool,
+    check_cancel: bool,
     /// Set by [`complete_at`]: what the parser looks for at the end of the tokens is noted
     /// there, and what is wrong in what was typed before (a field no layer has, a date against
     /// a number) doesn't stop it. `None` everywhere else, which changes nothing.
@@ -1512,12 +1513,19 @@ impl Parser<'_> {
             let hint = if m == Measure::Length { " (use perimeter on polygons)" } else { "" };
             return Err(format!("'{name}' measures {} layers{hint}", want.label().to_ascii_lowercase()).into());
         }
-        if self.validate_areas
-            && m == Measure::Area
-            && let Some(message) =
-                self.area_check.get_or_init(|| self.ds.ambiguous_area_message(self.ds.features.rows().filter_map(|f| f.geometry())))
-        {
-            return Err(format!("{}: {message}", self.ds.name).into());
+        if self.validate_areas && m == Measure::Area {
+            let checked = self.area_check.get_or_init(|| {
+                if self.check_cancel {
+                    self.ds.ambiguous_area_message_checked().map_err(|e| e.to_string())
+                } else {
+                    Ok(self.ds.ambiguous_area_message(self.ds.features.rows().filter_map(|f| f.geometry())))
+                }
+            });
+            match checked {
+                Ok(Some(message)) => return Err(format!("{}: {message}", self.ds.name).into()),
+                Err(e) => return Err(e.clone().into()),
+                Ok(None) => {}
+            }
         }
         Ok(Expr::Var(Var::Measure(m, size)))
     }
@@ -1820,11 +1828,16 @@ pub fn parse_fields_with_diagnostics(text: &str, ds: &Dataset) -> Result<Expr, S
 }
 
 fn parse_expression(text: &str, ds: &Dataset, validate_areas: bool) -> Result<Expr, ParseFailure> {
+    parse_expression_inner(text, ds, validate_areas, false)
+}
+
+fn parse_expression_inner(text: &str, ds: &Dataset, validate_areas: bool, check_cancel: bool) -> Result<Expr, ParseFailure> {
     let toks = lex_first_detailed(text, false, usize::MAX)?.toks;
     if toks.is_empty() {
         return Err(ParseFailure::Syntax { detail: "the expression is empty".into(), summary: "The expression is empty." });
     }
-    let mut p = Parser { toks, pos: 0, ds, depth: 0, area_check: OnceCell::new(), validate_areas, probe: None, calls: Vec::new() };
+    let mut p =
+        Parser { toks, pos: 0, ds, depth: 0, area_check: OnceCell::new(), validate_areas, check_cancel, probe: None, calls: Vec::new() };
     let e = p.or()?;
     if p.pos < p.toks.len() {
         return Err(ParseFailure::Syntax {
@@ -2771,6 +2784,9 @@ impl<'a> Eval<'a> {
     }
 }
 
+/// How many rows a cancellable query scan evaluates between looks at Cancel.
+pub const CHECK_ROWS: usize = 256;
+
 /// Rows matching the clause.
 pub fn select(text: &str, ds: &Dataset) -> Result<Vec<usize>, String> {
     let e = parse(text, ds)?;
@@ -2781,6 +2797,24 @@ pub fn select(text: &str, ds: &Dataset) -> Result<Vec<usize>, String> {
 pub fn select_with_diagnostics(text: &str, ds: &Dataset) -> Result<Vec<usize>, String> {
     let e = parse_with_diagnostics(text, ds)?;
     Ok((0..ds.features.len()).filter(|r| eval(&e, ds, *r)).collect())
+}
+
+/// Rows matching a clause, with the syntax diagnostics of [`parse_with_diagnostics`], stopping on
+/// Cancel ([`crate::progress::check`]) before scanning, during `$area` validation and every
+/// [`CHECK_ROWS`] rows.
+pub fn select_with_diagnostics_checked(text: &str, ds: &Dataset) -> Result<Vec<usize>, String> {
+    crate::progress::check().map_err(|e| e.to_string())?;
+    let e = parse_expression_inner(text, ds, true, true).map_err(ParseFailure::diagnostic)?;
+    let mut rows = Vec::new();
+    for r in 0..ds.features.len() {
+        if r > 0 && r.is_multiple_of(CHECK_ROWS) {
+            crate::progress::check().map_err(|e| e.to_string())?;
+        }
+        if eval(&e, ds, r) {
+            rows.push(r);
+        }
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

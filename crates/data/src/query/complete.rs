@@ -108,6 +108,7 @@ pub fn complete_at(text: &str, cursor: usize, ds: &Dataset) -> Option<Completion
         depth: 0,
         area_check: OnceCell::new(),
         validate_areas: false,
+        check_cancel: false,
         probe: Some(RefCell::new(Probe::default())),
         calls: Vec::new(),
     };

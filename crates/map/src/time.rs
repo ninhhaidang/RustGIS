@@ -246,11 +246,62 @@ impl TimeBinding {
         *cache = Some(Shown { window: w, features: ds.features.clone(), fields: ds.fields.clone(), rows: rows.clone() });
         Some(rows)
     }
+
+    /// Like [`Self::keeps`], stopping on Cancel ([`rustgis_data::progress::check`]) before scanning
+    /// and every [`rustgis_data::query::CHECK_ROWS`] rows, keeping no partial result on Cancel.
+    pub fn keeps_checked(&self, ds: &Dataset) -> rustgis_data::Result<Option<Arc<Vec<bool>>>> {
+        let Some(w) = self.window else { return Ok(None) };
+        rustgis_data::progress::check()?;
+        {
+            let cache = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = cache.as_ref().filter(|c| c.window == w && c.features.shares(&ds.features) && c.fields == ds.fields) {
+                return Ok(Some(c.rows.clone()));
+            }
+        }
+        let rows = Arc::new(rows_in_checked(ds, &self.field, w)?);
+        let mut cache = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some(Shown { window: w, features: ds.features.clone(), fields: ds.fields.clone(), rows: rows.clone() });
+        Ok(Some(rows))
+    }
 }
 
 /// The rows of `ds` whose `field` names a moment in `[from, to)` (a moment, when they are one).
 pub fn rows_in(ds: &Dataset, field: &str, window: (f64, f64)) -> Vec<bool> {
     keep(dated(ds, field).as_deref(), ds.features.len(), window)
+}
+
+/// Like [`rows_in`], stopping on Cancel ([`rustgis_data::progress::check`]) every
+/// [`crate::DRAWN_CHECK_ROWS`] rows.
+pub fn rows_in_checked(ds: &Dataset, field: &str, (from, to): (f64, f64)) -> rustgis_data::Result<Vec<bool>> {
+    let n = ds.features.len();
+    rustgis_data::progress::check()?;
+    let Some(fi) = ds.field_index(field) else { return Ok(vec![true; n]) };
+    let mut cancelled = None;
+    let detected = time::detect(
+        (0..n).map_while(|r| {
+            if r > 0
+                && r.is_multiple_of(crate::DRAWN_CHECK_ROWS)
+                && let Err(e) = rustgis_data::progress::check()
+            {
+                cancelled = Some(e);
+                return None;
+            }
+            Some(ds.value(r, fi))
+        }),
+        500,
+    );
+    if let Some(e) = cancelled {
+        return Err(e);
+    }
+    let Some((kind, _)) = detected else { return Ok(vec![true; n]) };
+    let mut rows = Vec::with_capacity(n);
+    for r in 0..n {
+        if r > 0 && r.is_multiple_of(crate::DRAWN_CHECK_ROWS) {
+            rustgis_data::progress::check()?;
+        }
+        rows.push(time::instant(ds.value(r, fi), kind).is_some_and(|t| if from == to { t == from } else { t >= from && t < to }));
+    }
+    Ok(rows)
 }
 
 /// A window tested only on requested rows. It borrows the dataset and stores no per-row cache.

@@ -25,6 +25,7 @@ pub fn commands() -> Vec<C> {
     let mut commands = vec![
         C::new("select.byAttributes", "Select By Attributes", "Home › Selection", by_attributes).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .read_ahead("Select By Attributes", true, |s, p, _| Ok(by_attributes_ahead(s, p).into()))
             .when(need_layers_or_tables)
             .params(r#"{"layer"?: name|id (a layer, else a standalone table of that name), "table"?: name|id (a standalone table, instead of a layer: its rows are selected, in memory only, and Summary Statistics, XY Table To Point and the other tools that take its name use only them), "where": sql, "mode"?: "new"|"add"|"remove"|"subset"} → {selected: the layer's features (a table's rows) selected once the mode is applied, matched: the drawn features (a table's rows) the clause matched (the rows the mode is applied to)}"#),
         C::new("select.byRect", "Select (rectangle)", "Home › Selection", by_rect).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -60,34 +61,15 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
         .when(need_any_selection),
-        C::new("select.all", "Select All", "Data › Selection", |s, p| {
-            let id = s.layer_id(p)?;
-            let l = s.map().layer(id).ok_or("no layer")?;
-            // As every selection tool, only the features drawn (#5836).
-            let rows: Vec<usize> = drawn_row_numbers(l, s.scale()).collect();
-            let drawn = rows.len() as u64;
-            set(s, id, rows, Mode::New);
-            say_streamed_covered(s, id, Covered::Selected, drawn);
-            Ok(Value::Null)
-        }).roles(&[]).effects(crate::policy::Effects::NONE).on_a_copy(OnACopy::UnlessItTouchesFiles).params(r#"{"layer"?: name|id (default: the active layer; selects only the features drawn, leaving out those hidden by a definition query, time window or display filter)}"#)
+        C::new("select.all", "Select All", "Data › Selection", select_all).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .read_ahead("Select All", true, |s, p, _| Ok(select_all_ahead(s, p).into()))
+            .params(r#"{"layer"?: name|id (default: the active layer; selects only the features drawn, leaving out those hidden by a definition query, time window or display filter)}"#)
         .when(need_layer),
-        C::new("select.switch", "Switch Selection", "Data › Selection", |s, p| {
-            let id = s.layer_id(p)?;
-            let l = s.map().layer(id).ok_or("no layer")?;
-            let selected = l.selection_mask();
-            // Only drawn features are switched: a selected feature hidden since drops out of the selection.
-            let mut drawn = 0u64;
-            let mut rows = Vec::new();
-            for r in drawn_row_numbers(l, s.scale()) {
-                drawn += 1;
-                if selected.get(r) != Some(&true) {
-                    rows.push(r);
-                }
-            }
-            set(s, id, rows, Mode::New);
-            say_streamed_covered(s, id, Covered::Switched, drawn);
-            Ok(Value::Null)
-        }).roles(&[]).effects(crate::policy::Effects::NONE).on_a_copy(OnACopy::UnlessItTouchesFiles).params(r#"{"layer"?: name|id (default: the active layer; switches only the features drawn, leaving out those hidden by a definition query, time window or display filter)}"#)
+        C::new("select.switch", "Switch Selection", "Data › Selection", select_switch).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .read_ahead("Switch Selection", true, |s, p, _| Ok(select_switch_ahead(s, p).into()))
+            .params(r#"{"layer"?: name|id (default: the active layer; switches only the features drawn, leaving out those hidden by a definition query, time window or display filter)}"#)
         .when(need_layer),
         C::new("select.zoomTo", "Zoom To Selection", "Home › Selection", |s, _| {
             let ids: Vec<u32> = s.map().layers.iter().filter(|l| !l.selection.is_empty()).map(|l| l.id).collect();
@@ -136,12 +118,6 @@ pub fn commands() -> Vec<C> {
     ];
     commands.extend(info::commands());
     commands
-}
-
-/// The rows of a layer drawn at a scale denominator: those its definition query, time window and
-/// display filters let through.
-fn drawn_row_numbers(l: &rustgis_map::Layer, scale: f64) -> impl Iterator<Item = usize> + use<> {
-    l.drawn_rows(scale).into_iter().enumerate().filter_map(|(r, drawn)| drawn.then_some(r))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -296,36 +272,378 @@ fn table_by_attributes(s: &mut Session, i: usize, p: &Value) -> CmdResult {
     Ok(json!({"selected": selected, "matched": applied}))
 }
 
+/// Looks at Cancel every [`rustgis_data::query::CHECK_ROWS`] rows.
+fn look_every(i: usize) -> Result<(), String> {
+    if i > 0 && i.is_multiple_of(rustgis_data::query::CHECK_ROWS) {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Whether `command` with `p` needs background read-ahead work in the desktop app (#5847).
+/// Mirrors the preconditions of [`select_all_ahead`], [`select_switch_ahead`] and
+/// [`by_attributes_ahead`] without scanning polygon geometries, so unfiltered `select.all` /
+/// `select.switch`, standalone tables and invalid clauses stay inline even while another read is
+/// running.
+pub fn reads_ahead(s: &Session, command: &str, p: &Value) -> bool {
+    match command {
+        "select.all" | "select.switch" => {
+            s.layer_id(p).ok().and_then(|id| s.map().layer(id)).is_some_and(|l| l.has_drawn_filter(s.scale()))
+        }
+        "select.byAttributes" => {
+            if !matches!(named_table(s, p), Ok(None)) {
+                return false;
+            }
+            let Ok(id) = s.layer_id(p) else { return false };
+            let Some(w) = ps(p, "where") else { return false };
+            let Some(layer) = s.map().layer(id) else { return false };
+            rustgis_data::query::parse_fields_with_diagnostics(w, &layer.dataset).is_ok()
+        }
+        _ => false,
+    }
+}
+
+/// Prepared rows for `select.all` or `select.switch`, with the snapshot it read.
+struct LayerRowsAhead {
+    input: SelectInput,
+    found: Result<(Vec<usize>, u64), String>,
+}
+
+fn select_all_rows(input: &SelectInput) -> Result<(Vec<usize>, u64), String> {
+    let layer = input.layers.first().ok_or("no layer")?;
+    let drawn = layer.drawn.drawn_rows_checked(input.scale).map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    for (r, shown) in drawn.into_iter().enumerate() {
+        look_every(r)?;
+        if shown {
+            rows.push(r);
+        }
+    }
+    let count = rows.len() as u64;
+    Ok((rows, count))
+}
+
+/// Prepares `select.all` off the window thread only when the layer has a row-level filter at the
+/// current scale (#5847). An unfiltered `select.all` stays inline.
+fn select_all_ahead(s: &mut Session, p: &Value) -> Option<super::reads::ReadWork> {
+    let id = s.layer_id(p).ok()?;
+    let scale = s.scale();
+    if !s.map().layer(id)?.has_drawn_filter(scale) {
+        return None;
+    }
+    let input = SelectInput::layer(s, id, false)?;
+    Some(super::reads::ahead("Select All", "select.all".into(), move || {
+        let found = select_all_rows(&input);
+        LayerRowsAhead { input, found }
+    }))
+}
+
+fn select_all(s: &mut Session, p: &Value) -> CmdResult {
+    let ahead = super::reads::take::<LayerRowsAhead>(s, "select.all");
+    let id = s.layer_id(p)?;
+    // As every selection tool, only the features drawn (#5836).
+    let (rows, drawn) = match ahead {
+        Some(a) => {
+            if !a.input.matches_layer(s, id) {
+                return Err("the layer or the map changed while Select All ran: select again".into());
+            }
+            a.found?
+        }
+        None => {
+            let l = s.map().layer(id).ok_or("no layer")?;
+            let scale = s.scale();
+            if l.has_drawn_filter(scale) {
+                let drawn = l.drawn_rows_checked(scale).map_err(|e| e.to_string())?;
+                let rows: Vec<usize> = drawn.into_iter().enumerate().filter_map(|(r, shown)| shown.then_some(r)).collect();
+                let count = rows.len() as u64;
+                (rows, count)
+            } else {
+                // Unfiltered: every row is drawn, so no expression is evaluated; the only work is
+                // building the selection vector that is immediately stored on the layer (#5847).
+                // Filtered layers run on the background worker via `select_all_ahead`.
+                let n = l.dataset.features.len();
+                ((0..n).collect(), n as u64)
+            }
+        }
+    };
+    set(s, id, rows, Mode::New);
+    say_streamed_covered(s, id, Covered::Selected, drawn);
+    Ok(Value::Null)
+}
+
+fn select_switch_rows(input: &SelectInput) -> Result<(Vec<usize>, u64), String> {
+    let layer = input.layers.first().ok_or("no layer")?;
+    let selected = layer.selection.as_deref().unwrap_or(&[]);
+    let drawn = layer.drawn.drawn_rows_checked(input.scale).map_err(|e| e.to_string())?;
+    let n = layer.data.features.len();
+    let mut mask = if selected.is_empty() { Vec::new() } else { vec![false; n] };
+    for (i, r) in selected.iter().enumerate() {
+        look_every(i)?;
+        if let Some(m) = mask.get_mut(*r) {
+            *m = true;
+        }
+    }
+    let mut drawn_count = 0u64;
+    let mut rows = Vec::new();
+    for (r, shown) in drawn.into_iter().enumerate() {
+        look_every(r)?;
+        if shown {
+            drawn_count += 1;
+            if mask.get(r) != Some(&true) {
+                rows.push(r);
+            }
+        }
+    }
+    Ok((rows, drawn_count))
+}
+
+/// Prepares `select.switch` off the window thread only when the layer has a row-level filter at the
+/// current scale (#5847). An unfiltered `select.switch` stays inline.
+fn select_switch_ahead(s: &mut Session, p: &Value) -> Option<super::reads::ReadWork> {
+    let id = s.layer_id(p).ok()?;
+    let scale = s.scale();
+    if !s.map().layer(id)?.has_drawn_filter(scale) {
+        return None;
+    }
+    let input = SelectInput::layer(s, id, true)?;
+    Some(super::reads::ahead("Switch Selection", "select.switch".into(), move || {
+        let found = select_switch_rows(&input);
+        LayerRowsAhead { input, found }
+    }))
+}
+
+fn select_switch(s: &mut Session, p: &Value) -> CmdResult {
+    let ahead = super::reads::take::<LayerRowsAhead>(s, "select.switch");
+    let id = s.layer_id(p)?;
+    // Only drawn features are switched: a selected feature hidden since drops out of the selection.
+    let (rows, drawn) = match ahead {
+        Some(a) => {
+            if !a.input.matches_layer(s, id) {
+                return Err("the layer or the map changed while Switch Selection ran: select again".into());
+            }
+            a.found?
+        }
+        None => {
+            let l = s.map().layer(id).ok_or("no layer")?;
+            let scale = s.scale();
+            if l.has_drawn_filter(scale) {
+                let selected = l.selection_mask();
+                let mut drawn = 0u64;
+                let mut rows = Vec::new();
+                for (r, shown) in l.drawn_rows_checked(scale).map_err(|e| e.to_string())?.into_iter().enumerate() {
+                    if shown {
+                        drawn += 1;
+                        if selected.get(r) != Some(&true) {
+                            rows.push(r);
+                        }
+                    }
+                }
+                (rows, drawn)
+            } else {
+                // Unfiltered: every row is drawn, so no expression is evaluated; building the
+                // complement vector stays inline on the window thread (#5847), while filtered
+                // layers run on the background worker via `select_switch_ahead`.
+                let selected = l.selection_mask();
+                let n = l.dataset.features.len();
+                let rows: Vec<usize> = (0..n).filter(|r| selected.get(*r) != Some(&true)).collect();
+                (rows, n as u64)
+            }
+        }
+    };
+    set(s, id, rows, Mode::New);
+    say_streamed_covered(s, id, Covered::Switched, drawn);
+    Ok(Value::Null)
+}
+
+/// What `select.byAttributes` computed for a layer: the resulting selection (already sorted,
+/// deduplicated and in bounds) and the counts its notices and return value report.
+struct ByAttributesFound {
+    selection: Vec<usize>,
+    applied: usize,
+    unselected: usize,
+}
+
+/// An attribute selection made on a thread of its own, with the inputs it read.
+struct ByAttributesAhead {
+    input: SelectInput,
+    where_: String,
+    mode: Mode,
+    found: Result<ByAttributesFound, String>,
+}
+
+fn by_attributes_eval(layer: &rustgis_map::Layer, scale: f64, existing: &[usize], w: &str, m: Mode) -> Result<ByAttributesFound, String> {
+    // As every selection tool, only the features drawn: the definition query, time window and
+    // display filters hide the rest (#1995). Skip building a drawn mask when nothing restricts rows.
+    let drawn = if layer.has_drawn_filter(scale) { Some(layer.drawn_rows_checked(scale).map_err(|e| e.to_string())?) } else { None };
+    // Split in place, so only the hidden matches get a list of their own.
+    let mut rows = rustgis_data::query::select_with_diagnostics_checked(w, &layer.dataset)?;
+    let mut hidden = Vec::new();
+    if let Some(drawn) = &drawn {
+        for (i, r) in rows.iter().enumerate() {
+            look_every(i)?;
+            if drawn.get(*r) == Some(&false) {
+                hidden.push(*r);
+            }
+        }
+        if !hidden.is_empty() {
+            rows.retain(|r| drawn.get(*r).is_none_or(|d| *d));
+        }
+    }
+    let applied = rows.len();
+    let n = layer.dataset.features.len();
+    // The selection the mode leaves, not the rows it was applied to: after Add, Remove or Subset
+    // they differ (#4165). The mode's operand is the drawn matches only, so a feature selected
+    // before it was hidden is kept by Add and Remove (and counted) and dropped by Subset.
+    let selection = match m {
+        Mode::New => rows,
+        Mode::Add => {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            let mut sorted = true;
+            for (i, pair) in existing.windows(2).enumerate() {
+                look_every(i)?;
+                if let [a, b] = pair
+                    && a > b
+                {
+                    sorted = false;
+                    break;
+                }
+            }
+            if sorted {
+                // Both `existing` and `rows` are sorted ascending: merge in one linear pass with
+                // periodic Cancel checks and no sort on the full union.
+                let mut sel = Vec::with_capacity(existing.len().saturating_add(rows.len()));
+                let (mut i, mut j, mut steps) = (0usize, 0usize, 0usize);
+                while let (Some(&a), Some(&b)) = (existing.get(i), rows.get(j)) {
+                    look_every(steps)?;
+                    steps += 1;
+                    let next = if a <= b {
+                        i += 1;
+                        a
+                    } else {
+                        j += 1;
+                        b
+                    };
+                    if next < n && sel.last() != Some(&next) {
+                        sel.push(next);
+                    }
+                }
+                while let Some(&a) = existing.get(i) {
+                    look_every(steps)?;
+                    steps += 1;
+                    i += 1;
+                    if a < n && sel.last() != Some(&a) {
+                        sel.push(a);
+                    }
+                }
+                while let Some(&b) = rows.get(j) {
+                    look_every(steps)?;
+                    steps += 1;
+                    j += 1;
+                    if b < n && sel.last() != Some(&b) {
+                        sel.push(b);
+                    }
+                }
+                sel
+            } else {
+                let mut sel = Vec::with_capacity(existing.len().saturating_add(rows.len()));
+                for (i, &r) in existing.iter().enumerate() {
+                    look_every(i)?;
+                    if r < n {
+                        sel.push(r);
+                    }
+                }
+                for (i, r) in rows.into_iter().enumerate() {
+                    look_every(i)?;
+                    sel.push(r);
+                }
+                sel.sort_unstable();
+                sel.dedup();
+                sel
+            }
+        }
+        Mode::Remove | Mode::Subset => {
+            let keep = m == Mode::Subset;
+            let mut sel = Vec::new();
+            for (i, &r) in existing.iter().enumerate() {
+                look_every(i)?;
+                if r < n && rows.binary_search(&r).is_ok() == keep {
+                    sel.push(r);
+                }
+            }
+            sel.sort_unstable();
+            sel.dedup();
+            sel
+        }
+    };
+    // Hidden matches the selection holds (Add or Remove leave one selected before it was hidden)
+    // aren't counted as "aren't selected".
+    let mut unselected = 0usize;
+    for (i, r) in hidden.iter().enumerate() {
+        look_every(i)?;
+        if selection.binary_search(r).is_err() {
+            unselected += 1;
+        }
+    }
+    Ok(ByAttributesFound { selection, applied, unselected })
+}
+
+/// Prepares `select.byAttributes` on a layer off the window thread (#5847). Standalone tables and
+/// invalid requests prepare nothing so they answer inline.
+fn by_attributes_ahead(s: &mut Session, p: &Value) -> Option<super::reads::ReadWork> {
+    if named_table(s, p).ok()?.is_some() {
+        return None;
+    }
+    let id = s.layer_id(p).ok()?;
+    let w = ps(p, "where")?.to_string();
+    let m = mode(p);
+    // Validate syntax, fields and geometry type without scanning polygon geometries for `$area`
+    // ambiguity on the window thread: schema errors answer inline, and the worker validates `$area`.
+    {
+        let layer = s.map().layer(id)?;
+        rustgis_data::query::parse_fields_with_diagnostics(&w, &layer.dataset).ok()?;
+    }
+    let input = SelectInput::layer(s, id, m != Mode::New)?;
+    Some(super::reads::ahead("Select By Attributes", "select.byAttributes".into(), move || {
+        let found = input
+            .layers
+            .first()
+            .ok_or_else(|| "no layer".to_string())
+            .and_then(|layer| by_attributes_eval(&layer.drawn, input.scale, layer.selection.as_deref().unwrap_or(&[]), &w, m));
+        ByAttributesAhead { input, where_: w, mode: m, found }
+    }))
+}
+
 fn by_attributes(s: &mut Session, p: &Value) -> CmdResult {
+    let ahead = super::reads::take::<ByAttributesAhead>(s, "select.byAttributes");
     if let Some(i) = named_table(s, p)? {
         return table_by_attributes(s, i, p);
     }
     let id = s.layer_id(p)?;
     let w = ps(p, "where").ok_or("where is required")?;
-    // As every selection tool, only the features drawn: the definition query, time window and
-    // display filters hide the rest (#1995).
-    let layer = s.map().layer(id).ok_or("no layer")?;
-    let drawn = layer.drawn_rows(s.scale());
-    // Split in place, so only the hidden matches get a list of their own.
-    let mut rows = rustgis_data::query::select_with_diagnostics(w, &layer.dataset)?;
-    let mut hidden = Vec::new();
-    rows.retain(|r| {
-        let shown = drawn.get(*r).is_none_or(|d| *d);
-        if !shown {
-            hidden.push(*r);
+    let m = mode(p);
+    let found = match ahead {
+        Some(a) => {
+            if a.where_ != w || a.mode != m || !a.input.matches_layer(s, id) {
+                return Err("the layer or the map changed while Select By Attributes ran: select again".into());
+            }
+            a.found?
         }
-        shown
-    });
-    let applied = rows.len();
-    set(s, id, rows, mode(p));
-    // The selection the mode leaves, not the rows it was applied to: after Add, Remove or Subset
-    // they differ (#4165). The mode's operand is the drawn matches only, so a feature selected
-    // before it was hidden is kept by Add and Remove (and counted) and dropped by Subset.
-    let layer = s.map().layer(id).ok_or("no layer")?;
+        None => {
+            let layer = s.map().layer(id).ok_or("no layer")?;
+            by_attributes_eval(layer, s.scale(), &layer.selection, w, m)?
+        }
+    };
+    if m == Mode::New {
+        s.map_mut().clear_selection();
+    }
+    s.selection_intent = s.selection_intent.max(s.selection_epoch());
+    let layer = s.map_mut().layer_mut(id).ok_or("no layer")?;
+    // `by_attributes_eval` already returned rows sorted, deduplicated and in bounds, so assigning
+    // directly avoids re-filtering and sorting on the window thread as `apply` would.
+    layer.selection = found.selection;
     let selected = layer.selection.len();
-    // Hidden matches the selection holds (Add or Remove leave one selected before it was hidden)
-    // aren't counted as "aren't selected".
-    let unselected = hidden.iter().filter(|r| layer.selection.binary_search(r).is_err()).count();
+    let unselected = found.unselected;
+    let applied = found.applied;
     let searched = partly_read(layer).map(|(_, read, total)| (read, total));
     // Templates, so a translated interface says them in its language (the CLI keeps English).
     s.notify_text(NoticeText::format("{n} features selected", [("n", selected.to_string().into())]), false);
@@ -458,9 +776,9 @@ fn radius_request(s: &Session, p: &Value) -> Result<(Coord, f64), String> {
     Ok((center, radius))
 }
 
-/// What a radius search reads of one selectable layer: its rows shared (no copy), and a light layer
+/// What a background selection reads of one layer: its rows shared (no copy), and a light layer
 /// carrying only what decides which rows are drawn, so a thread can build the drawn mask.
-struct RadiusLayer {
+struct SelectLayer {
     id: u32,
     instance: u64,
     name: String,
@@ -469,65 +787,168 @@ struct RadiusLayer {
     query: Option<String>,
     filters: Vec<rustgis_map::effects::DisplayFilter>,
     time: Option<(String, Option<(f64, f64)>)>,
+    /// Captured only when the prepared result depends on the existing selection
+    /// (`select.switch`, and `select.byAttributes` in Add/Remove/Subset modes).
+    selection: Option<Vec<usize>>,
 }
 
-/// The layers and map a radius search read, to refuse its result when they are not the ones it lands on.
-struct RadiusInput {
+impl SelectLayer {
+    fn of(l: &rustgis_map::Layer, scale: f64, with_selection: bool) -> Self {
+        let mut drawn = rustgis_map::Layer::new(l.id, l.dataset.clone());
+        drawn.definition_query = l.definition_query.clone();
+        drawn.time = l.time.clone();
+        drawn.display_filters = l.display_filters.clone();
+        drawn.source = l.source.clone();
+        Self {
+            id: l.id,
+            instance: l.instance_id(),
+            name: l.name.clone(),
+            data: l.dataset.clone(),
+            drawn,
+            query: l.definition_query.clone(),
+            filters: l.display_filters.iter().filter(|f| f.applies(scale)).cloned().collect(),
+            time: l.time.as_ref().map(|t| (t.field.clone(), t.window)),
+            selection: with_selection.then(|| l.selection.clone()),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.matches_snapshot(LayerSnapshot {
+            id: other.id,
+            instance: other.instance,
+            name: &other.name,
+            data: &other.data,
+            drawn: &other.drawn,
+            query: &other.query,
+            time: other.time.as_ref().map(|(f, w)| (f.as_str(), *w)),
+            selection: other.selection.as_deref(),
+            filters_same: self.filters == other.filters,
+        })
+    }
+
+    fn matches(&self, l: &rustgis_map::Layer, scale: f64) -> bool {
+        self.matches_snapshot(LayerSnapshot {
+            id: l.id,
+            instance: l.instance_id(),
+            name: &l.name,
+            data: &l.dataset,
+            drawn: l,
+            query: &l.definition_query,
+            time: l.time.as_ref().map(|t| (t.field.as_str(), t.window)),
+            selection: self.selection.is_some().then_some(l.selection.as_slice()),
+            filters_same: self.filters.iter().eq(l.display_filters.iter().filter(|f| f.applies(scale))),
+        })
+    }
+
+    fn matches_snapshot(&self, other: LayerSnapshot<'_>) -> bool {
+        self.id == other.id
+            && self.instance == other.instance
+            && self.name == other.name
+            && self.data.features.shares(&other.data.features)
+            && self.data.fields == other.data.fields
+            && self.data.crs == other.data.crs
+            && self.data.held_in == other.data.held_in
+            && self.data.geometry_type == other.data.geometry_type
+            && self.data.windowed == other.data.windowed
+            && self.data.polygon_on_left == other.data.polygon_on_left
+            && self.drawn.same_drawn_source(other.drawn)
+            && self.query == *other.query
+            && other.filters_same
+            && same_time(&self.time, other.time)
+            && self.selection.as_deref() == other.selection
+    }
+}
+
+struct LayerSnapshot<'a> {
+    id: u32,
+    instance: u64,
+    name: &'a str,
+    data: &'a rustgis_data::Dataset,
+    drawn: &'a rustgis_map::Layer,
+    query: &'a Option<String>,
+    time: Option<(&'a str, Option<(f64, f64)>)>,
+    selection: Option<&'a [usize]>,
+    filters_same: bool,
+}
+
+fn same_time(a: &Option<(String, Option<(f64, f64)>)>, b: Option<(&str, Option<(f64, f64)>)>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((fa, wa)), Some((fb, wb))) => {
+            fa.as_str() == fb
+                && match (wa, wb) {
+                    (None, None) => true,
+                    (Some((a0, a1)), Some((b0, b1))) => a0.to_bits() == b0.to_bits() && a1.to_bits() == b1.to_bits(),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// The layers and map a background selection read, to refuse its result when they are not the ones
+/// it lands on.
+struct SelectInput {
     opened: u64,
     map: u64,
-    /// Used to build the drawn mask only: which layers are selectable at it and which display filters
-    /// apply are compared, so zooming without changing them leaves the result good.
+    /// Used to build the drawn mask only: which layers are selectable at it and which display
+    /// filters apply are compared, so zooming without changing them leaves the result good.
     scale: f64,
-    layers: Vec<RadiusLayer>,
+    /// Datum grid generation when prepared: a grid arriving changes `$area`/`$length` expressions.
+    grids: u64,
+    /// Session selection intent when prepared (`Some` for single-layer background selections, so
+    /// a later Clear Selection or selection on another layer isn't overwritten; `None` for radius
+    /// selection, which applies its mode to the selection present at landing).
+    selection_intent: Option<u64>,
+    layers: Vec<SelectLayer>,
     _retained: crate::undo_memory::ReadRows,
 }
 
-impl RadiusInput {
-    fn of(s: &mut Session) -> Self {
+impl SelectInput {
+    fn selectable(s: &mut Session) -> Self {
         let (opened, scale) = (s.opened, s.scale());
         let map = s.map().instance_id();
-        let layers: Vec<RadiusLayer> = s
-            .map_mut()
-            .selectable_layers(scale)
-            .map(|l| {
-                let mut drawn = rustgis_map::Layer::new(l.id, l.dataset.clone());
-                drawn.definition_query = l.definition_query.clone();
-                drawn.time = l.time.clone();
-                drawn.display_filters = l.display_filters.clone();
-                drawn.source = l.source.clone();
-                RadiusLayer {
-                    id: l.id,
-                    instance: l.instance_id(),
-                    name: l.name.clone(),
-                    data: l.dataset.clone(),
-                    drawn,
-                    query: l.definition_query.clone(),
-                    filters: l.display_filters.iter().filter(|f| f.applies(scale)).cloned().collect(),
-                    time: l.time.as_ref().map(|t| (t.field.clone(), t.window)),
-                }
-            })
-            .collect();
+        let grids = rustgis_data::raster::crs::grid_generation();
+        let layers: Vec<SelectLayer> = s.map_mut().selectable_layers(scale).map(|l| SelectLayer::of(l, scale, false)).collect();
         let pieces = layers.iter().flat_map(|l| l.data.features.pieces()).collect();
-        Self { opened, map, scale, _retained: s.undo_memory.readers().retain(pieces), layers }
+        Self { opened, map, scale, grids, selection_intent: None, _retained: s.undo_memory.readers().retain(pieces), layers }
     }
 
-    /// Whether `now` holds the same rows, fields, queries and filters in the same layers of the same
-    /// map and project. Rows compare by allocation, so nothing is visited on the window.
+    fn layer(s: &mut Session, id: u32, with_selection: bool) -> Option<Self> {
+        let (opened, scale) = (s.opened, s.scale());
+        let map = s.map().instance_id();
+        let grids = rustgis_data::raster::crs::grid_generation();
+        let selection_intent = Some(s.selection_intent);
+        let layer = SelectLayer::of(s.map().layer(id)?, scale, with_selection);
+        let pieces = layer.data.features.pieces().collect();
+        Some(Self { opened, map, scale, grids, selection_intent, _retained: s.undo_memory.readers().retain(pieces), layers: vec![layer] })
+    }
+
+    /// Whether `now` holds the same rows, fields, queries, filters and time windows in the same
+    /// layers of the same map and project. Rows compare by allocation; radius searches capture no
+    /// selection, so nothing row-sized is visited on the window.
     fn same(&self, now: &Self) -> bool {
         self.opened == now.opened
             && self.map == now.map
+            && self.grids == now.grids
+            && self.selection_intent == now.selection_intent
             && self.layers.len() == now.layers.len()
-            && self.layers.iter().zip(&now.layers).all(|(a, b)| {
-                a.id == b.id
-                    && a.instance == b.instance
-                    && a.name == b.name
-                    && a.data.features.shares(&b.data.features)
-                    && a.data.fields == b.data.fields
-                    && a.data.coord_crs() == b.data.coord_crs()
-                    && a.query == b.query
-                    && a.filters == b.filters
-                    && a.time == b.time
-            })
+            && self.layers.iter().zip(&now.layers).all(|(a, b)| a.same(b))
+    }
+
+    /// Whether `s` still holds the same rows, fields, queries, filters, time window and selection
+    /// intent (plus target selection when captured) for layer `id` without cloning on the window.
+    /// Selection intent is compared by counter first so concurrent Clear Selection or another
+    /// layer's selection is rejected in O(1); captured selections compare by reference.
+    fn matches_layer(&self, s: &Session, id: u32) -> bool {
+        let Some(layer) = self.layers.first() else { return false };
+        let Some(current) = s.map().layer(id) else { return false };
+        self.opened == s.opened
+            && self.map == s.map().instance_id()
+            && self.grids == rustgis_data::raster::crs::grid_generation()
+            && self.selection_intent.is_none_or(|intent| intent == s.selection_intent)
+            && self.layers.len() == 1
+            && layer.matches(current, s.scale())
     }
 }
 
@@ -538,15 +959,16 @@ struct RadiusFound {
     invalid: Vec<(String, usize, usize)>,
 }
 
-/// Searches the drawn rows of each layer, looking at Cancel between layers and between shapes
-/// ([`network::within_report`]); the definition-query pass that builds a layer's drawn mask and one
-/// shape's measure have no check of their own. It runs one thread: the polar step budget is shared
-/// in row order, and the answer must be the same as one thread's, bit for bit.
-fn radius_search(input: &RadiusInput, center: Coord, radius: f64) -> Result<RadiusFound, String> {
+/// Searches the drawn rows of each layer, looking at Cancel between layers, during each layer's
+/// drawn-row filter passes ([`rustgis_map::Layer::drawn_rows_checked`]) and between shapes
+/// ([`network::within_report`]); one shape's measure has no check of its own. It runs one thread:
+/// the polar step budget is shared in row order, and the answer must be the same as one thread's,
+/// bit for bit.
+fn radius_search(input: &SelectInput, center: Coord, radius: f64) -> Result<RadiusFound, String> {
     let mut found = RadiusFound { hits: Vec::new(), bounded: Vec::new(), invalid: Vec::new() };
     for layer in &input.layers {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        let drawn = layer.drawn.drawn_rows(input.scale);
+        let drawn = layer.drawn.drawn_rows_checked(input.scale).map_err(|e| e.to_string())?;
         let rows: Vec<usize> = drawn.iter().enumerate().filter_map(|(row, shown)| shown.then_some(row)).collect();
         let report = network::within_report(&layer.data, &rows, center, radius);
         // A search cancelled inside the layer gave an empty report: never land half of one.
@@ -565,7 +987,7 @@ fn radius_search(input: &RadiusInput, center: Coord, radius: f64) -> Result<Radi
 
 /// A radius search made on a thread of its own, with what it read.
 struct RadiusAhead {
-    input: RadiusInput,
+    input: SelectInput,
     found: Result<RadiusFound, String>,
 }
 
@@ -574,7 +996,7 @@ struct RadiusAhead {
 fn radius_ahead(s: &mut Session, p: &Value) -> Option<super::reads::ReadWork> {
     area_mode(p).ok()?;
     let (center, radius) = radius_request(s, p).ok()?;
-    let input = RadiusInput::of(s);
+    let input = SelectInput::selectable(s);
     Some(super::reads::ahead("Select by Radius", "select.byRadius".into(), move || {
         let found = radius_search(&input, center, radius);
         RadiusAhead { input, found }
@@ -589,7 +1011,7 @@ fn by_radius(s: &mut Session, p: &Value) -> CmdResult {
     let m = area_mode(p)?;
     let (center, radius) = radius_request(s, p)?;
     let ahead = super::reads::take::<RadiusAhead>(s, "select.byRadius");
-    let now = RadiusInput::of(s);
+    let now = SelectInput::selectable(s);
     let found = match ahead {
         Some(a) if a.input.same(&now) => a.found?,
         Some(_) => return Err("the layers or the map changed while Select by Radius searched: select again".into()),
@@ -1583,6 +2005,263 @@ mod tests {
             assert!(read_land(&mut s, read.run(&Control::stoppable()).unwrap()).is_err(), "{p}");
         }
         assert_eq!(selected(&s, id), kept);
+    }
+
+    /// A layer with a definition query, display filter and time window, plus a second layer holding
+    /// an unrelated selection so `new` vs `add`/`remove`/`subset` can be told apart.
+    fn filtered_fixture(rows: usize) -> (Session, u32, u32) {
+        let mut s = Session::new(Project::default());
+        let mut ds =
+            Dataset::new("Items", GeometryType::Point, vec![Field::new("n", FieldType::Integer), Field::new("date", FieldType::Text)]);
+        for i in 0..rows {
+            let day = (i % 5) + 1;
+            ds.push(
+                Some(Geometry::Point(Coord::new(i as f64 * 0.001, 0.0))),
+                vec![DataValue::Int(i as i64), DataValue::Text(format!("2025-01-0{day}T00:00:00Z"))],
+            );
+        }
+        let id = s.map_mut().add_dataset(ds);
+        let mut other_ds = Dataset::new("Other", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        other_ds.push(Some(Geometry::Point(Coord::new(9.0, 9.0))), vec![DataValue::Int(1)]);
+        let other = s.map_mut().add_dataset(other_ds);
+        let scale = s.scale();
+        let l = s.map_mut().layer_mut(id).unwrap();
+        // Definition query hides multiples of 7; time window keeps days 1..=3; display filter keeps n % 2 = 0.
+        l.definition_query = Some("n % 7 <> 0".into());
+        let start = rustgis_map::time::instants(&l.dataset, "date")[0].unwrap();
+        let end = rustgis_map::time::instants(&l.dataset, "date")[3].unwrap();
+        let mut binding = rustgis_map::time::TimeBinding::new("date");
+        binding.window = Some((start, end));
+        l.time = Some(binding);
+        l.display_filters = vec![rustgis_map::effects::DisplayFilter {
+            name: "Even".into(),
+            min_scale: Some(scale * 2.0),
+            max_scale: Some(scale * 0.5),
+            where_: "n % 2 = 0".into(),
+        }];
+        s.active_layer = Some(id);
+        (s, id, other)
+    }
+
+    fn run_prepared(s: &mut Session, command: &str, p: &Value) -> (Value, Vec<String>) {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+        let mark = s.notice_mark();
+        let read = read_ahead(s, command, p).unwrap();
+        assert!(read.reads(), "{command} should prepare background work");
+        let done = read.run(&Control::stoppable()).unwrap();
+        let out = read_land(s, done).unwrap();
+        let notices = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        (out, notices)
+    }
+
+    fn run_inline(s: &mut Session, command: &str, p: &Value) -> (Value, Vec<String>) {
+        let mark = s.notice_mark();
+        let out = s.run(command, p).unwrap();
+        let notices = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        (out, notices)
+    }
+
+    /// Prepared and inline give the same selection, result JSON and notices for `select.all`,
+    /// `select.switch` and every mode of `select.byAttributes` under a definition query, display
+    /// filter and time window, including hidden matches.
+    #[test]
+    fn filtered_selection_prepared_matches_inline_across_commands_and_modes() {
+        let cases: Vec<(&str, Value, Vec<usize>)> = vec![
+            ("select.all", json!({}), vec![0, 5]),
+            ("select.switch", json!({}), vec![0, 2, 12]),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "new"}), vec![0, 2]),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "add"}), vec![0, 1, 14]),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "remove"}), vec![0, 2, 12, 14]),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "subset"}), vec![0, 2, 12, 14]),
+        ];
+        for (command, params, seed) in cases {
+            let (mut a, id, other) = filtered_fixture(30);
+            let (mut b, _, _) = filtered_fixture(30);
+            for s in [&mut a, &mut b] {
+                s.map_mut().layer_mut(id).unwrap().selection = seed.clone();
+                s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+            }
+            let (out_inline, notices_inline) = run_inline(&mut a, command, &params);
+            let (out_prep, notices_prep) = run_prepared(&mut b, command, &params);
+            assert_eq!(out_prep, out_inline, "{command} {params}: result JSON");
+            assert_eq!(notices_prep, notices_inline, "{command} {params}: notices");
+            assert_eq!(selected(&b, id), selected(&a, id), "{command} {params}: layer selection");
+            assert_eq!(selected(&b, other), selected(&a, other), "{command} {params}: other layer selection");
+        }
+    }
+
+    /// Cancelling while evaluating a definition query, display filter or where clause stops the
+    /// background selection and leaves the selection and project untouched.
+    #[test]
+    fn filtered_selection_cancel_leaves_selection_and_project_unchanged() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+        let commands =
+            [("select.all", json!({})), ("select.switch", json!({})), ("select.byAttributes", json!({"where": "n >= 10", "mode": "add"}))];
+        for (command, params) in commands {
+            let (mut s, id, _) = filtered_fixture(600);
+            s.map_mut().layer_mut(id).unwrap().selection = vec![1, 3];
+            let before = serde_json::to_value(&s.project).unwrap();
+            // First-check cancel and mid-loop cancel (past row 256).
+            for control in [Control::cancelled_once_started(), Control::cancelled_at_look(3)] {
+                let read = read_ahead(&mut s, command, &params).unwrap();
+                assert!(read.reads(), "{command} should prepare background work");
+                let cancelled = read.run(&control).and_then(|done| read_land(&mut s, done));
+                assert!(cancelled.as_ref().is_err_and(|e| e.contains("cancelled")), "{command}: {cancelled:?}");
+                assert!(control.looked() > 0, "{command} never looked at Cancel");
+                assert_eq!(selected(&s, id), [1, 3], "{command} changed selection on Cancel");
+                assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{command} changed project on Cancel");
+            }
+        }
+    }
+
+    /// Editing the layer, changing its filter/query/time/scale, or changing a selection the mode
+    /// depends on between preparing and landing refuses the stale result without changing selection.
+    #[test]
+    fn filtered_selection_refuses_stale_snapshot_when_layer_or_filter_changes() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+        for (command, params) in [
+            ("select.all", json!({})),
+            ("select.switch", json!({})),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "new"})),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "add"})),
+        ] {
+            // 1. Layer edited (feature added) while prepared.
+            let (mut s, id, _) = filtered_fixture(20);
+            s.map_mut().layer_mut(id).unwrap().selection = vec![5];
+            let done = read_ahead(&mut s, command, &params).unwrap().run(&Control::stoppable()).unwrap();
+            s.run("edit.addFeature", &json!({"layer": id, "geometry": {"type": "Point", "coordinates": [1.0, 1.0]}})).unwrap();
+            let kept = selected(&s, id);
+            assert!(read_land(&mut s, done).is_err(), "{command}: edited layer should refuse stale result");
+            assert_eq!(selected(&s, id), kept, "{command}: stale selection landed after edit");
+
+            // 2. Display filter changed while prepared.
+            let (mut s, id, _) = filtered_fixture(20);
+            s.map_mut().layer_mut(id).unwrap().selection = vec![5];
+            let done = read_ahead(&mut s, command, &params).unwrap().run(&Control::stoppable()).unwrap();
+            s.map_mut().layer_mut(id).unwrap().display_filters[0].where_ = "n % 2 = 1".into();
+            assert!(read_land(&mut s, done).is_err(), "{command}: changed filter should refuse stale result");
+            assert_eq!(selected(&s, id), [5], "{command}: stale selection landed after filter change");
+
+            // 3. Scale changed past the display filter's scale bound while prepared.
+            let (mut s, id, _) = filtered_fixture(20);
+            s.map_mut().layer_mut(id).unwrap().selection = vec![5];
+            let done = read_ahead(&mut s, command, &params).unwrap().run(&Control::stoppable()).unwrap();
+            s.map_mut().camera.res *= 10.0;
+            assert!(read_land(&mut s, done).is_err(), "{command}: changed scale across filter should refuse stale result");
+            assert_eq!(selected(&s, id), [5], "{command}: stale selection landed after scale change");
+        }
+
+        // 4. Direct selection mutation between preparing and landing: refused where the mode depends on it.
+        for (command, params, depends) in [
+            ("select.all", json!({}), false),
+            ("select.switch", json!({}), true),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "new"}), false),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "add"}), true),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "remove"}), true),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "subset"}), true),
+        ] {
+            let (mut s, id, _) = filtered_fixture(20);
+            s.map_mut().layer_mut(id).unwrap().selection = vec![2];
+            let done = read_ahead(&mut s, command, &params).unwrap().run(&Control::stoppable()).unwrap();
+            s.map_mut().layer_mut(id).unwrap().selection = vec![6];
+            let landed = read_land(&mut s, done);
+            if depends {
+                assert!(landed.is_err(), "{command} {params}: changed selection should refuse stale result");
+                assert_eq!(selected(&s, id), [6], "{command} {params}: stale selection landed");
+            } else {
+                assert!(landed.is_ok(), "{command} {params}: independent mode should still land: {landed:?}");
+            }
+        }
+
+        // 5. Concurrent Clear Selection or selecting another layer advances selection_intent:
+        // refused for all three commands and every mode so a pending selection never overwrites
+        // a newer user selection action.
+        for (command, params) in [
+            ("select.all", json!({})),
+            ("select.switch", json!({})),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "new"})),
+            ("select.byAttributes", json!({"where": "n < 20", "mode": "add"})),
+        ] {
+            let (mut s, id, _) = filtered_fixture(20);
+            s.map_mut().layer_mut(id).unwrap().selection = vec![2];
+            let done = read_ahead(&mut s, command, &params).unwrap().run(&Control::stoppable()).unwrap();
+            s.run("select.clear", &json!({})).unwrap();
+            assert!(read_land(&mut s, done).is_err(), "{command} {params}: Clear Selection should refuse pending result");
+            assert!(selected(&s, id).is_empty(), "{command} {params}: pending result restored cleared selection");
+
+            let (mut s, _id, other) = filtered_fixture(20);
+            let done = read_ahead(&mut s, command, &params).unwrap().run(&Control::stoppable()).unwrap();
+            s.run("select.rows", &json!({"layer": other, "rows": [0]})).unwrap();
+            assert!(read_land(&mut s, done).is_err(), "{command} {params}: newer selection on another layer should refuse pending result");
+            assert_eq!(selected(&s, other), [0], "{command} {params}: pending result erased other layer's selection");
+        }
+    }
+
+    /// An unfiltered `select.all` or `select.switch` stays inline (prepares no background read);
+    /// a display filter outside the current scale, a blank query or an off time slider do not
+    /// trigger background work either.
+    #[test]
+    fn unfiltered_select_all_and_switch_stay_inline() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+        let (mut s, id) = numbered();
+        s.active_layer = Some(id);
+        let scale = s.scale();
+        // Blank definition query, off time slider and out-of-scale display filter leave the layer unfiltered.
+        let l = s.map_mut().layer_mut(id).unwrap();
+        l.definition_query = Some("   ".into());
+        l.time = Some(rustgis_map::time::TimeBinding::new("date"));
+        l.display_filters = vec![rustgis_map::effects::DisplayFilter {
+            name: "Out of scale".into(),
+            min_scale: Some(scale * 0.1),
+            max_scale: None,
+            where_: "n = 1".into(),
+        }];
+        for command in ["select.all", "select.switch"] {
+            assert!(!reads_ahead(&s, command, &json!({})), "unfiltered {command} should not route to readjob");
+            let read = read_ahead(&mut s, command, &json!({})).unwrap();
+            assert!(!read.reads(), "unfiltered {command} should stay inline");
+            let done = read.run(&Control::stoppable()).unwrap();
+            read_land(&mut s, done).unwrap();
+        }
+        assert!(selected(&s, id).is_empty(), "all then switch leaves nothing selected");
+
+        // Invalid SQL or standalone table in `select.byAttributes` prepares no background work.
+        let bad = json!({"where": "missing > 1"});
+        assert!(!reads_ahead(&s, "select.byAttributes", &bad), "invalid SQL should stay inline");
+        let invalid = read_ahead(&mut s, "select.byAttributes", &bad).unwrap();
+        assert!(!invalid.reads(), "invalid SQL should not prepare background work");
+        assert!(read_land(&mut s, invalid.run(&Control::stoppable()).unwrap()).is_err());
+
+        let mut tbl = Dataset::new("stats", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+        tbl.push(None, vec![DataValue::Int(1)]);
+        s.project.add_table(tbl);
+        let tbl_p = json!({"table": "stats", "where": "n = 1"});
+        assert!(!reads_ahead(&s, "select.byAttributes", &tbl_p), "standalone table should stay inline");
+        let table_read = read_ahead(&mut s, "select.byAttributes", &tbl_p).unwrap();
+        assert!(!table_read.reads(), "standalone table stays inline");
+        assert_eq!(read_land(&mut s, table_read.run(&Control::stoppable()).unwrap()).unwrap(), json!({"selected": 1, "matched": 1}));
+
+        // `$area` on a polygon layer with an ambiguous ring still routes to the worker (preflight
+        // skips the area scan on the window thread) and the worker reports the ambiguous-area error.
+        let mut poly_ds = Dataset::new("Polys", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+        let eq = Geometry::Polygon(vec![vec![vec![
+            Coord::new(-180.0, 0.0),
+            Coord::new(-60.0, 0.0),
+            Coord::new(60.0, 0.0),
+            Coord::new(180.0, 0.0),
+        ]]]);
+        poly_ds.push(Some(eq), vec![DataValue::Int(1)]);
+        let poly_id = s.map_mut().add_dataset(poly_ds);
+        let area_p = json!({"layer": poly_id, "where": "$area > 0"});
+        assert!(reads_ahead(&s, "select.byAttributes", &area_p), "$area should prepare background work");
+        let area_read = read_ahead(&mut s, "select.byAttributes", &area_p).unwrap();
+        assert!(area_read.reads(), "$area validation runs off the window thread");
+        let err = read_land(&mut s, area_read.run(&Control::stoppable()).unwrap()).unwrap_err();
+        assert!(err.contains("ambiguous"), "worker should still report ambiguous area: {err}");
     }
 
     #[test]

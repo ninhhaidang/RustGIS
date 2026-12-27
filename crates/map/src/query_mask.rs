@@ -97,8 +97,15 @@ impl Cache {
     }
 
     /// The rows `query` keeps of `ds` in `env`, as `find` compiles and evaluates them, run again
-    /// only when something they are found from has changed since they were last found.
-    pub(super) fn keeps(&self, query: &str, ds: &Dataset, env: &Env, find: impl FnOnce() -> Option<Arc<[bool]>>) -> Option<Arc<[bool]>> {
+    /// only when something they are found from has changed since they were last found. Propagates
+    /// an error (such as Cancel) from `find` without clearing or replacing any cached mask.
+    pub(super) fn try_keeps<E>(
+        &self,
+        query: &str,
+        ds: &Dataset,
+        env: &Env,
+        find: impl FnOnce() -> Result<Option<Arc<[bool]>>, E>,
+    ) -> Result<Option<Arc<[bool]>>, E> {
         // Read before evaluation so a datum grid arriving mid-run forces a miss on the next call.
         let grids = rustgis_data::raster::crs::grid_generation();
         let rows = ds.features.allocation_key();
@@ -114,17 +121,17 @@ impl Cache {
                 if pos > 0 && pos < entries.len() {
                     entries.swap(0, pos);
                 }
-                return Some(keeps);
+                return Ok(Some(keeps));
             }
         }
         #[cfg(test)]
         RUNS.with(|r| r.set(r.get() + 1));
         // Compiled and run without the lock, which a copy of the layer drawing on another thread
         // may want.
-        let (keeps, converted) = rustgis_data::raster::crs::converted_during(find);
-        let Some(keeps) = keeps else {
+        let (result, converted) = rustgis_data::raster::crs::converted_during(find);
+        let Some(keeps) = result? else {
             self.clear();
-            return None;
+            return Ok(None);
         };
         let found = Found {
             rows: rows.clone(),
@@ -157,7 +164,7 @@ impl Cache {
             entries.insert(0, found);
         }
         self.0.populated.store(true, Ordering::Release);
-        Some(keeps)
+        Ok(Some(keeps))
     }
 
     #[cfg(test)]

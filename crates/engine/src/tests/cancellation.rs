@@ -721,6 +721,24 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     read(&s, "layer.sizeBy", &json!({"layer": "Cities", "field": "pop_max"}));
     // Selecting by radius measures the drawn features of every selectable layer on that queue too.
     read(&s, "select.byRadius", &json!({"lon": 10.0, "lat": 45.0, "radius": 100_000}));
+    // Attribute selection and filtered Select All / Switch Selection evaluate queries and display
+    // filters off the window thread too (#5847).
+    {
+        let mut filtered = Session::new(s.project.clone());
+        let id = filtered.map().layer_by_name("Cities").unwrap().id;
+        let l = filtered.map_mut().layer_mut(id).unwrap();
+        l.definition_query = Some("pop_max >= 0".into());
+        l.display_filters = vec![rustgis_map::effects::DisplayFilter {
+            name: "Populous".into(),
+            min_scale: None,
+            max_scale: None,
+            where_: "pop_max >= 0".into(),
+        }];
+        l.selection = vec![0];
+        read(&filtered, "select.all", &json!({"layer": "Cities"}));
+        read(&filtered, "select.switch", &json!({"layer": "Cities"}));
+        read(&filtered, "select.byAttributes", &json!({"layer": "Cities", "where": "pop_max >= 0", "mode": "add"}));
+    }
     // A QGIS style's raster image marker: the image is read on that queue, Cancel looked at before it
     // (the style file's one read and its XML's one parse don't look; #2620).
     image::RgbImage::from_pixel(4, 4, image::Rgb([200, 30, 30])).save(out("pin.png")).unwrap();

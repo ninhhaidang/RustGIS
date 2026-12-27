@@ -2632,6 +2632,22 @@ impl Dataset {
         tally.message()
     }
 
+    /// Like [`Self::ambiguous_area_message`] over every feature geometry of the dataset, stopping
+    /// on Cancel ([`progress::check`]) before scanning and every [`query::CHECK_ROWS`] rows.
+    pub fn ambiguous_area_message_checked(&self) -> Result<Option<String>> {
+        progress::check()?;
+        let mut tally = AreaAmbiguity::for_dataset(self);
+        for (i, f) in self.features.rows().enumerate() {
+            if i > 0 && i.is_multiple_of(query::CHECK_ROWS) {
+                progress::check()?;
+            }
+            if let Some(g) = f.geometry() {
+                tally.add(g);
+            }
+        }
+        Ok(tally.message())
+    }
+
     /// The dataset in longitude/latitude, the space most analysis tools work in: borrowed while its
     /// coordinates are longitude/latitude ([`Dataset::coord_crs`]); otherwise a copy with every
     /// geometry converted, missing coordinates kept. Refused, naming the first feature that can't
