@@ -409,24 +409,28 @@ pub fn map_png(s: &mut Session, width: Option<f64>, height: Option<f64>, dpi: Op
     if sized || s.live_view { keeping_label_lock(s, draw) } else { draw(s) }
 }
 
-/// Runs `draw`, which draws the live map without changing its label lock, leaving the lock as it
-/// was, taken or not, whether `draw` succeeds, fails or unwinds (#5115).
+/// Runs `draw`, which draws live maps without changing their label locks, leaving every map's lock
+/// as it was, taken or not, whether `draw` succeeds, fails or unwinds (#5115). Every map, as a
+/// layout's or a presentation's frames can show any (#6002). `draw` adds and removes none.
 pub(super) fn keeping_label_lock<T>(s: &mut Session, draw: impl FnOnce(&mut Session) -> T) -> T {
+    type Held = (
+        Option<Vec<(rustgis_map::LabelKey, rustgis_map::LockedPlace)>>,
+        std::collections::HashMap<rustgis_map::LabelKey, rustgis_geom::Coord>,
+    );
     struct Restore<'a> {
         session: &'a mut Session,
-        lock: Option<Vec<(rustgis_map::LabelKey, rustgis_map::LockedPlace)>>,
-        anchors: std::collections::HashMap<rustgis_map::LabelKey, rustgis_geom::Coord>,
+        held: Vec<Held>,
     }
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            let map = self.session.map_mut();
-            map.label_lock = std::mem::take(&mut self.lock);
-            map.label_lock_line_anchors = std::mem::take(&mut self.anchors);
+            for (map, (lock, anchors)) in self.session.project.maps.iter_mut().zip(std::mem::take(&mut self.held)) {
+                map.label_lock = lock;
+                map.label_lock_line_anchors = anchors;
+            }
         }
     }
-    let lock = s.map().label_lock.clone();
-    let anchors = s.map().label_lock_line_anchors.clone();
-    let guard = Restore { session: s, lock, anchors };
+    let held = s.project.maps.iter().map(|m| (m.label_lock.clone(), m.label_lock_line_anchors.clone())).collect();
+    let guard = Restore { session: s, held };
     draw(guard.session)
 }
 

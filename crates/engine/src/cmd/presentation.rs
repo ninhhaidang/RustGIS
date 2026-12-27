@@ -549,7 +549,10 @@ fn export_within(s: &mut Session, i: usize, format: &str, dpi: f64, out: super::
     let before = revision(s);
     // The frames whose credits the pages cut off, each named by its page ([`page_credited`]).
     let mut credits = Vec::new();
-    let result = super::share::saying_shadows(s, "The presentation", |s| export_bytes_inner(s, i, format, dpi, out, &mut credits));
+    // The pages' frames draw the live maps: none takes a label lock from a picture of a page (#6002).
+    let result = super::share::keeping_label_lock(s, |s| {
+        super::share::saying_shadows(s, "The presentation", |s| export_bytes_inner(s, i, format, dpi, out, &mut credits))
+    });
     let (bytes, pages) = before.finish_revision(revision(s), Some(result), "could not draw the presentation")??;
     if let Some(note) = rustgis_render::layout::credit_notice(&credits, true) {
         s.warn(format!("The presentation: {note}"));
