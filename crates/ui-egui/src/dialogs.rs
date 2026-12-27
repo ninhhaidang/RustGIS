@@ -1454,6 +1454,9 @@ fn closed(app: &mut RustGisApp, which: &str) {
     // And so is a count still on its way (dropping it stops the worker).
     app.dialogs.matching = Default::default();
     app.dialogs.calculation = Default::default();
+    // The forms their own modules keep, as their Cancel drops them (a listing on its way with it).
+    app.dialogs.geometry = None;
+    app.dialogs.repair = None;
     if which == "addDatabase" {
         app.dialogs.b.clear();
     }
@@ -1555,7 +1558,7 @@ fn save_project(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 /// Whether Escape cancels the dialog `which` as its Cancel does (`chrome::shortcuts`). The ones
 /// drawn by their own modules in [`show`] handle their own keys, or none.
 pub(crate) fn escape_cancels(which: &str) -> bool {
-    !matches!(which, "calculateGeometry" | "reloadData" | "publicationWizard" | "repairSource" | "offlineConflicts")
+    !matches!(which, "reloadData" | "publicationWizard" | "offlineConflicts")
 }
 
 /// The dialogs that rename something.

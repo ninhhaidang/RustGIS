@@ -1270,7 +1270,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
             // An expression box's suggestion list or signature takes it first.
             Some(id) => {
                 !crate::exprcomplete::owns_escape(ctx, id)
-                    && ctx.read_response(id).is_some_and(|r| r.layer_id.id == egui::Id::unique(("dialog", which)))
+                    && ctx.read_response(id).is_some_and(|r| r.layer_id.id == crate::dialogs::window_layer(which).id)
             }
             None => {
                 app.map.sketch_len() == 0
@@ -4236,6 +4236,46 @@ mod tests {
         h.key_press(Key::Escape);
         h.run_steps(2);
         assert_eq!(h.state().dialogs.open, Some("goToXY"), "the search box's Escape");
+    }
+
+    /// The dialogs with windows of their own cancel on Escape too, from a control of theirs or with
+    /// nothing focused.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn escape_cancels_calculate_geometry_and_repair_data_source() {
+        use egui_kittest::kittest::Queryable;
+        for which in ["calculateGeometry", "repairSource"] {
+            for on_button in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("p.geojson");
+                std::fs::write(&path, r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}]}"#).unwrap();
+                let mut app = RustGisApp::with_sample();
+                let layer = app.run("layer.addData", json!({"path": path, "stream": true})).unwrap()["layer"].clone();
+                app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+                app.run("tool.set", json!({"tool": "select"})).unwrap();
+                let select = app.session.tool;
+                let mut h = whole_app(app);
+                h.state_mut().run("ui.dialog", json!({"name": which, "layer": layer})).unwrap();
+                h.run_steps(4);
+                h.ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                h.run_steps(2);
+                if on_button {
+                    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").focus();
+                    h.run_steps(2);
+                }
+                assert_eq!(h.state().dialogs.open, Some(which));
+                h.key_press(Key::Escape);
+                h.run_steps(2);
+                assert_eq!(h.state().dialogs.open, None, "{which}, on the button {on_button}: Escape cancels");
+                let kept = (h.state().dialogs.geometry.is_some(), h.state().dialogs.repair.is_some());
+                assert_eq!(kept, (false, false), "{which}, on the button {on_button}: the form is dropped");
+                assert_eq!(h.state().session.tool, select, "{which}, on the button {on_button}: the same Escape changed the tool");
+            }
+        }
     }
 
     /// An expression box's suggestions and signature, and a frame being drawn on a layout, take
