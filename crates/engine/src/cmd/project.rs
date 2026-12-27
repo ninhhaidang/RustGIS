@@ -1901,7 +1901,7 @@ pub(crate) fn take_first_layer_system(s: &mut Session, FirstLayerWatch { opened,
                 };
                 format!("{maps}new maps are drawn in it and new layers held in it")
             }
-            Err(why) => format!("new layers are held in it, and maps stay in Web Mercator: {why}"),
+            Err(why) => format!("new layers are held in it, and maps keep their projections: {why}"),
         };
         for (map, tiles) in removed_tiles {
             super::navigate::say_tiles_removed(s, &map, tiles);

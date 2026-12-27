@@ -839,6 +839,26 @@ fn a_layer_made_from_another_the_project_system_cant_hold_stays_in_longitude_lat
     assert!(!out.iter().any(|m| m.contains("kept in")), "{out:?}");
 }
 
+/// A first layer in a system in degrees changes no map, so the notice doesn't say they are in Web
+/// Mercator: one may be in a projection of its own (#5183).
+#[test]
+fn a_first_layer_in_degrees_says_maps_keep_their_projections() {
+    let mut s = Session::new(Project::default());
+    s.run("map.projection", &json!({"type": "robinson"})).unwrap();
+    s.run("project.coordinateSystem", &json!({"fromFirstLayer": true})).unwrap();
+    let spec = *s.registry.get("layer.addData").unwrap();
+    let watch = crate::cmd::project::first_layer_watch(&s, &spec);
+    let mut wells = rustgis_data::Dataset::new("wells", rustgis_data::GeometryType::Point, Vec::new());
+    wells.crs = Some(Crs::Epsg(4267));
+    let mark = s.notice_mark();
+    crate::cmd::layer::add_dataset(&mut s, wells);
+    crate::cmd::project::take_first_layer_system(&mut s, &watch.unwrap());
+    assert_eq!(s.map().projection.code(), "robinson");
+    let said: Vec<_> =
+        s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.starts_with("The project's coordinate system")).collect();
+    assert!(matches!(said.as_slice(), [t] if t.contains("maps keep their projections") && !t.contains("Web Mercator")), "{said:?}");
+}
+
 /// A raster of 2 × 2 pixels around Bern, in UTM zone 32 north.
 #[cfg(not(target_arch = "wasm32"))]
 fn utm_raster() -> rustgis_data::raster::Raster {
