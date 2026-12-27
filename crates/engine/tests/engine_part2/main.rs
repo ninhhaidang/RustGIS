@@ -13887,10 +13887,12 @@ fn files_read_on_the_calling_thread_stay_within_the_floor() {
             s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap_err()
         });
         // Past the floor, 256 MiB, a KML is read from its file, so this one is refused for never
-        // closing; a GeoJSON document that isn't a FeatureCollection is refused at the floor, with
-        // the hint for a CityJSON model named .json.
+        // closing, or first for its one run of text where a computer's whole-read budget is smaller
+        // than the file; a GeoJSON document that isn't a FeatureCollection is refused at the floor,
+        // with the hint for a CityJSON model named .json.
         if name.ends_with(".kml") {
-            assert!(e.ends_with("the document ends before its elements close"), "{name}: {e}");
+            let past_budget = e.contains("larger than the") && e.contains("the whole-read budget leaves for it");
+            assert!(e.ends_with("the document ends before its elements close") || past_budget, "{name}: {e}");
         } else {
             assert!(e.contains("at most 256 MiB; it is 257 MiB") && e.contains(".city.json"), "{name}: {e}");
         }
