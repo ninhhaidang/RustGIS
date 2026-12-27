@@ -2,6 +2,9 @@
 //! the options its element takes elsewhere.
 
 use super::*;
+use rustgis_data::raster::Crs;
+use rustgis_data::raster::wkt::utm_of_code;
+use rustgis_map::layout::PT_PER_MM;
 
 /// A north arrow's: when it is drawn, and its look as `layout.update` takes it.
 const NORTH_ARROW_KEYS: &[&str] = &["show", "style", "fill", "outline"];
@@ -50,6 +53,116 @@ pub(super) fn publication_grid(p: &Value, default: Grid) -> Result<Option<Grid>,
         }
         Ok(grid)
     })
+}
+
+/// What a publication's reference says of its measured grid (#4530).
+#[derive(Clone, PartialEq)]
+pub(super) struct MeasuredSaid {
+    /// What the line calls it, with its system when that isn't the map's.
+    pub(super) name: String,
+    /// What `{grid}` reads: its step, and its step across when one is given.
+    pub(super) step: String,
+}
+
+/// A measured grid as a frame draws it.
+pub(super) struct MeasuredDrawn {
+    crs: Crs,
+    /// Text that names its system and reads back as it: the answer's `"crs"`.
+    code: String,
+    /// It is the map's own system, taken from the map.
+    own: bool,
+    pub(super) step: f64,
+    /// The step between northings, when the grid is given one of its own.
+    step_y: Option<f64>,
+}
+
+/// What the measured grid `g` draws on a frame `fw` × `fh` mm of `map`, centred on `center` at
+/// `scale`: the steps the renderer picks or widens to. `None` for a graticule, or where no grid is
+/// drawn.
+pub(super) fn measured_drawn(map: &Map, g: Option<&Grid>, center: Coord, scale: f64, (fw, fh): (f64, f64)) -> Option<MeasuredDrawn> {
+    let g = g.filter(|g| g.kind == GridKind::Measured)?;
+    let camera = rustgis_map::layout::frame_camera(map, center, scale, 0.0, 0.0);
+    let view = crate::render::View { width: fw * PT_PER_MM, height: fh * PT_PER_MM, pixels_per_point: 1.0, camera, sky: false };
+    let (crs, step, step_y) = crate::render::layout::measured_drawn(map, &view, g)?;
+    // The map's own system is held as its definition: named by the map's code.
+    let own = g.crs.is_none() && crs.epsg() == 0;
+    let code = if own {
+        map.projection.code()
+    } else if let Some(d) = crs.custom_def() {
+        // Catalog ESRI systems keep their identifier (preserving their catalog WKT on re-parse),
+        // custom systems whose PROJ string diverges from their WKT keep the WKT, and plain PROJ
+        // definitions keep their PROJ string.
+        if d.label.starts_with("ESRI:") && Crs::parse(&d.label).ok() == Some(crs) {
+            d.label.clone()
+        } else if d.wkt_needed() {
+            d.wkt.clone().unwrap_or_else(|| d.proj4.clone())
+        } else {
+            d.proj4.clone()
+        }
+    } else {
+        crs.code()
+    };
+    let step_y = g.step_y.filter(|_| !g.mgrs).map(|_| step_y);
+    Some(MeasuredDrawn { crs, code, own, step, step_y })
+}
+
+impl MeasuredDrawn {
+    /// What the reference says of it, in `language`.
+    pub(super) fn said(&self, map: &Map, g: &Grid, language: SheetLanguage, comma: bool) -> MeasuredSaid {
+        let epsg = if self.crs.epsg() > 0 {
+            self.crs.epsg()
+        } else if self.own {
+            map.own_system().map_or(0, Crs::epsg)
+        } else {
+            0
+        };
+        let utm = utm_of_code(u32::from(epsg)).is_some()
+            || self.crs.custom_def().is_some_and(|d| d.proj4.split_whitespace().any(|t| t == "+proj=utm"));
+        let mut name = match (g.mgrs, utm) {
+            (true, _) => language.mgrs_grid,
+            (false, true) => language.utm_grid,
+            (false, false) => language.grid,
+        }
+        .to_string();
+        // The line's datum is the map's, so a grid in another system names its own, whether it was
+        // given or picked for the frame (a UTM zone on a Web Mercator map, MGRS's WGS 84 zone). By its
+        // label: a typed definition is too long for a sheet.
+        if !self.own && map.own_system() != Some(self.crs) && self.code != map.projection.code() {
+            name = format!("{name} ({})", self.crs.label());
+        }
+        let unit = self.crs.metres_per_unit();
+        let length = |v: f64| length_text(v, unit, language.units, comma);
+        let step = self.step_y.map_or_else(|| length(self.step), |y| format!("{} × {}", length(self.step), length(y)));
+        MeasuredSaid { name, step }
+    }
+
+    /// The answer's `"grid"`.
+    pub(super) fn answer(&self) -> Value {
+        let mut answer = serde_json::Map::new();
+        answer.insert("type".into(), json!(GridKind::Measured.code()));
+        answer.insert("crs".into(), json!(self.code));
+        answer.insert("step".into(), json!(self.step));
+        if let Some(y) = self.step_y {
+            answer.insert("stepY".into(), json!(y));
+        }
+        Value::Object(answer)
+    }
+}
+
+/// A measured grid's step as the reference prints it: `500 m`, `2,5 km` or `5000 ft`.
+fn length_text(v: f64, metres_per_unit: f64, units: &str, comma: bool) -> String {
+    let number = |v: f64| {
+        let text = ((v * 1000.0).round() / 1000.0).to_string();
+        if comma { text.replace('.', ",") } else { text }
+    };
+    if (metres_per_unit - 1.0).abs() < 1e-9 {
+        if v >= 1000.0 { format!("{} km", number(v / 1000.0)) } else { format!("{} m", number(v)) }
+    } else if (metres_per_unit - 0.3048).abs() < 1e-5 {
+        // (Feet, international or US survey.)
+        format!("{} ft", number(v))
+    } else {
+        format!("{} {units}", number(v))
+    }
 }
 
 /// The scale bar, its text `text_pt` points unless `"scaleBar"` says otherwise, or none. Its

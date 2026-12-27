@@ -244,7 +244,13 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     read is refused. `"grid"` takes a frame grid's options (`{"step": 5}`,
     `{"type": "measured"}`, `{"edges": ["bottom"]}`; a graticule takes no `crs`, `short` or `mgrs`,
     and a measured grid no `format` or `hemisphere`); the strips inside the frame follow its
-    labels, edges and `labelSize`, and without a graticule the default reference text names none
+    labels, edges and `labelSize`. A measured grid given no `step` keeps the round one the frame
+    draws (one past the widest a grid stores, 10,000,000 units, is picked again when drawn). The
+    reference text names the step drawn ("UTM grid: 1 km", or "Grid: 1 km" in another system),
+    which for a `step` too fine for the frame is the wider one drawn instead, and a system other
+    than the map's with it ("UTM grid (EPSG:32723): 1 km"); the answer's `grid` gives its `type`,
+    `crs` and `step` (and `stepY`, when given). Without a grid drawn (none asked, or a local
+    engineering drawing's measured grid) the reference names none
     (a `{grid}` you type reads `—`). `"scaleBar"` takes a scale bar's options
     (`{"units": "miles", "style": "line"}`), its box growing with a larger `textSize`. A `textSize` or `labelSize` you give is in points
     as written: unlike the defaults, it isn't scaled with the sheet.
@@ -291,7 +297,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     font (the title and headings bold, as drawn) and wrapped to their box, so none runs past it,
     and each box grows to hold them. `{projection}`, `{datum}` and
     `{grid}` are filled from the map when the layout is made. `{date}` and the other dynamic text
-    tokens stay live. The reference defaults to the projection, datum and graticule (the
+    tokens stay live. The reference defaults to the projection, datum and grid (the
     projection and datum alone with `"grid": "none"`), and the authorship to
     "Made with RustGIS · {date}" (`"author": ""` leaves it out). `headings` renames the two columns.
   - **The locator** (at the frame's top left unless the data is there): `"locator": "globe"` (a

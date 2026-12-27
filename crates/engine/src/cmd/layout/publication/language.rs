@@ -17,6 +17,14 @@ pub struct SheetLanguage {
     pub projection: &'static str,
     pub datum: &'static str,
     pub datum_graticule: &'static str,
+    /// What the reference line calls a measured grid: in a UTM zone, with MGRS labels, or in
+    /// another system.
+    pub utm_grid: &'static str,
+    pub mgrs_grid: &'static str,
+    pub grid: &'static str,
+    /// What a measured grid's step is counted in when its system's unit is neither the metre nor
+    /// the foot.
+    pub units: &'static str,
     /// What a UTM zone is called before its number (`UTM zone 24S`).
     pub utm_zone: &'static str,
     /// The credit line when `"author"` isn't given.
@@ -37,6 +45,10 @@ pub const PUBLICATION_LANGUAGES: [SheetLanguage; 3] = [
         projection: "Projection: {projection}",
         datum: "Datum: {datum}",
         datum_graticule: "Datum: {datum} · Graticule: {grid}",
+        utm_grid: "UTM grid",
+        mgrs_grid: "MGRS grid",
+        grid: "Grid",
+        units: "units",
         utm_zone: "UTM zone",
         credit: "Made with RustGIS · {date}",
         comma: false,
@@ -49,6 +61,10 @@ pub const PUBLICATION_LANGUAGES: [SheetLanguage; 3] = [
         projection: "Projeção: {projection}",
         datum: "Datum: {datum}",
         datum_graticule: "Datum: {datum} · Gratícula: {grid}",
+        utm_grid: "Quadrícula UTM",
+        mgrs_grid: "Quadrícula MGRS",
+        grid: "Quadrícula",
+        units: "unidades",
         utm_zone: "UTM fuso",
         credit: "Feito com o RustGIS · {date}",
         comma: true,
@@ -61,6 +77,10 @@ pub const PUBLICATION_LANGUAGES: [SheetLanguage; 3] = [
         projection: "Proyección: {projection}",
         datum: "Datum: {datum}",
         datum_graticule: "Datum: {datum} · Retícula: {grid}",
+        utm_grid: "Cuadrícula UTM",
+        mgrs_grid: "Cuadrícula MGRS",
+        grid: "Cuadrícula",
+        units: "unidades",
         utm_zone: "UTM huso",
         credit: "Hecho con RustGIS · {date}",
         comma: true,

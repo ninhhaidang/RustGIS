@@ -85,9 +85,117 @@ fn a_publication_grid_takes_its_step_and_the_reference_says_it() {
 fn a_publication_measured_grid_picks_its_step_and_is_not_called_a_graticule() {
     let (s, r) = sheet(json!({"grid": {"type": "measured"}}));
     let g = grid(&s).unwrap();
-    assert_eq!((g.kind, g.step), (GridKind::Measured, 0.0));
+    assert_eq!((g.kind, g.step, g.crs), (GridKind::Measured, 500_000.0, None));
+    assert_eq!(r["grid"], json!({"type": "measured", "crs": "EPSG:32726", "step": 500_000.0}));
+    assert!(!texts(&s).contains("Graticule") && texts(&s).contains("UTM grid (EPSG:32726): 500 km"), "{}", texts(&s));
+}
+
+/// A sheet of 6 × 4 km in SIRGAS 2000 / UTM zone 23S, on a map drawn in it (#4530).
+fn utm_sheet(parts: Value) -> (Session, Value) {
+    let mut s = world();
+    s.run("map.projection", &json!({"type": "EPSG:31983"})).unwrap();
+    let mut p = json!({"extent": [-44.03, -19.90, -43.97, -19.86]});
+    p.as_object_mut().unwrap().extend(parts.as_object().unwrap().clone());
+    let r = publish(&mut s, p).unwrap();
+    (s, r)
+}
+
+#[test]
+fn a_publication_measured_grid_is_named_with_the_step_it_draws() {
+    // The step the frame picks for itself (not one for the narrower area), which it then keeps.
+    for profile in ["a4-portrait", "a4-landscape"] {
+        let (s, r) = utm_sheet(json!({"profile": profile, "grid": {"type": "measured"}}));
+        assert_eq!(r["grid"], json!({"type": "measured", "crs": "EPSG:31983", "step": 2000.0}));
+        assert!(texts(&s).contains("Datum: SIRGAS 2000 · UTM grid: 2 km"), "{}", texts(&s));
+        assert_eq!(grid(&s).unwrap().step, 2000.0);
+    }
+    for (language, said) in [("pt", "Quadrícula UTM: 2 km"), ("es", "Cuadrícula UTM: 2 km")] {
+        let (s, _) = utm_sheet(json!({"grid": {"type": "measured"}, "language": language}));
+        assert!(texts(&s).contains(said), "{}", texts(&s));
+    }
+    // A figure draws the reference on one line, and an MGRS grid is called one.
+    let (s, _) = utm_sheet(json!({"profile": "figure-2col", "grid": {"type": "measured", "mgrs": true}}));
+    // It is in WGS 84's zone, not the map's SIRGAS 2000, so it names its code.
+    assert!(texts(&s).contains("MGRS grid (EPSG:32723): 1 km"), "{}", texts(&s));
+}
+
+#[test]
+fn a_publication_measured_grid_step_too_fine_for_the_frame_is_named_as_drawn() {
+    for (profile, drawn, said) in [("a4-portrait", 500.0, "UTM grid: 500 m"), ("figure-2col", 200.0, "UTM grid: 200 m")] {
+        let (s, r) = utm_sheet(json!({"profile": profile, "grid": {"type": "measured", "step": 65}}));
+        assert_eq!(r["grid"]["step"], json!(drawn), "{r}");
+        assert!(texts(&s).contains(said), "{}", texts(&s));
+        // The step typed is kept.
+        assert_eq!(grid(&s).unwrap().step, 65.0);
+    }
+    // Web Mercator's metres at 60° N are half a ground metre.
+    let typed = json!({"extent": [10.0, 60.0, 10.2, 60.07], "grid": {"type": "measured", "crs": "EPSG:3857", "step": 250}});
+    let (s, r) = sheet(typed);
+    assert_eq!(r["grid"]["step"], json!(1000.0), "{r}");
+    assert!(texts(&s).contains("Datum: WGS 84 · Grid: 1 km"), "{}", texts(&s));
+}
+
+#[test]
+fn a_publication_measured_grid_says_its_steps_in_its_systems_units() {
+    let typed = json!({"reference": ["Lines every {grid}"], "grid": {"type": "measured", "step": 2500, "stepY": 500}});
+    let (s, r) = utm_sheet(typed.clone());
+    assert!(texts(&s).contains("Lines every 2.5 km × 500 m"), "{}", texts(&s));
+    assert_eq!((r["grid"]["step"].as_f64(), r["grid"]["stepY"].as_f64()), (Some(2500.0), Some(500.0)), "{r}");
+    let mut comma = typed;
+    comma["decimal"] = json!(",");
+    let (s, _) = utm_sheet(comma);
+    assert!(texts(&s).contains("Lines every 2,5 km × 500 m"), "{}", texts(&s));
+    // A grid in another system than the map's names it: the line's datum is the map's. EPSG:2264 is in feet.
+    let (s, r) = utm_sheet(json!({"grid": {"type": "measured", "crs": "EPSG:32723"}}));
+    assert!(texts(&s).contains("UTM grid (EPSG:32723): 2 km"), "{}", texts(&s));
+    assert_eq!(r["grid"]["crs"], "EPSG:32723", "{r}");
+    let (s, _) = utm_sheet(json!({"grid": {"type": "measured", "crs": "EPSG:2264", "step": 5000}}));
+    assert!(texts(&s).contains("Grid (EPSG:2264): 5000 ft"), "{}", texts(&s));
+    // Another unit is named in the sheet's language, and a typed UTM PROJ string is named a UTM grid.
+    let links = "+proj=utm +zone=23 +south +datum=WGS84 +units=link +no_defs";
+    let (s, r) = utm_sheet(json!({"language": "pt", "grid": {"type": "measured", "crs": links, "step": 5000}}));
+    assert!(texts(&s).contains("Quadrícula UTM (Custom PROJ): 5000 unidades"), "{}", texts(&s));
+    // The answer gives the typed system back, not only its "Custom PROJ" name.
+    let crs = r["grid"]["crs"].as_str().unwrap();
+    assert!(crs.starts_with("+proj=utm") && crs.contains("+units=link"), "{r}");
+    assert!(!texts(&s).contains("+proj"), "{}", texts(&s));
+    // A catalog ESRI CRS keeps its reconstructible identifier (preserving its WKT transformation),
+    // and a custom WKT whose PROJ string diverges from its WKT keeps that WKT.
+    let (s, r) = sheet(json!({"extent": [-15.1, 28.3, -14.9, 28.4], "grid": {"type": "measured", "crs": "ESRI:102144"}}));
+    assert_eq!(r["grid"]["crs"], "ESRI:102144", "{r}");
+    assert!(texts(&s).contains("UTM grid (ESRI:102144):"), "{}", texts(&s));
+    let wkt = rustgis_data::raster::crs::esri_crs(102144).unwrap().custom_def().unwrap().wkt.clone().unwrap();
+    let custom_wkt = wkt.replacen("Merchich_UTM_Zone_28N", "Custom_Merchich_UTM_28N", 1);
+    let (_, r) = sheet(json!({"extent": [-15.1, 28.3, -14.9, 28.4], "grid": {"type": "measured", "crs": custom_wkt}}));
+    let returned = r["grid"]["crs"].as_str().unwrap();
+    assert!(returned.contains("Custom_Merchich_UTM_28N") && returned.contains('['), "{r}");
+    assert!(rustgis_data::raster::Crs::parse(returned).unwrap().needs_wkt(), "{r}");
+    // A custom reference without `{grid}` still reports and stores the drawn step.
+    let (s, r) = utm_sheet(json!({"reference": ["Custom reference"], "grid": {"type": "measured"}}));
+    assert_eq!(r["grid"], json!({"type": "measured", "crs": "EPSG:31983", "step": 2000.0}));
+    assert_eq!(grid(&s).unwrap().step, 2000.0);
+    assert!(texts(&s).contains("Custom reference") && !texts(&s).contains("UTM grid"), "{}", texts(&s));
+}
+
+#[test]
+fn a_publication_measured_grid_step_too_wide_to_store_is_picked_again_when_drawn() {
+    // In millimetres, some 100 km take a step past the widest a layout keeps.
+    let millimetres = "+proj=utm +zone=23 +south +datum=WGS84 +units=mm +no_defs";
+    let (s, r) = sheet(json!({"extent": [-45.0, -21.0, -44.0, -20.0], "grid": {"type": "measured", "crs": millimetres}}));
+    assert_eq!(r["grid"]["step"], json!(50_000_000.0), "{r}");
+    assert!(texts(&s).contains("50000000 units"), "{}", texts(&s));
+    // Stored, it would be cut to 10,000,000 and draw other lines than the sheet says.
+    assert_eq!(grid(&s).unwrap().step, 0.0);
+}
+
+#[test]
+fn a_publication_of_an_engineering_drawing_names_no_measured_grid() {
+    let mut s = new_session(Project::default());
+    s.run("map.projection", &json!({"type": "ENGINEERING"})).unwrap();
+    let r = publish(&mut s, json!({"grid": {"type": "measured"}})).unwrap();
     assert_eq!(r["grid"], Value::Null);
-    assert!(!texts(&s).contains("Graticule"), "{}", texts(&s));
+    assert!(!texts(&s).contains("grid:") && texts(&s).contains("Datum:"), "{}", texts(&s));
+    assert_eq!(grid(&s).unwrap().step, 0.0);
 }
 
 #[test]

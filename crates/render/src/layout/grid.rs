@@ -80,6 +80,51 @@ pub(super) const MAX_MEASURED_LINES: f64 = 100.0;
 /// About how many lines a step too fine for the frame is widened to.
 pub(super) const WIDENED_LINES: f64 = 50.0;
 
+/// A measured grid's bounds and steps over a frame, in its system's units.
+struct MeasuredSteps {
+    ext: Extent,
+    /// The step asked for, 0 when one is picked for the frame.
+    given: f64,
+    /// The step before a step too fine for the frame is widened, and the one drawn.
+    asked: f64,
+    step: f64,
+    asked_y: Option<f64>,
+    step_y: f64,
+}
+
+/// The steps of a measured grid over the frame whose edges are `lonlats`, in the coordinate system
+/// of `tr`: `None` where none of them has a place there.
+fn measured_steps(g: &Grid, tr: &rustgis_data::raster::Transformer, lonlats: &[Coord]) -> Option<MeasuredSteps> {
+    let mut ext = Extent::EMPTY;
+    for c in lonlats.iter().filter_map(|c| tr.from_lonlat(*c)) {
+        ext.expand(c);
+    }
+    if ext.is_empty() || !(ext.width().is_finite() && ext.height().is_finite()) {
+        return None;
+    }
+    let span = ext.width().max(ext.height());
+    let given = g.step.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP);
+    let step = if given > 0.0 {
+        given.max(rustgis_map::layout::MIN_MEASURED_STEP)
+    } else if g.mgrs {
+        // (At most 100 km apart, so MGRS's squares are drawn whole.)
+        nice_step(span, rustgis_map::layout::MIN_MEASURED_STEP).min(100_000.0)
+    } else {
+        nice_step(span, rustgis_map::layout::MIN_MEASURED_STEP)
+    };
+    // A step too fine for the frame (a 1 m grid over a country) is widened, not drawn as a blur.
+    let widen = |step: f64| if span / step > MAX_MEASURED_LINES { nice_step(span * 8.0 / WIDENED_LINES, step) } else { step };
+    let asked = step;
+    let step = widen(step);
+    // The northings keep the same step unless a Y step is given.
+    let asked_y = g.step_y.filter(|_| !g.mgrs).map(|y| y.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP));
+    let step_y = match asked_y {
+        Some(y) if y > 0.0 => widen(y.max(rustgis_map::layout::MIN_MEASURED_STEP)),
+        _ => step,
+    };
+    Some(MeasuredSteps { ext, given, asked, step, asked_y, step_y })
+}
+
 /// A measured grid's lines over the frame whose edges are `lonlats`, in the coordinate system of
 /// `tr`: eastings (north–south) and northings, each back in longitude/latitude, with its label.
 pub(crate) fn measured_lines(
@@ -102,33 +147,7 @@ pub(crate) fn measured_lines_saying(
     lines: &mut Vec<(Vec<Coord>, String, bool)>,
     say: bool,
 ) {
-    let mut ext = Extent::EMPTY;
-    for c in lonlats.iter().filter_map(|c| tr.from_lonlat(*c)) {
-        ext.expand(c);
-    }
-    if ext.is_empty() || !(ext.width().is_finite() && ext.height().is_finite()) {
-        return;
-    }
-    let span = ext.width().max(ext.height());
-    let given = g.step.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP);
-    let step = if given > 0.0 {
-        given.max(rustgis_map::layout::MIN_MEASURED_STEP)
-    } else if g.mgrs {
-        // (At most 100 km apart, so MGRS's squares are drawn whole.)
-        nice_step(span, rustgis_map::layout::MIN_MEASURED_STEP).min(100_000.0)
-    } else {
-        nice_step(span, rustgis_map::layout::MIN_MEASURED_STEP)
-    };
-    // A step too fine for the frame (a 1 m grid over a country) is widened, not drawn as a blur.
-    let widen = |step: f64| if span / step > MAX_MEASURED_LINES { nice_step(span * 8.0 / WIDENED_LINES, step) } else { step };
-    let asked = step;
-    let step = widen(step);
-    // The northings keep the same step unless a Y step is given.
-    let asked_y = g.step_y.filter(|_| !g.mgrs).map(|y| y.clamp(0.0, rustgis_map::layout::MAX_MEASURED_STEP));
-    let step_y = match asked_y {
-        Some(y) if y > 0.0 => widen(y.max(rustgis_map::layout::MIN_MEASURED_STEP)),
-        _ => step,
-    };
+    let Some(MeasuredSteps { ext, given, asked, step, asked_y, step_y }) = measured_steps(g, tr, lonlats) else { return };
     // Said of a step asked for, not of one picked for the frame (`step` 0).
     if say && given > 0.0 && step > asked {
         crate::approximations::measured_step_widened(asked, step, MAX_MEASURED_LINES as usize, false);
@@ -138,7 +157,7 @@ pub(crate) fn measured_lines_saying(
     {
         crate::approximations::measured_step_widened(y, step_y, MAX_MEASURED_LINES as usize, true);
     }
-    let pad = span * 0.02;
+    let pad = ext.width().max(ext.height()) * 0.02;
     let (x0, x1, y0, y1) = (ext.min_x - pad, ext.max_x + pad, ext.min_y - pad, ext.max_y + pad);
     let back = |x: f64, y: f64| tr.to_lonlat(Coord::new(x, y));
     // Counted too: at coordinates far larger than the step, adding it may not move a line on.
@@ -251,6 +270,67 @@ pub(crate) fn nice_step(span: f64, smallest: f64) -> f64 {
 /// The stretches of each edge the labels of a frame's grids already take (edge, from, to, in
 /// pixels), inside the frame and outside it: a later grid's label that would touch one is left out.
 pub(super) type Taken = [Vec<(Edge, f32, f32)>; 2];
+
+/// The places on the edges of a frame seen as `view` (its corners and points along each side) in
+/// longitude/latitude, and whether an edge is past a globe's rim, places over the frame then added:
+/// it sees the globe's limb, and a measured grid takes its bounds from the part of the globe inside
+/// the frame too, the edges missing it.
+fn edge_places(map: &Map, view: &View, globe: Option<&rustgis_map::globe::Globe>) -> (Vec<Coord>, bool) {
+    let (w, h) = (view.width, view.height);
+    let lonlat_at = |sx: f64, sy: f64| crate::mapgrid::at(map, view, globe, sx, sy);
+    let mut edge_points = Vec::new();
+    for i in 0..=8 {
+        let t = f64::from(i) / 8.0;
+        edge_points.extend([(w * t, 0.0), (w * t, h), (0.0, h * t), (w, h * t)]);
+    }
+    let mut lonlats: Vec<Coord> = edge_points.iter().filter_map(|&(sx, sy)| lonlat_at(sx, sy)).collect();
+    let rim = globe.is_some() && lonlats.len() < edge_points.len();
+    if rim {
+        for i in 0..=16 {
+            for j in 0..=16 {
+                lonlats.extend(lonlat_at(w * f64::from(i) / 16.0, h * f64::from(j) / 16.0));
+            }
+        }
+    }
+    (lonlats, rim)
+}
+
+/// The coordinate system a measured grid is drawn in on a frame seen as `view`, and its
+/// conversion; `ext` is the frame's extent, for a frame whose middle shows no place.
+fn frame_system(
+    map: &Map,
+    view: &View,
+    globe: Option<&rustgis_map::globe::Globe>,
+    g: &Grid,
+    ext: Extent,
+) -> Option<(rustgis_data::raster::Crs, rustgis_data::raster::Transformer)> {
+    let center = crate::mapgrid::at(map, view, globe, view.width / 2.0, view.height / 2.0).unwrap_or_else(|| ext.center());
+    let crs = measured_crs(g, map, center)?;
+    let tr = crs.transformer().ok()?;
+    Some((crs, tr))
+}
+
+/// What a measured grid draws on a frame seen as `view`: its coordinate system and the steps
+/// between eastings and between northings, one too fine for the frame as widened. `None` where no
+/// grid is drawn.
+pub fn measured_drawn(map: &Map, view: &View, g: &Grid) -> Option<(rustgis_data::raster::Crs, f64, f64)> {
+    if map.projection == rustgis_map::Projection::Engineering {
+        return None;
+    }
+    let globe = map.projection.is_globe().then(|| rustgis_map::globe::Globe::new(&view.camera, view.width, view.height));
+    let (lonlats, rim) = edge_places(map, view, globe.as_ref());
+    // As plan_grid takes it: a frame past the globe's rim has the whole Earth for its extent.
+    let mut ext = if rim { Extent::new(-180.0, -90.0, 180.0, 90.0) } else { Extent::EMPTY };
+    for c in &lonlats {
+        ext.expand(*c);
+    }
+    if ext.is_empty() {
+        return None;
+    }
+    let (crs, tr) = frame_system(map, view, globe.as_ref(), g, ext)?;
+    let steps = measured_steps(g, &tr, &lonlats)?;
+    Some((crs, steps.step, steps.step_y))
+}
 
 /// A grid over a frame as [`plan_grid`] works it out, before any of it is drawn: its lines, its
 /// MGRS square names and the edge labels kept, so the frame can leave out the map labels that
@@ -471,24 +551,9 @@ pub(super) fn plan_grid(size: (f32, f32), map: &Map, view: &View, g: &Grid, comm
     // lines would be laid out as a flat world around it.
     let globe = map.projection.is_globe().then(|| rustgis_map::globe::Globe::new(&view.camera, w, h));
     let lonlat_at = |sx: f64, sy: f64| crate::mapgrid::at(map, view, globe.as_ref(), sx, sy);
-    // The frame's edges in longitude/latitude: its corners and points along each side.
-    let mut edge_points = Vec::new();
-    for i in 0..=8 {
-        let t = f64::from(i) / 8.0;
-        edge_points.extend([(w * t, 0.0), (w * t, h), (0.0, h * t), (w, h * t)]);
-    }
-    let mut lonlats: Vec<Coord> = edge_points.iter().filter_map(|&(sx, sy)| lonlat_at(sx, sy)).collect();
-    // A frame with an edge past the globe's rim sees the globe's limb: its graticule is the whole
-    // Earth's, the lines behind the globe left out where they are drawn. A measured grid takes its
-    // bounds from the part of the globe inside the frame too, the edges missing it.
-    let rim = globe.is_some() && lonlats.len() < edge_points.len();
-    if rim {
-        for i in 0..=16 {
-            for j in 0..=16 {
-                lonlats.extend(lonlat_at(w * f64::from(i) / 16.0, h * f64::from(j) / 16.0));
-            }
-        }
-    }
+    // The frame's edges in longitude/latitude. A frame with an edge past the globe's rim has the
+    // whole Earth's graticule, the lines behind the globe left out where they are drawn.
+    let (lonlats, rim) = edge_places(map, view, globe.as_ref());
     let world = Extent::new(-180.0, -90.0, 180.0, 90.0);
     let mut ext = if rim { world } else { Extent::EMPTY };
     for c in &lonlats {
@@ -515,9 +580,7 @@ pub(super) fn plan_grid(size: (f32, f32), map: &Map, view: &View, g: &Grid, comm
             graticule_lines(g, corners, comma, &mut lines);
         }
         GridKind::Measured => {
-            let center = lonlat_at(w / 2.0, h / 2.0).unwrap_or_else(|| ext.center());
-            let crs = measured_crs(g, map, center)?;
-            let tr = crs.transformer().ok()?;
+            let (crs, tr) = frame_system(map, view, globe.as_ref(), g, ext)?;
             measured_lines(g, &tr, &lonlats, comma, &mut lines);
             // The grid's UTM zone, or 0 for a UPS grid, as MGRS writes no zone number there.
             let zone = match crs.epsg() {
