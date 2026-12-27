@@ -900,6 +900,20 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
         Imported("1 MapInfo arc object was kept as a row without geometry"),
     );
     mapinfo(
+        "MapInfo: a collection of two kinds",
+        "Collection 2\nPline 2\n0 0\n1 1\nPline 2\n2 2\n3 3\n",
+        "Collection 2\nPline 2\n0 0\n1 1\nMultipoint 1\n2 2\n",
+        "1\n",
+        Imported("1 MapInfo collection kept only its first kind of geometry"),
+    );
+    mapinfo(
+        "MapInfo: a collection whose parts are all too short",
+        "Collection 2\nPline 2\n0 0\n1 1\nPline 2\n2 2\n3 3\n",
+        "Collection 2\nPline 1\n0 0\nRegion 1\n2\n0 0\n1 1\n",
+        "1\n",
+        Imported("1 MapInfo object was kept as a row without geometry because all its parts or rings were too short"),
+    );
+    mapinfo(
         "MapInfo: a line part of one point",
         "Pline Multiple 2\n2\n0 0\n1 1\n2\n5 5\n6 6\n",
         "Pline Multiple 2\n2\n0 0\n1 1\n1\n5 5\n",
