@@ -191,6 +191,7 @@ fn shallow_buffer_bytes(project: &Project) -> usize {
     add(vec_bytes(&project.ramps));
     add(vec_bytes(&project.tasks));
     add(vec_bytes(&project.models));
+    add(vec_bytes(&project.model_revisions));
     add(vec_bytes(&project.workspaces));
     add(vec_bytes(&project.jobs));
     add(vec_bytes(&project.offline_areas));
@@ -311,6 +312,9 @@ fn shallow_buffer_bytes(project: &Project) -> usize {
                 add(block(text.capacity()));
             }
         }
+    }
+    for (name, _) in &project.model_revisions {
+        add(block(name.capacity()));
     }
     for model in &project.models {
         add(block(model.name.capacity()));

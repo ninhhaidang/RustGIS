@@ -77,6 +77,7 @@ pub fn commands() -> Vec<C> {
             let n = ps(p, "name").ok_or("name is required")?;
             let before = s.project.models.len();
             s.project.models.retain(|m| !m.name.eq_ignore_ascii_case(n));
+            s.project.model_revisions.retain(|(name, _)| !name.eq_ignore_ascii_case(n));
             s.trusted_models.remove(&n.to_ascii_lowercase());
             if s.project.models.len() == before { Err(format!("no model '{n}'")) } else { Ok(Value::Null) }
         }).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -1986,6 +1987,7 @@ fn new_model(s: &mut Session, p: &Value) -> CmdResult {
     // Of the steps the model keeps.
     let unmade = unmade_at.iter().filter(|&&i| i < n).count();
     s.project.models.push(Model { name: name.clone(), steps, graph });
+    s.project.record_model_save(&name, &name);
     notify_graph_dropped(s, dropped);
     let kept = name.chars().count() - if i > 1 { format!(" {i}").chars().count() } else { 0 };
     // Said here, and in the result (`"cut"`), so a caller doesn't say it again.
@@ -2528,6 +2530,7 @@ fn save_model(s: &mut Session, p: &Value) -> CmdResult {
         Some(m) => *m = model,
         None => s.project.models.push(model),
     }
+    s.project.record_model_save(&name, &new_name);
     s.trusted_models.remove(&name.to_ascii_lowercase());
     notify_graph_dropped(s, dropped);
     Ok(json!({"model": new_name}))
@@ -2630,6 +2633,18 @@ fn run_step_list(s: &mut Session, model: &Model, ignored: &mut Vec<String>) -> C
     let mut ran = Vec::new();
     for (i, st) in model.steps.iter().enumerate() {
         let mut params = st.params.clone();
+        // Older steps can supply a single output reference as text. Its
+        // substituted layer name must stay one element even if it contains ';'.
+        if let Some(tool) = rustgis_analysis::resolve_published(&st.tool) {
+            for port in tool.spec().params {
+                if crate::model::port_kind(port.kind).is_some_and(|(_, many)| many)
+                    && let Some(value) = params.get_mut(port.name)
+                    && value.as_str().and_then(crate::model::step_reference).is_some()
+                {
+                    *value = Value::Array(vec![value.take()]);
+                }
+            }
+        }
         wire(&mut params, &outputs, i, 0)?;
         let before = s.project.gp_history.len();
         let r =

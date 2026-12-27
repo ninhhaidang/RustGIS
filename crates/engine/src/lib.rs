@@ -6200,6 +6200,12 @@ impl Session {
         }
     }
 
+    /// Saved model revisions reachable through project Undo or Redo. The
+    /// Designer uses these to retire old confirmations when history is pruned.
+    pub fn model_history_revisions<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u64> + 'a {
+        self.undo.iter().chain(&self.redo).map(move |step| step.0.model_revision(name))
+    }
+
     /// How many changes can be undone.
     pub fn undo_depth(&self) -> usize {
         self.undo.len()

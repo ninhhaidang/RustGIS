@@ -204,6 +204,7 @@ pub const CAPABILITIES: &[&str] = &[
     "label-weight",
     PROJECT_CRS,
     "dggs-system",
+    "model-layer-lists",
     "label-clearance",
     "svg-markers",
     "label-duplicates",
@@ -774,6 +775,10 @@ pub struct Project {
     /// Models: chains of tools, each step able to use an earlier step's output.
     #[serde(default)]
     pub models: Vec<Model>,
+    /// Graph replacements since opening this project. Layer renames edit a
+    /// graph in place, and project Undo restores its previous revision.
+    #[serde(skip)]
+    pub(crate) model_revisions: Vec<(String, u64)>,
     /// Ortho and reality mapping workspaces.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<crate::schema::Open>"))]
@@ -1815,6 +1820,19 @@ fn requires_known(requires: &Requires, kind: &str, open: &str) -> Result<(), Str
 }
 
 impl Project {
+    /// Identifies the saved graph across layer renames. Models loaded from
+    /// disk start at zero. A new save, including one after Undo, gets a fresh id.
+    pub fn model_revision(&self, name: &str) -> u64 {
+        self.model_revisions.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map_or(0, |(_, revision)| *revision)
+    }
+
+    pub(crate) fn record_model_save(&mut self, old: &str, name: &str) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.model_revisions.retain(|(n, _)| !n.eq_ignore_ascii_case(old));
+        self.model_revisions.push((name.to_owned(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    }
+
     fn file_paths_mut(&mut self) -> Vec<(&mut String, bool)> {
         let mut paths = Vec::new();
         for map in &mut self.maps {
@@ -1865,6 +1883,7 @@ impl Project {
             tasks: Vec::new(),
             gp_env: GpEnvironment::default(),
             models: Vec::new(),
+            model_revisions: Vec::new(),
             workspaces: Vec::new(),
             link_views: false,
             thumbnail: None,
@@ -4482,6 +4501,7 @@ impl Durable for Project {
             tasks,
             gp_env: _,
             models,
+            model_revisions: _,
             workspaces: _,
             link_views: _,
             thumbnail: _,

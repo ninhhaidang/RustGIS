@@ -14049,7 +14049,9 @@ fn frames_showing(layout: &rustgis_map::layout::Layout, map: &str) -> Vec<u32> {
 /// Carries typed references to a renamed layer along with it. Map-local references and layout
 /// frames stay in their map. A name still present there keeps its references, as legends do;
 /// project-wide references without a map stay unchanged when another map still has that name.
-/// Script text, tool parameters and history are not rewritten.
+/// Saved graph inputs keep their spelling if the old name remains, the new name
+/// is duplicated, another map has either name, or either can select a table by
+/// name or ID. Script text, tool parameters and command history are not rewritten.
 fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
     use rustgis_map::design::{Elevation, TopologyRule};
     use rustgis_map::layout::ElementKind;
@@ -14247,19 +14249,66 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
     for report in &mut s.project.reports {
         project_reference(&mut report.layer);
     }
+    let mut saved_inputs = 0;
+    // Inputs store only a name. Even on one map a layer can temporarily hide a table.
+    let table_conflicts: Vec<_> = crate::model::table_conflicts_on_rename(&s.project, old, new, collision).collect();
+    let mut unchecked = 0usize;
+    let mut table_inputs = 0usize;
     for model in &mut s.project.models {
-        if let Some(graph) = &mut model.graph {
-            for node in &mut graph.nodes {
-                if let Some(layer) = &mut node.layer {
-                    project_reference(layer);
-                }
+        saved_inputs += crate::model::follow_layer_rename(model, old, &mut unchecked, &mut |name| {
+            if table_conflicts.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+                table_inputs += 1;
+            } else {
+                project_reference(name);
             }
-        }
+        });
     }
     for workspace in &mut s.project.workspaces {
         for image in &mut workspace.images {
             project_reference(image);
         }
+    }
+    // A rename can both hide a table here and duplicate a name on another
+    // map. Raster-only ports cannot read tables but still see the duplicate.
+    let hides_table = table_conflicts.contains(&new);
+    if collision || shared_new || hides_table {
+        for model in &s.project.models {
+            if collision || shared_new {
+                project_destination_refs += crate::model::count_parameter_inputs(model, |name, kind| {
+                    name.eq_ignore_ascii_case(new) && (!hides_table || kind == crate::model::PortKind::Raster)
+                });
+            }
+            if hides_table {
+                table_inputs += crate::model::count_parameter_inputs(model, |name, kind| {
+                    name.eq_ignore_ascii_case(new) && kind != crate::model::PortKind::Raster
+                });
+            }
+        }
+    }
+    if table_inputs > 0 {
+        s.notify_text(
+            NoticeText::format(
+                "Check {count} saved model input(s) after renaming '{old}' to '{new}'. A name may select a standalone table.",
+                [("count", table_inputs.to_string().into()), ("old", old.to_string().into()), ("new", new.to_string().into())],
+            ),
+            false,
+        );
+    }
+    if unchecked > 0 {
+        let key = if unchecked == 1 {
+            "{count} saved tool parameter may refer to '{old}'. The tool is unavailable."
+        } else {
+            "{count} saved tool parameters may refer to '{old}'. Their tools are unavailable."
+        };
+        s.notify_text(NoticeText::format(key, [("count", unchecked.to_string().into()), ("old", old.to_string().into())]), false);
+    }
+    if saved_inputs > 0 {
+        let key = if saved_inputs == 1 {
+            "{count} layer input in saved tool parameters still names '{old}'. Check before running."
+        } else {
+            "{count} layer inputs in saved tool parameters still name '{old}'. Check before running."
+        };
+        s.notify_text(NoticeText::format(key, [("count", saved_inputs.to_string().into()), ("old", old.to_string().into())]), false);
     }
     for (count, what) in [(texts_with_braces, "layout text(s)"), (titles_with_braces, "presentation title(s)")] {
         if count > 0 {

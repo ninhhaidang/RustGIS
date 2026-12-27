@@ -135,11 +135,6 @@ fn model_import_refuses_unsupported_files_without_changing_session() {
             "connection 1 has an input without a layer",
         ),
         (
-            json!({"graph": {"nodes": [{"id": "a", "kind": "input", "layer": "East;West"}, {"id": "t", "kind": "tool", "tool": "merge"}],
-            "edges": [{"from": "a", "fromPort": "out", "to": "t", "toPort": "inputs"}]}}),
-            "connection 1 has an input layer name that cannot be represented in steps",
-        ),
-        (
             json!({"graph": {"nodes": [{"id": "a", "kind": "input", "layer": "%1"}, {"id": "t", "kind": "tool", "tool": "buffer"}],
             "edges": [{"from": "a", "fromPort": "out", "to": "t", "toPort": "input"}]}}),
             "connection 1 has an input layer name that cannot be represented in steps",
@@ -373,6 +368,15 @@ fn model_import_reports_changed_names() {
     assert_eq!(loaded.notices.len(), 1);
     assert!(!loaded.notices[0].error && loaded.notices[0].text.contains("1 model name"));
     assert_eq!(serde_json::to_value(loaded.project.models[1].graph.as_ref().unwrap()).unwrap(), file["graph"]);
+}
+
+#[test]
+fn model_import_keeps_a_semicolon_in_one_merge_input() {
+    let mut loaded = Session::new(Project::new("Loaded"));
+    let file = json!({"graph": {"nodes": [{"id": "a", "kind": "input", "layer": "East;West"}, {"id": "t", "kind": "tool", "tool": "merge"}],
+        "edges": [{"from": "a", "fromPort": "out", "to": "t", "toPort": "inputs"}]}});
+    loaded.run("model.import", &json!({"text":file.to_string()})).unwrap();
+    assert_eq!(loaded.project.models[0].steps[0].params["inputs"], json!(["East;West"]));
 }
 
 /// Repeated merge inputs survive import, saving under a new name and re-export.

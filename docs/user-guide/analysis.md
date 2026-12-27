@@ -2828,6 +2828,23 @@ their name.
 - Drag from a node's right port to another node's left port to connect them. A tool's left
   ports are its layer parameters; a parameter that isn't connected can name a layer of the map
   instead, in the settings on the right.
+- When you rename a layer, a saved input node follows the new name if the layer is
+  unambiguous. If only the capitalization changes, the input keeps its spelling
+  and still finds the layer. If either name also identifies a standalone table,
+  check the input before running the model. A layer can hide a table of the same
+  name, and renaming it can make the input read the table instead.
+  If several maps have the new name, the open Designer asks you to select
+  the input layer again on the intended map before running. If a standalone
+  table also has that name, give the layer a unique name and select it again.
+  That selection applies only to that layer on that map. If another editor
+  changes the saved inputs, the Designer refuses a conflicting save. Close
+  and reopen the model to review the saved inputs.
+  When running a saved model by name from Workflows or a command, check the
+  active map first. The model reads its inputs by name on that map.
+  A layer name entered directly in a tool parameter stays as written.
+  Check any parameters that still use the old name before running the model again.
+  If a tool is unavailable, RustGIS warns when a parameter matches the old name
+  but cannot tell whether the tool uses it as a layer.
 - Select a node to set its parameters there; **Keep this result** adds an output for it.
 - Drag the background to pan, Ctrl+wheel (or pinch) to zoom; **Arrange** lays the nodes out
   along the flow and **Fit** shows the whole model. Delete removes the selected node or wire,
@@ -2877,8 +2894,9 @@ versions, unreadable nodes, connections or steps, and unknown file, graph, node,
 fields are refused. A file containing both a graph and steps is refused rather than choosing one.
 Connections using unknown ports or feeding multiple sources into a single-valued port are refused.
 Connections from inputs with missing or blank layer names are also refused. For connections to tools,
-layer names must have no surrounding whitespace, must not look like numeric step references (`%1`),
-and must not contain semicolons on multi-input ports; these names cannot be preserved in steps.
+layer names must have no surrounding whitespace and must not look like numeric step references
+(`%1`). Before sharing a graph with a wired layer named `%1` as a web tool, rename the layer
+and save the model. A semicolon within a wired name stays part of the name even in Merge.
 Graphs that would lose nodes or connections during import are refused with a count and
 advice to fix the file, leaving the current project unchanged. Supported files and legacy files
 without a version marker continue to import, including repeated sources in multi-input tools such
@@ -2894,6 +2912,11 @@ gives an error and leaves the
 original steps intact. References to a step that is not earlier in the model, or has no layer
 output, also stop graph conversion before data can be dropped. Larger models can still run as
 steps or be shared as a web tool.
+
+In a multi-layer step, use `["%1", "Countries"]` to combine the first output with Countries.
+The text list `"%1;Countries"` names two layers literally. If an array mixes an output reference
+with a padded literal such as `" %1 "`, run it as steps. The Designer refuses that conversion
+because a single port cannot combine a connection with a saved parameter.
 
 The Workflows pane's Models section lists the project's models, and New Model From History turns
 the geoprocessing you've run into one. Models made as steps (`model.new` with `steps`, where `%1`
