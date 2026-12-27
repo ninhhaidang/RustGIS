@@ -368,6 +368,11 @@ fn ring_area(ring: &[rustgis_geom::Coord]) -> f64 {
     ring.windows(2).map(|w| w[0].x * w[1].y - w[1].x * w[0].y).sum::<f64>().abs() / 2.0
 }
 
+/// Whether the search's area is the selection (`intersects` is `"selection"`), which is read from a layer.
+pub fn names_selection(p: &Value) -> bool {
+    matches!(p.get("intersects"), Some(Value::String(v)) if v.trim().eq_ignore_ascii_case("selection"))
+}
+
 /// Whether the search names a shape of its own, which replaces its `bbox`.
 pub fn names_bbox(p: &Value) -> bool {
     !matches!(p.get("bbox"), None | Some(Value::Null)) || super::b(p, "view").unwrap_or(false)

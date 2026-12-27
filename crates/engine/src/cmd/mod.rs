@@ -82,6 +82,7 @@ pub mod stac_area;
 pub mod stac_bands;
 pub mod stac_download;
 pub mod stac_mosaic;
+pub mod stac_script;
 pub mod surface;
 pub mod symbology_copy;
 pub mod table_stats;
@@ -165,6 +166,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(stac_area::commands());
     v.extend(stac_bands::commands());
     v.extend(stac_download::commands());
+    v.extend(stac_script::commands());
     v.extend(stac_mosaic::commands());
     v.extend(portals::commands());
     v.extend(catalogs::commands());

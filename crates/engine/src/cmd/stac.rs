@@ -196,12 +196,42 @@ pub fn search_with_area(s: &mut Session, p: &Value) -> Result<(Search, Option<ar
     Ok((search, area))
 }
 
+/// Says what a search's request cuts or moves without the caller asking: collections past the most
+/// a search names (`tiles::MOST_COLLECTIONS`), a `limit` past the most items a page holds, and a
+/// `limit` or `maxCloud` moved to the nearest bound. `stac.search` and `stac.exportScript` both say
+/// it, so a script and the pane's own search tell the same of the same request.
+pub(super) fn say_cuts(s: &mut Session, p: &Value, search: &Search) {
+    let named = search.collections.iter().filter(|c| !c.trim().is_empty()).count();
+    let kept = named.min(stac::MOST_COLLECTIONS);
+    s.notify_counted(
+        Some(rustgis_data::loss::LossCode::DroppedOverLimit),
+        "{n} collection(s) past the first 50 are left out of the search (a search asks at most 50)",
+        u32::try_from(named - kept).unwrap_or(u32::MAX),
+    );
+    let asked = f(p, "limit").unwrap_or(0.0);
+    if asked > stac::MAX_ITEMS as f64 {
+        s.notify_counted(
+            Some(rustgis_data::loss::LossCode::DroppedOverLimit),
+            "{n} item(s) past the most a search returns (200) are left out of the search's limit",
+            u32::try_from((asked - stac::MAX_ITEMS as f64) as u64).unwrap_or(u32::MAX),
+        );
+    }
+    // Moved to the nearest bound, which loses no data: said, but not as a loss.
+    if let Some(limit) = f(p, "limit").filter(|l| *l < 1.0) {
+        s.warn(format!("limit {limit} is below 1: the search asks for 1"));
+    }
+    if let Some(cloud) = f(p, "maxCloud").filter(|c| !(0.0..=100.0).contains(c)) {
+        s.warn(format!("maxCloud {cloud} is outside 0 to 100: the search asks for the nearest of them"));
+    }
+}
+
 fn search(s: &mut Session, p: &Value) -> CmdResult {
     let api = request_api(s, p)?;
     if stac::catalog::is_static(&api) {
         return search_static(s, p, &api);
     }
     let (search, area) = search_with_area(s, p)?;
+    say_cuts(s, p, &search);
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (s, area, search);

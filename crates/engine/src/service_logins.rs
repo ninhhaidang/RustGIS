@@ -809,6 +809,22 @@ pub fn known_secret(s: &mut Session, c: &Connection) -> Result<Secret, String> {
     Err(error.into())
 }
 
+/// Whether a request to `url` with no connection named could carry a saved login, or wait on a
+/// choice between connections. Read-only, unlike [`request`], which opens the login and asks the
+/// choice: it says only that a connection with a login is saved for the address (or the address is
+/// one bound to a login already), which is enough to refuse what holds no login.
+pub fn may_carry_login(s: &Session, url: &str) -> bool {
+    let plain = logins::inner(url);
+    let Some(origin) = logins::origin(plain) else { return false };
+    if s.web_logins.anonymous {
+        return false;
+    }
+    if plain != url {
+        return true;
+    }
+    s.connections.connections.iter().any(|c| is_service(c) && !c.auth.is_empty() && login_origin(c).as_deref() == Some(origin.as_str()))
+}
+
 /// Binds a request to a connection chosen in this session. A bare address can resolve to the
 /// explicit session choice or sole saved definition, never the first of several matches.
 pub fn request(s: &mut Session, connection: Option<&str>, url: &str) -> Result<String, String> {

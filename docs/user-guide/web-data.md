@@ -145,6 +145,40 @@ that connection's address and to no other, and none is sent when it is left out.
 with `anonymous`, and a connection whose login isn't open and can't be read is refused before
 anything is fetched.
 
+### Exporting a search as a script
+
+**Export script**, beside **Find Items**, saves the search the pane describes (the collection, the
+dates, the cloud limit, the sort and the search area, whether a drawn shape, a selection, a file or the map's
+view) as a script that makes the same request without RustGIS. Pick the kind:
+
+| Kind | Needs | Asks with |
+|---|---|---|
+| Python (`.py`) | `pip install pystac-client` | pystac-client, which follows the pages up to the limit |
+| Jupyter notebook (`.ipynb`) | the same, in a cell of its own | the same |
+| Bash (`.sh`) | curl | one POST |
+| Windows cmd (`.cmd`) | curl, in Windows 10 and later | one POST |
+| R (`.R`) | R 4.1 or later, httr2 | one POST |
+| Rust (`.rs`) | `cargo add ureq serde_json` | one POST |
+
+The script holds the search the pane describes: its body is the one the app posts to the API's
+`/search`. A script always asks with a POST, which a STAC API takes; the pane itself asks with a GET
+for a search with no drawn area, so a server that only answers a GET won't answer the script. The bash, cmd, R and Rust scripts ask for the first page
+of the answer (the bash and Rust ones say that its `next` link is the next). A script holds no login: with a saved
+connection picked, a login saved for the address (unless `anonymous` is set), or an address with a
+password or a token in it, nothing is written and the pane
+says so. A static catalog has no search to ask (RustGIS walks its files itself), so it has no script.
+What is not part of the search (the footprints layer, the item properties, the phase of a preset)
+is left out, and a notice says so.
+
+From the command line or Python it is `stac.exportScript`, with `as` (`python`, `notebook`, `bash`,
+`cmd`, `r` or `rust`), the search as `stac.search` takes it, and `path` to write the file (its
+extension must be the kind's: `.py`, `.ipynb`, `.sh`, `.cmd` or `.bat`, `.R`, `.rs`); without `path` the answer
+holds the script as `text`:
+
+```
+rustgis-cli run --cmd 'stac.exportScript={"as":"bash","bbox":[10,45,11,46],"collections":"sentinel-2-l2a","maxCloud":20,"path":"search.sh"}'
+```
+
 ### Adding downloaded tiles as one mosaic
 
 In the STAC Search pane, **Download as mosaic** next to **Download selected** does the same

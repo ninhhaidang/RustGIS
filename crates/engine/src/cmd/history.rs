@@ -40,7 +40,12 @@ pub(crate) const CODE_FILES: &[&str] = &["py", "sh", "txt"];
 /// The one file a `path` names, bound for the access check, which the command writes and reads
 /// nothing else. A path it would refuse is refused here, before anyone is asked to approve it.
 pub(crate) fn written_file(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
-    let path = code_path(p)?.map(std::path::PathBuf::from);
+    written_file_in(p, CODE_FILES)
+}
+
+/// [`written_file`] for code written to a file with one of the extensions `allowed`.
+pub(crate) fn written_file_in(p: &Value, allowed: &[&str]) -> Result<super::Inputs, String> {
+    let path = code_path_in(p, allowed)?.map(std::path::PathBuf::from);
     let mut inputs = super::Inputs::layers(std::iter::empty());
     inputs.file_given = path.clone();
     inputs.file_places = Some(path.into_iter().collect());
@@ -49,37 +54,55 @@ pub(crate) fn written_file(_: &super::InputContext<'_>, p: &Value) -> Result<sup
 
 /// The file `p`'s `path` names, when it names one: a .py, .sh or .txt file.
 pub(crate) fn code_path(p: &Value) -> Result<Option<&str>, String> {
+    code_path_in(p, CODE_FILES)
+}
+
+/// The extensions `allowed`, as "`.py`, `.sh` or `.txt`" says them.
+fn extensions_said(allowed: &[&str]) -> String {
+    let dotted: Vec<String> = allowed.iter().map(|e| format!(".{e}")).collect();
+    match dotted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+/// The file `p`'s `path` names, when it names one with one of the extensions `allowed`.
+pub(crate) fn code_path_in<'a>(p: &'a Value, allowed: &[&str]) -> Result<Option<&'a str>, String> {
     use rustgis_data::error::ErrorCode;
     let Some(given) = p.get("path").filter(|v| !v.is_null()) else { return Ok(None) };
-    let path = given
-        .as_str()
-        .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| ErrorCode::InvalidParameter.message("path is the .py, .sh or .txt file to write, or left out"))?;
-    code_file(std::path::Path::new(path))?;
+    let path = given.as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| {
+        ErrorCode::InvalidParameter.message(format!("path is the {} file to write, or left out", extensions_said(allowed)))
+    })?;
+    code_file(std::path::Path::new(path), allowed)?;
     Ok(Some(path))
 }
 
-/// Refuses `path` unless it is a .py, .sh or .txt file.
-fn code_file(path: &std::path::Path) -> Result<(), String> {
+/// Refuses `path` unless it is a file with one of the extensions `allowed`.
+fn code_file(path: &std::path::Path, allowed: &[&str]) -> Result<(), String> {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    if !ext.as_deref().is_some_and(|e| CODE_FILES.contains(&e)) {
+    if !ext.as_deref().is_some_and(|e| allowed.iter().any(|a| a.eq_ignore_ascii_case(e))) {
         let kind = ext.map_or_else(|| "a file with no extension".to_string(), |e| format!("a .{e} one"));
-        return Err(
-            rustgis_data::error::ErrorCode::InvalidParameter.message(format!("code is written to a .py, .sh or .txt file, not {kind}"))
-        );
+        return Err(rustgis_data::error::ErrorCode::InvalidParameter
+            .message(format!("code is written to a {} file, not {kind}", extensions_said(allowed))));
     }
     Ok(())
 }
 
 /// Writes `text` to the file `p`'s `path` names, when it names one, and adds that path to the
 /// answer. Where files are downloaded (the browser) the text is offered as a download instead.
-pub(crate) fn written(s: &mut Session, command: &str, p: &Value, text: &str, mut answer: Value) -> CmdResult {
-    let Some(path) = code_path(p)? else { return Ok(answer) };
+pub(crate) fn written(s: &mut Session, command: &str, p: &Value, text: &str, answer: Value) -> CmdResult {
+    written_in(s, command, p, text, answer, CODE_FILES)
+}
+
+/// [`written`] to a file with one of the extensions `allowed`.
+pub(crate) fn written_in(s: &mut Session, command: &str, p: &Value, text: &str, mut answer: Value, allowed: &[&str]) -> CmdResult {
+    let Some(path) = code_path_in(p, allowed)? else { return Ok(answer) };
     // A write replaces the file a link leads to: that file has to be a code file too, or a
     // `.py` link could replace a project.
     if !s.downloads_files() {
         let target = rustgis_data::io::link_target(std::path::Path::new(path)).map_err(|e| super::exports::io_error(&e, path))?;
-        code_file(&target).map_err(|e| format!("{path} leads to {}: {e}", target.display()))?;
+        code_file(&target, allowed).map_err(|e| format!("{path} leads to {}: {e}", target.display()))?;
     }
     let bytes = text.as_bytes().to_vec();
     super::exports::file_command(s, command, p, move |_, out| {
@@ -525,7 +548,7 @@ pub fn python(cmd: &str, params: &Value) -> String {
 }
 
 /// `v` as a Python literal, objects one key a line at `indent` levels.
-fn py(v: &Value, indent: usize) -> String {
+pub(super) fn py(v: &Value, indent: usize) -> String {
     match v {
         Value::Null => "None".into(),
         Value::Bool(b) => (if *b { "True" } else { "False" }).into(),
@@ -560,7 +583,7 @@ fn identifier(k: &str) -> bool {
 }
 
 /// `t` quoted for a POSIX shell: in single quotes, each of its own closing them for a moment.
-fn shell(t: &str) -> String {
+pub(super) fn shell(t: &str) -> String {
     format!("'{}'", t.replace('\'', "'\\''"))
 }
 

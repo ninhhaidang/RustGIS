@@ -27,6 +27,10 @@ const TOKEN_REUSE: web_time::Duration = web_time::Duration::from_secs(30 * 60);
 
 /// The most items a search asks for.
 pub const MAX_ITEMS: usize = 200;
+
+/// The most collections one search asks: the rest are left out of its request.
+pub const MOST_COLLECTIONS: usize = 50;
+
 /// The most collections read from an API.
 const MAX_COLLECTIONS: usize = 2000;
 /// The most assets read from an item.
@@ -337,7 +341,7 @@ pub fn collections_url(api: &str) -> String {
 /// The request for a search (STAC API's `GET /search`).
 pub fn search_url(api: &str, s: &Search) -> Result<String, String> {
     let mut q = vec![format!("limit={}", s.limit.clamp(1, MAX_ITEMS))];
-    let ids: Vec<&str> = s.collections.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).take(50).collect();
+    let ids: Vec<&str> = s.collections.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).take(MOST_COLLECTIONS).collect();
     if !ids.is_empty() {
         q.push(format!("collections={}", encode(&ids.join(","))));
     }
@@ -453,7 +457,7 @@ pub fn search_post_url(api: &str) -> String {
 /// The body of a POST search (STAC API's `POST /search`), which carries a shape of any size.
 pub fn search_body(s: &Search) -> Result<Value, String> {
     let mut b = serde_json::json!({"limit": s.limit.clamp(1, MAX_ITEMS)});
-    let ids: Vec<&str> = s.collections.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).take(50).collect();
+    let ids: Vec<&str> = s.collections.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).take(MOST_COLLECTIONS).collect();
     if !ids.is_empty() {
         b["collections"] = serde_json::json!(ids);
     }
