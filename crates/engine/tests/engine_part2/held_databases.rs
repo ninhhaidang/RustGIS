@@ -700,6 +700,46 @@ fn postgis_heights_kept_and_loaded_again_live() {
     assert_eq!(block(&s), Some(CrsBlock::unknown()));
 }
 
+/// Adding a table says the codes for missing values its numbers hold, and nothing for ordinary ones.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_add_layer_says_missing_codes_live() {
+    /// Drops the test's tables, however the test ends.
+    struct Cleanup(String, String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(mut c) = postgres::Client::connect(&self.0, postgres::NoTls) {
+                let _ = c.batch_execute(&format!("DROP TABLE IF EXISTS public.{0}; DROP TABLE IF EXISTS public.{0}_clean", self.1));
+            }
+        }
+    }
+    let Some(url) = test_postgis_url() else { return };
+    let mut db = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let table = format!("rustgis_codes_test_{}", std::process::id());
+    let _cleanup = Cleanup(url.clone(), table.clone());
+    for (name, v) in [(table.clone(), "-99997"), (format!("{table}_clean"), "5")] {
+        db.batch_execute(&format!(
+            "CREATE TABLE public.{name} (id int PRIMARY KEY, v int, geom geometry(Point, 4326));
+             INSERT INTO public.{name} SELECT n, CASE WHEN n < 4 THEN {v} ELSE 7 END, ST_SetSRID(ST_MakePoint(n, n), 4326)
+             FROM generate_series(1, 4) n;"
+        ))
+        .unwrap();
+    }
+    let said = |name: &str| {
+        let mut s = crate::common::new_session(Project::default());
+        s.run("pg.connect", &json!({"connection": url})).unwrap();
+        let mark = s.notice_mark();
+        s.run("pg.addLayer", &json!({"table": format!("public.{name}"), "name": "T"})).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.text.contains("missing values")).map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    let lossy = said(&table);
+    assert_eq!(lossy.len(), 1, "{lossy:?}");
+    assert!(lossy[0].starts_with("T: ") && lossy[0].contains("-99997 in 'v' (3 rows)"), "{lossy:?}");
+    let clean = said(&format!("{table}_clean"));
+    assert!(clean.is_empty(), "{clean:?}");
+}
+
 /// A layer `name` of `rows` squares, each with a text value for `field`, added to `s`.
 #[cfg(not(target_arch = "wasm32"))]
 fn squares(s: &mut Session, name: &str, field: &str, rows: &[&str]) {

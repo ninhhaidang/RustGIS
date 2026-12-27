@@ -100,3 +100,26 @@ fn a_geopackage_of_codes_is_said() {
     assert!(whole[0].starts_with("areas: ") && whole[0].contains("-99997 in 'v' (3 rows)"), "{whole:?}");
     assert!(streamed.is_empty(), "{streamed:?}");
 }
+
+/// Adding a table to edit it (`gpkg.addLayer`) says the codes as adding the file does.
+#[test]
+fn a_geopackage_table_added_to_edit_says_its_codes() {
+    let dir = std::env::temp_dir().join(format!("rustgis-missing-codes-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let said = |name: &str, csv: &str| {
+        let path = dir.join(name);
+        let mut home = Session::new(Project::default());
+        add_csv(&mut home, csv);
+        home.run("share.exportLayer", &json!({"layer": "cbs", "path": path})).unwrap();
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        s.run("gpkg.addLayer", &json!({"path": path, "name": "areas"})).unwrap();
+        codes(&s, mark)
+    };
+    let lossy = said("codes.gpkg", "lon,lat,v\n1,1,-99997\n2,2,-99997\n3,3,-99997\n4,4,7\n");
+    let clean = said("clean.gpkg", "lon,lat,v\n1,1,5\n2,2,6\n3,3,7\n");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(lossy.len(), 1, "{lossy:?}");
+    assert!(lossy[0].starts_with("areas: ") && lossy[0].contains("-99997 in 'v' (3 rows)"), "{lossy:?}");
+    assert!(clean.is_empty(), "{clean:?}");
+}

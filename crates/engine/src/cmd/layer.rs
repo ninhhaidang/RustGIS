@@ -13763,7 +13763,7 @@ pub(crate) fn add_read(
 }
 
 /// Says what codes for missing values the layer `id` just added holds ([`super::missing_codes`]).
-fn say_missing_codes(s: &mut Session, id: Option<u32>) {
+pub(super) fn say_missing_codes(s: &mut Session, id: Option<u32>) {
     let layer = id.and_then(|id| s.map().layer(id));
     if let Some(text) = layer.and_then(|l| super::missing_codes::note(&l.name, &l.dataset)) {
         s.notify_text(text, false);
