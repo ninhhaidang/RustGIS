@@ -2092,7 +2092,7 @@ fn land_series(
     // geometry leaves the frame where it is). A series whose frame is gone is removed by the
     // layout's clamp, said there.
     if let Some(e) = layout.element_mut(read.frame) {
-        let placeable = shown.dataset.features.geometry(0).is_some_and(|g| !g.extent().is_empty());
+        let placeable = shown.dataset.features.row(0).is_some_and(|f| !f.extent().is_empty());
         let fit = placeable
             .then(|| {
                 let bearing = match &e.kind {
@@ -2536,7 +2536,7 @@ fn note_overlapping_rules(l: &rustgis_map::Layer, name: &str, rules: &[qgis::Rul
     // (Only the features its definition query keeps are drawn.)
     let shown = l.visible_rows();
     let n = (0..ds.features.len())
-        .filter(|row| shown.get(*row).copied().unwrap_or(false) && ds.features.geometry(*row).is_some())
+        .filter(|row| shown.get(*row).copied().unwrap_or(false) && ds.features.has_geometry(*row))
         .filter(|row| together(compiled.iter().filter(|(_, e)| rustgis_data::query::matches(e, ds, *row, &env)).map(|c| c.0)))
         .count();
     if n > 0 {

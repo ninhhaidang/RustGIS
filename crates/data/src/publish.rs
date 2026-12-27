@@ -1077,7 +1077,7 @@ fn unkept_shapes(kinds: &[&str]) -> Option<String> {
 /// which writing it says.
 fn kinds_refusal(kinds: &[&str], as_read: &Dataset) -> Option<String> {
     let gt = as_read.geometry_type;
-    let multi_points = as_read.features.rows().any(|f| matches!(f.geometry(), Some(Geometry::MultiPoint(_))));
+    let multi_points = as_read.features.rows().any(crate::RowRef::is_multi_point);
     let written = match gt {
         GeometryType::Point if multi_points => "Multipoint",
         GeometryType::Point => "Point",

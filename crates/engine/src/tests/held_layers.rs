@@ -1801,7 +1801,7 @@ fn a_lonlat_join_only_converts_geometry_it_uses() {
         let Some(Geometry::Line(parts)) = ds.features.geometry(0) else { panic!("first line was lost") };
         let first = parts.first().and_then(|part| part.first()).unwrap();
         assert!((first.x - 11.5).abs() < CLOSE && (first.y - 48.7).abs() < CLOSE, "{first:?}");
-        assert!(ds.features.geometry(1).is_none());
+        assert!(!ds.features.has_geometry(1));
         let notices = s.notices_since(mark);
         let unplaced = unplaced.replace("'Owners'", &format!("'{name}'"));
         assert_eq!(notices.iter().filter(|n| n.text.contains(&unplaced)).count(), 1, "{output}: {notices:?}");

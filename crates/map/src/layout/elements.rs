@@ -1478,7 +1478,7 @@ impl ElementKind {
         }
         let styler = layer.styler_with(env.clone());
         let colour = |row: usize| {
-            let g = ds.features.geometry(row).map_or(ds.geometry_type, rustgis_data::Geometry::kind);
+            let g = ds.features.row(row).and_then(rustgis_data::RowRef::kind).unwrap_or(ds.geometry_type);
             styler.symbol(row).shown_colour(g)
         };
         self.chart_data_with(ds, kept, Some(&colour))

@@ -1059,8 +1059,7 @@ pub fn diagnostics(s: &Session) -> Value {
         for l in &m.layers {
             layers += 1;
             features += l.dataset.features.len();
-            vertices =
-                vertices.saturating_add(l.dataset.features.rows().filter_map(|f| f.geometry()).map(|g| g.coord_count()).sum::<usize>());
+            vertices = vertices.saturating_add(l.dataset.features.rows().map(rustgis_data::RowRef::coord_count).sum::<usize>());
             pixels = pixels.saturating_add(
                 l.raster
                     .as_ref()
@@ -1106,7 +1105,7 @@ pub fn infographic_of(s: &Session, only: Option<&str>) -> Value {
             .visible_rows()
             .iter()
             .enumerate()
-            .filter(|(r, v)| **v && l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own)))
+            .filter(|(r, v)| **v && l.dataset.features.row(*r).is_some_and(|f| f.extent().intersects(&own)))
             .map(|(r, _)| r)
             .collect();
         let numbers: Vec<Value> = l
@@ -1156,7 +1155,7 @@ fn snapshot(m: &mut rustgis_map::Map, e: &Extent) -> Result<rustgis_map::Map, St
         // The rows in the extent as columns, sharing the parts the extent takes whole (#4678).
         let mut inside = Vec::new();
         for (r, f) in l.dataset.features.rows().enumerate() {
-            if f.geometry().is_some_and(|g| g.extent().intersects(&own)) {
+            if f.has_geometry() && f.extent().intersects(&own) {
                 inside.try_reserve(1).map_err(|e| area_no_memory(&l.name, e))?;
                 inside.push(r);
             }
@@ -1541,9 +1540,7 @@ fn sync_area_counting(
                         .features
                         .rows()
                         .zip(lonlat.features.rows())
-                        .find(|(o, l)| {
-                            o.geometry().is_some() && l.geometry().is_none() && (had.contains(&o.id()) || now_ids.contains(&o.id()))
-                        })
+                        .find(|(o, l)| o.has_geometry() && !l.has_geometry() && (had.contains(&o.id()) || now_ids.contains(&o.id())))
                         .map(|(o, _)| o.id())
                 {
                     return Err(sync_error(

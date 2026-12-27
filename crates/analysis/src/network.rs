@@ -1950,7 +1950,7 @@ fn spread(ds: &Dataset, rows: &[usize], per: usize, seed: u64, reached: impl Fn(
         }
         reached(i);
         let Some(Geometry::Polygon(polys)) = ds.features.geometry(*r) else { continue };
-        let e = ds.features.geometry(*r).map(|g| g.extent()).unwrap_or_default();
+        let e = ds.features.row(*r).map(rustgis_data::RowRef::extent).unwrap_or_default();
         if !usable_polygon_extent(e) {
             continue;
         }

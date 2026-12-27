@@ -194,7 +194,7 @@ fn read_layer_row(app: &RustGisApp, view: ViewKey, row: usize) -> Option<LayerRo
         text: col.map_or_else(|| feature.id().to_string(), |c| cell_text(feature.value(c))),
         selected,
         count: acted.len(),
-        shaped: acted.iter().any(|&r| features.geometry(r).is_some()),
+        shaped: acted.iter().any(|&r| features.has_geometry(r)),
         alone: app.session.map().layers.iter().all(|o| o.id == layer || o.selection.is_empty()),
     })
 }

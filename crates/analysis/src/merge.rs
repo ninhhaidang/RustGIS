@@ -73,7 +73,7 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
             if pace.stop(1) {
                 return Err(crate::control::Cancelled.into());
             }
-            shaped |= row.geometry().is_some();
+            shaped |= row.has_geometry();
             has_z |= row.zm().and_then(Zm::z).is_some();
             has_m |= row.zm().and_then(Zm::m).is_some();
             if has_z && has_m {
@@ -96,7 +96,7 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
         for row in selection.iter().copied().chain(all) {
             let Some(feature) = ds.features.row(row) else { continue };
             crate::control::check()?;
-            if feature.geometry().is_some_and(|g| g.kind() != first.geometry_type) {
+            if feature.kind().is_some_and(|k| k != first.geometry_type) {
                 return Err(format!("{}: a feature does not match the layer geometry type", ds.name));
             }
             let mut attrs = Vec::new();

@@ -506,7 +506,7 @@ impl Form {
                             crate::progress::check()?;
                         }
                         let null = match leaf {
-                            Leaf::Geometry => ds.features.geometry(r).is_none(),
+                            Leaf::Geometry => !ds.features.has_geometry(r),
                             // Counted as the covering is encoded.
                             Leaf::Corner(..) => false,
                             Leaf::Field(f, _) => ds.features.value(r, f).is_null(),
@@ -824,7 +824,7 @@ fn encode_corners(
             boxes.clear();
             boxes.extend(
                 (start..rows.end.min(start.saturating_add(BATCH_ROWS)))
-                    .map(|r| ds.features.geometry(r).map(|g| g.extent()).filter(|e| !e.is_empty())),
+                    .map(|r| ds.features.row(r).map(crate::RowRef::extent).filter(|e| !e.is_empty())),
             );
             for ((c, &(_, corner, single, max_def)), nulls) in writers.iter_mut().zip(corners).zip(missed.iter_mut()) {
                 let at = |e: &Extent| match corner {

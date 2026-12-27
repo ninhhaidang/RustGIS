@@ -2395,7 +2395,7 @@ pub(crate) fn say_unread_label_fields(s: &mut Session, id: u32, was_on: bool) {
 /// Adds a dataset to the active map, selects it and returns its id.
 pub fn add_dataset(s: &mut Session, mut ds: rustgis_data::Dataset) -> u32 {
     // A local engineering drawing and a layer with a place on the globe never share a map (#1971).
-    let has_geometry = ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.geometry().is_some());
+    let has_geometry = ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.has_geometry());
     let moved = has_geometry && super::navigate::map_for_system(s, ds.coord_crs(), &ds.name);
     // Unique layer names keep name-based parameters unambiguous.
     let base = ds.name.clone();
@@ -2483,7 +2483,7 @@ fn install_photos(
             return Err(format!("a photo layer holds up to {} photos; none could be added", photo::MAX_PHOTOS));
         }
     }
-    let own = ds.features.rows().take(added).filter_map(|f| f.geometry()).fold(rustgis_geom::Extent::EMPTY, |e, g| e.union(&g.extent()));
+    let own = ds.features.rows().take(added).filter(|f| f.has_geometry()).fold(rustgis_geom::Extent::EMPTY, |e, f| e.union(&f.extent()));
     let extent = ds.extent_to_lonlat(&own);
     let id = match existing {
         Some(id) => {

@@ -1117,7 +1117,7 @@ impl Style {
                 let rows = layer.dataset.features.len();
                 // (A feature without a geometry draws nothing, so it isn't counted.)
                 let level = (0..rows)
-                    .filter(|&r| layer.dataset.features.geometry(r).is_some())
+                    .filter(|&r| layer.dataset.features.has_geometry(r))
                     .filter(|&r| match layer.dataset.value(r, i).as_f64().filter(|v| v.is_finite()) {
                         Some(v) => v <= 0.0,
                         None => !fallback,

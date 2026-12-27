@@ -1153,7 +1153,7 @@ pub fn arg_text(v: &Value) -> String {
 /// Whether [`stage`] writes layer `ds`, given as `data`, as a table (CSV, in longitude/latitude)
 /// rather than as features in the working system.
 fn as_table(ds: &Dataset, data: Data) -> bool {
-    data == Data::Table || (data != Data::Vector && ds.features.rows().all(|f| f.geometry().is_none()))
+    data == Data::Table || (data != Data::Vector && ds.features.rows().all(|f| !f.has_geometry()))
 }
 
 /// Stages one input (a layer by name, or a file path) for `job`.
@@ -1570,7 +1570,7 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
                 vector_extents.push(whole);
                 // A layer with no geometry holds no places: it takes no part, as in the engine's
                 // `geolibre_held_system`.
-                if ds.features.rows().any(|f| f.geometry().is_some()) {
+                if ds.features.rows().any(|f| f.has_geometry()) {
                     held_systems.push(ds.coord_crs());
                 }
             } else if inputs.dataset(n).is_none() && !matches!(p.data, Data::Table | Data::Text | Data::Json) && on_disk(n) {
@@ -2140,7 +2140,7 @@ fn asked_epsg(job: &Job) -> Option<u64> {
 fn hold_as_asked(ds: &mut Dataset, layer_name: &str, job: &Job, losses: &mut Vec<LossMessage>) {
     let Some(code) = asked_epsg(job) else { return };
     // An output that says its system is held in it as read; one with no geometry is a table.
-    if ds.coord_crs() != Crs::LonLat || ds.features.rows().all(|f| f.geometry().is_none()) {
+    if ds.coord_crs() != Crs::LonLat || ds.features.rows().all(|f| !f.has_geometry()) {
         return;
     }
     // The number read as the coordinate system boxes read one: EPSG's, else ESRI's (102003).
@@ -2503,7 +2503,7 @@ fn load(
                         return None;
                     }
                     hold_as_asked(&mut ds, layer_name, job, losses);
-                    Some(if ds.features.rows().all(|f| f.geometry().is_none()) { OutputLayer::Table(ds) } else { OutputLayer::Vector(ds) })
+                    Some(if ds.features.rows().all(|f| !f.has_geometry()) { OutputLayer::Table(ds) } else { OutputLayer::Vector(ds) })
                 }
                 // A JSON report rather than GeoJSON: show it. GeoJSON that can't be read says why.
                 Err(_) if ext == "json" && !layer => {

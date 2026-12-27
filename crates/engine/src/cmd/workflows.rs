@@ -5581,7 +5581,7 @@ fn simulate_here(input: &SimulateInput) -> Result<Simulated, String> {
         }
         match polygons.features.geometry(r) {
             Some(g) => unusable += usize::from(matches!(g, Geometry::Polygon(_)) && !network::usable_polygon_extent(g.extent())),
-            None => unplaced += usize::from(l.dataset.features.geometry(r).is_some()),
+            None => unplaced += usize::from(l.dataset.features.has_geometry(r)),
         }
     }
     // Whether `random_points` makes points in row `r`: only in a polygon with an extent it can use.
@@ -5604,7 +5604,7 @@ fn simulate_here(input: &SimulateInput) -> Result<Simulated, String> {
             // A point or line, which a layer of polygons can hold.
             Some(_) => no_polygon += 1,
             // No geometry of its own: a polygon left out for its place is counted above.
-            None => no_polygon += usize::from(l.dataset.features.geometry(r).is_none()),
+            None => no_polygon += usize::from(!l.dataset.features.has_geometry(r)),
         }
     };
     let pts: Vec<(usize, Coord)> = match input.field {

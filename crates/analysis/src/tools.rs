@@ -5018,7 +5018,7 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
             }
             let Some(li) = cand_buf.get(position).copied() else { continue };
             if located.get(li).is_some_and(|(r, e)| {
-                ds.features.geometry(*r).is_some() && (e.intersects(ext) || (point(*r) && meet_at_a_pole(poles(e), reached)))
+                ds.features.has_geometry(*r) && (e.intersects(ext) || (point(*r) && meet_at_a_pole(poles(e), reached)))
             }) {
                 if let Some(slot) = cand_buf.get_mut(kept) {
                     *slot = li;
@@ -5528,7 +5528,7 @@ fn convex_hull(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     }
     // The layer's type follows its hulls: points or lines when every hull is one (so a tool
     // taking points takes them), polygons otherwise, holding any points and lines among them.
-    let kinds: Vec<GeometryType> = out.features.rows().filter_map(|f| f.geometry().map(Geometry::kind)).collect();
+    let kinds: Vec<GeometryType> = out.features.rows().filter_map(rustgis_data::RowRef::kind).collect();
     if let Some(&first) = kinds.first()
         && first != GeometryType::Polygon
         && kinds.iter().all(|k| *k == first)
@@ -16440,7 +16440,7 @@ mod tests {
                 let note = said(&res).into_iter().find(|m| m.contains("without geometry"));
                 let out = layer(res);
                 let rows: Vec<_> = (0..out.features.len())
-                    .map(|r| (out.features.row(r).unwrap().geometry().is_some(), out.value(r, 1).as_f64(), out.value(r, 2).as_f64()))
+                    .map(|r| (out.features.row(r).unwrap().has_geometry(), out.value(r, 1).as_f64(), out.value(r, 2).as_f64()))
                     .collect();
                 (rows, note)
             };

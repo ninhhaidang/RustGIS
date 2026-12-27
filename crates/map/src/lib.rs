@@ -6320,7 +6320,7 @@ pub fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Dataset, 
         let local = rustgis_geom::lonlat_to_merc_unclamped(centre);
         for (r, keep) in rows.iter_mut().enumerate() {
             if *keep {
-                let e = dataset.features.geometry(r).map(rustgis_data::Geometry::extent).filter(|e| !e.is_empty());
+                let e = dataset.features.row(r).map(rustgis_data::RowRef::extent).filter(|e| !e.is_empty());
                 *keep = local.is_finite()
                     && e.is_some_and(|e| {
                         let near = Coord::new(local.x.clamp(e.min_x, e.max_x), local.y.clamp(e.min_y, e.max_y));

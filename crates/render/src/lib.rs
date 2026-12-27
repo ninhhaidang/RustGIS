@@ -5151,7 +5151,7 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
                 _ => continue,
             };
             if let Some((local, d)) = local_clip {
-                let own = layer.dataset.features.geometry(row).map(Geometry::extent).filter(|e| !e.is_empty());
+                let own = layer.dataset.features.row(row).map(rustgis_data::RowRef::extent).filter(|e| !e.is_empty());
                 let keep = local.is_finite()
                     && own.is_some_and(|e| {
                         let near = Coord::new(local.x.clamp(e.min_x, e.max_x), local.y.clamp(e.min_y, e.max_y));
@@ -10555,7 +10555,7 @@ fn draw_frame_attempt(
                         && chunk.dataset.features.rows().zip(extents).all(|(row, e)| {
                             // A shape of another kind than the layer's (a malformed file) may be
                             // drawn past its box (a point's marker): no index.
-                            row.geometry().is_none_or(|g| g.kind() == chunk.dataset.geometry_type)
+                            row.kind().is_none_or(|kind| kind == chunk.dataset.geometry_type)
                                 && (e.is_empty()
                                     // Never more than it has room for: a source that gives more
                                     // than it said gets no index.

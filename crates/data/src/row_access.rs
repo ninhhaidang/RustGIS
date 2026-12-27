@@ -166,6 +166,57 @@ impl<'a> RowRef<'a> {
         }
     }
 
+    // What a whole-layer pass reads of a row's geometry without needing the geometry itself: a
+    // layer can keep its geometry in a form these read in place (#3903), where a `&Geometry`
+    // would have to be built for each row.
+
+    /// Whether the row has a geometry.
+    #[inline]
+    pub fn has_geometry(self) -> bool {
+        match self.at {
+            At::Row(f) => f.geometry.is_some(),
+            At::Part(p, i) => p.geoms.get(i).is_some_and(Option::is_some),
+        }
+    }
+
+    /// Whether the row's geometry has heights or measures.
+    #[inline]
+    pub fn has_zm(self) -> bool {
+        self.zm().is_some()
+    }
+
+    /// The kind of the row's geometry, `None` without one ([`Geometry::kind`]).
+    #[inline]
+    pub fn kind(self) -> Option<crate::GeometryType> {
+        self.geometry().map(Geometry::kind)
+    }
+
+    /// Whether the row's geometry is a multipoint, which a point layer's writers store apart.
+    #[inline]
+    pub fn is_multi_point(self) -> bool {
+        matches!(self.geometry(), Some(Geometry::MultiPoint(_)))
+    }
+
+    /// The box around the row's vertices, empty without a geometry ([`Geometry::extent`]).
+    #[inline]
+    pub fn extent(self) -> rustgis_geom::Extent {
+        self.geometry().map_or(rustgis_geom::Extent::EMPTY, Geometry::extent)
+    }
+
+    /// How many vertices the row's geometry has, 0 without one.
+    #[inline]
+    pub fn coord_count(self) -> usize {
+        self.geometry().map_or(0, Geometry::coord_count)
+    }
+
+    /// Calls `f` with each vertex of the row's geometry, in [`Geometry::for_each_coord`]'s order.
+    #[inline]
+    pub fn for_each_coord(self, f: impl FnMut(crate::Coord)) {
+        if let Some(g) = self.geometry() {
+            g.for_each_coord(f);
+        }
+    }
+
     /// A copy of the row's geometry with the heights and measures of its vertices when it has
     /// them.
     pub fn shape(self) -> Option<Shape> {
@@ -537,6 +588,12 @@ impl Features {
         self.row(row).and_then(RowRef::geometry)
     }
 
+    /// Whether row `row` exists and has a geometry, without reading the geometry.
+    #[inline]
+    pub fn has_geometry(&self, row: usize) -> bool {
+        self.row(row).is_some_and(RowRef::has_geometry)
+    }
+
     /// Field `field`'s value in every row, in order (Null where a row has none): what a whole-column
     /// read (a statistic, a renderer's classes) gets without visiting other fields.
     pub fn column(&self, field: usize) -> impl ExactSizeIterator<Item = ValueRef<'_>> + DoubleEndedIterator + Clone + '_ {
@@ -568,7 +625,7 @@ impl Features {
 
     /// Whether any row's geometry has heights or measures.
     pub fn any_zm(&self) -> bool {
-        self.rows().any(|row| row.zm().is_some())
+        self.rows().any(RowRef::has_zm)
     }
 
     /// Sets row `row`'s geometry in x and y, returning the one it replaced; `None`, and nothing
@@ -1470,6 +1527,44 @@ mod tests {
         assert_eq!(f.column(0).map(|v| v.to_string()).collect::<Vec<_>>(), ["a", "b", "c"]);
         assert_eq!(f.rows().rev().map(|r| r.id()).collect::<Vec<_>>(), [3, 2, 1]);
         assert_eq!(f.to_rows(), ds.features.to_vec());
+    }
+
+    #[test]
+    fn shape_readers_match_the_geometry_in_both_kinds_of_row() {
+        let c = rustgis_geom::Coord::new;
+        let shapes = [
+            None,
+            Some(Geometry::Point(c(1.0, 2.0))),
+            Some(Geometry::MultiPoint(vec![c(0.0, 0.0), c(-3.0, 5.0)])),
+            Some(Geometry::Line(vec![vec![c(0.0, 0.0), c(2.0, 1.0)], vec![c(4.0, -1.0), c(5.0, 0.0), c(6.0, 6.0)]])),
+            Some(Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 0.0)]]])),
+            Some(Geometry::Line(Vec::new())),
+        ];
+        let mut ds = Dataset::new("t", GeometryType::Polyline, Vec::new());
+        for g in &shapes {
+            ds.push(g.clone(), Vec::new());
+        }
+        let rows = ds.features.to_rows();
+        for (r, g) in shapes.iter().enumerate() {
+            let in_part = ds.features.row(r).unwrap();
+            let own = rows[r].as_row();
+            for row in [in_part, own] {
+                assert_eq!(row.has_geometry(), g.is_some(), "row {r}");
+                assert_eq!(ds.features.has_geometry(r), g.is_some(), "row {r}");
+                assert_eq!(row.kind(), g.as_ref().map(Geometry::kind), "row {r}");
+                assert_eq!(row.is_multi_point(), matches!(g, Some(Geometry::MultiPoint(_))), "row {r}");
+                assert_eq!(row.extent(), g.as_ref().map_or(rustgis_geom::Extent::EMPTY, Geometry::extent), "row {r}");
+                assert_eq!(row.coord_count(), g.as_ref().map_or(0, Geometry::coord_count), "row {r}");
+                let (mut walked, mut want) = (Vec::new(), Vec::new());
+                row.for_each_coord(|p| walked.push(p));
+                if let Some(g) = g {
+                    g.for_each_coord(|p| want.push(p));
+                }
+                assert_eq!(walked, want, "row {r}");
+                assert!(!row.has_zm(), "row {r}");
+            }
+        }
+        assert!(!ds.features.has_geometry(shapes.len()), "past the end");
     }
 
     #[test]

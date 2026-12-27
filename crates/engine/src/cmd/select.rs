@@ -379,7 +379,7 @@ fn by_rect(s: &mut Session, p: &Value) -> CmdResult {
                 // The rectangle in the layer's own coordinates, as its features' boxes are.
                 let own = l.dataset.extent_from_lonlat(&ll);
                 rows.retain(|r| {
-                    clustered.binary_search(r).is_ok() || l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own))
+                    clustered.binary_search(r).is_ok() || l.dataset.features.row(*r).is_some_and(|f| f.extent().intersects(&own))
                 });
             }
         }

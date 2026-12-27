@@ -51,7 +51,7 @@ fn read_geometries(path: &str) -> Result<(Vec<Geometry>, rustgis_data::loss::Not
     let mut messages = report.messages.prefixed(path);
     // The search area is in longitude/latitude; a file in another system is read in its own, a
     // feature with a place that can't be given in longitude/latitude left out, and said.
-    let had: usize = ds.features.rows().filter(|r| r.geometry().is_some()).count();
+    let had: usize = ds.features.rows().filter(|r| r.has_geometry()).count();
     let (ds, unplaced) = ds.in_lonlat_leaving_out().map_err(|e| format!("{path}: {e}"))?;
     let geometries: Vec<Geometry> = ds.features.rows().filter_map(|f| f.geometry().cloned()).collect();
     if had < ds.features.len() {

@@ -772,7 +772,7 @@ fn require_geometry(layer_name: &str, ds: &rustgis_data::Dataset) -> Result<(), 
             if i.is_multiple_of(4096) {
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
             }
-            if r.geometry().is_some() {
+            if r.has_geometry() {
                 return Ok(());
             }
         }

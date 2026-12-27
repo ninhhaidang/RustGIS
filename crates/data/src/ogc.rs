@@ -5849,7 +5849,7 @@ struct PlacedAs {
 }
 
 fn placed_as(ds: &crate::Dataset, losses: &crate::esripbf::Losses, asked: Option<crate::raster::Crs>) -> Option<PlacedAs> {
-    if !ds.features.rows().any(|f| f.geometry().is_some()) {
+    if !ds.features.rows().any(|f| f.has_geometry()) {
         return None;
     }
     let projected_asked = asked.is_some();

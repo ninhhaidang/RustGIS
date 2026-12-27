@@ -8102,7 +8102,7 @@ fn a_geopackage_reads_some_fields_alone() {
     assert_eq!(some.features.len(), points().len() - 2);
     assert_eq!(some.features.len(), whole.features.len());
     for r in 0..some.features.len() {
-        assert!(some.features.geometry(r).is_none());
+        assert!(!some.features.has_geometry(r));
         assert_eq!((some.value(r, 0), some.value(r, 1)), (whole.value(r, 0), whole.value(r, 2)));
     }
     assert!(materialize_fields(src.as_ref(), &[2, 0]).is_none());
@@ -8165,7 +8165,7 @@ fn a_geoparquet_reads_some_fields_alone() {
     assert_eq!(some.features.len(), pts.len() - 2);
     assert_eq!(some.features.len(), whole.features.len());
     for r in 0..some.features.len() {
-        assert!(some.features.geometry(r).is_none());
+        assert!(!some.features.has_geometry(r));
         assert_eq!(some.features.row(r).map(|f| f.id()), whole.features.row(r).map(|f| f.id()));
         assert_eq!((some.value(r, 0), some.value(r, 1)), (whole.value(r, 0), whole.value(r, 2)));
     }

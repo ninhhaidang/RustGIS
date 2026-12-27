@@ -229,7 +229,7 @@ fn published(
         let rows = rows.map(|(f, id)| Feature { id, ..f.clone() });
         ds.features = rows.collect::<Vec<_>>().into();
         let heights = path.parent().unwrap().display().to_string().contains("-z-");
-        assert!(ds.features.rows().all(|r| r.zm().is_some() == (heights && r.geometry().is_some())), "{}", path.display());
+        assert!(ds.features.rows().all(|r| r.zm().is_some() == (heights && r.has_geometry())), "{}", path.display());
         let said = publish(&ds, path, &sync).unwrap_or_else(|e| panic!("{e}")).notes;
         assert!(said.is_empty(), "{}: {said:?}", path.display());
     }

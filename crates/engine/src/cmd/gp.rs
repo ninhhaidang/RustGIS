@@ -2064,7 +2064,7 @@ impl MapInputs<'_> {
         // drawing there (#1971): refused, whatever tool made it.
         let Some(drawing) = &self.engineering else { return Ok(()) };
         let has_geometry =
-            |ds: &Dataset| ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.geometry().is_some());
+            |ds: &Dataset| ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.has_geometry());
         let placed = |ds: &Dataset| has_geometry(ds) && ds.coord_crs() != Crs::Engineering;
         // A raster file is told by the system its header names: one that doesn't read as a local
         // engineering drawing's (a GeoTIFF names one as a `LOCAL_CS`) has a place, or none said.
@@ -2107,7 +2107,7 @@ impl MapInputs<'_> {
         // run naming no system, taken in its metres.
         let (mut kept, mut why, mut assumed) = (0usize, None, Vec::new());
         let mut hold = |ds: &mut Dataset| -> Result<(), String> {
-            if ds.geometry_type == rustgis_data::GeometryType::None && !ds.features.rows().any(|f| f.geometry().is_some()) {
+            if ds.geometry_type == rustgis_data::GeometryType::None && !ds.features.rows().any(|f| f.has_geometry()) {
                 return Ok(());
             }
             match (self.work, project) {
@@ -3741,15 +3741,13 @@ fn clip_extent_request(
                 }
             }
         }
-        if let Some(g) = row.geometry() {
-            g.for_each_coord(|p| {
-                if let Some(p) = to.point(p).filter(|p| !geographic || p.y.abs() < 90.0 - rustgis_geom::POLE_TOLERANCE) {
-                    area.expand(plane(p));
-                } else {
-                    valid = false;
-                }
-            });
-        }
+        row.for_each_coord(|p| {
+            if let Some(p) = to.point(p).filter(|p| !geographic || p.y.abs() < 90.0 - rustgis_geom::POLE_TOLERANCE) {
+                area.expand(plane(p));
+            } else {
+                valid = false;
+            }
+        });
     }
     if !valid || area.is_empty() {
         return Ok(None);
@@ -3826,7 +3824,7 @@ fn geolibre_held_system(
                     .get(name)
                     .or_else(|| full.get(&name.to_ascii_lowercase()))
                     .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset));
-                if let Some(ds) = ds.filter(|ds| ds.features.rows().any(|f| f.geometry().is_some())) {
+                if let Some(ds) = ds.filter(|ds| ds.features.rows().any(|f| f.has_geometry())) {
                     held.push(ds.coord_crs());
                     extents.push(ds.lonlat_extent());
                 }
@@ -3881,8 +3879,7 @@ fn work_system(
                         .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset))
                         .is_some_and(|ds| {
                             ds.coord_crs() == Crs::Engineering
-                                && (ds.geometry_type != rustgis_data::GeometryType::None
-                                    || ds.features.rows().any(|f| f.geometry().is_some()))
+                                && (ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.has_geometry()))
                         })
                     {
                         return Crs::Engineering;
@@ -4076,10 +4073,8 @@ fn refuse_engineering_mix(
                     {
                         count_points_measures = true;
                     }
-                    ds.filter(|ds| {
-                        ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.geometry().is_some())
-                    })
-                    .map(Dataset::coord_crs)
+                    ds.filter(|ds| ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.has_geometry()))
+                        .map(Dataset::coord_crs)
                 };
                 match system {
                     Some(Crs::Engineering) => {
@@ -11949,7 +11944,7 @@ mod fields_alone_tests {
                 let names: Vec<&str> = data["pts"].fields.iter().map(|f| f.name.as_str()).collect();
                 assert_eq!(names, read, "{tool} {}", path.display());
                 assert_eq!(data["pts"].features.len(), 300, "{tool} {}", path.display());
-                assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{tool} {}", path.display());
+                assert!((0..300).all(|r| !data["pts"].features.has_geometry(r)), "{tool} {}", path.display());
 
                 let cmd = json!({"tool": tool, "params": params});
                 let marks = (streamed.notice_mark(), whole.notice_mark());
@@ -11982,7 +11977,7 @@ mod fields_alone_tests {
             let (data, _) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
             assert_eq!(data["pts"].fields.len(), 4);
             assert_eq!(data["pts"].features.len(), 300, "{}", path.display());
-            assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{}", path.display());
+            assert!((0..300).all(|r| !data["pts"].features.has_geometry(r)), "{}", path.display());
             let cmd = json!({"tool": "joinField", "params": params});
             let marks = (streamed.notice_mark(), whole.notice_mark());
             streamed.run("gp.run", &cmd).unwrap();
@@ -12066,7 +12061,7 @@ mod fields_alone_tests {
             let names: Vec<&str> = data["pts"].fields.iter().map(|f| f.name.as_str()).collect();
             assert_eq!(names, vec!["zone", "note", "value", "tag", "extra"], "{}", path.display());
             assert_eq!(data["pts"].features.len(), 300, "{}", path.display());
-            assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{}", path.display());
+            assert!((0..300).all(|r| !data["pts"].features.has_geometry(r)), "{}", path.display());
 
             let (whole_ds, whole_unread) = layer.load_all_counted().unwrap();
             let whole_notices = crate::cmd::whole::Unread::of(layer.name.clone(), whole_unread).lines();

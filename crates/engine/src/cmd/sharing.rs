@@ -1568,7 +1568,7 @@ fn styled_features(
             if !(already_stepped && i == from) {
                 rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
             }
-            if rows.get(i) == Some(&true) && ft.geometry().is_some() {
+            if rows.get(i) == Some(&true) && ft.has_geometry() {
                 count += 1;
             }
         }

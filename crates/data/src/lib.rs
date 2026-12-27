@@ -2594,7 +2594,7 @@ impl Dataset {
     /// (no features, or none with geometry) crosses nothing.
     pub fn engineering_line(&self, crs: raster::Crs) -> std::result::Result<(), String> {
         match self.coord_crs().engineering_mismatch(crs) {
-            Some(e) if self.features.rows().any(|f| f.geometry().is_some()) => Err(format!("{}: {e}", self.name)),
+            Some(e) if self.features.rows().any(|f| f.has_geometry()) => Err(format!("{}: {e}", self.name)),
             _ => Ok(()),
         }
     }
@@ -2758,7 +2758,7 @@ impl Dataset {
         // that can't be given in longitude/latitude, by id: only those are converted again. The
         // ids of the results without geometry, sorted (8 bytes each, at most the results' count;
         // nothing when every result has geometry), and of the unplaced among them.
-        let mut bare: Vec<u64> = results.features.rows().filter(|r| r.geometry().is_none()).map(|r| r.id()).collect();
+        let mut bare: Vec<u64> = results.features.rows().filter(|r| !r.has_geometry()).map(|r| r.id()).collect();
         bare.sort_unstable();
         let mut unplaced = std::collections::HashMap::new();
         if !bare.is_empty() {
@@ -2945,7 +2945,7 @@ impl Dataset {
         let mut drawn: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for f in self.kept_features(rows) {
             let text = f.get(field).map(|x| x.to_string()).unwrap_or_default();
-            *drawn.entry(text).or_insert(0) += usize::from(f.geometry().is_some());
+            *drawn.entry(text).or_insert(0) += usize::from(f.has_geometry());
         }
         // Each value read as a number once, not on every comparison.
         let mut v: Vec<(value::ClassText, usize)> = drawn.into_iter().map(|(t, n)| (value::ClassText::new(t), n)).collect();

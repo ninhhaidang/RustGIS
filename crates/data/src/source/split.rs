@@ -202,7 +202,7 @@ pub(crate) fn split(ds: &mut Dataset, budget: usize) -> Result<Option<Vec<Datase
         crate::progress::check()?;
         // A partly kept encoded column decodes its part's values before retaining only `keep`.
         held = held.saturating_add(value_bytes(row, width));
-        let other = row.geometry().map(crate::Geometry::kind).filter(|kind| *kind != keep);
+        let other = row.kind().filter(|kind| *kind != keep);
         if other.is_some() {
             // The copy, and its place in a list that may grow to twice its length.
             held = held.saturating_add(row_bytes(row, width)).saturating_add(2 * size_of::<usize>());
@@ -229,7 +229,7 @@ pub(crate) fn split(ds: &mut Dataset, budget: usize) -> Result<Option<Vec<Datase
         let features = ds.features.subset_keeping_ids(&rows, |_| crate::progress::check()).map_err(DataError::from)?;
         moved.push((kind, features));
     }
-    ds.features.retain_rows(|r| r.geometry().is_none_or(|g| g.kind() == keep));
+    ds.features.retain_rows(|r| r.kind().is_none_or(|kind| kind == keep));
     // Each dataset's rows replace these: the fields and what is known of the source are copied.
     let kept = std::mem::take(&mut ds.features);
     let name = std::mem::take(&mut ds.name);

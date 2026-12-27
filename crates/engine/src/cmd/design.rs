@@ -2930,7 +2930,7 @@ fn drawn_past(ds: &rustgis_data::Dataset, renderer: &rustgis_map::Renderer, fiel
     ds.features
         .rows()
         .enumerate()
-        .filter(|(r, f)| rows.get(*r).copied().unwrap_or(true) && f.geometry().is_some())
+        .filter(|(r, f)| rows.get(*r).copied().unwrap_or(true) && f.has_geometry())
         // (Each value's text as `Dataset::unique_values` writes it, a missing one empty.)
         .filter(|(_, f)| !classes.contains(f.values().nth(fi).map(|v| v.to_string()).unwrap_or_default().as_str()))
         .count()
@@ -3670,10 +3670,7 @@ fn check_topology(inputs: &[TopologyInput], tol: f64) -> Result<TopologyChecked,
                 let (data, _) = i.data.in_lonlat_leaving_out().map_err(|e| named(&i.data.name, &i.layer, e))?;
                 let left = rows
                     .iter()
-                    .filter(|&&r| {
-                        i.data.features.row(r).is_some_and(|f| f.geometry().is_some())
-                            && data.features.row(r).is_some_and(|f| f.geometry().is_none())
-                    })
+                    .filter(|&&r| i.data.features.has_geometry(r) && data.features.row(r).is_some_and(|f| !f.has_geometry()))
                     .count();
                 if left > 0 {
                     unplaced.push(format!("{} on '{}': {left} feature(s) of '{}'", i.rule.label(), i.layer, i.layer));

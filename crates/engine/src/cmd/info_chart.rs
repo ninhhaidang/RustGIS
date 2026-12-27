@@ -172,7 +172,7 @@ fn gather_within(ds: &Dataset, t: &Target, tally_cap: Option<usize>) -> Result<D
     let env = rustgis_data::query::Env::default();
     let in_scope = |row: usize| {
         query.as_ref().is_none_or(|q| q.matches(ds, row, &env))
-            && t.view.as_ref().is_none_or(|(view, _)| ds.features.geometry(row).is_some_and(|g| g.extent().intersects(view)))
+            && t.view.as_ref().is_none_or(|(view, _)| ds.features.row(row).is_some_and(|f| f.extent().intersects(view)))
     };
     if let Some((x, y)) = &t.axes {
         let xi = ds.field_index(x).ok_or("missing X field")?;

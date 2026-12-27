@@ -166,7 +166,7 @@ pub(crate) fn display(
     let extents = features
         .rows()
         .map(|f| {
-            let e = f.geometry().map_or(rustgis_geom::Extent::EMPTY, Geometry::extent);
+            let e = f.extent();
             if e.is_empty() || rows == Rows::MapUnits {
                 e
             } else {

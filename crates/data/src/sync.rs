@@ -298,7 +298,7 @@ impl Pace {
         if self.0 == 0 {
             crate::progress::check()?;
         }
-        let places = f.geometry().map_or(0, crate::Geometry::coord_count);
+        let places = f.coord_count();
         let zm = f.zm().map_or(0, crate::Zm::vertices);
         let work = places.saturating_add(zm).saturating_add(f.values().len()).saturating_add(1);
         self.0 = self.0.saturating_add(work);
@@ -611,7 +611,7 @@ impl Pass<'_> {
     /// write to the digests, read from neither its places nor its values: what a piece is planned
     /// by.
     fn shape_bytes(&self, f: crate::RowRef<'_>) -> usize {
-        let shape = f.geometry().map_or(0, |g| g.coord_count().saturating_mul(48));
+        let shape = f.coord_count().saturating_mul(48);
         let zm = f.zm().map_or(0, |zm| zm.vertices().saturating_mul(32));
         shape
             .saturating_add(zm)

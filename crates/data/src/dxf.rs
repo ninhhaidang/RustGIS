@@ -1967,17 +1967,17 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
             let generation = crate::raster::crs::grid_generation();
             let counted = crate::ReadPlaces::by(&ds.features, |g| crate::io::places_lonlat(g, t))?;
             for (f, varying) in ds.features.rows().zip(&flags) {
-                if f.geometry().is_some() {
+                if f.has_geometry() {
                     ds.zm_dropped |= *varying;
                     varying_count += usize::from(*varying);
                 }
             }
             for (index, loss) in &losses {
-                if ds.features.row(*index).is_some_and(|f| f.geometry().is_some()) {
+                if ds.features.has_geometry(*index) {
                     recovered.add(*loss);
                 }
             }
-            ds.features.retain_rows(|f| f.geometry().is_some());
+            ds.features.retain_rows(|f| f.has_geometry());
             // The rows left out have no geometry, so the box is theirs as well.
             ds.features.keep_lonlat_extent(*c, generation, counted.all);
             rep.messages.extend(crate::io::kept_unplaced_note("features", counted.unplaced, counted.placed == 0, *c));
@@ -4415,7 +4415,7 @@ mod tests {
             .join("\n");
         let layers = read("crs.dxf", text.as_bytes(), &Options { crs: Some(Crs::from_epsg(4269).unwrap()), ..Options::default() }).unwrap();
         assert_eq!(layers.iter().map(|(ds, _)| ds.features.len()).sum::<usize>(), 2);
-        assert!(layers.iter().flat_map(|(ds, _)| ds.features.rows()).all(|r| r.geometry().is_some()));
+        assert!(layers.iter().flat_map(|(ds, _)| ds.features.rows()).all(|r| r.has_geometry()));
         let messages: Vec<&str> = layers.iter().flat_map(|(_, r)| &r.messages).map(|m| m.as_str()).collect();
         assert!(messages.iter().any(|m| m.contains("EPSG:4269") && m.contains("kept as the file holds them")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("varying Z")), "{messages:?}");

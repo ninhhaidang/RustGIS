@@ -1117,7 +1117,7 @@ fn with_zm_note(result: Result<ToolResult, String>, spec: &ToolSpec, inputs: &Lo
                 r.losses.extend(as_areas);
                 return Ok(r);
             }
-            shaped |= row.geometry().is_some();
+            shaped |= row.has_geometry();
         }
     }
     if !shaped {
@@ -1732,8 +1732,8 @@ fn latitudes_past(ds: &rustgis_data::Dataset, rows: impl IntoIterator<Item = usi
     rows.into_iter()
         .filter(|&row| {
             let mut invalid = false;
-            if let Some(g) = ds.features.geometry(row) {
-                g.for_each_coord(|c| invalid |= c.y.abs() > 90.0);
+            if let Some(f) = ds.features.row(row) {
+                f.for_each_coord(|c| invalid |= c.y.abs() > 90.0);
             }
             invalid
         })

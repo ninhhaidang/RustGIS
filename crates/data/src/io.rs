@@ -1396,7 +1396,7 @@ impl<'a> Walk<'a> {
             };
             if let Some(tally) = tally {
                 let mut t = tally.get();
-                t.unplaced += usize::from(f.geometry().is_some() && geometry.is_none());
+                t.unplaced += usize::from(f.has_geometry() && geometry.is_none());
                 t.without_geometry += usize::from(geometry.is_none());
                 t.gpx_left_out += usize::from(gpx_leaves_out(geometry.as_deref()));
                 t.placed = t.placed.union(&placed);
@@ -6859,7 +6859,7 @@ where
         // The most common kind, as GeoJSON's reader takes it; rows of other kinds are kept (they
         // draw), and said.
         ds.geometry_type = dominant_type(&ds);
-        let other = ds.features.rows().filter_map(|f| f.geometry()).filter(|g| g.kind() != ds.geometry_type).count();
+        let other = ds.features.rows().filter_map(crate::RowRef::kind).filter(|kind| *kind != ds.geometry_type).count();
         if other > 0 {
             report
                 .messages
@@ -9089,7 +9089,7 @@ fn charge_retained_with<'a>(layers: impl IntoIterator<Item = &'a Dataset>, extra
 fn retained_cost(ds: &Dataset) -> usize {
     let fields = ds.fields.iter().fold(0usize, |sum, f| sum.saturating_add(std::mem::size_of::<Field>()).saturating_add(f.name.capacity()));
     ds.features.rows().fold(fields.saturating_mul(2), |sum, f| {
-        let coords = f.geometry().map_or(0, |g| g.coord_count().saturating_mul(std::mem::size_of::<crate::Coord>()));
+        let coords = f.coord_count().saturating_mul(std::mem::size_of::<crate::Coord>());
         let row = (0..f.values().len())
             .fold(std::mem::size_of::<crate::Feature>().saturating_add(coords), |row, i| row.saturating_add(f.kept_bytes(i)));
         sum.saturating_add(row.saturating_mul(2))
@@ -10814,7 +10814,7 @@ pub fn utc_dates_note(fields: &[Field], counts: &[usize], target: &str) -> Optio
 /// have geometry (the others aren't in the file).
 pub fn written_values<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field]) -> Vec<usize> {
     let mut counts = vec![0usize; fields.len()];
-    for f in features.into_iter().filter(|f| f.geometry().is_some()) {
+    for f in features.into_iter().filter(|f| f.has_geometry()) {
         for (n, v) in counts.iter_mut().zip(f.values()) {
             *n += usize::from(!v.is_null());
         }
@@ -12396,7 +12396,7 @@ fn shapefile_parts_within(
     shp.write_all(&[0; SHAPEFILE_HEADER])?;
     shx.write_all(&[0; SHAPEFILE_HEADER])?;
     dbf.write_all(&encode::dbf_header(&names, &specs, style)?)?;
-    let multi_points = ds.features.rows().any(|f| matches!(f.geometry(), Some(Geometry::MultiPoint(_))));
+    let multi_points = ds.features.rows().any(crate::RowRef::is_multi_point);
     let (mut left_out, mut written, mut bounds) = (0, 0, encode::ShpBox::EMPTY);
     // What the `.shp` and `.shx` come to with each shape: their headers, then the records.
     let (mut shp_bytes, mut shx_bytes) = (SHAPEFILE_HEADER, SHAPEFILE_HEADER);

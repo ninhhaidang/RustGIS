@@ -1035,7 +1035,7 @@ fn apply_counting(
             let Some(row) = at.get(&g.id).and_then(|r| sl.dataset.features.row(*r)) else { continue };
             let same_place = g.shape()?.is_none_or(|was| match was {
                 Some(was) => row.geometry() == Some(was.geometry()) && row.zm() == was.zm(),
-                None => row.geometry().is_none(),
+                None => !row.has_geometry(),
             });
             let same_values =
                 g.values.iter().all(|(field, was)| home_fields.get(&field.to_ascii_lowercase()).is_none_or(|j| row.value(*j) == was));
@@ -1102,11 +1102,7 @@ fn apply_counting(
 /// Refuses, naming it, a feature `touched` names whose shape `own` holds but its conversion to
 /// longitude/latitude, `lonlat` (row for row), left out: one of its places can't be given there.
 fn unplaced_touched(own: &rustgis_data::Dataset, lonlat: &rustgis_data::Dataset, touched: &HashSet<u64>) -> Result<(), String> {
-    match own
-        .features
-        .rows()
-        .zip(lonlat.features.rows())
-        .find(|(o, l)| touched.contains(&o.id()) && o.geometry().is_some() && l.geometry().is_none())
+    match own.features.rows().zip(lonlat.features.rows()).find(|(o, l)| touched.contains(&o.id()) && o.has_geometry() && !l.has_geometry())
     {
         Some((o, _)) => {
             Err(format!("feature {} has a place in {} that can't be given in longitude/latitude", o.id(), own.coord_crs().label()))
