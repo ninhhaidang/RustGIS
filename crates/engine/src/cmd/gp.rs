@@ -882,14 +882,14 @@ fn complete(
             None
         }
     };
-    fit_to_changes(s, &mut result, &run.name, &run.read, &full_ids);
+    let keeps = keeps_selection(&run.tool, &run.params);
+    fit_to_changes(s, &mut result, &run.name, &run.read, &full_ids, keeps);
     if let (Some(was), Some(now)) = (read_as, output_layer(&result))
         && was != now
         && let Some(ids) = full_ids.remove(&was)
     {
         full_ids.insert(now, ids);
     }
-    let keeps = keeps_selection(&run.tool, &run.params);
     fit_to_windows(s, &mut result, &full_ids, keeps);
     s.pending.push(crate::PendingRun {
         inputs: Vec::new(),
@@ -1524,6 +1524,7 @@ fn fit_to_changes(
     tool: &str,
     read: &std::collections::HashMap<String, Read>,
     full_ids: &FullIds,
+    keeps: bool,
 ) {
     let Ok(r) = res else { return };
     let (Output::Selection { layer, .. } | Output::SelectionBitmap { layer, .. } | Output::Update { layer, .. }) = &mut r.output else {
@@ -1560,7 +1561,7 @@ fn fit_to_changes(
         // Only a run reading a streamed layer in pieces gives one, fitted later: as rows otherwise.
         Output::SelectionBitmap { layer, rows } => {
             r.output = Output::Selection { layer: std::mem::take(layer), rows: rows.to_vec() };
-            fit_to_changes(s, res, tool, read, full_ids);
+            fit_to_changes(s, res, tool, read, full_ids, keeps);
         }
         Output::Selection { rows, .. } => {
             let ids: std::collections::HashSet<u64> = rows.iter().filter_map(|r| was.dataset.features.row(*r)).map(|f| f.id()).collect();
@@ -1568,8 +1569,10 @@ fn fit_to_changes(
             let gone = ids.len().saturating_sub(rows.len());
             if gone > 0 {
                 let place = if now.is_streamed() { "outside the part of it read for the view" } else { "deleted" };
+                // As [`say_missing_selected`]: Add and Remove leave them as they were (#4595).
+                let outcome = if keeps && now.is_streamed() { "so they are left as they were" } else { "and aren't selected" };
                 r.messages.push(format!(
-                    "{gone} of the features {tool} selected in {} are no longer there ({place} while it ran) and aren't selected",
+                    "{gone} of the features {tool} selected in {} are no longer there ({place} while it ran) {outcome}",
                     now.name
                 ));
             }
