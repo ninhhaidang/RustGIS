@@ -146,6 +146,69 @@ fn area(r: &[Coord]) -> f64 {
     r.windows(2).map(|w| w[0].x * w[1].y - w[1].x * w[0].y).sum::<f64>().abs() / 2.0
 }
 
+/// A date-time column's value, `YYYYMMDDHHMMSSmmm` (the milliseconds, or the whole clock, may be
+/// left off) or ISO 8601, and whether it was rounded to the microsecond. `Ok(None)` for zeros, an
+/// empty date as in a date column, and `Err(())` when it isn't one.
+fn date_time(text: &str) -> std::result::Result<Option<(crate::date::DateTime, bool)>, ()> {
+    let text = text.trim();
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return crate::date::DateTime::parse_rounding(text).map(Some).ok_or(());
+    }
+    let (day, clock) = text.split_at_checked(8).ok_or(())?;
+    if !matches!(clock.len(), 0 | 6 | 9) {
+        return Err(());
+    }
+    let Some(day) = crate::dbf::date(day.as_bytes())? else {
+        return if clock.bytes().all(|b| b == b'0') { Ok(None) } else { Err(()) };
+    };
+    let (Some(h), Some(m), Some(s)) = (clock.get(..2), clock.get(2..4), clock.get(4..6)) else {
+        return Ok(Some((crate::date::DateTime::from_date(day), false)));
+    };
+    let ms = clock.get(6..).filter(|ms| !ms.is_empty()).unwrap_or("0");
+    crate::date::DateTime::parse_rounding(&format!("{day}T{h}:{m}:{s}.{ms}")).map(Some).ok_or(())
+}
+
+/// How many values each field had that weren't what its column holds, and how many date-times were
+/// rounded.
+#[derive(Default)]
+struct Counts {
+    unread: Vec<usize>,
+    rounded: Vec<usize>,
+}
+
+/// A value of a `.mid` row, in the field at `field`, of type `ty`: a date as MapInfo writes one
+/// (`YYYYMMDD`) or in ISO 8601, and a logical `T` or `F`. One that isn't what its column holds is
+/// empty and counted.
+fn value(text: &str, ty: FieldType, field: usize, counts: &mut Counts) -> Value {
+    if matches!(ty, FieldType::Date | FieldType::DateTime) && (text.trim().is_empty() || Value::is_null_marker(text)) {
+        return Value::Null;
+    }
+    let read = match ty {
+        FieldType::Boolean => return crate::source::yes_no_text(text, &mut counts.unread, field),
+        // (as it stands: a year can be padded with spaces)
+        FieldType::Date => match crate::dbf::date(text.as_bytes()) {
+            Ok(day) => Ok(day.map(Value::Date)),
+            Err(()) => crate::date::Date::parse(text).map(|day| Some(Value::Date(day))).ok_or(()),
+        },
+        FieldType::DateTime => date_time(text).map(|read| {
+            read.map(|(at, rounded)| {
+                if rounded {
+                    crate::source::unread_date(&mut counts.rounded, field);
+                }
+                Value::DateTime(at)
+            })
+        }),
+        _ => return Value::parse_file(text, ty),
+    };
+    match read {
+        Ok(v) => v.unwrap_or_default(),
+        Err(()) => {
+            crate::source::unread_date(&mut counts.unread, field);
+            Value::Null
+        }
+    }
+}
+
 /// A region's rings as polygons: a ring inside another (an odd number of others) is a hole.
 pub(crate) fn region(rings: Vec<Vec<Coord>>) -> Option<Geometry> {
     region_counted(rings, &mut 0)
@@ -305,6 +368,12 @@ pub fn read(mif: &str, mid: Option<&str>, name: &str) -> Result<(Dataset, ReadRe
                         FieldType::Integer
                     } else if ty.starts_with("FLOAT") || ty.starts_with("DECIMAL") {
                         FieldType::Double
+                    } else if ty == "DATE" {
+                        FieldType::Date
+                    } else if ty == "DATETIME" {
+                        FieldType::DateTime
+                    } else if ty == "LOGICAL" {
+                        FieldType::Boolean
                     } else {
                         FieldType::Text
                     };
@@ -607,7 +676,7 @@ pub fn read(mif: &str, mid: Option<&str>, name: &str) -> Result<(Dataset, ReadRe
     if let (Some(_), Some(c)) = (&t, crs) {
         ds.held_in = c;
     }
-    let mut null_text = Vec::new();
+    let (mut null_text, mut counts) = (Vec::new(), Counts::default());
     let generation = crate::raster::crs::grid_generation();
     for (k, g) in geoms.into_iter().enumerate() {
         crate::progress::check()?;
@@ -621,7 +690,7 @@ pub fn read(mif: &str, mid: Option<&str>, name: &str) -> Result<(Dataset, ReadRe
                 if Value::is_null_marker(text) {
                     crate::source::null_text_at(&mut null_text, c);
                 }
-                Value::parse_file(text, f.ty)
+                value(text, f.ty, c, &mut counts)
             })
             .collect();
         ds.push_next(g, attrs);
@@ -635,6 +704,10 @@ pub fn read(mif: &str, mid: Option<&str>, name: &str) -> Result<(Dataset, ReadRe
         report.messages.extend(crate::io::beyond_lonlat_note("objects", counted.beyond, c));
     }
     report.messages.extend(crate::source::null_text_note(&ds.fields, &null_text));
+    report.unread_dates = crate::source::unread_dates_note(&ds.fields, &counts.unread);
+    report.messages.extend(report.unread_dates.clone());
+    report.rounded_dates = crate::source::rounded_dates_note(&ds.fields, &counts.rounded);
+    report.messages.extend(report.rounded_dates.clone());
     ds.geometry_type = crate::io::dominant_type(&ds);
     Ok((ds, report))
 }
@@ -836,6 +909,43 @@ mod tests {
         assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::AssumedNullMarker));
         let (_, clean) = read(mif, Some("\" 2535 \", 7 \n\"b\",8\n"), "t").unwrap();
         assert!(clean.messages.is_empty(), "no marker, no notice: {:?}", clean.messages);
+    }
+
+    /// Date, DateTime and Logical columns are read as what they are; a value that isn't one is empty
+    /// and counted.
+    #[test]
+    fn dates_and_logicals_keep_their_types() {
+        let mif = "Version 900\nDelimiter \",\"\nColumns 4\n day Date\n at DateTime\n open Logical\n clock Time\nData\nPoint 0 0\nPoint 1 1\nPoint 2 2\n";
+        let (ds, report) = read(mif, Some("20260305,20260305143000250,T,143000250\n2026-03-05,20260305,F,\n,,,\n"), "t").unwrap();
+        assert_eq!(
+            ds.fields.iter().map(|f| f.ty).collect::<Vec<_>>(),
+            [FieldType::Date, FieldType::DateTime, FieldType::Boolean, FieldType::Text]
+        );
+        let day = crate::date::Date::from_ymd(2026, 3, 5).unwrap();
+        let at = |text: &str| Value::DateTime(crate::date::DateTime::parse(text).unwrap());
+        assert_eq!(ds.features[0].attrs[..3], [Value::Date(day), at("2026-03-05T14:30:00.250"), Value::Bool(true)]);
+        assert_eq!(ds.features[1].attrs[..3], [Value::Date(day), at("2026-03-05"), Value::Bool(false)]);
+        assert_eq!(ds.features[2].attrs, vec![Value::Null; 4]);
+        assert!(report.messages.is_empty(), "{:?}", report.messages);
+
+        let (ds, report) = read(mif, Some("20260230,20260305250000,maybe,\n0,2026030514,T,\n20260305,20260305,F,\n"), "t").unwrap();
+        assert_eq!(ds.features[0].attrs[..3], [Value::Null, Value::Null, Value::Null]);
+        assert_eq!(ds.features[1].attrs[..3], [Value::Null, Value::Null, Value::Bool(true)]);
+        assert_eq!(report.messages.len(), 1, "{:?}", report.messages);
+        assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::DroppedValue));
+        assert!(report.messages[0].contains("5 values"), "{:?}", report.messages);
+
+        // no milliseconds, zeros for an empty date, and a year padded with spaces
+        let (ds, report) = read(mif, Some("00000000,20260305143000,T,\n   10101,00000000000000,T,\n,,,\n"), "t").unwrap();
+        assert_eq!(ds.features[0].attrs[..2], [Value::Null, at("2026-03-05T14:30:00")]);
+        assert_eq!(ds.features[1].attrs[..2], [Value::Date(crate::date::Date::from_ymd(1, 1, 1).unwrap()), Value::Null]);
+        assert!(report.messages.is_empty(), "{:?}", report.messages);
+
+        // digits past the microsecond are rounded, and said
+        let (ds, report) = read(mif, Some(",2026-03-05T14:30:00.1234567,T,\n,,,\n,,,\n"), "t").unwrap();
+        assert_eq!(ds.features[0].attrs[1], at("2026-03-05T14:30:00.123457"));
+        assert_eq!(report.messages.len(), 1, "{:?}", report.messages);
+        assert!(report.messages[0].loss.is_some() && report.messages[0].contains("1 date-time"), "{:?}", report.messages);
     }
 
     #[test]
