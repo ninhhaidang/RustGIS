@@ -1,4 +1,5 @@
 # zh interface catalog: English<TAB>translation
+ (HTTP {status})	 (HTTP {status})
  ({n} more slow frames or commands since the last warning)	 （自上次警告以来，还有 {n} 个缓慢的帧或命令）
  by 	 与
  · rows of the index left out, as their date, address or footprint can't be read: {n}	 · 因日期、地址或覆盖范围无法读取而省略的索引行：{n}
@@ -13,6 +14,7 @@
 "window" is true or false	"window" 应为 true 或 false
 '{b}' isn't a bucket name	“{b}”不是有效的存储桶名称
 '{date}' isn't a date: write it as YYYY-MM-DD	“{date}”不是日期：请按 YYYY-MM-DD 格式填写
+'{line}' isn't code=name with a whole number as the code	“{line}”不是以整数为代码的“代码=名称”格式
 '{size}' isn't a cell size: give a number	“{size}”不是像元大小：请输入数字
 '{text}' isn't a scale: type one such as 1:12,345	“{text}”不是比例尺：请输入类似 1:12,345 的值
 '{t}' isn't an EPSG code this program knows	“{t}”不是此程序识别的 EPSG 代码
@@ -48,15 +50,22 @@
 1 catalog link was refused by the document's network reach	文档允许的网络访问范围排除了 1 个目录链接
 1 copy of a picked file ({size}) isn't named by this project. A project saved on this phone that names it won't find it, nor will Undo bring back a layer that reads from it.	1 个所选文件的副本（{size}）未被此工程引用。在此手机上保存的引用它的工程将找不到它，撤销也无法恢复从它读取的图层。
 1 entry	1 个条目
+1 feature	1 个要素
+1 feature flagged in the latest check	最近一次检查标记了 1 个要素
 1 feature has invalid geometry.	1 个要素的几何无效。
+1 flagged in the latest check	最近一次检查标记了 1 个
 1 line doesn't fit the box	有 1 行超出框的范围
 1 line isn't drawn: a text draws 200 at most	有 1 行未绘制：文本最多绘制 200 行
 1 more class isn't listed: the list's limit doesn't change how it's drawn	还有 1 个类未列出：列表的数量上限不影响其绘制方式
+1 more is excluded: see Show excluded.	另有 1 个已排除：请查看“显示已排除项”。
 1 more is not shown: see JSON	还有 1 项未显示：请查看 JSON
 1 needs attention	1 项需要处理
 1 number has more digits than are kept and is shown rounded.	有 1 个数字的位数超过保留位数，显示为舍入后的值。
 1 repeated result was shown once	1 个重复结果只显示了一次
+1 scale	1 个比例尺
+1 shape	1 个形状
 1 system	1 个坐标系
+1 whole layer	1 个完整图层
 1. Click the point on the image	1. 单击影像上的点
 12:00 UTC	12:00 UTC
 16 imported Zarr stores are already queued	16 个已导入的 Zarr 存储已在队列中
@@ -153,6 +162,7 @@ A MapLibre style (.json) on this computer.	本机上的 MapLibre 样式（.json�
 A message takes at most {n} pictures	一条消息最多可附 {n} 张图片
 A model file picked before another project opened wasn't imported: import it again.	在打开另一个工程之前选择的模型文件未导入：请重新导入。
 A model from a file can't become a script.	来自文件的模型无法转换为脚本。
+a model input changed; check the layer and run again	模型输入已更改；请检查图层并重新运行
 A mosaic takes at least one panel.	拼图至少需要一个面板。
 A mosaic takes at most {max} panels.	拼图最多包含 {max} 个面板。
 A name or EPSG code, WKT or a PROJ string; empty: the map's own when it is projected, else the UTM zone at the view's centre	名称或 EPSG 代码、WKT 或 PROJ 字符串；留空时：地图为投影坐标系则使用地图自身的坐标系，否则使用视图中心所在的 UTM 带
@@ -184,6 +194,7 @@ A project keeps at least one map	项目至少保留一个地图
 A project save is already in progress.	工程正在保存中。
 A projected coordinate system.	投影坐标系。
 A projected system such as EPSG:32616, or EPSG:4326 for degrees	投影坐标系（如 EPSG:32616），或以度为单位的 EPSG:4326
+A publish can accept at most 64 different warning codes: change what the warnings name and publish again.	一次发布最多可接受 64 种不同的警告代码：请更改警告所指的内容，然后重新发布。
 A question waits for its answer in the main window.	主窗口中有一个问题正在等待回答。
 A raster file, read as the mosaic runs: it isn't added to the map	镶嵌运行时读取的栅格文件：不会添加到地图
 a raster layer has no definition query or time binding: the Query and Time tabs are a feature layer's	栅格图层没有定义查询或时间绑定：“查询”和“时间”选项卡属于要素图层
@@ -195,16 +206,21 @@ A result the model keeps, under a name	模型以某个名称保留的结果
 A rustgis-cli command, for a POSIX shell (macOS, Linux, WSL, Git Bash)	rustgis-cli 命令，用于 POSIX shell（macOS、Linux、WSL、Git Bash）
 A Save As picker is already open.	已有一个“另存为”选择器处于打开状态。
 A saved key could not be read. A key entered now will be kept for this session only.	无法读取已保存的密钥。现在输入的密钥仅在本次会话中保留。
+A script holds no login: pick no saved connection to export the search	脚本不包含登录信息：若要导出搜索，请不要选择已保存的连接
 A search area holds at most {n} shapes: Clear it to start again	搜索区域最多容纳 {n} 个形状：清除后重新开始
 A service import or refresh is already running.	服务导入或刷新已在进行中。
 A service sends a limited number of features at once: read the rest page by page, drawn as the service draws them.	服务一次只发送有限数量的要素：逐页读取其余部分，按服务的绘制方式绘制。
 A service's layers stay in their service group.	服务的图层保留在其服务分组中。
+A shape other than Rectangle is covered by the picture, centred and cut	非矩形的形状由图片覆盖，图片居中并裁剪
+A shared item on this server has the same name. Choose Publish as New to give this layer its own dataset key.	此服务器上已有同名的共享项目。选择“发布为新数据集”可为此图层分配独立的数据集密钥。
 a sign-in is already open: finish it in its window, or close that window	已有一个登录窗口打开：请在该窗口中完成，或关闭该窗口
 a sign-in is already under way	登录已在进行中
 A sign-in is remembered on this computer: it signs in when a file needs it.	此计算机已记住登录信息，读取需要登录的文件时会自动登录。
 A small chart of several numeric fields, drawn on each feature over its symbol	在每个要素的符号上方绘制由多个数值字段组成的小图表
 A soft glow round the layer's features.	为图层的要素添加柔和的光晕。
+A soft shadow under the element, along its shape, which moves with it.	元素下方的柔和阴影，沿元素形状绘制，并随元素移动。
 A soft shadow under the layer's features.	在图层的要素下方添加柔和的阴影。
+A standalone table also uses '{name}'. Choose a different input or give the layer a unique name and select it again.	还有一个独立表也使用名称“{name}”。请选择其他输入，或为图层指定唯一名称后重新选择。
 A standalone table has no features on the map.	独立表在地图上没有要素。
 A standalone table's rows can't be copied as features.	独立表的行无法作为要素复制。
 A step is one reply of the model's that uses tools. By default, runs pause only where the provider bills each request, not on a ChatGPT plan or a model on this computer or its network.	一步是指模型使用工具的一次回复。默认情况下，仅在按请求计费的提供商处暂停运行，使用 ChatGPT 套餐或本机及其网络上的模型时不会暂停。
@@ -213,6 +229,7 @@ a suite shows its surfaces at one size at least	测试套件至少以一种尺�
 A table replaced in a GeoPackage	GeoPackage 中被替换的表
 A task holds at most 200 steps: stop recording to make it, then record the rest as another task.	一个任务最多包含 200 个步骤：请停止录制以创建该任务，然后将其余步骤录制为另一个任务。
 A template with the first selected feature's values	使用第一个所选要素值的模板
+A text casts the shadow of its background: turn its Background on first.	文本的阴影由其背景投射：请先打开文本的“背景”。
 A theme file	主题文件
 a theme file is at most {limit} KB	主题文件最大为 {limit} KB
 A theme file must be a JSON object.	主题文件必须是 JSON 对象。
@@ -223,10 +240,12 @@ A token for {server}	{server} 的令牌
 A token is already being generated for this connection. Cancel it first.	此连接的令牌正在生成。请先取消。
 A token is being generated. Cancel it before saving again.	正在生成令牌。请先取消，再重新保存。
 A token is set.	已设置令牌。
+A tone left at its default is drawn as white, except the shadow, which is the flat ground's color at a quarter of its light	保留默认值的色调按白色绘制；阴影除外，它使用平地的颜色，亮度为其四分之一
 A value of {field}	{field} 的值
 a vector a pixel	每个像素一个向量
 a vector an image patch	每个影像块一个向量
 A warm sun and a cool light in the shadows, which come from the sky: on a grey relief the hue changes, not the brightness	温暖的阳光与阴影中来自天空的冷光：在灰色地形上改变的是色调，而不是亮度
+A warning without a code such as A053 can't be accepted: change what it names and publish again.	没有代码（如 A053）的警告无法接受：请更改它所指的内容，然后重新发布。
 A WGS 84 UTM zone for MGRS labels, by its EPSG code (32632); empty: the map's when it is one, else the zone at the frame's centre.	用于 MGRS 标注的 WGS 84 UTM 分带，以其 EPSG 代码表示（32632）；留空：地图坐标系为 UTM 分带时使用它，否则使用框架中心所在的分带。
 A Zarr store (format 2 or 3) by its web address, with consolidated metadata, or a folder on this computer. A variable's map is read for the steps picked of its other dimensions, such as time.	通过网址指定的 Zarr 存储（格式 2 或 3，需含合并元数据），或本机上的文件夹。变量的地图按其他维度（如时间）中所选的步长读取。
 A Zarr variable's values through time at points clicked on the map.	在地图上单击的点处 Zarr 变量随时间变化的值。
@@ -241,6 +260,9 @@ Above Left	左上方
 Above Right	右上方
 Accent	强调色
 Accept	接受
+Accept and Publish	接受并发布
+Accept and Publish goes ahead despite {codes}, this time only.	“接受并发布”将忽略 {codes} 继续发布，仅限本次。
+Accept and Publish goes ahead despite {codes}, this time only. That includes the warnings not shown here.	“接受并发布”将忽略 {codes} 继续发布，仅限本次。其中包括此处未显示的警告。
 Access	访问权限
 Access key ID	访问密钥 ID
 Accessibility	辅助功能
@@ -324,6 +346,7 @@ Add Data…	添加数据…
 Add Delimited Text	添加分隔文本
 Add Delimited Text…	添加分隔文本…
 Add Downloaded Data	添加已下载的数据
+Add Earth Engine Composite	添加 Earth Engine 合成影像
 Add Earth Engine Layer	添加 Earth Engine 图层
 Add Element	添加元素
 Add Encoded Polyline	添加编码折线
@@ -397,6 +420,7 @@ Add the attribute table of a layer in the map frame.	添加地图框中某个图
 Add the current view as a keyframe.	将当前视图添加为关键帧。
 Add the file again with Add Data in the browser.	在浏览器中，请使用“添加数据”重新添加该文件。
 Add the item's bands as one image, for the part of the map in view	将该条目的多个波段合成为一幅影像，添加到当前地图范围
+Add the key of a layer coloured by two variables: a grid of its class colours.	为按两个变量着色的图层添加图例：由各类颜色组成的格网。
 Add The National Map Service	添加 The National Map 服务
 Add this asset to the map	将此资产添加到地图
 Add this GeoTIFF to the map	将此 GeoTIFF 添加到地图
@@ -471,7 +495,9 @@ Agent stopped. Send a message to start a new session.	智能体已停止。发�
 Agent threads	智能体线程
 Agent threads stopped: {n}.	已停止的智能体线程：{n}。
 Agent work	Agent work
+Agents can control RustGIS	智能体可以控制 RustGIS
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	智能体拥有完全访问权限：它们可以运行脚本、任务、模型和插件。单击以停止 MCP 中继
+Agents on this computer	此计算机上的智能体
 Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	本机上的智能体仍可控制 RustGIS：这不属于此扩展。要停止，请单击状态栏中它的状态。
 Agents on this computer that connect (Claude Code, Codex, Cursor and others) work on the map open here, with RustGIS's tools: they can open and save files and use the web. Scripts and plugin management stay off.	已连接的本机智能体（Claude Code、Codex、Cursor 等）使用 RustGIS 的工具处理此处打开的地图：它们可以打开和保存文件并使用网络。脚本和插件管理保持关闭。
 Agents then run commands, change files and use the web on this computer without asking you.	智能体将不经询问就在这台电脑上运行命令、更改文件并使用网络。
@@ -529,7 +555,7 @@ Amazon S3, or an S3-compatible service (MinIO, Cloudflare R2, Wasabi…) by its 
 Ambient	环境光
 amenity=cafe, shop	amenity=cafe, shop
 An action is waiting for your approval.	有一项操作正在等待您的批准。
-An agent connects when it starts, once RustGIS is added to it. One that uses HTTP doesn't stay connected: only its calls show here.	将 RustGIS 添加到智能体后，智能体会在启动时连接。使用 HTTP 的智能体不会保持连接：此处只显示其调用。
+An agent connects when it starts, once RustGIS is added to it.	将 RustGIS 添加到智能体后，智能体会在启动时连接。
 An agent on this computer asks to:	这台电脑上的一个智能体请求：
 An agent's own shell, files and web access follow that agent's permissions.	智能体自身的 shell、文件和网络访问遵循该智能体的权限。
 An API key in the URL path is saved as typed, not in the credential store.	URL 路径中的 API 密钥按输入原样保存，不存入凭据存储。
@@ -539,16 +565,21 @@ an ArcGIS sign-in	ArcGIS 登录
 An area typed as easting and northing in the map's coordinate system.	以地图坐标系中的东坐标和北坐标输入的区域。
 An area typed as longitude and latitude (WGS 84), in decimal degrees.	以经度和纬度（WGS 84）输入的区域，单位为十进制度。
 An AWS profile	AWS 配置文件
+An earlier dataset on this server has this layer's name, but its layer or map was renamed or removed. Choose Update Existing Dataset to publish this layer to it, or Publish as New for a new one.	此服务器上有一个较早的数据集与此图层同名，但其图层或地图已重命名或移除。选择“更新现有数据集”可将此图层发布到该数据集，选择“发布为新数据集”则会新建一个。
 An earlier field has this name but for case, and edits by name reach that one: this column can't be changed here.	前面已有字段与此列同名，仅大小写不同。按名称编辑会作用于前一个字段，此处无法修改本列。
+An IIIF annotation names the layer's file: this layer has none	IIIF 注释需要写明图层的文件名：此图层没有文件
 An image picked for an earlier Image… was dropped: pick it again for that marker	之前为“图像…”选择的图像已被丢弃：请为该标记重新选择
 An older record of your changes couldn't be removed. {error}	无法删除较早的更改记录。{error}
 Analysis	分析工具
 Analyze	分析
+Analyze first: it records the dataset key every publish of this layer sends.	请先分析：分析会记录此图层每次发布时发送的数据集密钥。
 Analyze for GeoLens	为 GeoLens 分析
+Analyze this layer for the earlier dataset. Publish then replaces that dataset's data.	分析此图层以查找较早的数据集。之后发布将替换该数据集的数据。
 Analyze › AI	分析 › AI
 Analyze › Annotate	分析 › 注记
 Analyze › Geoprocessing	分析 › 地理处理
 Analyze › Workflows	分析 › 工作流
+Analyzing…	正在分析…
 Anchor to map	锚定到地图
 Anchored elements	锚定的元素
 AND	AND
@@ -574,10 +605,12 @@ Another project is open now: open the dialog again from its table.	现在打开�
 another project was asked for	已请求打开另一个工程
 another project was opened	已打开另一个工程
 Another run is under way.	另一个运行正在进行中。
+Another RustGIS may be open. Close it, then try again.	可能已打开另一个 RustGIS。请将其关闭，然后重试。
 Another tool is running. Try again when it has finished.	另一个工具正在运行。请在其完成后重试。
 Any	任意
 any	任意
 Any files this reply touched stay where they are.	此回复涉及的文件保持原样。
+Any vertex	任意折点
 anywhere in the records	记录中的任意位置
 API key	API 密钥
 API key in a header	请求头中的 API 密钥
@@ -615,7 +648,9 @@ Archive History	存档历史记录
 Archiving	存档
 Area	面积
 Area (optional)	区域（可选）
+Area cannot be measured from these coordinates · Perimeter {perimeter}	无法根据这些坐标测量面积 · 周长 {perimeter}
 Area cannot be measured: ring winds beyond one whole surface · Perimeter {perimeter}	无法测量面积：环绕曲面超过一整圈 · 周长 {perimeter}
+Area cannot be measured: the ring goes around a pole with two sides each about half the Earth, or winds around it more than 16 times · Perimeter {perimeter}	无法测量面积：环绕过极点且有两条边各约为地球的一半，或环绕极点超过 16 圈 · 周长 {perimeter}
 Area of use	使用区域
 area of use	使用区域
 Area of use on a flat map	平面地图上的使用区域
@@ -643,7 +678,9 @@ Ask a question about your data, or describe what to do with the map. The assista
 Ask about the map, or tell it what to do…	询问有关地图的问题，或告诉它要做什么…
 Ask about the map, or tell the Assistant what to do with it. It runs RustGIS's commands for you. Changes to the project can be undone; files it writes can't.	询问有关地图的问题，或告诉助手要做什么。它会替您运行 RustGIS 的命令。对工程的更改可以撤销；它写入的文件则不能。
 Ask about your data, or tell the assistant what to do with the map.	询问有关数据的问题，或告诉助手要对地图做什么。
+Ask before updating the dataset from this project	从此工程更新数据集前先询问
 Ask OpenRouter to exclude endpoints that collect request data. Turning this off permits more endpoints, subject to your OpenRouter account settings.	要求 OpenRouter 排除收集请求数据的端点。关闭后可使用更多端点，具体取决于你的 OpenRouter 账户设置。
+Ask Where to Unpack Packages	询问包的解压位置
 Ask Which Layers to Add	询问要添加的图层
 Ask, or say what to do…	提问，或说明要做什么…
 Asking NASA's CMR…	正在查询 NASA 的 CMR…
@@ -717,7 +754,11 @@ Avoid	避开
 AWS, anonymous	AWS，匿名
 Azimuth	方位角
 Back	返回
+Back to AI setup	返回 AI 设置
 Back to Ask	返回“询问”
+Back to choices	返回选项
+Back to Connect my agent	返回“连接我的智能体”
+Back to settings	返回设置
 Back to the conversation	返回对话
 Back to the Map	返回地图
 Back to the map	返回地图
@@ -752,6 +793,7 @@ Base	底部
 Base (m)	底部（m）
 Basemap	底图
 Basemaps	底图
+Bash with curl (.sh)	使用 curl 的 Bash（.sh）
 Basic authentication	基本身份验证
 Basin from hydrolocation	由水文位置获取流域
 Basins	流域
@@ -767,6 +809,7 @@ Below	下方
 Below 1:5,000,000 show everything; beyond it only what matches:	比例尺小于 1:5,000,000 时显示全部；超出后仅显示匹配项：
 Below Left	左下方
 Below Right	右下方
+Bend Lines	弯曲线
 Bend the arrow along a circle through the line's vertices; otherwise it runs straight. The preview above draws it straight, on one segment	使箭头沿经过线折点的圆弯曲；否则箭头为直线。上方预览在单条线段上绘制，因此显示为直线
 Bengali	孟加拉文
 Best	最佳
@@ -776,6 +819,7 @@ Bike	骑行
 Bilinear	双线性
 Bind to Time Slider	绑定到时间滑块
 Bindings: {bindings} · Conflicts: {conflicts} · Unknown commands: {unknown}	绑定：{bindings} · 冲突：{conflicts} · 未知命令：{unknown}
+Bivariate Key	双变量图例
 Blank	空白
 Blank for Amazon S3	Amazon S3 留空
 Blank Letter page	空白 Letter 页面
@@ -849,6 +893,7 @@ Build a surface model and mesh from elevation rasters	由高程栅格构建表�
 Build Mosaic	构建镶嵌
 Builds aligned terrain and surface rasters from classified points in a projected coordinate system.	根据投影坐标系中的已分类点，构建相互对齐的地形栅格和表面栅格。
 Built in	内置
+Bulge	弯曲程度
 Bundle the active map and its data.	打包活动地图及其数据。
 Bundle the geoprocessing history with the layers it made.	将地理处理历史记录与其生成的图层一起打包。
 Bundle the project and its data into one file to share.	将工程及其数据打包为一个文件以便共享。
@@ -906,6 +951,7 @@ cancelled	已取消
 Cancelling the preview…	正在取消预览…
 Cancelling {tool}…	正在取消 {tool}…
 Cancelling… {size}	正在取消… {size}
+Cannot identify a unique layer named '{name}'. Choose a different input or give the intended layer a unique name.	无法确定名为“{name}”的唯一图层。请选择其他输入，或为目标图层指定唯一名称。
 Cap	线端
 Capture	采集
 Capture To Clipboard	捕获到剪贴板
@@ -947,11 +993,14 @@ Central meridian	中央经线
 Centroid	质心
 Chain functions	串联函数
 Chain raster functions.	串联栅格函数。
+Change	更改
 Change class	更改类
 Change dataset	更改数据集
 Change Detection	变化检测
+Change the AI	更改 AI
 Change the map's backdrop.	更改地图的背景。
 Change the map's coordinate system	更改地图的坐标系
+Change the model	更改模型
 Change the page size and orientation.	更改页面大小和方向。
 Change the project (add layers, edit features, change symbology)	更改工程（添加图层、编辑要素、更改符号系统）
 Changed on disk	磁盘文件有变化
@@ -973,6 +1022,8 @@ Chart Frame	图表框
 Chart this layer…	为此图层制作图表…
 Chart {layer}	为 {layer} 制作图表
 Charts	图表
+Chat here in RustGIS	在 RustGIS 中聊天
+Chat in my AI app	在我的 AI 应用中聊天
 ChatGPT	ChatGPT
 ChatGPT (sign in)	ChatGPT（登录）
 ChatGPT plan use is unavailable for this account or workspace.	此账户或工作区无法使用 ChatGPT 套餐。
@@ -989,12 +1040,13 @@ Check for Updates	检查更新
 Check for Updates…	检查更新…
 Check Geometry	检查几何
 Check Geometry found no invalid geometry this time.	本次“检查几何”未发现无效几何。
-Check Mosaic List	检查镶嵌列表
+Check model input '{name}' before running. A rename may hide or expose a standalone table.	运行前请检查模型输入“{name}”。重命名可能会隐藏或显露独立表。
 Check the address and the service type.	请检查地址和服务类型。
 Check the address and your connection.	请检查地址和网络连接。
 Check the address.	请检查地址。
 Check the clause, and count the features it takes.	检查子句，并统计其选中的要素数量。
 Check the integration's client, permissions, workspace policy and route configuration.	请检查集成的客户端、权限、工作区策略及路由配置。
+Check {count} model input names including '{name}'. Renames may hide or expose standalone tables.	请检查包括“{name}”在内的 {count} 个模型输入名称。重命名可能会隐藏或显露独立表。
 Checked only the {checked} of its {of} features its definition query keeps: 1 has invalid geometry. The rest weren't checked.	仅检查了其 {of} 个要素中定义查询保留的 {checked} 个：1 个几何无效。其余要素未检查。
 Checked only the {checked} of its {of} features its definition query keeps: {count} have invalid geometry. The rest weren't checked.	仅检查了其 {of} 个要素中定义查询保留的 {checked} 个：{count} 个几何无效。其余要素未检查。
 Checked only the {checked} selected of its {of} features: 1 has invalid geometry. The rest weren't checked.	仅检查了其 {of} 个要素中所选的 {checked} 个：1 个几何无效。其余要素未检查。
@@ -1009,6 +1061,7 @@ China	中国
 Choice Test	Choice Test
 Choose a band combination to display the raster layer.	选择用于显示栅格图层的波段组合。
 Choose a class field first.	请先选择类字段。
+Choose a connection	选择连接
 Choose a contrast stretch for the raster layer.	为栅格图层选择对比度拉伸。
 Choose a country	选择国家
 Choose a date	选择日期
@@ -1020,8 +1073,10 @@ Choose a field from the list: the previous choice is missing or shadowed by an e
 Choose a field to apply this renderer:	选择要应用此渲染器的字段：
 choose a file first	请先选择文件
 choose a folder	选择文件夹
+Choose a folder each time you add an ArcGIS package, instead of unpacking it to the packages folder. RUSTGIS_PACKAGES_DIR, when set, is used without asking.	每次添加 ArcGIS 包时选择文件夹，而不是解压到包文件夹。如果设置了 RUSTGIS_PACKAGES_DIR，则直接使用它而不询问。
 Choose a GeoPackage layer	选择 GeoPackage 图层
 Choose a layer	选择图层
+Choose a layer and a GeoLens connection first.	请先选择图层和 GeoLens 连接。
 Choose a layer…	选择图层…
 Choose a loaded editable point or polygon layer.	请选择已加载的可编辑点或面图层。
 Choose a model between messages.	请在消息之间选择模型。
@@ -1044,6 +1099,7 @@ Choose a text field, or create class, to label new shapes.	请选择一个文本
 Choose a zipped Shapefile, or pick its .shp and .dbf together.	选择压缩的 Shapefile，或同时选择其 .shp 和 .dbf。
 Choose an account	选择账户
 Choose an active class first.	请先选择当前类。
+Choose an AI	选择 AI
 Choose an existing text field for classes.	请选择现有的文本字段作为类。
 Choose an image and target layer, then draw in the original image grid.	请选择图像和目标图层，然后在原始图像格网中绘制。
 Choose an image before using original-image pixels.	使用原始图像像素前请先选择图像。
@@ -1060,6 +1116,7 @@ Choose how the raster is drawn.	选择栅格的绘制方式。
 Choose Layers	选择图层
 Choose polygon, lasso, or radius selection.	选择多边形、套索或半径选择方式。
 Choose Project…	选择工程…
+Choose Publish as New to get a new key. Save the project, then choose Publish.	选择“发布为新数据集”以获取新密钥。保存工程，然后选择“发布”。
 Choose S3 Connection	选择 S3 连接
 Choose S3 connection	选择 S3 连接
 Choose S3 connection…	选择 S3 连接…
@@ -1070,6 +1127,7 @@ Choose the source coordinate system before importing	导入前选择源坐标系
 Choose the source coordinate system before importing. It replaces a missing or incorrect .prj without changing the original file.	导入前选择源坐标系。它会替换缺失或错误的 .prj，而不更改原始文件。
 Choose what the text means. Dates are never guessed.	请选择文本所用的日期格式，系统不会猜测日期。
 Choose where to save {name}.	选择 {name} 的保存位置。
+Choose Where to Unpack {name}	选择 {name} 的解压位置
 Choose which layers a click identifies.	选择单击时识别哪些图层。
 Choose which saved connection to use for this address. This choice lasts for this session.	请选择此地址使用的已保存连接。此选择在本次会话中有效。
 Choose which saved connection to use for this database. This choice lasts for this session.	选择此数据库要使用的已保存连接。此选择在本次会话中有效。
@@ -1116,6 +1174,7 @@ Classify	分类
 Classify from training polygons	根据训练多边形分类
 Claude	Claude
 Claude Code and Codex connect through an ACP adapter. On first use, npx downloads and runs its pinned version from npm.	Claude Code 和 Codex 通过 ACP 适配器连接。首次使用时，npx 会从 npm 下载并运行其固定版本。
+Claude Code is set up for the folder it is open in.	Claude Code 已针对其当前打开的文件夹完成设置。
 Clear	清除
 Clear\nLimits	清除\n限制
 Clear all diagnostic history for this session	清除本次会话的所有诊断历史记录
@@ -1141,12 +1200,14 @@ Clear the selection.	清除选择。
 Clear Visibility Range	清除可见范围
 Clear zone result	清除区域结果
 Clearance	间隙
+Cleared by the test: type it again to save it	已被测试清除：请重新输入以保存
 Click a feature, then drag its vertices · click an edge to add one	单击要素，然后拖动其折点 · 单击边可添加折点
 Click a field, or put the cursor in one, to list its values	单击字段或将光标放入其中，以列出其值
 Click a point on the map	单击地图上的点
 Click a source to add it, or to open its browser connected. Right-click for favourites.	单击数据源以添加它，或打开已连接的浏览器。右键单击可管理收藏夹。
 Click an annotation to select it. Known circles and boxes show their editing handles.	单击注记以将其选中。已知的圆形和矩形框会显示其编辑控点。
 Click inside the image of the layer	请在该图层的影像范围内单击
+Click its image point, then its place on the map, to give it again	依次单击其影像点和地图上的对应位置，即可重新指定
 Click or drag a box to select features. Shift adds, Ctrl removes.	单击或拖动矩形框选择要素。按 Shift 添加，按 Ctrl 移除。
 Click or drag a box · Shift adds · Ctrl removes	单击或拖动矩形框 · Shift 添加 · Ctrl 移除
 Click points a smooth curve passes through; double-click to finish.	单击平滑曲线经过的点；双击完成。
@@ -1228,6 +1289,7 @@ Color Vision Simulator	色觉模拟器
 Colorbar	色带图例
 Colormap	色彩映射表
 Colors from the raster's own color table.	使用栅格自带颜色表中的颜色。
+Colors the relief from flat ground to its shadows and its brightest slopes with colors of your own, in place of a color ramp or a colored light, which this takes off	使用自定义颜色为地貌着色，从平地过渡到阴影和最亮的坡面；它会取代并关闭色带或彩色光照
 Colour	颜色
 Colour ramps	色带
 Colour ramps (RustGIS, QGIS, GDAL, GMT)	色带（RustGIS、QGIS、GDAL、GMT）
@@ -1236,6 +1298,7 @@ Coloured light	彩色光照
 Colours	颜色
 Colours: {ramp}	颜色：{ramp}
 Column	列
+column	列
 Column heading	列标题
 Column Statistics	列统计
 Columns	列
@@ -1255,11 +1318,11 @@ Commands	命令
 Commands on the Plugins tab: {commands} · Tools in the Tools pane: {tools}	“插件”选项卡中的命令：{commands} · 工具窗格中的工具：{tools}
 Commands that change the project, or that name a file, folder or address, appear here.	更改工程或指定文件、文件夹或地址的命令会显示在此处。
 Commands…	命令…
-Common scales	常用比例尺
 Compact	压缩
 Compacted the earlier conversation.	已压缩之前的对话。
 Compare	比较
 Compare All	全部比较
+Compare Repairs	比较修复结果
 Compare two rasters	比较两个栅格
 Compass rose	罗盘玫瑰
 Completed	已完成
@@ -1273,6 +1336,7 @@ Conic, conformal: true shapes across a mid-latitude region; set its meridian and
 Conic, equal-area: true sizes across a mid-latitude region; set its meridian and parallels to the region.	圆锥，等积：在中纬度区域内保持面积不变；请根据该区域设置其经线和纬线。
 Conical	圆锥
 Connect	连接
+Connect At	连接位置
 Connect even though the server's certificate isn't from an authority this computer trusts, as ArcGIS Pro and SQL Server Management Studio do with Trust server certificate. SQL Server's own self-signed certificate needs it. Tick it only for your organisation's server.	即使服务器的证书不是由本机信任的机构颁发也进行连接，与 ArcGIS Pro 和 SQL Server Management Studio 中的“信任服务器证书”相同。SQL Server 自身的自签名证书需要此选项。仅对你所在组织的服务器勾选。
 Connect my agent	连接我的智能体
 Connect PostGIS	连接 PostGIS
@@ -1309,6 +1373,7 @@ Continue with ChatGPT	使用 ChatGPT 继续
 Contour	等值线
 Contrast	对比度
 Control Point Fit	控制点拟合
+Control points	控制点
 Conversion	转换
 Conversion closed because the source, selection or tool changed.	源数据、所选要素或工具已改变，转换已关闭。
 conversion request limit reached	已达到转换请求上限
@@ -1355,6 +1420,7 @@ Copied the script.	已复制脚本。
 Copied {path}	已复制 {path}
 Copied.	已复制。
 Copied. The log cut its parameters short or took their secrets out, so it may not run as it ran.	已复制。日志截断了其参数或移除了其中的密钥，因此它可能无法按原样运行。
+Copies a layer or table with the numbers that stand for missing values made null.	复制图层或表，并将代表缺失值的数字设为空值。
 Copies the (selected) features of a layer to a new layer.	将图层的（所选）要素复制到新图层。
 Copy	复制
 Copy / Cut / Paste features	复制/剪切/粘贴要素
@@ -1397,6 +1463,7 @@ Copy result path	复制结果路径
 Copy Run As Code	将运行复制为代码
 Copy Script	复制脚本
 Copy script path	复制脚本路径
+Copy setup prompt	复制设置提示词
 Copy sign-in link	复制登录链接
 Copy Symbology	复制符号系统
 Copy the diagnostics and open a new bug report on GitHub with the version and system filled in. Paste the diagnostics into it; nothing is posted until you submit it.	复制诊断信息，并在 GitHub 上打开一个已填好版本和系统的新错误报告。将诊断信息粘贴进去；提交之前不会发布任何内容。
@@ -1414,6 +1481,7 @@ Copy whole message	复制完整消息
 Copy {n} Rows	复制 {n} 行
 Copy, Cut and Paste keys cannot be reassigned.	复制、剪切和粘贴的按键无法重新分配。
 Corner radius	圆角半径
+Correct for Multiple Testing (FDR)	多重检验校正（FDR）
 Corrections	校正
 Cost	成本
 Cost Field	成本字段
@@ -1423,19 +1491,25 @@ Could not read saved ChatGPT sign-ins: {reason}	无法读取已保存的 ChatGPT
 Could not start autosave: {error}	无法启动自动保存：{error}
 Could not start service discovery: {error}	无法启动服务发现：{error}
 could not start the keychain worker	无法启动钥匙串工作进程
+Couldn't add data.	无法添加数据。
+Couldn't add {file}.	无法添加 {file}。
 Couldn't check for updates: {error}	无法检查更新：{error}
 Couldn't download or validate the font for the {script} text, so those characters cannot be displayed or exported; pick a language in Settings › Language to retry.	无法下载或验证 {script} 文本的字体，因此这些字符无法显示或导出；请在“设置 › 语言”中选择一种语言以重试。
 Couldn't download or validate the font for {language}; pick the language again to retry.	无法下载或验证 {language} 的字体；请再次选择该语言以重试。
 Couldn't download the update: {error}	无法下载更新：{error}
 Couldn't download the {view} worldview ({error}); the map keeps the {current} borders	无法下载{view}世界观（{error}）；地图保持使用{current}国界
+Couldn't export {layer}.	无法导出 {layer}。
 Couldn't install the update: {error}	无法安装更新：{error}
 Couldn't load the plugin registry: {error}	无法加载插件库：{error}
+Couldn't open the project.	无法打开工程。
+Couldn't open {file}.	无法打开 {file}。
 couldn't reach the provider (offline, or it doesn't accept requests from web pages)	无法连接到提供商（处于离线状态，或其不接受来自网页的请求）
 Couldn't read {layer} in {map}.	无法读取 {map} 中的 {layer}。
 Couldn't read {layer}.	无法读取 {layer}。
 Couldn't restore: {error}	无法恢复：{error}
 Couldn't run {command} on {layer}.	无法对 {layer} 运行 {command}。
 Couldn't run {command}.	无法运行 {command}。
+Couldn't save the project.	无法保存工程。
 Couldn't scan the field range: {e}	无法扫描字段范围：{e}
 couldn't start reading it: {error}	无法开始读取：{error}
 Couldn't start reading: {e}	无法开始读取：{e}
@@ -1485,6 +1559,7 @@ Cross Section	横截面
 Cross Section (2 clicks)	横截面（2 次单击）
 Cross-Validation	交叉验证
 CSV	CSV
+CSV (.csv)	CSV (.csv)
 Ctrl+	Ctrl+
 Ctrl+Enter	Ctrl+Enter
 Ctrl+K	Ctrl+K
@@ -1652,6 +1727,7 @@ Destinations to Find	要查找的目的地数
 Detach	分离
 Detail	细节
 Detail (Alpha)	细节（Alpha）
+Detailed instructions	详细说明
 Details	详细信息
 Details of the selected layer, on the Source tab of its properties.	所选图层的详细信息，位于其属性的“源”选项卡上。
 Details shortened; Copy diagnostics includes the full message.	详细信息已缩短；“复制诊断信息”包含完整消息。
@@ -1666,6 +1742,7 @@ Diagonal ↗	对角线 ↗
 Diagonal ↘	对角线 ↘
 Diagram	图表
 Diagram Settings	图表设置
+dialog '{which}' doesn't open on a layer	对话框“{which}”无法针对图层打开
 dialogs	对话框
 Diamond	菱形
 Difference, ratio or percent change between two rasters.	两个栅格之间的差值、比值或百分比变化。
@@ -1699,6 +1776,7 @@ Dissolve	融合
 Dissolve Field	融合字段
 Distance	距离
 Distance (km)	距离（km）
+Distance band	距离范围
 Distance Coefficient P	距离系数 P
 Distance Field	距离字段
 Distance Units	距离单位
@@ -1730,6 +1808,7 @@ download	下载
 Download\nMap	下载\n地图
 Download and Install	下载并安装
 Download as mosaic ({n})…	下载为镶嵌（{n}）…
+Download as point cloud ({n})…	下载为点云（{n}）…
 Download Datum Grids	下载基准转换格网
 Download GeoLibre Tool Translations	下载 GeoLibre 工具翻译
 Download GeoLibre's translations of these tools into {language} (about 2 MB, from languages.geolibre.app)	下载这些 GeoLibre 工具的{language}翻译（约 2 MB，来源：languages.geolibre.app）
@@ -1783,6 +1862,7 @@ Drag inside map frames to pan their maps and turn the wheel to zoom them, instea
 Drag inside map frames to pan their maps and turn the wheel to zoom them, instead of moving them. Esc stops.	在地图框内拖动以平移其地图，滚动滚轮以缩放地图，而不是移动地图框。按 Esc 停止。
 Drag the frame's outline · Esc to stop	拖动图框轮廓 · Esc 停止
 drag the picture's rectangle on the map first	请先在地图上拖出图片的矩形
+Drag the scan over the map to move it, or a corner of it to scale it	在地图上拖动扫描图可移动它，拖动其角点可缩放
 Drag the selected features' vertices to move them, click an edge to add one, Delete to remove one.	拖动所选要素的折点以移动它们，单击边可添加折点，按 Delete 删除折点。
 Drag to an input to connect	拖到输入端以连接
 Drag to draw	拖动以绘制
@@ -1822,6 +1902,7 @@ Draw it over every other element	绘制在所有其他元素之上
 Draw it over the element above it	绘制在其上方元素之上
 Draw it under every other element	绘制在所有其他元素之下
 Draw it under the element below it	绘制在其下方元素之下
+Draw its patch with its symbol again	恢复使用其符号绘制图块
 Draw labels at every scale and distance.	在所有比例尺和距离下绘制标注。
 Draw line	绘制线
 Draw marks in levels	分级绘制标记
@@ -1839,6 +1920,7 @@ Draw strokes in levels	分级绘制描边
 Draw the grid lines over the map's layers, under the labels; off: under the layers	将格网线绘制在地图图层之上、标注之下；关闭时绘制在图层之下
 Draw the layer at every scale.	在所有比例尺下绘制图层。
 Draw the map on the GPU (beta; the globe, view effects and colour-vision simulation stay on the CPU renderer).	在 GPU 上绘制地图（测试版；地球仪、视图效果和色觉模拟仍使用 CPU 渲染器）。
+Draw the parts marked **bold**, *italic* and {color=#A8431F}color{/color} in that look, without the marks	将标为 **粗体**、*斜体* 和 {color=#A8431F}颜色{/color} 的部分按相应外观绘制，不显示标记
 Draw the polygons of each class as one shape, without the outlines between neighbours; selection, labels and editing keep the features	将每个类的多边形绘制为一个整体，不绘制相邻多边形之间的轮廓；选择、标注和编辑仍以原要素为准
 Draw the ring, or a grid's lines, joining the points.	绘制连接各点的圆环或格网线。
 Draw the selected layer above others.	将所选图层绘制在其他图层之上。
@@ -1857,6 +1939,7 @@ Drone and aerial imagery shared on OpenAerialMap, newest first, added as cloud-o
 Drop Shadow	投影
 Drop shadow	投影
 Drop this field	删除此字段
+Dropped {n} typed control point(s) of the closed project from the Georeference table	已从地理配准表中移除所关闭工程的 {n} 个手动输入的控制点
 Duplicate	复制
 duplicate colour {name}	颜色 {name} 重复
 Duplicate Connection	复制连接
@@ -1923,10 +2006,12 @@ Edit Cell	编辑单元格
 Edit chart	编辑图表
 Edit Circle Dimensions	编辑圆形尺寸
 Edit Connection	编辑连接
+Edit Connection…	编辑连接…
 Edit Description	编辑描述
 Edit GeoPackage Table	编辑 GeoPackage 表
 Edit GeoPackage Table…	编辑 GeoPackage 表…
 Edit Graphic	编辑图形
+Edit point {n}	编辑点 {n}
 Edit Status	编辑状态
 Edit Steps	编辑步骤
 Edit Task Step	编辑任务步骤
@@ -1940,6 +2025,7 @@ Edited in both: the field's version went in	双方均已编辑：采用外业的
 Edited in the field, deleted in the map meanwhile	在外业中编辑，同时在地图中被删除
 Editing	编辑
 Editing on	编辑已开启
+Editing point {n}: Esc to stop	正在编辑点 {n}：按 Esc 停止
 Editing Settings	编辑设置
 Editing settings.	编辑设置。
 Editing was turned off, so the annotation sketch was cancelled.	编辑已关闭，因此注记草图已取消。
@@ -2054,6 +2140,13 @@ Everywhere	所有位置
 EVI (enhanced vegetation)	EVI（增强植被）
 Exact request	确切请求
 Exaggeration	垂直夸大
+Exclude	排除
+Exclude From Needs Attention	从“需要处理”中排除
+Exclude the whole layer	排除整个图层
+Exclude these {count}	排除这 {count} 个
+Exclude this one	排除此项
+Exclude up to {limit}	最多排除 {limit} 个
+Exclude…	排除…
 Existing field	现有字段
 Existing Template	现有模板
 exit rotary	驶出转盘
@@ -2102,7 +2195,9 @@ Export Raster	导出栅格
 Export Raster…	导出栅格…
 Export Report	导出报表
 Export Report…	导出报表…
+Export script	导出脚本
 Export Session Log	导出会话日志
+Export STAC Search As Script	将 STAC 搜索导出为脚本
 Export Table	导出表
 Export Table…	导出表…
 Export the animation as PNG frames (zip).	将动画导出为 PNG 帧（zip）。
@@ -2208,6 +2303,7 @@ Field Prefix	字段前缀
 Field to Sum and Average	求和与平均的字段
 Field: {field}	字段：{field}
 Fields	字段
+Fields ({n})	字段（{n}）
 Fields are drawn from zoom 9: zoom in to see them.	田块从缩放级别 9 开始绘制：请放大查看。
 Fields colored by score, drawn from zoom 9	按得分着色的田块，从缩放级别 9 开始绘制
 Fields marked * need a value.	标有 * 的字段必须填写。
@@ -2215,7 +2311,6 @@ Fields of the World	Fields of the World
 Fields of the World…	Fields of the World…
 Fields to Add	要添加的字段
 fields, comma separated	字段，以逗号分隔
-Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to every row of the table.	字段、数字、'文本'、+ - * / % ^、用于连接文本的 ||、比较、CASE 以及 round()、upper()、if() 或 scale_linear() 等函数。应用于表的每一行。
 Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to the selected rows, or every row when none is selected.	字段、数字、'text'、+ - * / % ^、用于连接文本的 ||、比较、CASE 以及 round()、upper()、if() 或 scale_linear() 等函数。应用于所选行；未选择时应用于所有行。
 Fields, statistics, groups, pictures, attachments and charts in the report.	报表中的字段、统计、分组、图片、附件和图表。
 Fields:	字段：
@@ -2243,6 +2338,7 @@ Fill Outside Polygons	填充多边形外部
 Fill the cache whenever the projection changes.	每当投影更改时填充缓存。
 Fill the form from an ArcGIS Pro connection file	从 ArcGIS Pro 连接文件填写表单
 Fill the map outside the polygons with each class's symbol, for a mask around a study area; with Merge features, outlined along the merged edges only	用每个类的符号填充多边形以外的地图，可在研究区域周围形成掩膜；与“合并要素”同用时，仅沿合并后的边绘制轮廓
+Fill the table with the points this scan was fitted with. Apply then uses the points' system, an automatic cell size and bilinear resampling (nearest for a palette image)	用此扫描图拟合时所用的点填充表格。之后“应用”将使用这些点的坐标系、自动像元大小和双线性重采样（调色板影像使用最邻近法）
 Fill {n}	填充 {n}
 Fills	填充
 Fills for	填充对象
@@ -2266,6 +2362,7 @@ Find Tools	查找工具
 Finding routes…	正在查找路线…
 Finds steps (seams, voids filled at another level, reservoir edges), spikes, pits and runs of values no elevation has in an elevation model, as points with a summary; it changes nothing.	查找高程模型中的台阶（接缝、以其他高度填充的空洞、水库边缘）、尖峰、凹坑以及任何高程都不会有的连续值，作为带摘要的点；不做任何更改。
 Finds the lines reachable within one or more travel costs of points, along a line network.	沿线网络查找从点出发、在一个或多个出行成本内可到达的线。
+Finds where high or low values of a field cluster among points: a z-score, p-value and hot or cold spot bin for each point, from the point and its nearest neighbors or the points within a distance of it.	查找点中某字段的高值或低值在何处聚集：根据每个点及其最近邻点或一定距离内的点，为该点计算 z 得分、p 值以及热点或冷点分级。
 Finish File Export	完成文件导出
 Finish Line	完成线
 Finish Polygon	完成多边形
@@ -2275,6 +2372,7 @@ Finish signing in in the pop-up window…	请在弹出窗口中完成登录…
 Finish Tool Run	完成工具运行
 Finished: {tool}	已完成：{tool}
 Firewall	防火墙
+First end	第一端
 First raster	第一个栅格
 First standard parallel	第一标准纬线
 First weight	第一权重
@@ -2298,11 +2396,13 @@ Fixed Zoom In	固定比例放大
 Fixed Zoom Out	固定比例缩小
 Flat	平头
 Flat ground keeps the ramp's colour and slopes facing the sun brighten	平地保留色带原色，向阳坡面变亮
+Flat ground tone	平地色调
 Flat Run Length	平坦连续长度
 Flat-area detail	平坦区域细节
 Flat-area size	平坦区域大小
 FlatGeobuf	FlatGeobuf
 Flip Line	翻转线
+Flow Maps	流向地图
 Flowline	流线
 Flowpath Characteristics	流径特征
 FocusAtPassStart	FocusAtPassStart
@@ -2323,6 +2423,7 @@ Font	字体
 font URL has no file name	字体 URL 中没有文件名
 Footprint	覆盖范围
 for a store that doesn't say	用于未注明的存储
+For any other numeric format, see The attribute table in the user guide and use a script in Analyze › Script.	对于其他数字格式，请参阅用户指南中的“属性表”，并在“分析 › 脚本”中使用脚本。
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	对于 ArcGIS Online，客户端 ID 是 RustGIS 自带的应用。对于 ArcGIS Enterprise 门户，请在门户上注册一个 OAuth 应用（内容 › 新建项目 › 开发者凭据），其重定向 URL 为 {redirect}，并填写其客户端 ID。
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	对于 img1.tiff，建议使用 img1.geojson。请在保存对话框中选择位置。
 For the assistant in this pane. Connected agents and agent windows keep their own settings.	适用于此窗格中的助手。已连接的智能体和智能体窗口保留各自的设置。
@@ -2392,6 +2493,7 @@ Generalise	综合
 Generalization	综合
 Generate a token	生成令牌
 Generate ArcGIS Token	生成 ArcGIS 令牌
+Generate Result	生成结果
 Generate Tessellation	生成细分曲面
 Generating token…	正在生成令牌…
 geoBoundaries has no {level} for {country}	geoBoundaries 没有 {country} 的 {level}
@@ -2403,6 +2505,8 @@ Geocode Addresses	地址地理编码
 Geocode Addresses…	地址地理编码…
 Geocoder	地理编码器
 Geocoding cancelled; no layer was added.	地理编码已取消；未添加图层。
+Geocoding finished with another map in view, so no points were added (places found: {found})	地理编码完成时显示的是另一幅地图，因此未添加任何点（找到的地点：{found}）
+Geocoding stopped: another project was opened, so no points were added (places found: {found}, addresses not looked up: {left})	地理编码已停止：已打开另一个工程，因此未添加任何点（找到的地点：{found}，未查询的地址：{left}）
 Geocoding {n} addresses…	正在对 {n} 个地址进行地理编码…
 Geocoding…	正在地理编码…
 Geodata Service	地理数据服务
@@ -2415,6 +2519,7 @@ GeoJSON keeps points, polygons and their properties. Circles and rotated boxes r
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON、CSV、GeoParquet、FlatGeobuf、GeoPackage、压缩的 Shapefile、KML、GPX 或 GeoTIFF，最大 256 MB；服务器必须允许来自网页的请求（CORS）。
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	GeoJSON、CSV、GeoParquet、FlatGeobuf、GeoPackage、压缩的 Shapefile、KML、GPX 或 GeoTIFF，最大 512 MB。
 GeoLens	GeoLens
+GeoLens connection	GeoLens 连接
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
 GeoLibre installation cancelled	已取消 GeoLibre 安装
@@ -2435,10 +2540,13 @@ GeoPackage	GeoPackage
 GeoPackage Edits	GeoPackage 编辑
 GeoPackage tables are edited in the desktop app	GeoPackage 表在桌面应用中编辑
 GeoParquet	GeoParquet
+GeoParquet 1.1, read by more programs	GeoParquet 1.1，可供更多程序读取
+GeoParquet 2.0, faster to read by area	GeoParquet 2.0，按区域读取更快
 Geoprocessing	地理处理
 Geoprocessing history.	地理处理历史记录。
 Georeference	地理配准
 Georeference PDF	为 PDF 地理配准
+Georeference Pixel	配准像素
 Georeference takes a raster layer: this one holds features	地理配准需要栅格图层：此图层包含要素
 Georeference {name}?	要对 {name} 进行地理配准吗？
 Georeference…	地理配准…
@@ -2455,6 +2563,7 @@ GitHub's reply names no release	GitHub 的回复中没有发布版本
 Give a valid tile archive index.	请提供有效的瓦片归档索引。
 Give a Zarr store's address or folder	请提供 Zarr 存储的地址或文件夹
 Give both ends of the period, or neither	请同时提供时段的两端，或都不提供
+give coded values, or min and max, not both	请提供编码值，或最小值和最大值，不能同时提供两者
 Give each action of the assistant's a line of its own, instead of one line for those it takes in a row.	为助手的每个操作单独显示一行，而不是将连续执行的操作合并为一行。
 Give the catalogue's web address	请提供目录的网址
 Give the file's web address	请提供文件的网址
@@ -2500,6 +2609,7 @@ Graticule options	经纬网选项
 Greatest	最大值
 Greece	希腊
 Green	绿
+Grey, lighten or change the contrast of this layer alone.	仅将此图层变灰、提亮或更改其对比度。
 Greys	灰度
 Grid	格网
 Grid color	格网颜色
@@ -2551,6 +2661,7 @@ Head thickness	头部厚度
 Head/Tail Breaks	头尾分割
 Header	表头
 Header name	请求头名称
+Headings	标题
 Headline figures	关键数字
 Heads	头部
 Heat Map	热力图
@@ -2590,10 +2701,12 @@ Hide values inside a range	隐藏范围内的值
 Hide values outside a range	隐藏范围外的值
 Hide walls facing away from you.	隐藏背向您的墙面。
 Hides fields scoring below this. The score is the model's mean field probability × 100, a ranking rather than a calibrated probability.	隐藏得分低于此值的田块。得分是模型的平均田块概率 × 100，是一种排序，而非经过校准的概率。
+High	高
 High Percentile	高百分位数
 High values of the first raster and low values of the second score best.	第一个栅格的高值和第二个栅格的低值得分最高。
 Higher draws on top of lower, whatever the layer order	无论图层顺序如何，较高的值绘制在较低的值之上
 Highest Elevation	最高高程
+Highlight tone	高光色调
 Highways	高速公路
 Histogram Equalize	直方图均衡化
 Histograms and correlations	直方图和相关性
@@ -2616,10 +2729,12 @@ Horizontal	水平
 host=localhost dbname=gis user=postgres	host=localhost dbname=gis user=postgres
 host=… dbname=… user=…	host=… dbname=… user=…
 Hosted Imagery	托管影像
+Hot Spot Analysis (Getis-Ord Gi*)	热点分析（Getis-Ord Gi*）
 Hour	小时
 How a point layer's marker sizes are drawn: a row each, or one inside another on a common base	点图层标记大小的绘制方式：每个一行，或在共同基线上层层嵌套
 How close two labels of one text may be before the one placed later is left out.	同一文本的两个标注可以靠得多近，超过此距离时后放置的标注会被省略。
 How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set above	地形投下的阴影有多深，从 0（无）到 1，针对所设的太阳位置
+How do you want to use AI with your map?	你想如何在地图中使用 AI？
 How far the head reaches from the line, on each side	箭头头部向线的每一侧伸出的距离
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	标注与线的距离，到文字最近的边缘；0 表示在线上。
 How far the text may run past each end of its line. Off: about three quarters of the text size.	文本可超出其线条两端的距离。关闭时约为文本大小的四分之三。
@@ -2665,10 +2780,12 @@ IDW\nInterpolation	IDW\n插值
 IDW Interpolation	IDW 插值
 If its place is taken or (curved) the line bends too much, the label tries other places along the line.	如果位置已被占用，或（曲线标注时）线弯曲过大，标注会尝试沿线的其他位置。
 If your agent sets RUSTGIS_MCP_PORT to another port, add {port} after --attach to connect here.	如果您的智能体将 RUSTGIS_MCP_PORT 设置为其他端口，请在 --attach 后添加 {port} 以连接到此处。
+If your agent still can't connect, restart it or set it up again.	如果你的智能体仍无法连接，请将其重新启动或重新设置。
 IGN LiDAR HD	IGN LiDAR HD
 IGN LiDAR HD…	IGN LiDAR HD…
 IGN's LiDAR HD point clouds of France: 1 km tiles where the map is, added as COPC point clouds.	IGN 的法国 LiDAR HD 点云：地图所在位置的 1 km 瓦片，以 COPC 点云添加。
 Ignore holes	忽略孔洞
+IIIF Georeference Annotation (.json)	IIIF 地理配准注释（.json）
 Illumination	照明
 Image	图像
 Image Analysis	影像分析
@@ -2746,9 +2863,11 @@ In use	正在使用
 In view	视图中
 In view · {n} features	视图中 · {n} 个要素
 In {place}.	位于{place}。
+Include	纳入
 Include Barrier Lines	包含障碍线
 Include Empty Zones	包含空区域
 Include End Point	包含终点
+Include In Needs Attention	纳入“需要处理”
 Include two-digit years	包含两位数年份
 Indent	缩进
 Indent Group	缩进分组
@@ -2908,6 +3027,8 @@ JSON	JSON
 JSON value	JSON 值
 July	七月
 June	六月
+Jupyter notebook (.ipynb)	Jupyter 笔记本（.ipynb）
+Justify	两端对齐
 Keep a history of every edit to the layer, to look back or restore.	保留图层每次编辑的历史记录，以便回顾或恢复。
 Keep All Input Polygons	保留所有输入多边形
 Keep an archive of edits	保留编辑存档
@@ -2988,7 +3109,7 @@ Labels at	标注位置
 Labels by Expression	按表达式标注
 Labels keep off this layer: weight	标注避开此图层：权重
 Labels left out or put elsewhere for want of room are moved apart together, with those round them of classes that do the same, where that shows more of them; a line joins one moved far to its feature. It can be used with trying other places, stacking and callouts, but a label stacked or made smaller to fit stays where it is. Not for a label turned, curved or moved by hand, nor for a class that shows all labels or removes duplicates. Turning it off sets its settings back to the usual ones.	因空间不足而被省略或放到别处的标注，会与其周围同样启用此项的类别的标注一起相互移开，前提是这样能显示更多标注；移动较远的标注会用一条线与其要素相连。此项可与尝试其他位置、分行和引线同时使用，但为放下而分行或缩小的标注会留在原处。不适用于旋转、弯曲或手动移动的标注，也不适用于显示所有标注或删除重复项的类别。关闭此项会将其设置恢复为默认值。
-Labels were locked while these layers were still loading or couldn't be read ({count}): {layers}. Features that arrive later have no label; turn Lock off and on once they have loaded.	以下图层仍在加载或无法读取时标注已被锁定（{count}）：{layers}。之后到达的要素没有标注；请在其加载完成后关闭再打开“锁定”。
+Labels were locked while these layers were not fully drawn: still loading, unreadable or sampled ({count}): {layers}. Features that appear later have no label; turn Lock off and on once they are drawn (move the view or fix the source of an unreadable one).	锁定标注时，以下图层尚未完整绘制，仍在加载、无法读取或仅抽样显示（{count}）：{layers}。之后出现的要素没有标注；待图层绘制完成后，请关闭再打开“锁定”（可移动视图，或修复无法读取的图层的数据源）。
 Lag Size	步长大小
 Lagoon	泻湖
 Lambert Conformal Conic	兰伯特等角圆锥投影
@@ -3035,6 +3156,7 @@ Layer Properties · {layer}	图层属性 · {layer}
 Layer statistic	图层统计量
 Layer Template	图层模板
 Layer Templates	图层模板
+Layer Tone	图层色调
 layer {id}	图层 {id}
 Layer {layer} ({system})	图层 {layer}（{system}）
 Layer's own grid ({system})	图层自身的格网（{system}）
@@ -3097,6 +3219,7 @@ Let your Agents Control RustGIS	让你的智能体控制 RustGIS
 Letter spacing	字间距
 Levees, terraces and shallow channels on ground flatter than 4°, lit by their height above the ground around them, from 0 (none) to 1	坡度小于 4° 地面上的堤坝、梯田和浅沟，按其高出周围地面的高度照亮，从 0（无）到 1
 Level	级别
+Level Field	级别字段
 Levels	级别
 Library	资源库
 Licence	许可证
@@ -3120,6 +3243,7 @@ Limits	限制
 Line	线
 Line alignment	线对齐
 Line color	线颜色
+Line ends	线端点
 Line from	连线起始距离
 Line layer	线图层
 line layer	线图层
@@ -3134,6 +3258,7 @@ line {n}: {command}	第 {n} 行：{command}
 Linear	线性
 Lines	线
 Lines and ticks	线和刻度
+Lines at different levels join only where both end, so a bridge doesn't join the road beneath it.	不同级别的线仅在两者的端点处相连，因此桥梁不会与其下方的道路相连。
 Lines longer than this are broken between their words.	超过此长度的行会在单词之间断开。
 LineString	线串
 Link	链接
@@ -3143,6 +3268,7 @@ Link Views	链接视图
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	已链接到 {path}：就地读取，每次一个视图。工程保存文件的位置而不是其要素：要编辑或定义其投影，请先执行“加载所有要素”。
 Links	链接
 List	列出
+list	列表
 List a Dataset's Files	列出数据集的文件
 List by data source	按数据源列出
 List by drawing order	按绘制顺序列出
@@ -3186,15 +3312,19 @@ Load a GeoPackage layer's rows again as they are in the file, dropping its edits
 Load a PostGIS layer's rows again as they are in the database, dropping its edits.	按数据库中的现状重新加载 PostGIS 图层的行，放弃其编辑。
 Load a Theme from File…	从文件加载主题…
 Load All Features	加载所有要素
+Load All Features before deleting a field.	删除字段前，请先使用“加载所有要素”。
 Load All Features before renaming a column.	重命名列之前请先加载所有要素。
 Load All parameters must be an object	Load All 的参数必须是对象
 Load an unpacked plugin from its folder while you develop it.	在开发期间从文件夹加载未打包的插件。
 Load file…	加载文件…
+Load Fit's Points	加载拟合所用的点
 Load for editing	加载以供编辑
 Load more	加载更多
+Load Points…	加载点…
 Load sources & plot	加载来源并绘制
 Load the table whole (up to 100,000 rows) so its edits can be saved back to it with Edit › Save to PostGIS. It needs a single-column integer primary key.	加载整个表（最多 100,000 行），以便通过“编辑 › 保存到 PostGIS”将编辑保存回该表。需要单列整数主键。
 Load Whitebox and GeoLibre tools	加载 Whitebox 和 GeoLibre 工具
+Load {n} points from {file}?	从 {file} 加载 {n} 个点？
 Loaded a skill	已加载技能
 Loaded {id}.	已加载 {id}。
 Loaded {name} from its folder.	已从文件夹加载 {name}。
@@ -3239,6 +3369,7 @@ Longest Flowpath	最长流径
 Longitude	经度
 Longitude (X)	经度（X）
 Look at the versions that lost when an offline area's edits came back.	查看离线区域的编辑带回时未被采用的版本。
+Look for values that aren't dates or are written differently from the rest.	请查找不是日期或写法与其他值不同的值。
 Look for {name}, outlined on the ribbon.	在功能区上查找带轮廓突出显示的 {name}。
 Looked at the layers	查看了图层
 Looked at the map	查看了地图
@@ -3247,6 +3378,8 @@ Looked for a tool	查找了工具
 Looking for unused copies…	正在查找未使用的副本…
 Looking up the place…	正在查找地点…
 Loop	循环
+Losses and warnings	损失和警告
+Low	低
 Low ground, by its height on the stretch, lit with less contrast and hazed, so the high ground stands out, from 0 (none) to 1	按低地在该范围内的高度，以较低对比度和雾化效果照亮低地，使高地突出，从 0（无）到 1
 Low Percentile	低百分位数
 Lower Priority	降低优先级
@@ -3262,12 +3395,14 @@ Make a new layer of the selected features.	用所选要素创建新图层。
 Make a publication sheet or figure of the map view, asked step by step.	逐步引导制作地图视图的出版图幅或插图。
 Make a task of the steps recorded	将录制的步骤创建为任务
 Make Layer From Selected Features	根据所选要素创建图层
+Make the georeferenced layer from the scan's file with these points	使用这些点，根据扫描图文件创建地理配准后的图层
 Make the label smaller when it doesn't fit	放不下时缩小标注
 Make the sheet shorter	缩短图幅
 Make the sheet taller	加高图幅
 Make this my favourite	设为我的收藏
 Making the search area…	正在生成搜索区域…
 Manage	管理
+Manage agents	管理智能体
 Manage Bookmarks	管理书签
 Manage Edits	管理编辑
 Manage Templates	管理模板
@@ -3442,6 +3577,7 @@ Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	模型
 Model\nDesigner	模型\n设计器
+Model and key	模型和密钥
 Model Designer	模型设计器
 Model Designer: {name}	模型设计器：{name}
 model id	模型 ID
@@ -3494,6 +3630,8 @@ Move Map	移动地图
 Move Point Here	将点移动到此处
 Move polygon vertices stored at the same coordinate in this layer, including point-only contacts.	移动此图层中存储在同一坐标的多边形折点，包括仅以点接触的情况。
 Move Right	右移
+Move Scan	移动扫描图
+Move Scan needs the Web Mercator map facing north and looking straight down: leave the globe or another projection, Reset North and level the tilt	“移动扫描图”需要正北朝上且垂直俯视的 Web 墨卡托地图：请退出地球或其他投影，使用“重置为正北”，并取消倾斜
 Move Shared Vertex	移动共享折点
 Move Task Step	移动任务步骤
 Move the help	移动帮助
@@ -3553,12 +3691,14 @@ Near	邻近
 Near Features	邻近要素
 Nearest cell	最近像元
 Nearest Neighbor	最邻近
+Nearest points	最近的点
 Neatline	图廓线
 Needed to make a token from a password	从密码生成令牌时需要
 Needs a Web Mercator map and a view of at least {side} m inside the world; not for a block cut to polygons	需要 Web Mercator 地图，且视图须位于世界范围内并至少为 {side} 米；不适用于按多边形切割的块
 Needs Attention	需要处理
 Needs attention	需要处理
 Needs attention ({count})	需要处理（{count}）
+Needs Attention Exclusions	“需要处理”的排除项
 Needs Attention Features	需要处理的要素
 Needs rechecking	需要重新检查
 Needs RustGIS {min}	需要 RustGIS {min}
@@ -3566,8 +3706,11 @@ Needs three or more bands.	需要三个或更多波段。
 Needs two or more numeric fields.	需要两个或以上数值字段。
 Needs {what}, which isn't given: {place}.	需要 {what}，但未提供：{place}。
 Needs {what}: kept.	需要 {what}：已保留。
+Neighborhood	邻域
 Neighborhood Explorer	邻域浏览器
+Neighbors	邻近点数
 Nepal	尼泊尔
+Nested columns	嵌套列
 Netherlands	荷兰
 Network	网络
 Network Analysis	网络分析
@@ -3590,6 +3733,7 @@ New Connection ▾	新建连接 ▾
 New Connection…	新建连接…
 New conversation	新对话
 New Custom Template	新建自定义模板
+New datasets are private. Organization admins may still have access. Republishing keeps existing sharing settings. The dataset page shows when the import finishes.	新数据集为私有。组织管理员可能仍有访问权限。重新发布会保留现有的共享设置。数据集页面会显示导入何时完成。
 New features use this template's values	新要素使用此模板的值
 New field	新字段
 New Group	新建分组
@@ -3667,6 +3811,7 @@ no element is selected	未选择元素
 no element {id}	没有元素 {id}
 No favourite matches.	没有匹配的收藏。
 No favourites yet. Star a system to keep it here.	尚无收藏。为坐标系加星标即可将其保存在此处。
+No feature flagged in the latest check	最近一次检查未标记任何要素
 No feature of {layer} is under the cross.	十字下方没有 {layer} 的要素。
 No features are selected in this layer.	此图层中没有选中的要素。
 No features in view.	视图中没有要素。
@@ -3681,6 +3826,7 @@ no frame was queued	没有排队的帧
 no free file name for {name}	没有可用于 {name} 的空闲文件名
 No geometry to calculate	没有可计算的几何
 No granules in this view and date range.	此视图和日期范围内没有颗粒。
+No group was chosen; reopen the dialog from the Layers pane.	未选择图层组；请从图层窗格重新打开对话框。
 no home folder	没有主文件夹
 No image	无图像
 no layer	无图层
@@ -3695,6 +3841,7 @@ No layers match your search.	没有与搜索匹配的图层。
 No legend at this scale.	此比例尺下没有图例。
 No map graticule	无地图经纬网
 No mask	无掩膜
+No matches	无匹配项
 no model '{name}'	没有模型“{name}”
 No models are available for this account.	此账户没有可用模型。
 No north arrow is drawn.	不绘制指北针。
@@ -3713,10 +3860,11 @@ No place there to move the label to; it stays where it was.	附近没有可移�
 No plugin panel is open.	没有打开的插件面板。
 No plugins are installed. Browse the plugin registry, or install a .rgplugin file.	未安装任何插件。浏览插件库，或安装 .rgplugin 文件。
 No plugins match.	没有匹配的插件。
+No point is switched on: an IIIF annotation can't hold the points that are off	没有启用的点：IIIF 注释无法保存已停用的点
 No polygon layer available in the map.	地图中没有可用的多边形图层。
 No Pop-ups	无弹出窗口
 No presentations yet. Publish › New Presentation starts one.	暂无演示文稿。使用“发布 › 新建演示文稿”新建一个。
-No preset reads every non-empty value. Use an explicit format with edit.convertField, or correct the text first.	没有预设格式能解析所有非空值。请为 edit.convertField 指定格式，或先修正文本。
+No preset reads every non-empty value.	没有预设格式能读取所有非空值。
 No products	无产品
 No project changes to undo or redo.	没有可撤销或重做的工程更改。
 No project opened or saved yet	尚未打开或保存过工程
@@ -3728,6 +3876,8 @@ No reports yet. Publish › New Report lists the selected layer's records.	暂�
 No residual: the fit can't map this point	无残差：该拟合无法映射此点
 No results	无结果
 no row	无行
+No rows to show	没有可显示的行
+No saved GeoLens connection. Add an OGC API connection to the server's /api address, with an API key in the X-Api-Key header.	没有已保存的 GeoLens 连接。请添加指向服务器 /api 地址的 OGC API 连接，并在 X-Api-Key 请求头中提供 API 密钥。
 No saved login for this connection. Enter it again.	此连接没有已保存的登录信息。请重新输入。
 No saved S3 keys. Enter accessKeyId and secretAccessKey.	没有已保存的 S3 密钥。请输入 accessKeyId 和 secretAccessKey。
 No saved web-service connection with this id.	没有具有此 ID 的已保存 Web 服务连接。
@@ -3750,6 +3900,7 @@ No tasks yet. Record one, or make one from your geoprocessing history with Analy
 no text graphic there	该处没有文本图形
 No theme is named {name}.	没有名为 {name} 的主题。
 no thread	无线程
+No time zones match	没有匹配的时区
 No title	无标题
 No tools match your search.	没有与搜索匹配的工具。
 No value fits the others chosen.	没有与其他所选值相符的值。
@@ -3773,6 +3924,7 @@ None when the extent spans 20° or more.	当范围跨越 20° 或以上时为无
 none, a .duckdb file, or host=… dbname=… user=…	无、.duckdb 文件，或 host=… dbname=… user=…
 none, or from PGPASSWORD, MYSQL_PWD or SQLCMDPASSWORD	无，或来自 PGPASSWORD、MYSQL_PWD 或 SQLCMDPASSWORD
 None. Add one by address, or from a basemap plugin.	无。可通过地址添加，或从底图插件添加。
+None: every feature goes	无：发送所有要素
 None: new maps in Web Mercator	无：新地图使用 Web Mercator
 North	北
 north	北向
@@ -3801,10 +3953,17 @@ Not added: the clause wouldn't read with it there. Put the cursor where a value 
 Not added: the quote at the cursor is never closed, so the rest of the clause is in it. Close it first	未添加：光标处的引号从未闭合，因此子句的其余部分都在引号内。请先闭合引号
 Not added: {field} is already a value here. Type an operator after it, or put the cursor after one	未添加：{field} 在此处已是一个值。请在其后输入运算符，或将光标放在运算符之后
 not an anchor	不是锚点
+Not analyzed	未分析
 Not applied yet.	尚未应用。
 Not available for {platform}	不适用于 {platform}
 Not bound	未绑定
+Not checked	未检查
+not checked since the project opened	打开工程后尚未检查
+Not checked since the project opened: 1 shape is excluded. Check again to see whether any feature needs attention.	打开工程后尚未检查：已排除 1 个形状。请再次检查，查看是否有要素需要处理。
+Not checked since the project opened: {count} shapes are excluded. Check again to see whether any feature needs attention.	打开工程后尚未检查：已排除 {count} 个形状。请再次检查，查看是否有要素需要处理。
 not compared since the edit	编辑后尚未比较
+Not connected: a slice of the open Zarr store is still downloading. Try again once it is added.	未连接：已打开的 Zarr 存储的一个切片仍在下载。请在其添加后重试。
+Not connecting?	无法连接？
 Not drawn: {why}	未绘制：{why}
 Not filled outside on the globe: the flat map fills outside them	在地球仪上不填充外部：平面地图会填充其外部
 Not filled outside while features are styled one by one (by expression, by field or proportional) or extruded	要素逐个设置样式（按表达式、按字段或比例符号）或拉伸时，不填充外部
@@ -3824,11 +3983,13 @@ Not now	暂不
 Not numbers	非数值
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	不适用于手机：这些工具作为独立程序运行，而手机无法运行该程序。请在计算机上的 RustGIS 中使用它们。
 Not opened: answer about the unsaved changes first, then open it again.	未打开：请先回答有关未保存更改的问题，然后再次打开。
+Not published	未发布
 Not run, because another project opened: {commands}.	已打开其他工程，以下命令未执行：{commands}。
 Not sandboxed	未沙箱隔离
 Not saved yet	尚未保存
 Not searched, as they didn't load: {folders}	由于以下文件夹未能加载，未进行搜索：{folders}
 Not Selectable	不可选
+Not set (UTC)	未设置（UTC）
 not shown	未显示
 Not signed in.	尚未登录。
 Not traced: a drawn line holds at most 10,000 points	未追踪：绘制的线最多包含 10,000 个点
@@ -3852,6 +4013,7 @@ Nothing to add here	此处没有可添加的内容
 Nothing to replace	没有可替换的内容
 Nothing to test	没有可测试的内容
 Nothing was added or attached: {layer}'s field {field} isn't a text field to list the photos in.	未添加或附加任何内容：{layer} 的字段 {field} 不是可列出照片的文本字段。
+Nothing was added.	未添加任何内容。
 Nothing was added. Fill in: {fields}.	未添加任何内容。请填写：{fields}。
 Nothing was added. Not a value the field can hold, in: {fields}.	未添加任何内容。以下字段中的值不是该字段可容纳的值：{fields}。
 Nothing was added: the cross is off the map. Move the map under it.	未添加任何内容：十字在地图之外。请将地图移到其下方。
@@ -3860,6 +4022,7 @@ Nothing was changed: the cross is off the map. Move the map under it.	未更改�
 Nothing was changed: the cross is on the vertex next to it, and two in one place make an edge of no length. Move the map.	未更改任何内容：十字位于相邻折点上，同一位置的两个折点会形成长度为零的边。请移动地图。
 Nothing was found at this address.	此地址未找到任何内容。
 Nothing was moved: only a single point moves here, not a multipoint's points.	未移动任何内容：此处只能移动单个点，不能移动多点中的点。
+Nothing was published: the server warns	未发布任何内容：服务器发出警告
 Nothing was recorded, so no task was made.	未录制任何内容，因此未创建任务。
 November	十一月
 Now	现在
@@ -3889,6 +4052,7 @@ Off, west and south are negative: -112.5°.	关闭时，西经和南纬为负值
 Offline	离线
 Offline area	离线区域
 Offset	偏移
+Offset across	水平偏移
 Offset down	向下偏移
 Offset right	向右偏移
 OGC API	OGC API
@@ -3924,16 +4088,20 @@ One page per feature of an index layer.	索引图层的每个要素一页。
 One per line: code=name	每行一个：代码=名称
 One picture of the view: symbols and labels aren't cut at tile edges, and the service is asked once a view. Drawn in tiles on the globe, on a tilted map, or in a projection the service doesn't offer.	视图的一张图片：符号和标注不会在瓦片边缘被截断，每个视图只向服务请求一次。在地球仪、倾斜地图或服务不提供的投影上以瓦片绘制。
 One row	一行
+One scale a line, such as 1:1,000	每行一个比例尺，例如 1:1,000
 One set of unsaved changes is damaged.	有一组未保存的更改已损坏。
 One set of unsaved changes needs a newer version of RustGIS.	有一组未保存的更改需要更新版本的 RustGIS。
 One set of unsaved changes needs a newer version of RustGIS. One set of unsaved changes is damaged.	有一组未保存的更改需要更新版本的 RustGIS。有一组未保存的更改已损坏。
 One set of unsaved changes needs a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	有一组未保存的更改需要更新版本的 RustGIS。有 {damaged} 组未保存的更改已损坏。
 One stroke, from the symbol. Add strokes for casings, parallel lines and offsets.	来自符号的一条描边。添加描边可绘制轮廓线、平行线和偏移线。
+One that uses HTTP doesn't stay connected: only its calls show here.	使用 HTTP 的智能体不会保持连接：此处只显示其调用。
 One-time code	一次性验证码
 Only a tile archive read from a file (PMTiles or MBTiles) can be repaired.	只有从文件读取的瓦片归档（PMTiles 或 MBTiles）才能修复。
 Only cubes with data where the map is	仅限地图所在范围有数据的立方体
+Only feature layers can be published here, so rasters and tables aren't listed.	此处只能发布要素图层，因此未列出栅格和表。
 only HTTPS addresses, or plain HTTP on this computer or network, are allowed	仅允许 HTTPS 地址，或此计算机或网络上的普通 HTTP 地址
 Only selected polygons will be included in the output.	输出中仅包含选中的多边形。
+only some features checked since the project opened	打开工程后仅检查了部分要素
 Only the commands run in the project open now	仅显示在当前打开的项目中运行的命令
 Only the features matching this clause draw. Ctrl+Enter applies it.	仅绘制与此子句匹配的要素。按 Ctrl+Enter 应用。
 Only the features the table's map frame shows	仅表格的地图框显示的要素
@@ -3947,7 +4115,6 @@ Only the map's area	仅限地图范围
 Only the three newest expanded messages stay available.	只有最新的三条已展开消息保持可用。
 Only where the map is	仅限地图所在范围
 Only with two-factor authentication	仅用于双重身份验证
-only {each} controls were read on a surface, on average	每个界面平均只读取到 {each} 个控件
 Opacity	不透明度
 Open	打开
 Open a .rgis project	打开 .rgis 工程
@@ -3986,6 +4153,7 @@ Open Project…	打开工程…
 Open Report	打开报表
 Open the attribute table of the selected layer.	打开所选图层的属性表。
 Open the Basemaps tab	打开底图选项卡
+Open the dataset's page in the browser	在浏览器中打开数据集页面
 Open the layer's attribute table.	打开图层的属性表。
 Open the layer's table.	打开图层的表。
 Open the plugin's panel.	打开插件的面板。
@@ -4023,6 +4191,7 @@ OpenStreetMap…	OpenStreetMap…
 Open…	打开…
 Opt+	Opt+
 Optional	可选
+Optional, separated by commas	可选，以逗号分隔
 optional, such as population > 10000	可选，例如 population > 10000
 Optional. Shift+Enter starts a new line.	可选。按 Shift+Enter 换行。
 Options	选项
@@ -4159,6 +4328,7 @@ Paste a token, or type the password to make one, or leave it blank to use this c
 Paste copied features into the selected layer, or as a new layer.	将复制的要素粘贴到所选图层，或粘贴为新图层。
 Paste Group	粘贴组
 Paste Groups	粘贴组
+Paste it into Claude Code or Codex, not an ordinary chat.	请将其粘贴到 Claude Code 或 Codex，而不是普通聊天中。
 Paste Layer	粘贴图层
 Paste Layers	粘贴图层
 Paste Special	选择性粘贴
@@ -4168,6 +4338,8 @@ paste the provider's key here	在此处粘贴提供商的密钥
 Paste token	粘贴令牌
 paste your key	粘贴您的密钥
 pasted picture	粘贴的图片
+Patch colour of {class} in {name}	{name} 中 {class} 的图块颜色
+Patch colour of {name}	{name} 的图块颜色
 Patch height	图块高度
 Patch width	图块宽度
 path is required	需要提供 path
@@ -4275,6 +4447,7 @@ Point Scale	点比例尺
 point scale	点比例尺
 Point the selected layer at its file after the file moved or was renamed.	在文件移动或重命名后，将所选图层重新指向其文件。
 Point {n} has no place in {crs}, so nothing was converted	点 {n} 在 {crs} 中没有位置，因此未转换任何内容
+Point {n} of the file has no place in {crs}, so nothing was added	文件中的点 {n} 在 {crs} 中没有位置，因此未添加任何内容
 Point {n}: {field} isn't a number	点 {n}：{field}不是数字
 Point {n}: {field} isn't a number, so nothing was converted	点 {n}：{field}不是数字，因此未转换任何内容
 Points	点
@@ -4291,6 +4464,7 @@ Polygon	多边形
 Polygon (draw)	多边形（绘制）
 Polygon layer	多边形图层
 polygon layer	面图层
+Polygon layer: {name}	多边形图层：{name}
 Polygon layers only: {n} of the {all} selected	仅适用于面图层：选中的 {all} 个图层中有 {n} 个面图层
 Polygon To Line	多边形转线
 Polygons	多边形
@@ -4358,6 +4532,7 @@ Print the map view (through the system's PDF viewer).	打印地图视图（通�
 Print the open layout (through the system's PDF viewer).	打印打开的布局（通过系统的 PDF 查看器）。
 printing needs the desktop app	打印需要桌面应用
 Priority field	优先级字段
+Privacy details	隐私详情
 Private routing	私密路由
 Process	处理
 Products	产品
@@ -4404,10 +4579,17 @@ Public GIS portals of US states and the District of Columbia.	美国各州和哥
 Public layers on ArcGIS Online or another ArcGIS portal: feature, map, image and vector tile services, web maps and GeoJSON files.	ArcGIS Online 或其他 ArcGIS 门户上的公共图层：要素、地图、影像和矢量瓦片服务、Web 地图和 GeoJSON 文件。
 Publication Layout	出版布局
 Publish	发布
+Publish a layer to a GeoLens server, as a dataset you can share from there.	将图层发布到 GeoLens 服务器，成为可从那里共享的数据集。
+Publish as New	发布为新数据集
+Publish status unknown	发布状态未知
 Publish to GeoLens	发布到 GeoLens
 Publish to Source	发布到源
 Publish › Export	发布 › 导出
 Publish › Output	发布 › 输出
+Publish › Share As › Web Layer	发布 › 共享为 › Web 图层
+Published	已发布
+Publishing to GeoLens runs in the desktop app.	发布到 GeoLens 需在桌面应用中进行。
+Publishing…	正在发布…
 Put the cross on a feature of {layer} and pick it.	将十字放在 {layer} 的要素上并拾取它。
 Put the cross on a vertex and pick it.	将十字放在折点上并拾取它。
 Put the editor back in the side pane	将编辑器放回侧边窗格
@@ -4418,11 +4600,13 @@ Put the pane back in the side pane	将窗格放回侧边窗格
 Put the second map back beside the active one	将第二幅地图放回当前地图旁边
 Put the table back under the map	将表放回地图下方
 Put this layer's moved labels back where their classes place them.	将此图层中已移动的标注放回其类所放置的位置。
+Python (.py)	Python (.py)
 Python environment failed: {error}	Python 环境准备失败：{error}
 Python environment not prepared	Python 环境尚未准备
 Python environment ready	Python 环境已就绪
 Python script	Python 脚本
 QGIS layer style	QGIS 图层样式
+QGIS points (.points)	QGIS 点（.points）
 QGIS project	QGIS 工程
 QGIS Project…	QGIS 工程…
 Quadrant	象限点
@@ -4435,6 +4619,7 @@ Quick Access Toolbar	快速访问工具栏
 Quick actions	快速操作
 Quick Analysis	快速分析
 Quit RustGIS	退出 RustGIS
+R (.R)	R (.R)
 Radial	径向
 Radius	半径
 Radius (km)	半径（km）
@@ -4469,6 +4654,7 @@ Raster tiles (XYZ)	栅格瓦片 (XYZ)
 Raster to PMTiles	栅格转 PMTiles
 Raster tool	栅格工具
 Raster · {w} × {h} · {n} bands · {renderer}	栅格 · {w} × {h} · {n} 个波段 · {renderer}
+Raster: {name}	栅格：{name}
 Rasters	栅格
 Rasters: {system}, cell size {cells}	栅格：{system}，像元大小 {cells}
 Read	读取
@@ -4477,19 +4663,25 @@ Read a script from a file in place of this one ({keys} brings it back)	从文件
 Read about a tool	阅读了工具说明
 Read and write files on this computer	读写此计算机上的文件
 Read Connection File	读取连接文件
+Read Control Points	读取控制点
 Read error	读取错误
 Read every page (up to the limit)	读取所有页（不超过上限）
 Read failed	读取失败
 Read features	读取了要素
 Read features of {layer}	读取了 {layer} 的要素
 Read from	读取自
+Read marks	解析标记
 read parameters must be an object	read 的参数必须是对象
+Read Surface Elevation	读取表面高程
 Read the bands picked for the view (at most about 6 km a side)	读取为视图选定的波段（每边最多约 6 km）
 Read the map's layers and features	读取地图的图层和要素
+Read the ones ticked as fields too: a list, map or struct as its JSON text. Each takes memory for every row. At most {n} at once.	将勾选的列也读取为字段：列表、映射或结构体将读取为其 JSON 文本。每一列的所有行都会占用内存。一次最多 {n} 个。
 Read the picture from a PNG or JPEG file, and remember the file	从 PNG 或 JPEG 文件读取图片，并记住该文件
 Read the points in the view, coloured by their principal components	读取视图中的点，按其主成分着色
+Read the raster again with its bands' scale and offset applied, or with the values as stored.	重新读取栅格，应用其波段的缩放和偏移，或使用存储的原始值。
 Read the selected layer's local source again. Folders reload only when you choose Reload Data; they are not watched. Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	重新读取所选图层的本地数据源。文件夹只有在您选择重新加载数据时才会重新加载；不会被监视。撤销会恢复内存中的数据和配置，但不会恢复被覆盖的文件或历史流式内容。
 Read the user guide	阅读了用户指南
+Read where a date-time has to be one moment: beside date-times that have a zone, on the time slider and when saved to PostGIS. The values stay as written.	在日期时间必须对应某一确切时刻时使用：与带时区的日期时间并用、在时间滑块上以及保存到 PostGIS 时。值保持原样。
 Reading a granule's files needs an Earthdata Login token, which works for every NASA DAAC. It is kept until RustGIS closes unless you tick Remember, never in the project, and sent only to NASA's Earthdata data servers.	读取颗粒的文件需要 Earthdata Login 令牌，该令牌适用于所有 NASA DAAC。除非勾选“记住”，它会保留到 RustGIS 关闭，绝不保存在工程中，并且只发送到 NASA 的 Earthdata 数据服务器。
 Reading dates…	正在读取日期…
 Reading for {command}…	正在为 {command} 读取…
@@ -4524,17 +4716,20 @@ Reading… {done} / {total} rows	正在读取… {done} / {total} 行
 Reads and writes files	读写文件
 Reads the map	读取地图
 Reality Mapping	实景制图
+Reason, such as: checked on site, drawn this way on purpose	原因，例如：已现场核实、有意如此绘制
 Received tile {z}/0/0.	已收到瓦片 {z}/0/0。
 Recent	最近使用
 Recent Projects	最近的工程
 Recently used	最近使用
 record	记录
+Record a new dataset key and leave existing datasets unchanged.	记录新的数据集密钥，并保持现有数据集不变。
 Record a Track	记录轨迹
 Record Task	录制任务
 Recorded Task	已录制的任务
 Recording a track: its positions are drawn on the map. Stop adds it to the Tracks layer.	正在记录轨迹：其位置绘制在地图上。“停止”会将其添加到 Tracks 图层。
 Recording a track: {n} positions	正在记录轨迹：{n} 个位置
 Recording a track: {n} positions, {m} min	正在记录轨迹：{n} 个位置，{m} 分钟
+Recording skipped {n} Earth Engine renewals because the requested layers could not be identified uniquely.	录制时跳过了 {n} 次 Earth Engine 续期，因为无法唯一确定所请求的图层。
 Recording stopped: another project opened, and its {n} steps were for the previous one.	录制已停止：已打开另一个工程，而录制的 {n} 个步骤属于之前的工程。
 Recording: {n} steps	正在录制：{n} 个步骤
 Rectangle	矩形
@@ -4654,6 +4849,9 @@ Rename Project	重命名工程
 Rename Service Group	重命名服务组
 Rename…	重命名…
 Rendering	渲染
+Renew Earth Engine Layer	续期 Earth Engine 图层
+Renewal wasn't recorded because the layer could not be identified uniquely. Renew it by a unique name or index.	未录制续期，因为无法唯一确定该图层。请使用唯一名称或索引进行续期。
+Reorder rows by location, for faster reads by area	按位置重新排列行，以加快按区域读取
 Repair	修复
 Repair\nSource	修复\n数据源
 Repair Data Source	修复数据源
@@ -4663,6 +4861,7 @@ Repair Geometry…	修复几何…
 Repair Tile Archive	修复瓦片归档
 Repaired {name}	已修复 {name}
 Repeat	重复
+Repeated scales left out of the scale list: {n}	比例尺列表中已略去的重复比例尺：{n}
 Replace	替换
 Replace (Enter)	替换（Enter）
 Replace All	全部替换
@@ -4705,6 +4904,7 @@ Reset map tilt	重置地图倾斜
 Reset Moved	重置已移动
 Reset North	重置为正北
 Reset north	重置为正北
+Reset the patch of {name}	重置 {name} 的图块
 Reset unreadable saved shortcuts before importing.	导入前请重置无法读取的已保存快捷键。
 Reset {key}	重置 {key}
 Reshape	重塑
@@ -4714,6 +4914,7 @@ Residuals in map units are in {crs}	以地图单位表示的残差采用 {crs}
 Resolution	分辨率
 Resolved ({count})	已解决（{count}）
 Response	响应
+Restart your agent	重新启动你的智能体
 Restore	恢复
 Restore Fill	恢复填充
 Restore From Archive	从存档恢复
@@ -4769,6 +4970,7 @@ rounded	已舍入
 Routes (name, surface, length)	路线（名称、路面、长度）
 Routes by Valhalla (FOSSGIS) on OpenStreetMap data. Travel times don't include live traffic.	路线由 Valhalla（FOSSGIS）基于 OpenStreetMap 数据提供。行程时间不包含实时路况。
 Row	行
+row	行
 Row Fields	行字段
 Rows	行
 Rows shifted	已偏移的行
@@ -4802,6 +5004,7 @@ Running…	正在运行…
 Runs with this provider no longer pause by their steps. The settings turn it back on.	使用此提供商的运行不再按步数暂停。可在设置中重新开启。
 Runs {agent} on this computer. Its own sign-in, limits and costs apply. Its shell, files and web access follow its permissions.	在此计算机上运行 {agent}。适用其自己的登录、限制和费用。其 shell、文件和网络访问遵循其权限。
 Russia	俄罗斯
+Rust (.rs)	Rust (.rs)
 RustGIS	RustGIS
 RustGIS actions: {access} The agent's own shell, files and web access follow its permissions.	RustGIS 操作：{access} 智能体自己的 shell、文件和网络访问遵循其权限。
 RustGIS bookmarks	RustGIS 书签
@@ -4900,6 +5103,7 @@ Save Map File	保存地图文件
 Save Model	保存模型
 Save Notebook	保存笔记本
 save or load a pane set by name	按名称保存或加载窗格集
+Save Points…	保存点…
 Save Preset	保存预设
 Save Project	保存工程
 Save project	保存工程
@@ -4916,6 +5120,7 @@ Save the connection first: a login belongs to a saved connection.	请先保存�
 Save the curves as a Photoshop curves file (.acv)	将曲线保存为 Photoshop 曲线文件（.acv）
 Save the data in view, with the map's MBTiles and PMTiles basemaps, as a field package to open on a phone.	将视图中的数据连同地图的 MBTiles 和 PMTiles 底图保存为外业数据包，以便在手机上打开。
 Save the files with a mosaic.json list, then add their GeoTIFF tiles to the map as one raster layer, read at the detail a screen needs	将文件与 mosaic.json 列表一起保存，然后把其中的 GeoTIFF 瓦片作为一个栅格图层添加到地图，并按屏幕所需的细节级别读取
+Save the files with a points.vpc list (a virtual point cloud), then add their LAS, LAZ or COPC tiles to the map as one point cloud layer	将文件与 points.vpc 列表（虚拟点云）一起保存，然后把其中的 LAS、LAZ 或 COPC 瓦片作为一个点云图层添加到地图
 Save the last task as a task file.	将上一个任务保存为任务文件。
 Save the layout as a layout file.	将布局保存为布局文件。
 Save the model as a file (*.model.json)	将模型保存为文件（*.model.json）
@@ -4924,15 +5129,18 @@ Save the open layout as a layout file.	将打开的布局保存为布局文件�
 save the open project first	请先保存打开的项目
 Save the open project first.	请先保存打开的工程。
 Save the panes you have open, and switch back to them.	保存当前打开的窗格，以便切换回来。
+Save the project before publishing: it keeps the dataset's key, so the next publish updates the same dataset.	发布前请保存工程：工程会保留数据集的密钥，使下次发布更新同一数据集。
 Save the project too: the script opens its saved file, without changes made since.	也请保存工程：脚本会打开其已保存的文件，不包含此后所做的更改。
 Save the project under a new name.	以新名称保存工程。
 Save the project with your edits.	保存包含编辑内容的工程。
 Save the project's custom color ramps to a color ramp file.	将工程的自定义色带保存到色带文件。
 Save the project's setup, without its features, as a template.	将工程的设置（不含要素）保存为模板。
 Save the project's styles to a style file.	将工程的样式保存到样式文件。
+Save the project: it keeps the dataset's key, so the next publish updates the same dataset.	请保存工程：工程会保留数据集的密钥，使下次发布更新同一数据集。
 Save the raster as a GeoTIFF.	将栅格另存为 GeoTIFF。
 Save the selected layer with its symbology as a layer file.	将所选图层及其符号系统保存为图层文件。
 Save this layer's look as a QGIS layer style file (.qml)	将此图层的外观保存为 QGIS 图层样式文件（.qml）
+Save this search as a script that makes the same request without RustGIS	将此搜索保存为脚本，无需 RustGIS 即可发出相同的请求
 Save to GeoPackage	保存到 GeoPackage
 Save to GeoPackage…	保存到 GeoPackage…
 Save to PostGIS	保存到 PostGIS
@@ -4950,6 +5158,7 @@ Saved as the default style for new single-band rasters.	已保存为新单波段
 Saved by the host page: {name}	由宿主页面保存：{name}
 Saved connection	已保存的连接
 Saved formulas can't be read	无法读取已保存的公式
+Saved inputs changed outside this canvas. Close and reopen '{name}' to review them before saving.	已保存的输入在此画布之外发生了更改。请关闭并重新打开“{name}”，查看后再保存。
 Saved keys	已保存的密钥
 Saved keys are kept unencrypted in the browser's storage.	已保存的密钥以未加密形式保存在浏览器存储中。
 Saved keys unavailable	已保存的密钥不可用
@@ -4971,6 +5180,7 @@ Saved symbology: apply it to the selected layer, or save the layer's.	已保存�
 Saved View	已保存的视图
 Saved {name}	已保存 {name}
 Saved {name}.	已保存 {name}。
+Saved {n} points to {file}	已将 {n} 个点保存到 {file}
 Saved {path}	已保存 {path}
 Saves the layer's edits to its table in one transaction. When a row you changed or deleted was changed or deleted in the database since it was loaded, or a new row's key is taken, nothing is saved and the rows are listed.	在一个事务中将图层的编辑保存到其表。如果您更改或删除的行在加载后已在数据库中被更改或删除，或新行的键已被占用，则不保存任何内容并列出这些行。
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	在一个事务中将图层的编辑保存到 GeoPackage 文件中的表。如果您更改或删除的行在加载后已在文件中被更改或删除，则不保存任何内容并列出这些行。保存工程仅将编辑保留在工程中；导出则写入新文件。
@@ -4983,6 +5193,8 @@ Saving the recovery copy failed unexpectedly.	保存恢复副本时意外失败�
 Saving to a file of your choice isn't available here on Android yet.	此处在 Android 上尚不支持保存到您选择的文件。
 Saving to a file of your choice isn't available here on iOS yet.	此处在 iOS 上尚不支持保存到您选择的文件。
 Saving track…	正在保存轨迹…
+Say these need no attention, with why	说明这些要素无需处理，并注明原因
+Say this feature needs no attention, with why	说明此要素无需处理，并注明原因
 Scale	比例尺
 Scale\nBar	比例\n尺
 Scale (×)	缩放 (×)
@@ -4991,9 +5203,12 @@ Scale 1:	比例尺 1:
 Scale and rotate entered distances and directions to the grid.	将输入的距离和方向缩放并旋转到格网。
 Scale bar	比例尺
 scale is a number, such as 1000 for 1:1,000, or null for Automatic	比例尺是一个数字，例如 1000 表示 1:1,000，或 null 表示自动
+Scale List	比例尺列表
+Scale list (set the scales in Settings › Zoom › Scale List)	比例尺列表（在“设置 › 缩放 › 比例尺列表”中设置比例尺）
 Scale ×2	缩放 ×2
 Scale ×½	缩放 ×½
 Scaled by sum	按总和缩放
+scales is a list of numbers, such as [500, 1000, 2500] for 1:500, 1:1,000 and 1:2,500, or null for the default list	scales 是数字列表，例如 [500, 1000, 2500] 表示 1:500、1:1,000 和 1:2,500，或用 null 表示默认列表
 Scaling	缩放方式
 Scatter	散点图
 Scene	场景
@@ -5045,6 +5260,7 @@ Search services and layers…	搜索服务和图层…
 Search services…	搜索服务…
 Search the map	搜索地图
 Search this view	搜索此视图
+Search time zones	搜索时区
 Search tools	搜索工具
 Search where the map is	在地图所在位置搜索
 Search {name}…	搜索 {name}…
@@ -5056,6 +5272,8 @@ Searching… try again in a moment.	正在搜索… 请稍后重试。
 Seasonal Mann–Kendall	季节性 Mann–Kendall
 Seasons a year	每年季节数
 Second color	第二种颜色
+Second end	第二端
+Second field	第二个字段
 Second Map	第二幅地图
 Second raster	第二个栅格
 Second standard parallel	第二标准纬线
@@ -5070,6 +5288,7 @@ See the diagnostics a bug report needs, then copy them or open a bug report on G
 See the diagnostics a bug report needs, then copy them or open a bug report on GitHub.	查看错误报告所需的诊断信息，然后复制，或在 GitHub 上打开错误报告。
 See the map as people with colour vision deficiencies do.	以色觉缺陷人士的视角查看地图。
 See the tools you've run.	查看已运行的工具。
+See what would be published. Nothing from the layer is sent.	查看将要发布的内容。不会发送图层中的任何内容。
 See whether a newer RustGIS has been released.	检查是否发布了更新的 RustGIS。
 Seed	随机种子
 seed	随机种子
@@ -5155,6 +5374,8 @@ Send offline edits back and refresh.	回传离线编辑并刷新。
 Send the login over unencrypted http://	通过未加密的 http:// 发送登录信息
 Send to Back	置于底层
 Sent as	发送方式
+Sent, and held for review	已发送，等待审核
+Sent: GeoLens is still importing it	已发送：GeoLens 仍在导入
 Sentinel-2 Explorer	Sentinel-2 Explorer
 Sentinel-2 Explorer…	Sentinel-2 Explorer…
 Sentinel-2 scenes (Collection 1, Level-2A) from Earth Search, clearest first: add the true colour image (visual) or a band.	来自 Earth Search 的 Sentinel-2 景（Collection 1，Level-2A），最清晰的在前：添加真彩色影像（visual）或某个波段。
@@ -5165,6 +5386,7 @@ September	九月
 Sequential	连续
 Serif	衬线
 Server	服务器
+Server limit	服务器限制
 Server or server\\instance	服务器或服务器\\实例
 Server reachable, but no tile at {z}/0/0. Check the address and the layer's zoom range.	服务器可访问，但 {z}/0/0 处没有瓦片。请检查地址和图层的缩放范围。
 Service	服务
@@ -5195,7 +5417,12 @@ Set Scale	设置比例尺
 Set Subtypes	设置子类型
 Set the pixels inside a polygon	设置多边形内的像素
 Set the pixels inside a polygon.	设置多边形内的像素。
+Set Time Zone	设置时区
+Set Time Zone…	设置时区…
+Set up another agent	设置另一个智能体
 Set Up the Assistant	设置助手
+Set up your agent	设置你的智能体
+Set Values To Null	将值设为空值
 Settings	设置
 Settings are busy in another window; try importing again.	设置正被另一个窗口占用；请重新尝试导入。
 Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.	设置正忙。全量读取内存上限已在本次运行中更改。RustGIS 将重试保存。
@@ -5206,6 +5433,7 @@ Settings › Datum Grids	设置 › 基准转换格网
 Settings › Map Tiles	设置 › 地图瓦片
 Settings › Theme	设置 › 主题
 Settings…	设置…
+Several maps have a layer named '{name}'. Select the input layer again on the intended map before running.	多幅地图中都有名为“{name}”的图层。运行前请在目标地图上重新选择输入图层。
 Several places	多个地点
 Several saved connections match this address. Choose a connection explicitly.	有多个已保存的连接与此地址匹配。请明确选择一个连接。
 SHA256SUMS	SHA256SUMS
@@ -5214,8 +5442,10 @@ Shade to the point deepest inside	着色至内部最深的点
 Shade walls by the way they face the light.	根据墙面朝向光源的方向进行着色。
 Shaded	阴影
 Shaded Relief	晕渲地貌
+Shadow	阴影
 Shadow colour	阴影颜色
 Shadow softness	阴影柔和度
+Shadow tone	阴影色调
 Shape	形状
 Shape conversion isn't recorded: its preview belongs to this session. Convert the polygon explicitly after reopening the project.	形状转换预览只在当前会话中有效，无法录制。重新打开工程后，请手动转换多边形。
 Shape conversion requires a flat Earth map with zero pitch.	转换为形状需要俯仰角为零的平面地球地图。
@@ -5229,6 +5459,7 @@ Share	共享
 Share As	共享为
 Share every layer and table as OGC API Features collections.	将每个图层和表共享为 OGC API Features 集合。
 Share the last model as a tool file.	将上一个模型共享为工具文件。
+Share the layer somewhere other than a file.	将图层共享到文件以外的位置。
 Share the map as a web page that needs no server.	将地图共享为无需服务器的网页。
 Share the map in 3D (glTF), polygons extruded.	以三维形式（glTF）共享地图，多边形将被拉伸。
 Share the map's relationships as a link chart page.	将地图的关系共享为链接图表页面。
@@ -5239,6 +5470,7 @@ Shared	共享
 Shared Items	共享项目
 Shared Vertices	共享折点
 Shared vertices must be on or off	共享折点必须为开或关
+Shares	占比
 Shares made, with Manage tools to update them.	已创建的共享，可使用管理工具进行更新。
 sharp left	向左急转
 sharp right	向右急转
@@ -5246,6 +5478,7 @@ Sharp Tiles on HiDPI Displays	在高分屏上使用高清瓦片
 Shells	等值线壳
 Shift and scale only	仅平移和缩放
 Shift and scale only takes degrees: choose another transformation to give the points in a projected system	“仅平移和缩放”只接受度：要以投影坐标系指定点，请选择其他变换
+Shift and scale only takes WGS 84 longitude and latitude: {file} is in {crs}, so the transformation is now Affine	“仅平移和缩放”只支持 WGS 84 经纬度：{file} 使用 {crs}，因此变换现已改为“仿射变换”
 Shift+	Shift+
 Shift+drag	Shift+拖动
 Shift+Enter starts a new line.	按 Shift+Enter 换行。
@@ -5258,6 +5491,7 @@ Shortcut file contains invalid or reserved bindings.	快捷键文件包含无效
 Shortcut file exceeds the size limit.	快捷键文件超出大小限制。
 Shortcut keys are required.	需要快捷键按键。
 Shortcuts	快捷键
+Shorten the description or the tags first.	请先缩短描述或标签。
 Shortest route over a line network	线网络上的最短路径
 Shortwave infrared	短波红外
 Show	显示
@@ -5274,6 +5508,9 @@ Show each line that doesn't fit one row as its beginning and …, except the one
 Show every field again in the layer's order	按图层顺序重新显示所有字段
 Show every field listed	显示列出的所有字段
 Show every step	显示每一步
+Show excluded	显示已排除项
+Show excluded ({counts})	显示已排除项（{counts}）
+Show excluded ({count})	显示已排除项（{count}）
 Show features ({count})	显示要素（{count}）
 Show grid	显示格网
 Show Group	显示分组
@@ -5302,11 +5539,15 @@ Show or hide the graticule over the basemap, or over the layers when drawn on to
 Show or hide the group's layers	显示或隐藏分组中的图层
 Show or hide the layer.	显示或隐藏图层。
 Show or hide the Layers pane.	显示或隐藏图层窗格。
+Show or hide the To GeoLens pane: publish a layer to a GeoLens server.	显示或隐藏“发布到 GeoLens”窗格：将图层发布到 GeoLens 服务器。
 Show or hide the Tools pane.	显示或隐藏工具窗格。
+Show Physical Units	显示物理单位
 Show Picture	显示图片
 Show ring	显示圆环
 Show rulers. Drag from a ruler to add a guide; drag a guide back onto it to remove it.	显示标尺。从标尺拖出可添加参考线；将参考线拖回标尺可将其移除。
 Show source layers	显示源图层
+Show Stored Values	显示存储值
+Show Stored Values or Physical Units	显示存储值或物理单位
 Show the Assistant	显示助手
 Show the bands picked of every year on the time slider, read in place as the map needs them	在时间滑块上显示每一年所选的波段，按地图需要就地读取
 Show the bands picked, read in place as the map needs them	显示选定的波段，按地图需要就地读取
@@ -5332,6 +5573,7 @@ Show the table in a window of its own	在单独窗口中显示表
 Show the tokens each message uses	显示每条消息使用的 Token
 Show the whole model	显示整个模型
 Show these bands and stretch on the AlphaEarth layers on the map	在地图上的 AlphaEarth 图层上显示这些波段和拉伸
+Show these in Needs attention again	在“需要处理”中重新显示这些项
 Show these tools in English again	恢复用英语显示这些工具
 Show this field in the table	在表中显示此字段
 Show this layer	显示此图层
@@ -5370,6 +5612,7 @@ Sign in to ArcGIS	登录 ArcGIS
 Sign in to choose a model.	登录后即可选择模型。
 Sign In to Copernicus Data Space	登录 Copernicus Data Space
 Sign In to Earth Engine	登录 Earth Engine
+Sign in with ChatGPT	使用 ChatGPT 登录
 Sign in with your ChatGPT account.	请使用您的 ChatGPT 账户登录。
 Sign out	退出登录
 Sign Out of ArcGIS	退出 ArcGIS 登录
@@ -5444,6 +5687,7 @@ Snapping	捕捉
 Snow	雪
 Socrata	Socrata
 Soft for print	柔和（适合打印）
+Softness	柔和度
 Solid	实线
 Solid fills the letters in the text's color; Hatch fills them with lines in it; None, with an outline, leaves only the outline	“实心”以文本颜色填充字母；“阴影线”以该颜色的线条填充；“无”加轮廓时只保留轮廓
 some changes couldn't be kept	部分更改无法保留
@@ -5458,6 +5702,8 @@ Sort	排序
 Sort by	排序方式
 Sort: {field}	排序：{field}
 Sorted by name, or by number when the values are numbers	按名称排序；值为数字时按数值排序
+Sorting the table	正在对表排序
+Sorting the table…	正在对表排序…
 Source	源
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -5569,6 +5815,7 @@ Stars	星空
 Start	开始
 Start an empty model	新建空模型
 Start angle	起始角度
+Start chatting	开始聊天
 Start date	开始日期
 Start Offset	起点偏移
 Start Over	重新开始
@@ -5631,6 +5878,7 @@ Stroke Levels	描边级别
 Stroke {n}	描边 {n}
 Strokes	描边
 Strokes for	描边适用于
+struct	结构体
 Style	样式
 style	样式
 Style File…	样式文件…
@@ -5705,7 +5953,9 @@ Tags	标签
 Taiwan	台湾
 Take Photo	拍照
 Take the data in view offline, to edit and sync back later.	将视图中的数据离线，以便编辑并在稍后同步回来。
+Take the legend's headings off first: they lay out its columns	请先移除图例的标题：图例的列由这些标题排布
 Take this bound out	移除此分界值
+Take this heading off: what it names goes back before the first heading	移除此标题：其下的内容将移回第一个标题之前
 Take this photo off the feature	从要素中移除此照片
 Take this picture off the message	从消息中移除此图片
 Take this point off	取消此点
@@ -5737,10 +5987,11 @@ Terrain options	地形选项
 Terrain type	地形类型
 Test	Test
 Test Connection	测试连接
-Test connection	测试连接
 Test failed: {error}	测试失败：{error}
 Test passed: rustgis-cli reached this app.	测试通过：rustgis-cli 已连接到此应用。
+Test RustGIS	测试 RustGIS
 Testing…	正在测试…
+Tests RustGIS's side of the connection, not your agent's.	仅测试连接的 RustGIS 一侧，不测试你的智能体一侧。
 Text	文本
 text	文本
 Text size	文本大小
@@ -5754,14 +6005,19 @@ Texture Shading	纹理晕渲
 Th	四
 That approval was no longer waiting, so nothing was run or declined.	该批准已不在等待中，因此未运行也未拒绝任何内容。
 That connection would create a loop.	该连接会形成循环。
+That folder's name isn't readable as text, so nothing was added: choose another folder.	该文件夹的名称无法读取为文本，因此未添加任何内容：请选择其他文件夹。
 That model is unavailable now.	该模型当前不可用。
 That name is a built-in index's	该名称已被内置指数使用
 That place can't be given in {crs}: click another	该位置无法以 {crs} 表示：请单击其他位置
+That row was removed while its point was dragged	拖动该行的点时，该行已被移除
 That saved formula has changed since it was listed, so it is kept	该已保存的公式在列出后已更改，因此予以保留
+The 1 feature the check flagged is excluded, but the layer changed since. Check again to see whether any feature needs attention.	检查标记的 1 个要素已排除，但图层在那之后发生了更改。请再次检查，查看是否有要素需要处理。
 The 1 selected row	选中的 1 行
 the 100 km square letters aren't used in this zone	此分带中不使用 100 km 方格字母
 The active map stays in the main window	活动地图保留在主窗口中
 The active project or map changed; reopen Define Projection for the intended layer.	当前工程或地图已更改；请为目标图层重新打开“定义投影”。
+The active project or map changed; reopen the dialog for the intended group.	活动工程或地图已更改；请为目标图层组重新打开对话框。
+The active project or map changed; reopen the dialog for the intended layer.	活动工程或地图已更改；请为目标图层重新打开对话框。
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	当前工程或地图已更改；请为目标图层重新打开 GeoPackage 对话框。
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	活动工程或地图已更改；请为目标图层重新打开 PostGIS 对话框。
 The Add Delimited Text request for this file is no longer active.	此文件的“添加分隔文本”请求已不再有效。
@@ -5770,6 +6026,7 @@ the address answered with a document that is not this item (it has no id)	该地
 the address answered with a document that is not this item ({found})	该地址返回的文档不是此项目（{found}）
 the address answered with an item of another collection ({found})	该地址返回的是另一个集合的项目（{found}）
 The address fields are empty in every row.	所有行的地址字段均为空。
+The address of the connection {name} doesn't end in /api, as a GeoLens server's does. If it is one, add /api to the address.	连接 {name} 的地址不像 GeoLens 服务器那样以 /api 结尾。如果它是 GeoLens 服务器，请在地址末尾添加 /api。
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	地址的其他选项，按原样书写，如 encrypt=strict 或 ca=…：它们保留在地址中。
 The agent couldn't start. Try again.	智能体无法启动。请重试。
 The agent couldn't take the message. Send it again to start a new session.	智能体无法接收消息。请再次发送以开始新会话。
@@ -5786,6 +6043,7 @@ The AI Assistant's full access ended.	AI 助手的完全访问权限已结束。
 The AI Assistant's running request was stopped; what it had already done stays.	AI 助手正在运行的请求已停止；已完成的部分会保留。
 The angles run counterclockwise, as in mathematics	角度按逆时针方向增加，与数学中相同
 The annotation target changed. Start drawing again.	注记目标已更改。请重新开始绘制。
+The answer has no {what}	结果中没有{what}
 The answer isn't UTF-8 text	响应不是 UTF-8 文本
 the answer isn't UTF-8 text	响应不是 UTF-8 文本
 The answer was to another request.	该回答针对的是另一个请求。
@@ -5809,6 +6067,7 @@ The attribute table goes to a window of its own only in the desktop interface.	�
 the authenticated request failed	经过身份验证的请求失败
 The autosave couldn't be opened.	无法打开自动保存。
 The available fonts can't display {language}. The interface stays in {previous}; choose the language again to retry.	可用字体无法显示 {language}。界面保持为 {previous}；请再次选择该语言以重试。
+The axis' classes, low to high, separated by commas; empty for the usual order	轴的类别，从低到高，以逗号分隔；留空则使用常规顺序
 The background worker could not start ({error}). Retry the command.	后台工作线程无法启动（{error}）。请重试该命令。
 The basemap now shows the {view} worldview; the project's Countries layer keeps its borders	底图现在显示{view}世界观；工程的“国家”图层保持其国界
 The basemap's grid color	底图的格网颜色
@@ -5839,6 +6098,7 @@ The class these label groups and the Labeling pane edit.	这些标注组和标�
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	剪贴板在您移到其他位置后才到达，因此未粘贴任何内容：请使用 {keys} 粘贴。
 The cluster circle's diameter.	聚类圆的直径。
 The collection's own licence wasn't read: {why}	集合自身的许可证未能读取：{why}
+The colour of its patch in this legend; the map keeps its symbol	其图块在此图例中的颜色；地图仍使用原符号
 The columns its rows are laid in; a fit that adds columns starts from these	其行排布的列数；增加列的适配从这些列开始
 the columns read are more than one read takes	读取的列多于一次读取所能容纳的
 The connection changed while its token was being generated. Generate it again.	生成令牌期间连接已更改。请重新生成。
@@ -5880,13 +6140,18 @@ the document is nested too deeply to read ({e})	文档嵌套过深，无法读�
 The document-copy owner is invalid.	文档副本所有者无效。
 The document-copy owner was already initialized.	文档副本所有者已初始化。
 The download did not save a mosaic list, so the mosaic was not added.	下载未保存镶嵌列表，因此未添加镶嵌。
+The download did not save a point cloud list, so the point cloud was not added.	下载未保存点云列表，因此未添加点云。
+The download finished after another project was opened, so it wasn't added	下载完成时已打开另一个工程，因此未添加
+The download finished with another map in view, so it wasn't added	下载完成时显示的是另一幅地图，因此未添加
 The downloaded files and mosaic list {path} were saved, but the mosaic was not added. To add it, run this in the Script pane: {line}	已保存下载的文件和镶嵌列表 {path}，但未添加镶嵌。要添加它，请在脚本窗格中运行：{line}
+The downloaded files and point cloud list {path} were saved, but the point cloud was not added. To add it, open it with Add Data or run this in the Script pane: {line}	已保存下载的文件和点云列表 {path}，但未添加点云。要添加它，请使用“添加数据”打开，或在脚本窗格中运行：{line}
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	下载的翻译与这些工具均不匹配，可能适用于其他 GeoLibre 版本。
 the DXF being imported	正在导入的 DXF
 the Earthdata Login token	Earthdata Login 令牌
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	所选坐标系中的东坐标和北坐标；或者用 UTM 或 MGRS 参考，或带坐标系的东坐标和北坐标，代替两者。
 The effort {effort} isn't offered for {model}; {used} is used.	{model} 不提供思考强度 {effort}，将使用 {used}。
 The element's map frame shows no place there: it stays where it is	元素的地图框在该处不显示任何位置：元素保持在原处
+The engine gave no text to save	引擎未提供可保存的文本
 The environment (AWS_ACCESS_KEY_ID…)	环境变量（AWS_ACCESS_KEY_ID…）
 The existing class field is not text. Add a text field in Data, or rename the existing field first.	现有的类字段不是文本。请在“数据”中添加文本字段，或先重命名现有字段。
 the export dialog	导出对话框
@@ -5897,6 +6162,7 @@ The field names over the rows	行上方的字段名称
 The file bridge couldn't start: {error}	无法启动文件桥接：{error}
 The file can't be checked: {error}	无法检查文件：{error}
 the file ends before its data does	文件在其数据结束之前就结束了
+the file gave no points	该文件未提供任何点
 The file is missing. Restore it, or use Repair Data Source.	文件缺失。请还原文件，或使用“修复数据源”。
 The file is missing. Restore it.	文件缺失。请还原文件。
 The file may have changed since it was read. What the map shows may be out of date until you reload.	自上次读取以来，文件可能已更改。重新加载前，地图显示的可能是旧数据。
@@ -5908,6 +6174,11 @@ The first {n} are listed.	已列出前 {n} 个。
 The first {n} are shown: search to narrow them.	仅显示前 {n} 个：请搜索以缩小范围。
 The first {n} of them are listed; the filter searches all of them.	列出了其中的前 {n} 个；筛选会搜索全部。
 The first {n} rows	前 {n} 行
+The fit holds more than {max} points	拟合包含的点超过 {max} 个
+The fit's points system EPSG:{code} isn't known	拟合所用的点坐标系 EPSG:{code} 未知
+The fit's points system isn't an EPSG code	拟合所用的点坐标系不是 EPSG 代码
+The fit's saved points aren't readable: type the points in again and apply	无法读取拟合所保存的点：请重新输入点并应用
+The fit's transformation isn't one the table offers	拟合所用的变换不在表格提供的选项中
 The fixed division length sets the bar's length	固定分段长度决定比例尺的长度
 The flowtrace didn't answer: the whole flowline nearest the point is shown.	流向追踪未响应：显示距该点最近的整条流线。
 The form can't show this address ({why}): keep using the address.	表单无法显示此地址（{why}）：请继续使用地址。
@@ -5916,12 +6187,16 @@ The formula was not forgotten: {why}	公式未被删除：{why}
 the geodatabase catalog couldn't be read: {why}	无法读取地理数据库目录：{why}
 the GeoLibre runner returned no tool list	GeoLibre 运行器未返回工具列表
 the geoprocessing environment	地理处理环境
+The graphics card ran out of memory for the tilted map's 3D layers, so they are now placed without it (CPU), which is slower, until GPU rendering is turned off and on again.	显卡内存不足，无法处理倾斜地图的三维图层，因此现在改用速度较慢的 CPU 放置这些图层，直到关闭并重新打开 GPU 渲染。
+The graphics card ran out of memory for the tilted map's 3D layers, so they are now placed without it (CPU), which is slower, until GPU rendering is turned on again.	显卡内存不足，无法处理倾斜地图的三维图层，因此现在改用速度较慢的 CPU 放置这些图层，直到重新打开 GPU 渲染。
+The graphics card ran out of memory for the tilted map's 3D layers, so they are now placed without it (CPU), which is slower, until the app is restarted.	显卡内存不足，无法处理倾斜地图的三维图层，因此现在改用速度较慢的 CPU 放置这些图层，直到重新启动应用。
 The graphics card ran out of memory, so the map is now drawn without it (CPU), which is slower. Click CPU in the status bar to try the graphics card again, with a smaller window or fewer layers.	显存已用尽，已切换为 CPU 绘制地图，速度会变慢。可缩小窗口或减少图层，再单击 CPU 重试显卡绘制。
 The graphics card reported an error, so the map may be drawn wrongly. Clicking GPU in the status bar draws it on the CPU instead.	显卡报告错误，地图可能显示异常。单击状态栏中的 GPU 可切换为 CPU 绘制。
 The graphics card reported an error, so the window may be drawn wrongly.	显卡报告错误，窗口可能显示异常。
 The grid already has the basemap's color	格网已是底图的颜色
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	格网数字必须是 0 到 10 的偶数位，一半为东坐标，一半为北坐标
 The grid's color and opacity	格网的颜色和不透明度
+The group was removed from the map; reopen the dialog for the intended group.	该图层组已从地图中移除；请为目标图层组重新打开对话框。
 the hash stopped	哈希计算已停止
 The heat map's radius, weight, maximum and colours.	热力图的半径、权重、最大值和颜色。
 The history jump stopped because the project changed.	工程已更改，历史跳转已停止。
@@ -5931,6 +6206,7 @@ The host page's answer to pick must be a list of files, or null	宿主页面对�
 The image changed or was removed. Select it again or reload its grid.	图像已更改或已移除。请重新选择，或重新加载其格网。
 The image changed. Reload its grid before drawing.	图像已更改。绘制前请重新加载其格网。
 The image context changed. Select the image again before drawing.	图像上下文已更改。绘制前请重新选择图像。
+The image points are not drawn: {why}	未绘制影像点：{why}
 the images' projected system, else degrees	影像的投影坐标系，否则为度
 The index was started, but the formula was not remembered: {why}	指数已开始，但公式未被记住：{why}
 the input layer or table	输入图层或表
@@ -5962,6 +6238,7 @@ the latitude band must be a letter from C to X (not I or O)	纬度带必须是 C
 the layer	图层
 the layer being defined	正在定义的图层
 the layer Export Features was opened on is gone	打开“导出要素”时所在的图层已不存在
+The layer is no longer in the map; reopen the dialog for the intended layer.	该图层已不在地图中；请为目标图层重新打开对话框。
 The layer or archive is no longer in the project.	工程中已无此图层或归档。
 The layer or map changed, so the image point was dropped; pick it again	图层或地图已更改，因此影像点已被丢弃；请重新选取
 the layer or tile layer	图层或瓦片图层
@@ -5974,6 +6251,7 @@ The layer's pixels aren't read yet	尚未读取该图层的像素
 the layer's projected system, else degrees	图层的投影坐标系，否则为度
 The layer's strokes	图层的描边
 the layout export	布局导出
+The layout is no longer in the project; reopen the dialog for the intended layout.	该布局已不在工程中；请为目标布局重新打开对话框。
 The layout the picture was for is no longer open: choose the picture again.	该图片所属的布局已关闭：请重新选择图片。
 The legend couldn't be loaded.	无法加载图例。
 The level every feature's outline draws at, over that level's fills	所有要素的轮廓绘制所在的级别，位于该级别填充之上
@@ -5990,6 +6268,7 @@ The map frame shows no place there: the element is not anchored	地图框在该�
 The map from side to side of the page; a kicker and title over it, the footer under a thin rule.	地图横跨整个页面；上方是引题和标题，下方隔一条细线是页脚。
 The map has no bookmarks.	地图没有书签。
 The map has no center in longitude and latitude.	地图没有以经纬度表示的中心。
+The map has no feature layer to publish.	地图中没有可发布的要素图层。
 the map has no GeoPackage layer loaded for editing (Home › Add Data › Edit GeoPackage Table…)	地图中没有已加载以供编辑的 GeoPackage 图层（主页 › 添加数据 › 编辑 GeoPackage 表…）
 The map has no layer the legend lists.	地图中没有图例列出的图层。
 the map has no layers	地图中没有图层
@@ -5998,6 +6277,7 @@ the map has no PostGIS layer loaded for editing (Home › Add Data › Database�
 The map has no raster with a colour scale.	地图中没有带色阶的栅格。
 The map has no tile archive read from a file.	地图中没有从文件读取的瓦片归档。
 The map is drawn in this system already	地图已在此坐标系中绘制
+The map is no longer in the project; reopen the dialog for the intended map.	该地图已不在工程中；请为目标地图重新打开对话框。
 The map is tilted. Circle and box editing requires zero pitch.	地图处于倾斜状态。编辑圆形和矩形框需要俯仰角为零。
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	RustGIS 中地图未显示在屏幕上（正在显示布局或目录），因此已在屏幕外绘制
 the map it was asked for isn't open	所请求的地图未打开
@@ -6018,6 +6298,7 @@ The MCP relay couldn't start; agents can still use the file bridge. Click to tur
 the measured grid	量测格网
 The menu bar keeps that key: choose another.	菜单栏保留了该按键：请选择其他按键。
 The message is in the message box, above what was being written: send it from there.	消息在消息框中，位于正在编写的内容上方：请从那里发送。
+The message waits in the message box: set up an AI, then send it from there.	消息正在消息框中等待：请设置 AI，然后从那里发送。
 The messages waiting for the assistant are at most {size} KiB together: this one isn't sent.	等待助手的消息合计最多 {size} KiB：此消息未发送。
 The model answering; click to change it	正在回答的模型；单击可更改
 The model declined this request.	模型拒绝了此请求。
@@ -6050,6 +6331,7 @@ The original project file couldn't be checked.	无法检查原始工程文件。
 The page in colour, the title in light text and the map in a light card.	页面为彩色，标题为浅色文本，地图位于浅色卡片中。
 the page is too large to copy to the clipboard: export it instead	页面太大，无法复制到剪贴板：请改为导出
 the page is too large to draw	页面太大，无法绘制
+The pane can't tell which codes these warnings have, so it can't accept them: change what they name and publish again.	窗格无法判断这些警告的代码，因此无法接受它们：请更改它们所指的内容，然后重新发布。
 The password is sent only to Copernicus Data Space's sign-in server and never kept in the project. The token it gives is sent only to its data servers.	密码仅发送到哥白尼数据空间的登录服务器，不会保存在工程中。获取的令牌仅发送到其数据服务器。
 The password must be at most 4096 bytes, without control characters.	密码最多 4096 字节，且不能包含控制字符。
 The password or key must fit a 4096-byte HTTP header, without control characters.	密码或密钥必须能放入 4096 字节的 HTTP 请求头，且不含控制字符。
@@ -6071,6 +6353,8 @@ The plugin {id} wasn't loaded (open Plugins › Plugin Manager to see it): {reas
 The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	插件 {id} 未加载。请打开“插件 › 插件管理器”查看。
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	无法读取此浏览器中安装的插件，因此不会记住此更改：请在浏览器保存的首选项中修复或移除“plugins_web”。
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	无法读取此浏览器中安装的插件（它们不是 JSON 列表）：未加载任何插件，现在安装或移除的插件也不会被记住。
+The point cloud from {path} will be added when the map {map} is active again.	当地图 {map} 再次处于活动状态时，将添加来自 {path} 的点云。
+The point cloud was not added because its list {path} was changed or removed after its download.	由于点云列表 {path} 在下载后被更改或移除，因此未添加点云。
 The point scale changed for this run. The saved value is kept because this version can't read it.	点比例尺已在本次运行中更改。由于此版本无法读取已保存的值，将保留该值。
 The points are in {crs}, which a map of another body doesn't have	这些点采用 {crs}，而其他天体的地图没有该坐标系
 The points in the table are in {crs}. Convert them to the new system, or keep their numbers and only change the system they are read in.	表中的点采用 {crs}。请将其转换到新坐标系，或保留其数值，仅更改读取它们所用的坐标系。
@@ -6082,11 +6366,13 @@ The preview couldn't be drawn.	无法绘制预览。
 The preview replaces the boundary; curved grid edges remain straight-edge approximations after projection. Saved/exported results are ordinary polygons.	预览将替换原有边界。投影后，弯曲的格网边缘仍用直线段近似。保存或导出的结果为普通多边形。
 the private file left out is said once, from the internet only	遗漏的私有文件仅提示一次，且仅来自互联网
 the project	工程
+The project changed before the script was made: nothing was saved	生成脚本前工程已更改：未保存任何内容
 The project changed while restoring. Save it and try again.	恢复期间项目已更改。请保存后重试。
 The project changed while this was open: check the changes, then answer again.	此窗口打开期间工程已更改：请检查更改后再次答复。
 The project downloads as this file, to the folder your browser saves downloads in.	工程将以此文件名下载到浏览器保存下载内容的文件夹。
 The project has no coordinate system (Project Properties)	工程没有坐标系（工程属性）
 the project has no standalone tables	工程中没有独立表
+The project is saved in your home folder or above it, so agents ask, as at Ask.	工程保存在你的主文件夹或其上级位置，因此智能体会像“询问”模式一样进行询问。
 The project is saved in your home folder or above it, so the assistant asks, as at Ask.	工程保存在您的主文件夹或其上级位置，因此助手会像“询问”模式一样进行询问。
 The project keeps where the file is. Read in place, a view at a time: to edit it or define its projection, Load All Features first.	工程保存文件的位置。就地读取，每次一个视图：要编辑或定义其投影，请先执行“加载所有要素”。
 the project or layout	工程或布局
@@ -6118,6 +6404,9 @@ The range is two numbers, low and high (0, 0.9)	范围为两个数字，下限�
 The raster overview is still being read. Identify again when it finishes.	仍在读取栅格概览。完成后请再次识别。
 The raster's data couldn't be read.	无法读取栅格数据。
 The raster's data couldn't be read: {error}	无法读取栅格数据：{error}
+The reason typed wasn't kept: its Exclude… closed before it was saved.	输入的原因未保留：其“排除…”在保存前已关闭。
+The reason was cut to its first {count} characters.	原因已截断为前 {count} 个字符。
+The reason's last change wasn't kept: the features were already excluded. Undo, or use Include, to exclude them again.	对原因的最后一次更改未保留：这些要素已被排除。请撤销，或使用“纳入”，然后重新排除它们。
 The record of which changes are missing couldn't be saved. {error}	无法保存缺失更改的记录。{error}
 The record of your changes couldn't be opened.	无法打开您的更改记录。
 the record of your changes is damaged	您的更改记录已损坏
@@ -6137,6 +6426,7 @@ The release's checksums aren't text.	发行版的校验和文件不是文本。
 The release's checksums don't list {name}.	发行版校验和列表中没有 {name}。
 the repair dialog	修复对话框
 The Replace field takes {max} characters: {n} left out	“替换”字段最多 {max} 个字符：已省略 {n} 个
+The replacement changes the dataset's columns: accept it on the dataset's page. Who can see it is unchanged.	替换会更改数据集的列：请在数据集页面上接受。可查看者保持不变。
 The reply reached its length limit.	回复已达到长度上限。
 The reply stopped before completion; no actions were run.	回复在完成前中断；未执行任何操作。
 The reply stopped early ({reason}).	回复提前停止（{reason}）。
@@ -6169,14 +6459,22 @@ The saved point scale isn't supported by this version. Using Automatic.	此版�
 The saved relief presets can't be read: they are left as they are, and presets saved now last only until the app closes.	无法读取保存的地形预设：它们保持原样，现在保存的预设仅持续到应用关闭为止。
 The saved relief presets couldn't be read when the app started, so this change isn't kept with the preferences: it lasts until the app closes.	应用启动时无法读取保存的地形预设，因此此更改不会与首选项一起保留：它仅持续到应用关闭为止。
 The saved S3 connection no longer matches this source.	已保存的 S3 连接与此数据源不再匹配。
+The saved scale list couldn't be read. Using the default scales.	无法读取已保存的比例尺列表。将使用默认比例尺。
+The saved scale list isn't supported by this version. Using the default scales.	此版本不支持已保存的比例尺列表。将使用默认比例尺。
 The saved sign-in changed. Select your account again.	保存的登录信息已更改。请重新选择账户。
 The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS uses the default.	保存的线程设置“{value}”不是 1 到 1024 的数字；RustGIS 使用默认值。
 The saved whole-read memory cap couldn't be read. Using Automatic.	无法读取已保存的全量读取内存上限。将使用自动。
 The saved whole-read memory cap isn't supported by this version. Using Automatic.	此版本不支持已保存的全量读取内存上限。将使用自动。
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	保存的世界观“{code}”不是此版本所认识的，因此在您选择之前将被忽略
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	保存的世界观细节“{code}”不是此版本所认识的；将使用简化的国界
+The scale list changed for this run. The saved list is kept because this version can't read it.	比例尺列表已在本次运行中更改。由于此版本无法读取已保存的列表，将保留该列表。
+The scale list holds at most {max} scales; this one has {n}.	比例尺列表最多包含 {max} 个比例尺；此列表有 {n} 个。
+The scale list needs at least one scale; use null for the default list.	比例尺列表至少需要一个比例尺；使用 null 表示默认列表。
 The scale the layer's symbol and label sizes are set for. At other scales they grow and shrink with the map, as on paper.	图层符号和标注大小所对应的比例尺。在其他比例尺下，它们会像纸质地图一样随地图放大和缩小。
 The scale the map zooms to when it goes to one point: a search result (a feature or a layer that is one point, or a typed coordinate), Zoom To Selection or Zoom To Layer on a single point, Zoom To in a feature's pop-up, or a place with no extent. Automatic shows the point's neighbourhood. Kept for the next start; not saved with a project.	地图缩放到单个点时使用的比例尺：搜索结果（单点要素或图层，或输入的坐标）、对单个点执行“缩放至选择”或“缩放至图层”、要素弹出窗口中的“缩放至”，或没有范围的地点。自动会显示该点的周边。保留至下次启动；不随项目保存。
+The scales the status bar's scale drop-down offers, such as 1:500, 1:1,000 and 1:2,500 for detailed work. Kept for the next start; not saved with a project.	状态栏的比例尺下拉列表中提供的比例尺，例如用于精细工作的 1:500、1:1,000 和 1:2,500。会保留到下次启动；不随工程保存。
+The scan can't be laid there: its box would be off the map or past its latitude limit	无法将扫描图放置在那里：其范围框会超出地图或其纬度限制
+The script came back without its text: nothing was saved	返回的脚本没有文本：未保存任何内容
 The script is in a window of its own.	脚本位于单独的窗口中。
 The script, for the Script pane	脚本，用于脚本窗格
 The search area has no point, line or polygon to search with	搜索区域中没有可用于搜索的点、线或多边形
@@ -6188,14 +6486,18 @@ The selected annotation is no longer available.	所选注记已不再可用。
 the selected features	所选要素
 The selected features.	所选要素。
 The selected GeoPackage layer is no longer available; choose a layer	所选 GeoPackage 图层已不可用；请选择图层
+The selected layer changed. Select '{name}' again on the intended map before running.	所选图层已更改。运行前请在目标地图上重新选择“{name}”。
 The selected layer is read in place. Points will go into a new layer instead.	所选图层为就地读取。点将改为添加到新图层中。
 The selected PostGIS layer is no longer available; choose a layer	所选 PostGIS 图层已不可用；请选择一个图层
 The server answered, but the response is not a usable tile.	服务器有响应，但响应不是可用的瓦片。
 The server didn't answer the token request in time.	服务器未及时响应令牌请求。
 The server didn't give a token. Check the user name, password and token endpoint.	服务器未返回令牌。请检查用户名、密码和令牌端点。
+The server gave no link to the dataset yet.	服务器尚未提供数据集的链接。
 The server had a problem answering.	服务器响应时出现问题。
 The server is limiting requests.	服务器正在限制请求。
 The server refused the request.	服务器拒绝了请求。
+The server refused this login (HTTP 401). Check the user, password, key or token.	服务器拒绝了此登录（HTTP 401）。请检查用户、密码、密钥或令牌。
+The server refused this login (HTTP 403). It may be wrong, or not allowed to read this service.	服务器拒绝了此登录（HTTP 403）。登录信息可能有误，或无权读取此服务。
 The server took too long to answer.	服务器响应超时。
 The server's answer to the token request was too large.	服务器对令牌请求的响应过大。
 The server's answer wasn't an ArcGIS token.	服务器的响应不是 ArcGIS 令牌。
@@ -6239,18 +6541,26 @@ The style's own colour.	样式自带的颜色。
 The summary couldn't start: {error}	无法开始汇总：{error}
 The summary failed unexpectedly	汇总意外失败
 The summary finished after another project was opened, so it wasn't added	汇总完成时已打开另一个工程，因此未添加
+The summary finished with another map in view, so it wasn't added	汇总完成时显示的是另一幅地图，因此未添加
 The system keychain could not complete the request.	系统钥匙串无法完成该请求。
 The system keychain is locked or access was refused.	系统钥匙串已锁定或访问被拒绝。
 The system keychain is unavailable, so this sign-in won't be remembered: it lasts until RustGIS closes.	系统钥匙串不可用，因此不会记住此登录：它在 RustGIS 关闭前有效。
 The system keychain is unavailable.	系统钥匙串不可用。
 The system refused a thread to do this on ({error}); try again	系统拒绝为此操作提供线程（{error}）；请重试
 the system refused a thread to read them on ({error})	系统拒绝提供读取它们的线程（{error}）
+The table already holds points. Replace them with the file's, or add the file's after them.	表中已有点。用文件中的点替换它们，还是将文件中的点添加到其后？
 the table Export Table was opened on is gone	打开“导出表”时所用的表已不存在
+The table would hold more than {max} points, so nothing was added	表将包含超过 {max} 个点，因此未添加任何内容
+The table's last edit is still being made: calculate once it has finished.	表的上一次编辑仍在进行：请在其完成后再计算。
 the table's last edit is still being made: delete once it has finished	表的上一次编辑仍在进行：请在其完成后再删除
+The table's selected rows aren't shown. Open the table to calculate them, or clear its selection.	表的所选行未显示。请打开表以计算这些行，或清除其选择。
 The target layer changed. Choose its class field again.	目标图层已更改。请重新选择其类字段。
 The task's steps changed, so the step being edited was closed: edit it again.	任务的步骤已更改，因此正在编辑的步骤已关闭：请重新编辑。
 The template {name} is no longer on this layer.	模板 {name} 已不在此图层上。
+The test cleared the login from this form. Type it again to save it.	测试已清除此表单中的登录信息。请重新输入以保存。
 The tile URL has an unsupported placeholder.	瓦片 URL 包含不支持的占位符。
+The tilted map has more point markers than the graphics card can draw while the map moves, so a moving frame left out {left} of the {of} in view; they are drawn when it stops.	倾斜地图中的点标记过多，显卡无法在地图移动时全部绘制，因此移动中的画面略去了视图内 {of} 个中的 {left} 个；停止移动后会绘制它们。
+The tilted map's 3D layers ({shapes} shapes) are more than the graphics card can draw while the map moves, so a moving frame left them out; they are drawn when it stops.	倾斜地图的三维图层（{shapes} 个形状）过多，显卡无法在地图移动时绘制，因此移动中的画面略去了它们；停止移动后会绘制它们。
 The time series couldn't start: {error}	无法启动时间序列：{error}
 The time series failed unexpectedly	时间序列意外失败
 The time series was cancelled: nothing was added to the chart	时间序列已取消：图表中未添加任何内容
@@ -6279,9 +6589,11 @@ The track has breaks where this device's position was off: it is stored in {n} p
 The track is kept and still recorded: Stop tries to add it again.	轨迹会保留并继续记录：“停止”会再次尝试添加它。
 The track wasn't added: it has fewer than two positions.	未添加轨迹：其位置少于两个。
 The track wasn't added: this device's position was off between each of its positions, so no part of it has two.	未添加轨迹：在其每两个位置之间此设备的位置都处于关闭状态，因此没有任何部分包含两个位置。
+The transformation {t} that {file} names isn't taken: the table keeps its own	未采用 {file} 中指定的变换 {t}：表格保留自己的变换
 The trend	趋势
 The trend couldn't start: {error}	无法开始趋势分析：{error}
 The trend finished after another project was opened, so it wasn't added	趋势分析完成时已打开另一个工程，因此未添加
+The trend finished with another map in view, so it wasn't added	趋势分析完成时显示的是另一幅地图，因此未添加
 The unsaved changes couldn't be read.	无法读取未保存的更改。
 The unused copies weren't looked for: {error}	未查找未使用的副本：{error}
 The unused copies weren't removed: {error}	未删除未使用的副本：{error}
@@ -6301,6 +6613,7 @@ the web app	Web 应用
 The web app always runs the latest release: reload the page to get it.	Web 应用始终运行最新版本：重新加载页面即可获取。
 The web app can't link to files on this computer: add the file again with Add Data.	Web 应用无法链接此计算机上的文件：请通过“添加数据”重新添加文件。
 The whole arrow, or only its half left or right of the line's direction	整个箭头，或仅沿线方向的左半或右半
+The whole layer	整个图层
 The whole log, as CSV or JSON Lines (.jsonl): it may name files and addresses, so look at it before sharing it	整个日志，CSV 或 JSON Lines（.jsonl）格式：其中可能包含文件和地址，分享前请先检查
 The whole message, its code and technical details	完整消息、其代码和技术详细信息
 The whole-read memory cap changed for this run. The saved value is kept because this version can't read it.	全量读取内存上限已在本次运行中更改。由于此版本无法读取已保存的值，将保留该值。
@@ -6308,6 +6621,8 @@ the window's screenshot didn't come back in time, so the map was drawn offscreen
 the window's screenshot didn't hold the map, so it was drawn offscreen	窗口截图中不包含地图，因此已在屏幕外绘制
 The windows of their own saved last time can't be read: they are left as they are, and where windows are put now lasts only until the app closes.	无法读取上次保存的单独窗口：它们保持原样，现在放置窗口的位置仅持续到应用关闭为止。
 the Zarr dialog	Zarr 对话框
+The zone of the date-times without one, read where they have to be one moment. The values stay as written.	不带时区的日期时间所属的时区，在必须对应某一确切时刻时使用。值保持原样。
+The {count} features the check flagged are excluded, but the layer changed since. Check again to see whether any feature needs attention.	检查标记的 {count} 个要素已排除，但图层在那之后发生了更改。请再次检查，查看是否有要素需要处理。
 The {field} field added for it was taken away again.	为其添加的 {field} 字段已被再次移除。
 The {n} selected rows	选中的 {n} 行
 The {n} waiting after it were left too	排在其后等待的 {n} 个也已放弃
@@ -6346,11 +6661,14 @@ This address isn't a SQL Server address (mssql://…), so the form can't be fill
 This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	此地址指定了一个空实例，表单无法显示：请指定实例名称或将其移除，或继续使用地址。
 This app can't request ArcGIS tokens.	此应用无法请求 ArcGIS 令牌。
 This box can't take this system.	此框不接受此坐标系。
+This browser can't save the file	此浏览器无法保存文件
+This browser can't save the script: nothing was saved	此浏览器无法保存脚本：未保存任何内容
 this build can't download plugins	此版本无法下载插件
 this build can't reach AI providers	此版本无法连接 AI 提供商
 This build cannot save through the native picker.	此版本无法通过系统文件选择器保存。
 this build has no download service	此版本没有下载服务
 this build saves projects with Save As	此版本通过“另存为”保存工程
+This catalog has no search to export: Find Items walks it, so a script can't search it	此目录没有可导出的搜索：“查找项目”会逐级遍历它，因此脚本无法对其进行搜索
 This channel back to a straight line	将此通道恢复为直线
 This ChatGPT account was already saved. Next time, choose it in the list instead of adding it again.	此 ChatGPT 账号已保存。下次请在列表中选择它，而不是再次添加。
 This class is drawn with the layer's fills. Changing them here gives it its own.	此类使用图层的填充绘制。在此处更改将为其设置独立的填充。
@@ -6363,9 +6681,12 @@ This computer	此计算机
 This computer keeps keys for this connection: leave the keys blank to log in with them.	此计算机保存了此连接的密钥：将密钥留空即可使用它们登录。
 This computer keeps this connection's keys: logging in reads them.	此计算机保存了此连接的密钥：登录时会读取它们。
 This computer's clock can't be read, so an expiring ArcGIS token can't be used.	无法读取此计算机的时钟，因此无法使用会过期的 ArcGIS 令牌。
+This computer's time zone	此计算机的时区
 This connection has no user: set user (connection.edit) to generate a token.	此连接没有用户：请设置 user（connection.edit）以生成令牌。
 This connection is logged out. Log in explicitly to use it again.	此连接已退出登录。请显式登录以再次使用它。
 This connection uses unencrypted http://. Tick the confirmation before sending its password or key.	此连接使用未加密的 http://。发送密码或密钥前，请勾选确认框。
+This dataset is private. Organization admins may still have access.	此数据集为私有。组织管理员可能仍有访问权限。
+This dataset keeps its sharing settings.	此数据集保留其共享设置。
 This device's position isn't known yet.	尚不知道此设备的位置。
 This file signs in as the Windows user: Save, or Test to check the connection.	此文件以 Windows 用户身份登录：请保存，或点击“测试”检查连接。
 This font isn't installed here, so the text is drawn in the sans-serif	此处未安装该字体，因此文本以无衬线字体绘制
@@ -6386,6 +6707,7 @@ This image is unavailable. Choose another image or No image.	此图像不可用�
 This is a pull request preview. Previews share the browser's storage with each other, so this one saves nothing there: settings, AI provider keys and addresses, and plugin settings last until the page closes.	这是拉取请求预览。各预览共享浏览器存储，因此此预览不会在其中保存任何内容：设置、AI 提供商密钥和地址以及插件设置仅持续到页面关闭为止。
 This is an ordinary polygon. To edit it as an exact shape, right-click it and choose Convert to Shape…; otherwise use Edit Vertices.	这是普通多边形。若要将其作为精确形状编辑，请右键单击它并选择“转换为形状…”；否则请使用“编辑折点”。
 this is not a file	不是文件
+This is now off, also for next time.	此选项现已关闭，下次也保持关闭。
 This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	此项目没有可读取的自身地址，因此以下是 RustGIS 读取的内容：前 100 个普通属性，长文本已截断。
 This item has no band {names}	此项目没有波段 {names}
 This item is from a local or private network, whose files Bands and Index don't read yet	此条目来自本机或专用网络，波段与指数功能暂不读取此类文件
@@ -6399,6 +6721,9 @@ This layer has no numeric field	此图层没有数值字段
 This layer has pending edits. Confirm Discard Edits and Reload first.	此图层有待处理的编辑。请先确认“放弃编辑并重新加载”。
 This layer is no longer in the map. Remove this chart, or undo to bring the layer back.	此图层已不在地图中。请删除此图表，或撤销以恢复该图层。
 This layer is read in place from its file. Use Load All Features in the Layers pane to edit it.	此图层直接从其文件读取。请在“图层”窗格中使用“加载所有要素”以编辑它。
+This layer was last published to its dataset from {project}, so nothing was sent.	此图层上次是从 {project} 发布到其数据集的，因此未发送任何内容。
+This layer was last published to its dataset from {project}. Update that dataset from this project?	此图层上次是从 {project} 发布到其数据集的。要从此工程更新该数据集吗？
+This layer was read from this GeoLens server, so it is already there: nothing is uploaded.	此图层是从此 GeoLens 服务器读取的，服务器上已有该图层：不会上传任何内容。
 This layer's data is kept in the project or read from a database or web address: there's no file to repair.	此图层的数据保存在工程中，或读取自数据库或 Web 地址：没有可修复的文件。
 This layout is in a window of its own	此布局在单独的窗口中
 This map has no layer to capture into. Add Data puts one on it.	此地图没有可采集到的图层。“添加数据”会添加一个。
@@ -6414,6 +6739,7 @@ This point is outside the coordinate range Center Map Here and Zoom In Here reac
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	此多边形是在“编辑”中开始的。要应用当前类，请选择“指定给所选注记”。
 This project	此项目
 This project uses a connection for {origin} that is not saved on this computer.	此工程使用了一个 {origin} 的连接，但此计算机上未保存该连接。
+This project was published to {server} through a connection this computer doesn't have. Send requests to it?	此工程曾通过此计算机没有的连接发布到 {server}。要向其发送请求吗？
 This read was already started	此读取已开始
 This release has no installer for this computer: get it from the release page.	此版本没有适用于此计算机的安装程序：请从发布页面获取。
 This reply made no project changes.	此回复未对工程做任何更改。
@@ -6425,6 +6751,7 @@ This row has no shape to zoom to.	此行没有可缩放到的形状。
 This row isn't selected.	此行未被选中。
 This run has no tool form to open	此次运行没有可打开的工具表单
 This S3 connection choice is no longer available.	此 S3 连接选项已不再可用。
+This scan's fit holds no points to load	此扫描图的拟合不含可加载的点
 This service layer isn't recorded: its tile discovery crossed origins, and a task could use a different login.	未记录此服务图层：其瓦片发现跨越了不同源，任务可能会使用不同的登录信息。
 This shortcut file needs a newer RustGIS ({caps}).	此快捷键文件需要较新版本的 RustGIS（{caps}）。
 This step	此步骤
@@ -6434,6 +6761,8 @@ This version of RustGIS can't check {file} to restore these changes.	此版本�
 This version of RustGIS can't check {file}, so your changes up to the last autosave will open as a separate copy.	此版本的 RustGIS 无法检查 {file}，因此直到最后一次自动保存的更改将作为单独的副本打开。
 Threads	线程
 Thumbnail	缩略图
+Tick Include two-digit years if the values use two-digit years.	如果值使用两位数年份，请勾选“包含两位数年份”。
+Tick items whose chosen file is a LAS, LAZ or COPC point cloud, and only those	请勾选所选文件为 LAS、LAZ 或 COPC 点云的项目，且只勾选这些项目
 Tick length	刻度长度
 Tick two or more classes to group them	勾选两个或更多类以将其分组
 Ticks	刻度
@@ -6457,11 +6786,14 @@ Time\nSlider	时间\n滑块
 time bar	时间条
 time dropped	已舍弃时间
 Time Fields	时间字段
+Time out of range	时间超出范围
 Time Series	时间序列
 Time series	时间序列
 Time Series at a Point	某点处的时间序列
 Time Slider	时间滑块
 Time Slider Settings	时间滑块设置
+Time Zone	时区
+Time zones of date-times without one	不带时区的日期时间的时区
 timed out waiting	等待超时
 Timeout	超时
 timeout: service page	超时：服务页面
@@ -6478,6 +6810,8 @@ Title text	标题文本
 Title weight	标题粗细
 To	至
 to	至
+To GeoLens	发布到 GeoLens
+To GeoLens…	发布到 GeoLens…
 Today	今天
 today's date	今天的日期
 Toggle Dark Mode	切换深色模式
@@ -6495,12 +6829,15 @@ Tokens for this message: {input} in, {output} out	此消息的 Token：输入 {i
 Tolerance	容差
 Tolerance (km)	容差（km）
 Tolls	收费路段
+Tone	色调
 Tone curve	色调曲线
+Tones	色调
 Too large to read whole: it can only be linked.	太大，无法完整读取：只能链接。
 Too many DXF pickers are open; close one before choosing another drawing	打开的 DXF 选择器过多；请先关闭一个再选择其他图纸
 Too many legends are showing at once.	同时显示的图例过多。
 Too many matches to replace at once (more than {n})	匹配项太多，无法一次替换（超过 {n} 个）
 too many reads; open it in the desktop app	读取次数过多；请在桌面应用中打开
+Too many separate row ranges. Calculate in smaller groups.	分散的行范围过多。请分成较小的组计算。
 Too many separate row ranges. Delete in smaller groups.	分散的行范围过多。请分成较小的组删除。
 Too many shortcut changes to save.	要保存的快捷键更改过多。
 Too many shortcut changes to save. Changes apply only to this session.	快捷键更改过多，无法保存。更改仅应用于此会话。
@@ -6584,6 +6921,7 @@ Turn the time slider off: every feature shows again.	关闭时间滑块：所有
 Turned further, clockwise	继续顺时针旋转
 Turns a field's values into fields: a row for each combination of the row fields' values, a column for each value of the pivot field.	将字段的值转换为字段：行字段值的每种组合一行，透视字段的每个值一列。
 Turns a table's addresses into points: each row's address fields are joined with commas (such as street, city, country) and looked up. OpenStreetMap's public Nominatim and Photon take up to 100 addresses a run, one a second; Census (U.S. street addresses) takes up to 10,000, one a second; PDOK and a server of your own take more.	将表中的地址转换为点：每行的地址字段（如街道、城市、国家）以逗号连接后进行查询。OpenStreetMap 的公共 Nominatim 和 Photon 每次运行最多处理 100 个地址，每秒一个；Census（美国街道地址）最多处理 10,000 个，每秒一个；PDOK 和您自己的服务器可处理更多。
+Turns each line into an arc to the left of its direction of travel, so lines there and back stay apart.	将每条线变为向其行进方向左侧弯曲的弧线，使往返的线彼此分开。
 Turns the light, at most this many degrees, toward the faces of the major landforms, so a ridge along the light is lit across rather than lost; 0 (one light) to 45	将光照最多转动此度数，朝向主要地形的坡面，使沿光照方向的山脊被横向照亮而不至于消失；0（单一光源）到 45
 Turns the view about its centre, keeping its scale and pitch, and writes a frame a step: a .gif loops, a .zip holds the frames as PNGs.	围绕视图中心旋转视图，保持其比例尺和俯仰角，每一步写入一帧：.gif 循环播放，.zip 以 PNG 格式保存各帧。
 Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.	有两个图层名为 {name}：此步骤按名称引用，因此将在其中第一个图层上重放。请重命名其中一个以便区分。
@@ -6629,6 +6967,7 @@ Unavailable image	不可用的图像
 Unavailable image: {name}	不可用的图像：{name}
 Unavailable: {reason}	不可用：{reason}
 Unbind from Time Slider	从时间滑块解除绑定
+Unchanged: GeoLens already has this data	未更改：GeoLens 已有此数据
 Underline	下划线
 Undo	撤销
 Undo (Ctrl+Z)	撤销（Ctrl+Z）
@@ -6685,13 +7024,18 @@ Up to {n} spectral reads can wait: let one finish or press Cancel.	最多可有 
 Update	更新
 Update Bookmark	更新书签
 Update Circle	更新圆形
+Update Existing Dataset	更新现有数据集
 Update Features	更新要素
+Update It	更新
+Update It…	更新…
 Update Job	更新作业
 Update Label Class	更新标注类
 Update Rotated Box	更新旋转矩形框
 Update to {version}	更新到 {version}
+Updated	已更新
 Upload File	上传文件
 Upload File…	上传文件…
+Upload size	上传大小
 url is required	需要提供 url
 US EPA EnviroAtlas: maps of ecosystem services, land cover, people and the built environment across the United States.	美国 EPA EnviroAtlas：覆盖全美的生态系统服务、土地覆盖、人口和建成环境地图。
 US Federal GIS	美国联邦 GIS
@@ -6704,6 +7048,7 @@ USA Contiguous Albers Equal Area	美国本土阿尔伯斯等积投影
 Use	使用
 Use a browser download to export shortcuts.	请使用浏览器下载来导出快捷键。
 Use a Single Stroke	使用单一描边
+Use an API key	使用 API 密钥
 Use another account	使用其他账号
 Use ArcGIS Token	使用 ArcGIS 令牌
 Use as typed: {code}	按输入使用：{code}
@@ -6713,13 +7058,16 @@ Use class	使用类
 Use Claude Code, Codex or another agent you already have on this map	在此地图上使用您已有的 Claude Code、Codex 或其他智能体
 Use Connection	使用连接
 Use Current View	使用当前视图
+Use Default	使用默认值
 Use each feature's fill color	使用每个要素的填充颜色
 Use each feature's line color	使用每个要素的线颜色
 Use each feature's line width	使用每个要素的线宽
 Use field range	使用字段值域
 Use image filename	使用图像文件名
 Use layers instead	改用图层
+Use LM Studio or another OpenAI-compatible server	使用 LM Studio 或其他 OpenAI 兼容服务器
 Use Load All Features to preview the match count.	请使用“加载所有要素”预览匹配数量。
+Use Ollama	使用 Ollama
 Use point {n}	使用点 {n}
 Use Restore to recover these changes from the project file.	请使用“恢复”从工程文件中恢复这些更改。
 Use System	使用系统设置
@@ -6733,6 +7081,7 @@ Use the project's	使用工程的
 Use the Touch Interface	使用触控界面
 Use theme color	使用主题颜色
 Use {code}	使用 {code}
+Use {zone}	使用 {zone}
 User	用户
 Username	用户名
 Username and password	用户名和密码
@@ -6772,6 +7121,7 @@ Values of the {of} features read for the view	为视图读取的 {of} 个要素�
 Values of {read} of the {of} features read for the view, evenly spread	为视图读取的 {of} 个要素中均匀抽取的 {read} 个要素的值
 Values of {read} of {of} features, evenly spread	{of} 个要素中均匀抽取的 {read} 个要素的值
 Values rounded to f32	值已舍入为 f32
+Values that include a time need Convert to Date and Time.	包含时间的值需要使用“转换为日期和时间”。
 Values ▾	值 ▾
 Vantor Open Data	Vantor Open Data
 Vantor's open imagery of disasters: pick an event and a phase (before or after it), then Find Items.	Vantor 的开放灾害影像：选择一个事件和一个阶段（事件之前或之后），然后查找项目。
@@ -6788,12 +7138,14 @@ Vector tiles (MVT)	矢量瓦片 (MVT)
 Vector to PMTiles	矢量转 PMTiles
 Vectors a geospatial foundation model made for every pixel or image patch, found where the map is and shown as colours.	地理空间基础模型为每个像素或影像块生成的向量，在地图所在位置查找并以颜色显示。
 Veil the map outside the extent if the legend needs room	如果图例需要空间，则为范围以外的地图加蒙版
+Version	版本
 Version {version}	版本 {version}
 Vertex	折点
 Vertex {n} of {all} picked: move the map to where it goes, then Move Here. Add After puts a new vertex at the cross after it.	已拾取第 {n} 个折点（共 {all} 个）：将地图移到其要去的位置，然后选择“移动到此处”。“在后面添加”会在其后的十字处添加一个新折点。
 VERTEX_PART_INDEX	VERTEX_PART_INDEX
 Vertical	垂直
 Vertical alignment	垂直对齐
+Vertices	折点
 Via {roads}	途经 {roads}
 Video	视频
 Video file or URL	视频文件或 URL
@@ -6832,9 +7184,11 @@ W	W
 Wait for the Assistant to finish.	请等待助手完成。
 Wait for the class field before drawing.	绘制前请等待类字段创建完成。
 Wait for the current history jump to finish.	请等待当前的历史跳转完成。
+Wait for the Earth Engine request to finish before starting a recording.	请等待 Earth Engine 请求完成后再开始录制。
 Wait for the original image grid before drawing.	绘制前请等待原始图像格网加载。
 Wait for the request under way to finish, then add the asset	请等待进行中的请求完成，然后再添加资产
 Wait for the run to finish	等待运行完成
+Wait for the run under way, or cancel it.	请等待正在进行的运行完成，或将其取消。
 Wait for the Script pane's run to finish	请等待脚本窗格的运行完成
 Wait for the track to save or press Cancel first.	请等待轨迹保存完成，或先按“取消”。
 Wait for the unused copies to be removed.	请等待未使用的副本删除完成。
@@ -6847,6 +7201,7 @@ Wall Color	侧壁颜色
 Want more basemaps?	需要更多底图？
 Warning	警告
 Warnings	警告
+Warnings from this publish	本次发布的警告
 Wavefront OBJ…	Wavefront OBJ…
 Wavelength {from}–{to} nm	波长 {from}–{to} nm
 Wavelength {nm} nm	波长 {nm} nm
@@ -6860,6 +7215,7 @@ Web\nMap	Web\n地图
 Web Basemaps	Web 底图
 Web Data	Web 数据
 Web Layer	Web 图层
+Web Layer options	Web 图层选项
 Web Link Chart	Web 链接图表
 Web maps	Web 地图
 Web Mercator	Web 墨卡托
@@ -6885,6 +7241,7 @@ WFS	WFS
 WGS 84 ({code})	WGS 84（{code}）
 WGS 84 / Globe	WGS 84 / 地球仪
 WGS 84 / Web Mercator	WGS 84 / Web Mercator
+What an earlier text field sent for the reason wasn't kept: newer text was typed.	先前文本框提交的原因未保留：已输入更新的文本。
 What each slice or bar says beside it: its value, its share in percent, or both	在每个扇区或条形旁显示的内容：数值、百分比或两者
 What gives way when the rows don't fit the box: the text's size, the columns, or nothing, leaving the last rows out	行放不下框时让步的内容：文本大小、列数，或不让步而省略最后几行
 What happened	发生了什么
@@ -6895,6 +7252,8 @@ What the map view shows.	地图视图显示的内容。
 What the walls stand on: the ground, a field or the constant Base (m).	墙体立于何处：地面、字段或常量“底部（m）”。
 What to do	如何处理
 What to do, where to find it and why	做什么、在哪里找到以及原因
+What was published	已发布的内容
+What was sent	已发送的内容
 What was typed for {field} wasn't kept: another field was opened while it was typed.	为 {field} 输入的内容未保留：输入时打开了另一个字段。
 What was typed for {field} wasn't kept: Capture no longer adds to its layer, or the layer no longer has the field.	为 {field} 输入的内容未保留：“采集”不再添加到其图层，或该图层已不再有该字段。
 What was typed for {field} wasn't kept: the feature was saved while it was typed.	为{field}输入的内容未保留：输入时该要素已保存。
@@ -6905,6 +7264,7 @@ What was typed wasn't kept: the Assistant's provider changed while it was typed.
 What was typed wasn't kept: the field was opened again while it was typed.	输入的内容未保留：输入时该字段被重新打开。
 What was typed wasn't kept: the field was opened again, or another field was, while it was typed.	输入的内容未保留：输入时该字段被重新打开，或打开了另一个字段。
 What was typed wasn't kept: the message was sent while it was typed.	输入的内容未保留：输入时消息已发送。
+What would be published	将要发布的内容
 What's near a point	某点附近有什么
 What's new	新功能
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use for this session when this is off.	当坐标系精度最高的基准转换需要本地缺少的格网时，从 PROJ 格网服务器（cdn.proj.org）下载。关闭此选项后，本次会话仍会使用已下载的格网。
@@ -6923,6 +7283,7 @@ Where Clause	Where 子句
 Where labels compete for a place, the heavier class's label wins, whatever its layer's place.	当标注争夺位置时，权重更大的类的标注胜出，无论其图层的位置如何。
 Where labels of this class compete, the feature with the higher value wins; one without a number comes last. It leaves no label out.	当此类别的标注相互竞争时，值较高的要素优先；没有数值的要素排在最后。此项不会使任何标注被省略。
 Where labels sit relative to their features.	标注相对于其要素的位置。
+Where lines join: at any vertex they share, or only where both end.	线的连接位置：在共有的任意折点处，或仅在两者的端点处。
 Where new features get their elevation (the z field).	新要素获取高程（z 字段）的来源。
 Where the font isn't installed, the text is drawn in this family	字体未安装时，文本以此字体系列绘制
 Where the lines sit down the box; a text taller than its box starts at its top	各行在框内的纵向位置；高于框的文本从框顶部开始
@@ -6943,6 +7304,7 @@ White	白色
 White behind dark text, dark behind light.	深色文本后为白色，浅色文本后为深色。
 Whitebox and GeoLibre tools	Whitebox 和 GeoLibre 工具
 Who answers	回答者
+Who can see it is unchanged.	可查看者保持不变。
 Who the data is from, shown in the map's credits	数据的提供者，显示在地图的来源信息中
 Whole	整个
 Whole layer	整个图层
@@ -6952,6 +7314,7 @@ Whole shape	整个形状
 whole-read cap	全量读取上限
 Whole-Read Memory	全量读取内存
 Whose borders the sample countries and the basemap outline show.	示例国家和底图轮廓显示哪一方的边界。
+Why do these need no attention? The reason is saved with the project.	为什么这些要素无需处理？原因会随工程保存。
 Wide (±1 step)	宽（±1 步）
 Widen each line by a number field, such as a stream's order, keeping its colours	按数值字段（如河流等级）加宽每条线，并保留其颜色
 Widen points and lines by ({unit})	将点和线扩展（{unit}）
@@ -6966,6 +7329,7 @@ Will skip {count} shortcut binding kept by the native menu: {keys}	将跳过 {co
 Will skip {count} shortcut bindings kept by the native menu: {keys}	将跳过 {count} 个由系统菜单保留的快捷键绑定：{keys}
 Window	窗口
 Windows	窗口
+Windows cmd with curl (.cmd)	使用 curl 的 Windows cmd（.cmd）
 Winkel Tripel	温克尔三重投影
 Wireframe	线框
 With a plan you have	使用已有的套餐
@@ -7016,10 +7380,13 @@ Wrap width	换行宽度
 Write a formula over band names, for example (nir - red) / (nir + red). Use + - * / ( ) and numbers.	请编写基于波段名称的公式，例如 (nir - red) / (nir + red)。可使用 + - * / ( ) 和数字。
 Write a plugin	编写插件
 Write a turn of the view about its centre as an animated GIF or PNG frames.	将视图围绕其中心的旋转写为 GIF 动画或 PNG 帧。
+Write Control Points	写入控制点
+Write each cell's share of the layer's features, wherever the frame looks	标出每个单元格在图层要素中的占比，与地图框的显示范围无关
 Write no file	不写入文件
 Write the mosaic to a GeoTIFF too	同时将镶嵌结果写入 GeoTIFF
 Write the number of points on each cluster.	写出每个聚类中的点数。
 Writes a separate two-vertex line for each consecutive vertex pair of a line layer.	为线图层中每对相邻折点分别写出一条两点线。
+Writes a table of the invalid features, changing nothing, with what Repair Geometry would make of each under its two rules, Shells Minus Holes (smh_) and Even-Odd (eo_): what it would write in repairs, the repaired area on the ground in square metres, parts and holes; the area Even-Odd adds to (eo_added_m2) and takes from (eo_removed_m2) the Shells Minus Holes result; and whether the rules differ. Read it to choose the rule before running Repair Geometry.	写出无效要素的表，不更改任何内容，其中列出“修复几何”按“Shells Minus Holes”（smh_）和“Even-Odd”（eo_）两种规则处理每个要素的结果：会写入 repairs 的内容、修复后的地面面积（平方米）、部分数和孔洞数；“Even-Odd”相对于“Shells Minus Holes”结果增加的面积（eo_added_m2）和减少的面积（eo_removed_m2）；以及两种规则的结果是否不同。请在运行“修复几何”前阅读此表以选择规则。
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	写出每个要素，并尽可能使其几何有效：闭合环，删除重复折点和退化部分，按所选规则解决自相交、重叠部分以及位于外环之外的洞（“Shells Minus Holes”合并重叠部分；“Even-Odd”保留位于奇数个环内的部分）。任何位置（包括洞中）存在缺失或非有限坐标的要素，或修复后没有可用点、对多边形而言没有面积的要素，将不带几何写出。其他过于复杂而无法检查或修复失败的要素将原样写出。会说明每个要素修复了什么。
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	若图层存储在 Web Mercator 及其他世界投影（Robinson、Plate Carrée 等）以外的投影坐标系中，则按图层自身坐标为每个要素写出一个与坐标轴对齐的外包矩形，否则按经纬度写出。跳过面积为零的包络矩形。
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	输出 Sen 斜率、检验的 Z 值和 p 值，以及趋势显著处的斜率。
@@ -7030,9 +7397,11 @@ Writing its reply…	正在撰写回复…
 X	X
 X (mm)	X（mm）
 X / Longitude	X / 经度
+X classes	X 类别
 X column	X 列
 X Field	X 字段
 X field	X 字段
+X title	X 标题
 X · {field}	X · {field}
 X-API-Key	X-API-Key
 XY Table To Point	XY 表转点
@@ -7041,9 +7410,11 @@ XYZ tiles	XYZ 瓦片
 Y	Y
 Y (mm)	Y（mm）
 Y / Latitude	Y / 纬度
+Y classes	Y 类别
 Y column	Y 列
 Y Field	Y 字段
 Y field	Y 字段
+Y title	Y 标题
 Y · {field}	Y · {field}
 Year	年
 year	年
@@ -7123,7 +7494,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {agent} did not finish starting. Check that it can run in a terminal, then try again.	{agent} 未能完成启动。请确认它可以在终端中运行，然后重试。
 {agent} was stopped by you.	你已停止 {agent}。
 {agent}: the system refused a thread to talk to it on ({error})	{agent}：系统拒绝提供用于与其通信的线程（{error}）
-{alias}: field {field} ({type}) · click to sort, right-click for columns	{alias}：字段 {field}（{type}）· 单击可排序，右键单击可显示列选项
+{alias}: field {field} ({type}) · click to sort, Shift-click to add to the sort, right-click for columns	{alias}：字段 {field}（{type}）· 单击可排序，按住 Shift 单击可添加到排序，右键单击可显示列选项
 {area} acres	{area} 英亩
 {area} ft²	{area} 平方英尺
 {area} mi²	{area} 平方英里
@@ -7133,26 +7504,40 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {command} isn't recorded: its parameters are over 4 MB, too much for a task to keep. Add that data to the project before recording.	{command} 未录制：参数超过任务可保存的 4 MB 上限。请先将数据添加到工程，再开始录制。
 {command} isn't recorded: its parameters may hold a password, key or token (one is named like it, an address carries one, or they nest too deep to check), and a task would keep it.	{command} 未录制：其参数可能含有密码、密钥或令牌，录制任务会保存这些参数。相关参数的名称、地址或过深的嵌套触发了此检查。
 {command} isn't recorded: the downloaded data is kept for this session only, so a task couldn't add it again.	{command} 无法录制：下载的数据只在当前会话中保留，任务无法再次添加。
+{command} isn't recorded: what it read or worked out is kept for this session only, so a task couldn't run it again.	{command} 无法录制：其读取或计算的内容只在当前会话中保留，任务无法再次运行它。
+{command} isn't recorded: what was copied belongs to this session, so a task couldn't paste it again.	{command} 无法录制：复制的内容属于本次会话，任务无法再次粘贴。
 {command} isn't recorded: what was copied belongs to this session. Apply a saved style or add the layer again instead.	{command} 无法录制：复制的内容属于本次会话。请改为应用已保存的样式或重新添加图层。
 {command} was cancelled.	已取消 {command}。
 {command}'s step keeps its key parameter. If that is an access key, delete the step (Edit Steps) before sharing the task.	{command} 的步骤保留了 key 参数。如该参数为访问密钥，请在分享任务前通过“编辑步骤”删除此步骤。
 {command}: {reason}	{command}：{reason}
+{connected}, but its list of layers couldn't be read{status}. {what} {next}	{connected}，但无法读取其图层列表{status}。{what} {next}
+{connected}, but its list of layers is at another address, which doesn't get this login (HTTP {status}).	{connected}，但其图层列表位于另一个地址，此登录信息不会发送到该地址（HTTP {status}）。
+{connected}, but its list of layers is too long for this test to check.	{connected}，但其图层列表过长，此测试无法检查。
+{connected}, but its list of layers isn't found from this address, which redirects to {address}. Use that address instead.	{connected}，但从此地址找不到其图层列表，此地址会重定向到 {address}。请改用该地址。
+{connected}, but the server answered with something other than its list of layers, such as a sign-in page.	{connected}，但服务器返回的不是图层列表，而是其他内容，例如登录页面。
 {count} actions so far	到目前为止 {count} 项操作
 {count} declined	{count} 项被拒绝
 {count} directory entry error(s)	{count} 个目录条目错误
 {count} entries	{count} 条记录
 {count} failed	{count} 项失败
+{count} features	{count} 个要素
+{count} features flagged in the latest check	最近一次检查标记了 {count} 个要素
 {count} features have invalid geometry.	{count} 个要素的几何无效。
+{count} flagged in the latest check	最近一次检查标记了 {count} 个
 {count} folder(s) reached the scan limit	{count} 个文件夹达到扫描上限
+{count} more are excluded: see Show excluded.	另有 {count} 个已排除：请查看“显示已排除项”。
 {count} more: type part of a name	另有 {count} 项，请输入名称的一部分以缩小范围
 {count} need attention	{count} 项需要处理
 {count} of {total} entries	{count} 条，共 {total} 条
 {count} requests waiting	{count} 个请求正在等待
 {count} sets of unsaved changes are damaged.	有 {count} 组未保存的更改已损坏。
 {count} sets of unsaved changes need a newer version of RustGIS.	有 {count} 组未保存的更改需要更新版本的 RustGIS。
+{count} shapes	{count} 个形状
 {count} systems	{count} 个坐标系
 {count} unreadable folder(s)	{count} 个无法读取的文件夹
+{count} whole layers	{count} 个完整图层
 {count}. {note}	{count}。{note}
+{crs} can't be used to convert the points, so nothing was added	{crs} 无法用于转换这些点，因此未添加任何内容
 {crs} can't be used to convert the points, so nothing was converted	{crs} 无法用于转换这些点，因此未转换任何内容
 {c}° (in degrees only)	{c}°（仅适用于角度单位）
 {date}: {n} features	{date}：{n} 个要素
@@ -7168,20 +7553,32 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {error}; the file bridge couldn't start either: {why}	{error}；文件桥接也未能启动：{why}
 {e}: access denied (check the connection's keys, region and the bucket's name)	{e}：访问被拒绝（请检查连接密钥、区域及存储桶名称）
 {field} ({share}%)	{field}（{share}%）
-{field} ({type}) · click to sort, right-click for columns	{field}（{type}）· 单击排序，右键单击设置列
+{field} ({type}) · click to sort, Shift-click to add to the sort, right-click for columns	{field}（{type}）· 单击可排序，按住 Shift 单击可添加到排序，右键单击可显示列选项
 {field} has no values to list	{field} 没有可列出的值
 {field}: total {sum}	{field}：总计 {sum}
+{file} already exists: choose it by name to replace it	{file} 已存在：要替换它，请按名称选择该文件
 {file} changed since {layer} was read from it ({parts})	读取 {layer} 后，{file} 已更改（{parts}）
 {file} has been changed since. Saving will replace it.	{file} 此后已更改。保存将替换它。
+{file} is in a local engineering system, which the points can't be given in	{file} 使用局部工程坐标系，无法用该坐标系指定点
 {file} is larger than 1 MB	{file} 大于 1 MB
+{file} is larger than {mb} MB	{file} 大于 {mb} MB
 {file} is too large to open here, so your changes up to the last autosave will open as a separate copy.	{file} 过大，无法在此处打开，因此截至上次自动保存的更改将作为单独的副本打开。
 {file} is too large to open on this computer.	{file} 过大，无法在此计算机上打开。
 {file} isn't UTF-8 text	{file} 不是 UTF-8 文本
+{file} names the transformation {t}: it is now the one chosen	{file} 指定了变换 {t}：现已选用该变换
 {file} was changed since, so your changes up to the last autosave will open as a separate copy.	{file} 此后已更改，因此截至上次自动保存的更改将作为单独的副本打开。
+{file} was made for an image of {theirs} pixels and this layer's file is {mine}: its pixel positions are read as they are	{file} 是为 {theirs} 像素的影像创建的，而此图层的文件为 {mine}：其像素位置将按原样读取
+{file} was made for an image of {theirs} pixels and this layer's file size isn't known: its pixel positions are read as they are	{file} 是为 {theirs} 像素的影像创建的，而此图层文件的大小未知：其像素位置将按原样读取
+{file} wasn't loaded: a newer file came	未加载 {file}：已有更新的文件
+{file} wasn't loaded: another file is waiting for your answer	未加载 {file}：另一个文件正在等待你的回复
+{file} wasn't loaded: the points it was for changed	未加载 {file}：它所对应的点已更改
+{file} wasn't loaded: the request for it is no longer there	未加载 {file}：对它的请求已不存在
+{file} with {n} points was sent to be downloaded: check it was kept	已将包含 {n} 个点的 {file} 发送下载：请确认文件已保存
 {from}–{to} of {count}	第 {from}–{to} 项，共 {count} 项
 {id} wasn't loaded: {error}	未加载 {id}：{error}
 {id} wasn't removed: {error}	未能移除 {id}：{error}
 {id}: RMSE {rmse}	{id}：RMSE {rmse}
+{item} isn't a scale: each is a whole number from 1 to 1,000,000,000, such as 1000 for 1:1,000	{item} 不是比例尺：每个比例尺都是 1 到 1,000,000,000 之间的整数，例如 1000 表示 1:1,000
 {key} is used by {command}.	{command} 已占用快捷键 {key}。
 {key}: {takes} — {label}	{key}：{takes} — {label}
 {key}: {takes} — {label}, default {default}	{key}：{takes} — {label}，默认值 {default}
@@ -7197,11 +7594,13 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {layer} (first rows only)	{layer}（仅前几行）
 {layer} changed after the check. Run Check Geometry again to update this.	{layer} 在检查后已更改。请再次运行“检查几何”以更新此结果。
 {layer} has no fields to chart	{layer} 没有可用于制图表的字段
+{layer} in {map}	{map} 中的 {layer}
 {layer} is in step with {file}	{layer} 与 {file} 同步
 {layer} was edited since it was read from {file}	从 {file} 读取后，{layer} 已被编辑
 {layer} was edited, and {file} changed, since the layer was read from it ({parts})	读取图层后，{layer} 已被编辑，{file} 也已更改（{parts}）
 {layer}: count by {group}	{layer}：按 {group} 计数
 {layer}: feature {id} has a place in {system} that can't be given in longitude/latitude, so its vertices can't be edited there	{layer}：要素 {id} 在 {system} 中的某个位置无法用经度/纬度表示，因此无法在该处编辑其折点
+{layer}: its style's {remembered} classes were asked for as {asked}, the most Graduated Colors takes	{layer}：其样式的 {remembered} 个分类已改为按 {asked} 个请求，这是“分级色彩”支持的最大数量
 {layer}: {added} added, {modified} changed, {deleted} deleted	{layer}：新增 {added} 个，修改 {modified} 个，删除 {deleted} 个
 {layer}: {e}	{layer}：{e}
 {layer}: {notice}	{layer}：{notice}
@@ -7276,8 +7675,10 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} additional geocoding candidates were not used; the first match was kept for each address.	每个地址保留了第一个匹配结果，另有 {n} 个地理编码候选结果未采用。
 {n} additions asked for while a project was opening weren't added, as the project didn't open: add them again.	打开工程期间请求添加的 {n} 项内容未添加，因为该工程未能打开：请重新添加。
 {n} addresses couldn't be looked up ({why}); run again later for them	{n} 个地址查询失败（{why}），请稍后重试
+{n} B	{n} B
 {n} bars past a number's range are left out.	已省略 {n} 个超出数值范围的条形。
 {n} buckets	{n} 个存储桶
+{n} by the definition query	定义查询排除了 {n} 个
 {n} catalog links were left out because the listing limit was reached	已达到列表上限，未列出其余 {n} 个目录链接
 {n} catalog links were left out because their addresses are missing, invalid or not HTTP(S)	已跳过 {n} 个目录链接：地址缺失、无效或未使用 HTTP(S)
 {n} catalog links were refused by the document's network reach	文档允许的网络访问范围排除了 {n} 个目录链接
@@ -7299,6 +7700,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} files chosen for a project that was replaced weren't added: add them again.	为已被替换的工程选择的 {n} 个文件未添加：请重新添加。
 {n} found where the map is	在当前地图范围内找到 {n} 项
 {n} found; the map holds more than one search reads: zoom in for the rest	找到 {n} 项。当前范围内的结果超过单次检索上限，请放大地图查看其余结果
+{n} GB	{n} GB
 {n} installed plugins couldn't be read (from a newer RustGIS, or damaged): they aren't loaded, and are kept as they were.	{n} 个已安装插件无法读取（可能来自新版 RustGIS，或文件已损坏）。已保留原文件并跳过加载。
 {n} items in {bucket}	{bucket} 中有 {n} 个条目
 {n} KB	{n} KB
@@ -7315,11 +7717,13 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} more are not shown: see JSON	还有 {n} 项未显示：请查看 JSON
 {n} more bookmarks aren't listed. Type in the filter to narrow the list.	还有 {n} 个书签未列出。请在筛选框中输入文字以缩小范围。
 {n} more classes aren't listed: the list's limit doesn't change how they're drawn	另有 {n} 个类别未列出，列表上限不影响其绘制效果
+{n} more not shown.	另有 {n} 个未显示。
 {n} more panes	另有 {n} 个窗格
 {n} more systems of layers not listed; map.goToXY takes any by its layer's name	另有 {n} 个图层坐标系未列出；map.goToXY 可通过图层名称使用任意一个
 {n} ms	{n} 毫秒
 {n} nodes need attention (marked !).	{n} 个节点需要处理（标有 !）。
 {n} numbers have more digits than are kept and are shown rounded.	有 {n} 个数字的位数超过可保留的位数，以舍入后的值显示。
+{n} of 1 row shown	显示 {n} 行，共 1 行
 {n} of the geocoder's places had no usable position (no coordinate, or an unreadable one) and were left out	地理编码结果中有 {n} 个地点缺少可用坐标（坐标缺失或无法读取），已跳过
 {n} of the oldest positions were dropped before they could be taken: at most {kept} are kept between looks.	最早的 {n} 个位置在被取用之前已被丢弃：两次查看之间最多保留 {kept} 个。
 {n} of {all}	第 {n} 个，共 {all} 个
@@ -7327,6 +7731,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} of {m} are listed.	已列出 {n} 项，共 {m} 项。
 {n} of {total}	第 {n} 项，共 {total} 项
 {n} of {total} features match	{total} 个要素中有 {n} 个匹配
+{n} of {total} rows shown	显示 {n} 行，共 {total} 行
 {n} of {total} selected	已选择 {n} 项，共 {total} 项
 {n} or more lines aren't drawn: a text draws 200 at most	至少有 {n} 行未绘制：文本最多绘制 200 行
 {n} or more lines don't fit the box	至少有 {n} 行超出框的范围
@@ -7355,6 +7760,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} records in the catalogue	目录中有 {n} 条记录
 {n} row(s) counted; {hidden} hidden by the definition query	已计数 {n} 行；定义查询隐藏了 {hidden} 行
 {n} rows	{n} 行
+{n} scales	{n} 个比例尺
 {n} selected	已选择 {n} 项
 {n} selected row(s) counted; {hidden} hidden by the definition query	已计数 {n} 个所选行；定义查询隐藏了 {hidden} 行
 {n} shown, more in the folder	已显示 {n} 项，文件夹中还有更多
@@ -7396,6 +7802,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {time} · {distance} to go	{time} · 剩余 {distance}
 {tool} didn't start	{tool} 未启动
 {tool} finished after its task recording ended, so it was not added to the current recording.	{tool} 在其任务录制结束后才完成，因此未添加到当前录制中。
+{tool} is still running, so the recording stopped without its step.	{tool} 仍在运行，因此录制已停止，未包含其步骤。
 {tool} is still running: wait for it, or cancel it, before stopping recording.	{tool} 仍在运行：请等待其完成或将其取消，然后再停止录制。
 {tool} is still running: wait for it, or cancel it, then save.	{tool} 仍在运行：请等待其完成或将其取消，然后再保存。
 {tool} is still running: wait for it, or cancel it.	{tool} 仍在运行。请等待完成或取消运行。
@@ -7439,8 +7846,18 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 © OpenStreetMap contributors	© OpenStreetMap 贡献者
 ±, dequantised	±，已反量化
 — fps	— fps
+“{text}” ({count} characters) wasn't written: another cell was opened first.	未写入“{text}”（{count} 个字符）：已先打开另一个单元格。
+“{text}” ({count} characters) wasn't written: its box didn't show in time.	未写入“{text}”（{count} 个字符）：其输入框未及时显示。
+“{text}” ({count} characters) wasn't written: its cell closed before its box showed.	未写入“{text}”（{count} 个字符）：其单元格在输入框显示前已关闭。
+“{text}” ({count} characters) wasn't written: no next cell opened after Tab.	未写入“{text}”（{count} 个字符）：按 Tab 后未打开下一个单元格。
+“{text}” isn't a date and time: write it as YYYY-MM-DD HH:MM. {field} is left as it was.	“{text}”不是日期和时间：请按 YYYY-MM-DD HH:MM 格式填写。{field} 保持不变。
+“{text}” isn't a date: write it as YYYY-MM-DD. {field} is left as it was.	“{text}”不是日期：请按 YYYY-MM-DD 格式填写。{field} 保持不变。
 “{text}” isn't a {type} value: {field} is left as it was.	“{text}”不是 {type} 值：{field} 保持不变。
 “{text}” wasn't written to {field}: the table's last edit is still being made. Type it again once it has finished.	“{text}”未写入 {field}：表的上一次编辑仍在进行。完成后请再次输入。
+“{text}” wasn't written: another cell was opened first.	未写入“{text}”：已先打开另一个单元格。
+“{text}” wasn't written: its box didn't show in time.	未写入“{text}”：其输入框未及时显示。
+“{text}” wasn't written: its cell closed before its box showed.	未写入“{text}”：其单元格在输入框显示前已关闭。
+“{text}” wasn't written: no next cell opened after Tab.	未写入“{text}”：按 Tab 后未打开下一个单元格。
 “{title}”	“{title}”
 … and {n} more characters.	… 还有 {n} 个字符。
 … {n} more characters not shown	… 还有 {n} 个字符未显示
