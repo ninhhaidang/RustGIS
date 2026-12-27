@@ -8,6 +8,8 @@
 //! the format's 32 MiB, and the nodes kept are capped (large extracts belong to GDAL or a
 //! database). Node coordinates are kept at OSM's own precision (1e-7°) to save memory.
 
+pub mod streets;
+
 use std::collections::HashMap;
 
 use rustgis_geom::Coord;
@@ -282,7 +284,7 @@ fn append_repeated(out: &mut Vec<u64>, value: Wire<'_>) -> Result<()> {
         Wire::Bytes(b) => {
             let mut p = Pb::new(b);
             while p.i < b.len() {
-                push(p.varint().ok_or_else(|| bad("a packed relation value"))?)?;
+                push(p.varint().ok_or_else(|| bad("a packed value"))?)?;
             }
             Ok(())
         }
@@ -682,6 +684,45 @@ fn block(osm: &mut Osm, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// A blob's data, inflated.
+fn inflate(blob: &[u8]) -> Result<Vec<u8>> {
+    let mut data: Option<Vec<u8>> = None;
+    let mut b = Pb::new(blob);
+    while let Some((f, v)) = b.next()? {
+        match (f, v) {
+            (1, Wire::Bytes(raw)) => data = Some(raw.to_vec()),
+            (3, Wire::Bytes(z)) => {
+                data = Some(
+                    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(z, MAX_BLOB)
+                        .map_err(|_| bad("a damaged or oversized compressed block"))?,
+                )
+            }
+            (4 | 6 | 7, _) => return Err(DataError::Unsupported("OSM PBF blocks compressed with LZMA, LZ4 or Zstandard".into())),
+            _ => {}
+        }
+    }
+    data.ok_or_else(|| bad("an empty block"))
+}
+
+/// Refuses a file whose header block asks for a feature this reader doesn't know: the format asks
+/// readers to (they can change how the blocks decode). These don't change it for what is read here
+/// (history files repeat objects, which are read as they come).
+fn check_header(data: &[u8]) -> Result<()> {
+    let mut p = Pb::new(data);
+    while let Some((f, v)) = p.next()? {
+        if let (4, Wire::Bytes(feat)) = (f, v) {
+            let feat = String::from_utf8_lossy(feat);
+            if !matches!(
+                feat.as_ref(),
+                "OsmSchema-V0.6" | "DenseNodes" | "Sort.Type_then_ID" | "LocationsOnWays" | "HistoricalInformation" | "Has_Metadata"
+            ) {
+                return Err(DataError::Unsupported(format!("OSM PBF feature '{feat}'")));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reads the file's blocks within a `text_limit`-byte retained tag/role budget.
 fn blocks_with_text_limit(bytes: &[u8], text_limit: usize) -> Result<Osm> {
     let mut osm = Osm::with_text_limit(text_limit);
@@ -709,46 +750,11 @@ fn blocks_with_text_limit(bytes: &[u8], text_limit: usize) -> Result<Osm> {
         }
         let blob = bytes.get(i..i.checked_add(size).ok_or_else(|| bad("a blob size"))?).ok_or_else(|| bad("a blob past the end"))?;
         i += size;
-        // The blob's data, inflated.
-        let mut data: Option<Vec<u8>> = None;
-        let mut b = Pb::new(blob);
-        while let Some((f, v)) = b.next()? {
-            match (f, v) {
-                (1, Wire::Bytes(raw)) => data = Some(raw.to_vec()),
-                (3, Wire::Bytes(z)) => {
-                    data = Some(
-                        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(z, MAX_BLOB)
-                            .map_err(|_| bad("a damaged or oversized compressed block"))?,
-                    )
-                }
-                (4 | 6 | 7, _) => return Err(DataError::Unsupported("OSM PBF blocks compressed with LZMA, LZ4 or Zstandard".into())),
-                _ => {}
-            }
-        }
-        let data = data.ok_or_else(|| bad("an empty block"))?;
+        let data = inflate(blob)?;
         match kind.as_str() {
             "OSMHeader" => {
                 saw_header = true;
-                let mut p = Pb::new(&data);
-                while let Some((f, v)) = p.next()? {
-                    if let (4, Wire::Bytes(feat)) = (f, v) {
-                        let feat = String::from_utf8_lossy(feat);
-                        // The format asks readers to refuse required features they don't know (they can
-                        // change how the blocks decode); these don't change it for what is read here
-                        // (history files repeat objects, which are read as they come).
-                        if !matches!(
-                            feat.as_ref(),
-                            "OsmSchema-V0.6"
-                                | "DenseNodes"
-                                | "Sort.Type_then_ID"
-                                | "LocationsOnWays"
-                                | "HistoricalInformation"
-                                | "Has_Metadata"
-                        ) {
-                            return Err(DataError::Unsupported(format!("OSM PBF feature '{feat}'")));
-                        }
-                    }
-                }
+                check_header(&data)?;
             }
             "OSMData" => block(&mut osm, &data)?,
             _ => {}
@@ -1136,7 +1142,7 @@ fn read_with_limits(file_name: &str, bytes: &[u8], text_limit: usize, min_ref_co
 pub(crate) mod tests {
     use super::*;
 
-    fn varint(mut v: u64, out: &mut Vec<u8>) {
+    pub(crate) fn varint(mut v: u64, out: &mut Vec<u8>) {
         loop {
             let b = (v & 0x7f) as u8;
             v >>= 7;
@@ -1150,23 +1156,23 @@ pub(crate) mod tests {
     fn zz(v: i64) -> u64 {
         ((v << 1) ^ (v >> 63)) as u64
     }
-    fn field_bytes(f: u64, b: &[u8], out: &mut Vec<u8>) {
+    pub(crate) fn field_bytes(f: u64, b: &[u8], out: &mut Vec<u8>) {
         varint(f << 3 | 2, out);
         varint(b.len() as u64, out);
         out.extend_from_slice(b);
     }
-    fn field_varint(f: u64, v: u64, out: &mut Vec<u8>) {
+    pub(crate) fn field_varint(f: u64, v: u64, out: &mut Vec<u8>) {
         varint(f << 3, out);
         varint(v, out);
     }
-    fn packed_of(vals: &[u64]) -> Vec<u8> {
+    pub(crate) fn packed_of(vals: &[u64]) -> Vec<u8> {
         let mut out = Vec::new();
         for v in vals {
             varint(*v, &mut out);
         }
         out
     }
-    fn delta(vals: &[i64]) -> Vec<u8> {
+    pub(crate) fn delta(vals: &[i64]) -> Vec<u8> {
         let mut prev = 0;
         packed_of(
             &vals
@@ -1179,7 +1185,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
         )
     }
-    fn blob(kind: &str, data: &[u8], zip: bool, out: &mut Vec<u8>) {
+    pub(crate) fn blob(kind: &str, data: &[u8], zip: bool, out: &mut Vec<u8>) {
         let mut b = Vec::new();
         if zip {
             field_varint(2, data.len() as u64, &mut b);
