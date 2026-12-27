@@ -863,6 +863,26 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
         ),
     ]);
 
+    // MapInfo: a Transform clause, in the header.
+    let transform = |clause: &str| mif("Point 71 42\n").replace("Columns", &format!("Transform {clause}\nColumns"));
+    for (name, lossy, expect) in [
+        (
+            "MapInfo: a Transform clause that isn't four numbers",
+            "-1",
+            Expect::Classified(LossCode::AssumedCrs, "the Transform clause isn't four numbers"),
+        ),
+        (
+            "MapInfo: a Transform clause past the largest number",
+            "1e308,1,0,0",
+            Expect::Classified(LossCode::DroppedGeometry, "the Transform clause gives coordinates too large to hold"),
+        ),
+    ] {
+        let mut c = case(name, "a.mif", transform("-1,0,0,0"), transform(lossy), expect);
+        for beside in &mut c.beside {
+            beside.push(("a.mid", b"1\n".to_vec()));
+        }
+        out.push(c);
+    }
     // MapInfo: the .mid beside each .mif holds one row per object.
     let mut mapinfo = |name, clean: &str, lossy: &str, mid: &str, expect| {
         let mut c = case(name, "a.mif", mif(clean), mif(lossy), expect);
