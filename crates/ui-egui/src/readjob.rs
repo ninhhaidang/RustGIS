@@ -431,6 +431,7 @@ fn run_presented(
                 | "edit.calculateGeometry"
                 | "select.all"
                 | "select.switch"
+                | "select.layerFromSelection"
         )
         || (matches!(command, "edit.convertField" | "edit.addField" | "edit.fieldTimeZone" | "select.byAttributes")
             && p.get("table").is_none_or(Value::is_null)))
@@ -3156,6 +3157,14 @@ mod tests {
         let transect_id = s.map_mut().add_dataset(transect);
         s.map_mut().layer_mut(transect_id).unwrap().selection = vec![0];
 
+        // Only a large selection is copied off the frame.
+        let mut many = Dataset::new("Many", GeometryType::Point, vec![]);
+        for _ in 0..60_000 {
+            many.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+        }
+        let many_id = s.map_mut().add_dataset(many);
+        s.map_mut().layer_mut(many_id).unwrap().selection = (0..60_000).collect();
+
         app.reads_off_frame = true;
         app.probe_background_dispatch = true;
         for command in rustgis_engine::cmd::all().into_iter().filter(|c| c.declares_background_work()) {
@@ -3180,6 +3189,7 @@ mod tests {
                 "raster.spectral" => json!({"layer": dem_id}),
                 "select.all" | "select.switch" => json!({"layer": 1}),
                 "select.byAttributes" => json!({"layer": 1, "where": "site = 1"}),
+                "select.layerFromSelection" => json!({"layer": many_id}),
                 "style.apply" => json!({"layer": polygon_id, "name": "Areas"}),
                 _ => json!({}),
             };

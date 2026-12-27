@@ -81,31 +81,9 @@ pub fn commands() -> Vec<C> {
         .view()
         .when(need_selection),
         C::new("select.layerFromSelection", "Make Layer From Selected Features", "Data › Selection", |s, p| {
-            let id = s.layer_id(p)?;
-            let l = s.map().layer(id).ok_or("no layer")?;
-            if l.selection.is_empty() {
-                return Err(rustgis_data::error::ErrorCode::NothingSelected.message("nothing is selected in this layer"));
-            }
-            let mut ds = rustgis_data::Dataset::new(format!("{} selection", l.name), l.geometry_type(), l.dataset.fields.clone());
-            // Its coordinates as they are, held in the layer's system, which it exports in.
-            ds.held_in = l.dataset.held_in;
-            ds.crs = l.dataset.crs;
-            // What the import lost, Define Projection can't recover in the copy either.
-            ds.crs_incomplete = l.dataset.crs_incomplete;
-            ds.crs_block = l.dataset.crs_block.clone();
-            ds.polygon_on_left = l.dataset.polygon_on_left;
-            // Shares the input's storage where it keeps every row of a part, rather than a second
-            // copy of them; every copied buffer grows fallibly.
-            ds.features = l.dataset.features.subset(&l.selection, |_| Ok::<(), std::convert::Infallible>(())).map_err(|e| match e {
-                rustgis_data::CopyStop::Memory(e) => {
-                    rustgis_data::error::ErrorCode::OutOfMemory.message(format!("not enough memory to make a layer from the selected features: {e}"))
-                }
-                rustgis_data::CopyStop::Step(never) => match never {},
-            })?;
-            ds.features.fit_values(ds.fields.len());
-            let nid = super::layer::add_dataset(s, ds);
-            Ok(json!({"layer": nid}))
+            layer_from_selection(s, p)
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?: name|id (default: the active layer, which need not be the layer last selected in)}"#)
+        .read_ahead("Make Layer From Selected Features", false, |s, p, _| Ok(layer_from_selection_ahead(s, p).into()))
         .when(need_selection),
         C::new("identify", "Identify", "Home › Inspect", identify).inputs(identify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
             .scoped_read(crate::ScopedRead::Identify)
@@ -282,11 +260,14 @@ fn look_every(i: usize) -> Result<(), String> {
 
 /// Whether `command` with `p` needs background read-ahead work in the desktop app (#5847).
 /// Mirrors the preconditions of [`select_all_ahead`], [`select_switch_ahead`] and
-/// [`by_attributes_ahead`] without scanning polygon geometries, so unfiltered `select.all` /
-/// `select.switch`, standalone tables and invalid clauses stay inline even while another read is
-/// running.
+/// [`by_attributes_ahead`] without scanning polygon geometries, and of
+/// [`layer_from_selection_ahead`], so unfiltered `select.all` / `select.switch`, standalone tables,
+/// invalid clauses and small selections stay inline even while another read is running.
 pub fn reads_ahead(s: &Session, command: &str, p: &Value) -> bool {
     match command {
+        "select.layerFromSelection" => {
+            s.layer_id(p).ok().and_then(|id| s.map().layer(id)).is_some_and(|l| l.selection.len() >= COPY_AHEAD_ROWS)
+        }
         "select.all" | "select.switch" => {
             s.layer_id(p).ok().and_then(|id| s.map().layer(id)).is_some_and(|l| l.has_drawn_filter(s.scale()))
         }
@@ -301,6 +282,83 @@ pub fn reads_ahead(s: &Session, command: &str, p: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// The fewest selected rows whose copy is made off the window thread: fewer take no time worth
+/// waiting for.
+pub(crate) const COPY_AHEAD_ROWS: usize = 50_000;
+
+/// The dataset `select.layerFromSelection` makes of the rows `selection` lists of `from`, counting
+/// them for the progress and looking at Cancel a part at a time.
+fn selection_dataset(
+    name: &str,
+    geometry_type: rustgis_data::GeometryType,
+    from: &rustgis_data::Dataset,
+    selection: &[usize],
+) -> Result<rustgis_data::Dataset, String> {
+    if selection.is_empty() {
+        return Err(rustgis_data::error::ErrorCode::NothingSelected.message("nothing is selected in this layer"));
+    }
+    let mut ds = rustgis_data::Dataset::new(format!("{name} selection"), geometry_type, from.fields.clone());
+    // Its coordinates as they are, held in the layer's system, which it exports in.
+    ds.held_in = from.held_in;
+    ds.crs = from.crs;
+    // What the import lost, Define Projection can't recover in the copy either.
+    ds.crs_incomplete = from.crs_incomplete;
+    ds.crs_block = from.crs_block.clone();
+    ds.polygon_on_left = from.polygon_on_left;
+    // Shares the input's storage where it keeps every row of a part, rather than a second copy of
+    // them; every copied buffer grows fallibly.
+    rustgis_data::progress::begin(selection.len());
+    ds.features = from.features.subset(selection, rustgis_data::progress::step).map_err(|e| match e {
+        rustgis_data::CopyStop::Memory(e) => rustgis_data::error::ErrorCode::OutOfMemory
+            .message(format!("not enough memory to make a layer from the selected features: {e}")),
+        rustgis_data::CopyStop::Step(e) => e.to_string(),
+    })?;
+    ds.features.fit_values(ds.fields.len());
+    Ok(ds)
+}
+
+/// The copy `select.layerFromSelection` made on a thread of its own, with what it read.
+struct CopyAhead {
+    input: SelectInput,
+    made: Result<rustgis_data::Dataset, String>,
+}
+
+/// Makes a large selection's copy off the window thread (#5982).
+fn layer_from_selection_ahead(s: &mut Session, p: &Value) -> Option<super::reads::ReadWork> {
+    let id = s.layer_id(p).ok()?;
+    if s.map().layer(id)?.selection.len() < COPY_AHEAD_ROWS {
+        return None;
+    }
+    let input = SelectInput::layer(s, id, true)?;
+    Some(super::reads::ahead("Make Layer From Selected Features", "select.layerFromSelection".into(), move || {
+        let made = input
+            .layers
+            .first()
+            .ok_or_else(|| "no layer".to_string())
+            .and_then(|l| selection_dataset(&l.name, l.drawn.geometry_type(), &l.data, l.selection.as_deref().unwrap_or_default()));
+        CopyAhead { input, made }
+    }))
+}
+
+fn layer_from_selection(s: &mut Session, p: &Value) -> CmdResult {
+    let ahead = super::reads::take::<CopyAhead>(s, "select.layerFromSelection");
+    let id = s.layer_id(p)?;
+    let ds = match ahead {
+        Some(a) => {
+            if !a.input.matches_layer(s, id) {
+                return Err("the layer, its selection or the map changed while the layer was being made: run it again".into());
+            }
+            a.made?
+        }
+        None => {
+            let l = s.map().layer(id).ok_or("no layer")?;
+            selection_dataset(&l.name, l.geometry_type(), &l.dataset, &l.selection)?
+        }
+    };
+    let nid = super::layer::add_dataset(s, ds);
+    Ok(json!({"layer": nid}))
 }
 
 /// Prepared rows for `select.all` or `select.switch`, with the snapshot it read.
@@ -2334,5 +2392,45 @@ mod tests {
             multi.english(),
             "bad: 3 tiles near the point couldn't be read (malformed field key; http status: 500), so features there may be missing"
         );
+    }
+
+    /// A large selection is copied on a thread of its own, with Cancel, and lands as the inline copy
+    /// does; a selection changed meanwhile is refused (#5982).
+    #[test]
+    fn a_large_selection_is_copied_off_the_window() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+        use rustgis_data::{Dataset, GeometryType};
+        let n = super::COPY_AHEAD_ROWS + 10;
+        let mut ds = Dataset::new("many", GeometryType::Point, vec![]);
+        for i in 0..n {
+            ds.push(Some(rustgis_data::Geometry::Point(rustgis_data::Coord::new((i % 100) as f64, 0.0))), vec![]);
+        }
+        let mut s = Session::new(crate::Project::default());
+        let id = crate::cmd::layer::add_dataset(&mut s, ds);
+        let p = json!({"layer": id});
+        let select = |s: &mut Session, rows: usize| {
+            s.run("select.rows", &json!({"layer": id, "rows": (0..rows).collect::<Vec<_>>()})).unwrap();
+        };
+        select(&mut s, 3);
+        assert!(!super::reads_ahead(&s, "select.layerFromSelection", &p));
+        select(&mut s, n - 1);
+        assert!(super::reads_ahead(&s, "select.layerFromSelection", &p));
+
+        let cancel = Control::stoppable();
+        cancel.cancel();
+        let read = read_ahead(&mut s, "select.layerFromSelection", &p).unwrap();
+        assert!(read.run(&cancel).is_err(), "a cancelled copy lands nothing");
+
+        let done = read_ahead(&mut s, "select.layerFromSelection", &p).unwrap().run(&Control::stoppable()).unwrap();
+        let before = s.map().layers.len();
+        select(&mut s, n - 2);
+        assert!(read_land(&mut s, done).unwrap_err().contains("changed"));
+        assert_eq!(s.map().layers.len(), before);
+
+        let done = read_ahead(&mut s, "select.layerFromSelection", &p).unwrap().run(&Control::stoppable()).unwrap();
+        let made = read_land(&mut s, done).unwrap()["layer"].as_u64().unwrap() as u32;
+        assert_eq!(s.map().layer(made).unwrap().dataset.features.len(), n - 2);
+        assert_eq!(s.map().layer(made).unwrap().name, "many selection");
     }
 }

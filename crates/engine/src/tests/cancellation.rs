@@ -739,6 +739,21 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         read(&filtered, "select.switch", &json!({"layer": "Cities"}));
         read(&filtered, "select.byAttributes", &json!({"layer": "Cities", "where": "pop_max >= 0", "mode": "add"}));
     }
+    // Making a layer of a large selection copies its rows on that queue (#5982).
+    {
+        use rustgis_data::{Coord, Geometry};
+        let rows = crate::cmd::select::COPY_AHEAD_ROWS;
+        let mut many = rustgis_data::Dataset::new("Many", rustgis_data::GeometryType::Point, vec![]);
+        for i in 0..rows {
+            many.push(Some(Geometry::Point(Coord::new((i % 100) as f64, 0.0))), vec![]);
+        }
+        let mut selected = Session::new(s.project.clone());
+        let id = selected.map_mut().add_dataset(many);
+        if let Some(l) = selected.map_mut().layer_mut(id) {
+            l.selection = (0..rows).collect();
+        }
+        read(&selected, "select.layerFromSelection", &json!({"layer": id}));
+    }
     // A QGIS style's raster image marker: the image is read on that queue, Cancel looked at before it
     // (the style file's one read and its XML's one parse don't look; #2620).
     image::RgbImage::from_pixel(4, 4, image::Rgb([200, 30, 30])).save(out("pin.png")).unwrap();

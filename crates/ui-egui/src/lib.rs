@@ -5702,8 +5702,10 @@ impl RustGisApp {
             }
             // Attribute selection and filtered Select All / Switch Selection evaluate expressions
             // per row: on a thread of their own when needed, inline when unfiltered or on a
-            // standalone table / invalid clause (#5847).
-            if let Some(command) = ["select.byAttributes", "select.all", "select.switch"].into_iter().find(|c| *c == id) {
+            // standalone table / invalid clause (#5847). A large selection is copied there too.
+            if let Some(command) =
+                ["select.byAttributes", "select.all", "select.switch", "select.layerFromSelection"].into_iter().find(|c| *c == id)
+            {
                 if params.is_null() {
                     params = json!({});
                 }
