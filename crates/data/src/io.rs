@@ -10480,6 +10480,24 @@ pub(crate) fn read_shapefile_parts_with_encoding(
     )
 }
 
+/// The heights and measures of `shape`'s vertices, in the order it holds them, as [`shapefile_zm`].
+fn shapefile_shape_zm(shape: &shapefile::Shape) -> std::result::Result<(Option<crate::Zm>, bool), std::collections::TryReserveError> {
+    use shapefile::{PointM, PointZ, Shape};
+    let z = |p: &PointZ| (p.z, p.m);
+    let m = |p: &PointM| (f64::NAN, p.m);
+    match shape {
+        Shape::PointZ(p) => shapefile_zm(1, || std::iter::once(z(p))),
+        Shape::PointM(p) => shapefile_zm(1, || std::iter::once(m(p))),
+        Shape::MultipointZ(s) => shapefile_zm(s.points().len(), || s.points().iter().map(z)),
+        Shape::MultipointM(s) => shapefile_zm(s.points().len(), || s.points().iter().map(m)),
+        Shape::PolylineZ(s) => shapefile_zm(s.total_point_count(), || s.parts().iter().flatten().map(z)),
+        Shape::PolylineM(s) => shapefile_zm(s.total_point_count(), || s.parts().iter().flatten().map(m)),
+        Shape::PolygonZ(s) => shapefile_zm(s.total_point_count(), || s.rings().iter().flat_map(|r| r.points()).map(z)),
+        Shape::PolygonM(s) => shapefile_zm(s.total_point_count(), || s.rings().iter().flat_map(|r| r.points()).map(m)),
+        _ => Ok((None, false)),
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "internal reader takes opened .shp/.dbf readers plus shapefile metadata")]
 fn read_shapefile_readers_with_encoding<RS, RD>(
     dbf_read: DbfRead<RD>,
@@ -10548,7 +10566,8 @@ where
             t
         }),
     };
-    let (mut zm_shapes, mut not_numbers) = (0usize, 0usize);
+    let vertical = prj.filter(|_| crs.is_none()).and_then(|prj| crate::raster::wkt::vertical_recorded(prj, &mut report.messages));
+    let (mut not_numbers, mut infinite_zm) = (0usize, 0u64);
     // The datum grids the read began with, for the layer's box in longitude/latitude.
     let generation = crate::raster::crs::grid_generation();
     let mut counts = DbfCounts::new(ds.fields.len(), not_utf8, encoding);
@@ -10624,10 +10643,8 @@ where
             }
             continue;
         };
-        zm_shapes += usize::from(!matches!(
-            shape,
-            Shape::NullShape | Shape::Point(_) | Shape::Multipoint(_) | Shape::Polyline(_) | Shape::Polygon(_) | Shape::Multipatch(_)
-        ));
+        let (zm, infinite) = shapefile_shape_zm(&shape).map_err(|_| too_large())?;
+        infinite_zm += u64::from(infinite);
         let geom = match shape {
             Shape::NullShape => None,
             Shape::Point(p) => Some(Geometry::Point(pt(p.x, p.y))),
@@ -10668,9 +10685,17 @@ where
             }
             g => g,
         };
+        // The vertices are taken in the file's order, so each value is still its own.
+        let geom = geom
+            .map(|g| match zm {
+                Some(zm) => crate::Shape::with_zm(g, zm),
+                None => Ok(crate::Shape::flat(g)),
+            })
+            .transpose()
+            .map_err(|e| DataError::Format(format!("{name}: {e}")))?;
         let attrs = dbf_attrs(&mut record, &ds.fields, &mut counts, &take_text)?;
         drop(record);
-        builder.push_next(geom, attrs, left, too_large)?;
+        builder.push_next_shape(geom, attrs, left, too_large)?;
     }
     drop(shapes);
     drop(dbf);
@@ -10687,7 +10712,7 @@ where
         _ => None,
     };
     let places = counted.as_ref();
-    ds.drop_zm(&mut report, zm_shapes);
+    report.messages.count_infinite_zm(infinite_zm);
     report.messages.extend(deleted_records_note(name, left_out, true));
     if extra_shapes > 0 {
         let unreadable = match (extra_unreadable, lost_extra) {
@@ -10758,6 +10783,7 @@ where
     if let Some(c) = ds.crs.filter(|_| to_lonlat.is_some()) {
         report.messages.extend(places.and_then(|p| kept_unplaced_note("shapes", p.unplaced, p.placed == 0, c)));
     }
+    ds.record_vertical(vertical);
     Ok((ds, report))
 }
 
@@ -10782,6 +10808,8 @@ pub(crate) fn shapefile_crs(prj: Option<&str>, report: &mut ReadReport) -> Resul
                 crate::loss::LossCode::AssumedCrs,
                 format!("the .prj file: {e}; coordinates are read as longitude/latitude"),
             ));
+            // Its vertical system may still be read.
+            report.messages.extend(crate::raster::wkt::vertical_note(prj).map(|n| n.prefixed("the .prj file")));
             return Ok(None);
         }
     };
@@ -12462,8 +12490,9 @@ fn shapefile_geometry_losses(g: Option<&Geometry>, gt: GeometryType, drawable: f
 /// ([`Dataset::coord_crs`]), the export writes the projected copy and
 /// refuses a coordinate that doesn't project to a finite one ([`project`]), so every vertex it
 /// writes is drawable (an infinite latitude in Web Mercator is written at 85.05°), and only parts
-/// too short to draw are left out. `target` names what was written; line
-/// breaks and other control characters in it show as spaces.
+/// too short to draw are left out. Missing heights and out-of-range Z/M values are counted directly
+/// in the writer's own pass. `target` names what was written; line breaks and other control
+/// characters in it show as spaces.
 pub fn shapefile_geometry_notes(ds: &Dataset, target: &str, crs: Crs) -> Vec<crate::loss::Note> {
     // Written as held when `crs` is the system the layer holds its coordinates in; otherwise a
     // converted copy, which refused every vertex that isn't a place.
@@ -12475,6 +12504,43 @@ pub fn shapefile_geometry_notes(ds: &Dataset, target: &str, crs: Crs) -> Vec<cra
         parts += p;
     }
     shape_loss_notes(ds.geometry_type, vertices, parts, target)
+}
+
+/// Whether the features of `ds` a Shapefile keeps have heights, or measures.
+fn shapefile_has_zm(ds: &Dataset) -> Result<shapefile_encode::HasZm> {
+    let mut has = shapefile_encode::HasZm::default();
+    for (i, f) in ds.features.rows().enumerate() {
+        if i.is_multiple_of(64) {
+            crate::progress::check()?;
+        }
+        if f.zm().is_some() && shapefile_keeps(f.geometry(), ds.geometry_type) {
+            has = has.and(f.zm());
+        }
+    }
+    Ok(has)
+}
+
+/// Says that `n` features were written to a Shapefile with heights though some of their vertices have
+/// none: NaN in the file, as a missing height is never written as 0 (#726). Nothing is lost by it.
+fn heightless_note(n: usize, target: &str) -> Option<crate::loss::Note> {
+    let target: String = target.chars().map(dbf_notice_char).collect();
+    (n > 0).then(|| {
+        crate::loss::Note::plain(format!(
+            "{target}: {n} feature(s) have vertices without a height (Z), written as NaN beside the heights of the others: a Shapefile has no value for a missing height, and some programs may not take NaN"
+        ))
+    })
+}
+
+/// Says that `n` features were written to a Shapefile without some of their heights or measures,
+/// which the format would read as no data.
+fn too_low_note(n: usize, target: &str) -> Option<crate::loss::Note> {
+    let target: String = target.chars().map(dbf_notice_char).collect();
+    (n > 0).then(|| {
+        crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedZm,
+            format!("{target}: {n} feature(s) have heights or measures below -1e38, which a Shapefile takes as no data: they are written as missing"),
+        )
+    })
 }
 
 fn shape_loss_notes(gt: GeometryType, vertices: usize, parts: usize, target: &str) -> Vec<crate::loss::Note> {
@@ -12677,6 +12743,7 @@ fn shapefile_parts_within(
     shx.write_all(&[0; SHAPEFILE_HEADER])?;
     dbf.write_all(&encode::dbf_header(&names, &specs, style)?)?;
     let multi_points = ds.features.rows().any(crate::RowRef::is_multi_point);
+    let has = shapefile_has_zm(ds)?;
     let (mut left_out, mut written, mut bounds) = (0, 0, encode::ShpBox::EMPTY);
     // What the `.shp` and `.shx` come to with each shape: their headers, then the records.
     let (mut shp_bytes, mut shx_bytes) = (SHAPEFILE_HEADER, SHAPEFILE_HEADER);
@@ -12687,7 +12754,7 @@ fn shapefile_parts_within(
         // files hold is refused first.
         if limit.bounded()
             && let Some(g) = f.geometry()
-            && let Some(bytes) = shapefile_record_bytes(g, ds.geometry_type, multi_points)
+            && let Some(bytes) = shapefile_record_bytes(g, ds.geometry_type, multi_points, has)
         {
             // Only what passes the room the `.shp` and `.shx` already hold is more to hold.
             let more = |bytes: usize, room: &AtomicUsize| bytes.saturating_sub(room.load(std::sync::atomic::Ordering::Relaxed));
@@ -12695,10 +12762,14 @@ fn shapefile_parts_within(
             limit.fits_more(more(shp_after, &shp_room).saturating_add(more(shx_after, &shx_room)))?;
         }
         shape.clear();
-        let Some(encoded) = encode::encode_shape(&mut shape, f.geometry(), ds.geometry_type, multi_points)? else {
+        let Some(encoded) = encode::encode_shape(&mut shape, (f.geometry(), f.zm()), ds.geometry_type, multi_points, has)? else {
             left_out += 1;
             continue;
         };
+        if let Some(losses) = losses.as_deref_mut() {
+            losses.heightless += usize::from(encoded.unheld.height);
+            losses.too_low += usize::from(encoded.unheld.too_low);
+        }
         written += 1;
         encode::number_record(&mut shape, 0, written)?;
         shx.write_all(&encode::words(shp_bytes as u64)?.to_be_bytes())?;
@@ -12714,7 +12785,7 @@ fn shapefile_parts_within(
     check_shapes_written(written, ds.geometry_type)?;
     dbf.write_all(&[encode::DBF_EOF])?;
     let (mut shp, mut shx, mut dbf) = (shp.into_inner(), shx.into_inner(), dbf.into_inner());
-    let shape_type = encode::shape_type_code(ds.geometry_type, multi_points);
+    let shape_type = encode::shape_type_code(ds.geometry_type, multi_points, has);
     for (file, bytes) in [(&mut shp, shp_bytes), (&mut shx, shx_bytes)] {
         if let Some(header) = file.get_mut(..SHAPEFILE_HEADER) {
             header.copy_from_slice(&encode::shp_header(shape_type, bytes as u64, bounds)?);
@@ -12777,21 +12848,21 @@ const SHX_RECORD: usize = 8;
 /// The bytes `g`'s record adds to a `.shp` in a layer of type `gt` (its `.shx` entry is
 /// [`SHX_RECORD`] more), counted from the vertices [`shapefile_parts_within`] keeps, without
 /// copying them; `None` for one it leaves out. `multi_points` says the layer's points are written
-/// as multipoints.
-fn shapefile_record_bytes(g: &Geometry, gt: GeometryType, multi_points: bool) -> Option<usize> {
+/// as multipoints, and `has` whether its shapes have heights and measures.
+fn shapefile_record_bytes(g: &Geometry, gt: GeometryType, multi_points: bool, has: shapefile_encode::HasZm) -> Option<usize> {
     if !shapefile_keeps(Some(g), gt) {
         return None;
     }
     let finite = |c: &&Coord| c.x.is_finite() && c.y.is_finite();
     // A box, the part and point counts, where each part starts, and the points.
-    let parts = |parts: usize, points: usize| 32 + 8 + 4 * parts + 16 * points;
+    let parts = |parts: usize, points: usize| 32 + 8 + 4 * parts + 16 * points + has.bytes(points);
     let content = match g {
-        Geometry::Point(_) if !multi_points => 16,
+        Geometry::Point(_) if !multi_points => 16 + has.point_bytes(),
         Geometry::Point(_) | Geometry::MultiPoint(_) => {
             let mut points = 0usize;
             g.for_each_coord(|c| points += usize::from(finite(&&c)));
             // A box, the count and the points.
-            32 + 4 + 16 * points
+            32 + 4 + 16 * points + has.bytes(points)
         }
         Geometry::Line(lines) => {
             let (n, points) =
@@ -12819,6 +12890,32 @@ fn shapefile_record_bytes(g: &Geometry, gt: GeometryType, multi_points: bool) ->
 
 fn is_outer<P>(r: &shapefile::PolygonRing<P>) -> bool {
     matches!(r, shapefile::PolygonRing::Outer(_))
+}
+
+/// The heights and measures of a Shapefile shape's `n` vertices, in order, from what `values` gives
+/// for each: none for a list no vertex has a value in. The format takes a number below -1e38 as no
+/// data. An infinite one is no value either, and the second part says so, as it may have been one.
+pub(crate) fn shapefile_zm<I: Iterator<Item = (f64, f64)>>(
+    n: usize,
+    values: impl Fn() -> I,
+) -> std::result::Result<(Option<crate::Zm>, bool), std::collections::TryReserveError> {
+    let known = |v: f64| if v.is_finite() && !shapefile_encode::is_no_data(v) { v } else { f64::NAN };
+    let (mut has_z, mut has_m, mut infinite) = (false, false, false);
+    for (z, m) in values() {
+        has_z |= !known(z).is_nan();
+        has_m |= !known(m).is_nan();
+        infinite |= z.is_infinite() || m.is_infinite();
+    }
+    // Both in one list, as they are kept.
+    let mut list = Vec::new();
+    list.try_reserve_exact(n.saturating_mul(usize::from(has_z) + usize::from(has_m)))?;
+    if has_z {
+        list.extend(values().map(|(z, _)| known(z)));
+    }
+    if has_m {
+        list.extend(values().map(|(_, m)| known(m)));
+    }
+    Ok((crate::Zm::of_list(list, has_z, has_m), infinite))
 }
 
 /// Groups a flat list of rings (outer flag) into polygons: each hole joins the preceding outer ring.
@@ -13128,16 +13225,24 @@ mod tests {
             ),
         ];
         for (kind, shapes) in layers {
-            let mut ds = Dataset::new("t", kind, vec![]);
-            let multi_points = shapes.iter().any(|g| matches!(g, Geometry::MultiPoint(_)));
-            let counted: Vec<usize> = shapes.iter().filter_map(|g| shapefile_record_bytes(g, kind, multi_points)).collect();
-            for g in shapes {
-                ds.push(Some(g), vec![]);
+            for (z, m) in [(false, false), (true, false), (false, true), (true, true)] {
+                let has = shapefile_encode::HasZm { z, m };
+                let mut ds = Dataset::new("t", kind, vec![]);
+                let multi_points = shapes.iter().any(|g| matches!(g, Geometry::MultiPoint(_)));
+                let counted: Vec<usize> = shapes.iter().filter_map(|g| shapefile_record_bytes(g, kind, multi_points, has)).collect();
+                for g in &shapes {
+                    ds.push(Some(g.clone()), vec![]);
+                    let values = || Some(vec![1.0; g.coord_count()]);
+                    if let Ok(zm) = crate::Zm::new(values().filter(|_| has.z), values().filter(|_| has.m)) {
+                        let shape = crate::Shape::with_zm(g.clone(), zm).unwrap();
+                        ds.features.set_shape(ds.features.len() - 1, Some(shape), &mut crate::ZmDrops::default());
+                    }
+                }
+                let (parts, _) = shapefile_parts_in(&ds, Crs::LonLat).unwrap();
+                let written = |ext: &str| parts.iter().find(|(e, _)| *e == ext).unwrap().1.len();
+                assert_eq!(SHAPEFILE_HEADER + counted.iter().sum::<usize>(), written("shp"), "{kind:?}");
+                assert_eq!(SHAPEFILE_HEADER + SHX_RECORD * counted.len(), written("shx"), "{kind:?}");
             }
-            let (parts, _) = shapefile_parts_in(&ds, Crs::LonLat).unwrap();
-            let written = |ext: &str| parts.iter().find(|(e, _)| *e == ext).unwrap().1.len();
-            assert_eq!(SHAPEFILE_HEADER + counted.iter().sum::<usize>(), written("shp"), "{kind:?}");
-            assert_eq!(SHAPEFILE_HEADER + SHX_RECORD * counted.len(), written("shx"), "{kind:?}");
         }
     }
 
@@ -15090,14 +15195,15 @@ mod tests {
         };
         let (wells, flat) = (shp("wells.shp", true), shp("flat.shp", false));
         let (ds, rep) = read_path(&wells).unwrap();
-        assert!(ds.zm_dropped && rep.messages.says(&crate::zm_note(Some(1))), "{:?}", rep.messages);
+        assert!(!ds.zm_dropped && !said(&rep), "{:?}", rep.messages);
         assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(1.0, 2.0))));
+        assert_eq!(ds.features.zm(0).map(|zm| (zm.z(), zm.m())), Some((Some(&[30.0][..]), Some(&[0.0][..]))));
         let (ds, rep) = read_path(&flat).unwrap();
         assert!(!ds.zm_dropped && !said(&rep));
         let src = crate::source::shp::ShpSource::open_path(&wells, "wells").unwrap();
-        assert!(src.info().zm_dropped);
+        assert!(!src.info().zm_dropped);
         let (ds, rep) = crate::source::materialize(&src).unwrap();
-        assert!(ds.zm_dropped && rep.messages.iter().any(|m| m.ends_with(&crate::zm_note(Some(1)))), "{:?}", rep.messages);
+        assert!(!ds.zm_dropped && !said(&rep) && ds.features.zm(0).is_some(), "{:?}", rep.messages);
         assert!(!crate::source::shp::ShpSource::open_path(&flat, "flat").unwrap().info().zm_dropped);
         // A source declaring Z or M but holding no features (an empty PointZ file) loses nothing.
         let mut empty = crate::source::shp::ShpSource::open_path(&flat, "flat").unwrap().info().clone();

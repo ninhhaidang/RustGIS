@@ -40,7 +40,7 @@ fn an_export_keeps_heights_in_geojson_and_counts_what_a_format_leaves_out() {
         let path = dir.join(format!("out.{ext}")).to_string_lossy().into_owned();
         let (_, said) = run(&mut s, "share.exportLayer", &json!({"path": path}));
         let expected = if matches!(ext, "geojson" | "json" | "parquet") { HEIGHTS } else { NEITHER };
-        if matches!(ext, "gpkg" | "fgb") {
+        if matches!(ext, "gpkg" | "fgb" | "shp") {
             assert!(said.is_empty(), "{said:?}");
             continue;
         }

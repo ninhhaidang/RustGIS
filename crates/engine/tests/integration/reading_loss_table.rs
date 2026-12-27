@@ -56,12 +56,13 @@ const IN_PLACE: &str = "only a read in place counts it: `layer.addData` reads th
 /// (reader, what its format can hold, what reading does, the cases that show it).
 #[rustfmt::skip]
 const TABLE: &[(&str, &str, Does, Check)] = &[
-    ("Shapefile", "heights or measures", Loses(DroppedZm), Cases(&[
+    ("Shapefile", "heights or measures", Keeps, Cases(&[
         "Shapefile: a point height",
         "Shapefile: a point measure",
         "Shapefile: line heights without measures",
         "Shapefile: line heights and measures",
     ])),
+    ("Shapefile", "infinite heights or measures", Loses(DroppedZm), Gdal(&["Shapefile: an infinite height"])),
     ("Shapefile", "text that isn't valid in the code page it is read with", Loses(ChangedEncoding), Cases(&["Shapefile: text in a code page it doesn't name"])),
     ("Shapefile", "field names that aren't valid in that code page", Loses(ChangedEncoding), Gdal(&["Shapefile: a field name that isn't valid in its code page"])),
     ("Shapefile", "a .cpg or code page RustGIS doesn't read", Loses(AssumedEncoding), Gdal(&["Shapefile: a .cpg RustGIS doesn't read"])),
@@ -151,9 +152,9 @@ const SOURCES: &[(&str, (&str, &str), &[&str])] = &[
     ("Shapefile", data_src!("source/shp/index.rs"), &[]),
     ("Shapefile", data_src!("dbf.rs"), &[]),
     ("Shapefile", data_src!("io.rs"), &["read_shapefile_readers_with_encoding", "shapefile_crs", "kept_unplaced_note", "nonfinite_note"]),
-    ("Shapefile", data_src!("lib.rs"), &["drop_zm"]),
-    ("Shapefile", data_src!("source/mod.rs"), &["drop_zm", "unread_dates_note", "null_text_note", "not_utf8_note"]),
+    ("Shapefile", data_src!("source/mod.rs"), &["unread_dates_note", "null_text_note", "not_utf8_note"]),
     ("Shapefile", data_src!("sidecar.rs"), &["duplicates_read_note", "record_order_note"]),
+    ("Shapefile", data_src!("loss.rs"), &["count_infinite_zm"]),
     ("FileGDB", data_src!("filegdb.rs"), &[]),
     ("FileGDB", data_src!("lib.rs"), &["drop_zm"]),
     ("FileGDB", data_src!("source/mod.rs"), &["columns_note", "unread_dates_note", "rounded_note"]),
@@ -174,11 +175,29 @@ const SOURCES: &[(&str, (&str, &str), &[&str])] = &[
 
 /// The values a case of a row that keeps something must read back.
 const KEPT: &[(&str, fn() -> rustgis_engine::data::Dataset)] = &[
+    ("Shapefile: a point height", || shapefile_row(&[(1.0, 2.0)], Some(&[3.0]), None)),
+    ("Shapefile: a point measure", || shapefile_row(&[(1.0, 2.0)], None, Some(&[7.0]))),
+    ("Shapefile: line heights without measures", || shapefile_row(&[(1.0, 2.0), (3.0, 4.0)], Some(&[5.0, 9.0]), None)),
+    ("Shapefile: line heights and measures", || shapefile_row(&[(1.0, 2.0), (3.0, 4.0)], Some(&[5.0, 9.0]), Some(&[7.0, 11.0]))),
     ("GeoPackage: a height", raised),
     ("GeoPackage: a row without geometry", || rows(true)),
     ("GeoParquet: a height", raised),
     ("GeoParquet: a row without geometry", || rows(true)),
 ];
+
+/// The one row of a Shapefile case: a point, or a line of two, its heights and measures, and its `ID`.
+fn shapefile_row(at: &[(f64, f64)], z: Option<&[f64]>, m: Option<&[f64]>) -> rustgis_engine::data::Dataset {
+    use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Shape, Value, Zm, ZmDrops};
+    let (kind, geometry) = match at {
+        [(x, y)] => (GeometryType::Point, Geometry::Point(Coord::new(*x, *y))),
+        _ => (GeometryType::Polyline, Geometry::Line(vec![at.iter().map(|(x, y)| Coord::new(*x, *y)).collect()])),
+    };
+    let mut ds = Dataset::new("a", kind, vec![Field::new("ID", FieldType::Integer)]);
+    ds.push(Some(geometry.clone()), vec![Value::Int(1)]);
+    let zm = Zm::new(z.map(<[f64]>::to_vec), m.map(<[f64]>::to_vec)).unwrap();
+    ds.features.set_shape(0, Some(Shape::with_zm(geometry, zm).unwrap()), &mut ZmDrops::default());
+    ds
+}
 
 /// A file's code without its test modules written in it (`#[cfg(test)] mod … {` to the `}` that
 /// closes it).

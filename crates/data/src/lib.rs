@@ -1907,6 +1907,9 @@ pub enum ZmHeld {
     HeightsOrNan,
     /// Both, so nothing is left out; or what is left out is counted elsewhere.
     Both,
+    /// Both, with no place for the vertical system of the heights beside the horizontal one: a
+    /// Shapefile's, whose `.prj` names one system.
+    BothInOneSystem,
 }
 
 impl ZmHeld {
@@ -1917,6 +1920,7 @@ impl ZmHeld {
             "parquet" | "geoparquet" => ZmHeld::HeightsOrNan,
             "geojson" | "json" => ZmHeld::Heights,
             "gpkg" | "fgb" => ZmHeld::Both,
+            "shp" | "zip" => ZmHeld::BothInOneSystem,
             _ => ZmHeld::Neither,
         }
     }
@@ -1933,7 +1937,7 @@ impl ZmHeld {
         match self {
             ZmHeld::Neither => any(zm.z()) || any(zm.m()),
             ZmHeld::Heights | ZmHeld::HeightsOrNan => any(zm.m()),
-            ZmHeld::Both => false,
+            ZmHeld::Both | ZmHeld::BothInOneSystem => false,
         }
     }
 
@@ -2018,6 +2022,7 @@ pub fn vertical_left_out_of(layer: &Dataset, n: usize, target: &str, crs: raster
         ZmHeld::Neither => None,
         ZmHeld::Heights => vertical_lost(layer, n, target, crs, VerticalPlace::Wgs84),
         ZmHeld::HeightsOrNan | ZmHeld::Both => vertical_lost(layer, n, target, crs, VerticalPlace::Beside),
+        ZmHeld::BothInOneSystem => vertical_lost(layer, n, target, crs, VerticalPlace::Code),
     }
 }
 
@@ -2111,7 +2116,7 @@ pub fn zm_left_out_of(whose: &str, n: usize, target: &str, held: ZmHeld) -> Opti
     }
     let (what, holds) = match held {
         ZmHeld::Heights | ZmHeld::HeightsOrNan => ("M values (measures)", "x, y and heights only"),
-        ZmHeld::Neither | ZmHeld::Both => ("Z or M values (heights or measures)", "x and y only"),
+        ZmHeld::Neither | ZmHeld::Both | ZmHeld::BothInOneSystem => ("Z or M values (heights or measures)", "x and y only"),
     };
     let text = format!("{target}: {n} feature(s) of {whose} have {what}, which are left out: it holds {holds}");
     Some(loss::Note::loss(loss::LossCode::DroppedZm, text))

@@ -109,7 +109,7 @@ fn an_export_counts_the_heights_and_measures_it_leaves_out() {
     let notes = |layers: &[&Dataset], format: &str| {
         crate::export_notes_holding(layers.iter().map(|ds| (*ds, ds.extent())), "out", Crs::LonLat, ZmHeld::of(format))
     };
-    for format in ["shp", "csv", "kml", "gpx", "wkt"] {
+    for format in ["csv", "kml", "gpx", "wkt"] {
         let said = notes(&[&mixed], format);
         assert_eq!(said.len(), 1, "{format}: {said:?}");
         assert_eq!(said[0].loss, Some(LossCode::DroppedZm));
@@ -125,8 +125,8 @@ fn an_export_counts_the_heights_and_measures_it_leaves_out() {
         crate::zm_left_out_note([&mixed, &heights, &flat], "out", ZmHeld::Neither).unwrap().text,
         "out: 3 feature(s) of 2 layers (wells, spots) have Z or M values (heights or measures), which are left out: it holds x and y only"
     );
-    // A GeoPackage and a FlatGeobuf hold both.
-    for format in ["gpkg", "fgb"] {
+    // A GeoPackage, a FlatGeobuf and a Shapefile, zipped or not, hold both.
+    for format in ["gpkg", "fgb", "shp", "zip"] {
         assert!(notes(&[&mixed, &heights], format).is_empty(), "{format}");
     }
     // GeoJSON holds the heights, under either extension, and so does GeoParquet 1.1: only measures
@@ -240,6 +240,9 @@ fn an_export_says_the_vertical_system_it_leaves_out() {
         (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Both, 0),
         (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::HeightsOrNan, 0),
         (of(Some(0.0), nap.clone()), Crs::from_epsg(28992).unwrap(), ZmHeld::Both, 0),
+        // A Shapefile's `.prj` names one system.
+        (of(Some(0.0), nap.clone()), Crs::from_epsg(28992).unwrap(), ZmHeld::of("shp"), 1),
+        (of(Some(0.0), nap.clone()), rd_nap, ZmHeld::of("shp"), 0),
         // A local system has no place on the Earth for one.
         (of(Some(0.0), nap.clone()), Crs::Engineering, ZmHeld::Both, 1),
         (of(Some(0.0), nap.clone()), Crs::LonLat, ZmHeld::Heights, 1),

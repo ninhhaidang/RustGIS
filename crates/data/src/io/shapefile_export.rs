@@ -16,12 +16,13 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use super::shapefile_encode::{
-    DBF_COUNT_AT, DBF_EOF, DbfLayout, RowLosses, ShpBox, dbf_count, dbf_header, encode_dbf_record, encode_shape, number_record,
+    DBF_COUNT_AT, DBF_EOF, DbfLayout, HasZm, RowLosses, ShpBox, dbf_count, dbf_header, encode_dbf_record, encode_shape, number_record,
     shape_type_code, shp_header, words,
 };
 use super::{
     PathWritten, Placing, SHAPEFILE_HEADER, SHX_RECORD, Spec, TextLosses, check_shapes_written, column_spec, dbf_decimals, dbf_loss_notes,
-    dbf_names, open_staged_with, save_shapefile, shape_loss_notes, shapefile_keeps, shapefile_prj, stage_at, sync_staged,
+    dbf_names, heightless_note, open_staged_with, save_shapefile, shape_loss_notes, shapefile_keeps, shapefile_prj, stage_at, sync_staged,
+    too_low_note,
 };
 use crate::raster::Crs;
 use crate::raster::crs::grid_generation;
@@ -67,17 +68,22 @@ struct Sizing {
     widths: Vec<usize>,
     maxima: Vec<f64>,
     multipoints: bool,
+    /// Whether any row written has heights, or measures.
+    has: HasZm,
 }
 
 impl Sizing {
     fn new(fields: &[Field]) -> Self {
-        Self { rows: 0, widths: vec![0; fields.len()], maxima: vec![0.; fields.len()], multipoints: false }
+        Self { rows: 0, widths: vec![0; fields.len()], maxima: vec![0.; fields.len()], multipoints: false, has: HasZm::default() }
     }
 
     /// Counts `row`, whose geometry as written is `geometry`.
     fn count(&mut self, row: RowRef<'_>, geometry: Option<&Geometry>, measured: &Measured, written: bool) {
         self.rows += 1;
         self.multipoints |= matches!(geometry, Some(Geometry::MultiPoint(_)));
+        if written {
+            self.has = self.has.and(row.zm());
+        }
         // Match the resident writer: text widths see every row, decimal places only written ones.
         for &k in &measured.text {
             let length = match row.value(k) {
@@ -100,6 +106,7 @@ impl Sizing {
     fn add(&mut self, other: &Self) {
         self.rows += other.rows;
         self.multipoints |= other.multipoints;
+        self.has = HasZm { z: self.has.z || other.has.z, m: self.has.m || other.has.m };
         self.widths.iter_mut().zip(&other.widths).for_each(|(to, from)| *to = (*to).max(*from));
         self.maxima.iter_mut().zip(&other.maxima).for_each(|(to, from)| *to = to.max(*from));
     }
@@ -116,7 +123,10 @@ impl Sizing {
                     crate::progress::check()?;
                 }
                 let geometry = row.geometry();
-                sizing.count(row, geometry, &measured, !measured.doubles.is_empty() && shapefile_keeps(geometry, gt));
+                // Only a double's size and whether there are heights or measures depend on whether the
+                // row is written.
+                let matters = !measured.doubles.is_empty() || row.zm().is_some();
+                sizing.count(row, geometry, &measured, matters && shapefile_keeps(geometry, gt));
             }
             Ok(sizing)
         })? {
@@ -126,9 +136,11 @@ impl Sizing {
     }
 
     /// Whether `other` gives the `.dbf` the same columns and the `.shp` the same shape type, which
-    /// multipoints change only in a point layer.
+    /// heights and measures change, and multipoints only in a point layer.
     fn same_layout(&self, other: &Self, (fields, gt): (&[Field], GeometryType)) -> bool {
-        self.columns(fields) == other.columns(fields) && (gt != GeometryType::Point || self.multipoints == other.multipoints)
+        self.columns(fields) == other.columns(fields)
+            && self.has == other.has
+            && (gt != GeometryType::Point || self.multipoints == other.multipoints)
     }
 
     fn columns(&self, fields: &[Field]) -> Vec<Spec> {
@@ -157,6 +169,10 @@ struct Piece {
     placed: crate::Extent,
     vertices: usize,
     parts: usize,
+    /// Features written with a vertex that has no height, in a file with heights.
+    heightless: usize,
+    /// Features written without a height or measure too low for the format.
+    too_low: usize,
     losses: RowLosses,
     sized: Sizing,
 }
@@ -166,6 +182,7 @@ struct Plan<'a> {
     fields: &'a [Field],
     gt: GeometryType,
     multi_points: bool,
+    has: HasZm,
     /// Measures the rows again, for a source that could have changed since they were measured.
     measured: Option<Measured>,
     layout: DbfLayout,
@@ -187,7 +204,7 @@ impl Plan<'_> {
             let start = piece.shp.len();
             let (geometry, unplaced) = self.placing.place(row.id(), row.geometry(), &mut piece.placed)?;
             piece.unplaced += usize::from(unplaced);
-            let shape = encode_shape(&mut piece.shp, geometry.as_deref(), self.gt, self.multi_points)?;
+            let shape = encode_shape(&mut piece.shp, (geometry.as_deref(), row.zm()), self.gt, self.multi_points, self.has)?;
             if let Some(measured) = &self.measured {
                 piece.sized.count(row, geometry.as_deref(), measured, shape.is_some());
             }
@@ -199,6 +216,8 @@ impl Plan<'_> {
             piece.bounds.add_box(shape.bounds);
             piece.vertices += shape.vertices;
             piece.parts += shape.parts;
+            piece.heightless += usize::from(shape.unheld.height);
+            piece.too_low += usize::from(shape.unheld.too_low);
             if dbf {
                 encode_dbf_record(&mut piece.dbf, row, &self.layout, None, Some(&mut piece.losses))?;
             }
@@ -208,7 +227,9 @@ impl Plan<'_> {
 
     /// What a row's records take, about.
     fn bytes(&self, row: RowRef<'_>) -> usize {
-        row.geometry().map_or(0, geometry_bytes).saturating_add(self.layout.record).saturating_add(64)
+        // A height and a measure take the room x and y do.
+        let times = if self.has == HasZm::default() { 1 } else { 2 };
+        row.geometry().map_or(0, geometry_bytes).saturating_mul(times).saturating_add(self.layout.record).saturating_add(64)
     }
 }
 
@@ -305,6 +326,8 @@ impl<'a, 'w, W: Write + ?Sized> Parts<'a, 'w, W> {
             all.placed = all.placed.union(&piece.placed);
             all.vertices += piece.vertices;
             all.parts += piece.parts;
+            all.heightless += piece.heightless;
+            all.too_low += piece.too_low;
             all.losses.add(&piece.losses);
             all.sized.add(&piece.sized);
         }
@@ -329,7 +352,7 @@ impl Measure {
         words(shp_bytes)?;
         words(shx_bytes)?;
         dbf_count(records)?;
-        Ok(Self { shape_type: shape_type_code(plan.gt, plan.multi_points), shp_bytes, shx_bytes, records, bounds })
+        Ok(Self { shape_type: shape_type_code(plan.gt, plan.multi_points, plan.has), shp_bytes, shx_bytes, records, bounds })
     }
 
     fn shp_header(&self) -> Result<[u8; SHAPEFILE_HEADER]> {
@@ -357,6 +380,8 @@ fn new_piece(fields: &[Field]) -> Piece {
         placed: crate::Extent::EMPTY,
         vertices: 0,
         parts: 0,
+        heightless: 0,
+        too_low: 0,
         losses: RowLosses::new(fields),
         sized: Sizing::new(fields),
     }
@@ -412,7 +437,7 @@ fn write_parts(
     let header = dbf_header(&dbf_names(fields), &columns, None)?;
     let layout = DbfLayout::new(fields, &columns);
     let measured = (target.changing || target.resized).then(|| Measured::new(fields));
-    let plan = Plan { fields, gt, multi_points: sized.multipoints, measured, layout, placing };
+    let plan = Plan { fields, gt, multi_points: sized.multipoints, has: sized.has, measured, layout, placing };
     let mut counted = new_piece(fields);
     let mut resized = None;
     let written = save_shapefile(target.path, target.crs, fields, target.leaving_out, target.compare, |files| {
@@ -536,6 +561,8 @@ pub(crate) fn write_chunks(
     let target = path.to_string_lossy();
     written.notes.extend(dbf_loss_notes(&ds.fields, &counted.losses.dbf, &target));
     written.notes.extend(shape_loss_notes(gt, counted.vertices, counted.parts, &target));
+    written.notes.extend(heightless_note(counted.heightless, &target));
+    written.notes.extend(too_low_note(counted.too_low, &target));
     let text = TextLosses { layers: vec![counted.losses.text], ends_only: true, unread: 0, vertices: 0 };
     written.notes.extend(text.notes(&ds.fields, &target));
     Ok(written)
@@ -555,7 +582,11 @@ pub(crate) fn write_dataset(
     let (mut written, counted) = write_dataset_counted(ds, path, crs, leaving_out, compare, placing)?;
     placing.counted(counted.unplaced, counted.placed);
     if leaving_out {
-        written.notes.splice(..0, dbf_loss_notes(&ds.fields, &counted.losses.dbf, &path.to_string_lossy()));
+        let target = path.to_string_lossy();
+        let mut notes = dbf_loss_notes(&ds.fields, &counted.losses.dbf, &target);
+        notes.extend(heightless_note(counted.heightless, &target));
+        notes.extend(too_low_note(counted.too_low, &target));
+        written.notes.splice(..0, notes);
     }
     Ok(written)
 }
@@ -609,7 +640,14 @@ pub(crate) fn write_zipped(
         // Owner-only while written, as encoding the parts takes a while.
         super::write_atomic_private_while_written_with(path, |out| crate::zip::write_streamed(entries, out))
     })?;
-    let notes = loss_target.map(|target| dbf_loss_notes(&ds.fields, &counted.losses.dbf, target)).unwrap_or_default();
+    let notes = loss_target
+        .map(|target| {
+            let mut notes = dbf_loss_notes(&ds.fields, &counted.losses.dbf, target);
+            notes.extend(heightless_note(counted.heightless, target));
+            notes.extend(too_low_note(counted.too_low, target));
+            notes
+        })
+        .unwrap_or_default();
     Ok((left_out, notes))
 }
 
@@ -667,7 +705,8 @@ fn zipped_parts(ds: &Dataset, crs: Crs, base: &str, zip: &mut dyn FnMut(Entries<
     let columns = sized.columns(fields);
     let mut header = dbf_header(&dbf_names(fields), &columns, None)?;
     let layout = DbfLayout::new(fields, &columns);
-    let plan = Plan { fields, gt: ds.geometry_type, multi_points: sized.multipoints, measured: None, layout, placing: &held };
+    let plan =
+        Plan { fields, gt: ds.geometry_type, multi_points: sized.multipoints, has: sized.has, measured: None, layout, placing: &held };
     // A Shapefile too large for the format, or of nothing to draw, is refused before it is written.
     let mut measuring = Parts::<dyn Write>::new(&plan, threads, [None, None, None]);
     measuring.write(n, rows, &crate::progress::step)?;

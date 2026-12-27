@@ -987,26 +987,28 @@ takes the first name no field has: `x`, then `easting`, then `x_1`, `x_2` and so
 `northing`, then `y_1` and so on. A notice says which system it is, since a CSV file can't; give
 the same system when adding the file back.
 
-GeoJSON and TopoJSON keep the heights of their vertices: the third number of a position
-is its height, 0 is a height, and a vertex without one has none. A number past the third has no
-meaning there, so it is dropped, with a notice. A GeoPackage, a FlatGeobuf, a GeoParquet and a
-PostGIS table keep heights and measures, read whole or in place, and Save Edits writes them back to a
-GeoPackage or PostGIS table with a place for them. Every other format is read in x and y only. When such a source has Z or M values
-(heights or measures), adding
-it says they were dropped, and exporting or converting the layer (or exporting a standalone table that
-holds geometry), or sharing it as a web map, web layer or OGC API Features, says what's written
-lacks them. A project keeps the heights and measures its features have, and GeoJSON written
-from it (an export, copied text, a web layer, OGC API Features, a tool or plugin given its
-features) has each vertex's height as the third number of its position; a vertex without one has
-two (GDAL, and programs that read through it, take such a vertex in a line or polygon with other
-heights as at 0, which an export says). GeoPackage, FlatGeobuf, GeoParquet 2.0 and PostGIS hold both, and a vertex without a value
-is NaN there. GeoJSON and GeoParquet 1.1, which exports write unless 2.0 is asked for, have no place
-for measures, and the other formats are written in x and y: the export says how many features had
-values it left out.
-Shapefile, SQL Server, File Geodatabase, GeoJSON, KML
-(altitudes other than 0), GML and CSV WKT columns are checked; sources read through GDAL or DuckDB
-aren't yet. GPX elevations and LiDAR heights are kept as fields, and a File
-Geodatabase multipatch's heights as `z_min` and `z_max`.
+GeoJSON and TopoJSON keep the heights of their vertices: the third number of a position is its
+height, 0 is a height, and a vertex without one has none. A number past the third has no meaning
+there, so it is dropped, with a notice. A GeoPackage, a Shapefile, a FlatGeobuf, a GeoParquet and a
+PostGIS table keep heights and measures, read whole or in place, and Save Edits writes them back to
+a GeoPackage or PostGIS table with a place for them. Every other format is read in x and y only.
+When such a source has Z or M values (heights or measures), adding it says they were dropped, and
+exporting or converting the layer (or exporting a standalone table that holds geometry), or sharing
+it as a web map, web layer or OGC API Features, says what's written lacks them. A project keeps the
+heights and measures its features have, and GeoJSON written from it (an export, copied text, a web
+layer, OGC API Features, a tool or plugin given its features) has each vertex's height as the third
+number of its position; a vertex without one has two (GDAL, and programs that read through it, take
+such a vertex in a line or polygon with other heights as at 0, which an export says). GeoPackage,
+Shapefile, FlatGeobuf, GeoParquet 2.0 and PostGIS hold both, and a vertex without a value is NaN there. In a Shapefile
+every shape has heights when one does, and the format has a value for a missing measure but none for
+a missing height: an export with such a vertex writes NaN, never 0, and says how many features have
+one, as some programs may not take it. GDAL, and programs that read through it, take a Shapefile's
+measures only when its first shape has one, unless opened with `ADJUST_GEOM_TYPE=ALL_SHAPES`.
+GeoJSON and GeoParquet 1.1, which exports write unless 2.0 is asked for, have no place for measures,
+and the other formats are written in x and y: the export says how many features had values it left
+out. SQL Server, File Geodatabase, GeoJSON, KML (altitudes other than 0), GML and CSV WKT columns
+are checked; sources read through GDAL or DuckDB aren't yet. GPX elevations and LiDAR heights are
+kept as fields, and a File Geodatabase multipatch's heights as `z_min` and `z_max`.
 
 An ArcGIS layer keeps the heights and measures its service gives, added whole or read by view.
 

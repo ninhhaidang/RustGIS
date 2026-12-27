@@ -38,7 +38,7 @@ metadata declares version `1.0.0`, primary column `geometry`, encoding `WKB` and
 geometry type `Point` or `Point Z`. CRS is omitted, meaning the format's default
 OGC:CRS84. This is not a fixture for an unknown CRS or for CRS fallback behavior.
 
-The independently encoded [Shapefile pairs](SHAPEFILE.md) cover point and line Z/M loss.
+The independently encoded [Shapefile pairs](SHAPEFILE.md) cover point and line Z/M.
 
 ## XLSX
 

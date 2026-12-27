@@ -143,10 +143,15 @@ fn zipped_shapefile_inner(
     let (parts, left_out, _) = shapefile_parts_within(ds, crs, None, limit, losses.as_mut())?;
     let base = zipped_base(&ds.name);
     let entries: Vec<_> = parts.into_iter().map(|(ext, bytes)| (format!("{base}.{ext}"), bytes)).collect();
-    // Emit only `dbf_loss_notes` here (matching `shapefile_export::write_dataset`); `TextLosses`
-    // for `.zip` and `.shp` are emitted once by `export_losses_notes_in` in the caller.
+    // Emit only `dbf_loss_notes` and Z/M notes here (matching `shapefile_export::write_dataset`);
+    // `TextLosses` for `.zip` and `.shp` are emitted once by `export_losses_notes_in` in the caller.
     let notes = match (loss_target, losses) {
-        (Some(target), Some(losses)) => super::dbf_loss_notes(&ds.fields, &losses.dbf, target),
+        (Some(target), Some(losses)) => {
+            let mut notes = super::dbf_loss_notes(&ds.fields, &losses.dbf, target);
+            notes.extend(super::heightless_note(losses.heightless, target));
+            notes.extend(super::too_low_note(losses.too_low, target));
+            notes
+        }
         _ => Vec::new(),
     };
     Ok((crate::zip::write_within(&entries, limit)?, left_out, notes))
@@ -210,6 +215,8 @@ pub(crate) fn shapefile(input: PathInput<'_, '_>) -> Result<PathWritten> {
             let target = path.to_string_lossy();
             // Match `shapefile_export::write_dataset`: `TextLosses` come from `export_losses_notes_in`.
             written.notes.extend(super::dbf_loss_notes(&ds.fields, &losses.dbf, &target));
+            written.notes.extend(super::heightless_note(losses.heightless, &target));
+            written.notes.extend(super::too_low_note(losses.too_low, &target));
         }
         Ok(written)
     }

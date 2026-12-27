@@ -76,6 +76,13 @@ const RECIPES: &[Recipe] = &[
         lossy.splice(112..120, f64::NAN.to_le_bytes());
         Ok(Files("a.shp", shp, lossy, [beside.clone(), beside]))
     }),
+    ("Shapefile: an infinite height", DroppedZm, "infinite Z or M values", |dir| {
+        let (shp, beside) = shapefile(dir, "clean", "id,WKT\n1,\"POINT Z(1 2 3)\"\n", &[])?;
+        // The point's height, after its x and y.
+        let mut lossy = shp.clone();
+        lossy.splice(128..136, f64::INFINITY.to_le_bytes());
+        Ok(Files("a.shp", shp, lossy, [beside.clone(), beside]))
+    }),
     ("Shapefile: projected coordinates without a .prj", AssumedCrs, "not longitude/latitude", |dir| {
         let (shp, clean) = shapefile(dir, "clean", "id,WKT\n1,\"POINT(500000 4649776)\"\n", &[UTM])?;
         let lossy = clean.iter().filter(|(name, _)| *name != "a.prj").cloned().collect();

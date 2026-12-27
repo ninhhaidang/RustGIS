@@ -24,7 +24,7 @@ pub use cache::{use_temporary_index_dir, with_index_dir};
 pub use unpack::{UNPACK_ABOVE, cleanup_abandoned};
 
 use super::{Batch, FeatureSource, Reproject, Request, SourceInfo, clamp_limit};
-use crate::{DataError, Feature, Field, FieldType, Geometry, GeometryType, Result, Value};
+use crate::{DataError, Feature, Field, FieldType, Geometry, GeometryType, Result, Shape, Value};
 use rustgis_geom::{Coord, Extent};
 
 fn bad(msg: impl std::fmt::Display) -> DataError {
@@ -417,7 +417,7 @@ impl ShpSource {
         let (names, not_utf8) = read_names(&dbf, table.columns.len(), &encoding)?;
         notes.extend(crate::dbf::not_utf8_names_note(&not_utf8, encoding.name()));
         let fields = table.columns.iter().zip(names).map(|(c, n)| Field::new(n, c.out)).collect();
-        let mut info = SourceInfo {
+        let info = SourceInfo {
             name: name.to_string(),
             format: "Shapefile",
             geometry_type,
@@ -430,12 +430,8 @@ impl ShpSource {
             indexed: index.indexed(),
             notes,
             zm_dropped: false,
-            crs_block: None,
+            crs_block: reproject.vertical(),
         };
-        // PointZ … MultiPointM: the header's type says every shape carries Z or M values.
-        if matches!(shape_type, 11 | 13 | 15 | 18 | 21 | 23 | 25 | 28) {
-            info.drop_zm(Some(index.count));
-        }
         // Points too: each record's own type is read, whatever the header says.
         let boxes = AtomicU8::new(BOXES_UNKNOWN);
         let guard = crate::open_guard::Kept::now();
@@ -556,6 +552,7 @@ impl ShpSource {
         let mut row = vec![0u8; self.table.row_len];
         let counter_bytes = |n: usize| block(n.saturating_mul(size_of::<usize>()));
         let (mut skipped, mut unread_dates, mut null_text, mut boxed_off, mut not_utf8) = (0, Vec::new(), Vec::new(), 0u64, Vec::new());
+        let mut infinite_zm = 0u64;
         let mut nonfinite = Vec::new();
         let mut deleted = 0usize;
         // Shapes whose coordinates aren't numbers given without geometry, and of them those under
@@ -600,6 +597,7 @@ impl ShpSource {
                 }
                 Ok(())
             };
+            let mut has_infinite_zm = false;
             let geometry = match parse_shape_checked(&buf, check_workspace.is_some().then_some(&shape))? {
                 // A coordinate that isn't a number (NaN or infinite) has no place: the record keeps
                 // its attributes without its geometry, as a whole read keeps it (#1985, #2032
@@ -607,6 +605,11 @@ impl ShpSource {
                 // a stored box the index takes ([`index::usable`]) is said with it, as the index
                 // framed it by that box; a backwards one it can't frame, and counts as unboxed.
                 Ok(Some(g)) if !g.is_finite() => {
+                    let Ok(inf) = record_infinite_zm(&buf) else {
+                        skipped += 1;
+                        return Ok(());
+                    };
+                    has_infinite_zm = inf;
                     no_number = Some(index::usable(record_box(&buf, u64::from(place.len))));
                     None
                 }
@@ -636,7 +639,28 @@ impl ShpSource {
                 boxed_off += u64::from(no_number == Some(true));
                 return Ok(());
             }
-            let geometry = geometry.map(|p| p.geometry);
+            // Its places are kept in the file's order, so each vertex keeps its height and measure.
+            if check_workspace.is_some()
+                && let Some(p) = &geometry
+            {
+                shape(
+                    crate::columns::CellBytes::heap_bytes(&p.geometry, &crate::memory::allocation_block)
+                        .saturating_add(values_workspace(&buf)),
+                )?;
+            }
+            let geometry = match geometry {
+                Some(p) => match with_values(p.geometry, &buf)? {
+                    Ok((shape, inf)) => {
+                        has_infinite_zm = inf;
+                        Some(shape)
+                    }
+                    Err(()) => {
+                        skipped += 1;
+                        return Ok(());
+                    }
+                },
+                None => None,
+            };
             let attrs = if u64::from(i) < self.table.rows {
                 let at = self.table.header_len + u64::from(i) * self.table.row_len as u64;
                 if dbf.read_at(at, &mut row).is_err() {
@@ -652,6 +676,7 @@ impl ShpSource {
             } else {
                 vec![Value::Null; self.table.values_width(fields)]
             };
+            infinite_zm += u64::from(has_infinite_zm);
             kept_no_number += usize::from(no_number.is_some());
             kept_boxed += usize::from(no_number == Some(true));
             // For a whole materialization these buffers are live during column growth.
@@ -665,7 +690,7 @@ impl ShpSource {
             } else {
                 0
             };
-            visit(Feature::new(u64::from(i) + 1, geometry, attrs), reader_bytes)
+            visit(Feature::with_shape(u64::from(i) + 1, geometry, attrs), reader_bytes)
         };
         let (matched, complete) = match numbered {
             Some(numbers) => self.index.visit_numbered(numbers, &mut each)?,
@@ -682,8 +707,9 @@ impl ShpSource {
                 unread_dates,
                 rounded_dates: Vec::new(),
                 null_text,
-                notes: boxed_off_note(boxed_off, !complete, late)
+                notes: infinite_zm_note(infinite_zm)
                     .into_iter()
+                    .chain(boxed_off_note(boxed_off, !complete, late))
                     .chain(kept_no_number_note(kept_no_number, kept_boxed, !complete))
                     .chain(deleted_note(deleted, !complete).map(crate::loss::Note::from))
                     .chain(nonfinite_note(&self.info.fields, &nonfinite, !complete))
@@ -747,6 +773,7 @@ impl FeatureSource for ShpSource {
         let mut row = vec![0u8; self.table.row_len];
         let mut features = Vec::new();
         let (mut skipped, mut unread_dates, mut null_text, mut boxed_off, mut not_utf8) = (0, Vec::new(), Vec::new(), 0u64, Vec::new());
+        let mut infinite_zm = 0u64;
         let mut nonfinite = Vec::new();
         let mut deleted = 0usize;
         // Shapes whose coordinates aren't numbers given without geometry, and of them those under
@@ -775,6 +802,7 @@ impl FeatureSource for ShpSource {
                 skipped += 1;
                 return Ok(());
             }
+            let mut has_infinite_zm = false;
             let geometry = match parse_shape(&buf) {
                 // A coordinate that isn't a number (NaN or infinite) has no place: the record keeps
                 // its attributes without its geometry, as a whole read keeps it (#1985, #2032
@@ -782,6 +810,11 @@ impl FeatureSource for ShpSource {
                 // a stored box the index takes ([`index::usable`]) is said with it, as the index
                 // framed it by that box; a backwards one it can't frame, and counts as unboxed.
                 Ok(Some(g)) if !g.is_finite() => {
+                    let Ok(inf) = record_infinite_zm(&buf) else {
+                        skipped += 1;
+                        return Ok(());
+                    };
+                    has_infinite_zm = inf;
                     no_number = Some(index::usable(record_box(&buf, u64::from(place.len))));
                     None
                 }
@@ -804,7 +837,20 @@ impl FeatureSource for ShpSource {
                 boxed_off += u64::from(no_number == Some(true));
                 return Ok(());
             }
-            let geometry = geometry.map(|p| p.geometry);
+            // Its places are kept in the file's order, so each vertex keeps its height and measure.
+            let geometry = match geometry {
+                Some(p) => match with_values(p.geometry, &buf)? {
+                    Ok((shape, inf)) => {
+                        has_infinite_zm = inf;
+                        Some(shape)
+                    }
+                    Err(()) => {
+                        skipped += 1;
+                        return Ok(());
+                    }
+                },
+                None => None,
+            };
             let attrs = if u64::from(i) < self.table.rows {
                 let at = self.table.header_len + u64::from(i) * self.table.row_len as u64;
                 if dbf.read_at(at, &mut row).is_err() {
@@ -826,7 +872,8 @@ impl FeatureSource for ShpSource {
                 }
                 vec![Value::Null; self.table.columns.len()]
             };
-            let f = Feature::new(u64::from(i) + 1, geometry, attrs);
+            infinite_zm += u64::from(has_infinite_zm);
+            let f = Feature::with_shape(u64::from(i) + 1, geometry, attrs);
             // A late read is one by area, which gives no feature without geometry.
             if late {
                 sample.keep(f)
@@ -856,8 +903,9 @@ impl FeatureSource for ShpSource {
             null_text,
             // A sampled read visits only some of the matches, so its count is of those; a late one
             // visits the whole layer, so its count is of the layer.
-            notes: boxed_off_note(boxed_off, !late && !complete, late)
+            notes: infinite_zm_note(infinite_zm)
                 .into_iter()
+                .chain(boxed_off_note(boxed_off, !late && !complete, late))
                 .chain(kept_no_number_note(kept_no_number, kept_boxed, !late && !complete))
                 .chain(deleted_note(deleted, !late && !complete).map(crate::loss::Note::from))
                 // The values a late read decodes are of the records its sample keeps (geometry checks
@@ -1017,6 +1065,13 @@ fn boxed_off_note(n: u64, sampled: bool, late: bool) -> Vec<crate::loss::Note> {
             "{what} have a coordinate that isn't a number under a bounding box that is one: they have no geometry, so the read leaves them out, but the layer's extent and its index still take in their stored boxes"
         ),
     )]
+}
+
+/// Says that `n` shapes read had an infinite height or measure ([`crate::loss::Notes::count_infinite_zm`]).
+fn infinite_zm_note(n: u64) -> crate::loss::Notes {
+    let mut notes = crate::loss::Notes::new();
+    notes.count_infinite_zm(n);
+    notes
 }
 
 /// Says how many shapes with a coordinate that isn't a number a read gave without geometry,
@@ -1199,9 +1254,90 @@ fn f32_up(v: f64) -> f32 {
 const MAX_PARTS: usize = 1 << 24;
 
 /// A record's shape: `Ok(None)` for a null shape, `Err` for one that doesn't parse or isn't
-/// supported (a multipatch). Z and M values are dropped (opening notes it, from the header).
+/// supported (a multipatch). Its heights and measures are [`with_values`]'s.
 fn parse_shape(c: &[u8]) -> std::result::Result<Option<Geometry>, ()> {
     parse_shape_checked(c, None).map_err(|_| ())?
+}
+
+/// Where a record holds the heights and measures of its shape's `n` vertices, in their order.
+struct ValuesAt {
+    n: usize,
+    z: Option<usize>,
+    m: Option<usize>,
+}
+
+/// Where record `c`, whose shape [`parse_shape`] reads, holds its vertices' heights and measures:
+/// `None` for a type of x and y alone, `Err` for a record too short for the heights its type says
+/// it has. Measures are optional, except a point's of a type without heights.
+fn values_at(c: &[u8]) -> std::result::Result<Option<ValuesAt>, ()> {
+    let count = |at| le_i32(c, at).and_then(|n| usize::try_from(n).ok()).filter(|&n| n <= MAX_PARTS).ok_or(());
+    let room = |at: usize| (at + 8 <= c.len()).then_some(at);
+    let kind = le_i32(c, 0);
+    let tall = matches!(kind, Some(11 | 13 | 15 | 18));
+    // The end of the x and y, the vertices they are of, and how many of those come before the first part.
+    let (at, points, before) = match kind {
+        Some(11) => return Ok(Some(ValuesAt { n: 1, z: Some(room(20).ok_or(())?), m: room(28) })),
+        Some(21) => return Ok(Some(ValuesAt { n: 1, z: None, m: Some(room(20).ok_or(())?) })),
+        Some(18 | 28) => {
+            let points = count(36)?;
+            (40 + points * 16, points, 0)
+        }
+        Some(13 | 15 | 23 | 25) => {
+            let (parts, points) = (count(36)?, count(40)?);
+            let before = if parts == 0 { points } else { count(44)? };
+            (44 + parts * 4 + points * 16, points, before)
+        }
+        _ => return Ok(None),
+    };
+    // Each list comes after its range.
+    let list = |at: usize| (at + 16 + points * 8 <= c.len()).then_some(at + 16 + before * 8);
+    let n = points.checked_sub(before).ok_or(())?;
+    if !tall {
+        return Ok(Some(ValuesAt { n, z: None, m: list(at) }));
+    }
+    Ok(Some(ValuesAt { n, z: Some(list(at).ok_or(())?), m: list(at + 16 + points * 8) }))
+}
+
+/// Validates record `c`'s Z/M length (`Err(())` if truncated) and reports whether any height or
+/// measure in it is infinite, without allocating.
+fn record_infinite_zm(c: &[u8]) -> std::result::Result<bool, ()> {
+    let Some(ValuesAt { n, z, m }) = values_at(c)? else { return Ok(false) };
+    let value = |list: Option<usize>, i: usize| list.and_then(|at| le_f64(c, at + i * 8)).unwrap_or(f64::NAN);
+    Ok((0..n).any(|i| value(z, i).is_infinite() || value(m, i).is_infinite()))
+}
+
+/// `geometry`, which [`parse_shape`] read from record `c`, with the heights and measures `c` gives
+/// its vertices ([`crate::io::shapefile_zm`]), and whether any was infinite. The outer error stops
+/// the read when memory runs short; the inner `Err(())` skips a record too short for its values.
+fn with_values(geometry: Geometry, c: &[u8]) -> Result<std::result::Result<(Shape, bool), ()>> {
+    let ValuesAt { n, z, m } = match values_at(c) {
+        Ok(Some(v)) => v,
+        Ok(None) => return Ok(Ok((Shape::flat(geometry), false))),
+        Err(()) => return Ok(Err(())),
+    };
+    let value = |list: Option<usize>, i: usize| list.and_then(|at| le_f64(c, at + i * 8)).unwrap_or(f64::NAN);
+    with_values_from(geometry, n, || (0..n).map(|i| (value(z, i), value(m, i))))
+}
+
+fn with_values_from<I: Iterator<Item = (f64, f64)>>(
+    geometry: Geometry,
+    n: usize,
+    values: impl Fn() -> I,
+) -> Result<std::result::Result<(Shape, bool), ()>> {
+    let (zm, any_infinite) = crate::io::shapefile_zm(n, values).map_err(|_| bad("not enough memory for a shape's Z/M values"))?;
+    Ok(match zm {
+        Some(zm) => Shape::with_zm(geometry, zm).map(|s| (s, any_infinite)).map_err(|_| ()),
+        None => Ok((Shape::flat(geometry), any_infinite)),
+    })
+}
+
+/// The most [`with_values`] allocates for record `c`: one list of its heights and measures.
+fn values_workspace(c: &[u8]) -> usize {
+    use crate::memory::allocation_block as block;
+    let Ok(Some(ValuesAt { n, z, m })) = values_at(c) else { return 0 };
+    let list = block(n.saturating_mul(8 * (usize::from(z.is_some()) + usize::from(m.is_some()))));
+    // The entry a shape with them is kept in.
+    list.saturating_add(block(128))
 }
 
 /// The outer error stops a budgeted read. A malformed shape still follows the
@@ -1521,9 +1657,12 @@ fn value(c: &Column, b: &[u8], encoding: &dyn shapefile::dbase::Encoding, nonfin
 /// body's system that can't be read is an error, as when the file is read whole.
 fn shp_reproject(prj: Option<&str>, notes: &mut crate::loss::Notes) -> Result<Reproject> {
     use crate::raster::planetary;
+    let mut vertical = None;
     let crs = match prj.map(|p| (p, crate::raster::wkt::read_wkt_noted(p))) {
         None => crate::raster::Crs::LonLat,
-        Some((_, Ok((c, said)))) => {
+        Some((p, Ok((c, said)))) => {
+            let mut said = crate::loss::Notes::from(said);
+            vertical = crate::raster::wkt::vertical_recorded(p, &mut said);
             for n in said {
                 notes.push(n.prefixed("the .prj file"));
             }
@@ -1537,14 +1676,23 @@ fn shp_reproject(prj: Option<&str>, notes: &mut crate::loss::Notes) -> Result<Re
                 crate::loss::LossCode::AssumedCrs,
                 format!("the .prj file: {e}; coordinates are read as longitude/latitude"),
             ));
+            // Its vertical system may still be read.
+            let mut said: crate::loss::Notes = crate::raster::wkt::vertical_note(p).into_iter().collect();
+            vertical = crate::raster::wkt::vertical_recorded(p, &mut said);
+            for n in said {
+                notes.push(n.prefixed("the .prj file"));
+            }
             crate::raster::Crs::LonLat
         }
     };
-    Ok(Reproject::from_crs(crs, notes))
+    Ok(Reproject::from_crs(crs, notes).with_vertical(vertical))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod zm_tests;
 
 #[cfg(test)]
 pub(super) fn with_test_cache<T>(root: PathBuf, run: impl FnOnce() -> T) -> T {

@@ -1094,7 +1094,7 @@ fn kinds_refusal(kinds: &[&str], as_read: &Dataset) -> Option<String> {
     }
     let mut changed = kinds.iter().enumerate().filter(|(_, k)| **k != written);
     let (first, was) = changed.next()?;
-    let zm = if was.ends_with('Z') || was.ends_with('M') { ", as RustGIS doesn't keep Z or M values" } else { "" };
+    let zm = if was.ends_with('Z') || was.ends_with('M') { ", as publishing doesn't keep Z or M values" } else { "" };
     Some(format!("{} shapes would change kind{zm} (the first, record {}: {was} to {written})", 1 + changed.count(), first + 1))
 }
 
@@ -1184,7 +1184,7 @@ fn same_shapes(a: &[u8], b: &[u8], tolerance: f64) -> Result<Option<String>> {
         return Ok(Some(format!("{count_a} shapes would be {count_b}")));
     }
     if let Some((first, was, now)) = first_kind {
-        let zm = if was.ends_with('Z') || was.ends_with('M') { ", as RustGIS doesn't keep Z or M values" } else { "" };
+        let zm = if was.ends_with('Z') || was.ends_with('M') { ", as publishing doesn't keep Z or M values" } else { "" };
         return Ok(Some(format!("{kinds} shapes would change kind{zm} (the first, record {}: {was} to {now})", first + 1)));
     }
     Ok(first_moved.map(|first| format!("{moved} shapes would change (the first, record {})", first + 1)))
@@ -3788,7 +3788,7 @@ mod tests {
         assert!(refusal(&ds, &path, &sync).contains(&left_out_text(1)));
         assert_eq!(file_bytes(&path), before);
 
-        // Points with heights: the write would drop them, as comparing a write says.
+        // Points with heights: the write would drop them.
         let wells = dir.path().join("wells.shp");
         {
             let table = TableWriterBuilder::new().add_character_field("name".try_into().unwrap(), 10);
@@ -3801,9 +3801,15 @@ mod tests {
         }
         let (mut ds, sync) = read(&wells);
         let shp = std::fs::read(&wells).unwrap();
+        assert!(
+            refusal(&ds, &wells, &sync).contains("2 feature(s) of the layer have Z or M values (heights or measures), which publishing")
+        );
+        // The layer without them: its shapes would be of another kind than the file's.
+        let flat: Vec<_> = ds.features.iter().map(|f| crate::Feature::new(f.id, f.geometry.clone(), f.attrs.clone())).collect();
+        ds.features = flat.into();
         let (again, _, _) = crate::io::shapefile_parts_styled(&ds, Crs::LonLat, None).unwrap();
         let compared = same_shapes(&shp, &again.iter().find(|(e, _)| *e == "shp").unwrap().1, 0.0).unwrap().unwrap();
-        assert_eq!(compared, "2 shapes would change kind, as RustGIS doesn't keep Z or M values (the first, record 1: PointZ to Point)");
+        assert_eq!(compared, "2 shapes would change kind, as publishing doesn't keep Z or M values (the first, record 1: PointZ to Point)");
         let mut rows: Vec<_> = ds.features.iter().cloned().collect();
         rows[0].attrs[0] = Value::Text("c".into());
         ds.features = rows.into();

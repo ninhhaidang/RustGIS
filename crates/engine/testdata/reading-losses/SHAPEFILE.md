@@ -6,9 +6,9 @@ file headers and Tables 4, 6, 8, 12 and 14. No production writer or third-party
 code generated these fixtures; no generator is needed to run the tests.
 
 Every `.shp` contains one record. Point XY is `(1, 2)`; the single-part line's XY
-vertices are `(1, 2), (3, 4)`. Both clean and lossy inputs must import this geometry
-and the one `ID=1` attribute row unchanged. All four lossy inputs currently import
-and report dropping Z or M; clean inputs do not report that loss.
+vertices are `(1, 2), (3, 4)`. Every input must import this geometry
+and the one `ID=1` attribute row unchanged. The four with Z or M import with them
+kept, so none reports a loss.
 
 | Stem (`shp-`) | Shape type | Extra ordinates | `.shp` bytes |
 | --- | --- | --- | --- |
