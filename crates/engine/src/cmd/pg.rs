@@ -146,7 +146,6 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let src = postgis::PostgisSource::open_for_editing(std::sync::Arc::clone(&conn), t, edit.origin.family, edit.origin.crs.as_deref())
             .map_err(err)?;
         let rows = changes.insert_rows.clone();
-        let without_zm = super::saved_zm_note(super::unsaved_zm(&changes), (false, false), &super::saved_target(&name, &table));
         let edits = rustgis_data::source::edits::Edits { updates: changes.updates, deletes: changes.deletes, inserts: changes.inserts };
         // In the system the layer holds its geometry in: the table's own, longitude/latitude for
         // a layer a project saved before RustGIS kept a table's own coordinates, or another (the
@@ -198,8 +197,18 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
                 format!("{name}: {table} has no column for {}, so it wasn't saved", saved.skipped_fields.join(", ")),
             ));
         }
-        if let Some(note) = without_zm {
+        if let Some(note) = super::saved_zm_note(saved.zm_left_out, saved.zm_held, &super::saved_target(&name, &table)) {
             s.say(note);
+        }
+        if saved.zm_kept > 0 {
+            s.notify(
+                format!(
+                    "{}: {} feature(s) without heights or measures here have some in the table, which were kept: Discard Edits loads them",
+                    super::saved_target(&name, &table),
+                    saved.zm_kept
+                ),
+                false,
+            );
         }
         for note in postgis::saved_dates_notes(&fields, &saved, &super::saved_target(&name, &table)) {
             s.say(note);
@@ -215,6 +224,12 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             "skippedFields": saved.skipped_fields,
         }))
     }
+}
+
+/// The system of a layer of `src`'s table: that of its SRID, unless it is longitude/latitude.
+#[cfg(not(target_arch = "wasm32"))]
+fn table_crs(src: &rustgis_data::source::postgis::PostgisSource) -> Option<rustgis_data::raster::Crs> {
+    u32::try_from(src.srid()).ok().filter(|&c| c != 0 && c != 4326).and_then(rustgis_data::raster::Crs::from_epsg)
 }
 
 /// Whether two field lists have the same column names and types in the same order.
@@ -362,7 +377,9 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         // Read again as the table holds it now, which a layer a project saved before RustGIS
         // kept a table's own coordinates takes too.
         l.dataset.held_in = src.coord_crs();
-        l.dataset.zm_dropped = editable.zm_dropped > 0;
+        l.dataset.crs = table_crs(&src);
+        l.dataset.zm_dropped = false;
+        l.dataset.record_vertical(src.info().crs_block.clone());
         l.selection.clear();
         l.touch_geometry();
         let baseline = rustgis_map::source::versions_of(l.dataset.features.rows(), &Default::default(), &read);
@@ -373,9 +390,9 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         l.postgis_server_id = postgis::server_identity(&conn);
         let schema_notes = schema_change_notes(l, &old_fields, partial);
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.origin.table), false);
-        emit_source_notes(s, &name, &src, editable.zm_dropped, editable.other_srid);
+        emit_source_notes(s, &name, &src, editable.other_srid);
         emit_load_limit_notice(s, &name, n as u64, editable.matched, limit);
-        emit_editable_read_notes(s, &name, editable.skipped, unread, parts);
+        emit_editable_read_notes(s, &name, editable.skipped, unread, parts, editable.notes);
         for note in schema_notes {
             s.say(note);
         }
@@ -583,23 +600,23 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             };
             let info = src.info();
             let mut ds = rustgis_data::Dataset::new(layer_name.clone(), info.geometry_type, info.fields.clone());
-            ds.crs = u32::try_from(src.srid()).ok().filter(|&c| c != 0 && c != 4326).and_then(rustgis_data::raster::Crs::from_epsg);
+            ds.crs = table_crs(&src);
             // Held as the table holds it, when RustGIS converts its system itself.
             ds.held_in = src.coord_crs();
-            ds.zm_dropped = editable.zm_dropped > 0;
             let n = editable.features.len() as u64;
             let read: std::collections::HashMap<u64, i64> = editable.versions.iter().copied().collect();
             let versions =
                 rustgis_map::source::versions_of(editable.features.iter().map(rustgis_data::Feature::as_row), &Default::default(), &read);
             ds.features = editable.features.into();
+            ds.record_vertical(info.crs_block.clone());
             let id = super::layer::add_dataset(s, ds);
             // The name it has on the map, which numbers one already taken.
             let layer_name = s.map().layer(id).map_or(layer_name, |l| l.name.clone());
-            emit_source_notes(s, &layer_name, &src, editable.zm_dropped, editable.other_srid);
+            emit_source_notes(s, &layer_name, &src, editable.other_srid);
             emit_load_limit_notice(s, &layer_name, n, editable.matched, limit);
             let unread = rustgis_data::source::unread_dates_note(&info.fields, &editable.unread_dates);
             let parts = rustgis_data::source::part_kept_note(editable.part_kept);
-            emit_editable_read_notes(s, &layer_name, editable.skipped, unread, parts);
+            emit_editable_read_notes(s, &layer_name, editable.skipped, unread, parts, editable.notes);
             if !editable.writable {
                 s.notify(format!("{layer_name}: this user can't insert, update or delete its rows, so edits can't be saved to it"), false);
             }
@@ -651,29 +668,19 @@ fn emit_load_limit_notice(s: &mut Session, layer_name: &str, loaded: u64, matche
     }
 }
 
-/// Emits what opening the table noted, such as a coordinate system assumed, the rows left out for
-/// being in another one, and the Z and M values the rows read lost.
+/// Emits what opening the table noted, such as a coordinate system assumed, and the rows left out for
+/// being in another one.
 #[cfg(not(target_arch = "wasm32"))]
-fn emit_source_notes(
-    s: &mut Session,
-    name: &str,
-    src: &rustgis_data::source::postgis::PostgisSource,
-    zm_dropped: u64,
-    other_srid: Option<u64>,
-) {
-    use rustgis_data::loss::{LossCode, Note};
+fn emit_source_notes(s: &mut Session, name: &str, src: &rustgis_data::source::postgis::PostgisSource, other_srid: Option<u64>) {
     for note in src.notes_beside_rows() {
         s.say(note.clone().prefixed(name));
     }
     if let Some(note) = src.other_srid_note(other_srid) {
         s.say(note.prefixed(name));
     }
-    if zm_dropped > 0 {
-        s.say(Note::loss(LossCode::DroppedZm, rustgis_data::zm_note(Some(zm_dropped))).prefixed(name));
-    }
 }
 
-/// Emits row-skip, unread-date, and partial-geometry notices shared by `pg.addLayer` and
+/// Emits row-skip, unread-date, partial-geometry and other read notices shared by `pg.addLayer` and
 /// `pg.discardEdits`.
 #[cfg(not(target_arch = "wasm32"))]
 fn emit_editable_read_notes(
@@ -682,6 +689,7 @@ fn emit_editable_read_notes(
     skipped: u64,
     unread: Option<rustgis_data::loss::Note>,
     parts: Option<rustgis_data::loss::Note>,
+    others: rustgis_data::loss::Notes,
 ) {
     if let Some(note) = rustgis_data::source::postgis::skipped_editable_note(skipped) {
         s.say(note.prefixed(name));
@@ -691,6 +699,9 @@ fn emit_editable_read_notes(
     }
     if let Some(note) = parts {
         s.say(note.map_text(|note| format!("{name}: {note}; {}", super::gpkg::PARTS_KEPT)));
+    }
+    for note in others.into_vec() {
+        s.say(note.prefixed(name));
     }
 }
 
@@ -1042,7 +1053,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
             }
             notes.extend(postgis::saved_dates_notes(&ds.fields, &done.saved, &super::saved_target(&layer.name, &shown)));
             notes.extend(rustgis_data::zm_export_note([ds.as_ref()], &shown));
-            notes.extend(rustgis_data::zm_left_out_of(&layer.name, done.zm_left_out, &shown, rustgis_data::ZmHeld::Neither));
+            notes.extend(rustgis_data::vertical_left_out_of_table(&ds, usize::from(done.heights), &shown, ds.coord_crs()));
             notes.extend(super::share::read_notes(&shown, &layer.name, &unreadable));
             let query_note = super::share::query_export_note(&shown, &layer.name, &query);
             let refused_notes: Notes = query_note.as_ref().map(|n| n.note()).into_iter().collect();
@@ -1304,13 +1315,13 @@ mod tests {
         // Clean read emits nothing.
         let mark = s.notice_mark();
         super::emit_load_limit_notice(&mut s, "Parcels", 5, 5, 100);
-        super::emit_editable_read_notes(&mut s, "Parcels", 0, None, None);
+        super::emit_editable_read_notes(&mut s, "Parcels", 0, None, None, Default::default());
         assert!(s.notices_since(mark).is_empty());
 
         // Rows skipped below LIMIT emit DroppedFeature without the misleading LIMIT notice.
         let mark = s.notice_mark();
         super::emit_load_limit_notice(&mut s, "Parcels", 3, 5, 100);
-        super::emit_editable_read_notes(&mut s, "Parcels", 2, None, None);
+        super::emit_editable_read_notes(&mut s, "Parcels", 2, None, None, Default::default());
         let said = s.notices_since(mark);
         assert_eq!(said.len(), 1, "{said:?}");
         assert_eq!(said[0].loss(), Some(rustgis_data::loss::LossCode::DroppedFeature));
@@ -1319,12 +1330,20 @@ mod tests {
         // Rows exceeding LIMIT emit both the DroppedOverLimit notice and the DroppedFeature notice.
         let mark = s.notice_mark();
         super::emit_load_limit_notice(&mut s, "Parcels", 99, 150, 100);
-        super::emit_editable_read_notes(&mut s, "Parcels", 1, None, None);
+        super::emit_editable_read_notes(&mut s, "Parcels", 1, None, None, Default::default());
         let said = s.notices_since(mark);
         assert_eq!(said.len(), 2, "{said:?}");
         assert_eq!(said[0].loss(), Some(rustgis_data::loss::LossCode::DroppedOverLimit));
         assert!(said[0].text.contains("loaded 99 of 150 rows"), "{}", said[0].text);
         assert_eq!(said[1].loss(), Some(rustgis_data::loss::LossCode::DroppedFeature));
         assert!(said[1].text.starts_with("Parcels: 1 row"), "{}", said[1].text);
+
+        // What else the read lost is said for the layer, with its code.
+        let mark = s.notice_mark();
+        let infinite = rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedZm, "1 feature had infinite heights");
+        super::emit_editable_read_notes(&mut s, "Parcels", 0, None, None, [infinite].into_iter().collect());
+        let said = s.notices_since(mark);
+        assert!(said.len() == 1 && said[0].loss() == Some(rustgis_data::loss::LossCode::DroppedZm), "{said:?}");
+        assert_eq!(said[0].text, "Parcels: 1 feature had infinite heights");
     }
 }

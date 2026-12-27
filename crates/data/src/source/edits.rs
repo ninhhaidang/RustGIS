@@ -73,4 +73,21 @@ pub struct Saved {
     /// For each of the layer's fields, the date-times without a zone written to a column that
     /// holds instants: taken as UTC.
     pub assumed_utc: Vec<usize>,
+    /// Features saved without some of their heights or measures, which the table has no place for.
+    pub zm_left_out: usize,
+    /// Features without heights or measures whose stored shape has some, which it keeps.
+    pub zm_kept: usize,
+    /// Whether the table has a place for heights, and for measures. Both when it takes either, but
+    /// not the two in one row.
+    pub zm_held: (bool, bool),
+}
+
+/// Whether `kept` lacks the heights `given`, and the measures, a missing one (NaN) not counted.
+/// `None` when it lacks neither.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn left_out(given: Option<&crate::Zm>, kept: Option<&crate::Zm>) -> Option<(bool, bool)> {
+    use crate::Zm;
+    let lost = |given: Option<&[f64]>, kept: Option<&[f64]>| kept.is_none() && given.is_some_and(|v| v.iter().any(|v| !v.is_nan()));
+    let kinds = (lost(given.and_then(Zm::z), kept.and_then(Zm::z)), lost(given.and_then(Zm::m), kept.and_then(Zm::m)));
+    (kinds != (false, false)).then_some(kinds)
 }

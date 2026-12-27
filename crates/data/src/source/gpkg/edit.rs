@@ -382,7 +382,7 @@ impl EditTable {
             // as they are while its places do.
             let geometry_changed = stored != f.geometry || zm.is_some() && zm.as_deref() != held.as_ref();
             spatial_changed |= geometry_changed;
-            if let Some(kinds) = left_out(given, zm.as_deref()) {
+            if let Some(kinds) = crate::source::edits::left_out(given, zm.as_deref()) {
                 zm_left_out.insert(f.id, kinds);
             }
             let mut over = None;
@@ -489,7 +489,7 @@ impl EditTable {
             if let Some(g) = &f.geometry {
                 let given = f.as_row().zm();
                 let zm = self.storable(given, None)?;
-                if let Some(kinds) = left_out(given, zm.as_deref()) {
+                if let Some(kinds) = crate::source::edits::left_out(given, zm.as_deref()) {
                     zm_left_out.insert(new_key.cast_unsigned(), kinds);
                 }
                 let blob = self.geometry_blob(Some(g), zm.as_deref(), None, how)?;
@@ -909,14 +909,6 @@ impl EditTable {
         }
         Ok(out)
     }
-}
-
-/// Whether `kept` lacks the heights `given`, and the measures, a missing one (NaN) not counted.
-/// `None` when it lacks neither.
-fn left_out(given: Option<&Zm>, kept: Option<&Zm>) -> Option<(bool, bool)> {
-    let lost = |given: Option<&[f64]>, kept: Option<&[f64]>| kept.is_none() && given.is_some_and(|v| v.iter().any(|v| !v.is_nan()));
-    let kinds = (lost(given.and_then(Zm::z), kept.and_then(Zm::z)), lost(given.and_then(Zm::m), kept.and_then(Zm::m)));
-    (kinds != (false, false)).then_some(kinds)
 }
 
 #[derive(Clone, Copy, Default)]

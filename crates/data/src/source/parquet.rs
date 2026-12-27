@@ -4558,11 +4558,11 @@ pub fn values_note(ds: &crate::Dataset, target: &str) -> Option<crate::loss::Not
 pub(crate) fn write_features<W: std::io::Write + Send>(
     geometry_type: GeometryType,
     fields: &[Field],
-    crs: impl Into<FileCrs>,
+    crs: FileCrs,
     out: W,
     feed: &mut dyn FnMut(&mut dyn FnMut(&[Feature]) -> Result<()>) -> Result<()>,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
-    write_features_on(crate::threads::max(), ParquetLayout::default(), geometry_type, fields, &crs.into(), out, feed)
+    write_features_on(crate::threads::max(), ParquetLayout::default(), geometry_type, fields, &crs, out, feed)
 }
 
 /// [`write_features`], laid out as `layout` says.
@@ -4570,11 +4570,11 @@ pub(crate) fn write_features_laid<W: std::io::Write + Send>(
     layout: ParquetLayout,
     geometry_type: GeometryType,
     fields: &[Field],
-    crs: impl Into<FileCrs>,
+    crs: FileCrs,
     out: W,
     feed: &mut dyn FnMut(&mut dyn FnMut(&[Feature]) -> Result<()>) -> Result<()>,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
-    write_features_on(crate::threads::max(), layout, geometry_type, fields, &crs.into(), out, feed)
+    write_features_on(crate::threads::max(), layout, geometry_type, fields, &crs, out, feed)
 }
 
 /// [`write_features`] with a large row group's columns encoded on at most `threads` threads.
@@ -5316,7 +5316,8 @@ mod tests {
             let mut placing = if crs == utm { crate::io::Placing::held() } else { crate::io::Placing::converting(&to, true) };
             let layer = write_layer(&ds, crs, layout, &mut placing, Vec::new()).unwrap().0;
             let geometry_type = GeometryType::Polygon;
-            let from_features = write_features_laid(layout, geometry_type, &fields, crs, Vec::new(), &mut |add| add(&features)).unwrap().0;
+            let from_features =
+                write_features_laid(layout, geometry_type, &fields, crs.into(), Vec::new(), &mut |add| add(&features)).unwrap().0;
             GROUP_BYTES.with(|b| b.set(None));
             assert!(layer == from_features, "{case}: a layer in memory and its features wrote other files (bounded: {bounded})");
             layer
@@ -5343,7 +5344,7 @@ mod tests {
             Feature::new(2, Some(Geometry::Line(vec![vec![]])), Vec::new()),
             Feature::new(3, Some(Geometry::Line(vec![vec![c(1.5, 1.5)]])), Vec::new()),
         ];
-        let (bytes, _, _) = write_features(GeometryType::Polyline, &[], Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap();
+        let (bytes, _, _) = write_features(GeometryType::Polyline, &[], Crs::LonLat.into(), Vec::new(), &mut |add| add(&rows)).unwrap();
         let src = ParquetSource::open_bytes(bytes, "lines").unwrap();
         let (dataset, report) = super::super::read_area(&src, Extent::new(0.0, 0.0, 4.0, 4.0), None, false).unwrap();
         assert_eq!(dataset.features.len(), 1);
@@ -5356,7 +5357,7 @@ mod tests {
         use crate::{Coord, Geometry, loss::LossCode};
         let point = |id, x| Feature::new(id, Some(Geometry::Point(Coord::new(x, x))), Vec::new());
         for unlocated in [false, true] {
-            let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| {
+            let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat.into(), Vec::new(), &mut |add| {
                 add(&[point(1, 1.0)])?;
                 if unlocated {
                     add(&[point(2, 20.0), Feature::new(3, None, Vec::new())])?;
@@ -5381,7 +5382,7 @@ mod tests {
     #[test]
     fn url_area_refuses_an_oversized_match_set() {
         let point = |id, x| Feature::new(id, Some(crate::Geometry::Point(crate::Coord::new(x, x))), Vec::new());
-        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| {
+        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat.into(), Vec::new(), &mut |add| {
             add(&[point(1, 1.0), Feature::new(2, None, Vec::new())])?;
             add(&[point(3, 10.0)])?;
             add(&[point(4, 20.0)])
@@ -5404,7 +5405,7 @@ mod tests {
             .enumerate()
             .map(|(i, x)| Feature::new(i as u64 + 1, Some(Geometry::Point(Coord::new(x, x))), Vec::new()))
             .collect();
-        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap();
+        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat.into(), Vec::new(), &mut |add| add(&rows)).unwrap();
         let source: Arc<dyn FeatureSource> = Arc::new(ParquetSource::open_bytes(bytes, "points").unwrap());
         let req = Request { extent: Some(Extent::new(0.5, 0.5, 2.5, 2.5)), limit: 1, own: None };
         let error = source.read_complete_extent(&req).unwrap_err().to_string();
@@ -5419,7 +5420,7 @@ mod tests {
         use crate::{Coord, Geometry};
         let fields = [Field::new("text", FieldType::Text)];
         let row = |id, x| Feature::new(id, Some(Geometry::Point(Coord::new(x, x))), vec![Value::Text("x".repeat(56 << 10))]);
-        let (bytes, _, _) = write_features(GeometryType::Point, &fields, Crs::LonLat, Vec::new(), &mut |add| {
+        let (bytes, _, _) = write_features(GeometryType::Point, &fields, Crs::LonLat.into(), Vec::new(), &mut |add| {
             add(&[row(1, 1.0)])?;
             add(&[row(2, 2.0)])
         })
@@ -5437,7 +5438,7 @@ mod tests {
         let point = |id, x| Feature::new(id, Some(Geometry::Point(Coord::new(x, x))), Vec::new());
         let missing = Feature::new(3, None, Vec::new());
         let empty = Feature::new(5, Some(Geometry::MultiPoint(Vec::new())), Vec::new());
-        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| {
+        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat.into(), Vec::new(), &mut |add| {
             add(&[point(1, 1.0)])?;
             add(&[point(2, 10.0), missing.clone()])?;
             add(&[point(4, 20.0), empty.clone()])?;
@@ -5463,7 +5464,7 @@ mod tests {
         let rows: Vec<_> = (1..=64)
             .map(|id| Feature::new(id, Some(Geometry::Point(Coord::new(id as f64 / 64.0, 1.0))), vec![Value::Int(7); fields.len()]))
             .collect();
-        let (bytes, _, _) = write_features(GeometryType::Point, &fields, Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap();
+        let (bytes, _, _) = write_features(GeometryType::Point, &fields, Crs::LonLat.into(), Vec::new(), &mut |add| add(&rows)).unwrap();
         let budget = (rows.len() * fields.len() * std::mem::size_of::<Value>() + (32 << 10)) as u64;
         let source = ParquetSource::open_bytes(bytes, "wide").unwrap().with_decoded_bytes(budget);
         let read = |west| source.read_complete_extent(&Request { extent: Some(Extent::new(west, 0.5, 1.0, 1.5)), ..Request::all() });
@@ -6684,7 +6685,7 @@ mod tests {
     #[test]
     fn native_statistics_are_preferred_to_a_covering() {
         let feature = |id, x| Feature::new(id, point(x, x), Vec::new());
-        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| {
+        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat.into(), Vec::new(), &mut |add| {
             add(&[feature(1, 1.0)])?;
             add(&[feature(2, 20.0), feature(3, 2.0)])
         })
@@ -6833,7 +6834,7 @@ mod tests {
         let polygon = Feature::new(7, Some(Geometry::Polygon(vec![vec![ring]])), Vec::new());
         let v2 = |covering| ParquetLayout { version: GeoParquetVersion::V2_0, covering, spatial_order: None };
         for (crs, layout) in [(Crs::LonLat, v2(None)), (utm, v2(None)), (Crs::LonLat, v2(Some(true)))] {
-            let (bytes, _, _) = write_features_laid(layout, GeometryType::Point, &[], crs, Vec::new(), &mut |add| {
+            let (bytes, _, _) = write_features_laid(layout, GeometryType::Point, &[], crs.into(), Vec::new(), &mut |add| {
                 add(&[point(1, 1.0), point(2, 2.0)])?;
                 add(&[line.clone(), empty.clone(), Feature::new(5, None, Vec::new()), polygon.clone()])?;
                 add(&[Feature::new(6, None, Vec::new())])

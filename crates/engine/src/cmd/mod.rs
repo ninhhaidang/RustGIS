@@ -278,20 +278,13 @@ pub(crate) fn saved_target(layer: &str, table: &str) -> String {
     if layer == table { layer.to_string() } else { format!("{layer}: {table}") }
 }
 
-/// The rows of `changes` with heights or measures, which a save to a PostGIS table leaves out: it
-/// writes places in x and y, to a table that holds no more (one that does is refused).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn unsaved_zm(changes: &rustgis_map::source::RowChanges) -> usize {
-    let written = changes.updates.iter().map(|(f, _)| f).chain(&changes.inserts);
-    rustgis_data::ZmHeld::Neither.left_out(written.map(|f| f.as_row()))
-}
-
 /// What a save to `target`'s table says of the `n` features whose heights or measures it left out,
-/// as the table holds none, or only its `z` or its `m`.
+/// as the table holds none, or only its `z` or its `m`, or (both true) one of the two in each row.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn saved_zm_note(n: usize, (z, m): (bool, bool), target: &str) -> Option<rustgis_data::loss::Note> {
     let (what, holds) = match (z, m) {
-        (true, _) => ("M values (measures)", "x, y and heights only"),
+        (true, true) => ("Z or M values (heights or measures)", "one of the two in each row"),
+        (true, false) => ("M values (measures)", "x, y and heights only"),
         (false, true) => ("Z values (heights)", "x, y and measures only"),
         (false, false) => ("Z or M values (heights or measures)", "x and y only"),
     };

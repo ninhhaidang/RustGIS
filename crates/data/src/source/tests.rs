@@ -8239,9 +8239,10 @@ fn an_area_read_in_pieces_matches_the_area_read_whole() {
     assert_eq!(c.execute("UPDATE lines SET day = 'not a date' WHERE fid IN (215, 700)", []).unwrap(), 2);
     drop(c);
     let rows: Vec<Feature> = ds.features.rows().map(|r| r.to_feature()).collect();
-    let (bytes, _, _) =
-        parquet::write_features(ds.geometry_type, &ds.fields, Crs::LonLat, Vec::new(), &mut |add| rows.chunks(150).try_for_each(&mut *add))
-            .unwrap();
+    let (bytes, _, _) = parquet::write_features(ds.geometry_type, &ds.fields, Crs::LonLat.into(), Vec::new(), &mut |add| {
+        rows.chunks(150).try_for_each(&mut *add)
+    })
+    .unwrap();
     let sources: [Arc<dyn FeatureSource>; 2] =
         [Arc::from(open_path(&path, None).unwrap()), Arc::from(open_bytes("lines.parquet", bytes, None).unwrap())];
     // Over 1,000 of the rows, so the GeoPackage fetches them in several goes.
@@ -8324,9 +8325,10 @@ fn an_area_read_in_pieces_emits_fieldless_points_and_holds_progress_through_last
     let path = dir.path().join("pts.gpkg");
     gpkg::write(&ds, &path).unwrap();
     let rows: Vec<Feature> = ds.features.rows().map(|r| r.to_feature()).collect();
-    let (bytes, _, _) =
-        parquet::write_features(ds.geometry_type, &ds.fields, Crs::LonLat, Vec::new(), &mut |add| rows.chunks(300).try_for_each(&mut *add))
-            .unwrap();
+    let (bytes, _, _) = parquet::write_features(ds.geometry_type, &ds.fields, Crs::LonLat.into(), Vec::new(), &mut |add| {
+        rows.chunks(300).try_for_each(&mut *add)
+    })
+    .unwrap();
     let sources: [Arc<dyn FeatureSource>; 2] =
         [Arc::from(open_path(&path, None).unwrap()), Arc::from(open_bytes("pts.parquet", bytes, None).unwrap())];
     let req = Request { extent: Some(Extent::new(-1.0, -1.0, 51.0, 31.0)), ..Request::all() };

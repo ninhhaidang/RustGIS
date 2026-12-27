@@ -1664,7 +1664,7 @@ mod tests {
         let fields = [Field::new("name", FieldType::Text), Field::new("n", FieldType::Integer)];
         let layout = ParquetLayout { version: GeoParquetVersion::V2_0, covering: None, spatial_order: Some(false) };
         let utm = crate::raster::Crs::from_epsg(26915).unwrap();
-        let (bytes, _, _) = write_features_laid(layout, GeometryType::Point, &fields, utm, Vec::new(), &mut |add| {
+        let (bytes, _, _) = write_features_laid(layout, GeometryType::Point, &fields, utm.into(), Vec::new(), &mut |add| {
             add(&rows[..3])?;
             add(&rows[3..])
         })

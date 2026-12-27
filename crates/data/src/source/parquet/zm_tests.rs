@@ -27,7 +27,7 @@ fn layer(kind: GeometryType, rows: &[Row]) -> Dataset {
 fn written(version: GeoParquetVersion, ds: &Dataset) -> Vec<u8> {
     let layout = ParquetLayout { version, ..Default::default() };
     let rows: Vec<Feature> = ds.features.rows().map(|r| Feature::with_shape(r.id(), shape_of(r), vec![])).collect();
-    write_features_laid(layout, ds.geometry_type, &ds.fields, Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap().0
+    write_features_laid(layout, ds.geometry_type, &ds.fields, Crs::LonLat.into(), Vec::new(), &mut |add| add(&rows)).unwrap().0
 }
 
 fn shape_of(row: crate::RowRef<'_>) -> Option<Shape> {

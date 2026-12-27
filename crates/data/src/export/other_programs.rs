@@ -759,9 +759,7 @@ fn duckdb_reads_and_writes_the_vertical_system_of_our_geoparquet() {
             }
             run(format!("COPY (SELECT name, geometry FROM read_parquet('{from}')) TO '{to}' (FORMAT parquet)"));
             let (read, _) = crate::io::read_path(&theirs).unwrap();
-            // It writes a system it has a code for as PROJ defines it, whose parts have no codes.
-            let found = read.crs_block.as_ref().unwrap();
-            assert!(found.name() == block.name() && (epsg.is_some() || found.same_system(block)), "{what}: {found:?}");
+            assert!(read.crs_block.as_ref().unwrap().same_system(block), "{what}: {:?}", read.crs_block);
         }
     }
 }

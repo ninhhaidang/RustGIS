@@ -292,6 +292,8 @@ pub(crate) fn check_server_wkb(rows: &ReadRows<'_>, body: Option<&[u8]>) -> Resu
     if let Some(body) = body.filter(|_| rows.is_whole()) {
         let held = block(body.len());
         let workspace = match rows.workspace_left() {
+            // Read a second time for its heights and measures.
+            _ if crate::wkb::has_zm(body) => crate::wkb::shape_workspace(body),
             Some(left) => {
                 if held > left {
                     rows.check_workspace(held)?;

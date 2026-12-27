@@ -1993,7 +1993,32 @@ impl HeightsIn {
 /// doesn't know its own, the heights written aren't in the one the file names. `None` without
 /// heights written, and where neither says anything of them.
 pub fn vertical_left_out_of(layer: &Dataset, n: usize, target: &str, crs: raster::Crs, held: ZmHeld) -> Option<loss::Note> {
-    if n == 0 || held == ZmHeld::Neither {
+    match held {
+        ZmHeld::Neither => None,
+        ZmHeld::Heights => vertical_lost(layer, n, target, crs, VerticalPlace::Wgs84),
+        ZmHeld::HeightsOrNan | ZmHeld::Both => vertical_lost(layer, n, target, crs, VerticalPlace::Beside),
+    }
+}
+
+/// [`vertical_left_out_of`] for a database table, whose geometry has the code of `crs` and no place
+/// for a vertical system beside it.
+pub fn vertical_left_out_of_table(layer: &Dataset, n: usize, table: &str, crs: raster::Crs) -> Option<loss::Note> {
+    vertical_lost(layer, n, table, crs, VerticalPlace::Code)
+}
+
+/// Where what is written says the vertical system of its heights.
+#[derive(Clone, Copy, PartialEq)]
+enum VerticalPlace {
+    /// Beside the horizontal system ([`file_crs::FileCrs`]).
+    Beside,
+    /// In the code of its system alone (`EPSG:7415`).
+    Code,
+    /// Nowhere: GeoJSON's heights are above the ellipsoid of WGS 84 (RFC 7946 §4).
+    Wgs84,
+}
+
+fn vertical_lost(layer: &Dataset, n: usize, target: &str, crs: raster::Crs, place: VerticalPlace) -> Option<loss::Note> {
+    if n == 0 {
         return None;
     }
     let own = match &layer.crs_block {
@@ -2005,9 +2030,10 @@ pub fn vertical_left_out_of(layer: &Dataset, n: usize, target: &str, crs: raster
     let text = match (own, named) {
         (None, None) => return None,
         (Some(own), Some(named)) if own.same(&named) => return None,
-        (Some(HeightsIn::System(own)), None) if held != ZmHeld::Heights && file_crs::FileCrs::of(layer, crs).says(&own) => return None,
-        // GeoJSON's heights are above the ellipsoid of WGS 84 (RFC 7946 §4), which is what this code is.
-        (Some(HeightsIn::Ellipsoid(4979)), None) if held == ZmHeld::Heights => return None,
+        (Some(HeightsIn::System(own)), None) if place == VerticalPlace::Beside && file_crs::FileCrs::of(layer, crs).says(&own) => {
+            return None;
+        }
+        (Some(HeightsIn::Ellipsoid(4979)), None) if place == VerticalPlace::Wgs84 => return None,
         (Some(own), None) => format!(
             "{target}: the vertical system of the heights of {} ({}) isn't written: the file doesn't say what they are in",
             layer.name,

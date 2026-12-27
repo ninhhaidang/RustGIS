@@ -134,7 +134,7 @@ use super::edits::{Conflict, Edits, Saved};
 use super::pg_where::{self, Kind, Where};
 use super::{Applied, Batch, Family, FeatureSource, Narrowed, Reproject, Request, SourceInfo, clamp_limit, in_request, stride};
 use crate::raster::Crs;
-use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
+use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, Zm, wkb};
 use postgres::types::{ToSql, Type};
 use rustgis_geom::Extent;
 use std::sync::{
@@ -1635,9 +1635,6 @@ pub fn families(conn: &Conn, table: &Table) -> Result<Vec<Family>> {
 // ---------------------------------------------------------------------------------------------
 // The source
 
-/// What opening a table says when looking for Z and M values failed.
-const ZM_UNKNOWN: &str = "couldn't tell whether it has Z or M values, which RustGIS doesn't keep";
-
 /// A table's rows read to be edited ([`PostgisSource::read_editable`]).
 #[derive(Debug, Default)]
 pub struct Editable {
@@ -1656,8 +1653,8 @@ pub struct Editable {
     pub unread_dates: Vec<usize>,
     /// Rows whose geometry kept only some of its parts ([`super::part_kept_note`]).
     pub part_kept: usize,
-    /// Rows whose geometry had Z or M values, which are dropped ([`crate::zm_note`]).
-    pub zm_dropped: u64,
+    /// What else the read lost, each kind counted.
+    pub notes: crate::loss::Notes,
     /// Rows the condition keeps that are left out for their SRID, in a column that doesn't fix it
     /// ([`PostgisSource::other_srid_note`]); `None` when the server couldn't count them.
     pub other_srid: Option<u64>,
@@ -1666,13 +1663,14 @@ pub struct Editable {
 impl Editable {
     /// Records one decoded row from [`PostgisSource::read_editable`], counting it in `skipped`
     /// when its key, version or geometry could not be read.
-    fn push_decoded(&mut self, decoded: Option<(Feature, bool)>, version: Option<i64>, unread: &[usize]) {
-        let (Some((f, part)), Some(v)) = (decoded, version) else {
+    fn push_decoded(&mut self, decoded: Option<(Feature, Lost)>, version: Option<i64>, unread: &[usize]) {
+        let (Some((f, lost)), Some(v)) = (decoded, version) else {
             self.skipped += 1;
             return;
         };
         super::add_unread_dates(&mut self.unread_dates, unread);
-        self.part_kept += usize::from(part);
+        self.part_kept += usize::from(lost.part);
+        self.notes.count_infinite_zm(lost.infinite.into());
         self.versions.push((f.id, v));
         self.features.push(f);
     }
@@ -1863,7 +1861,7 @@ impl PostgisSource {
         let held = if table.geography { Crs::LonLat } else { reproject.as_ref().map_or(Crs::LonLat, Reproject::crs) };
         let read_in =
             if held != Crs::LonLat || srid == 0 || srid == 4326 { native.clone() } else { format!("ST_Transform({native}, 4326)") };
-        // Curves become lines; Z and M are dropped by the reader (opening notes them, below).
+        // Curves become lines, with the heights and measures of their vertices.
         let wkb = format!("ST_AsBinary(ST_CurveToLine({read_in}))");
         let lonlat_wkb =
             if srid == 0 || srid == 4326 { wkb.clone() } else { format!("ST_AsBinary(ST_CurveToLine(ST_Transform({native}, 4326)))") };
@@ -1953,24 +1951,17 @@ impl PostgisSource {
         let catalog =
             catalog.unwrap_or_else(|| Catalog { indexed: src.has_index(), estimate: src.row_estimate(), extent: src.estimated_extent() });
         src.info.indexed = catalog.indexed;
-        let zm = src.probe(&catalog);
+        src.probe(&catalog);
         if check_other_srid {
             src.check_other_srid(catalog.estimate);
-        }
-        match zm {
-            Some(true) => src.info.drop_zm(None),
-            Some(false) => {}
-            None => src.info.notes.push(ZM_UNKNOWN),
         }
         Ok(src)
     }
 
     /// What opening the table noted, for rows read to be edited: without what [`Editable`] counts
-    /// in those rows, their Z and M values and the rows in another coordinate system.
+    /// in those rows, the ones in another coordinate system.
     pub fn notes_beside_rows(&self) -> impl Iterator<Item = &crate::loss::Note> {
-        self.info.notes.iter().filter(|note| {
-            note.loss != Some(crate::loss::LossCode::DroppedZm) && note.text != ZM_UNKNOWN && !note.text.starts_with(super::ANY_SRID)
-        })
+        self.info.notes.iter().filter(|note| !note.text.starts_with(super::ANY_SRID))
     }
 
     /// What a read to edit says of the rows it left out for their SRID ([`Editable::other_srid`]).
@@ -2058,28 +2049,29 @@ impl PostgisSource {
             writable,
             unread_dates: Vec::new(),
             part_kept: 0,
-            zm_dropped: 0,
+            notes: Default::default(),
             other_srid,
         };
         for r in &rows {
             // Dates that aren't ones are counted in the rows kept.
             let mut unread = Vec::new();
-            let decoded = self.feature(r, &mut unread);
+            let decoded = self.feature(r, &mut unread)?;
             let row_version = r.try_get::<_, Option<i64>>(version).ok().flatten();
-            let kept = out.features.len();
             out.push_decoded(decoded, row_version, &unread);
-            out.zm_dropped += u64::from(out.features.len() > kept && row_wkb(r).is_some_and(wkb::has_zm));
         }
         Ok(out)
     }
 
-    /// A row read as a feature: the id, the geometry (WKB) and the fields, in the order of
-    /// `select`, and whether the geometry kept only some of its parts ([`wkb::decode_parts`]).
-    /// `None` without an id or a geometry RustGIS reads. A value of a date field that isn't a date
-    /// RustGIS holds is null, counted in `unread` ([`Batch::unread_dates`]).
-    fn feature(&self, r: &postgres::Row, unread: &mut Vec<usize>) -> Option<(Feature, bool)> {
-        let id = r.try_get::<_, Option<i64>>(0).ok().flatten()?;
-        let (geometry, part) = wkb::decode_parts(row_wkb(r)?)?;
+    /// A row read as a feature: the id, the geometry (WKB) with its heights and measures, and the
+    /// fields, in the order of `select`, and what the geometry lost. `None` without an id or a
+    /// geometry RustGIS reads; no memory for its heights is an error, not a row to skip. A value of
+    /// a date field that isn't a date RustGIS holds is null, counted in `unread`
+    /// ([`Batch::unread_dates`]).
+    fn feature(&self, r: &postgres::Row, unread: &mut Vec<usize>) -> Result<Option<(Feature, Lost)>> {
+        let Some(id) = r.try_get::<_, Option<i64>>(0).ok().flatten() else { return Ok(None) };
+        let Some(body) = row_wkb(r) else { return Ok(None) };
+        let Some((geometry, part)) = wkb::decode_parts(body) else { return Ok(None) };
+        let (shape, infinite) = wkb::shape(geometry, body)?;
         let attrs = self
             .info
             .fields
@@ -2101,7 +2093,7 @@ impl PostgisSource {
             })
             .collect();
         // A negative key keeps its bits: still one id per row, and the same on every read.
-        Some((Feature::new(id.cast_unsigned(), Some(geometry), attrs), part))
+        Ok(Some((Feature::with_shape(id.cast_unsigned(), Some(shape), attrs), Lost { part, infinite })))
     }
 
     /// The table's spatial index on the column, if it has one (a view has none of its own).
@@ -2142,15 +2134,11 @@ impl PostgisSource {
     }
 
     /// Counts the rows with a geometry (of the family read), exactly unless the catalog estimates
-    /// the table large; finds its extent in longitude/latitude, the planner's estimate when it has
-    /// one, else measured (only for a table that isn't large); and says whether the layer holds Z
-    /// or M values: a column declared with them, or (an unconstrained one) Z or M in the first rows
-    /// this layer reads, for a layer with a row to read (an empty one, or one its filter leaves
-    /// empty, loses nothing). One statement in one snapshot, within the probe's time. When it
-    /// fails (or times out), the count and the Z and M check are each asked alone, within their
-    /// own probe time, and a measured extent is left unknown; `None` when the Z and M check fails
-    /// too.
-    fn probe(&mut self, catalog: &Catalog) -> Option<bool> {
+    /// the table large, and finds its extent in longitude/latitude, the planner's estimate when it
+    /// has one, else measured (only for a table that isn't large). One statement in one snapshot,
+    /// within the probe's time. When it fails (or times out), the count and the extent are each
+    /// asked alone, within their own probe time.
+    fn probe(&mut self, catalog: &Catalog) {
         let t = &self.table;
         let (from, filter) = (t.sql_from(), self.filter(false));
         let estimate = catalog.estimate.filter(|n| *n >= EXACT_COUNT_BELOW);
@@ -2162,36 +2150,24 @@ impl PostgisSource {
         };
         // Each level fenced (`OFFSET 0`), so the count isn't run again for each use of it.
         let sql = format!(
-            "SELECT c, ST_XMin(b), ST_YMin(b), ST_XMax(b), ST_YMax(b), CASE WHEN c = 0 THEN false ELSE {} END \
-             FROM (SELECT c, {extent} AS b FROM (SELECT {count} AS c OFFSET 0) n OFFSET 0) s",
-            self.zm_sql()
+            "SELECT c, ST_XMin(b), ST_YMin(b), ST_XMax(b), ST_YMax(b) \
+             FROM (SELECT c, {extent} AS b FROM (SELECT {count} AS c OFFSET 0) n OFFSET 0) s"
         );
         // A test makes the statement fail, for the separate statements below to answer.
         #[cfg(test)]
         let sql = if tests::FAIL_PROBE.get() { "SELECT no_such_column".to_string() } else { sql };
-        let params: [(&(dyn ToSql + Sync), Type); 3] = [(&t.schema, Type::TEXT), (&t.name, Type::TEXT), (&t.column, Type::TEXT)];
-        let row = self.conn.snapshot(Some(PROBE_TIMEOUT), |c| c.query_typed_one(sql.as_str(), &params));
-        let (count, measured, zm) = match row {
-            Ok(r) => {
-                (r.try_get::<_, Option<i64>>(0).ok().flatten().map(|n| n.max(0) as u64), row_extent(&r, 1), r.try_get::<_, bool>(5).ok())
-            }
+        let row = self.conn.snapshot(Some(PROBE_TIMEOUT), |c| c.query_typed_one(sql.as_str(), &[]));
+        let (count, measured) = match row {
+            Ok(r) => (r.try_get::<_, Option<i64>>(0).ok().flatten().map(|n| n.max(0) as u64), row_extent(&r, 1)),
             Err(_) => {
-                // A slow extent or Z/M check costs only itself: the count is asked alone, within
-                // its own probe time, as it was before the three were asked together.
+                // A slow extent costs only itself: the count is asked alone, within its own probe
+                // time, as it was before the two were asked together.
                 let count = if estimate.is_none() {
                     let sql = format!("SELECT count(*) FROM {from} WHERE {filter}");
                     let row = self.conn.snapshot(Some(PROBE_TIMEOUT), |c| c.query_typed_one(sql.as_str(), &[]));
                     row.ok().and_then(|r| r.try_get::<_, i64>(0).ok()).map(|n| n.max(0) as u64)
                 } else {
                     None
-                };
-                // An empty layer loses nothing: no Z/M check for it.
-                let zm = if count == Some(0) {
-                    Some(false)
-                } else {
-                    let sql = format!("SELECT {}", self.zm_sql());
-                    let row = self.conn.snapshot(Some(PROBE_TIMEOUT), |c| c.query_typed_one(sql.as_str(), &params));
-                    row.ok().and_then(|r| r.try_get::<_, bool>(0).ok())
                 };
                 // The extent is asked alone too, under the probe's own rule (no catalog extent,
                 // and a count below the threshold): it costs only itself.
@@ -2206,25 +2182,11 @@ impl PostgisSource {
                     }
                     _ => None,
                 };
-                (count, measured, zm)
+                (count, measured)
             }
         };
         self.info.count = estimate.map(|n| n as u64).or(count);
         self.info.extent = catalog.extent.or(measured).map(|e| self.to_lonlat(&e)).unwrap_or(Extent::EMPTY);
-        zm
-    }
-
-    /// Whether the layer holds Z or M values, as [`PostgisSource::probe`] says: an expression on
-    /// the table's schema, name and column (`$1`, `$2`, `$3`).
-    fn zm_sql(&self) -> String {
-        let (from, filter) = (self.table.sql_from(), self.filter(false));
-        format!(
-            "EXISTS (SELECT 1 FROM {from} WHERE {filter}) AND (COALESCE((SELECT coord_dimension FROM geometry_columns WHERE f_table_schema = $1 AND f_table_name = $2 AND f_geometry_column = $3 \
-             UNION ALL SELECT coord_dimension FROM geography_columns WHERE f_table_schema = $1 AND f_table_name = $2 AND f_geography_column = $3 \
-             LIMIT 1), 2) > 2 \
-             OR COALESCE((SELECT bool_or(ST_NDims(g::geometry) > 2) FROM (SELECT {} AS g FROM {from} WHERE {filter} LIMIT 16) AS s), false))",
-            self.table.geom(),
-        )
     }
 
     /// A native extent in longitude/latitude.
@@ -2239,13 +2201,13 @@ impl PostgisSource {
 
     /// The feature row `r` gives, when it is within `req`: `None` for one outside it, and for one
     /// whose shape can't be read or placed, which is counted in `out.skipped`. Its dates that
-    /// aren't ones are counted in `out` when it is kept. Returns whether its shape kept only some
+    /// aren't ones, and an infinite height or measure, are counted in `out` when it is kept. Returns whether its shape kept only some
     /// of its parts.
-    fn kept(&self, r: &postgres::Row, req: &Request, out: &mut Batch) -> Option<(Feature, bool)> {
+    fn kept(&self, r: &postgres::Row, req: &Request, out: &mut Batch) -> Result<Option<(Feature, bool)>> {
         let mut unread = Vec::new();
-        let Some((mut feature, part)) = self.feature(r, &mut unread) else {
+        let Some((mut feature, lost)) = self.feature(r, &mut unread)? else {
             out.skipped += 1;
-            return None;
+            return Ok(None);
         };
         // The index matched the request's box in the table's coordinates, which holds more
         // than the request when they are projected. Held in its own system, a geometry is
@@ -2255,19 +2217,20 @@ impl PostgisSource {
             let placed = feature.geometry.take().and_then(|g| self.reproject.as_ref().and_then(|r| r.place(g, req)));
             let Some(placed) = placed else {
                 out.skipped += 1;
-                return None;
+                return Ok(None);
             };
             if !placed.inside {
-                return None;
+                return Ok(None);
             }
             feature.geometry = Some(placed.geometry);
         } else if let Some(geometry) = &feature.geometry
             && !in_request(geometry, req)
         {
-            return None;
+            return Ok(None);
         }
         super::add_unread_dates(&mut out.unread_dates, &unread);
-        Some((feature, part))
+        out.notes.count_infinite_zm(lost.infinite.into());
+        Ok(Some((feature, lost.part)))
     }
 
     /// A longitude/latitude extent in the table's coordinates; a refused box is an error,
@@ -2527,19 +2490,25 @@ pub fn saved_dates_notes(fields: &[Field], saved: &Saved, table: &str) -> Vec<cr
 }
 
 impl PostgisSource {
+    /// Whether the server converts a geometry saved ([`Self::geometry_in`]) to the column's system:
+    /// one in longitude/latitude, in a column of a system neither that nor unknown.
+    fn converted_on_server(&self, own: bool) -> bool {
+        !self.table.geography && !(own && self.held != Crs::LonLat) && self.srid != 0 && self.srid != 4326
+    }
+
     /// The geometry of parameter `$n` (WKB in [`Self::held`], or in longitude/latitude when not
-    /// `own`) as the column holds it: in its coordinate system and its single or multi type. It has
-    /// x and y only: [`Self::save`] refuses to write one where the table holds heights or measures.
+    /// `own`) as the column holds it: in its coordinate system and its single or multi type, with
+    /// the heights and measures it has.
     fn geometry_in(&self, n: usize, own: bool) -> String {
         let t = &self.table;
-        let own = own && self.held != Crs::LonLat && !t.geography;
-        let mut e = if own {
+        let convert = self.converted_on_server(own);
+        let mut e = if own && self.held != Crs::LonLat && !t.geography {
             format!("ST_SetSRID(ST_GeomFromWKB(${n}::bytea), {})", self.srid)
         } else {
             format!("ST_SetSRID(ST_GeomFromWKB(${n}::bytea), 4326)")
         };
         if !t.geography {
-            if !own && self.srid != 0 && self.srid != 4326 {
+            if convert {
                 e = format!("ST_Transform({e}, {})", self.srid);
             }
             // A column without a coordinate system of its own: the rows' (or none).
@@ -2569,9 +2538,10 @@ impl PostgisSource {
     /// RustGIS kept a table's own coordinates holds it, which the server converts; or another (a
     /// table whose column was given another SRID since the layer was loaded), converted here
     /// straight to the one the table is read in. A geometry is written only when it differs from
-    /// the stored one in `held`, so an attribute edit leaves it as stored. An edited geometry where
-    /// the table holds heights or measures refuses the save ([`Self::heights_refused`]): it is
-    /// written with x and y only. Needs a connection from [`connect_writable`].
+    /// the stored one in `held`, so an attribute edit leaves it as stored. It is written with its
+    /// heights and measures: those the column has no place for are left out and counted
+    /// ([`Saved::zm_left_out`]), and one without those the column needs, or the stored shape has,
+    /// refuses the save ([`Self::heights_refused`]). Needs a connection from [`connect_writable`].
     pub fn save(&self, edits: &Edits, fields: &[Field], held: Crs) -> Result<std::result::Result<Saved, Vec<Conflict>>> {
         let other = held != self.held && held != Crs::LonLat;
         // Read and written as the table is read: in its own system, or in another converted here.
@@ -2661,15 +2631,25 @@ impl PostgisSource {
                     _ => saved.skipped_fields.push(f.name.clone()),
                 }
             }
-            let dims: i32 = t
-                .query_opt(
-                    "SELECT coord_dimension FROM geometry_columns WHERE f_table_schema = $1 AND f_table_name = $2 AND f_geometry_column = $3 \
-                     UNION ALL SELECT coord_dimension FROM geography_columns WHERE f_table_schema = $1 AND f_table_name = $2 AND f_geography_column = $3 \
-                     LIMIT 1",
-                    &[&self.table.schema, &self.table.name, &self.table.column],
-                )?
-                .and_then(|r| r.try_get(0).ok())
-                .unwrap_or(2);
+            let holds = match columns.get(&self.table.column).and_then(|(ty, ..)| declared_dims(ty)) {
+                Some(holds) => Held::Fixed(holds),
+                // A column of no declared type can have a check of its own.
+                None => t
+                    .query_opt(
+                        "SELECT postgis_constraint_dims($1::text, $2::text, $3::text)::int4, \
+                         postgis_constraint_type($1::text, $2::text, $3::text)::text",
+                        &[&self.table.schema, &self.table.name, &self.table.column],
+                    )?
+                    .and_then(|r| {
+                        let ty = r.try_get::<_, Option<String>>(1).ok().flatten().unwrap_or_default();
+                        Some(checked_dims(r.try_get::<_, Option<i32>>(0).ok().flatten()?, &ty))
+                    })
+                    .unwrap_or(Held::Any),
+            };
+            saved.zm_held = holds.of((false, false), None).unwrap_or((true, true));
+            if holds == Held::Either {
+                saved.zm_held = (true, true);
+            }
 
             // The rows read: locked, and still as they were.
             let read: Vec<i64> =
@@ -2717,9 +2697,13 @@ impl PostgisSource {
             let mut written: Vec<i64> = Vec::new();
             // As checked above, so it converts; were it not to, nothing is saved (rolled back),
             // the row given as a conflict, rather than writing it unconverted.
-            let encode = |g: &crate::Geometry| match &to_table {
-                Some(to) => to.whole_geometry(g).map(|placed| wkb::encode(&placed)),
-                None => Some(wkb::encode(g)),
+            let encode = |g: &crate::Geometry, zm: Option<&Zm>| {
+                let placed = match &to_table {
+                    Some(to) => std::borrow::Cow::Owned(to.whole_geometry(g)?),
+                    None => std::borrow::Cow::Borrowed(g),
+                };
+                // Converted vertex by vertex: its heights and measures are still one for each.
+                zm.is_none_or(|zm| zm.vertices() == placed.coord_count()).then(|| wkb::encode_with(&placed, zm))
             };
             let ids: Vec<i64> = edits.updates.iter().map(|(f, _)| f.id.cast_signed()).collect();
             // In the system the edits are in, so an unchanged geometry compares equal.
@@ -2729,40 +2713,56 @@ impl PostgisSource {
                 .enumerate()
                 .map(|(i, e)| if i == 1 && !own { format!("{} AS c{i}", self.lonlat_wkb) } else { format!("{e} AS c{i}") })
                 .collect();
-            let current: std::collections::HashMap<u64, (Feature, bool)> = t
+            let current: Result<std::collections::HashMap<u64, Stored>> = t
                 .query(format!("SELECT {} FROM {from} WHERE {k} = ANY($1::int8[])", cols.join(", ")).as_str(), &[&ids])?
                 .iter()
-                .filter_map(|r| self.feature(r, &mut Vec::new()))
-                .map(|(mut f, part)| {
+                .filter_map(|r| self.feature(r, &mut Vec::new()).transpose())
+                .map(|read| {
+                    let (mut f, lost) = read?;
                     // In the edits' system; one that can't be converted there differs, and the
                     // edit's is written.
+                    let has = has_zm(f.as_row().zm());
                     if let Some(to) = &to_held {
                         f.geometry = f.geometry.as_ref().and_then(|g| to.whole_geometry(g));
                     }
-                    (f.id, (f, part))
+                    Ok((f.id, Stored { row: f, part: lost.part, has }))
                 })
                 .collect();
-            // The rows whose shape the update writes: it differs from the stored one.
-            let reshaped = |f: &Feature| f.geometry.as_ref().is_some_and(|g| current.get(&f.id).and_then(|(w, _)| w.geometry.as_ref()) != Some(g));
-            // Those whose stored shape has heights or measures, which a column of no fixed
-            // dimensions can hold: an edited shape written there would lose them. Rows whose shape
-            // isn't written aren't read again.
-            let moved: Vec<i64> = edits.updates.iter().map(|(f, _)| f).filter(|f| reshaped(f)).map(|f| f.id.cast_signed()).collect();
-            let raised: std::collections::HashSet<i64> = if dims > 2 || moved.is_empty() {
-                std::collections::HashSet::new()
-            } else {
-                t.query(format!("SELECT {k}::int8 FROM {from} WHERE {k} = ANY($1::int8[]) AND ST_NDims({column}::geometry) > 2").as_str(), &[&moved])?
-                    .iter()
-                    .filter_map(|r| r.try_get(0).ok())
-                    .collect()
+            let current = match current {
+                Ok(current) => current,
+                Err(e) => return Ok(Err(e.to_string())),
             };
+            // What of a row's heights and measures the column has a place for.
+            fn storable(zm: Option<&Zm>, (z, m): (bool, bool)) -> std::result::Result<Option<std::borrow::Cow<'_, Zm>>, String> {
+                zm.map_or(Ok(None), |zm| zm.only(z, m)).map_err(|_| wkb::no_memory_for_zm().to_string())
+            }
+            let mut zm_left_out = 0usize;
+            // The server's conversion of a vertex whose height isn't a number gives it no place.
+            let unplaced =
+                |zm: Option<&Zm>| self.converted_on_server(own) && zm.and_then(Zm::z).is_some_and(|z| z.iter().any(|z| z.is_nan()));
             for (f, _) in &edits.updates {
                 let was = current.get(&f.id);
+                let given = f.as_row().zm();
+                let stored = was.map_or((false, false), |w| w.has);
+                let dims = holds.of(stored, given);
+                let zm = match storable(given, dims.unwrap_or((true, true))) {
+                    Ok(zm) => zm,
+                    Err(e) => return Ok(Err(e)),
+                };
+                zm_left_out += usize::from(crate::source::edits::left_out(given, zm.as_deref()).is_some());
+                // Without any, as a layer saved by a RustGIS that read none has them, the row's own
+                // stay as they are while its places do. An edit that took them away looks the same,
+                // so the save counts both.
+                let reshaped = f.geometry.as_ref().is_some_and(|g| was.and_then(|w| w.row.geometry.as_ref()) != Some(g))
+                    || zm.is_some() && was.and_then(|w| w.row.as_row().zm()) != zm.as_deref();
+                if f.geometry.is_some() && !reshaped && given.is_none() && stored != (false, false) {
+                    saved.zm_kept += 1;
+                }
                 let mut sets = Vec::new();
                 let mut params: Vec<Param> = Vec::new();
                 for tg in &targets {
                     let value = f.attrs.get(tg.field).unwrap_or(&Value::Null);
-                    if was.and_then(|(w, _)| w.attrs.get(tg.read)) == Some(value) {
+                    if was.and_then(|w| w.row.attrs.get(tg.read)) == Some(value) {
                         continue;
                     }
                     count_offset(&mut saved, tg.field, &tg.ty, value.view());
@@ -2771,19 +2771,31 @@ impl PostgisSource {
                 }
                 // A removed shape isn't written, so nothing of a row read in part is lost, but the
                 // edit can't be kept either.
-                if f.geometry.is_none() && was.is_some_and(|(w, part)| *part && w.geometry.is_some()) {
+                if f.geometry.is_none() && was.is_some_and(|w| w.part && w.row.geometry.is_some()) {
                     return Ok(Err(format!("{}: {}", self.table.label(), super::edits::parts_refused(&what(0, true, f)))));
                 }
                 if let Some(g) = &f.geometry
-                    && reshaped(f)
+                    && reshaped
                 {
-                    if dims > 2 || raised.contains(&f.id.cast_signed()) {
+                    // Not read back as it was loaded, so what it holds can't be told.
+                    let Some(was) = was else {
+                        return Ok(Err(format!(
+                            "{}: {} has an edited shape, but its stored one can't be read, so it isn't written over. Nothing was saved. \
+                             Discard Edits loads the rows as they are now",
+                            self.table.label(),
+                            what(0, true, f)
+                        )));
+                    };
+                    if unplaced(zm.as_deref()) {
+                        return Ok(Err(self.height_missing(&what(0, true, f))));
+                    }
+                    if lacks(dims, was.has, zm.as_deref()) {
                         return Ok(Err(self.heights_refused(&what(0, true, f))));
                     }
-                    if was.is_some_and(|(_, part)| *part) {
+                    if was.part {
                         return Ok(Err(format!("{}: {}", self.table.label(), super::edits::parts_refused(&what(0, true, f)))));
                     }
-                    let Some(bytes) = encode(g) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
+                    let Some(bytes) = encode(g, zm.as_deref()) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
                     params.push(Box::new(bytes));
                     sets.push(format!("{column} = {}", self.geometry_in(params.len(), own)));
                 }
@@ -2817,10 +2829,20 @@ impl PostgisSource {
                     values.push(format!("CAST(${}::text AS {})", params.len(), tg.ty));
                 }
                 if let Some(g) = &f.geometry {
-                    if dims > 2 {
+                    let given = f.as_row().zm();
+                    let dims = holds.of((false, false), given);
+                    let zm = match storable(given, dims.unwrap_or((true, true))) {
+                        Ok(zm) => zm,
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    zm_left_out += usize::from(crate::source::edits::left_out(given, zm.as_deref()).is_some());
+                    if unplaced(zm.as_deref()) {
+                        return Ok(Err(self.height_missing(&what(n, false, f))));
+                    }
+                    if lacks(dims, (false, false), zm.as_deref()) {
                         return Ok(Err(self.heights_refused(&what(n, false, f))));
                     }
-                    let Some(bytes) = encode(g) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
+                    let Some(bytes) = encode(g, zm.as_deref()) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
                     params.push(Box::new(bytes));
                     names.push(column.clone());
                     values.push(self.geometry_in(params.len(), own));
@@ -2837,13 +2859,15 @@ impl PostgisSource {
 
             let gone: Vec<i64> = edits.deletes.iter().map(|(k, _)| k.cast_signed()).collect();
             if !gone.is_empty() {
-                saved.deleted = usize::try_from(t.execute(format!("DELETE FROM {from} WHERE {k} = ANY($1::int8[])").as_str(), &[&gone])?).unwrap_or(0);
+                saved.deleted =
+                    usize::try_from(t.execute(format!("DELETE FROM {from} WHERE {k} = ANY($1::int8[])").as_str(), &[&gone])?).unwrap_or(0);
             }
             saved.versions = t
                 .query(format!("SELECT {k}::int8, xmin::text::int8 FROM {from} WHERE {k} = ANY($1::int8[])").as_str(), &[&written])?
                 .iter()
                 .filter_map(|r| Some((r.try_get::<_, i64>(0).ok()?.cast_unsigned(), r.try_get(1).ok()?)))
                 .collect();
+            saved.zm_left_out = zm_left_out;
             t.commit()?;
             Ok(Ok(Ok(saved)))
         })?;
@@ -2851,16 +2875,121 @@ impl PostgisSource {
         outcome.map_err(DataError::Format)
     }
 
-    /// Why [`Self::save`] refuses to write `what`'s edited shape: the table holds heights or
-    /// measures there, which RustGIS doesn't keep, and writing x and y alone would lose them or,
-    /// in a column of fixed dimensions, put made-up ones (0) in their place.
+    /// Why [`Self::save`] refuses a shape the server would convert, one of whose vertices has no
+    /// height.
+    fn height_missing(&self, what: &str) -> String {
+        format!(
+            "{}: {what} has a vertex without a height, which the database can't convert to EPSG:{}. Nothing was saved. \
+             Give each vertex a height, or export the layer to a new table",
+            self.table.label(),
+            self.srid
+        )
+    }
+
+    /// Why [`Self::save`] refuses to write `what`'s edited shape: the column needs heights or
+    /// measures, or the stored shape has them, and the edited one lacks them. Writing it would lose
+    /// them or put made-up ones (0) in their place.
     fn heights_refused(&self, what: &str) -> String {
         format!(
-            "{}: {what} has an edited shape, but the table holds Z or M values (heights or measures) there, which RustGIS doesn't keep, \
+            "{}: {what} has an edited shape without the Z or M values (heights or measures) the table holds there, \
              so saving it would lose them or write made-up ones. Nothing was saved. Undo the shape edits to save the other changes, \
              or export the layer to a new table or file",
             self.table.label()
         )
+    }
+}
+
+/// What a row's geometry lost as it was read.
+#[derive(Clone, Copy, Default)]
+struct Lost {
+    /// Whether it kept only some of its parts ([`wkb::decode_parts`]).
+    part: bool,
+    /// Whether it had an infinite height or measure, read as missing.
+    infinite: bool,
+}
+
+/// A row as the table holds it when its edits are saved.
+struct Stored {
+    /// In the system the edits are in; without geometry when it can't be converted there.
+    row: Feature,
+    /// Read with only some of its parts.
+    part: bool,
+    /// Whether it has heights, and whether it has measures.
+    has: (bool, bool),
+}
+
+/// Whether `zm` has heights, and whether it has measures.
+fn has_zm(zm: Option<&Zm>) -> (bool, bool) {
+    zm.map_or((false, false), |zm| (zm.z().is_some(), zm.m().is_some()))
+}
+
+/// Whether `zm` has a height, and whether it has a measure: a list with no value in it reads back as
+/// none.
+fn has_values(zm: Option<&Zm>) -> (bool, bool) {
+    let valued = |list: Option<&[f64]>| list.is_some_and(|v| v.iter().any(|v| !v.is_nan()));
+    (valued(zm.and_then(Zm::z)), valued(zm.and_then(Zm::m)))
+}
+
+/// What a table's geometry column has a place for beside x and y.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// Whatever each shape has.
+    Any,
+    /// Heights, measures, both or neither, the same in every row.
+    Fixed((bool, bool)),
+    /// One of the two in each row, either one: a check of three numbers a vertex alone.
+    Either,
+}
+
+impl Held {
+    /// Whether a row has a place for heights, and for measures, and needs them: the row's `stored`
+    /// shape has the ones it says, and the one to write is `given`. `None` where it takes any.
+    fn of(self, stored: (bool, bool), given: Option<&Zm>) -> Option<(bool, bool)> {
+        match self {
+            Held::Any => None,
+            Held::Fixed(dims) => Some(dims),
+            Held::Either if stored.0 != stored.1 => Some(stored),
+            Held::Either => Some(if has_values(given) == (false, true) { (false, true) } else { (true, false) }),
+        }
+    }
+}
+
+/// Whether `zm` lacks heights or measures that are needed: a value of each its column is `declared`
+/// with, as a list without one reads back as none, or, in a column of no fixed dimensions, a list of
+/// each the row's `stored` shape has.
+fn lacks(declared: Option<(bool, bool)>, stored: (bool, bool), zm: Option<&Zm>) -> bool {
+    let ((z, m), (has_z, has_m)) = match declared {
+        Some(needs) => (needs, has_values(zm)),
+        None => (stored, has_zm(zm)),
+    };
+    (z && !has_z) || (m && !has_m)
+}
+
+/// Whether a geometry type's name (`PointZ`, `GEOMETRYM`) has heights, and whether it has measures.
+fn dims_of_type(name: &str) -> (bool, bool) {
+    let name = name.trim().to_ascii_uppercase();
+    let without_m = name.strip_suffix('M');
+    (without_m.unwrap_or(&name).ends_with('Z'), without_m.is_some())
+}
+
+/// Whether each geometry of a column declared `ty` (`geometry(PointZ,4326)`, as `format_type` names
+/// it) has heights, and whether it has measures; `None` for one declared without a type
+/// (`geometry`), whose rows differ.
+fn declared_dims(ty: &str) -> Option<(bool, bool)> {
+    let (_, inner) = ty.split_once('(')?;
+    inner.split([',', ')']).next().map(dims_of_type)
+}
+
+/// What a column has a place for whose check says how many numbers a vertex has, and maybe its type.
+fn checked_dims(dims: i32, ty: &str) -> Held {
+    match dims {
+        2 => Held::Fixed((false, false)),
+        3 if dims_of_type(ty).1 => Held::Fixed((false, true)),
+        // PostGIS names a type with heights without a Z, and one with measures alone with an M.
+        3 if ty.trim().is_empty() || ty.trim().eq_ignore_ascii_case("geometry") => Held::Either,
+        3 => Held::Fixed((true, false)),
+        4 => Held::Fixed((true, true)),
+        _ => Held::Any,
     }
 }
 
@@ -3013,7 +3142,7 @@ impl FeatureSource for PostgisSource {
         out.matched = matched;
         let mut part_kept = 0usize;
         for r in &rows {
-            if let Some((feature, part)) = self.kept(r, req, &mut out) {
+            if let Some((feature, part)) = self.kept(r, req, &mut out)? {
                 part_kept += usize::from(part);
                 out.features.push(feature);
             }
@@ -3200,8 +3329,8 @@ impl PostgisSource {
                         out.matched += 1;
                         let body = row_wkb(&r);
                         let held = super::split::check_server_wkb(&sink, body)?;
-                        if let Some((feature, part)) = self.kept(&r, &req, &mut out) {
-                            part_kept += usize::from(super::split::push(&mut sink, feature, part, body, held, false)?);
+                        if let Some((feature, part)) = self.kept(&r, &req, &mut out)? {
+                            part_kept += usize::from(super::split::push(&mut sink, feature, part, body, held, true)?);
                         }
                         crate::progress::step(1)?;
                         waiting.store(since(), Ordering::Release);
@@ -4203,34 +4332,79 @@ mod tests {
         assert!(c.admit(true).is_err());
     }
 
-    /// An edited shape is never written over heights or measures (#726): where the column is
-    /// declared with Z, or a column of no fixed dimensions holds Z in that row, the save is refused
-    /// and nothing is written; heights are left as stored, never padded with 0. A 2D row of that
-    /// column, and a 2D table, save as before.
+    #[test]
+    fn a_columns_type_says_whether_its_geometries_have_heights_and_measures() {
+        for (ty, dims) in [
+            ("geometry", None),
+            ("geography", None),
+            ("geometry(Point,4326)", Some((false, false))),
+            ("geometry(PointZ,4326)", Some((true, false))),
+            ("geometry(GeometryM,4326)", Some((false, true))),
+            ("geometry(PointZM)", Some((true, true))),
+            ("geography(MultiPolygonZ,4326)", Some((true, false))),
+        ] {
+            assert_eq!(declared_dims(ty), dims, "{ty}");
+        }
+        assert_eq!(checked_dims(2, ""), Held::Fixed((false, false)));
+        assert_eq!((checked_dims(3, "POINT"), checked_dims(3, "POINTM")), (Held::Fixed((true, false)), Held::Fixed((false, true))));
+        assert_eq!((checked_dims(4, "POINT"), checked_dims(0, "")), (Held::Fixed((true, true)), Held::Any));
+        let (z, m) = (Zm::new(Some(vec![1.0]), None).unwrap(), Zm::new(None, Some(vec![1.0])).unwrap());
+        // A check of the count alone takes either: what the stored shape has, else the new one's.
+        let either = checked_dims(3, "");
+        assert_eq!((either, checked_dims(3, "GEOMETRY")), (Held::Either, Held::Either));
+        assert_eq!((either.of((false, true), Some(&z)), either.of((true, false), Some(&m))), (Some((false, true)), Some((true, false))));
+        assert_eq!((either.of((false, false), Some(&m)), either.of((false, false), None)), (Some((false, true)), Some((true, false))));
+        assert!(
+            lacks(Some((true, false)), (false, false), None)
+                && lacks(Some((true, false)), (false, false), Some(&m))
+                && lacks(Some((true, true)), (false, false), Some(&z))
+        );
+        assert!(!lacks(Some((false, false)), (false, false), None) && !lacks(Some((true, false)), (false, false), Some(&z)));
+        // Heights all missing read back as none: too few for a column declared with them, and as the
+        // row has them in one of no fixed dimensions.
+        let missing = Zm::new(Some(vec![f64::NAN]), None).unwrap();
+        assert!(lacks(Some((true, false)), (false, false), Some(&missing)) && !lacks(None, (true, false), Some(&missing)));
+        assert!(lacks(None, (true, false), None) && !lacks(None, (false, false), None));
+    }
+
+    /// Heights and measures (#726) are read with their rows and saved with an edit; a dimension the
+    /// column has no place for is left out and counted; a shape without those the column needs, or
+    /// the row has, is refused and nothing is written, never padded with 0.
     #[test]
     #[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
-    fn postgis_live_edited_shapes_never_overwrite_heights() {
+    fn postgis_live_heights_and_measures_are_read_and_saved() {
+        use crate::{Geometry, Shape};
         let Ok(dsn) = std::env::var("RUSTGIS_TEST_POSTGIS") else { return };
         let super::super::duckdb::Database::Postgres(dsn) = super::super::duckdb::Database::parse(&dsn) else { panic!("not a connection") };
         let writer = connect_writable(&dsn, true).unwrap_or_else(|e| panic!("{e}"));
         let name = format!("{SCRATCH}heights_{}", std::process::id());
+        let tables = ["z", "any", "flat", "check", "three", "infinite", "server"].map(|t| format!("{name}_{t}")).join(", ");
         let setup = format!(
-            "DROP TABLE IF EXISTS {name}_z, {name}_any, {name}_flat; \
+            "DROP TABLE IF EXISTS {tables}; \
              CREATE TABLE {name}_z (id integer PRIMARY KEY, geom geometry(PointZ, 4326)); \
              INSERT INTO {name}_z VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326)); \
              CREATE TABLE {name}_any (id integer PRIMARY KEY, geom geometry); \
-             INSERT INTO {name}_any VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326)), (2, ST_SetSRID(ST_MakePoint(3, 4), 4326)); \
+             INSERT INTO {name}_any VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7, 8), 4326)), (2, ST_SetSRID(ST_MakePoint(3, 4), 4326)); \
              CREATE TABLE {name}_flat (id integer PRIMARY KEY, geom geometry(Point, 4326)); \
-             INSERT INTO {name}_flat VALUES (1, ST_SetSRID(ST_MakePoint(1, 2), 4326));"
+             INSERT INTO {name}_flat VALUES (1, ST_SetSRID(ST_MakePoint(1, 2), 4326)); \
+             CREATE TABLE {name}_check (id integer PRIMARY KEY, geom geometry CHECK (ST_NDims(geom) = 2)); \
+             INSERT INTO {name}_check VALUES (1, ST_SetSRID(ST_MakePoint(1, 2), 4326)); \
+             CREATE TABLE {name}_three (id integer PRIMARY KEY, geom geometry CHECK (ST_NDims(geom) = 3)); \
+             INSERT INTO {name}_three VALUES (1, ST_SetSRID(ST_MakePointM(1, 2, 7), 4326)), (2, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326)); \
+             CREATE TABLE {name}_infinite (id integer PRIMARY KEY, geom geometry(PointZ, 4326)); \
+             INSERT INTO {name}_infinite VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 'Infinity'), 4326)), \
+             (2, ST_SetSRID(ST_MakePoint(3, 4, 5), 4326)); \
+             CREATE TABLE {name}_server (id integer PRIMARY KEY, geom geometry(PointZ, 32632)); \
+             INSERT INTO {name}_server VALUES (1, ST_SetSRID(ST_MakePoint(500000, 5000000, 7), 32632));"
         );
         struct Dropped<'a>(&'a Conn, &'a str);
         impl Drop for Dropped<'_> {
             fn drop(&mut self) {
                 // A failed drop leaves tables behind, which the next run drops first.
-                let _ = self.0.with(|c| c.batch_execute(&format!("DROP TABLE IF EXISTS {0}_z, {0}_any, {0}_flat", self.1)));
+                let _ = self.0.with(|c| c.batch_execute(&format!("DROP TABLE IF EXISTS {}", self.1)));
             }
         }
-        let _dropped = Dropped(&writer, &name);
+        let _dropped = Dropped(&writer, &tables);
         writer.with(|c| c.batch_execute(&setup)).unwrap_or_else(|e| panic!("{e}"));
         let open = |suffix: &str| {
             let table = find_table(&writer, &format!("{name}_{suffix}")).unwrap_or_else(|e| panic!("{e}"));
@@ -4245,39 +4419,149 @@ mod tests {
             let sql = format!("SELECT ST_AsText(geom) FROM {name}_{suffix} WHERE id = $1");
             writer.with(|c| c.query_one(sql.as_str(), &[&id])?.try_get(0)).unwrap_or_else(|e| panic!("{e}"))
         };
-        let moved = |id: u64| Feature::new(id, Some(crate::Geometry::Point(rustgis_geom::Coord::new(5.0, 6.0))), Vec::new());
-        let refused = |src: &PostgisSource, edits: &Edits, what: &str| {
-            let e = src.save(edits, &[], src.coord_crs()).map(|_| ()).unwrap_err().to_string();
-            assert!(e.contains(what) && e.contains("Z or M values") && e.contains("Nothing was saved"), "{e}");
+        let at = |id: u64, x: f64, y: f64, z: Option<f64>, m: Option<f64>| {
+            let g = Geometry::Point(rustgis_geom::Coord::new(x, y));
+            let shape = match Zm::new(z.map(|z| vec![z]), m.map(|m| vec![m])) {
+                Ok(zm) => Shape::with_zm(g, zm).unwrap(),
+                Err(_) => Shape::flat(g),
+            };
+            Feature::with_shape(id, Some(shape), Vec::new())
         };
+        let moved = |id: u64| at(id, 5.0, 6.0, None, None);
+        let update = |suffix: &str, id: i32, f: Feature| Edits { updates: vec![(f, version(suffix, id))], ..Edits::default() };
+        let insert = |f: Feature| Edits { inserts: vec![f], ..Edits::default() };
+        let refused = |src: &PostgisSource, edits: &Edits, held: Crs, what: &str| {
+            let e = src.save(edits, &[], held).map(|_| ()).unwrap_err().to_string();
+            assert!(e.contains(what) && e.contains("Nothing was saved"), "{e}");
+        };
+        let save = |src: &PostgisSource, edits: &Edits| src.save(edits, &[], src.coord_crs()).unwrap_or_else(|e| panic!("{e}")).unwrap();
 
-        // A column declared with Z: an edited row and a new feature are refused, the row kept.
-        let z = open("z");
-        refused(&z, &Edits { updates: vec![(moved(1), version("z", 1))], ..Edits::default() }, "row 1");
-        refused(&z, &Edits { inserts: vec![moved(9)], ..Edits::default() }, "new feature 1");
-        assert_eq!(stored("z", 1), "POINT Z (1 2 7)");
-        // Refused whole: a 2D row of a column of no fixed dimensions isn't written beside a row
-        // with heights.
+        // Read whole, a view at a time and to edit, nothing said.
         let any = open("any");
-        let both = Edits { updates: vec![(moved(2), version("any", 2)), (moved(1), version("any", 1))], ..Edits::default() };
-        refused(&any, &both, "row 1");
-        assert_eq!((stored("any", 1), stored("any", 2)), ("POINT Z (1 2 7)".to_string(), "POINT(3 4)".to_string()));
-        // Its 2D row alone, a new feature there, and a 2D table save as before.
-        let saved = any
-            .save(
-                &Edits { updates: vec![(moved(2), version("any", 2))], inserts: vec![moved(9)], ..Edits::default() },
-                &[],
-                any.coord_crs(),
-            )
-            .unwrap_or_else(|e| panic!("{e}"));
-        assert!(saved.is_ok(), "{saved:?}");
-        assert_eq!(stored("any", 2), "POINT(5 6)");
-        let flat = open("flat");
-        let saved = flat
-            .save(&Edits { updates: vec![(moved(1), version("flat", 1))], ..Edits::default() }, &[], flat.coord_crs())
-            .unwrap_or_else(|e| panic!("{e}"));
-        assert!(saved.is_ok(), "{saved:?}");
-        assert_eq!(stored("flat", 1), "POINT(5 6)");
+        let both = Zm::new(Some(vec![7.0]), Some(vec![8.0])).unwrap();
+        assert!(!any.info().zm_dropped && any.info().notes.iter().all(|n| n.loss.is_none()), "{:?}", any.info().notes);
+        let mut rows = any.read_editable(None, 10).unwrap().features;
+        rows.extend(any.read(&Request::all()).unwrap().features);
+        rows.extend(super::super::materialize(&any).unwrap().0.features.iter().cloned());
+        assert_eq!(rows.iter().map(|f| f.as_row().zm()).collect::<Vec<_>>(), [Some(&both), None].repeat(3));
+
+        // An infinite height is read as missing, and each read says how many rows had one.
+        let infinite = open("infinite");
+        for notes in [
+            infinite.read(&Request::all()).unwrap().notes,
+            infinite.read_editable(None, 10).unwrap().notes,
+            super::super::materialize(&infinite).unwrap().1.messages,
+        ] {
+            let said: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedZm)).collect();
+            assert!(said.len() == 1 && said[0].contains("1 feature had infinite Z or M values"), "{notes:?}");
+        }
+
+        // A column declared with Z: a shape without is refused, the row kept; one with is saved,
+        // its measure left out and counted.
+        let z = open("z");
+        refused(&z, &update("z", 1, moved(1)), z.coord_crs(), "row 1");
+        refused(&z, &insert(moved(9)), z.coord_crs(), "new feature 1");
+        // Nor is one whose every height is missing, which would read back as having none.
+        refused(&z, &update("z", 1, at(1, 5.0, 6.0, Some(f64::NAN), None)), z.coord_crs(), "row 1");
+        assert_eq!(stored("z", 1), "POINT Z (1 2 7)");
+        // As a project saved by a RustGIS that read no heights holds the row: they stay, counted.
+        let saved = save(&z, &update("z", 1, at(1, 1.0, 2.0, None, None)));
+        assert_eq!((saved.unchanged, saved.zm_kept), (1, 1));
+        assert_eq!(stored("z", 1), "POINT Z (1 2 7)");
+        // The height alone, corrected to 0.
+        let saved = save(&z, &update("z", 1, at(1, 1.0, 2.0, Some(0.0), None)));
+        assert_eq!((saved.updated, saved.zm_left_out, saved.zm_kept), (1, 0, 0));
+        assert_eq!(stored("z", 1), "POINT Z (1 2 0)");
+        let saved = save(&z, &insert(at(9, 5.0, 6.0, Some(3.0), Some(4.0))));
+        assert_eq!((saved.zm_left_out, saved.zm_held), (1, (true, false)));
+        assert_eq!(stored("z", 9), "POINT Z (5 6 3)");
+
+        // Refused whole: a row in x and y isn't written beside one that would lose its heights.
+        let two = Edits { updates: vec![(moved(2), version("any", 2)), (moved(1), version("any", 1))], ..Edits::default() };
+        refused(&any, &two, any.coord_crs(), "row 1");
+        refused(&any, &update("any", 1, at(1, 5.0, 6.0, Some(7.0), None)), any.coord_crs(), "row 1");
+        assert_eq!((stored("any", 1), stored("any", 2)), ("POINT ZM (1 2 7 8)".to_string(), "POINT(3 4)".to_string()));
+        // Each row of a column of no fixed dimensions has its own.
+        save(&any, &Edits { inserts: vec![moved(9)], ..update("any", 1, at(1, 5.0, 6.0, Some(1.0), Some(2.0))) });
+        save(&any, &update("any", 2, at(2, 3.0, 4.0, Some(-1.0), None)));
+        assert_eq!([1, 2, 9].map(|id| stored("any", id)), ["POINT ZM (5 6 1 2)", "POINT Z (3 4 -1)", "POINT(5 6)"]);
+
+        // Tables in x and y, by type and by check: the place is saved, the height counted.
+        for suffix in ["flat", "check"] {
+            let saved = save(&open(suffix), &update(suffix, 1, at(1, 5.0, 6.0, Some(3.0), None)));
+            assert_eq!((saved.updated, saved.zm_left_out, saved.zm_held), (1, 1, (false, false)), "{suffix}");
+            assert_eq!(stored(suffix, 1), "POINT(5 6)");
+        }
+
+        // A check of three numbers a vertex: each row keeps the kind it has, and a new one takes its own.
+        let three = open("three");
+        save(&three, &update("three", 1, at(1, 5.0, 6.0, None, Some(3.0))));
+        save(&three, &update("three", 2, at(2, 5.0, 6.0, Some(4.0), None)));
+        save(&three, &insert(at(9, 5.0, 6.0, None, Some(5.0))));
+        assert_eq!([1, 2, 9].map(|id| stored("three", id)), ["POINT M (5 6 3)", "POINT Z (5 6 4)", "POINT M (5 6 5)"]);
+        refused(&three, &update("three", 1, at(1, 7.0, 8.0, Some(3.0), None)), three.coord_crs(), "row 1");
+
+        // Held in longitude/latitude, as an old project holds it, the server converts it: the height
+        // goes with it, and a vertex without one is refused rather than given no place.
+        let server = open("server");
+        refused(&server, &update("server", 1, at(1, 9.0, 45.0, Some(f64::NAN), None)), Crs::LonLat, "a vertex without a height");
+        let edits = update("server", 1, at(1, 9.0, 45.0, Some(12.5), None));
+        server.save(&edits, &[], Crs::LonLat).unwrap_or_else(|e| panic!("{e}")).unwrap();
+        let text = stored("server", 1);
+        assert!(text.starts_with("POINT Z (500000 49") && text.ends_with(" 12.5)"), "{text}");
+    }
+
+    /// A layer exported to a new table keeps its heights and measures: a column declared with them
+    /// when every shape has them, one of no declared type when some do. Read back, they are the same.
+    #[test]
+    #[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+    fn postgis_live_an_export_keeps_heights_and_measures() {
+        use crate::{Dataset, Geometry, Shape, ZmDrops};
+        let Ok(dsn) = std::env::var("RUSTGIS_TEST_POSTGIS") else { return };
+        let super::super::duckdb::Database::Postgres(dsn) = super::super::duckdb::Database::parse(&dsn) else { panic!("not a connection") };
+        let writer = connect_writable(&dsn, true).unwrap_or_else(|e| panic!("{e}"));
+        let name = format!("{SCRATCH}export_zm_{}", std::process::id());
+        struct Dropped<'a>(&'a Conn, &'a str);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                // A failed drop leaves the table behind, which the next run replaces.
+                let _ = self.0.with(|c| c.batch_execute(&format!("DROP TABLE IF EXISTS {}", self.1)));
+            }
+        }
+        let _dropped = Dropped(&writer, &name);
+        let c = rustgis_geom::Coord::new;
+        let line = |x: f64| Geometry::Line(vec![vec![c(x, 0.0), c(x, 0.0)], vec![c(x + 1.0, 1.0), c(x + 2.0, 1.0)]]);
+        let zm = Zm::new(Some(vec![0.0, -7.5, f64::NAN, 3.0]), Some(vec![1.0, 2.0, 3.0, 4.0])).unwrap();
+        // A list with no value in it is as none: the column doesn't need what a row read back lacks.
+        let empty = Zm::new(Some(vec![f64::NAN; 4]), None).unwrap();
+        let flat = "geometry(MultiLineString,3857)";
+        for (first, second, column) in [
+            (&zm, Some(&zm), "geometry(MultiLineStringZM,3857)"),
+            (&zm, None, "geometry"),
+            (&zm, Some(&empty), "geometry"),
+            (&empty, Some(&empty), flat),
+        ] {
+            let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            for (i, x) in [10.0, 20.0].into_iter().enumerate() {
+                ds.push(Some(line(x)), vec![]);
+                if let Some(zm) = if i == 0 { Some(first) } else { second } {
+                    ds.features.set_shape(i, Some(Shape::with_zm(line(x), zm.clone()).unwrap()), &mut ZmDrops::default());
+                }
+            }
+            let target = ExportTarget { schema: "public", table: &name, replace: true, srid: 3857 };
+            export_new_table(&writer, &ds, &target).unwrap_or_else(|e| panic!("{e}"));
+            let sql = "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = $1::text::regclass AND attname = 'geom'";
+            let declared: String = writer.with(|c| c.query_one(sql, &[&name])?.try_get(0)).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(declared, column);
+            let src =
+                PostgisSource::open(writer.clone(), find_table(&writer, &name).unwrap(), None, None).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(src.srid(), 3857);
+            let read = src.read_editable(None, 10).unwrap().features;
+            let found: Vec<_> = read.iter().map(|f| (f.geometry.clone(), f.as_row().zm().cloned())).collect();
+            let expected: Vec<_> =
+                ds.features.rows().map(|r| (r.geometry().cloned(), r.zm().filter(|zm| **zm != empty).cloned())).collect();
+            assert_eq!(found, expected, "{column}");
+        }
     }
 
     /// A collection of a point and a line loads with the parts of its first type, which every read
@@ -4462,8 +4746,12 @@ mod tests {
                 let i = src.info();
                 let all = src.read(&Request { extent: None, limit: 250_000, own: None }).unwrap_or_else(|e| panic!("{}: {e}", t.label()));
                 let read = start.elapsed() - opened;
-                // A view of a quarter of the extent.
+                // A view of a quarter of the extent, which an empty table has none of.
                 let e = i.extent;
+                if e.is_empty() {
+                    println!("{:<28} no extent: {} rows read", t.label(), all.features.len());
+                    continue;
+                }
                 let q = Extent::new(e.min_x, e.min_y, e.min_x + e.width() / 2.0, e.min_y + e.height() / 2.0);
                 let part = src.read(&Request { extent: Some(q), limit: 1000, own: None }).unwrap_or_else(|e| panic!("{}: {e}", t.label()));
                 // Features come in the table's own system when RustGIS converts it: their boxes
@@ -4509,7 +4797,7 @@ mod tests {
     fn editable_counts_skipped_rows_and_builds_dropped_feature_notice() {
         let mut out = Editable::default();
         let good = Feature::new(1, Some(crate::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), vec![Value::Text("ok".into())]);
-        out.push_decoded(Some((good.clone(), false)), Some(42), &[]);
+        out.push_decoded(Some((good.clone(), Lost::default())), Some(42), &[]);
         assert_eq!((out.features.len(), out.versions.len(), out.skipped), (1, 1, 0));
         assert!(skipped_editable_note(out.skipped).is_none());
 
@@ -4522,7 +4810,8 @@ mod tests {
         assert!(one.text.contains("1 row") && one.text.contains("wasn't loaded"), "{}", one.text);
 
         // Missing xmin version also increments `skipped`.
-        out.push_decoded(Some((good, true)), None, &[1]);
+        out.push_decoded(Some((good, Lost { part: true, infinite: true })), None, &[1]);
+        assert!(out.notes.is_empty(), "a skipped row's heights are not counted");
         assert_eq!((out.features.len(), out.versions.len(), out.skipped, out.part_kept), (1, 1, 2, 0));
         let two = skipped_editable_note(out.skipped).unwrap();
         assert_eq!(two.loss, Some(crate::loss::LossCode::DroppedFeature));

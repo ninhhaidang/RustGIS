@@ -987,7 +987,8 @@ mod tests {
         let layout = ParquetLayout { version: GeoParquetVersion::V2_0, covering: None, spatial_order: Some(false) };
         let fields = [Field::new("n", FieldType::Integer)];
         let crs = crate::raster::Crs::from_epsg(4326).unwrap();
-        let (bytes, _, _) = write_features_laid(layout, GeometryType::Polygon, &fields, crs, Vec::new(), &mut |add| add(&rows)).unwrap();
+        let (bytes, _, _) =
+            write_features_laid(layout, GeometryType::Polygon, &fields, crs.into(), Vec::new(), &mut |add| add(&rows)).unwrap();
         let src = ParquetSource::open_bytes(bytes, "t.parquet").unwrap();
         let mut form = src.form().unwrap();
         assert!(form.native);

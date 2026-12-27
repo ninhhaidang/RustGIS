@@ -442,13 +442,12 @@ impl Drop for ExportDb {
 
 /// What opening a table loses is said when it is loaded for editing and when its rows are read
 /// again: the system assumed when none is given, a shift its `crs` gives that isn't applied, the rows
-/// in another system than the first, and the Z values of the rows loaded, not of those the
-/// condition leaves out (#5426).
+/// in another system than the first (#5426). Heights are kept, so nothing is said of them (#726).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
 fn postgis_add_layer_says_what_opening_lost_live() {
-    use rustgis_data::loss::LossCode::{self, ApproximatedTransformation, AssumedCrs, DroppedFeature, DroppedZm};
+    use rustgis_data::loss::LossCode::{self, ApproximatedTransformation, AssumedCrs, DroppedFeature};
     let bound = r#"BOUNDCRS[SOURCECRS[PROJCRS["ED50 / UTM zone 31N",BASEGEOGCRS["ED50",DATUM["European Datum 1950",ELLIPSOID["International 1924",6378388,297]]],CONVERSION["UTM zone 31N",METHOD["Transverse Mercator"],PARAMETER["Latitude of natural origin",0],PARAMETER["Longitude of natural origin",3],PARAMETER["Scale factor at natural origin",0.9996],PARAMETER["False easting",500000],PARAMETER["False northing",0]],CS[Cartesian,2],AXIS["easting",east],AXIS["northing",north],LENGTHUNIT["metre",1],ID["EPSG",23031]]],TARGETCRS[GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],CS[ellipsoidal,2],AXIS["latitude",north],AXIS["longitude",east],ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",4326]]],ABRIDGEDTRANSFORMATION["ED50 to WGS 84 (NTv2)",METHOD["NTv2"],PARAMETERFILE["Latitude and longitude difference file","SPED2ETV2.gsb"]]]"#;
     let shifted = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563],TOWGS84[1,2,3,0,0,0,0]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]"#;
     let Some(mut live) = ExportDb::open(&["notes_flat", "notes_z", "notes_mixed"]) else { return };
@@ -471,7 +470,7 @@ fn postgis_add_layer_says_what_opening_lost_live() {
         ("Grid", json!({"table": flat, "crs": bound}), &[ApproximatedTransformation]),
         ("Shift", json!({"table": flat, "crs": shifted}), &[ApproximatedTransformation]),
         ("Code", json!({"table": flat, "crs": "EPSG:23031"}), &[]),
-        ("Heights", json!({"table": z}), &[DroppedZm]),
+        ("Heights", json!({"table": z}), &[]),
         ("Flat row", json!({"table": z, "where": "id = 2"}), &[]),
         ("Mixed", json!({"table": mixed}), &[DroppedFeature]),
         ("One other", json!({"table": mixed, "where": "id < 3"}), &[DroppedFeature]),
@@ -486,9 +485,6 @@ fn postgis_add_layer_says_what_opening_lost_live() {
             s.run(command, &params).unwrap();
             let said = s.notices_since(mark);
             assert_eq!(said.iter().filter_map(|n| n.loss()).collect::<Vec<_>>(), lost, "{command} {name}: {said:?}");
-            if name == "Heights" {
-                assert!(said.iter().any(|n| n.text.starts_with("Heights: 1 feature had Z or M values")), "{said:?}");
-            }
             let left_out = match name {
                 "Mixed" => Some("2 rows in one other than EPSG:4326 are left out"),
                 "One other" => Some("1 row in one other than EPSG:4326 is left out"),
@@ -499,20 +495,66 @@ fn postgis_add_layer_says_what_opening_lost_live() {
             assert_eq!(others.len(), usize::from(left_out.is_some()), "{command} {name}: {said:?}");
             assert!(left_out.is_none_or(|text| others.iter().all(|n| n.text.ends_with(&format!(": {text}")))), "{others:?}");
             let layer = s.map().layers.iter().find(|l| l.name == name).unwrap();
-            assert_eq!(layer.dataset.zm_dropped, lost == [DroppedZm], "{command} {name}");
+            assert!(!layer.dataset.zm_dropped, "{command} {name}");
+            // The table's SRID gives no vertical system.
+            let block = (name == "Heights").then(rustgis_data::crs_block::CrsBlock::unknown);
+            assert_eq!(layer.dataset.crs_block, block, "{command} {name}");
+            let heights: Vec<_> = layer.dataset.features.rows().map(|row| row.zm().and_then(|zm| zm.z()).map(<[f64]>::to_vec)).collect();
+            assert!(heights.iter().skip(1).all(Option::is_none), "{command} {name}: {heights:?}");
+            assert_eq!(heights.first().cloned().flatten(), (name == "Heights").then(|| vec![7.0]), "{command} {name}");
         }
     }
     // A layer whose name is taken is said by the name it gets.
     let mark = s.notice_mark();
-    s.run("pg.addLayer", &json!({"table": z, "name": "Heights"})).unwrap();
+    s.run("pg.addLayer", &json!({"table": mixed, "name": "Mixed"})).unwrap();
     let said = s.notices_since(mark);
-    assert!(said.iter().any(|n| n.text.starts_with("Heights (2): 1 feature had Z or M values")), "{said:?}");
-    assert!(!said.iter().any(|n| n.text.starts_with("Heights: ")), "{said:?}");
+    assert!(said.iter().any(|n| n.text.starts_with("Mixed (2): ") && n.loss() == Some(DroppedFeature)), "{said:?}");
+    assert!(!said.iter().any(|n| n.text.starts_with("Mixed: ")), "{said:?}");
     // Add From Database reads its `crs` the same way.
     let mark = s.notice_mark();
     s.run("layer.addDatabase", &json!({"database": live.url, "layer": flat, "crs": shifted})).unwrap();
     let said = s.notices_since(mark);
     assert!(said.iter().any(|n| n.loss() == Some(ApproximatedTransformation)), "{said:?}");
+}
+
+/// A save that leaves a row's heights in the table, though the layer has none, says so and counts it.
+/// Loaded again after the table's SRID changed, a layer takes the new one's vertical system (#726).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_heights_kept_and_loaded_again_live() {
+    use rustgis_data::crs_block::CrsBlock;
+    let Some(mut live) = ExportDb::open(&["zm_kept", "zm_again"]) else { return };
+    let [kept, again] = [0, 1].map(|i| format!("public.{}", live.tables[i]));
+    live.db
+        .batch_execute(&format!(
+            "CREATE TABLE {kept} (id int PRIMARY KEY, geom geometry(PointZ, 4326));
+             INSERT INTO {kept} VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326));
+             CREATE TABLE {again} (id int PRIMARY KEY, geom geometry(PointZ, 7415));
+             INSERT INTO {again} VALUES (1, ST_SetSRID(ST_MakePoint(155000, 463000, 7), 7415));"
+        ))
+        .unwrap();
+    let mut s = live.session();
+    s.map_mut().editing.settings.enabled = true;
+    s.run("pg.addLayer", &json!({"table": kept, "name": "Kept"})).unwrap();
+    for (point, said) in [(json!([1, 2]), 1), (json!([1, 2, 9]), 0)] {
+        s.run("edit.setGeometry", &json!({"layer": "Kept", "row": 0, "geometry": {"type": "Point", "coordinates": point}})).unwrap();
+        let mark = s.notice_mark();
+        s.run("pg.saveEdits", &json!({"layer": "Kept"})).unwrap();
+        let notices = s.notices_since(mark);
+        assert_eq!(notices.iter().filter(|n| n.text.contains("1 feature(s) without heights")).count(), said, "{notices:?}");
+        let stored: String = live.db.query_one(format!("SELECT ST_AsText(geom) FROM {kept}").as_str(), &[]).unwrap().get(0);
+        assert_eq!(stored, if said == 1 { "POINT Z (1 2 7)" } else { "POINT Z (1 2 9)" });
+    }
+
+    s.run("pg.addLayer", &json!({"table": again, "name": "Again"})).unwrap();
+    let block = |s: &Session| s.map().layers.iter().find(|l| l.name == "Again").unwrap().dataset.crs_block.clone();
+    assert_eq!(block(&s), CrsBlock::of_epsg(7415));
+    live.db
+        .batch_execute(&format!("ALTER TABLE {again} ALTER COLUMN geom TYPE geometry(PointZ, 28992) USING ST_SetSRID(geom, 28992)"))
+        .unwrap();
+    s.run("pg.discardEdits", &json!({"layer": "Again"})).unwrap();
+    assert_eq!(block(&s), Some(CrsBlock::unknown()));
 }
 
 /// A layer `name` of `rows` squares, each with a text value for `field`, added to `s`.
@@ -699,9 +741,11 @@ fn postgis_export_layer_filters_and_guards_mid_flight_loads_live() {
     let mut s = live.session();
     squares(&mut s, "Squares", "name", &["a", "b", "c"]);
     s.run("layer.definitionQuery", &json!({"layer": "Squares", "where": "n >= 10"})).unwrap();
-    // Each has heights, which the table has no place for: said of those exported.
+    // Each has heights, which the table keeps, but not their vertical system, which its SRID doesn't give.
     let id = s.map().layers.iter().find(|l| l.name == "Squares").unwrap().id;
-    let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
+    let dataset = &mut s.map_mut().layer_mut(id).unwrap().dataset;
+    dataset.crs_block = rustgis_data::crs_block::CrsBlock::of_epsg(5709);
+    let features = &mut dataset.features;
     for row in 0..features.len() {
         let geometry = features.geometry(row).unwrap().clone();
         let zm = rustgis_data::Zm::new(Some(vec![5.0; geometry.coord_count()]), None).unwrap();
@@ -711,8 +755,12 @@ fn postgis_export_layer_filters_and_guards_mid_flight_loads_live() {
     let r = s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table})).unwrap();
     assert_eq!(r["features"].as_u64(), Some(2), "{r}");
     let said: Vec<_> = s.notices.iter().filter(|n| n.text.contains("Z or M values")).map(|n| n.text.clone()).collect();
-    assert!(matches!(&said[..], [text] if text.contains("2 feature(s) of Squares")), "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
+    let said: Vec<_> = s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedVerticalCrs)).collect();
+    assert!(matches!(&said[..], [note] if note.text.contains("'NAP height'")), "{said:?}");
     assert_eq!(live.count(&table), 2);
+    let tall = format!("SELECT count(*) FROM public.\"{table}\" WHERE ST_ZMin(geom) = 5 AND ST_ZMax(geom) = 5");
+    assert_eq!(live.db.query_one(tall.as_str(), &[]).unwrap().get::<_, i64>(0), 2);
 
     // Prepare a background `replace: true` export while no layer reads the table yet, then load
     // the target table into the session before running the worker: the worker re-checks active

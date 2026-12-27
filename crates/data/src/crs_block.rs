@@ -178,14 +178,14 @@ impl CrsBlock {
         match (code(a), code(b)) {
             (Some(a), Some(b)) => a == b,
             // `$schema` names the version of PROJJSON it is written in, for a document of its own,
-            // and a code one of them gives is of the same definition.
+            // and a code one of them gives is of the same definition, as is one inside it.
             _ => {
                 let definition = |map: &serde_json::Map<String, serde_json::Value>| {
                     let mut map = map.clone();
                     map.retain(|k, _| k != "$schema" && k != "id");
                     map
                 };
-                definition(a) == definition(b)
+                same_members(&definition(a), &definition(b))
             }
         }
     }
@@ -289,6 +289,22 @@ impl From<SavedCrsBlock> for CrsBlock {
     }
 }
 
+/// Whether two definitions say the same, a code (`id`) that only one of them gives aside. As deep as
+/// what reads them allows.
+fn same_definition(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => same_members(a, b),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_definition(a, b)),
+        _ => a == b,
+    }
+}
+
+fn same_members(a: &serde_json::Map<String, serde_json::Value>, b: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let both = |(k, v): (&String, &serde_json::Value)| b.get(k).map_or(k == "id", |w| same_definition(v, w));
+    a.iter().all(both) && b.keys().all(|k| k == "id" || a.contains_key(k))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +348,17 @@ mod tests {
         let undated = block(&|map| drop((map.remove("id"), map.remove("$schema"))));
         let renamed = block(&|map| drop((map.remove("id"), other_name(map))));
         assert!(uncoded.same_system(&undated) && !uncoded.same_system(&renamed));
+        // DuckDB writes the parts without codes too; two that give other ones aren't the same.
+        let datum = |id: Option<u32>| {
+            block(&|map| {
+                map.remove("id");
+                let datum = map["datum"].as_object_mut().unwrap();
+                assert!(datum.remove("id").is_some());
+                datum.extend(id.map(|code| ("id".into(), serde_json::json!({"authority": "EPSG", "code": code}))));
+            })
+        };
+        assert!(own.same_system(&datum(None)) && datum(None).same_system(&own));
+        assert!(!own.same_system(&datum(Some(1))) && datum(Some(1)).same_system(&datum(None)));
         // One with its code and one without.
         assert!(own.same_system(&uncoded) && uncoded.same_system(&own) && !own.same_system(&renamed));
         let depth = terrio_crs::SpatialRef::from_epsg(5715).and_then(|s| s.to_projjson()).unwrap();

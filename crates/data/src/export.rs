@@ -426,7 +426,7 @@ fn write_chunks_as(
     // Features whose heights or measures the format leaves out, and those with heights at some of
     // their vertices only.
     let (mut zm_left_out, mut in_part) = (0usize, 0usize);
-    // Whether any had a height, whose vertical system the file isn't written with.
+    // Whether any had a height, whose vertical system the file may have no place for.
     let mut heights = false;
     let mut csv = crate::io::CsvLosses::default();
     let mut text = crate::io::TextLosses::default();

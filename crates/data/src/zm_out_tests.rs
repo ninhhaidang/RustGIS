@@ -254,6 +254,13 @@ fn an_export_says_the_vertical_system_it_leaves_out() {
         assert_eq!(lost.len(), said, "{held:?} {crs:?}: {notes:?}");
         assert!(lost.iter().all(|n| n.text.contains("'NAP height'")), "{lost:?}");
     }
+    // A table has the code of its system alone.
+    let table = |ds: &Dataset, crs: Crs| crate::vertical_left_out_of_table(ds, 1, "public.t", crs).map(|n| (n.loss, n.text));
+    let of_nap = of(Some(0.0), CrsBlock::of_epsg(5709));
+    let (code, text) = table(&of_nap, Crs::LonLat).unwrap();
+    assert!(code == Some(crate::loss::LossCode::DroppedVerticalCrs) && text.contains("('NAP height') isn't written"), "{text}");
+    assert_eq!(table(&of_nap, rd_nap), None);
+    assert_eq!(table(&of(Some(0.0), Some(CrsBlock::unknown())), Crs::LonLat), None);
     let navd88 = CrsBlock::of_epsg(5703);
     let mut ellipsoidal = of(Some(3.0), None);
     ellipsoidal.crs = Some(Crs::Epsg(4979));
