@@ -856,6 +856,55 @@ pub fn source_cell(src: &Raster, target: &Raster, col: i64, row: i64) -> Option<
     src.pixel_at(target.transformer().to_lonlat(w)?)
 }
 
+/// The cells of `primary`'s grid that `result`, `expr` over it and `extras`, leaves empty though
+/// `primary` has a value in every band `expr` reads, and that lie outside one of `others`
+/// ([`source_cell`]). Not every one of them need be empty for that reason alone. Its rows aren't
+/// counted in the run's progress: they belong to the step that made `result`.
+pub fn count_outside(primary: &Raster, expr: &str, extras: &[ExtraBand<'_>], result: &[f32], others: &[&Raster]) -> Result<usize, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (w, h) = (primary.width as usize, primary.height as usize);
+    if w == 0 || others.is_empty() {
+        return Ok(0);
+    }
+    let bands = primary.band_count();
+    let mut read = vec![false; bands.saturating_add(extras.len())];
+    Expr::parse_with_extras(expr, &primary.name, bands, extras)?.mark_bands(&mut read);
+    // A band of `primary` quoted by its name is read through `extras`.
+    for (slot, extra) in extras.iter().enumerate() {
+        let quoted = primary.bands.get(extra.band).is_some_and(|b| std::ptr::eq(b.data.as_slice(), extra.data));
+        if quoted
+            && read.get(bands + slot).copied().unwrap_or(false)
+            && let Some(r) = read.get_mut(extra.band)
+        {
+            *r = true;
+        }
+    }
+    read.truncate(bands);
+    let count = AtomicUsize::new(0);
+    let threads = crate::parallel::threads_for_rows(h, w.saturating_mul(h).saturating_mul(10), 0);
+    crate::control::uncounted(|| {
+        crate::parallel::for_each_row(
+            result.chunks(w),
+            threads,
+            || (),
+            |_, row, line: &[f32]| {
+                let mut found = 0;
+                for (col, _) in line.iter().enumerate().filter(|(_, v)| **v == NODATA) {
+                    let i = row * w + col;
+                    let valued = |(b, _): (&rustgis_data::raster::Band, _)| b.data.get(i).is_some_and(|&v| primary.is_valid(v));
+                    if primary.bands.iter().zip(&read).filter(|(_, read)| **read).all(valued)
+                        && others.iter().any(|o| source_cell(o, primary, col as i64, row as i64).is_none())
+                    {
+                        found += 1;
+                    }
+                }
+                count.fetch_add(found, Ordering::Relaxed);
+            },
+        )
+    })?;
+    Ok(count.into_inner())
+}
+
 /// `band`'s values resampled (nearest neighbour) onto `target`'s grid, through longitude/latitude.
 pub fn resample_to(src: &Raster, b: usize, target: &Raster) -> Result<Vec<f32>, String> {
     src.require_coordinates_coded()?;
@@ -4483,6 +4532,31 @@ impl Expr {
     fn parse_with_extras<'a>(s: &str, primary_name: &'a str, bands: usize, extras: &'a [ExtraBand<'a>]) -> Result<Expr, String> {
         let toks = tokenize_expr(s)?;
         Parser { toks, pos: 0, primary_bands: bands, bind: LayerBind::Resolve { primary_name, primary_bands: bands, extras } }.parse_all()
+    }
+
+    /// Sets `read[i]` for every band `i` within it that the expression names.
+    fn mark_bands(&self, read: &mut [bool]) {
+        match self {
+            Expr::Num(_) | Expr::NoData => {}
+            Expr::Band(i) => {
+                if let Some(r) = read.get_mut(*i) {
+                    *r = true;
+                }
+            }
+            Expr::Neg(e) | Expr::Not(e) | Expr::Unary(_, e) | Expr::IsNull(e) => e.mark_bands(read),
+            Expr::Bin(a, _, b) | Expr::SetNull(a, b) => {
+                a.mark_bands(read);
+                b.mark_bands(read);
+            }
+            Expr::Min(all) | Expr::Max(all) => all.iter().for_each(|e| e.mark_bands(read)),
+            Expr::Con(a, b, c) => {
+                a.mark_bands(read);
+                b.mark_bands(read);
+                if let Some(c) = c {
+                    c.mark_bands(read);
+                }
+            }
+        }
     }
 
     fn eval(&self, v: &[f64]) -> f64 {

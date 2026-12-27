@@ -1100,6 +1100,9 @@ struct Remaps {
     past_f32: Vec<(String, usize, bool)>,
     /// Each distinct raster resampled onto a primary grid in `bandMath`, grouped by source identity.
     resampled: Vec<ResampledEntry>,
+    /// Each `bandMath` that left cells without a value outside another raster it reads: the
+    /// primary raster's name, the others' and how many.
+    outside: Vec<(String, String, usize)>,
 }
 
 impl Remaps {
@@ -1175,6 +1178,15 @@ impl Remaps {
                 self.resampled.iter().map(|e| e.format(&target_label)).collect::<Vec<_>>().join("; ")
             )),
         };
+        let outside = self
+            .outside
+            .iter()
+            .map(|(primary, others, n)| {
+                let cells = if *n == 1 { "1 cell".to_string() } else { format!("{n} cells") };
+                format!("{primary}: {cells} outside {others} left without a value")
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
         Box::new(move |s, _| {
             for note in notes {
                 s.notify(note, false);
@@ -1188,6 +1200,9 @@ impl Remaps {
             }
             if let Some(note) = resampled {
                 s.notify_loss(rustgis_data::loss::LossCode::ApproximatedResampled, note.into());
+            }
+            if !outside.is_empty() {
+                s.notify_loss(rustgis_data::loss::LossCode::DroppedOutsideInput, outside.into());
             }
         })
     }
@@ -3029,7 +3044,32 @@ struct BandMathPlan {
 enum ExtraStorage {
     SameGrid { layer: String, read: Read, bands: Vec<usize> },
     SameGridStep { layer: String, raster: std::sync::Arc<Raster> },
-    Resampled { layer: String, bands: Vec<(usize, Vec<f32>)>, nodata: Option<f64> },
+    Resampled { layer: String, source: ExtraSource, bands: Vec<(usize, Vec<f32>)>, nodata: Option<f64> },
+}
+
+/// Records the cells `pixels`, a `bandMath` over `input`, leaves empty outside one of the rasters
+/// in `storage` that was resampled onto its grid (one on the same grid covers every cell).
+fn record_outside(
+    input: &Raster,
+    p: &Value,
+    pixels: &[f32],
+    plan: Option<&BandMathPlan>,
+    storage: &[ExtraStorage],
+    remaps: &mut Remaps,
+) -> Result<(), String> {
+    let (Some(plan), Some(expr)) = (plan, ps(p, "expression")) else { return Ok(()) };
+    let (mut names, mut others) = (Vec::<&str>::new(), Vec::<&Raster>::new());
+    for item in storage {
+        if let ExtraStorage::Resampled { layer, source, .. } = item {
+            names.push(layer);
+            others.push(source);
+        }
+    }
+    let n = rasterops::count_outside(input, expr, &collect_extra_bands(input, Some(plan), storage), pixels, &others)?;
+    if n > 0 {
+        remaps.outside.push((plan.primary_name.clone(), names.join(" or "), n));
+    }
+    Ok(())
 }
 
 /// Resolves a quoted `bandMath` raster name across raster layers only, refusing when two or more
@@ -3415,7 +3455,7 @@ fn load_band_math_extras(
         // source's no-data marker (one bilinear made) is a value.
         let nodata = None;
         remaps.record_resampled(source_id, layer_name.clone(), plan.primary_layer_id, &plan.primary_name, used.id());
-        storage.push(ExtraStorage::Resampled { layer: layer_name, bands: kept, nodata });
+        storage.push(ExtraStorage::Resampled { layer: layer_name, source, bands: kept, nodata });
     }
     Ok(storage)
 }
@@ -3443,7 +3483,7 @@ fn collect_extra_bands<'a>(src: &'a Raster, plan: Option<&'a BandMathPlan>, stor
                     out.push(rasterops::ExtraBand { layer, band: 0, data: &band.data, nodata: raster.nodata });
                 }
             }
-            ExtraStorage::Resampled { layer, bands, nodata } => {
+            ExtraStorage::Resampled { layer, bands, nodata, .. } => {
                 for (b, data) in bands {
                     out.push(rasterops::ExtraBand { layer, band: *b, data, nodata: *nodata });
                 }
@@ -3555,6 +3595,7 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         };
         let extras = collect_extra_bands(&src_read, bm_plan.as_ref(), &storage);
         let pixels = apply_function(&src_read, &p, target_read.as_deref(), &extras, &mut remaps, None, None)?;
+        record_outside(&src_read, &p, &pixels, bm_plan.as_ref(), &storage, &mut remaps)?;
         // Only a resample takes another raster's grid.
         let raster = derive_function(target_read.as_deref().unwrap_or(&src_read), &name, &p, pixels)?;
         let made = made_then(raster, None, Some(remaps.then()))?;
@@ -3720,6 +3761,7 @@ impl BlockRemaps {
             emptied: self.emptied.flatten(),
             past_f32: self.past_f32,
             resampled: Vec::new(),
+            outside: Vec::new(),
         }
     }
 }
@@ -4348,6 +4390,8 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
             };
             let extras = collect_extra_bands(input, st.bm_plan.as_ref(), &storage);
             let pixels = apply_function(input, &st.step, target.as_deref(), &extras, &mut remaps, None, None)
+                .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.func)))?;
+            record_outside(input, &st.step, &pixels, st.bm_plan.as_ref(), &storage, &mut remaps)
                 .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.func)))?;
             // Only a resample takes another raster's grid; otherwise the grid is the current one.
             let next = derive_function(target.as_deref().unwrap_or(input), &input.name, &st.step, pixels)?;
