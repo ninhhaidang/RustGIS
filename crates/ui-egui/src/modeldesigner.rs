@@ -522,6 +522,14 @@ fn follow_layer_renames(app: &mut RustGisApp) {
         return;
     }
     let mut previous = std::mem::replace(&mut mb.layer_names, live);
+    // Count returning identities before adding them to the rename baseline.
+    // Even a return under the same name clears the missing marker on Undo.
+    let restored = mb
+        .layer_names
+        .iter()
+        .filter(|(id, _)| !previous.contains_key(id))
+        .map(|(_, name)| name.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
     let mut missing = std::mem::take(&mut mb.missing_inputs);
     // A project Undo can bring a known identity back under an earlier name.
     missing.retain(|name, id| {
@@ -552,12 +560,6 @@ fn follow_layer_renames(app: &mut RustGisApp) {
         .filter(|name| mb.saved_revisions.get(&project.model_revision(name)) == Some(&InputRevision::SameInputs))
         .and_then(|name| project.models.iter().find(|m| m.name.eq_ignore_ascii_case(name)))
         .and_then(|m| m.graph.as_ref());
-    let restored = mb
-        .layer_names
-        .iter()
-        .filter(|(id, _)| !previous.contains_key(id))
-        .map(|(_, name)| name.to_ascii_lowercase())
-        .collect::<HashSet<_>>();
     let mut vanished = HashSet::new();
     let mut ambiguous = HashSet::new();
     for (&id, old) in &previous {
@@ -2957,6 +2959,23 @@ mod tests {
         let notices = app.session.notices_since(mark);
         assert_eq!(notices.len(), 1);
         assert!(notices[0].text.contains("2 model input names"));
+    }
+
+    #[test]
+    fn undoing_removal_lets_the_designer_run_with_the_restored_layer() {
+        let mut app = renamed_buffer(false);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut RustGisApp| {
+            ctx.run_ui(Default::default(), |ui| show(app, ui)).textures_delta.clear();
+        };
+        frame(&mut app);
+        app.run("layer.remove", json!({"layer":"Towns"})).unwrap();
+        frame(&mut app);
+        app.session.run("edit.undo", &Value::Null).unwrap();
+        frame(&mut app);
+        assert_eq!(app.mb.graph.nodes[0].layer.as_deref(), Some("Towns"));
+        run_model(&mut app);
+        assert!(app.mb.log.iter().any(|(line, _)| line.starts_with("Run finished.")), "{:?}", app.mb.log);
     }
 
     #[test]
