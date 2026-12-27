@@ -4829,14 +4829,8 @@ fn write_groups_on<W: std::io::Write + Send>(
                 "xmax": [bbox_name, "xmax"], "ymax": [bbox_name, "ymax"],
             }});
         }
-        if !e.is_empty() {
-            // Measures alone have no place in it: "It is not currently possible to specify M bounds
-            // without Z bounds using a GeoParquet metadata bbox" (GeoParquet 2.0, bbox).
-            col["bbox"] = match (heights.0, measures.0) {
-                (Some((z0, z1)), Some((m0, m1))) => serde_json::json!([e.min_x, e.min_y, z0, m0, e.max_x, e.max_y, z1, m1]),
-                (Some((z0, z1)), None) => serde_json::json!([e.min_x, e.min_y, z0, e.max_x, e.max_y, z1]),
-                (None, _) => serde_json::json!([e.min_x, e.min_y, e.max_x, e.max_y]),
-            };
+        if let Some(bbox) = metadata_bbox(&e, heights, measures) {
+            col["bbox"] = bbox;
         }
         if let Some(c) = crs_json {
             col["crs"] = c;
@@ -5107,6 +5101,20 @@ impl Range {
             self.0 = Some(self.0.map_or((v, v), |(low, high)| (low.min(v), high.max(v))));
         }
     }
+}
+
+/// The `bbox` the `geo` metadata gives of shapes in the box `e` with these heights and measures:
+/// `None` for no place.
+fn metadata_bbox(e: &Extent, heights: Range, measures: Range) -> Option<serde_json::Value> {
+    if e.is_empty() {
+        return None;
+    }
+    // Measures alone have no place in it (GeoParquet 2.0, bbox).
+    Some(match (heights.0, measures.0) {
+        (Some((z0, z1)), Some((m0, m1))) => serde_json::json!([e.min_x, e.min_y, z0, m0, e.max_x, e.max_y, z1, m1]),
+        (Some((z0, z1)), None) => serde_json::json!([e.min_x, e.min_y, z0, e.max_x, e.max_y, z1]),
+        (None, _) => serde_json::json!([e.min_x, e.min_y, e.max_x, e.max_y]),
+    })
 }
 
 /// The value of the field at `i` of each of `rows` (null for a row without one), counting in

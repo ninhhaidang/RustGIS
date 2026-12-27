@@ -576,12 +576,17 @@ refuses, with nothing written, when:
   `both`): writing would overwrite that change;
 - the layer was read otherwise than the file reads now (by an older RustGIS), so rows that
   weren't edited could change;
-- the file, read and written again, wouldn't be the same file: shapes with Z or M values, records
-  without a shape, multipatches, records marked deleted, text with spaces before it, numbers with
-  more digits than RustGIS holds exactly, columns of a type RustGIS doesn't write (memo, binary),
-  text in a code page RustGIS can't write. The message names what would change and where;
+- the file, read and written again, wouldn't be the same file: shapes of a kind with heights or
+  measures (such as PolylineZ) when none has a value, records without a shape, multipatches,
+  records marked deleted, text with spaces before it, numbers with more digits than RustGIS holds
+  exactly, columns of a type RustGIS doesn't write (memo, binary), text in a code page RustGIS
+  can't write. The message names what would change and where;
 - the file can't hold the layer as it is: a feature without a shape, a field name longer than 10
   bytes, text in characters the file's code page lacks.
+
+Heights (Z) and measures (M) are written back with their vertices. A Shapefile has one kind of
+shape, so when the first feature of a layer gets heights, or the last loses them, the file's kind
+changes (Point to PointZ, for example), and the publish says so.
 
 The file keeps its code page (its `.cpg` and the language driver in its `.dbf`), each column's
 width, decimals and type where the values still fit, and its `.prj`. A float (`F`) column holds
@@ -704,11 +709,12 @@ written as it is, as its winding says which side is inside. It refuses, with not
 - a column has a type RustGIS doesn't write back as it was (decimals, unsigned integers, INT96
   and time-of-day values), or its geometry column is Parquet's `GEOGRAPHY` type or holds geometry
   collections;
-- reading it says anything (a value rounded, Z values dropped), or it splits into layers of
+- reading it says anything (a value rounded, for example), or it splits into layers of
   several geometry types;
 - the layer's fields aren't the file's (one added, removed, renamed or of another type), or its
   coordinate system was changed since it was read;
 - a column is compressed differently in different row groups;
+- the layer has measures (M) and the file is a GeoParquet 1, which has a place only for heights (Z);
 - a value doesn't fit its column (a whole number past a 32-bit column, a number a single-precision
   column rounds, no value in a column that takes none, text that isn't JSON in a JSON column): the
   message names each column and how many values;

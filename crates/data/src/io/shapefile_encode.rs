@@ -46,9 +46,10 @@ pub(super) struct HasZm {
 }
 
 impl HasZm {
-    /// With those of a shape that has `zm` too.
+    /// With those of a shape that has `zm` too, ignoring a list whose values are all missing (NaN).
     pub(super) fn and(self, zm: Option<&Zm>) -> Self {
-        Self { z: self.z || zm.is_some_and(|zm| zm.z().is_some()), m: self.m || zm.is_some_and(|zm| zm.m().is_some()) }
+        let any = |values: Option<&[f64]>| values.is_some_and(|v| v.iter().any(|v| !v.is_nan()));
+        Self { z: self.z || zm.is_some_and(|zm| any(zm.z())), m: self.m || zm.is_some_and(|zm| any(zm.m())) }
     }
 
     /// The bytes the heights and measures of `points` vertices take in a record of many: each list

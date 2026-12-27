@@ -9,7 +9,7 @@
 //!    would be overwritten. And it reads now as the layer was read: rows that weren't edited are
 //!    written as the file holds them, not as an older read held them.
 //! 2. The file as it was read, written again the same way, holds what the file holds: the same
-//!    shapes (no Z or M values dropped, none left out), the same columns and the same values,
+//!    shapes (with their heights and measures, none left out), the same columns and the same values,
 //!    compared as the `.dbf` holds them, not as read: the column descriptors byte for byte, and
 //!    text cells too but for the padding after them (text a read trims, a code page's
 //!    characters); numbers by value (`003.50` is `3.5`, `-0` is `0`), logicals by meaning (`Y`,
@@ -37,6 +37,8 @@ mod geoparquet;
 mod json;
 #[cfg(test)]
 mod other_programs;
+#[cfg(test)]
+mod zm_tests;
 pub use geoparquet::{geoparquet, geoparquet_known};
 pub use json::{geojson, geojson_known};
 
@@ -66,22 +68,6 @@ pub struct Published {
 /// A refusal: nothing was written.
 fn refused(path: &Path, why: impl std::fmt::Display) -> DataError {
     DataError::Format(format!("{}: {why}; nothing was written", path.display()))
-}
-
-/// Refuses a layer whose features have heights or measures (#726): a publish reads its file and
-/// writes it in x and y, so the file would lack them without the comparisons seeing it.
-/// `held` is what the file's writer keeps of them.
-fn refuse_heights(ds: &Dataset, path: &Path, held: crate::ZmHeld) -> Result<()> {
-    let (mut n, mut pace) = (0usize, crate::sync::Pace::default());
-    for row in ds.features.rows() {
-        pace.row(row)?;
-        n += usize::from(row.zm().is_some_and(|zm| held.leaves_out(zm)));
-    }
-    if n == 0 {
-        return Ok(());
-    }
-    let what = if held == crate::ZmHeld::Heights { "M values (measures)" } else { "Z or M values (heights or measures)" };
-    Err(refused(path, format!("{n} feature(s) of the layer have {what}, which publishing would leave out; export a copy instead")))
 }
 
 /// Placement replaces a directory entry, so following a linked part while reading is unsafe.
@@ -282,7 +268,6 @@ pub fn shapefile_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Syn
 /// [`shapefile`], with any digests of `ds` made before: `known`, of `ds` itself.
 fn shapefile_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
     let _lock = source_lock(path)?;
-    refuse_heights(ds, path, crate::ZmHeld::Neither)?;
     // Its parts, found once: each is read from and written back to the name it has.
     let files = Sidecars::shapefile(path);
     if let Some(other) = files.other_shp() {
@@ -402,9 +387,10 @@ fn shapefile_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cra
     // system it's read in: the file as read is the file as held too, and one read serves both.
     let as_held = crs.map(|_| &as_read);
     // What a written shape of the file as read would be, seen without writing it.
-    if let Some(why) = kinds_refusal(&kinds, &as_read) {
+    if let Some(why) = kinds_refusal(&kinds, &as_read)? {
         return Err(refused(path, format!("written again, its shapes wouldn't be the same: {why}")));
     }
+    let kind_was = kinds.first().copied();
     drop(kinds);
     // Each source shape's key, found once for both writes.
     let source_shapes = SourceShapes::of(&as_read, &table)?;
@@ -416,7 +402,7 @@ fn shapefile_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cra
     {
         crate::progress::begin(as_read.features.len());
         let file_read = in_file(&as_read, crs, as_held)?;
-        let (mut again, _, _) = written_in_memory(&file_read, written_crs, &style)?;
+        let mut again = written_in_memory(&file_read, written_crs, &style, path)?.parts;
         retain_source_numbers(&mut again, &table, &source_shapes, &file_read)?;
         drop(file_read);
         if let Some(why) = same_shapes(&original.shp, part_slice(&again, "shp"), 0.0)? {
@@ -431,15 +417,15 @@ fn shapefile_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cra
     original.shx = None;
 
     // 3. The layer, written, reads back as the layer. (Its names were checked first of all.)
-    let (mut parts, widened) = {
+    let (mut parts, widened, zm_notes) = {
         crate::progress::begin(ds.features.len());
         let file_layer = in_file(ds, crs, as_held)?;
-        let (mut parts, left_out, widened) = written_in_memory(&file_layer, written_crs, &style)?;
+        let crate::io::StyledParts { mut parts, left_out, widened, zm_notes } = written_in_memory(&file_layer, written_crs, &style, path)?;
         if left_out > 0 {
             return Err(refused(path, left_out_text(left_out)));
         }
         retain_source_numbers(&mut parts, &table, &source_shapes, &file_layer)?;
-        (parts, widened)
+        (parts, widened, zm_notes)
     };
     // Release the original `.dbf`, the file as read and its keys before reading back.
     drop(source_shapes);
@@ -492,6 +478,12 @@ fn shapefile_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cra
 
     if projected && let Some(note) = projection_note(&layer, &back)? {
         notes.push(format!("{}: {note}", path.display()));
+    }
+    notes.extend(zm_notes);
+    // The file's one kind of shape follows the layer's heights and measures.
+    let kind_now = written_kind(ds)?;
+    if let Some(was) = kind_was.filter(|was| *was != kind_now) {
+        notes.push(format!("{}: its shapes are now {kind_now}, as the layer's are, and were {was}", path.display()));
     }
 
     // The file's columns no field of the layer has now (deleted or renamed): left out, and said.
@@ -649,16 +641,12 @@ thread_local! {
     static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A Shapefile's parts written in memory, how many features were left out and how the columns
-/// that couldn't hold their values changed.
-type Written = (Vec<(&'static str, Vec<u8>)>, usize, Vec<String>);
-
-/// `ds` written as a Shapefile's parts in memory, in the file's `style`
+/// `ds` written as the parts of the Shapefile `path` in memory, in the file's `style`
 /// ([`crate::io::shapefile_parts_styled`]).
-fn written_in_memory(ds: &Dataset, crs: Crs, style: &DbfStyle) -> Result<Written> {
+fn written_in_memory(ds: &Dataset, crs: Crs, style: &DbfStyle, path: &Path) -> Result<crate::io::StyledParts> {
     #[cfg(test)]
     WRITTEN.with(|n| n.set(n.get() + 1));
-    crate::io::shapefile_parts_styled(ds, crs, Some(style))
+    crate::io::shapefile_parts_styled(ds, crs, style, &path.display().to_string())
 }
 
 /// `ds` in the file's coordinate system `crs` (`None`: longitude/latitude), from the system it
@@ -946,17 +934,37 @@ fn shape_kind(shape: &shapefile::Shape) -> &'static str {
     }
 }
 
-/// A shape as the file holds it: its kind, and its coordinates part by part.
-fn shape_parts(shape: &shapefile::Shape) -> (&'static str, Vec<Vec<(f64, f64)>>) {
+/// A vertex to compare: its place, its height and its measure, NaN for one it doesn't have.
+#[derive(Clone, Copy, Debug)]
+struct Vertex {
+    x: f64,
+    y: f64,
+    z: f64,
+    m: f64,
+}
+
+impl Vertex {
+    /// One a Shapefile holds: any number below -1e38 is no value there.
+    fn held(x: f64, y: f64, z: f64, m: f64) -> Self {
+        let known = |v: f64| if v < -1e38 { f64::NAN } else { v };
+        Self { x, y, z: known(z), m: known(m) }
+    }
+}
+
+/// A shape as the file holds it: its kind, and its vertices part by part.
+fn shape_parts(shape: &shapefile::Shape) -> (&'static str, Vec<Vec<Vertex>>) {
     use shapefile::Shape;
-    let xy = |ps: &[shapefile::Point]| ps.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
-    let xym = |ps: &[shapefile::PointM]| ps.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
-    let xyz = |ps: &[shapefile::PointZ]| ps.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
+    let of = |p: &shapefile::Point| Vertex::held(p.x, p.y, f64::NAN, f64::NAN);
+    let of_m = |p: &shapefile::PointM| Vertex::held(p.x, p.y, f64::NAN, p.m);
+    let of_z = |p: &shapefile::PointZ| Vertex::held(p.x, p.y, p.z, p.m);
+    let xy = |ps: &[shapefile::Point]| ps.iter().map(of).collect::<Vec<_>>();
+    let xym = |ps: &[shapefile::PointM]| ps.iter().map(of_m).collect::<Vec<_>>();
+    let xyz = |ps: &[shapefile::PointZ]| ps.iter().map(of_z).collect::<Vec<_>>();
     let parts = match shape {
         Shape::NullShape | Shape::Multipatch(_) => Vec::new(),
-        Shape::Point(p) => vec![vec![(p.x, p.y)]],
-        Shape::PointM(p) => vec![vec![(p.x, p.y)]],
-        Shape::PointZ(p) => vec![vec![(p.x, p.y)]],
+        Shape::Point(p) => vec![vec![of(p)]],
+        Shape::PointM(p) => vec![vec![of_m(p)]],
+        Shape::PointZ(p) => vec![vec![of_z(p)]],
         Shape::Multipoint(m) => vec![xy(m.points())],
         Shape::MultipointM(m) => vec![xym(m.points())],
         Shape::MultipointZ(m) => vec![xyz(m.points())],
@@ -975,12 +983,12 @@ fn near(a: f64, b: f64, tolerance: f64) -> bool {
     a == b || (a - b).abs() <= tolerance * a.abs().max(b.abs()).max(1.0)
 }
 
-/// Whether two lists of parts hold the same coordinates, within `tolerance`.
-fn same_coords(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>], tolerance: f64) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(s, t)| near(s.0, t.0, tolerance) && near(s.1, t.1, tolerance)))
+/// Whether two lists of parts hold the same coordinates within `tolerance`, and the same heights
+/// and measures, which no projection changes, exactly.
+fn same_coords(a: &[Vec<Vertex>], b: &[Vec<Vertex>], tolerance: f64) -> bool {
+    let same = |a: f64, b: f64| a == b || a.is_nan() && b.is_nan();
+    let vertex = |(s, t): (&Vertex, &Vertex)| near(s.x, t.x, tolerance) && near(s.y, t.y, tolerance) && same(s.z, t.z) && same(s.m, t.m);
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(vertex))
 }
 
 /// A `.shp` file's bytes to read its shapes from in order, as [`same_shapes`] does: with its
@@ -1081,32 +1089,49 @@ fn unkept_shapes(kinds: &[&str]) -> Option<String> {
     (!out.is_empty()).then(|| out.join("; "))
 }
 
+/// The kind of shape `ds` is written as ([`shape_kind`]): one with heights, or with measures, when
+/// any of its features has them.
+fn written_kind(ds: &Dataset) -> Result<&'static str> {
+    let multi_points = ds.features.rows().any(crate::RowRef::is_multi_point);
+    let [flat, z, m] = match ds.geometry_type {
+        GeometryType::Point if multi_points => ["Multipoint", "MultipointZ", "MultipointM"],
+        GeometryType::Point => ["Point", "PointZ", "PointM"],
+        GeometryType::Polyline => ["Polyline", "PolylineZ", "PolylineM"],
+        GeometryType::Polygon => ["Polygon", "PolygonZ", "PolygonM"],
+        GeometryType::None => return Ok("no shape"),
+    };
+    Ok(match crate::io::shapefile_holds(ds)? {
+        (true, _) => z,
+        (false, true) => m,
+        (false, false) => flat,
+    })
+}
+
+/// Why shapes of kind `was` would be of another, for a file whose shapes have a place for heights
+/// or measures and no value in it: the layer has none to write.
+fn no_values(was: &str) -> &'static str {
+    if was.ends_with('Z') || was.ends_with('M') { ", as the file gives no height or measure for that kind" } else { "" }
+}
+
 /// What [`same_shapes`] would say of the file as read (`as_read`) written again, by the `kinds`
 /// of the file's shapes ([`shape_kinds`]) and the shapes the writer keeps, seen without writing
 /// them: another count of shapes, or shapes of another kind. `None` when neither shows (the
 /// shapes are compared once written) or when the layer can't be written as a Shapefile at all,
 /// which writing it says.
-fn kinds_refusal(kinds: &[&str], as_read: &Dataset) -> Option<String> {
+fn kinds_refusal(kinds: &[&str], as_read: &Dataset) -> Result<Option<String>> {
     let gt = as_read.geometry_type;
-    let multi_points = as_read.features.rows().any(crate::RowRef::is_multi_point);
-    let written = match gt {
-        GeometryType::Point if multi_points => "Multipoint",
-        GeometryType::Point => "Point",
-        GeometryType::Polyline => "Polyline",
-        GeometryType::Polygon => "Polygon",
-        GeometryType::None => return None,
-    };
+    let written = written_kind(as_read)?;
     let count = as_read.features.rows().filter(|f| crate::io::shapefile_keeps(f.geometry(), gt)).count();
     if count == 0 {
-        return None;
+        return Ok(None);
     }
     if kinds.len() != count {
-        return Some(format!("{} shapes would be {count}", kinds.len()));
+        return Ok(Some(format!("{} shapes would be {count}", kinds.len())));
     }
     let mut changed = kinds.iter().enumerate().filter(|(_, k)| **k != written);
-    let (first, was) = changed.next()?;
-    let zm = if was.ends_with('Z') || was.ends_with('M') { ", as publishing doesn't keep Z or M values" } else { "" };
-    Some(format!("{} shapes would change kind{zm} (the first, record {}: {was} to {written})", 1 + changed.count(), first + 1))
+    let Some((first, was)) = changed.next() else { return Ok(None) };
+    let zm = no_values(was);
+    Ok(Some(format!("{} shapes would change kind{zm} (the first, record {}: {was} to {written})", 1 + changed.count(), first + 1)))
 }
 
 /// The refusal of a layer with features a Shapefile of its kind can't hold (none, or one of
@@ -1195,7 +1220,7 @@ fn same_shapes(a: &[u8], b: &[u8], tolerance: f64) -> Result<Option<String>> {
         return Ok(Some(format!("{count_a} shapes would be {count_b}")));
     }
     if let Some((first, was, now)) = first_kind {
-        let zm = if was.ends_with('Z') || was.ends_with('M') { ", as publishing doesn't keep Z or M values" } else { "" };
+        let zm = no_values(was);
         return Ok(Some(format!("{kinds} shapes would change kind{zm} (the first, record {}: {was} to {now})", first + 1)));
     }
     Ok(first_moved.map(|first| format!("{moved} shapes would change (the first, record {})", first + 1)))
@@ -1388,24 +1413,32 @@ fn same_value(ty: FieldType, a: ValueRef<'_>, b: ValueRef<'_>) -> bool {
 
 /// A geometry as its parts of coordinates: a point is a part of one, each polygon ring closed
 /// and turned to run the same way whichever way it was drawn (a Shapefile orders a ring's
-/// vertices by whether it is a hole).
-fn geometry_parts(g: Option<&Geometry>) -> Vec<Vec<(f64, f64)>> {
-    let xy = |cs: &[crate::Coord]| cs.iter().map(|c| (c.x, c.y)).collect::<Vec<_>>();
-    match g {
+/// vertices by whether it is a hole). Each vertex with its height and measure.
+fn geometry_parts(row: crate::RowRef<'_>) -> Vec<Vec<Vertex>> {
+    let (z, m) = row.zm().map_or((None, None), |zm| (zm.z(), zm.m()));
+    let mut at = 0usize;
+    let mut vertex = |c: &crate::Coord| {
+        let of = |values: Option<&[f64]>| values.and_then(|v| v.get(at)).copied().unwrap_or(f64::NAN);
+        let v = Vertex { x: c.x, y: c.y, z: of(z), m: of(m) };
+        at += 1;
+        v
+    };
+    let mut xy = |cs: &[crate::Coord]| cs.iter().map(&mut vertex).collect::<Vec<_>>();
+    match row.geometry() {
         None => Vec::new(),
-        Some(Geometry::Point(c)) => vec![vec![(c.x, c.y)]],
-        Some(Geometry::MultiPoint(cs)) => cs.iter().map(|c| vec![(c.x, c.y)]).collect(),
+        Some(Geometry::Point(c)) => vec![xy(std::slice::from_ref(c))],
+        Some(Geometry::MultiPoint(cs)) => cs.iter().map(|c| xy(std::slice::from_ref(c))).collect(),
         Some(Geometry::Line(parts)) => parts.iter().map(|p| xy(p)).collect(),
         Some(Geometry::Polygon(polys)) => polys
             .iter()
             .flatten()
             .map(|r| {
                 let mut ring = xy(r);
-                if ring.first() != ring.last() {
+                if ring.first().map(|v| (v.x, v.y)) != ring.last().map(|v| (v.x, v.y)) {
                     ring.extend(ring.first().copied());
                 }
                 // Twice the signed area: positive runs anticlockwise.
-                let area: f64 = ring.windows(2).map(|w| w.first().zip(w.get(1)).map_or(0.0, |(p, q)| p.0 * q.1 - q.0 * p.1)).sum();
+                let area: f64 = ring.windows(2).map(|w| w.first().zip(w.get(1)).map_or(0.0, |(p, q)| p.x * q.y - q.x * p.y)).sum();
                 if area < 0.0 {
                     ring.reverse();
                 }
@@ -1421,7 +1454,7 @@ fn projection_note(ds: &Dataset, back: &Dataset) -> Result<Option<String>> {
     let (mut count, mut first, mut largest) = (0usize, 0usize, 0.0_f64);
     for (k, (f, g)) in ds.features.rows().zip(back.features.rows()).enumerate() {
         crate::progress::check()?;
-        let (p, q) = (geometry_parts(f.geometry()), geometry_parts(g.geometry()));
+        let (p, q) = (geometry_parts(f), geometry_parts(g));
         if same_coords(&p, &q, 0.0) {
             continue;
         }
@@ -1430,7 +1463,7 @@ fn projection_note(ds: &Dataset, back: &Dataset) -> Result<Option<String>> {
         }
         count += 1;
         for (a, b) in p.iter().flatten().zip(q.iter().flatten()) {
-            largest = largest.max((a.0 - b.0).abs()).max((a.1 - b.1).abs());
+            largest = largest.max((a.x - b.x).abs()).max((a.y - b.y).abs());
         }
     }
     Ok((count > 0).then(|| {
@@ -1460,7 +1493,7 @@ fn same_rows(ds: &Dataset, back: &Dataset, tolerance: f64) -> Option<String> {
             }
         }
         // Points are compared as parts of one point each, so a point and a multipoint of one agree.
-        let (p, q) = (geometry_parts(f.geometry()), geometry_parts(g.geometry()));
+        let (p, q) = (geometry_parts(f), geometry_parts(g));
         let grouping = |g: Option<&Geometry>| match g {
             Some(Geometry::Polygon(polys)) => Some(polys.iter().map(Vec::len).collect::<Vec<_>>()),
             _ => None,
@@ -3597,8 +3630,8 @@ mod tests {
                 r.iter_shapes().map(|s| shape_parts(&s.unwrap()).1).collect()
             };
             let (was, now) = (shapes(&before), shapes(&std::fs::read(&path).unwrap()));
-            assert_eq!(was[0], now[0], "{code}");
-            assert_ne!(was[1], now[1], "{code}");
+            assert!(same_coords(&was[0], &now[0], 0.0), "{code}");
+            assert!(!same_coords(&was[1], &now[1], 0.0), "{code}");
         }
     }
 
@@ -3610,7 +3643,7 @@ mod tests {
             .iter()
             .zip(back.features.iter())
             .enumerate()
-            .filter(|(_, (f, g))| !same_coords(&geometry_parts(f.geometry.as_ref()), &geometry_parts(g.geometry.as_ref()), 0.0))
+            .filter(|(_, (f, g))| !same_coords(&geometry_parts(f.as_row()), &geometry_parts(g.as_row()), 0.0))
             .map(|(k, _)| k + 1)
             .collect()
     }
@@ -3769,10 +3802,9 @@ mod tests {
 
     /// A refusal that the layer or the file's parts show is said before the layer is written in
     /// memory, with what writing it would have shown: field names a Shapefile can't hold, a
-    /// feature without a shape of the layer's kind, and shapes with heights, which a write drops.
+    /// feature without a shape of the layer's kind.
     #[test]
     fn a_refusal_the_layer_or_file_shows_comes_before_writing() {
-        use shapefile::dbase::{FieldValue, Record, TableWriterBuilder};
         let refusal = |ds: &Dataset, path: &Path, sync: &Synced| {
             WRITTEN.with(|n| n.set(0));
             let e = shapefile(ds, path, sync).err().expect("refused").to_string();
@@ -3798,35 +3830,6 @@ mod tests {
         ds.features = rows.into();
         assert!(refusal(&ds, &path, &sync).contains(&left_out_text(1)));
         assert_eq!(file_bytes(&path), before);
-
-        // Points with heights: the write would drop them.
-        let wells = dir.path().join("wells.shp");
-        {
-            let table = TableWriterBuilder::new().add_character_field("name".try_into().unwrap(), 10);
-            let mut w = shapefile::Writer::from_path(&wells, table).unwrap();
-            for (x, name) in [(1.0, "a"), (2.0, "b")] {
-                let mut r = Record::default();
-                r.insert("name".into(), FieldValue::Character(Some(name.into())));
-                w.write_shape_and_record(&shapefile::PointZ::new(x, 2.0, 3.0, 0.0), &r).unwrap();
-            }
-        }
-        let (mut ds, sync) = read(&wells);
-        let shp = std::fs::read(&wells).unwrap();
-        assert!(
-            refusal(&ds, &wells, &sync).contains("2 feature(s) of the layer have Z or M values (heights or measures), which publishing")
-        );
-        // The layer without them: its shapes would be of another kind than the file's.
-        let flat: Vec<_> = ds.features.iter().map(|f| crate::Feature::new(f.id, f.geometry.clone(), f.attrs.clone())).collect();
-        ds.features = flat.into();
-        let (again, _, _) = crate::io::shapefile_parts_styled(&ds, Crs::LonLat, None).unwrap();
-        let compared = same_shapes(&shp, &again.iter().find(|(e, _)| *e == "shp").unwrap().1, 0.0).unwrap().unwrap();
-        assert_eq!(compared, "2 shapes would change kind, as publishing doesn't keep Z or M values (the first, record 1: PointZ to Point)");
-        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
-        rows[0].attrs[0] = Value::Text("c".into());
-        ds.features = rows.into();
-        let before = file_bytes(&wells);
-        assert!(refusal(&ds, &wells, &sync).ends_with(&format!("its shapes wouldn't be the same: {compared}; nothing was written")));
-        assert_eq!(file_bytes(&wells), before);
     }
 
     /// The bytes of each part of the Shapefile at `path` there is.

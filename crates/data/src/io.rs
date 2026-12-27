@@ -12596,6 +12596,13 @@ pub fn shapefile_geometry_notes(ds: &Dataset, target: &str, crs: Crs) -> Vec<cra
     shape_loss_notes(ds.geometry_type, vertices, parts, target)
 }
 
+/// Whether a Shapefile of `ds` has heights, and whether it has measures.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn shapefile_holds(ds: &Dataset) -> Result<(bool, bool)> {
+    let has = shapefile_has_zm(ds)?;
+    Ok((has.z, has.m))
+}
+
 /// Whether the features of `ds` a Shapefile keeps have heights, or measures.
 fn shapefile_has_zm(ds: &Dataset) -> Result<shapefile_encode::HasZm> {
     let mut has = shapefile_encode::HasZm::default();
@@ -12673,7 +12680,7 @@ pub fn shapefile_parts(ds: &Dataset) -> Result<(Vec<(&'static str, Vec<u8>)>, us
 /// As [`shapefile_parts`], for a dataset whose geometry is in `crs`'s coordinates: the `.prj`
 /// says `crs`, and is left out for a system WKT can't describe.
 pub fn shapefile_parts_in(ds: &Dataset, crs: Crs) -> Result<(Vec<(&'static str, Vec<u8>)>, usize)> {
-    shapefile_parts_styled(ds, crs, None).map(|(parts, left_out, _)| (parts, left_out))
+    shapefile_parts_within(ds, crs, None, &Limit::none(), None).map(|(parts, left_out, _)| (parts, left_out))
 }
 
 /// What a Shapefile written over the one a layer was read from keeps of that file's `.dbf`
@@ -12783,18 +12790,30 @@ fn kept_column(ds: &Dataset, k: usize, name: &str, style: &DbfStyle, new: Spec) 
     (spec, Some(format!("'{}' {kept} to {spec}", dbf_notice_name(&field.name))))
 }
 
-/// As [`shapefile_parts_in`], the `.dbf` written as `style` says when it's given (in the file's
-/// code page, its columns kept where the values fit): also returns, for each field whose column
-/// couldn't hold its values, how its column changed.
-pub(crate) fn shapefile_parts_styled(
-    ds: &Dataset,
-    crs: Crs,
-    style: Option<&DbfStyle>,
-) -> Result<(Vec<(&'static str, Vec<u8>)>, usize, Vec<String>)> {
-    shapefile_parts_within(ds, crs, style, &Limit::none(), None)
+/// A Shapefile's parts written in memory in the style of a file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct StyledParts {
+    /// The extension and bytes of each part.
+    pub(crate) parts: Vec<(&'static str, Vec<u8>)>,
+    /// How many features have no shape to write.
+    pub(crate) left_out: usize,
+    /// For each field whose column couldn't hold its values, how its column changed.
+    pub(crate) widened: Vec<String>,
+    /// What the shapes say of heights and measures the file doesn't hold.
+    pub(crate) zm_notes: Vec<crate::loss::Note>,
 }
 
-/// [`shapefile_parts_styled`], the `.shp`, `.shx` and `.dbf` together within `limit`, optionally
+/// As [`shapefile_parts_in`], the `.dbf` written as `style` says (in the file's code page, its
+/// columns kept where the values fit), with notes that name `target`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn shapefile_parts_styled(ds: &Dataset, crs: Crs, style: &DbfStyle, target: &str) -> Result<StyledParts> {
+    let mut losses = shapefile_encode::RowLosses::new(&ds.fields);
+    let (parts, left_out, widened) = shapefile_parts_within(ds, crs, Some(style), &Limit::none(), Some(&mut losses))?;
+    let zm_notes = heightless_note(losses.heightless, target).into_iter().chain(too_low_note(losses.too_low, target)).collect();
+    Ok(StyledParts { parts, left_out, widened, zm_notes })
+}
+
+/// [`shapefile_parts_in`], in `style` when it's given, the `.shp`, `.shx` and `.dbf` together within `limit`, optionally
 /// counting dBase value losses in the same pass as the rows are written.
 fn shapefile_parts_within(
     ds: &Dataset,
@@ -13830,7 +13849,7 @@ mod tests {
                 crate::dbf::Column { name: b"COUNT".to_vec(), ty: b'F', len: 5, decimals: 0 },
             ],
         };
-        let (parts, left_out, widened) = shapefile_parts_styled(&ds, Crs::LonLat, Some(&style)).unwrap();
+        let StyledParts { parts, left_out, widened, .. } = shapefile_parts_styled(&ds, Crs::LonLat, &style, "t.shp").unwrap();
         assert_eq!((left_out, widened.len()), (3, 0), "{widened:?}");
         let dbf = &parts.iter().find(|(ext, _)| *ext == "dbf").unwrap().1;
         let raw = crate::dbf::raw_table(dbf).unwrap();
@@ -13943,7 +13962,7 @@ mod tests {
             ldid: 0,
             columns: vec![column("YES", b'L', 2), column("DAY", b'D', 10), column("NAME", b'C', 3)],
         };
-        let (parts, _, _) = shapefile_parts_styled(&ds, Crs::LonLat, Some(&style)).unwrap();
+        let parts = shapefile_parts_styled(&ds, Crs::LonLat, &style, "t.shp").unwrap().parts;
         let dbf = &parts.iter().find(|(ext, _)| *ext == "dbf").unwrap().1;
         let raw = crate::dbf::raw_table(dbf).expect("records as long as the header says");
         assert_eq!(raw.rows(), [[&b"t"[..], b"20261217", b"abc"]]);

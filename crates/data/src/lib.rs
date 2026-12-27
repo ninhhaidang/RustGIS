@@ -1962,14 +1962,19 @@ impl ZmHeld {
         }
     }
 
+    /// Whether `zm` has a height at some of its vertices and none at others, which GeoJSON gives
+    /// as positions of three numbers and of two.
+    pub(crate) fn is_height_in_part(self, zm: &Zm) -> bool {
+        self == ZmHeld::Heights && zm.z().is_some_and(|z| z.iter().any(|v| v.is_nan()) && z.iter().any(|v| !v.is_nan()))
+    }
+
     /// How many of `rows` are written with a height at some of their vertices and none at others,
     /// which GeoJSON gives as positions of three numbers and of two.
     pub(crate) fn heights_in_part<'a>(self, rows: impl IntoIterator<Item = RowRef<'a>>) -> usize {
         if self != ZmHeld::Heights {
             return 0;
         }
-        let in_part = |z: &[f64]| z.iter().any(|v| v.is_nan()) && z.iter().any(|v| !v.is_nan());
-        rows.into_iter().filter(|row| row.zm().and_then(Zm::z).is_some_and(in_part)).count()
+        rows.into_iter().filter(|row| row.zm().is_some_and(|zm| self.is_height_in_part(zm))).count()
     }
 }
 

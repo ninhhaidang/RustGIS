@@ -203,10 +203,6 @@ fn published(
     let dir = tempfile::tempdir().unwrap();
     let mut jobs = Vec::new();
     for (system, place, heights) in SYSTEMS {
-        // Publishing to the other two still refuses heights (#726).
-        if heights && !file.ends_with(".geojson") {
-            continue;
-        }
         for shapes in 0..SHAPES.len() {
             for (when, rows) in [("before", BEFORE), ("after", AFTER)] {
                 let dir = dir.path().join(format!("{}{}-{shapes}-{when}", &system[5..], if heights { "-z" } else { "" }));

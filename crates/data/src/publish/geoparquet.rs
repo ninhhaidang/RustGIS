@@ -66,15 +66,33 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
 }
 
 /// Whether `rewind` turns none of `ds`'s rings, looking at Cancel as it goes ([`crate::sync::Pace`]).
-fn none_turned(ds: &Dataset, rewind: &dyn Fn(&crate::Geometry) -> Option<crate::Geometry>) -> Result<bool> {
+fn none_turned(ds: &Dataset, rewind: crate::sync::Rewrite<'_>) -> Result<bool> {
     let mut pace = crate::sync::Pace::default();
     for f in ds.features.rows() {
         pace.row(f)?;
-        if f.geometry().is_some_and(|g| rewind(g).is_some()) {
+        if rewind(f).is_some() {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Refuses a layer with measures for a GeoParquet 1.x file, which has no place for them.
+fn refuse_measures(ds: &Dataset, path: &Path) -> Result<()> {
+    let (mut n, mut pace) = (0usize, crate::sync::Pace::default());
+    for row in ds.features.rows() {
+        pace.row(row)?;
+        n += usize::from(row.zm().is_some_and(|zm| zm.m().is_some()));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+    Err(refused(
+        path,
+        format!(
+            "{n} feature(s) of the layer have measures (M), which GeoParquet 1 has no place for; export the layer as GeoParquet 2.0 instead"
+        ),
+    ))
 }
 
 /// [`geoparquet`], of the layer `known` holds, given its digests made before
@@ -88,7 +106,6 @@ pub fn geoparquet_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Sy
 /// [`geoparquet`], with any digests of `ds` made before: `known`, of `ds` itself.
 fn geoparquet_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
     let _lock = source_lock(path)?;
-    super::refuse_heights(ds, path, crate::ZmHeld::Neither)?;
     let unchanged = || -> Result<()> {
         refuse_link(path, path)?;
         let changed = synced.files.changed(path)?;
@@ -107,7 +124,7 @@ fn geoparquet_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cr
     let budget = memory_budget();
     fits_in_memory(path, form.group_bytes, budget)?;
     let (mut as_read, report) = crate::source::split::materialize(&src)?;
-    // What the read said (Z values dropped, dates rounded, a coordinate system assumed) can't be
+    // What the read said (dates rounded, a coordinate system assumed) can't be
     // written back as the file had it.
     let said: Vec<&str> = src.info().notes.texts().chain(report.messages.texts()).collect();
     if !said.is_empty() || !report.split.is_empty() || report.skipped > 0 {
@@ -150,6 +167,9 @@ fn geoparquet_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cr
             "the layer's fields aren't the file's (a field was added, removed, renamed or changed type), and a rewrite keeps the file's columns; export a copy instead",
         ));
     }
+    if !form.native {
+        refuse_measures(ds, path)?;
+    }
     // The file written is held until it is read back, a group decoded beside it.
     let written = form.write(ds, budget.saturating_sub(form.group_bytes)).map_err(|e| map_publish_err(path, e))?;
     if !written.unfit.is_empty() {
@@ -170,7 +190,7 @@ fn geoparquet_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cr
     // Compared with the layer's rows as they were meant to be written: rings wound as the file
     // says. Rows that are the layer's to the bit, none of its rings turned, are those, and then
     // the layer's digests are theirs.
-    let rewind = |g: &crate::Geometry| form.rewind(g);
+    let rewind = |row: crate::RowRef<'_>| form.rewind(row.geometry()?, row.zm());
     let same = match known {
         Some(known) if none_turned(ds, &rewind)? => known.of_same(&read),
         _ => None,
@@ -1274,6 +1294,82 @@ mod tests {
         assert!(said.len() == 1 && said[0].ends_with("3 rings in 2 rows rewound to match the file's declared orientation"), "{said:?}");
         assert!(wound_as_declared(&path));
         assert_eq!(published.features, 3);
+    }
+
+    /// The vertical system the file gives its heights, in a compound one, is as it was.
+    #[test]
+    fn a_compound_system_is_kept_with_its_heights() {
+        use crate::{Shape, Zm, ZmDrops};
+        let site = |x: f64, z: f64| {
+            let zm = Zm::new(Some(vec![z]), None).unwrap();
+            Shape::with_zm(crate::Geometry::Point(crate::Coord::new(155_000.0 + x, 463_000.0)), zm).unwrap()
+        };
+        let compound = terrio_crs::SpatialRef::from_epsg(7415).and_then(|s| s.to_projjson()).unwrap();
+        let shapes = [0.0, 1.0, 2.0].map(|x| crate::wkb::encode_single_with(site(x, x).geometry(), site(x, x).zm()).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let path = written_fixture_of(dir.path(), None, false, &format!(r#","crs":{compound}"#), shapes, "Point Z", |b| b);
+        let nap = crate::crs_block::CrsBlock::of_epsg(5709);
+        let (mut ds, sync) = read(&path);
+        assert!(nap.is_some() && ds.crs_block == nap);
+        ds.features.set_shape(1, Some(site(1.0, 40.5)), &mut ZmDrops::default());
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        assert!(published.notes.is_empty(), "{:?}", published.notes);
+        let (back, _) = read(&path);
+        assert_eq!(back.crs_block, nap);
+        assert_eq!(back.features.zm(1).and_then(Zm::z), Some([40.5].as_slice()));
+        let md = metadata(&path);
+        let geo = md.file_metadata().key_value_metadata().unwrap().iter().find(|e| e.key == "geo").unwrap().value.clone().unwrap();
+        let geo: serde_json::Value = serde_json::from_str(&geo).unwrap();
+        assert_eq!(geo["columns"]["geometry"]["crs"], serde_json::from_str::<serde_json::Value>(&compound).unwrap());
+    }
+
+    /// A ring turned to the file's orientation takes its heights with it, each still its vertex's,
+    /// in the type the file has shapes in, and the metadata says what heights there are; a layer
+    /// with measures, which GeoParquet 1 has no place for, is refused.
+    #[test]
+    fn heights_are_written_back_with_their_vertices() {
+        use crate::{Shape, Zm, ZmDrops};
+        let height = |c: &crate::Coord| c.x * 10.0 - c.y;
+        let square = |x: f64, corners: [(f64, f64); 4]| {
+            let ring: Vec<_> = corners.iter().chain(&corners[..1]).map(|&(dx, dy)| crate::Coord::new(x + dx, dy)).collect();
+            let z = Zm::new(Some(ring.iter().map(height).collect()), None).unwrap();
+            Shape::with_zm(crate::Geometry::Polygon(vec![vec![ring]]), z).unwrap()
+        };
+        let cw = |x: f64| square(x, [(0., 0.), (0., 1.), (1., 1.), (1., 0.)]);
+        let ccw = |x: f64| square(x, [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]);
+        let bytes = |s: Shape| crate::wkb::encode_single_with(s.geometry(), s.zm()).unwrap();
+        let declared = r#","orientation":"counterclockwise""#;
+        let dir = tempfile::tempdir().unwrap();
+        let shapes = [bytes(cw(0.0)), bytes(ccw(2.0)), bytes(ccw(4.0))];
+        let path = written_fixture_of(dir.path(), None, false, declared, shapes, "Polygon Z", |b| b);
+        let (mut ds, sync) = read(&path);
+        let clean = ds.clone();
+        ds.features.set_shape(1, Some(cw(6.0)), &mut ZmDrops::default());
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        let said: Vec<_> = published.notes.iter().map(|n| n.as_str().to_string()).collect();
+        assert!(said.len() == 1 && said[0].ends_with("2 rings in 2 rows rewound to match the file's declared orientation"), "{said:?}");
+        assert!(wound_as_declared(&path));
+        let (back, sync) = read(&path);
+        for row in back.features.rows() {
+            let mut expected = Vec::new();
+            row.geometry().unwrap().for_each_coord(|c| expected.push(height(&c)));
+            assert_eq!(row.zm().and_then(Zm::z), Some(expected.as_slice()));
+        }
+        assert_eq!(back.features.geometry(1).unwrap().extent(), cw(6.0).geometry().extent());
+        let md = metadata(&path);
+        let geo = md.file_metadata().key_value_metadata().unwrap().iter().find(|e| e.key == "geo").unwrap().value.clone().unwrap();
+        let geo: serde_json::Value = serde_json::from_str(&geo).unwrap();
+        assert_eq!(geo["columns"]["geometry"]["geometry_types"], serde_json::json!(["Polygon Z"]));
+        assert_eq!(geo["columns"]["geometry"]["bbox"], serde_json::json!([0.0, 0.0, -1.0, 7.0, 1.0, 70.0]));
+
+        let mut ds = clean;
+        let (g, _) = ccw(2.0).into_parts();
+        let m = Zm::new(None, Some(vec![1.0; g.coord_count()])).unwrap();
+        ds.features.set_shape(1, Some(Shape::with_zm(g, m).unwrap()), &mut ZmDrops::default());
+        let before = std::fs::read(&path).unwrap();
+        let e = geoparquet(&ds, &path, &sync).err().unwrap().to_string();
+        assert!(e.contains("1 feature(s) of the layer have measures (M), which GeoParquet 1 has no place for"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     /// A file whose rings all wind as its metadata says is published with nothing said of them.

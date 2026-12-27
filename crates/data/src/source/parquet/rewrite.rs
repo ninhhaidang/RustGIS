@@ -6,8 +6,8 @@
 //! anything RustGIS doesn't read, or can't write back as it was, has no form: [`ParquetSource::form`]
 //! says why.
 
-use super::{ParquetSource, clock_kind, decimal_scale, err, field_type, is_text, type_name, wkb_type_code};
-use crate::{DataError, Dataset, Field, FieldType, Result, ValueRef};
+use super::{ParquetSource, Range, clock_kind, decimal_scale, err, field_type, is_text, type_name_with, wkb_type_code_with};
+use crate::{DataError, Dataset, Field, FieldType, Result, Shape, ValueRef, Zm};
 use parquet::basic::{Compression, LogicalType, TimeUnit, Type as Physical};
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::{WriterProperties, WriterVersion};
@@ -97,7 +97,7 @@ pub(crate) struct Form {
     degrees: Option<f64>,
     /// Whether the geometry column is Parquet's `GEOMETRY` type (GeoParquet 2.0), whose row
     /// groups' statistics give their box and geometry types.
-    native: bool,
+    pub(crate) native: bool,
     /// Whether each leaf column has a bloom filter in any row group, built again for it.
     bloom: Vec<bool>,
     /// How many columns its row groups say their rows are sorted by (the most of any group): a
@@ -346,50 +346,59 @@ impl Form {
     }
 
     /// `g` wound as the file's `geo` metadata says ([`wind`]), when it says rings wind
-    /// counterclockwise and `g` has a ring writing it turns; `None` otherwise.
-    pub(crate) fn rewind(&self, g: &crate::Geometry) -> Option<crate::Geometry> {
+    /// counterclockwise and `g` has a ring writing it turns; `None` otherwise. The heights and
+    /// measures `zm` go with their vertices.
+    pub(crate) fn rewind(&self, g: &crate::Geometry, zm: Option<&Zm>) -> Option<Shape> {
         if self.winding(g).0 == 0 {
             return None;
         }
         let crate::Geometry::Polygon(polygons) = g else { return None };
-        let turned = polygons
-            .iter()
-            .map(|rings| {
-                rings
-                    .iter()
-                    .enumerate()
-                    .map(
-                        |(i, ring)| {
-                            if wind(i, ring, self.degrees) == Wind::Turn { ring.iter().rev().copied().collect() } else { ring.clone() }
-                        },
-                    )
-                    .collect()
-            })
-            .collect();
-        Some(crate::Geometry::Polygon(turned))
+        let (mut turned, mut lists) = (polygons.clone(), zm.map_or([None, None], |zm| [zm.z(), zm.m()].map(|v| v.map(<[f64]>::to_vec))));
+        let mut start = 0usize;
+        for (i, ring) in turned.iter_mut().flat_map(|rings| rings.iter_mut().enumerate()) {
+            let end = start.saturating_add(ring.len());
+            if wind(i, ring, self.degrees) == Wind::Turn {
+                ring.reverse();
+                for list in lists.iter_mut().flatten() {
+                    if let Some(of_ring) = list.get_mut(start..end) {
+                        of_ring.reverse();
+                    }
+                }
+            }
+            start = end;
+        }
+        let turned = crate::Geometry::Polygon(turned);
+        let [z, m] = lists;
+        if z.is_none() && m.is_none() {
+            return Some(Shape::flat(turned));
+        }
+        // As many values as before, one for each vertex.
+        Zm::new(z, m).ok().and_then(|zm| Shape::with_zm(turned, zm).ok())
     }
 
-    /// `g`'s WKB as it is written: wound as the file says ([`Form::rewind`]), in the type
-    /// [`Form::type_code`] gives.
-    fn encode(&self, g: &crate::Geometry) -> Vec<u8> {
-        let turned = self.rewind(g);
-        let g = turned.as_ref().unwrap_or(g);
+    /// The WKB of `g`, whose vertices have the heights and measures `zm`, as it is written: wound
+    /// as the file says ([`Form::rewind`]), in the type [`Form::type_code`] gives.
+    fn encode(&self, g: &crate::Geometry, zm: Option<&Zm>) -> Vec<u8> {
+        let turned = self.rewind(g, zm);
+        let (g, zm) = turned.as_ref().map_or((g, zm), |turned| (turned.geometry(), turned.zm()));
         match (g, self.wrapped) {
-            (crate::Geometry::Point(c), Some(true)) => crate::wkb::encode(&crate::Geometry::MultiPoint(vec![*c])),
-            (_, Some(false)) => crate::wkb::encode_single(g).unwrap_or_else(|| crate::wkb::encode(g)),
-            _ => crate::wkb::encode(g),
+            (crate::Geometry::Point(c), Some(true)) => crate::wkb::encode_with(&crate::Geometry::MultiPoint(vec![*c]), zm),
+            (_, Some(false)) => crate::wkb::encode_single_with(g, zm).unwrap_or_else(|| crate::wkb::encode_with(g, zm)),
+            _ => crate::wkb::encode_with(g, zm),
         }
     }
 
     /// The ISO WKB code of the type `g` is written in: that for one part or for several, as the
-    /// file has its shapes of one.
-    fn type_code(&self, g: &crate::Geometry) -> i32 {
+    /// file has its shapes of one, with the heights and measures `zm`.
+    fn type_code(&self, g: &crate::Geometry, zm: Option<&Zm>) -> i32 {
+        let code = wkb_type_code_with(g, zm);
+        // From a type for several parts to the one for one, or back.
         match (g, self.wrapped) {
-            (crate::Geometry::Point(_), Some(true)) => 4,
-            (crate::Geometry::MultiPoint(parts), Some(false)) if parts.len() == 1 => 1,
-            (crate::Geometry::Line(parts), Some(false)) if parts.len() == 1 => 2,
-            (crate::Geometry::Polygon(parts), Some(false)) if parts.len() == 1 => 3,
-            _ => wkb_type_code(g),
+            (crate::Geometry::Point(_), Some(true)) => code + 3,
+            (crate::Geometry::MultiPoint(parts), Some(false)) if parts.len() == 1 => code - 3,
+            (crate::Geometry::Line(parts), Some(false)) if parts.len() == 1 => code - 3,
+            (crate::Geometry::Polygon(parts), Some(false)) if parts.len() == 1 => code - 3,
+            _ => code,
         }
     }
 
@@ -422,8 +431,8 @@ impl Form {
             .map_err(err)?;
         let names: Vec<String> = (0..leaves.num_columns()).map(|i| leaves.column(i).path().string()).collect();
         let mut unfit = vec![0usize; self.leaves.len()];
-        let mut types: Vec<&'static str> = Vec::new();
-        let mut extent = Extent::EMPTY;
+        let mut types: Vec<i32> = Vec::new();
+        let mut bounds = Bounds { extent: Extent::EMPTY, heights: Range::default(), measures: Range::default() };
         let mut turned = (0, 0);
         let mut flat = 0;
         let n = ds.features.len();
@@ -462,11 +471,14 @@ impl Form {
                 let Some(g) = ds.features.geometry(r) else {
                     continue;
                 };
-                let t = type_name(self.type_code(g));
+                let zm = ds.features.zm(r);
+                let t = self.type_code(g, zm);
                 if !types.contains(&t) {
                     types.push(t);
                 }
-                extent = extent.union(&g.extent());
+                bounds.extent = bounds.extent.union(&g.extent());
+                bounds.heights.add(zm.and_then(Zm::z));
+                bounds.measures.add(zm.and_then(Zm::m));
                 let (rings, none) = self.winding(g);
                 if rings > 0 {
                     turned = (turned.0 + rings, turned.1 + 1);
@@ -529,10 +541,10 @@ impl Form {
                             }
                             vals.clear();
                             defs.clear();
-                            for g in (start..rows.end.min(start.saturating_add(BATCH_ROWS))).map(|r| ds.features.geometry(r)) {
-                                match g {
+                            for r in start..rows.end.min(start.saturating_add(BATCH_ROWS)) {
+                                match ds.features.geometry(r) {
                                     Some(g) => {
-                                        vals.push(ByteArray::from(self.encode(g)));
+                                        vals.push(ByteArray::from(self.encode(g, ds.features.zm(r))));
                                         defs.push(max_def);
                                     }
                                     None if max_def > 0 => defs.push(0),
@@ -548,8 +560,8 @@ impl Form {
                         return Err(DataError::Cancelled);
                     }
                     let (bytes, mut closed) = encoded?;
-                    let stats =
-                        super::geo_statistics(rows.clone().filter_map(|r| ds.features.geometry(r)).map(|g| (g, None, self.type_code(g))));
+                    let shapes = rows.clone().filter_map(|r| Some((ds.features.geometry(r)?, ds.features.zm(r))));
+                    let stats = super::geo_statistics(shapes.map(|(g, zm)| (g, zm.map(std::borrow::Cow::Borrowed), self.type_code(g, zm))));
                     closed.metadata = closed.metadata.into_builder().set_geo_statistics(Box::new(stats)).build().map_err(err)?;
                     rg.append_column(&bytes, closed).map_err(err)?;
                     after()?;
@@ -596,7 +608,8 @@ impl Form {
                 }
                 match leaf {
                     Leaf::Geometry => {
-                        put!(ByteArrayType, rows.clone().map(|r| ds.features.geometry(r).map(|g| ByteArray::from(self.encode(g)))))
+                        let shapes = rows.clone().map(|r| ds.features.geometry(r).map(|g| (g, ds.features.zm(r))));
+                        put!(ByteArrayType, shapes.map(|shape| shape.map(|(g, zm)| ByteArray::from(self.encode(g, zm)))))
                     }
                     // Appended above, encoded together.
                     Leaf::Corner(..) => return Err(DataError::Format("GeoParquet: a covering column out of place".into())),
@@ -696,7 +709,7 @@ impl Form {
         crate::progress::check()?;
         for kv in &self.metadata {
             w.append_key_value_metadata(match kv.key.as_str() {
-                "geo" => KeyValue::new(kv.key.clone(), kv.value.as_deref().and_then(|v| geo(v, &self.primary, &mut types, &extent))),
+                "geo" => KeyValue::new(kv.key.clone(), kv.value.as_deref().and_then(|v| geo(v, &self.primary, &types, &bounds))),
                 "pandas" => {
                     KeyValue::new(kv.key.clone(), kv.value.as_deref().map(|v| pandas(v, n)).transpose().map_err(DataError::Format)?)
                 }
@@ -904,21 +917,28 @@ fn fit<T>(missed: &std::cell::Cell<usize>, v: ValueRef<'_>, value: Option<T>) ->
     value
 }
 
+/// What the shapes written span: their box, and the ranges of their heights and measures.
+struct Bounds {
+    extent: Extent,
+    heights: Range,
+    measures: Range,
+}
+
 /// The `geo` metadata `text` with the primary column's `bbox` and `geometry_types` (when it listed
 /// them) of the rows written; `None` (dropped) only when it isn't JSON, which never reaches here:
 /// [`ParquetSource::form`] refuses such a file.
-fn geo(text: &str, primary: &str, types: &mut [&'static str], extent: &Extent) -> Option<String> {
+fn geo(text: &str, primary: &str, types: &[i32], bounds: &Bounds) -> Option<String> {
     let mut geo: serde_json::Value = serde_json::from_str(text).ok()?;
     if let Some(column) = geo.get_mut("columns").and_then(|c| c.get_mut(primary)).and_then(serde_json::Value::as_object_mut) {
         if column.contains_key("bbox") {
-            if extent.is_empty() {
-                column.remove("bbox");
-            } else {
-                column.insert("bbox".into(), serde_json::json!([extent.min_x, extent.min_y, extent.max_x, extent.max_y]));
-            }
+            match super::metadata_bbox(&bounds.extent, bounds.heights, bounds.measures) {
+                Some(bbox) => column.insert("bbox".into(), bbox),
+                None => column.remove("bbox"),
+            };
         }
         // With no geometry written, the types declared stay: an empty list would say "any".
         if !types.is_empty() && column.get("geometry_types").and_then(serde_json::Value::as_array).is_some_and(|t| !t.is_empty()) {
+            let mut types: Vec<String> = types.iter().map(|code| type_name_with(*code)).collect();
             types.sort_unstable();
             column.insert("geometry_types".into(), serde_json::json!(types));
         }

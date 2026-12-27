@@ -26,9 +26,36 @@ pub fn geojson_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Synce
     geojson_with(known.layer(), path, synced, Some(known))
 }
 
+/// Refuses a layer whose features have measures (#726), which GeoJSON has no place for: the
+/// comparisons, of what is read back, wouldn't see that the file lacks them.
+fn refuse_measures(ds: &Dataset, path: &Path) -> Result<()> {
+    let (mut n, mut pace) = (0usize, crate::sync::Pace::default());
+    for row in ds.features.rows() {
+        pace.row(row)?;
+        n += usize::from(row.zm().is_some_and(|zm| crate::ZmHeld::Heights.leaves_out(zm)));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+    Err(refused(
+        path,
+        format!("{n} feature(s) of the layer have M values (measures), which publishing would leave out; export a copy instead"),
+    ))
+}
+
+/// Counts rows with heights at some vertices and none at others, checking Cancel as it goes.
+fn heights_in_part(ds: &Dataset) -> Result<usize> {
+    let (mut n, mut pace) = (0usize, crate::sync::Pace::default());
+    for row in ds.features.rows() {
+        pace.row(row)?;
+        n += usize::from(row.zm().is_some_and(|zm| crate::ZmHeld::Heights.is_height_in_part(zm)));
+    }
+    Ok(n)
+}
+
 /// [`geojson`], with any digests of `ds` made before: `known`, of `ds` itself.
 fn geojson_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
-    super::refuse_heights(ds, path, crate::ZmHeld::Heights)?;
+    refuse_measures(ds, path)?;
     let _lock = source_lock(path)?;
     let unchanged = || -> Result<()> {
         refuse_link(path, path)?;
@@ -144,6 +171,9 @@ fn geojson_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate
             removed.iter().take(5).map(|n| n.chars().take(80).collect::<String>()).collect::<Vec<_>>().join(", ")
         )]
     };
+    let mut notes = crate::loss::Notes::from(notes);
+    let in_part = heights_in_part(ds)?;
+    notes.extend(crate::heights_in_part_of(&ds.name, in_part, &path.display().to_string()));
     let targets = vec![(path.to_path_buf(), written)];
     // The file as it will be, hashed while the rows read back are, unless they are the layer's.
     let same = known.and_then(|k| k.of_same(&read));
@@ -162,7 +192,7 @@ fn geojson_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate
     })();
     crate::io::unstage(&staged);
     placed?;
-    Ok(Published { files, read, rows, native, features: ds.features.len(), notes: notes.into() })
+    Ok(Published { files, read, rows, native, features: ds.features.len(), notes })
 }
 
 /// Lightweight index of a `FeatureCollection` source document without holding a whole `Json` tree.
@@ -1412,22 +1442,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
     }
 
-    /// A layer with heights isn't published in x and y alone: refused with their count, to each
-    /// format written so, before its file is looked at.
-    #[test]
-    fn a_layer_with_heights_is_refused() {
-        use crate::{Shape, Zm, ZmDrops};
-        let (_dir, path, mut ds, sync) = loaded(SOURCE);
-        let g = ds.features.geometry(0).unwrap().clone();
-        let zm = Zm::new(Some(vec![5.0; g.coord_count()]), None).unwrap();
-        ds.features.set_shape(0, Some(Shape::with_zm(g, zm).unwrap()), &mut ZmDrops::default());
-        for publish in [super::super::shapefile, super::super::geoparquet] {
-            let error = publish(&ds, &path, &sync).err().unwrap().to_string();
-            assert!(error.contains("1 feature(s) of the layer have Z or M values"), "{error}");
-        }
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
-    }
-
     /// Heights go back to the file with an edit: those of the features left alone, and new ones.
     #[test]
     fn heights_are_published() {
@@ -1437,7 +1451,10 @@ mod tests {
         let line = ds.features.geometry(1).unwrap().clone();
         let zm = Zm::new(Some(vec![7.5, f64::NAN]), None).unwrap();
         ds.features.set_shape(1, Some(Shape::with_zm(line, zm).unwrap()), &mut ZmDrops::default());
-        geojson(&ds, &path, &sync).unwrap();
+        let notes = geojson(&ds, &path, &sync).unwrap().notes;
+        // Right as written, but a program that gives a line one number of dimensions reads a 0.
+        assert!(notes.len() == 1 && notes[0].loss.is_none(), "{notes:?}");
+        assert!(notes[0].text.contains("1 feature(s)") && notes[0].text.contains("at some of their vertices only"), "{notes:?}");
         let written: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let expected: Json = serde_json::from_str(text).unwrap();
         assert_eq!(written["features"][0], expected["features"][0]);

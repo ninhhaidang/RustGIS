@@ -117,8 +117,8 @@ impl Synced {
     }
 }
 
-/// A row's geometry rewritten for a digest, `None` to keep it as it is.
-pub(crate) type Rewrite<'a> = &'a (dyn Fn(&crate::Geometry) -> Option<crate::Geometry> + Sync);
+/// A row's shape rewritten for a digest, `None` to keep it as it is.
+pub(crate) type Rewrite<'a> = &'a (dyn Fn(crate::RowRef<'_>) -> Option<crate::Shape> + Sync);
 
 /// A hash of what a dataset holds: its fields, coordinate system, and each row's geometry and
 /// attributes in order (FNV-1a over their JSON, written to the hash as it is made). Not its name
@@ -455,8 +455,8 @@ fn put(w: &mut impl std::io::Write, value: &impl serde::Serialize) {
 /// The heights and measures of a row's vertices after the row, by their bits, so that a height
 /// its file gave no value (NaN) is told from one it did; nothing for a row without them, so a
 /// digest saved of rows in x and y alone still matches.
-fn heights(w: &mut impl std::io::Write, f: crate::RowRef<'_>) {
-    if let Some(zm) = f.zm() {
+fn heights(w: &mut impl std::io::Write, zm: Option<&crate::Zm>) {
+    if let Some(zm) = zm {
         put(w, &("heights and measures", zm.z().map(Bits), zm.m().map(Bits)));
     }
 }
@@ -562,19 +562,22 @@ impl Pass<'_> {
     /// Writes row `f` to `a` and `b`, the two digests' bytes.
     fn row(&self, f: crate::RowRef<'_>, a: &mut impl std::io::Write, b: &mut impl std::io::Write) {
         // Only a row whose geometry is rewritten is copied, and only for its own hash.
-        let rewritten = self.rewrite.and_then(|r| f.geometry().and_then(r));
-        let geometry = rewritten.as_ref().or(f.geometry());
+        let rewritten = self.rewrite.and_then(|r| r(f));
+        let (geometry, zm) = match &rewritten {
+            Some(shape) => (Some(shape.geometry()), shape.zm()),
+            None => (f.geometry(), f.zm()),
+        };
         if self.lonlat {
             match self.converts {
                 Some(to) => put(a, &(&geometry.map(|g| to.geometry(g)), Saved(f, self.order))),
                 None => put(a, &(geometry, Saved(f, self.order))),
             }
-            heights(a, f);
+            heights(a, zm);
             self.non_finite_in(a, f);
         }
         if self.native {
             put(b, &(geometry, Saved(f, self.order)));
-            heights(b, f);
+            heights(b, zm);
             self.non_finite_in(b, f);
         }
     }
@@ -590,8 +593,8 @@ impl Pass<'_> {
             if i % 64 == 0 {
                 crate::progress::check()?;
             }
-            let rewritten = self.rewrite.and_then(|r| f.geometry().and_then(r));
-            let Some(g) = rewritten.as_ref().or(f.geometry()) else { continue };
+            let rewritten = self.rewrite.and_then(|r| r(f));
+            let Some(g) = rewritten.as_ref().map(crate::Shape::geometry).or(f.geometry()) else { continue };
             let mut met = false;
             g.for_each_coord(|c| met = met || to.point(c).is_some());
             if met {
