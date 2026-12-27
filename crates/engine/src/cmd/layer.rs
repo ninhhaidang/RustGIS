@@ -6462,7 +6462,7 @@ struct GpkgAhead {
     /// The feature tables opened ahead on the read thread, with their whole read when Add Data
     /// copies them into the project, by table name (#4901). Carrying the opened source avoids
     /// reopening and rescanning the table (such as mandatory Z/M count scans) on the window thread.
-    features: Vec<(String, OpenedRead)>,
+    features: Vec<(String, rustgis_data::Result<OpenedRead>)>,
 }
 
 /// The feature tables Add Data adds from a GeoPackage on disk, as [`add_source_read`] picks them:
@@ -6589,10 +6589,18 @@ fn gpkg_tables_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
             if rustgis_data::progress::check().is_err() {
                 break;
             }
-            let Ok(mut src) = rustgis_data::source::open_path(Path::new(&path), Some(&table)) else { continue };
+            // A failure is carried too: opening again on the window thread would repeat its work
+            // (a view's keys read to the end).
+            let mut src = match rustgis_data::source::open_path(Path::new(&path), Some(&table)) {
+                Ok(src) => src,
+                Err(e) => {
+                    features.push((table, Err(e)));
+                    continue;
+                }
+            };
             let whole = copied_read(src.as_mut(), None, &q, Some(&path));
             let cancelled = matches!(whole, Some(Err(rustgis_data::DataError::Cancelled)));
-            features.push((table, (src, whole)));
+            features.push((table, Ok((src, whole))));
             if cancelled {
                 break;
             }
@@ -6953,23 +6961,33 @@ fn add_source_prepared(
     let mut tables_added = 0usize;
     let fields = chosen_fields(p)?;
     let columns = chosen_columns(p)?;
+    // The tables of a whole GeoPackage that couldn't be opened, which the others are added without.
+    let mut table_failures: Vec<String> = Vec::new();
+    let skips_unopened = is_gpkg && selected.is_none();
     for table in tables {
         let mut table_whole = whole.take();
         // A GeoPackage feature table opened (and copied, if applicable) ahead on the read thread.
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut failed_ahead = None;
         #[cfg(not(target_arch = "wasm32"))]
         if opened.is_none()
             && let Some(t) = &table
             && let Some(i) = gpkg_features.iter().position(|(name, _)| name.eq_ignore_ascii_case(t))
         {
-            let (src, read) = gpkg_features.swap_remove(i).1;
-            opened = Some(src);
-            if table_whole.is_none() {
-                table_whole = read;
+            match gpkg_features.swap_remove(i).1 {
+                Ok((src, read)) => {
+                    opened = Some(src);
+                    if table_whole.is_none() {
+                        table_whole = read;
+                    }
+                }
+                Err(e) => failed_ahead = Some(e),
             }
         }
-        let mut src = match opened.take() {
-            Some(src) => src,
-            None => match &origin {
+        let src = match (opened.take(), failed_ahead) {
+            (Some(src), _) => Ok(src),
+            (None, Some(e)) => Err(e),
+            (None, None) => match &origin {
                 Origin::Path(path) => source::open_path_with_crs(Path::new(path), table.as_deref(), &[], lidar_crs.or(parquet_crs)),
                 Origin::Bytes(name, bytes) => {
                     source::open_shared_with_crs(name, bytes.clone(), table.as_deref(), lidar_crs.or(parquet_crs))
@@ -6977,13 +6995,22 @@ fn add_source_prepared(
                 Origin::Postgis(_) | Origin::Mysql(_) | Origin::Sqlserver(_) => {
                     Err(rustgis_data::DataError::Format("the table isn't open".into()))
                 }
+            },
+        };
+        let mut src = match src {
+            Ok(src) => src,
+            Err(e) if skips_unopened && !matches!(e, rustgis_data::DataError::Cancelled) => {
+                table_failures.push(format!("'{}' ({e})", table.as_deref().unwrap_or_default()));
+                continue;
             }
-            .map_err(|e| match (&parquet_crs_given, &attribute_note) {
-                // Opened without the system given, which can't be read: both are said.
-                (Err(crs), _) => format!("{crs}; {}", err(e)),
-                (Ok(_), Some(note)) => format!("{}; {note}", err(e)),
-                (Ok(_), None) => err(e),
-            })?,
+            Err(e) => {
+                return Err(match (&parquet_crs_given, &attribute_note) {
+                    // Opened without the system given, which can't be read: both are said.
+                    (Err(crs), _) => format!("{crs}; {}", err(e)),
+                    (Ok(_), Some(note)) => format!("{}; {note}", err(e)),
+                    (Ok(_), None) => err(e),
+                });
+            }
         };
         // A read made ahead without the system given is made again in it.
         if read_in_given(src.as_mut(), parquet_crs).map_err(err)? {
@@ -7037,7 +7064,14 @@ fn add_source_prepared(
             _ => info.name.clone(),
         };
         if stream {
-            let saved_table = if is_parquet { src.geometry_column().map(str::to_string) } else { table.clone() };
+            // A table taken because a view before it was passed over is saved by name: a later read
+            // of the same request, the view's values changed, could take another.
+            let passed_over = info.notes.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedFeature));
+            let saved_table = if is_parquet {
+                src.geometry_column().map(str::to_string)
+            } else {
+                table.clone().or_else(|| (info.format == "GeoPackage" && passed_over).then(|| info.name.clone()))
+            };
             let mut layer = match &origin {
                 Origin::Path(path) => {
                     let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
@@ -7152,6 +7186,23 @@ fn add_source_prepared(
             }
         }
         tables_added += 1;
+    }
+    if !table_failures.is_empty() {
+        // One notice for them all, naming the first few.
+        const NAMED: usize = 5;
+        let count = table_failures.len();
+        let more = if count > NAMED { format!("; and {} more", count - NAMED) } else { String::new() };
+        let reason = format!(
+            "{count} feature table(s) not added: {}{more}",
+            table_failures.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join("; ")
+        );
+        if ids.is_empty() && !has_rasters {
+            return Err(match &attribute_note {
+                Some(note) => format!("{label}: {reason}; {note}"),
+                None => format!("{label}: {reason}"),
+            });
+        }
+        s.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedFeature, format!("{label}: {reason}")));
     }
     #[cfg(not(target_arch = "wasm32"))]
     let added_coverage = if has_rasters {

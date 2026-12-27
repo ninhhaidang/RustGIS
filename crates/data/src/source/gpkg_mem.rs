@@ -220,7 +220,7 @@ impl GpkgMemSource {
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case(&table_name))
             .cloned()
-            .ok_or_else(|| DataError::Format(format!("GeoPackage: no table '{table_name}'")))?;
+            .ok_or_else(|| DataError::Format(format!("GeoPackage: no table '{table_name}' (views aren't read in the browser)")))?;
         let geom_col = table
             .columns
             .iter()

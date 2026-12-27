@@ -342,19 +342,50 @@ impl GpkgSource {
     /// its private copy.
     /// `path` is the file as the caller named it, made absolute. SQLite's own name for it resolves symbolic links
     /// (macOS's temporary folder `/var` is `/private/var`), so it isn't the path to record.
-    fn open_conn(conn: Connection, path: &Path, layer: Option<&str>, id: Option<(u64, u64)>) -> Result<Self> {
+    fn open_conn(mut conn: Connection, path: &Path, layer: Option<&str>, id: Option<(u64, u64)>) -> Result<Self> {
         let tables = feature_tables(&conn)?;
-        let table = match layer {
-            Some(l) => tables
-                .iter()
-                .find(|t| t.eq_ignore_ascii_case(l))
-                .cloned()
-                .ok_or_else(|| DataError::Format(format!("no feature table '{l}' (tables: {})", tables.join(", "))))?,
-            None => tables.first().cloned().ok_or_else(|| DataError::Format("the GeoPackage has no feature tables".into()))?,
-        };
         let mut notes = crate::loss::Notes::new();
+        let (table, view_key) = match layer {
+            Some(l) => {
+                let table = tables
+                    .iter()
+                    .find(|t| t.eq_ignore_ascii_case(l))
+                    .cloned()
+                    .ok_or_else(|| DataError::Format(format!("no feature table '{l}' (tables: {})", tables.join(", "))))?;
+                let key = view_key(&mut conn, &table)?;
+                (table, key)
+            }
+            None => {
+                // The first that can be read: a view without a usable key doesn't stop the others.
+                let (mut found, mut first_error, mut skipped) = (None, None, Vec::new());
+                for t in &tables {
+                    match view_key(&mut conn, t) {
+                        Ok(key) => {
+                            found = Some((t.clone(), key));
+                            break;
+                        }
+                        Err(e @ DataError::Cancelled) => return Err(e),
+                        Err(e) => {
+                            skipped.push(format!("'{t}' ({e})"));
+                            first_error.get_or_insert(e);
+                        }
+                    }
+                }
+                let Some(found) = found else {
+                    return Err(first_error.unwrap_or_else(|| DataError::Format("the GeoPackage has no feature tables".into())));
+                };
+                if !skipped.is_empty() {
+                    notes.push(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        format!("{} feature view(s) not read: {}", skipped.len(), skipped.join("; ")),
+                    ));
+                }
+                found
+            }
+        };
         if layer.is_none() && tables.len() > 1 {
-            notes.push(format!("the first of {} feature tables ({})", tables.len(), tables.join(", ")));
+            let which = if tables.first() == Some(&table) { "the first".to_string() } else { format!("'{table}', one") };
+            notes.push(format!("{which} of {} feature tables ({})", tables.len(), tables.join(", ")));
         }
         let (geom, geom_type, srs_id): (String, String, i64) = conn
             .query_row("SELECT column_name, geometry_type_name, srs_id FROM gpkg_geometry_columns WHERE table_name = ?1", [&table], |r| {
@@ -384,7 +415,7 @@ impl GpkgSource {
                 if name.eq_ignore_ascii_case(&geom) {
                     continue;
                 }
-                if is_pk == 1 && pk.is_none() && decl.to_ascii_uppercase().contains("INT") {
+                if view_key.as_ref() == Some(&name) || is_pk == 1 && pk.is_none() && decl.to_ascii_uppercase().contains("INT") {
                     pk = Some(name);
                     continue;
                 }
@@ -394,13 +425,14 @@ impl GpkgSource {
                 }
             }
         }
-        let row_order = row_order(&conn, &table).map_err(err)?;
+        // A view keyed by its first column is read by a scan: nothing indexes that column.
+        let row_order = if view_key.is_some() { RowOrder::Scan } else { row_order(&conn, &table).map_err(err)? };
         // Looked up without regard to case, as SQLite names are; the real name is kept.
         let rtree_name = format!("rtree_{table}_{geom}");
         let rtree: Option<String> = conn
             .query_row("SELECT name FROM sqlite_master WHERE lower(name) = lower(?1) AND type = 'table'", [&rtree_name], |r| r.get(0))
             .ok()
-            .filter(|_| pk.is_some());
+            .filter(|_| pk.is_some() && view_key.is_none());
         let declared: Option<Extent> = conn
             .query_row("SELECT min_x, min_y, max_x, max_y FROM gpkg_contents WHERE table_name = ?1", [&table], |r| {
                 Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?))
@@ -1634,6 +1666,52 @@ fn cell_cap(room: usize) -> i32 {
     i32::try_from(room).unwrap_or(SQLITE_LENGTH_MAX)
 }
 
+/// The key of a feature view that has no `rowid` column to be read by: its first column, which
+/// GeoPackage Requirement 150 makes an integer with a value of its own in every row, under any
+/// name. `None` for a table, or a view with a `rowid` column. A view whose first column isn't such
+/// a key is refused, as its features couldn't be told apart.
+fn view_key(conn: &mut Connection, table: &str) -> Result<Option<String>> {
+    let view = "SELECT 1 FROM sqlite_master WHERE type = 'view' AND lower(name) = lower(?1)";
+    if conn.query_row(view, [table], |_| Ok(())).optional().map_err(err)?.is_none() {
+        return Ok(None);
+    }
+    let columns: Vec<String> = conn
+        .prepare(&format!("PRAGMA table_info({})", quote(table)))
+        .and_then(|mut st| st.query_map([], |r| r.get(1))?.collect())
+        .map_err(err)?;
+    if columns.iter().any(|c| c.eq_ignore_ascii_case("rowid")) {
+        return Ok(None);
+    }
+    let unusable = |first: &str| {
+        DataError::Format(format!(
+            "GeoPackage: view '{table}' can't be read: its first column, '{first}', isn't an integer with a value of its own in every row (GeoPackage Requirement 150)"
+        ))
+    };
+    let Some(first) = columns.first() else { return Err(unusable("")) };
+    // The geometry can't be the key, also where no row is there to show it.
+    let geometry = "SELECT 1 FROM gpkg_geometry_columns WHERE table_name = ?1 AND lower(column_name) = lower(?2)";
+    if conn.query_row(geometry, [table, first], |_| Ok(())).optional().map_err(err)?.is_some() {
+        return Err(unusable(first));
+    }
+    let key = quote(first);
+    // Judged by the values, as a computed column declares no type. A view has no index to say its
+    // keys differ, so every row is read, once an open; Cancel stops the statement as it runs.
+    let sql = format!("SELECT count(*) = count(DISTINCT CASE WHEN typeof({key}) = 'integer' THEN {key} END) FROM {}", quote(table));
+    if let Some(probe) = crate::progress::current() {
+        conn.progress_handler(4096, Some(move || probe.cancelled())).map_err(err)?;
+    }
+    let unique = conn.query_row(&sql, [], |r| r.get::<_, bool>(0));
+    conn.progress_handler(0, None::<fn() -> bool>).map_err(err)?;
+    let unique = unique.map_err(|e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::OperationInterrupted) => DataError::Cancelled,
+        _ => err(e),
+    })?;
+    if !unique {
+        return Err(unusable(first));
+    }
+    Ok(Some(first.clone()))
+}
+
 /// How to fetch rows of `table` in a scan's order ([`RowOrder`]). Only "no such row" answers a
 /// question here; a statement that fails fails the open, rather than picking an order unseen.
 fn row_order(conn: &Connection, table: &str) -> rusqlite::Result<RowOrder> {
@@ -2856,6 +2934,87 @@ mod tests {
         assert!(refused.get().unwrap() < 1 << 20, "{:?}", refused.get());
         let (layer, _) = super::super::materialize_up_to(&source, 4 << 20, "row budget").unwrap();
         assert_eq!(layer.features.len(), 1);
+    }
+
+    /// Feature views with no column named `rowid` are keyed by their first column (#6021).
+    #[test]
+    fn a_feature_view_is_keyed_by_its_first_column() {
+        use super::FeatureSource;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("views.gpkg");
+        let mut cities = crate::Dataset::new("cities", crate::GeometryType::Point, vec![crate::Field::new("name", crate::FieldType::Text)]);
+        for (i, name) in ["a", "b"].into_iter().enumerate() {
+            let at = rustgis_geom::Coord::new(i as f64, 2.0);
+            cities.push_next(Some(crate::Geometry::Point(at)), vec![crate::Value::Text(name.into())]);
+        }
+        super::write(&cities, &path).unwrap();
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        // `a_bad` sorts first: its first column repeats, so it can't key the features.
+        for (view, select) in [
+            ("a_bad", "1 AS fid, geom, name"),
+            ("view_fid", "fid, geom, name"),
+            ("view_ogc_fid", "fid AS OGC_FID, geom, name"),
+            ("view_computed", "fid + 10 AS id, geom, name"),
+        ] {
+            writer
+                .execute_batch(&format!(
+                    "CREATE VIEW {view} AS SELECT {select} FROM cities;
+                     INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('{view}', 'features', '{view}', 4326);
+                     INSERT INTO gpkg_geometry_columns VALUES ('{view}', 'geom', 'POINT', 4326, 0, 0);"
+                ))
+                .unwrap();
+        }
+        drop(writer);
+
+        for (view, ids) in [("view_fid", [1, 2]), ("view_ogc_fid", [1, 2]), ("view_computed", [11, 12])] {
+            let source = super::GpkgSource::open(&path, Some(view)).unwrap();
+            assert_eq!(source.info().fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name"], "{view}");
+            let (layer, report) = crate::source::materialize(&source).unwrap();
+            assert_eq!(layer.features.iter().map(|f| f.id).collect::<Vec<_>>(), ids, "{view}");
+            assert!(report.messages.iter().all(|m| m.loss.is_none()), "{view}: {:?}", report.messages);
+        }
+        let error = super::GpkgSource::open(&path, Some("a_bad")).err().unwrap().to_string();
+        assert!(error.contains("view 'a_bad'") && error.contains("Requirement 150"), "{error}");
+
+        // An empty view starting with its geometry has no key either.
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE VIEW geom_first AS SELECT geom, fid FROM cities WHERE 0;
+                 INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('geom_first', 'features', 'geom_first', 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('geom_first', 'geom', 'POINT', 4326, 0, 0);",
+            )
+            .unwrap();
+        drop(writer);
+        let error = super::GpkgSource::open(&path, Some("geom_first")).err().unwrap().to_string();
+        assert!(error.contains("view 'geom_first'") && error.contains("Requirement 150"), "{error}");
+
+        // With no table named, the first that can be read is taken and the refused one said.
+        let source = super::GpkgSource::open(&path, None).unwrap();
+        assert_eq!(source.info().name, "cities");
+        let skipped: Vec<_> = source.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedFeature)).collect();
+        assert_eq!(skipped.len(), 1, "{:?}", source.info().notes.iter().collect::<Vec<_>>());
+
+        // The browser reader lists a view, and refuses to open it by name.
+        let bytes = super::super::Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        assert!(super::super::gpkg_mem::layers(bytes.clone()).unwrap().iter().any(|t| t == "view_fid"));
+        let error = super::super::gpkg_mem::GpkgMemSource::open_shared(bytes, Some("view_fid")).err().unwrap().to_string();
+        assert!(error.contains("views aren't read in the browser"), "{error}");
+
+        // Cancel stops the pass over a view's keys.
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE VIEW many AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+                     SELECT i AS fid, NULL AS geom FROM n;
+                 INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('many', 'features', 'many', 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('many', 'geom', 'POINT', 4326, 0, 0);",
+            )
+            .unwrap();
+        drop(writer);
+        let _stop = crate::progress::also_stop_when(std::sync::Arc::new(true.into()));
+        let cancelled = super::GpkgSource::open(&path, Some("many"));
+        assert!(matches!(cancelled, Err(crate::DataError::Cancelled)), "{:?}", cancelled.err());
     }
 
     #[test]

@@ -40106,6 +40106,60 @@ fn geopackage_past_the_count_limit_streams_exports_and_reads_whole() {
     assert_eq!(s.map().layer(id).unwrap().dataset.features.len(), count);
 }
 
+/// A feature table that can't be opened is skipped and said; the others are added (#6021).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_geopackage_view_that_cant_be_read_doesnt_stop_the_others() {
+    let path = std::env::temp_dir().join(format!("rustgis-gpkg-views-{}.gpkg", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut cities = rustgis_data::Dataset::new("cities", rustgis_data::GeometryType::Point, Vec::new());
+    cities.push_next(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), Vec::new());
+    rustgis_data::source::gpkg::write(&cities, &path).unwrap();
+    let add = |s: &mut Session| s.run("layer.addData", &json!({ "path": path.to_str().unwrap() }));
+    let skipped = |s: &Session| {
+        s.notices
+            .iter()
+            .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedFeature))
+            .map(|n| n.text.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let mut clean = Session::new(Project::default());
+    add(&mut clean).unwrap();
+    assert!(skipped(&clean).is_empty());
+
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    // A readable view, and one whose first column repeats.
+    for (view, select) in
+        [("view_fid", "SELECT fid, geom FROM cities"), ("a_bad", "SELECT 1 AS fid, geom FROM cities UNION ALL SELECT 1, geom FROM cities")]
+    {
+        writer
+            .execute_batch(&format!(
+                "CREATE VIEW {view} AS {select};
+                 INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('{view}', 'features', '{view}', 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('{view}', 'geom', 'POINT', 4326, 0, 0);"
+            ))
+            .unwrap();
+    }
+    drop(writer);
+
+    let mut s = Session::new(Project::default());
+    let out = add(&mut s).unwrap();
+    assert_eq!(out["layers"].as_array().unwrap().len(), 2, "{out}");
+    let said = skipped(&s);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("1 feature table(s)") && said[0].contains("a_bad"), "{}", said[0]);
+
+    // An upload read in place keeps the name of the table it took when a view was passed over.
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+    let mut uploaded = Session::new(Project::default());
+    uploaded.run("layer.addDataBytes", &json!({ "fileName": "views.gpkg", "data": data, "stream": true })).unwrap();
+    let saved: Vec<_> = uploaded.map().layers.iter().filter_map(|l| l.source.as_ref()?.table.clone()).collect();
+    assert_eq!(saved, ["cities"]);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn assert_gpkg_regression_clean(s: &mut Session) {
     let pending = s.run("gpkg.pendingEdits", &json!({"layer": "R"})).unwrap();
