@@ -739,7 +739,7 @@ mod tests {
         use shapefile::{Multipoint, Point, Polygon, PolygonRing, Polyline};
         let points = |part: &[Coord]| part.iter().filter(|c| c.is_finite()).map(|c| Point::new(c.x, c.y)).collect::<Vec<_>>();
         let names = dbf_names(&ds.fields);
-        let multi_points = ds.features.rows().any(crate::RowRef::is_multi_point);
+        let multi_points = ds.features.rows().any(|f| matches!(f.geometry(), Some(Geometry::MultiPoint(_))));
         let [mut shp, mut shx, mut dbf] = [(); 3].map(|()| std::io::Cursor::new(Vec::new()));
         let mut shapes = shapefile::ShapeWriter::with_shx(&mut shp, &mut shx);
         let mut table = super::super::shapefile_table(&names, columns, None).unwrap().build_with_dest(&mut dbf);

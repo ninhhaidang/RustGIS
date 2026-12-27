@@ -594,7 +594,7 @@ fn past_the_groupings_memory_a_point_still_joins_its_cluster() {
     let mut rows = vec![true; shapes.len()];
     let mut c = effects::ClusterGroups::default();
     effects::GROUPING_LIMIT.with(|l| l.set(Some(effects::GROUP_BYTES)));
-    c.add(&geoms, &mut rows, 5.0, None, |_| true, |_| Rgba::rgb(0, 0, 0), |_| false);
+    c.add(rustgis_map::Shapes::Refs(&geoms), &mut rows, 5.0, None, |_| true, |_| Rgba::rgb(0, 0, 0), |_| false);
     effects::GROUPING_LIMIT.with(|l| l.set(None));
     // The cluster at 0 takes the four points near it; the one at 100 would start another.
     assert_eq!(rows, [true, false, false, false, true, false]);
@@ -614,7 +614,7 @@ fn past_the_groupings_memory_a_point_still_joins_its_displaced_group() {
     let style = std::mem::size_of::<(Symbol, Vec<LineStroke>, f32, f32)>();
     let symbol = Symbol { fill: Rgba::rgb(0, 0, 0), stroke: Rgba::rgb(0, 0, 0), stroke_width: 0.0, size: 4.0, marker: Marker::Circle };
     effects::GROUPING_LIMIT.with(|l| l.set(Some(effects::GROUP_BYTES + 3 * effects::DISPLACED_POINT_BYTES + style)));
-    let moved = d.add(&geoms, &mut rows, 5.0, None, |_| true, |_| (symbol, Vec::new(), 0.0, 4.0), |_| false);
+    let moved = d.add(rustgis_map::Shapes::Refs(&geoms), &mut rows, 5.0, None, |_| true, |_| (symbol, Vec::new(), 0.0, 4.0), |_| false);
     effects::GROUPING_LIMIT.with(|l| l.set(None));
     assert_eq!(moved, [0, 1, 3]);
     assert_eq!(rows, [false, false, true, false, true]);
@@ -635,11 +635,11 @@ fn a_point_whose_class_is_switched_off_is_not_grouped() {
     let off = |r: usize| r == 1;
     let mut rows = vec![true; shapes.len()];
     let mut c = effects::ClusterGroups::default();
-    c.add(&geoms, &mut rows, 5.0, None, |r| !off(r), |_| unseen.fill, |_| false);
+    c.add(rustgis_map::Shapes::Refs(&geoms), &mut rows, 5.0, None, |r| !off(r), |_| unseen.fill, |_| false);
     assert_eq!(rows, [true, true, false, false]);
     let mut rows = vec![true; shapes.len()];
     let mut d = effects::DisplacedGroups::default();
-    let moved = d.add(&geoms, &mut rows, 5.0, None, |r| !off(r), |_| (unseen, Vec::new(), 0.0, 0.0), |_| false);
+    let moved = d.add(rustgis_map::Shapes::Refs(&geoms), &mut rows, 5.0, None, |r| !off(r), |_| (unseen, Vec::new(), 0.0, 0.0), |_| false);
     assert_eq!(moved, [2, 3]);
     assert_eq!(rows, [true, true, false, false]);
 }

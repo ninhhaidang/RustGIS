@@ -16460,7 +16460,7 @@ mod tests {
                 let note = said(&res).into_iter().find(|m| m.contains("without geometry"));
                 let out = layer(res);
                 let rows: Vec<_> = (0..out.features.len())
-                    .map(|r| (out.features.row(r).unwrap().has_geometry(), out.value(r, 1).as_f64(), out.value(r, 2).as_f64()))
+                    .map(|r| (out.features.row(r).unwrap().geometry().is_some(), out.value(r, 1).as_f64(), out.value(r, 2).as_f64()))
                     .collect();
                 (rows, note)
             };

@@ -554,7 +554,7 @@ fn ground_reach(layer: &Layer, tiling: &Tiling<'_>, side: f64, wireframe: bool, 
 pub(crate) fn collect_layer(
     cmds: &mut Vec<DrawCmd>,
     layer: &Layer,
-    geoms: &[Option<&Geometry>],
+    geoms: rustgis_map::Shapes<'_>,
     extents: &[Extent],
     rows: &[bool],
     visible: &dyn Fn(&Extent) -> bool,
@@ -638,7 +638,7 @@ pub(crate) fn collect_layer(
                 return Err(TessError::Refused);
             }
             marked = marked.union(&e);
-            markers.push((*g, s));
+            markers.push((g, s));
             continue;
         }
         let n = estimate_vertices(g, &s, wireframe);

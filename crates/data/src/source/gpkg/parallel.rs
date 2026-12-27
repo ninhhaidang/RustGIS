@@ -682,7 +682,7 @@ mod tests {
             let (one, report, joined) = fields(threads(1), keep);
             assert_eq!(joined, 0);
             assert!(one.features.len() > 16_000, "{}", one.features.len());
-            assert!((0..one.features.len()).all(|r| !one.features.has_geometry(r)));
+            assert!((0..one.features.len()).all(|r| one.features.geometry(r).is_none()));
             assert!(report.skipped > 0, "{report:?}");
             for n in [2, 3, 4] {
                 let (split, split_report, joined) = fields(threads(n), keep);

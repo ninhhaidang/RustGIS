@@ -1544,6 +1544,10 @@ mod tests {
         for g in &shapes {
             ds.push(g.clone(), Vec::new());
         }
+        // The polygon has heights, a row beside it hasn't: each reads as its own.
+        let tall = crate::Zm::new(Some(vec![1.0, 2.0, 3.0, 1.0]), None).unwrap();
+        let polygon = crate::Shape::with_zm(shapes[4].clone().unwrap(), tall).unwrap();
+        ds.features.set_shape(4, Some(polygon), &mut crate::ZmDrops::default()).unwrap();
         let rows = ds.features.to_rows();
         for (r, g) in shapes.iter().enumerate() {
             let in_part = ds.features.row(r).unwrap();
@@ -1561,7 +1565,7 @@ mod tests {
                     g.for_each_coord(|p| want.push(p));
                 }
                 assert_eq!(walked, want, "row {r}");
-                assert!(!row.has_zm(), "row {r}");
+                assert_eq!((row.has_zm(), row.zm().is_some()), (r == 4, r == 4), "row {r}");
             }
         }
         assert!(!ds.features.has_geometry(shapes.len()), "past the end");

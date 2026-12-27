@@ -147,7 +147,8 @@ pub(crate) fn display(
 ) -> Result<Display, Refused> {
     #[cfg(test)]
     DISPLAY_BUILDS.set(DISPLAY_BUILDS.get() + 1);
-    let eligible: usize = features.rows().filter_map(|f| f.geometry()).map(thinnable).sum();
+    let eligible: usize =
+        features.rows().filter(|f| f.kind() != Some(rustgis_data::GeometryType::Point)).map(rustgis_data::RowRef::coord_count).sum();
     if !whole_layer_eligible && eligible <= THIN_ABOVE {
         return Err(Refused::Unfit);
     }
@@ -156,7 +157,7 @@ pub(crate) fn display(
     let extent_bytes = features.len().checked_mul(row_bytes).ok_or(Refused::Unfit)?;
     let budget = budget.checked_sub(extent_bytes).ok_or(Refused::Unfit)?;
     let geometries = project_budgeted(features, rows, level, budget).ok_or(Refused::Unfit)?;
-    let all: usize = features.rows().filter_map(|f| f.geometry()).map(vertices).sum();
+    let all: usize = features.rows().map(rustgis_data::RowRef::coord_count).sum();
     let kept: usize = geometries.iter().flatten().map(vertices).sum();
     if !whole_layer_eligible && kept as f64 > all as f64 * (1.0 - MIN_SAVING) {
         return Err(Refused::SavesTooLittle(rows));
@@ -216,8 +217,11 @@ pub(crate) fn cache_bytes(geoms: &Vec<Option<Geometry>>) -> usize {
 /// budget discards only this optional display cache; drawing still uses the full projection.
 pub(crate) fn thin_budgeted(geoms: crate::shapes::Shapes<'_>, tol: f64, budget: usize) -> Option<Vec<Option<Geometry>>> {
     match geoms {
-        // A layer's own rows, read in place: no list of them beside the level.
-        crate::shapes::Shapes::Rows(_) => map_budgeted_at(geoms.len(), budget, |row| geoms.get(row), |g| thin(g, tol)),
+        // A layer's own rows, read in place (or rows taken from several places): no list of them
+        // beside the level.
+        crate::shapes::Shapes::Rows(_) | crate::shapes::Shapes::Refs(_) => {
+            map_budgeted_at(geoms.len(), budget, |row| geoms.get(row), |g| thin(g, tol))
+        }
         crate::shapes::Shapes::Copies(c) => map_budgeted(c, budget, Option::as_ref, |g| thin(g, tol)),
     }
 }

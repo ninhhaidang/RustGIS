@@ -32,7 +32,7 @@ pub(crate) struct AggregationBins {
 }
 
 impl AggregationBins {
-    pub fn add(&mut self, size: (u32, u32), ctx: &Ctx, geoms: &[Option<&Geometry>], rows: &[bool], a: &Aggregation) {
+    pub fn add(&mut self, size: (u32, u32), ctx: &Ctx, geoms: rustgis_map::Shapes<'_>, rows: &[bool], a: &Aggregation) {
         let s = (a.size.clamp(4.0, 400.0) * ctx.ppp as f64) as f32;
         // The points as far past the picture as a bin that reaches onto it, with its outline
         // (`draw`'s `off`), holds: a hexagon's far corner is up to twice its size from a point in
@@ -236,7 +236,7 @@ impl ClusterGroups {
     /// cluster's symbol (the user guide says so).
     pub fn add(
         &mut self,
-        geoms: &[Option<&Geometry>],
+        geoms: rustgis_map::Shapes<'_>,
         rows: &mut [bool],
         distance: f64,
         plane: Option<&rustgis_map::projection::Flat>,
@@ -370,7 +370,7 @@ impl DisplacedGroups {
     /// ascending.
     pub fn add(
         &mut self,
-        geoms: &[Option<&Geometry>],
+        geoms: rustgis_map::Shapes<'_>,
         rows: &mut [bool],
         distance: f64,
         plane: Option<&rustgis_map::projection::Flat>,
@@ -709,7 +709,7 @@ impl HeatGrid {
     /// number or below 0 adds nothing), to the cell it falls in. `weight` is asked only for rows
     /// with a point on the grid (the view, any drop shadow's pad round it, and a radius around
     /// that), once each.
-    pub fn add(&mut self, ctx: &Ctx, geoms: &[Option<&Geometry>], rows: &[bool], mut weight: impl FnMut(usize) -> Option<f32>) {
+    pub fn add(&mut self, ctx: &Ctx, geoms: rustgis_map::Shapes<'_>, rows: &[bool], mut weight: impl FnMut(usize) -> Option<f32>) {
         let (step, m) = (self.step, self.reach as f32);
         let (across, down) = (self.cols + 2 * self.reach, self.rows + 2 * self.reach);
         for (row, g) in geoms.iter().enumerate() {
@@ -883,7 +883,7 @@ pub(crate) fn extrude(
     pm: &mut Canvas,
     ctx: &Ctx,
     ds: &Dataset,
-    geoms: &[Option<&Geometry>],
+    geoms: rustgis_map::Shapes<'_>,
     rows: &[bool],
     x: &Extrusion,
     px_per_m: f64,
@@ -908,7 +908,7 @@ type Shape = (f32, Vec<Vec<(f32, f32)>>, f32, f32, Symbol);
 fn shapes(
     ctx: &Ctx,
     ds: &Dataset,
-    geoms: &[Option<&Geometry>],
+    geoms: rustgis_map::Shapes<'_>,
     rows: &[bool],
     x: &Extrusion,
     px_per_m: f64,
@@ -1111,7 +1111,7 @@ impl ExtrusionSpool {
         &mut self,
         ctx: &Ctx,
         ds: &Dataset,
-        geoms: &[Option<&Geometry>],
+        geoms: rustgis_map::Shapes<'_>,
         rows: &[bool],
         x: &Extrusion,
         px_per_m: f64,
@@ -1317,7 +1317,7 @@ pub(crate) fn extrude_tilted_with_opacity(
     pm: &mut Pixmap,
     view: &View,
     ds: &Dataset,
-    geoms: &[Option<&Geometry>],
+    geoms: rustgis_map::Shapes<'_>,
     rows: &[bool],
     x: &Extrusion,
     m_per_unit: impl Fn(rustgis_geom::Coord) -> f64,
@@ -1557,7 +1557,7 @@ pub(crate) fn extrude_tilted(
     pm: &mut Pixmap,
     view: &View,
     ds: &Dataset,
-    geoms: &[Option<&Geometry>],
+    geoms: rustgis_map::Shapes<'_>,
     rows: &[bool],
     x: &Extrusion,
     m_per_unit: impl Fn(rustgis_geom::Coord) -> f64,
@@ -1607,7 +1607,7 @@ mod spool_tests {
         ]]]);
         let ds = Dataset::new("large", rustgis_data::GeometryType::Polygon, vec![]);
         let x = Extrusion { height: 1.0, shadows: true, ..Extrusion::default() };
-        let got = shapes(&ctx, &ds, &[Some(&geom)], &[true], &x, 1.0, |_| symbol);
+        let got = shapes(&ctx, &ds, rustgis_map::Shapes::Refs(&[Some(&geom)]), &[true], &x, 1.0, |_| symbol);
         assert_eq!(got.len(), 1);
         assert!(got[0].0.is_finite());
         let ordered = rustgis_data::source::spill::Ordered::new().unwrap();
@@ -1653,30 +1653,30 @@ mod spool_tests {
         let (cx, cy) = ctx.px(rustgis_geom::Coord::new(0.0, 0.0));
         let (cx, cy) = (cx.round() as usize, cy.round() as usize);
         assert_eq!((cx, cy), (100, 100), "the camera's centre is the picture's");
-        grid.add(&ctx, &[Some(&centre)], &[true], |_| Some(2.0));
+        grid.add(&ctx, rustgis_map::Shapes::Refs(&[Some(&centre)]), &[true], |_| Some(2.0));
         assert_eq!(at(&grid, cx, cy), 2.0, "its weight at its centre");
         assert!((at(&grid, cx + 5, cy) - 2.0 * 0.5625).abs() < 1e-6, "the kernel at half the radius");
         assert_eq!(at(&grid, cx + 10, cy), 0.0, "nothing from the radius on");
         assert_eq!(densest(&grid), 2.0);
         // Another point adds; a row left out, a weight that is no number or below 0 adds nothing.
-        grid.add(&ctx, &[Some(&centre), Some(&centre), Some(&centre)], &[true, false, true], |row| match row {
+        grid.add(&ctx, rustgis_map::Shapes::Refs(&[Some(&centre), Some(&centre), Some(&centre)]), &[true, false, true], |row| match row {
             0 => Some(1.0),
             1 => Some(100.0),
             _ => Some(f32::NAN),
         });
-        grid.add(&ctx, &[Some(&centre)], &[true], |_| Some(-5.0));
-        grid.add(&ctx, &[Some(&centre)], &[true], |_| None);
+        grid.add(&ctx, rustgis_map::Shapes::Refs(&[Some(&centre)]), &[true], |_| Some(-5.0));
+        grid.add(&ctx, rustgis_map::Shapes::Refs(&[Some(&centre)]), &[true], |_| None);
         assert_eq!(at(&grid, cx, cy), 3.0);
         // A point a radius off the picture still warms its edge; one farther doesn't.
         let mut edge = HeatGrid::new((200, 200), 10.0).unwrap();
-        edge.add(&ctx, &[Some(&east(205.0))], &[true], |_| Some(1.0));
+        edge.add(&ctx, rustgis_map::Shapes::Refs(&[Some(&east(205.0))]), &[true], |_| Some(1.0));
         assert!(at(&edge, 200, cy) > 0.0 && at(&edge, 196, cy) > 0.0, "5 px off the picture warms its edge");
         let mut far = HeatGrid::new((200, 200), 10.0).unwrap();
-        far.add(&ctx, &[Some(&east(215.0))], &[true], |_| Some(1.0));
+        far.add(&ctx, rustgis_map::Shapes::Refs(&[Some(&east(215.0))]), &[true], |_| Some(1.0));
         assert_eq!(densest(&far), 0.0, "15 px off, nothing");
         // The weight is asked only of rows with a point on the grid, once each.
         let (mut asked, twice) = (Vec::new(), Geometry::MultiPoint(vec![rustgis_geom::Coord::new(0.0, 0.0); 2]));
-        far.add(&ctx, &[Some(&east(215.0)), Some(&twice), Some(&east(5000.0))], &[true, true, true], |row| {
+        far.add(&ctx, rustgis_map::Shapes::Refs(&[Some(&east(215.0)), Some(&twice), Some(&east(5000.0))]), &[true, true, true], |row| {
             asked.push(row);
             Some(1.0)
         });
@@ -1735,7 +1735,7 @@ mod spool_tests {
         let c = rustgis_geom::Coord::new;
         let geom = Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 1.0), c(0.0, 0.0)]]]);
         let ds = Dataset::new("b", rustgis_data::GeometryType::Polygon, vec![]);
-        let shape = |x: &Extrusion| shapes(&ctx, &ds, &[Some(&geom)], &[true], x, 2.0, |_| symbol).remove(0);
+        let shape = |x: &Extrusion| shapes(&ctx, &ds, rustgis_map::Shapes::Refs(&[Some(&geom)]), &[true], x, 2.0, |_| symbol).remove(0);
         let raised = shape(&Extrusion { height: 10.0, base: 5.0, ..Extrusion::default() });
         assert_eq!((raised.2, raised.3), (20.0, 10.0), "20 px high from 10 px up");
         let decoded = decode_shape(&encode_shape(&raised).unwrap()).unwrap();
@@ -1747,8 +1747,15 @@ mod spool_tests {
         assert!(tall.2 + tall.3 <= 4000.0 && tall.3 == 4000.0, "{} + {}", tall.3, tall.2);
         // A scale with no size (infinite pixels a metre) and no base: 0 × ∞ is no number, and the
         // base is the ground rather than a cap that isn't one.
-        let flat =
-            shapes(&ctx, &ds, &[Some(&geom)], &[true], &Extrusion { height: 10.0, ..Extrusion::default() }, f64::INFINITY, |_| symbol);
+        let flat = shapes(
+            &ctx,
+            &ds,
+            rustgis_map::Shapes::Refs(&[Some(&geom)]),
+            &[true],
+            &Extrusion { height: 10.0, ..Extrusion::default() },
+            f64::INFINITY,
+            |_| symbol,
+        );
         assert_eq!(flat.first().map(|s| s.3), Some(0.0));
     }
 
@@ -1791,7 +1798,7 @@ mod spool_tests {
         let ds = Dataset::new("tilt", rustgis_data::GeometryType::Polygon, vec![]);
         let x = Extrusion { height: 10.0, shadows: true, ..Extrusion::default() };
         let mut pm = Pixmap::new(100, 100).unwrap();
-        extrude_tilted(&mut pm, &view, &ds, &refs, &rows, &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
+        extrude_tilted(&mut pm, &view, &ds, rustgis_map::Shapes::Refs(&refs), &rows, &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
         assert!(pm.pixels().iter().any(|px| px.alpha() > 0), "valid tilted polygons still draw");
 
         // A polygon with 3 valid vertices plus 1 NaN vertex must render identically to the clean
@@ -1801,8 +1808,28 @@ mod spool_tests {
             Geometry::Polygon(vec![vec![vec![c(-10.0, -10.0), c(10.0, -10.0), c(0.0, 10.0), c(f64::NAN, f64::NAN), c(-10.0, -10.0)]]]);
         let mut pm_clean = Pixmap::new(100, 100).unwrap();
         let mut pm_dirty = Pixmap::new(100, 100).unwrap();
-        extrude_tilted(&mut pm_clean, &view, &ds, &[Some(&clean)], &[true], &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
-        extrude_tilted(&mut pm_dirty, &view, &ds, &[Some(&dirty)], &[true], &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
+        extrude_tilted(
+            &mut pm_clean,
+            &view,
+            &ds,
+            rustgis_map::Shapes::Refs(&[Some(&clean)]),
+            &[true],
+            &x,
+            |_| 1.0,
+            Rgba::rgb(255, 255, 255),
+            |_| symbol,
+        );
+        extrude_tilted(
+            &mut pm_dirty,
+            &view,
+            &ds,
+            rustgis_map::Shapes::Refs(&[Some(&dirty)]),
+            &[true],
+            &x,
+            |_| 1.0,
+            Rgba::rgb(255, 255, 255),
+            |_| symbol,
+        );
         assert!(pm_dirty.data() == pm_clean.data(), "skipping NaN vertex matches clean polygon");
     }
 
@@ -1823,7 +1850,7 @@ mod spool_tests {
             &mut tight,
             &view,
             &ds,
-            &[Some(&poly)],
+            rustgis_map::Shapes::Refs(&[Some(&poly)]),
             &[true],
             &x,
             |_| 1.0,
@@ -1834,7 +1861,17 @@ mod spool_tests {
 
         // Reference: render opaque onto a full-viewport pixmap, then composite at opacity 0.5.
         let mut full_opaque = Pixmap::new(120, 120).unwrap();
-        extrude_tilted(&mut full_opaque, &view, &ds, &[Some(&poly)], &[true], &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
+        extrude_tilted(
+            &mut full_opaque,
+            &view,
+            &ds,
+            rustgis_map::Shapes::Refs(&[Some(&poly)]),
+            &[true],
+            &x,
+            |_| 1.0,
+            Rgba::rgb(255, 255, 255),
+            |_| symbol,
+        );
         let mut expected = Pixmap::new(120, 120).unwrap();
         expected.draw_pixmap(
             0,
@@ -1855,7 +1892,7 @@ mod spool_tests {
             &mut off_pm,
             &view,
             &ds,
-            &[Some(&offscreen)],
+            rustgis_map::Shapes::Refs(&[Some(&offscreen)]),
             &[true],
             &x,
             |_| 1.0,

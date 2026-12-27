@@ -12,6 +12,9 @@ pub enum Shapes<'a> {
     Rows(&'a Features),
     /// Copies made for the map (projected, or thinned for display).
     Copies(&'a [Option<Geometry>]),
+    /// Rows taken from several of these, row for row (a frame's merged polygons beside the
+    /// layer's own points).
+    Refs(&'a [Option<&'a Geometry>]),
 }
 
 impl<'a> Shapes<'a> {
@@ -23,6 +26,7 @@ impl<'a> Shapes<'a> {
         match self {
             Shapes::Rows(f) => f.len(),
             Shapes::Copies(c) => c.len(),
+            Shapes::Refs(r) => r.len(),
         }
     }
 
@@ -35,6 +39,7 @@ impl<'a> Shapes<'a> {
         match self {
             Shapes::Rows(f) => f.geometry(row),
             Shapes::Copies(c) => c.get(row)?.as_ref(),
+            Shapes::Refs(r) => r.get(row).copied().flatten(),
         }
     }
 
@@ -43,6 +48,36 @@ impl<'a> Shapes<'a> {
         match self {
             Shapes::Rows(f) => Iter::Rows(f, 0..f.len()),
             Shapes::Copies(c) => Iter::Copies(c.iter()),
+            Shapes::Refs(r) => Iter::Refs(r.iter()),
+        }
+    }
+
+    /// The box around row `row`'s vertices, empty past the last row or without a geometry.
+    pub fn extent(self, row: usize) -> rustgis_geom::Extent {
+        match self {
+            Shapes::Rows(f) => f.row(row).map_or(rustgis_geom::Extent::EMPTY, rustgis_data::RowRef::extent),
+            Shapes::Copies(c) => c.get(row).and_then(Option::as_ref).map_or(rustgis_geom::Extent::EMPTY, Geometry::extent),
+            Shapes::Refs(r) => r.get(row).copied().flatten().map_or(rustgis_geom::Extent::EMPTY, Geometry::extent),
+        }
+    }
+
+    /// How many vertices the rows have ([`crate::lod::vertices`]).
+    pub fn vertices(self) -> usize {
+        match self {
+            Shapes::Rows(f) => f.rows().map(rustgis_data::RowRef::coord_count).sum(),
+            Shapes::Copies(c) => c.iter().flatten().map(crate::lod::vertices).sum(),
+            Shapes::Refs(r) => r.iter().flatten().map(|g| crate::lod::vertices(g)).sum(),
+        }
+    }
+
+    /// How many vertices thinning can drop from the rows ([`crate::lod::thinnable`]).
+    pub fn thinnable(self) -> usize {
+        match self {
+            Shapes::Rows(f) => {
+                f.rows().filter(|r| r.kind() != Some(rustgis_data::GeometryType::Point)).map(rustgis_data::RowRef::coord_count).sum()
+            }
+            Shapes::Copies(c) => c.iter().flatten().map(crate::lod::thinnable).sum(),
+            Shapes::Refs(r) => r.iter().flatten().map(|g| crate::lod::thinnable(g)).sum(),
         }
     }
 
@@ -56,14 +91,16 @@ impl<'a> Shapes<'a> {
         match (self, other) {
             (Shapes::Rows(a), Shapes::Rows(b)) => a.shares_geometry(b),
             (Shapes::Copies(a), Shapes::Copies(b)) => std::ptr::eq(a, b),
+            (Shapes::Refs(a), Shapes::Refs(b)) => std::ptr::eq(a, b),
             _ => false,
         }
     }
 
-    /// The copies, when these are copies: `None` for the layer's own rows.
+    /// The copies, when these are copies: `None` for the layer's own rows, or rows taken from
+    /// several places.
     pub fn copies(self) -> Option<&'a [Option<Geometry>]> {
         match self {
-            Shapes::Rows(_) => None,
+            Shapes::Rows(_) | Shapes::Refs(_) => None,
             Shapes::Copies(c) => Some(c),
         }
     }
@@ -107,6 +144,7 @@ impl<'a> IntoIterator for Shapes<'a> {
 pub enum Iter<'a> {
     Rows(&'a Features, std::ops::Range<usize>),
     Copies(std::slice::Iter<'a, Option<Geometry>>),
+    Refs(std::slice::Iter<'a, Option<&'a Geometry>>),
 }
 
 impl<'a> Iterator for Iter<'a> {
@@ -116,6 +154,7 @@ impl<'a> Iterator for Iter<'a> {
         match self {
             Iter::Rows(f, rows) => rows.next().map(|row| f.geometry(row)),
             Iter::Copies(c) => c.next().map(Option::as_ref),
+            Iter::Refs(r) => r.next().copied(),
         }
     }
 
@@ -123,6 +162,7 @@ impl<'a> Iterator for Iter<'a> {
         match self {
             Iter::Rows(_, rows) => rows.size_hint(),
             Iter::Copies(c) => c.size_hint(),
+            Iter::Refs(r) => r.size_hint(),
         }
     }
 }
@@ -134,6 +174,46 @@ impl DoubleEndedIterator for Iter<'_> {
         match self {
             Iter::Rows(f, rows) => rows.next_back().map(|row| f.geometry(row)),
             Iter::Copies(c) => c.next_back().map(Option::as_ref),
+            Iter::Refs(r) => r.next_back().copied(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustgis_data::{Coord, Dataset, GeometryType};
+    use rustgis_geom::Extent;
+
+    #[test]
+    fn rows_copies_and_refs_read_alike() {
+        let c = Coord::new;
+        let shapes = vec![
+            Some(Geometry::Point(c(1.0, 2.0))),
+            None,
+            Some(Geometry::MultiPoint(vec![c(0.0, 0.0), c(-3.0, 5.0)])),
+            Some(Geometry::Line(vec![vec![c(0.0, 0.0), c(2.0, 1.0)], vec![c(4.0, -1.0), c(5.0, 0.0), c(6.0, 6.0)]])),
+            Some(Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 0.0)]]])),
+            Some(Geometry::Line(Vec::new())),
+        ];
+        let mut ds = Dataset::new("t", GeometryType::Polyline, Vec::new());
+        for g in &shapes {
+            ds.push(g.clone(), Vec::new());
+        }
+        let refs: Vec<Option<&Geometry>> = shapes.iter().map(Option::as_ref).collect();
+        for s in [Shapes::Rows(&ds.features), Shapes::Copies(&shapes), Shapes::Refs(&refs)] {
+            assert_eq!(s.len(), shapes.len());
+            assert_eq!(s, shapes[..]);
+            assert_eq!(s.iter().rev().collect::<Vec<_>>(), refs.iter().rev().copied().collect::<Vec<_>>());
+            for (row, g) in shapes.iter().enumerate() {
+                assert_eq!(s.get(row), g.as_ref());
+                assert_eq!(s.extent(row), g.as_ref().map_or(Extent::EMPTY, Geometry::extent), "row {row}");
+            }
+            assert_eq!((s.get(shapes.len()), s.extent(shapes.len())), (None, Extent::EMPTY), "past the end");
+            assert_eq!(s.vertices(), shapes.iter().flatten().map(crate::lod::vertices).sum::<usize>());
+            assert_eq!(s.thinnable(), shapes.iter().flatten().map(crate::lod::thinnable).sum::<usize>());
+            assert!(s.same(s));
+        }
+        assert!(Shapes::Refs(&refs).copies().is_none());
     }
 }

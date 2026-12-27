@@ -4415,7 +4415,7 @@ mod tests {
             .join("\n");
         let layers = read("crs.dxf", text.as_bytes(), &Options { crs: Some(Crs::from_epsg(4269).unwrap()), ..Options::default() }).unwrap();
         assert_eq!(layers.iter().map(|(ds, _)| ds.features.len()).sum::<usize>(), 2);
-        assert!(layers.iter().flat_map(|(ds, _)| ds.features.rows()).all(|r| r.has_geometry()));
+        assert!(layers.iter().flat_map(|(ds, _)| ds.features.rows()).all(|r| r.geometry().is_some()));
         let messages: Vec<&str> = layers.iter().flat_map(|(_, r)| &r.messages).map(|m| m.as_str()).collect();
         assert!(messages.iter().any(|m| m.contains("EPSG:4269") && m.contains("kept as the file holds them")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("varying Z")), "{messages:?}");

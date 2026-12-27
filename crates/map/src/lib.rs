@@ -1909,11 +1909,8 @@ impl Layer {
             self.dataset
                 .features
                 .rows()
-                .filter_map(|f| match f.geometry()? {
-                    Geometry::Polygon(p) => Some(p.iter().flatten().map(Vec::len).sum::<usize>()),
-                    Geometry::Line(p) => Some(p.iter().map(Vec::len).sum::<usize>()),
-                    _ => None,
-                })
+                .filter(|f| matches!(f.kind(), Some(rustgis_data::GeometryType::Polygon | rustgis_data::GeometryType::Polyline)))
+                .map(rustgis_data::RowRef::coord_count)
                 .fold(0usize, usize::saturating_add)
         });
         vertices <= merge::room(merge::BYTES_PER_THIN_VERTEX)
@@ -2415,8 +2412,8 @@ impl Layer {
         };
         self.projected = std::sync::Arc::new(projected);
         let drawn = self.projected_cache();
-        let extents = std::sync::Arc::new(drawn.iter().map(|g| g.map_or(Extent::EMPTY, Geometry::extent)).collect());
-        let vertices = drawn.iter().flatten().map(lod::thinnable).sum();
+        let extents = std::sync::Arc::new((0..drawn.len()).map(|row| drawn.extent(row)).collect());
+        let vertices = drawn.thinnable();
         (self.projected_extents, self.projected_vertices) = (extents, vertices);
         if !self.projected_own {
             let copy =
@@ -2642,7 +2639,7 @@ impl Layer {
                     lod::thin_budgeted(shapes, t, budget)
                 };
                 // The saving counts against every vertex the copy holds, points included.
-                let all: usize = shapes.iter().flatten().map(lod::vertices).sum();
+                let all: usize = shapes.vertices();
                 let copy = copy.filter(|c| {
                     let kept: usize = c.iter().flatten().map(lod::vertices).sum();
                     (kept as f64) <= all as f64 * (1.0 - lod::MIN_SAVING)
@@ -3512,7 +3509,7 @@ impl Layer {
     pub fn extent_on(&self, flat: &projection::Flat, of: ExtentOf) -> Extent {
         if self.in_map_units(flat) {
             let boxed = |rows: &mut dyn Iterator<Item = usize>| {
-                rows.filter_map(|r| self.dataset.features.geometry(r)).fold(Extent::EMPTY, |e, g| e.union(&g.extent()))
+                rows.filter_map(|r| self.dataset.features.row(r)).fold(Extent::EMPTY, |e, f| e.union(&f.extent()))
             };
             return match of {
                 ExtentOf::All => self.dataset.extent(),
@@ -6335,7 +6332,12 @@ pub fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Dataset, 
     let to = dataset.drawn_conversion().ok();
     for (r, keep) in rows.iter_mut().enumerate() {
         if *keep {
-            let e = dataset.features.geometry(r).and_then(|g| to.as_ref().map(|t| t.feature_extent(&g.extent()))).filter(|e| !e.is_empty());
+            let e = dataset
+                .features
+                .row(r)
+                .filter(|f| f.has_geometry())
+                .and_then(|f| to.as_ref().map(|t| t.feature_extent(&f.extent())))
+                .filter(|e| !e.is_empty());
             *keep = e.is_some_and(|e| {
                 let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
                 rustgis_geom::haversine_m(centre, near) <= d

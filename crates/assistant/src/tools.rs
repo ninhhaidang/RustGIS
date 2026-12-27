@@ -1699,7 +1699,7 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
             o.insert("_id".into(), json!(f.id()));
             // Where it is (its extent's centre, in longitude/latitude), for zooming or going to it.
             // Left out where it isn't a place (`point` gives only finite ones).
-            if let Some(c) = f.geometry().zip(lonlat.as_ref()).and_then(|(g, lonlat)| lonlat.point(g.extent().center())) {
+            if let Some(c) = f.has_geometry().then(|| f.extent()).zip(lonlat.as_ref()).and_then(|(e, lonlat)| lonlat.point(e.center())) {
                 o.insert("_lon".into(), json!((c.x * 1e5).round() / 1e5));
                 o.insert("_lat".into(), json!((c.y * 1e5).round() / 1e5));
             }

@@ -12173,7 +12173,7 @@ mod fields_alone_tests {
                 let names: Vec<&str> = data["pts"].fields.iter().map(|f| f.name.as_str()).collect();
                 assert_eq!(names, read, "{tool} {}", path.display());
                 assert_eq!(data["pts"].features.len(), 300, "{tool} {}", path.display());
-                assert!((0..300).all(|r| !data["pts"].features.has_geometry(r)), "{tool} {}", path.display());
+                assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{tool} {}", path.display());
 
                 let cmd = json!({"tool": tool, "params": params});
                 let marks = (streamed.notice_mark(), whole.notice_mark());
@@ -12206,7 +12206,7 @@ mod fields_alone_tests {
             let (data, _) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
             assert_eq!(data["pts"].fields.len(), 4);
             assert_eq!(data["pts"].features.len(), 300, "{}", path.display());
-            assert!((0..300).all(|r| !data["pts"].features.has_geometry(r)), "{}", path.display());
+            assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{}", path.display());
             let cmd = json!({"tool": "joinField", "params": params});
             let marks = (streamed.notice_mark(), whole.notice_mark());
             streamed.run("gp.run", &cmd).unwrap();
@@ -12290,7 +12290,7 @@ mod fields_alone_tests {
             let names: Vec<&str> = data["pts"].fields.iter().map(|f| f.name.as_str()).collect();
             assert_eq!(names, vec!["zone", "note", "value", "tag", "extra"], "{}", path.display());
             assert_eq!(data["pts"].features.len(), 300, "{}", path.display());
-            assert!((0..300).all(|r| !data["pts"].features.has_geometry(r)), "{}", path.display());
+            assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{}", path.display());
 
             let (whole_ds, whole_unread) = layer.load_all_counted().unwrap();
             let whole_notices = crate::cmd::whole::Unread::of(layer.name.clone(), whole_unread).lines();

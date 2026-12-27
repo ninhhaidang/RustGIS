@@ -113,7 +113,7 @@ fn a_tool_reads_a_feature_it_cant_place_without_its_geometry_and_says_so() {
             assert!(said.is_empty(), "{said:?}");
         }
         let points = s.map().layers.iter().find(|l| l.name.contains("lines") && l.name != "lines").expect("the tool's output");
-        assert_eq!(points.dataset.features.rows().filter(|r| r.has_geometry()).count(), 2, "the line's two vertices");
+        assert_eq!(points.dataset.features.rows().filter(|r| r.geometry().is_some()).count(), 2, "the line's two vertices");
         // A tool that updates the layer in place: the far line keeps its stored geometry, bit for
         // bit, rather than losing it, and gets no length worked out from a geometry it wasn't
         // given (left empty, not 0).

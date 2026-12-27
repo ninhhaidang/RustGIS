@@ -190,7 +190,7 @@ mod tests {
         let corner = |row: usize| (row - 1) % 4;
         let changes = order[..20_000].windows(2).filter(|w| corner(w[0]) != corner(w[1])).count();
         assert_eq!(changes, 3, "each corner's rows come together");
-        let centres: Vec<_> = (0..ds.features.len()).map(|i| ds.features.row(i).and_then(|f| centre(&f.extent()))).collect();
+        let centres: Vec<_> = (0..ds.features.len()).map(|i| ds.features.geometry(i).and_then(|g| centre(&g.extent()))).collect();
         let mut grid = Grid::EMPTY;
         for &(x, y) in centres.iter().flatten() {
             grid.add(x, y);

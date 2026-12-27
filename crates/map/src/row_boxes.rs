@@ -160,7 +160,7 @@ mod tests {
 
     /// The rows meeting `within`, read one by one as the search did before the grid.
     fn scanned(ds: &Dataset, within: &Extent) -> Vec<usize> {
-        (0..ds.features.len()).filter(|&i| ds.features.row(i).is_some_and(|f| f.extent().intersects(within))).collect()
+        (0..ds.features.len()).filter(|&i| ds.features.geometry(i).is_some_and(|g| g.extent().intersects(within))).collect()
     }
 
     #[test]
@@ -188,7 +188,7 @@ mod tests {
             let want = scanned(&ds, &within);
             assert!(want.iter().all(|r| found.contains(r)), "{within:?}: {want:?} not all in {found:?}");
             assert!(found.windows(2).all(|w| w[0] < w[1]));
-            assert!(found.iter().all(|&r| ds.features.has_geometry(r)));
+            assert!(found.iter().all(|&r| ds.features.geometry(r).is_some()));
         }
         // Few rows looked at for a small box, not every one.
         assert!(cache.touching(&ds.features, &Extent::new(2500.0, 2500.0, 2600.0, 2600.0)).len() < 20);
@@ -242,7 +242,7 @@ mod tests {
     /// The rows `layer` gives for `within` whose box does meet it.
     fn meeting(layer: &crate::Layer, within: &Extent) -> Vec<usize> {
         let found = layer.rows_touching(within);
-        found.into_iter().filter(|&r| layer.dataset.features.row(r).is_some_and(|f| f.extent().intersects(within))).collect()
+        found.into_iter().filter(|&r| layer.dataset.features.geometry(r).is_some_and(|g| g.extent().intersects(within))).collect()
     }
 
     #[test]

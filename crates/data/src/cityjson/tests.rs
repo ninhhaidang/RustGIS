@@ -662,7 +662,7 @@ fn objects_that_cant_be_converted_are_kept_and_said() {
     let bytes = doc(json!(vertices), json!({"a": triangle(0), "b": triangle(3)}));
     let out = read("m.city.json", &bytes, Some(Crs::Epsg(32631))).unwrap();
     assert!(!out[0].0.crs_incomplete);
-    assert!(out[0].0.features.rows().all(|r| r.has_geometry()), "both kept");
+    assert!(out[0].0.features.rows().all(|r| r.geometry().is_some()), "both kept");
     assert!(
         says(&out, "one of the city objects has a place in EPSG:32631 that can't be given in longitude/latitude"),
         "{:?}",
@@ -677,7 +677,7 @@ fn objects_that_cant_be_converted_are_kept_and_said() {
     assert_eq!(messages_of(&out), vec!["the file names EPSG:4326, and is read in EPSG:32631, the coordinate system given".to_string()]);
     let bytes = doc(json!(vertices), json!({"b": triangle(3)}));
     let out = read("m.city.json", &bytes, Some(Crs::Epsg(32631))).unwrap();
-    assert!(out[0].0.features.rows().all(|r| r.has_geometry()));
+    assert!(out[0].0.features.rows().all(|r| r.geometry().is_some()));
     assert!(says(&out, "none of the city objects has a place in longitude/latitude from EPSG:32631"), "{:?}", messages_of(&out));
     assert_eq!(dropped_geometry(&out), 1, "{:?}", messages_of(&out));
 }
@@ -691,7 +691,7 @@ fn objects_converted_beyond_longitude_latitude_are_said() {
     let far = [[1e12, 0.0, 0.0], [1e12 + 1000.0, 0.0, 0.0], [1e12 + 1000.0, 1000.0, 0.0]];
     let bytes = doc(json!(far), json!({"a": triangle(0)}));
     let out = read("m.city.json", &bytes, Some(Crs::WebMercator)).unwrap();
-    assert!(out[0].0.features.rows().all(|r| r.has_geometry()));
+    assert!(out[0].0.features.rows().all(|r| r.geometry().is_some()));
     assert!(says(&out, "coordinates that come out beyond longitude/latitude once converted from EPSG:3857"), "{:?}", messages_of(&out));
 }
 

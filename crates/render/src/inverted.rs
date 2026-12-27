@@ -30,7 +30,7 @@ pub(crate) struct Inverted {
 /// from them, whose boxes can span a view none of them is in.
 #[derive(Clone, Copy)]
 pub(crate) struct Seen<'a> {
-    pub(crate) drawn: &'a [Option<&'a Geometry>],
+    pub(crate) drawn: rustgis_map::Shapes<'a>,
     pub(crate) extents: &'a [Extent],
 }
 
@@ -48,7 +48,7 @@ const CANCEL_EVERY: usize = 4096;
 /// polygons, then copies the polygons kept, looking every [`CANCEL_EVERY`] rows in each whether
 /// the frame was stopped ([`crate::cancel`]): then it draws nothing.
 pub(crate) fn invert(
-    drawn: &[Option<&Geometry>],
+    drawn: rustgis_map::Shapes<'_>,
     extents: &[Extent],
     seen: Seen<'_>,
     rows: &[bool],
@@ -73,7 +73,7 @@ pub(crate) fn invert(
             if stopped(r) {
                 return none();
             }
-            let Some(Some(g @ Geometry::Polygon(_))) = seen.drawn.get(r) else { continue };
+            let Some(g @ Geometry::Polygon(_)) = seen.drawn.get(r) else { continue };
             let e = seen.extents.get(r).copied().unwrap_or_else(|| g.extent());
             if rows.get(r) == Some(&true) && e.intersects(&view) {
                 shown.insert(class(r));
@@ -81,11 +81,10 @@ pub(crate) fn invert(
         }
     }
     let polygons = |r: usize| match drawn.get(r) {
-        Some(Some(Geometry::Polygon(parts))) if rows.get(r) == Some(&true) => Some(parts),
+        Some(Geometry::Polygon(parts)) if rows.get(r) == Some(&true) => Some(parts),
         _ => None,
     };
-    let extent =
-        |r: usize| extents.get(r).copied().unwrap_or_else(|| drawn.get(r).copied().flatten().map_or(Extent::EMPTY, Geometry::extent));
+    let extent = |r: usize| extents.get(r).copied().unwrap_or_else(|| drawn.get(r).map_or(Extent::EMPTY, Geometry::extent));
     // Classes in their order (a row of no class first, `<all other values>` last).
     let mut by_class = std::collections::BTreeMap::<Option<usize>, Class>::new();
     let mut vertices = 0usize;
@@ -148,7 +147,7 @@ mod tests {
 
     /// Seen by the polygons drawn themselves, as where the layer doesn't merge.
     fn seen<'a>(drawn: &'a [Option<&'a Geometry>]) -> Seen<'a> {
-        Seen { drawn, extents: &[] }
+        Seen { drawn: rustgis_map::Shapes::Refs(drawn), extents: &[] }
     }
 
     fn rings(g: &Geometry) -> usize {
@@ -165,7 +164,8 @@ mod tests {
         let drawn: Vec<Option<&Geometry>> = g.iter().map(Some).collect();
         let class = |r: usize| Some([1, 0, 1, 2][r]);
         let (view, frame) = (Extent::new(-1.0, -1.0, 6.0, 2.0), Extent::new(-2.0, -2.0, 7.0, 3.0));
-        let inv = invert(&drawn, &[], seen(&drawn), &[true; 4], class, true, frame, frame, view, usize::MAX).unwrap();
+        let inv =
+            invert(rustgis_map::Shapes::Refs(&drawn), &[], seen(&drawn), &[true; 4], class, true, frame, frame, view, usize::MAX).unwrap();
         assert_eq!(inv.hosts, [1, 0], "class 0 first, then class 1; class 2 isn't in view");
         assert_eq!(rings(&inv.shapes[0]), 2, "the frame and one ring");
         assert_eq!(rings(&inv.shapes[1]), 3, "the frame and two rings");
@@ -175,9 +175,33 @@ mod tests {
     fn a_layer_without_classes_is_filled_with_none_of_its_polygons_in_view() {
         let g = [square(100.0, 100.0, 1.0)];
         let (view, frame) = (Extent::new(0.0, 0.0, 1.0, 1.0), Extent::new(-1.0, -1.0, 2.0, 2.0));
-        let inv = invert(&[Some(&g[0])], &[], seen(&[Some(&g[0])]), &[true], |_| None, false, frame, frame, view, usize::MAX).unwrap();
+        let inv = invert(
+            rustgis_map::Shapes::Refs(&[Some(&g[0])]),
+            &[],
+            seen(&[Some(&g[0])]),
+            &[true],
+            |_| None,
+            false,
+            frame,
+            frame,
+            view,
+            usize::MAX,
+        )
+        .unwrap();
         assert_eq!((inv.hosts.as_slice(), rings(&inv.shapes[0])), ([0].as_slice(), 1), "the frame alone");
-        let inv = invert(&[Some(&g[0])], &[], seen(&[Some(&g[0])]), &[true], |_| Some(0), true, frame, frame, view, usize::MAX).unwrap();
+        let inv = invert(
+            rustgis_map::Shapes::Refs(&[Some(&g[0])]),
+            &[],
+            seen(&[Some(&g[0])]),
+            &[true],
+            |_| Some(0),
+            true,
+            frame,
+            frame,
+            view,
+            usize::MAX,
+        )
+        .unwrap();
         assert!(inv.shapes.is_empty(), "a class with none in view isn't drawn");
     }
 
@@ -187,10 +211,10 @@ mod tests {
         let drawn: Vec<Option<&Geometry>> = g.iter().map(Some).collect();
         let e = Extent::new(-1.0, -1.0, 4.0, 2.0);
         // Two rings of five vertices, each counted three more.
-        assert_eq!(invert(&drawn, &[], seen(&drawn), &[true; 2], |_| None, false, e, e, e, 15).err(), Some(16));
-        assert!(invert(&drawn, &[], seen(&drawn), &[true; 2], |_| None, false, e, e, e, 16).is_ok());
+        assert_eq!(invert(rustgis_map::Shapes::Refs(&drawn), &[], seen(&drawn), &[true; 2], |_| None, false, e, e, e, 15).err(), Some(16));
+        assert!(invert(rustgis_map::Shapes::Refs(&drawn), &[], seen(&drawn), &[true; 2], |_| None, false, e, e, e, 16).is_ok());
         // A row not drawn (filtered out, say) is left out.
-        let inv = invert(&drawn, &[], seen(&drawn), &[true, false], |_| None, false, e, e, e, 8).unwrap();
+        let inv = invert(rustgis_map::Shapes::Refs(&drawn), &[], seen(&drawn), &[true, false], |_| None, false, e, e, e, 8).unwrap();
         assert_eq!(rings(&inv.shapes[0]), 2);
     }
 
@@ -203,15 +227,35 @@ mod tests {
         let drawn = [Some(&merged), None];
         let (view, frame) = (Extent::new(0.0, 0.0, 2.0, 2.0), Extent::new(-20.0, -20.0, 22.0, 22.0));
         let features = [Some(&apart[0]), Some(&apart[1])];
-        let inv =
-            invert(&drawn, &[], Seen { drawn: &features, extents: &[] }, &[true; 2], |_| Some(0), true, frame, frame, view, usize::MAX)
-                .unwrap();
+        let inv = invert(
+            rustgis_map::Shapes::Refs(&drawn),
+            &[],
+            Seen { drawn: rustgis_map::Shapes::Refs(&features), extents: &[] },
+            &[true; 2],
+            |_| Some(0),
+            true,
+            frame,
+            frame,
+            view,
+            usize::MAX,
+        )
+        .unwrap();
         assert!(inv.shapes.is_empty(), "neither feature is in view");
         let near = [square(0.5, 0.5, 1.0), square(10.0, 0.0, 1.0)];
         let features = [Some(&near[0]), Some(&near[1])];
-        let inv =
-            invert(&drawn, &[], Seen { drawn: &features, extents: &[] }, &[true; 2], |_| Some(0), true, frame, frame, view, usize::MAX)
-                .unwrap();
+        let inv = invert(
+            rustgis_map::Shapes::Refs(&drawn),
+            &[],
+            Seen { drawn: rustgis_map::Shapes::Refs(&features), extents: &[] },
+            &[true; 2],
+            |_| Some(0),
+            true,
+            frame,
+            frame,
+            view,
+            usize::MAX,
+        )
+        .unwrap();
         assert_eq!(inv.hosts, [0], "one of them is");
     }
 
@@ -228,12 +272,14 @@ mod tests {
         let drawn: Vec<Option<&Geometry>> = g.iter().map(Some).collect();
         let (view, reach, frame) =
             (Extent::new(0.0, 0.0, 2.0, 2.0), Extent::new(-1.0, -1.0, 3.0, 3.0), Extent::new(-9.0, -9.0, 11.0, 11.0));
-        let inv = invert(&drawn, &[], seen(&drawn), &[true; 2], |_| None, false, frame, reach, view, usize::MAX).unwrap();
+        let inv = invert(rustgis_map::Shapes::Refs(&drawn), &[], seen(&drawn), &[true; 2], |_| None, false, frame, reach, view, usize::MAX)
+            .unwrap();
         assert_eq!(rings(&inv.shapes[0]), 2, "the frame and the near square; the far one lies under the fill");
         // In view by its extent, but filtered out: its class isn't seen.
         let extents = [g[0].extent(), g[1].extent()];
-        let seen = Seen { drawn: &drawn, extents: &extents };
-        let inv = invert(&drawn, &extents, seen, &[false, true], Some, true, frame, reach, view, usize::MAX).unwrap();
+        let seen = Seen { drawn: rustgis_map::Shapes::Refs(&drawn), extents: &extents };
+        let inv =
+            invert(rustgis_map::Shapes::Refs(&drawn), &extents, seen, &[false, true], Some, true, frame, reach, view, usize::MAX).unwrap();
         assert!(inv.shapes.is_empty(), "{:?}", inv.hosts);
     }
 
@@ -244,7 +290,7 @@ mod tests {
         let drawn: Vec<Option<&Geometry>> = g.iter().map(Some).collect();
         let class = |r: usize| Some(usize::from(r > 0));
         let (view, reach) = (Extent::new(-0.5, -0.5, 2.0, 2.0), Extent::new(-5.0, -5.0, 9.0, 9.0));
-        let inv = invert(&drawn, &[], seen(&drawn), &[true; 3], class, true, reach, reach, view, 8).unwrap();
+        let inv = invert(rustgis_map::Shapes::Refs(&drawn), &[], seen(&drawn), &[true; 3], class, true, reach, reach, view, 8).unwrap();
         assert_eq!(inv.hosts, [0], "class 1 isn't drawn, nor counted");
     }
 }

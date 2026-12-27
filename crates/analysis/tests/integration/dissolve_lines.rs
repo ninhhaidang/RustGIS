@@ -258,7 +258,7 @@ fn dissolve_lines_mixed_geometries_point_refusal_and_polygon_unsplit_notice() {
     let out = layer(res);
     assert_eq!(out.features.len(), 2);
     assert_eq!(out.value(0, out.field_index("count").unwrap()), &Value::Int(1));
-    assert!(!out.features.has_geometry(1));
+    assert!(out.features.geometry(1).is_none());
     assert_eq!(out.value(1, out.field_index("length_km").unwrap()), &Value::Float(0.0));
 
     // Polygon Dissolve with unsplit = true ignores unsplit with a plain notice (no loss); default
