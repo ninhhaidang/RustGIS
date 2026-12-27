@@ -940,7 +940,7 @@ fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
     let picked = if mode == PopupMode::SelectedInContents { s.selected_tile() } else { None };
     let web = matches!(mode, PopupMode::Topmost | PopupMode::Visible) || picked.is_some();
     // A WMS layer whose mask leaves the point out draws nothing there: it isn't asked (#2530).
-    let outside = if web { info::outside_masks(s, lon, lat, picked) } else { Vec::new() };
+    let outside = if web { info::outside_masks(s, lon, lat, picked, false) } else { Vec::new() };
     let map = s.map();
     // Features and the vector tile layers' features (tiles are never selectable), in the drawing
     // order of all the map's layers (#808), a higher depth priority on top as drawn: topmost takes

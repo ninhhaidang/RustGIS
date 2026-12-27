@@ -138,12 +138,12 @@ fn fetch_value(t: &rustgis_map::tiles::TileLayer, key: &str, url: String) -> Res
 /// out (#2530): its place among the map's tile layers, its name and its mask's.
 pub(super) type Outside = (usize, String, String);
 
-/// The WMS tile layers drawn at a point that would be asked there (`picked` alone, when given),
-/// but whose mask leaves the point out ([`rustgis_map::Map::mask_leaves_out`]): they draw nothing
+/// The WMS tile layers drawn at a point that would be asked there (`picked` alone, when given,
+/// and `named`, which is asked even while it isn't drawn), but whose mask leaves the point out ([`rustgis_map::Map::mask_leaves_out`]): they draw nothing
 /// there, so they aren't asked ([`outside_notice`] says so). A mask naming no polygon layer, or
 /// one streamed from its source, leaves nothing out: the layer is asked as before, as it is drawn
 /// whole in the first case.
-pub(super) fn outside_masks(s: &mut Session, lon: f64, lat: f64, picked: Option<usize>) -> Vec<Outside> {
+pub(super) fn outside_masks(s: &mut Session, lon: f64, lat: f64, picked: Option<usize>, named: bool) -> Vec<Outside> {
     let Some((at, m_per_px)) = merc_at(s, lon, lat) else { return Vec::new() };
     let map = s.map();
     let Some(p) = map.to_map(Coord::new(lon, lat)) else { return Vec::new() };
@@ -151,7 +151,7 @@ pub(super) fn outside_masks(s: &mut Session, lon: f64, lat: f64, picked: Option<
         .tiles_in_draw_order()
         .into_iter()
         .filter_map(|i| Some((i, map.tiles.get(i)?)))
-        .filter(|(i, t)| picked.is_none_or(|p| p == *i) && askable(t, picked.is_some()))
+        .filter(|(i, t)| picked.is_none_or(|p| p == *i) && (named || askable(t, picked.is_some())))
         .filter_map(|(i, t)| Some((i, t.name.clone(), t.mask.clone()?)))
         .filter(|(i, ..)| map.tiles.get(*i).is_some_and(|t| next_fetch(t, lon, lat, at, m_per_px).is_some()))
         .collect();
@@ -359,7 +359,7 @@ fn feature_info(s: &mut Session, p: &Value) -> CmdResult {
     let lat = f(p, "lat").ok_or("lat is required")?;
     let (at, m_per_px) = merc_at(s, lon, lat).ok_or("lon and lat must be numbers")?;
     // A point the layer's mask leaves out isn't asked, nor is what to fetch listed (#2530).
-    if let Some(notice) = outside_notice(&outside_masks(s, lon, lat, Some(index))) {
+    if let Some(notice) = outside_notice(&outside_masks(s, lon, lat, Some(index), true)) {
         s.notify(notice, false);
         return Ok(json!({"results": []}));
     }
@@ -538,6 +538,16 @@ mod tests {
         let mark = s.notice_mark();
         assert_eq!(listed(&mut s, 9.5), 0);
         assert_eq!(said(&s, mark), [note]);
+
+        // Named while hidden or fully transparent, it is still held to its mask (#5183).
+        for (visible, opacity) in [(false, 1.0), (true, 0.0)] {
+            (s.map_mut().tiles[0].visible, s.map_mut().tiles[0].opacity) = (visible, opacity);
+            let mark = s.notice_mark();
+            assert_eq!(s.run("identify.featureInfo", &outside).unwrap(), json!({"results": []}));
+            assert_eq!(asked.load(SeqCst), 3, "the service isn't asked outside the mask");
+            assert_eq!(said(&s, mark), [note]);
+        }
+        (s.map_mut().tiles[0].visible, s.map_mut().tiles[0].opacity) = (true, 1.0);
 
         // A mask naming no polygon layer leaves nothing out, as the layer is drawn whole.
         s.map_mut().tiles[0].mask = Some("Gone".into());
