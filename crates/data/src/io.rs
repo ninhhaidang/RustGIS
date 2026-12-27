@@ -17571,15 +17571,17 @@ mod tests {
     }
 
     #[test]
-    fn csv_wkt_checks_token_growth_for_explicit_and_inferred_columns() {
+    fn csv_wkt_checks_geometry_growth_for_explicit_and_inferred_columns() {
         let text = format!("wkt,name\n\"LINESTRING ({}0 0)\",row\n", "0 0,".repeat(8192));
         for wkt in [None, Some("wkt".to_owned())] {
             let options = CsvOptions { wkt, delimiter: Some(b','), ..CsvOptions::default() };
             let read = |mut limit| read_csv_with_budget(Cow::Borrowed(&text), "line", &options, &mut limit);
-            let error = read(512 << 10).unwrap_err();
-            assert!(error.to_string().contains("memory budget"), "{error}");
-            let (ds, report) = read(4 << 20).unwrap();
+            // Growing the coordinate vector needs space for its old and new storage at once.
+            assert!(matches!(read(256 << 10), Err(DataError::Format(e)) if e.contains("memory budget")));
+            // The line fits without materializing a buffer of all its tokens.
+            let (ds, report) = read(512 << 10).unwrap();
             assert_eq!(ds.features.len(), 1);
+            assert_eq!(ds.features.row(0).and_then(|row| row.geometry()).map(Geometry::coord_count), Some(8193));
             assert!(report.messages.is_empty());
         }
     }
