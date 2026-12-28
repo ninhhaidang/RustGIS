@@ -485,6 +485,7 @@ fn layers_of(s: &Session) -> Value {
                     "extent": (layer_crs(l) != Some(rustgis_data::raster::Crs::Engineering)).then(|| super::project::bbox(l.extent())),
                     "transparency": super::project::percent(l.transparency),
                     "crs": layer_crs(l).map(crs_name),
+                    "verticalCrs": (!l.is_raster()).then(|| rustgis_data::exchange::vertical_of(&l.dataset)).flatten(),
                     "group": s.map().group_of(l.id).map(|g| g.name.as_str()),
                     "fields": l.dataset.fields.iter().map(|f| json!({"name": f.name, "type": format!("{:?}", f.ty)})).collect::<Vec<_>>(),
                 })
@@ -617,6 +618,8 @@ impl<'a> Bridge<'a> {
         let slice = rows.get(..limit.min(rows.len())).unwrap_or(&[]);
         let (ds, member) = rustgis_data::asked_crs::features_in(&l.dataset, slice, target)?;
         let mut gj = rustgis_data::io::to_geojson(&ds);
+        let asked = rustgis_data::exchange::Asked { measures: b(p, "measures") == Some(true), vertical: b(p, "verticalCrs") == Some(true) };
+        rustgis_data::exchange::add(&mut gj, &ds, &l.dataset, asked);
         if let (Some(m), Some(o)) = (member, gj.as_object_mut()) {
             o.insert("crs".into(), m);
         }
@@ -678,7 +681,7 @@ impl<'a> Bridge<'a> {
         self.need(Permission::Edit, "add layers")?;
         let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&self.plugin.manifest.name).to_string();
         let gj = p.get("geojson").ok_or("geojson is required")?;
-        let (ds, report) = rustgis_data::io::read_geojson(&gj.to_string(), &name).map_err(|e| e.to_string())?;
+        let (ds, report) = rustgis_data::exchange::read(gj, &name).map_err(|e| e.to_string())?;
         // Not a command: counted as the commands it runs are ([`Session::shared_step`]).
         self.s.shared_steps.edited = true;
         let id = super::layer::add_dataset(self.s, ds);
@@ -1458,6 +1461,74 @@ mod tests {
         assert!(s.undo());
         let undone = seen(&mut s, &view);
         assert_ne!(edited.layers, undone.layers);
+    }
+
+    /// The round trip of #1969: a plugin changes one height of a GeoPackage's line and gives back its
+    /// measures and vertical system; saved and opened again, all are there. Without heights none are
+    /// made up, and without a stated system the heights are in an unknown one. Unasked, a plugin is
+    /// given neither.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn measures_and_the_vertical_system_go_through_a_plugin() {
+        use rustgis_data::crs_block::CrsBlock;
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm, ZmDrops};
+        let pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package("eng-measures", &["edit"])).unwrap();
+        rustgis_plugins::load(pkg, "test").unwrap();
+        let plugin = rustgis_plugins::get("eng-measures").unwrap();
+        let dir = std::env::temp_dir().join(format!("rustgis-plugin-measures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name).display().to_string();
+        let mut s = Session::new(crate::Project::default());
+        for (name, z) in [("zm", Some(vec![0.0, 105.0])), ("m", None)] {
+            let mut ds = Dataset::new(name, GeometryType::Polyline, Vec::new());
+            let line = Geometry::Line(vec![vec![Coord::new(3.0, 55.0), Coord::new(3.1, 55.0)]]);
+            ds.push(Some(line.clone()), Vec::new());
+            let zm = Zm::new(z, Some(vec![1200.0, 1215.0])).unwrap();
+            ds.features.set_shape(0, Some(Shape::with_zm(line, zm).unwrap()), &mut ZmDrops::default());
+            ds.record_vertical(CrsBlock::of_epsg(5773));
+            rustgis_data::io::write_path(&ds, std::path::Path::new(&file(&format!("{name}.gpkg")))).unwrap();
+            s.run("layer.addData", &json!({"path": file(&format!("{name}.gpkg")), "stream": false})).unwrap();
+        }
+        let layers = layers_of(&s);
+        let of = |name: &str| layers.as_array().unwrap().iter().find(|l| l["name"] == name).unwrap()["verticalCrs"].clone();
+        assert_eq!((&of("zm")["code"], &of("zm")["unitToMetre"], of("m")), (&json!("EPSG:5773"), &json!(1.0), Value::Null));
+
+        let mut bridge = Bridge::new(&mut s, plugin, fetch::Calls::for_plugin("eng-measures"));
+        let plain = bridge.call("host.features", &json!({"layer": "zm"})).unwrap();
+        assert!(plain.get("verticalCrs").is_none() && plain["features"][0].get("measures").is_none());
+        let asked = |name: &str| json!({"layer": name, "measures": true, "verticalCrs": true, "crs": "layer"});
+        let mut got = bridge.call("host.features", &asked("zm")).unwrap();
+        got["features"][0]["geometry"]["coordinates"][1][2] = json!(106);
+        bridge.call("host.addLayer", &json!({"name": "raised", "geojson": got})).unwrap();
+        // The code of the layer's own system is that of a compound one, which says it too.
+        got.as_object_mut().unwrap().remove("verticalCrs");
+        bridge.call("host.addLayer", &json!({"name": "by-crs", "geojson": got})).unwrap();
+        got.as_object_mut().unwrap().remove("crs").unwrap();
+        bridge.call("host.addLayer", &json!({"name": "unstated", "geojson": got})).unwrap();
+        let measured = bridge.call("host.features", &asked("m")).unwrap();
+        bridge.call("host.addLayer", &json!({"name": "measured", "geojson": measured})).unwrap();
+        got["features"][0]["measures"] = json!([1200]);
+        let e = bridge.call("host.addLayer", &json!({"name": "short", "geojson": got})).unwrap_err();
+        assert!(e.contains("feature 1 has 1 measures for 2 vertices"), "{e}");
+
+        for (name, z, vertical) in [
+            ("raised", Some([0.0, 106.0]), CrsBlock::of_epsg(5773)),
+            ("by-crs", Some([0.0, 106.0]), CrsBlock::of_epsg(5773)),
+            ("unstated", Some([0.0, 106.0]), Some(CrsBlock::unknown())),
+            ("measured", None, None),
+        ] {
+            let path = file(&format!("{name}-out.gpkg"));
+            // In a named system: a layer without its own is written in the project's, here a compound one.
+            s.run("share.exportLayer", &json!({"layer": name, "path": path, "crs": "EPSG:4326"})).unwrap();
+            let (back, _) = rustgis_data::io::read_path(std::path::Path::new(&path)).unwrap();
+            let zm = back.features.zm(0).unwrap();
+            assert_eq!(zm.z(), z.as_ref().map(<[f64; 2]>::as_slice), "{name}");
+            assert_eq!(zm.m(), Some([1200.0, 1215.0].as_slice()), "{name}");
+            assert_eq!(back.crs_block, vertical, "{name}");
+            assert_eq!(s.map().layer_by_name(name).unwrap().dataset.crs_block, vertical, "{name}");
+        }
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Heights reach a plugin as the third number of each position, and a layer it adds from them

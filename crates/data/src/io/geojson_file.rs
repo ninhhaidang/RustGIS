@@ -16,7 +16,7 @@ use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value as Json};
 
-use super::{CollectionScan, CollectionSummary, FeatureMembers, FeatureSink, GeoJsonBudget, GeoJsonRow, allocation_block};
+use super::{CollectionScan, CollectionSummary, FeatureMembers, FeatureSink, GeoJsonBudget, GeoJsonRow, GeoJsonTakes, allocation_block};
 use crate::{DataError, Dataset, ReadReport, Result};
 
 /// Bytes read ahead from the file.
@@ -81,7 +81,7 @@ fn read_within(
     let version = crate::provenance::FileVersion::of(&file.metadata()?);
     let len = version.len();
     crate::progress::begin(usize::try_from(len).unwrap_or(usize::MAX));
-    let summary = CollectionSummary { collections, ..Default::default() };
+    let summary = CollectionSummary { takes: GeoJsonTakes { collections, ..Default::default() }, ..Default::default() };
     let mut scan = CollectionScan { limit, summary, ..CollectionScan::default() };
     // A CityJSON model named .json, which is read whole: refused by its size, as before, with the
     // way to open it. Told by its root "type" member, even when a later member passes the budget.

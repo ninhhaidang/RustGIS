@@ -23,6 +23,7 @@ pub mod display_marks;
 pub mod dxf;
 pub mod error;
 pub mod esripbf;
+pub mod exchange;
 pub mod export;
 mod file_crs;
 pub mod filegdb;

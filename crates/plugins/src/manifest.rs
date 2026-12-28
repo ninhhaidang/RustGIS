@@ -279,6 +279,14 @@ pub struct ParamDecl {
     /// or an EPSG code (`"EPSG:32637"`). Unset, or WGS 84, gives longitude/latitude as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crs: Option<String>,
+    /// For a tool's layer parameter: its features come with their `measures` (#1969), as
+    /// `host.features` gives them ([`rustgis_data::exchange`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub measures: bool,
+    /// For a tool's layer parameter: its collection says what its heights are in, in a
+    /// `verticalCrs`, as `host.features` gives it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vertical_crs: bool,
 }
 
 impl ParamDecl {
@@ -908,6 +916,12 @@ impl Manifest {
                     return Err(format!("plugin.json: {owner}: '{}' has a crs, which only a tool's layer parameter can have", p.name));
                 }
                 p.asked_crs().map_err(|e| format!("plugin.json: {owner}: '{}': {e}", p.name))?;
+            }
+            if (p.measures || p.vertical_crs) && (!is_layer_kind(&p.kind) || kinds != PARAM_KINDS) {
+                return Err(format!(
+                    "plugin.json: {owner}: '{}' asks for measures or a verticalCrs, which only a tool's layer parameter can",
+                    p.name
+                ));
             }
             if p.kind == "choice" && (p.choices.is_empty() || p.choices.len() > MAX_CHOICES) {
                 return Err(format!("plugin.json: {owner}: '{}' needs 1 to {MAX_CHOICES} choices", p.name));

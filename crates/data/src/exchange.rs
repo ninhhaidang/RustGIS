@@ -1,0 +1,301 @@
+//! A layer's measures and vertical system beside its GeoJSON, which has a place for neither, as
+//! plugins are given them when they ask and give them back (#1969): a feature's `measures`, one for
+//! each vertex in the order of its positions (`null` for one without), and the collection's
+//! `verticalCrs`, what its heights are in.
+
+use serde_json::{Value as Json, json};
+
+use crate::crs_block::CrsBlock;
+use crate::{DataError, Dataset, HeightsIn, ReadReport, Result, Zm};
+
+/// Heights in a vertical system nobody gave.
+const UNKNOWN: &str = "unknown";
+/// Heights above the ellipsoid of the horizontal coordinate system's datum.
+const ELLIPSOIDAL: &str = "ellipsoidal";
+
+/// What a plugin asks for beside a layer's GeoJSON.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Each feature's `measures`.
+    pub measures: bool,
+    /// The collection's `verticalCrs`.
+    pub vertical: bool,
+}
+
+/// What `ds` says its heights are in, without looking at whether it has any: an object with the
+/// vertical system's `code` (`"EPSG:5773"`), `name`, `unitToMetre` and `direction` (`"up"`, or
+/// `"down"` for depths), and its `projjson` when no code gives it; `"ellipsoidal"`; `"unknown"`; or
+/// `None` when it says nothing.
+pub fn vertical_of(ds: &Dataset) -> Option<Json> {
+    let block = match &ds.crs_block {
+        Some(block) => block.clone(),
+        None => match HeightsIn::of_epsg(u32::from(ds.crs.unwrap_or(ds.held_in).epsg()))? {
+            HeightsIn::System(block) => block,
+            HeightsIn::Ellipsoid(_) | HeightsIn::OwnEllipsoid(_) => return Some(ELLIPSOIDAL.into()),
+        },
+    };
+    if block.is_ellipsoidal() {
+        return Some(ELLIPSOIDAL.into());
+    }
+    let Some(axis) = block.vertical_axis() else { return Some(UNKNOWN.into()) };
+    let mut out = json!({
+        "name": block.name(),
+        "unitToMetre": axis.to_meter,
+        "direction": if axis.down { "down" } else { "up" },
+    });
+    let code = block.epsg().filter(|code| CrsBlock::of_epsg(*code).is_some());
+    match code {
+        Some(code) => out["code"] = format!("EPSG:{code}").into(),
+        None => out["projjson"] = block.projjson().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default(),
+    }
+    Some(out)
+}
+
+/// Adds what is `asked` of `sent` to `gj`, its GeoJSON ([`crate::io::to_geojson`]). `layer` is the
+/// layer `sent` was taken from, which says what the heights are in: heights in a named vertical
+/// system keep their system across a conversion in x and y, while ellipsoidal heights move onto
+/// the ellipsoid of the sent coordinates' datum.
+pub fn add(gj: &mut Json, sent: &Dataset, layer: &Dataset, asked: Asked) {
+    if asked.measures
+        && let Some(features) = gj.get_mut("features").and_then(Json::as_array_mut)
+    {
+        for (feature, row) in features.iter_mut().zip(sent.features.rows()) {
+            if let (Some(object), Some(m)) = (feature.as_object_mut(), row.zm().and_then(Zm::m)) {
+                // JSON has no NaN: a vertex without a measure has null.
+                object.insert("measures".into(), Json::from(m));
+            }
+        }
+    }
+    if asked.vertical
+        && sent.features.rows().any(crate::has_height)
+        && let Some(object) = gj.as_object_mut()
+    {
+        object.insert("verticalCrs".into(), vertical_of(layer).unwrap_or_else(|| UNKNOWN.into()));
+    }
+}
+
+/// Reads the GeoJSON `gj` a plugin gives as [`crate::io::read_geojson`] does, with its features'
+/// `measures` and what its `verticalCrs` says the heights are in: without one, what the code of its
+/// `crs` says (`EPSG:7415`), else unknown.
+///
+/// # Errors
+///
+/// As [`crate::io::read_geojson`]'s, and for a feature whose measures aren't one for each vertex, or
+/// a `verticalCrs` that can't be read.
+pub fn read(gj: &Json, name: &str) -> Result<(Dataset, ReadReport)> {
+    let stated =
+        gj.get("verticalCrs").filter(|v| !v.is_null()).map(|v| stated(v).map_err(|e| DataError::Format(format!("verticalCrs: {e}"))));
+    let stated = stated.transpose()?;
+    let (mut ds, mut report) = crate::io::read_geojson_measured(&gj.to_string(), name)?;
+    if let Some(stated) = stated
+        && ds.features.rows().any(crate::has_height)
+    {
+        if stated.is_ellipsoidal() {
+            // Not recorded before a change of datum converts such heights (#2032).
+            report.messages.push(crate::raster::wkt::vertical_dropped("heights above the ellipsoid"));
+            ds.record_vertical(Some(CrsBlock::unknown()));
+        } else {
+            ds.record_vertical(Some(stated));
+        }
+    }
+    Ok((ds, report))
+}
+
+/// The vertical system a `verticalCrs` states, as [`vertical_of`] gives it, or by its EPSG code
+/// alone. A unit or direction beside it has to be the system's own.
+fn stated(v: &Json) -> std::result::Result<CrsBlock, String> {
+    let of_code = |text: &str| {
+        let text = text.trim();
+        let digits = text.get(..5).filter(|p| p.eq_ignore_ascii_case("EPSG:")).and_then(|_| text.get(5..)).unwrap_or(text);
+        let shown = crate::raster::wkt::clip(text);
+        digits.parse().ok().and_then(CrsBlock::of_epsg).ok_or_else(|| format!("'{shown}' isn't the EPSG code of a vertical system"))
+    };
+    let object = match v {
+        Json::String(s) if s == UNKNOWN => return Ok(CrsBlock::unknown()),
+        Json::String(s) if s == ELLIPSOIDAL => return Ok(CrsBlock::ellipsoidal()),
+        Json::String(s) => return of_code(s),
+        Json::Object(object) => object,
+        _ => return Err("give an EPSG code, \"unknown\", or the object host.features gives".into()),
+    };
+    let given = |key: &str| object.get(key).filter(|v| !v.is_null());
+    let coded = given("code").map(|c| c.as_str().ok_or("its code isn't text").map_err(String::from).and_then(of_code)).transpose()?;
+    let defined = given("projjson").map(|p| CrsBlock::vertical(&p.to_string())).transpose()?;
+    let block = match (coded, defined) {
+        (Some(a), Some(b)) if !a.same_system(&b) => return Err("its code and its projjson are different systems".into()),
+        (Some(block), _) | (None, Some(block)) => block,
+        (None, None) => return Err("it has neither a code nor a projjson".into()),
+    };
+    let axis = block.vertical_axis().ok_or("its unit can't be read")?;
+    if let Some(unit) = given("unitToMetre") {
+        let unit = unit.as_f64().ok_or("its unitToMetre isn't a number")?;
+        if (unit - axis.to_meter).abs() > axis.to_meter.abs() * 1e-9 {
+            return Err(format!("its unitToMetre is {unit}, but the system's unit is {} m", axis.to_meter));
+        }
+    }
+    let direction = if axis.down { "down" } else { "up" };
+    if given("direction").is_some_and(|d| d.as_str() != Some(direction)) {
+        return Err(format!("its direction isn't the system's, which is \"{direction}\""));
+    }
+    Ok(block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Coord, Geometry, GeometryType, Shape, ZmDrops, loss::LossCode};
+
+    const ASKED: Asked = Asked { measures: true, vertical: true };
+
+    fn layer(zm: Zm, block: Option<CrsBlock>) -> Dataset {
+        let mut ds = Dataset::new("Route", GeometryType::Polyline, Vec::new());
+        let line = Geometry::Line(vec![vec![Coord::new(1.0, 2.0), Coord::new(1.5, 2.0)]]);
+        ds.push(Some(line.clone()), Vec::new());
+        ds.features.set_shape(0, Some(Shape::with_zm(line, zm).unwrap()), &mut ZmDrops::default());
+        ds.record_vertical(block);
+        ds
+    }
+
+    fn sent(ds: &Dataset, asked: Asked) -> Json {
+        let mut gj = crate::io::to_geojson(ds);
+        add(&mut gj, ds, ds, asked);
+        gj
+    }
+
+    fn losses(report: &ReadReport) -> Vec<LossCode> {
+        report.messages.iter().filter_map(|n| n.loss).collect()
+    }
+
+    /// The case of #1969: one height changed, the measures and the vertical system given back.
+    #[test]
+    fn a_changed_height_keeps_the_measures_and_the_vertical_system() {
+        let ds = layer(Zm::new(Some(vec![0.0, 105.0]), Some(vec![1200.0, 1215.0])).unwrap(), CrsBlock::of_epsg(5773));
+        let mut gj = sent(&ds, ASKED);
+        assert_eq!(gj["features"][0]["measures"], json!([1200.0, 1215.0]));
+        assert_eq!(gj["verticalCrs"], json!({"code": "EPSG:5773", "name": "EGM96 height", "unitToMetre": 1.0, "direction": "up"}));
+        gj["features"][0]["geometry"]["coordinates"][1][2] = json!(106);
+        let (back, report) = read(&gj, "Route").unwrap();
+        let zm = back.features.zm(0).unwrap();
+        assert_eq!((zm.z(), zm.m()), (Some([0.0, 106.0].as_slice()), Some([1200.0, 1215.0].as_slice())));
+        assert_eq!(back.crs_block, ds.crs_block);
+        assert!(report.messages.is_empty(), "{:?}", report.messages);
+        // Not stated: unknown, never taken from the layer it came from.
+        gj.as_object_mut().unwrap().remove("verticalCrs");
+        assert_eq!(read(&gj, "Route").unwrap().0.crs_block, Some(CrsBlock::unknown()));
+    }
+
+    #[test]
+    fn measures_without_heights_get_no_heights() {
+        let ds = layer(Zm::new(None, Some(vec![1200.0, f64::NAN])).unwrap(), None);
+        let gj = sent(&ds, ASKED);
+        assert_eq!(gj["features"][0]["geometry"]["coordinates"], json!([[1.0, 2.0], [1.5, 2.0]]));
+        assert_eq!(gj["features"][0]["measures"], json!([1200.0, null]));
+        assert!(gj.get("verticalCrs").is_none());
+        let (back, _) = read(&gj, "Route").unwrap();
+        let zm = back.features.zm(0).unwrap();
+        assert!(zm.z().is_none() && zm.m().is_some_and(|m| m[0] == 1200.0 && m[1].is_nan()));
+        assert_eq!(back.crs_block, None);
+    }
+
+    #[test]
+    fn neither_is_given_unasked() {
+        let ds = layer(Zm::new(Some(vec![0.0, 105.0]), Some(vec![1.0, 2.0])).unwrap(), CrsBlock::of_epsg(5773));
+        assert_eq!(sent(&ds, Asked::default()), crate::io::to_geojson(&ds));
+    }
+
+    #[test]
+    fn measures_that_are_not_one_for_each_vertex_are_refused() {
+        let feature = |measures: Json, geometry: Json| {
+            json!({"type": "FeatureCollection", "features": [
+                {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [1, 2]}},
+                {"type": "Feature", "properties": {}, "geometry": geometry, "measures": measures},
+            ]})
+        };
+        let line = json!({"type": "LineString", "coordinates": [[1, 2], [3, 4]]});
+        for (measures, says) in [
+            (json!([1.0]), "feature 2 has 1 measures for 2 vertices"),
+            (json!([1, 2, 3]), "feature 2 has 3 measures for 2 vertices"),
+            (json!([1, "2"]), "feature 2 has a measure that isn't a number or null"),
+            (json!(7), "feature 2 has measures that aren't a list"),
+        ] {
+            let e = read(&feature(measures, line.clone()), "x").unwrap_err().to_string();
+            assert!(e.contains(says), "{e}");
+        }
+        let e = read(&feature(json!([1]), Json::Null), "x").unwrap_err().to_string();
+        assert!(e.contains("feature 2 has 1 measures for 0 vertices"), "{e}");
+        // None at all is none.
+        for measures in [Json::Null, json!([null, null])] {
+            let (ds, _) = read(&feature(measures, line.clone()), "x").unwrap();
+            assert!(ds.features.zm(1).is_none());
+        }
+        // A single feature takes them too.
+        let one = json!({"type": "Feature", "properties": {}, "geometry": line, "measures": [5, 6]});
+        assert_eq!(read(&one, "x").unwrap().0.features.zm(0).and_then(Zm::m), Some([5.0, 6.0].as_slice()));
+    }
+
+    /// Schemas that change along the way are read a second time: the measures come with them.
+    #[test]
+    fn measures_survive_a_field_that_changes_type() {
+        let feature = |v: Json, m: f64| {
+            json!({"type": "Feature", "properties": {"a": v}, "measures": [m],
+            "geometry": {"type": "Point", "coordinates": [1, 2]}})
+        };
+        let gj = json!({"type": "FeatureCollection", "features": [feature(json!(1), 5.0), feature(json!("x"), 6.0)]});
+        let (ds, _) = read(&gj, "x").unwrap();
+        let m: Vec<_> = ds.features.rows().map(|r| r.zm().and_then(Zm::m).map(<[f64]>::to_vec)).collect();
+        assert_eq!(m, [Some(vec![5.0]), Some(vec![6.0])]);
+    }
+
+    #[test]
+    fn a_vertical_system_is_stated_by_code_definition_or_as_unknown() {
+        let ds = layer(Zm::new(Some(vec![0.0, 105.0]), None).unwrap(), None);
+        let state = |v: Json| {
+            let mut gj = crate::io::to_geojson(&ds);
+            gj["verticalCrs"] = v;
+            read(&gj, "x")
+        };
+        let block = CrsBlock::of_epsg(6360);
+        assert!(block.is_some());
+        for v in [json!("EPSG:6360"), json!("epsg:6360"), json!({"code": "EPSG:6360"})] {
+            assert_eq!(state(v).unwrap().0.crs_block, block);
+        }
+        // One without a code goes by its definition, both ways.
+        let mut custom: Json = serde_json::from_str(&CrsBlock::of_epsg(5703).unwrap().projjson().unwrap()).unwrap();
+        custom.as_object_mut().unwrap().remove("id");
+        custom["name"] = json!("Site datum height");
+        let site = state(json!({"projjson": custom})).unwrap().0;
+        let member = vertical_of(&site).unwrap();
+        assert!(member.get("code").is_none() && member["name"] == "Site datum height" && member["projjson"].is_object(), "{member}");
+        assert_eq!(state(member).unwrap().0.crs_block, site.crs_block);
+        for v in [json!("unknown"), Json::Null] {
+            let (back, report) = state(v).unwrap();
+            assert_eq!((back.crs_block, losses(&report)), (Some(CrsBlock::unknown()), Vec::new()));
+        }
+        // Can't be recorded yet, and says so.
+        let (back, report) = state(json!("ellipsoidal")).unwrap();
+        assert_eq!((back.crs_block, losses(&report)), (Some(CrsBlock::unknown()), vec![LossCode::DroppedVerticalCrs]));
+        for (v, says) in [
+            (json!("EPSG:4326"), "isn't the EPSG code of a vertical system"),
+            (json!("NAVD88"), "isn't the EPSG code of a vertical system"),
+            (json!(5703), "give an EPSG code"),
+            (json!({"name": "NAVD88 height"}), "neither a code nor a projjson"),
+            (json!({"code": "EPSG:6360", "unitToMetre": 1}), "its unitToMetre is 1"),
+            (json!({"code": "EPSG:5703", "direction": "down"}), "its direction"),
+            (json!({"code": "EPSG:5703", "projjson": custom}), "different systems"),
+        ] {
+            let e = state(v).unwrap_err().to_string();
+            assert!(e.contains("verticalCrs: ") && e.contains(says), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_layer_says_what_its_heights_are_in() {
+        let mut ds = layer(Zm::new(Some(vec![0.0, 1.0]), None).unwrap(), None);
+        assert_eq!(vertical_of(&ds), Some(json!("unknown")));
+        ds.crs_block = Some(CrsBlock::ellipsoidal());
+        assert_eq!(vertical_of(&ds), Some(json!("ellipsoidal")));
+        ds.crs_block = None;
+        assert_eq!(vertical_of(&ds), None);
+        ds.crs = Some(crate::raster::Crs::Epsg(4979));
+        assert_eq!(vertical_of(&ds), Some(json!("ellipsoidal")));
+    }
+}

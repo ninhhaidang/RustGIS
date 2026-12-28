@@ -3067,6 +3067,15 @@ pub fn read_geojson_with_limit(text: &str, name: &str, bytes: usize) -> Result<(
     read_geojson_budget(text, name, Some(bytes))
 }
 
+/// What a read of GeoJSON takes beside its features' geometry and properties.
+#[derive(Clone, Copy, Default)]
+struct GeoJsonTakes {
+    /// GeometryCollections of several members, split by geometry type.
+    collections: bool,
+    /// Each feature's `measures` member ([`crate::exchange`]).
+    measures: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 struct GeoJsonBudget {
     paste: Option<usize>,
@@ -3091,14 +3100,22 @@ impl GeoJsonBudget {
 }
 
 fn read_geojson_budget(text: &str, name: &str, budget: Option<usize>) -> Result<(Dataset, ReadReport)> {
-    read_geojson_impl(text, name, GeoJsonBudget { paste: budget, max_limit: None, file: None }, false).map(|(ds, report, _)| (ds, report))
+    read_geojson_impl(text, name, GeoJsonBudget { paste: budget, max_limit: None, file: None }, GeoJsonTakes::default())
+        .map(|(ds, report, _)| (ds, report))
+}
+
+/// [`read_geojson`], with the features' `measures` ([`crate::exchange`]): a list that isn't one number
+/// or null for each vertex is refused.
+pub(crate) fn read_geojson_measured(text: &str, name: &str) -> Result<(Dataset, ReadReport)> {
+    let takes = GeoJsonTakes { measures: true, ..GeoJsonTakes::default() };
+    read_geojson_impl(text, name, GeoJsonBudget::default(), takes).map(|(ds, report, _)| (ds, report))
 }
 
 /// Whole imports can give a collection's geometry types separate layers. Retry only when the
 /// ordinary read skipped a GeometryCollection, and retain its loss report when the split exceeds
 /// the budget.
 pub(crate) fn read_geojson_for_import(text: &str, name: &str) -> Result<(Dataset, ReadReport)> {
-    let (ds, report, skipped_collection) = read_geojson_impl(text, name, GeoJsonBudget::default(), false)?;
+    let (ds, report, skipped_collection) = read_geojson_impl(text, name, GeoJsonBudget::default(), GeoJsonTakes::default())?;
     if !skipped_collection {
         return Ok((ds, report));
     }
@@ -3113,19 +3130,25 @@ pub(crate) fn read_geojson_for_import(text: &str, name: &str) -> Result<(Dataset
 /// Reads GeoJSON with multi-member collections preserved and split by geometry type,
 /// without falling back to the single-dataset reader on budget refusal.
 pub(crate) fn read_geojson_collections(text: &str, name: &str) -> Result<(Dataset, ReadReport)> {
-    read_geojson_impl(text, name, GeoJsonBudget::default(), true).map(|(ds, report, _)| (ds, report))
+    read_geojson_impl(text, name, GeoJsonBudget::default(), GeoJsonTakes { collections: true, measures: false })
+        .map(|(ds, report, _)| (ds, report))
 }
 
 /// [`read_geojson_collections`], further bounded by `limit` bytes of working and decoded memory
 /// (such as a source whole-read budget).
 pub(crate) fn read_geojson_collections_within(text: &str, name: &str, limit: usize) -> Result<(Dataset, ReadReport)> {
-    read_geojson_impl(text, name, GeoJsonBudget { paste: None, max_limit: Some(limit), file: None }, true)
-        .map(|(ds, report, _)| (ds, report))
+    read_geojson_impl(
+        text,
+        name,
+        GeoJsonBudget { paste: None, max_limit: Some(limit), file: None },
+        GeoJsonTakes { collections: true, measures: false },
+    )
+    .map(|(ds, report, _)| (ds, report))
 }
 
-fn read_geojson_impl(text: &str, name: &str, budget: GeoJsonBudget, collections: bool) -> Result<(Dataset, ReadReport, bool)> {
+fn read_geojson_impl(text: &str, name: &str, budget: GeoJsonBudget, takes: GeoJsonTakes) -> Result<(Dataset, ReadReport, bool)> {
     let limit = budget.limit();
-    let summary = CollectionSummary { collections, ..Default::default() };
+    let summary = CollectionSummary { takes, ..Default::default() };
     let mut scan =
         CollectionScan { start: text.as_ptr() as usize, limit, summary, paste_budget: budget.paste, ..CollectionScan::default() };
     match stream_features(text, &mut scan) {
@@ -3139,7 +3162,7 @@ fn read_geojson_impl(text: &str, name: &str, budget: GeoJsonBudget, collections:
             }),
             Some(_) => {
                 drop(scan);
-                read_geojson_value_budget(Json::Object(rest), name, budget, Some(text), collections)
+                read_geojson_value_budget(Json::Object(rest), name, budget, Some(text), takes)
             }
             None => Err(DataError::Format("GeoJSON: missing \"type\"".into())),
         },
@@ -4566,6 +4589,48 @@ pub(crate) fn geojson_shape(f: &Json) -> Result<std::result::Result<Option<Shape
     })
 }
 
+/// [`geojson_shape`] of the collection's feature `number` (from 1), with its measures when they are
+/// taken.
+fn geojson_shape_taking(f: &Json, takes: GeoJsonTakes, number: usize) -> Result<std::result::Result<Option<Shape>, ()>> {
+    match geojson_shape(f)? {
+        Ok(shape) if takes.measures => with_measures(shape, f, number).map(Ok),
+        shape => Ok(shape),
+    }
+}
+
+/// `shape` with the feature's `measures` member ([`crate::exchange`]): one number, or null for none,
+/// for each of its vertices. None at all leaves it as it is.
+fn with_measures(shape: Option<Shape>, f: &Json, number: usize) -> Result<Option<Shape>> {
+    let refused = |why: &str| DataError::Format(format!("GeoJSON: feature {number} has {why}"));
+    let Some(given) = f.get("measures").filter(|m| !m.is_null()) else { return Ok(shape) };
+    let given = given.as_array().ok_or_else(|| refused("measures that aren't a list"))?;
+    let vertices = shape.as_ref().map_or(0, |s| s.geometry().coord_count());
+    if given.len() != vertices {
+        return Err(refused(&format!("{} measures for {vertices} vertices", given.len())));
+    }
+    let Some(shape) = shape else { return Ok(None) };
+    // A list of heights and measures, in that order, is kept as it is.
+    let heights = shape.zm().and_then(Zm::z);
+    let raised = heights.is_some();
+    let mut list = Vec::new();
+    list.try_reserve_exact(vertices.saturating_mul(1 + usize::from(raised))).map_err(|_| geojson_workspace_error(None))?;
+    list.extend_from_slice(heights.unwrap_or_default());
+    let mut measured = false;
+    for value in given {
+        measured |= !value.is_null();
+        list.push(match value {
+            Json::Null => f64::NAN,
+            value => value.as_f64().ok_or_else(|| refused("a measure that isn't a number or null"))?,
+        });
+    }
+    if !measured {
+        return Ok(Some(shape));
+    }
+    let geometry = shape.into_parts().0;
+    let zm = Zm::of_list(list, raised, true).ok_or_else(|| refused("measures that can't be kept"))?;
+    Shape::with_zm(geometry, zm).map(Some).map_err(|e| refused(&format!("measures that can't be kept: {e}")))
+}
+
 /// A feature's geometry in x and y alone: `Ok(None)` for none, `Err` for one that can't be read.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn geojson_geometry(f: &Json) -> std::result::Result<Option<Geometry>, ()> {
@@ -4722,7 +4787,7 @@ struct CollectionSummary {
     kept: usize,
     skipped: usize,
     members: FeatureMembers,
-    collections: bool,
+    takes: GeoJsonTakes,
     skipped_collection: bool,
 }
 
@@ -4754,11 +4819,12 @@ impl CollectionSummary {
             self.schema.see_checked(key, value, check, paste_budget)?;
         }
         check(self.schema.bytes().saturating_add(geometry_workspace))?;
-        let geometry = match geojson_shape(feature)? {
+        let number = self.kept.saturating_add(self.skipped).saturating_add(1);
+        let geometry = match geojson_shape_taking(feature, self.takes, number)? {
             Ok(geom) => Some(geom),
             Err(()) => {
                 let collection = feature.pointer("/geometry/type").and_then(Json::as_str) == Some("GeometryCollection");
-                if self.collections && collection {
+                if self.takes.collections && collection {
                     Some(None)
                 } else {
                     self.skipped_collection |= collection;
@@ -4869,14 +4935,14 @@ impl CollectionScan {
 
 impl FeatureSink for CollectionScan {
     fn restart(&mut self) {
-        let collections = self.summary.collections;
-        let direct = if self.paste_budget.is_none() && !collections { DirectGeoJson::Start } else { DirectGeoJson::Off };
+        let takes = self.summary.takes;
+        let direct = if self.paste_budget.is_none() && !takes.collections { DirectGeoJson::Start } else { DirectGeoJson::Off };
         *self = Self {
             start: self.start,
             limit: self.limit,
             root_bytes: self.root_bytes,
             paste_budget: self.paste_budget,
-            summary: CollectionSummary { collections, ..Default::default() },
+            summary: CollectionSummary { takes, ..Default::default() },
             direct,
             ..Self::default()
         };
@@ -4946,7 +5012,8 @@ fn finish_geojson<'a>(
     room: Option<&std::cell::Cell<(usize, usize)>>,
     rows: impl Iterator<Item = Result<(GeoJsonRow<'a>, usize)>>,
 ) -> Result<(Dataset, ReadReport)> {
-    let CollectionSummary { schema, kept, mut skipped, members, collections, skipped_collection: _ } = summary;
+    let CollectionSummary { schema, kept, mut skipped, members, takes, skipped_collection: _ } = summary;
+    let collections = takes.collections;
     let width = schema.order.len();
     // Every feature gets a cell for every field, those it lacks too: many features with
     // properties spread over many fields would take far more than the file. Refused when the
@@ -5052,23 +5119,24 @@ fn finish_geojson<'a>(
         if builder.held_bytes().saturating_add(geometry_workspace) > conversion {
             return Err(refuse());
         }
-        let (geom, others, row_extra) = match geojson_shape(&row)? {
-            Ok(geom) => {
-                let had_extra = geom.is_some() && geojson_has_extra(&row);
-                let by_kind =
-                    crate::source::split::KINDS.map(|kind| had_extra && geom.as_ref().is_some_and(|g| g.geometry().kind() == kind));
-                (geom, Vec::new(), by_kind)
-            }
-            Err(()) if collections && row.pointer("/geometry/type").and_then(Json::as_str) == Some("GeometryCollection") => {
-                let Some((first, others, by_kind)) = geojson_collection(&row)? else {
-                    // Only a collection retried here still needs to be counted as skipped.
-                    skipped += 1;
-                    continue;
-                };
-                (Some(first), others, by_kind)
-            }
-            Err(()) => continue,
-        };
+        let (geom, others, row_extra) =
+            match geojson_shape_taking(&row, takes, usize::try_from(id).unwrap_or(usize::MAX).saturating_add(1))? {
+                Ok(geom) => {
+                    let had_extra = geom.is_some() && geojson_has_extra(&row);
+                    let by_kind =
+                        crate::source::split::KINDS.map(|kind| had_extra && geom.as_ref().is_some_and(|g| g.geometry().kind() == kind));
+                    (geom, Vec::new(), by_kind)
+                }
+                Err(()) if collections && row.pointer("/geometry/type").and_then(Json::as_str) == Some("GeometryCollection") => {
+                    let Some((first, others, by_kind)) = geojson_collection(&row)? else {
+                        // Only a collection retried here still needs to be counted as skipped.
+                        skipped += 1;
+                        continue;
+                    };
+                    (Some(first), others, by_kind)
+                }
+                Err(()) => continue,
+            };
         let other_bytes = others.iter().map(|g| g.heap_bytes(&allocation_block)).fold(0usize, usize::saturating_add);
         let fixed = builder.held_bytes().saturating_add(geom.heap_bytes(&allocation_block)).saturating_add(other_bytes);
         let attrs =
@@ -5181,7 +5249,7 @@ fn read_geojson_value_budget(
     name: &str,
     budget: GeoJsonBudget,
     text: Option<&str>,
-    collections: bool,
+    takes: GeoJsonTakes,
 ) -> Result<(Dataset, ReadReport, bool)> {
     let mut feature_text = None;
     let mut top = Map::new();
@@ -5199,7 +5267,7 @@ fn read_geojson_value_budget(
         }
         Some("Feature") => {
             if let Some(feature) = root.as_object_mut() {
-                feature.retain(|key, _| matches!(key.as_str(), "geometry" | "properties"));
+                feature.retain(|key, _| matches!(key.as_str(), "geometry" | "properties") || takes.measures && key == "measures");
             }
             feature_text = text;
             vec![root]
@@ -5217,7 +5285,7 @@ fn read_geojson_value_budget(
     };
     // A virtual point cloud's list under another name is read as its tiles' outlines, and said.
     let names_point_clouds = rows.iter().any(crate::vpc::names_point_cloud);
-    let mut summary = CollectionSummary { collections, ..Default::default() };
+    let mut summary = CollectionSummary { takes, ..Default::default() };
     let mut decoded = allocation_block(rows.capacity().saturating_mul(size_of::<Json>()));
     for row in &rows {
         crate::progress::check()?;
@@ -13755,7 +13823,8 @@ mod tests {
         // An unreadable non-collection feature does not mark `skipped_collection`, avoiding a
         // redundant second pass.
         let bad_point = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"note":"GeometryCollection"},"geometry":{"type":"Point","coordinates":["x",2]}}]}"#;
-        let (_, bad_report, skipped_collection) = read_geojson_impl(bad_point, "sites", GeoJsonBudget::default(), false).unwrap();
+        let (_, bad_report, skipped_collection) =
+            read_geojson_impl(bad_point, "sites", GeoJsonBudget::default(), GeoJsonTakes::default()).unwrap();
         assert_eq!(bad_report.skipped, 1);
         assert!(!skipped_collection);
         let (_, bad_import) = read_geojson_for_import(bad_point, "sites").unwrap();

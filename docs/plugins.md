@@ -291,6 +291,8 @@ cargo build --release --target wasm32-unknown-unknown
   picker then offers no `—`, which would leave the parameter out and run with that layer too.
 - A tool's layer parameter can take a `crs`: the coordinate system the tool is given its features
   in, read as `host.features` reads its `crs` (see [Tool inputs in a coordinate system](#tool-inputs-in-a-coordinate-system)).
+- A tool's layer parameter can ask for its features' measures (`"measures": true`) and for what its
+  heights are in (`"verticalCrs": true`; see [Measures and vertical systems](#measures-and-vertical-systems)).
 - `panel` (optional) gives the plugin a pane of its own, with widgets bound to its commands. See
   [A panel](#a-panel).
 - `i18n` translates the plugin's own text into the interface language, by language code (`de`,
@@ -732,11 +734,11 @@ Inside a request, `host::call(op, params)` sends one of these to RustGIS:
 | Request | Answer |
 |---|---|
 | `host.info` | `{rustgis, abi, plugin, permissions}`: version, ABI, plugin id and permissions |
-| `host.layers` | `[{id, name, raster, visible, geometry, features, loaded, streamed, selected, active, extent, transparency, group, crs, fields: [{name, type}]}]`, top first: `features` is the layer's size (for a layer read in place, `streamed: true`, its source's total, or `null` when the source can't say, whatever a definition query keeps; an estimate for a large PostGIS table, the planner's row count, and `null` for a FlatGeobuf whose header says 0), `loaded` the features held in memory now (a layer read in place holds only its last view); `crs` is the layer's own coordinate system, `"EPSG:32637"` (its WKT when it has no EPSG code, else its PROJ definition; `null` only for a raster not yet read), the one `share.exportLayer` keeps. A vector layer that carries no coordinate system is reported as `"EPSG:4326"`: RustGIS assumes WGS 84 for it, as it does everywhere, so that is a fallback, not a system the file declared; `extent` is `[west, south, east, north]` in longitude/latitude, rounded outwards to six decimals so it still holds every coordinate (`null` when empty, a raster not yet read, or a local engineering drawing, whose `crs` is `"ENGINEERING"`: it has no place on the globe), `transparency` the layer's own, 0 (opaque) to 100 (its groups' transparency applies on top), `group` the name of the group it is in or `null`. The web tile layers, groups, tables and layouts (with their page size) are in `info.project` |
-| `host.features` `{layer, selected?, limit?, crs?}` | the layer's features as GeoJSON; each feature has its `row`. A vertex's height, when it has one, is the third number of its position, here and in what `host.addLayer` takes; measures aren't given. With `crs` omitted, null or empty, coordinates retain the default longitude/latitude response without a `crs` member: WGS 84 for Earth layers, but the source body’s degrees for planetary layers. An explicit `"EPSG:4326"` (or `"4326"`), or `"layer"` resolving to WGS 84, also uses that response without a `crs` member. This preserves the existing numeric coordinates for planetary layers; it does not convert them to Earth’s WGS 84. Other `crs` values ask for: `"layer"` (the layer's own, as `host.layers` gives it: metres for a UTM layer), `"map"` (the map's projection; Web Mercator on the globe, ENGINEERING on a local engineering drawing's map) or an EPSG code (`"EPSG:32637"`, or `"32637"`; WKT and PROJ text are refused, so a plugin can't add coordinate systems to the session). A non-default answer then has a GeoJSON `crs` member (`{"type": "name", "properties": {"name": "EPSG:32637"}}`), which `host.addLayer` reads back. A layer in a local engineering system (a drawing in local metres, with no place on the globe) always answers in its own coordinates, with the member `{"type": "name", "properties": {"name": "ENGINEERING"}}` (`"crs": "engineering"` asks for it), and any other `crs` is refused for it; `host.addLayer` reads that member as a local engineering drawing, which goes in a map of its own, and a plugin tool is given such a layer the same way; a tool's result in such a run that names no system is read in the drawing's metres, which is said (`assumed.engineering-crs`), and one naming a georeferenced system is refused. A `crs` that is unknown, not text (except null), an unsupported form, has no EPSG code (a layer or map in a custom system), is geocentric, belongs to another body than the layer, or can't hold a feature (outside its area, or beyond Web Mercator's latitude of 85.05°) is an error starting with `crs:` (naming the feature count where it applies); nothing is dropped silently or moved. The request runs on the calling thread (the window's, in the app) like every host request |
+| `host.layers` | `[{id, name, raster, visible, geometry, features, loaded, streamed, selected, active, extent, transparency, group, crs, verticalCrs, fields: [{name, type}]}]`, top first: `verticalCrs` is what a vector layer's heights are in, or `null` when it doesn't say; `features` is the layer's size (for a layer read in place, `streamed: true`, its source's total, or `null` when the source can't say, whatever a definition query keeps; an estimate for a large PostGIS table, the planner's row count, and `null` for a FlatGeobuf whose header says 0), `loaded` the features held in memory now (a layer read in place holds only its last view); `crs` is the layer's own coordinate system, `"EPSG:32637"` (its WKT when it has no EPSG code, else its PROJ definition; `null` only for a raster not yet read), the one `share.exportLayer` keeps. A vector layer that carries no coordinate system is reported as `"EPSG:4326"`: RustGIS assumes WGS 84 for it, as it does everywhere, so that is a fallback, not a system the file declared; `extent` is `[west, south, east, north]` in longitude/latitude, rounded outwards to six decimals so it still holds every coordinate (`null` when empty, a raster not yet read, or a local engineering drawing, whose `crs` is `"ENGINEERING"`: it has no place on the globe), `transparency` the layer's own, 0 (opaque) to 100 (its groups' transparency applies on top), `group` the name of the group it is in or `null`. The web tile layers, groups, tables and layouts (with their page size) are in `info.project` |
+| `host.features` `{layer, selected?, limit?, crs?, measures?, verticalCrs?}` | the layer's features as GeoJSON; each feature has its `row`. A vertex's height, when it has one, is the third number of its position, here and in what `host.addLayer` takes. With `measures: true` and `verticalCrs: true` it gives the measures and what the heights are in too (see [Measures and vertical systems](#measures-and-vertical-systems)). With `crs` omitted, null or empty, coordinates retain the default longitude/latitude response without a `crs` member: WGS 84 for Earth layers, but the source body’s degrees for planetary layers. An explicit `"EPSG:4326"` (or `"4326"`), or `"layer"` resolving to WGS 84, also uses that response without a `crs` member. This preserves the existing numeric coordinates for planetary layers; it does not convert them to Earth’s WGS 84. Other `crs` values ask for: `"layer"` (the layer's own, as `host.layers` gives it: metres for a UTM layer), `"map"` (the map's projection; Web Mercator on the globe, ENGINEERING on a local engineering drawing's map) or an EPSG code (`"EPSG:32637"`, or `"32637"`; WKT and PROJ text are refused, so a plugin can't add coordinate systems to the session). A non-default answer then has a GeoJSON `crs` member (`{"type": "name", "properties": {"name": "EPSG:32637"}}`), which `host.addLayer` reads back. A layer in a local engineering system (a drawing in local metres, with no place on the globe) always answers in its own coordinates, with the member `{"type": "name", "properties": {"name": "ENGINEERING"}}` (`"crs": "engineering"` asks for it), and any other `crs` is refused for it; `host.addLayer` reads that member as a local engineering drawing, which goes in a map of its own, and a plugin tool is given such a layer the same way; a tool's result in such a run that names no system is read in the drawing's metres, which is said (`assumed.engineering-crs`), and one naming a georeferenced system is refused. A `crs` that is unknown, not text (except null), an unsupported form, has no EPSG code (a layer or map in a custom system), is geocentric, belongs to another body than the layer, or can't hold a feature (outside its area, or beyond Web Mercator's latitude of 85.05°) is an error starting with `crs:` (naming the feature count where it applies); nothing is dropped silently or moved. The request runs on the calling thread (the window's, in the app) like every host request |
 | `host.view` | `{center: [lon, lat], scale, projection, bearing, pitch}` (bearing and pitch in degrees, 0 for a flat north-up map; `center` is `null` on a local engineering drawing's map, `projection` `"engineering"`) |
 | `host.notify` `{text, error?}` | shows a message in the status bar |
-| `host.addLayer` `{name, geojson}` | adds a layer (`edit`) |
+| `host.addLayer` `{name, geojson}` | adds a layer (`edit`), with its features' `measures` and the collection's `verticalCrs` when it has them (see [Measures and vertical systems](#measures-and-vertical-systems)) |
 | `host.fetch` `{url, json?, maxBytes?, range?, tail?, encoding?, method?, body?, contentType?, wait?}` | `{url, text, json?}`, or `{url, bytes}` with `encoding: "base64"`: the document at a web address, a byte range of it, or the answer to a POST; `json: false` leaves out `json` (`network`; see [Fetching a document](#fetching-a-document)) |
 | `host.settings` | the plugin's saved settings as an object, `{}` when it has none (commands only, no permission; see [Remembering settings](#remembering-settings)) |
 | `host.setSettings` `{values}` | merges `values` into the saved settings and answers the whole object; a `null` value removes its key (commands only, no permission; see [Remembering settings](#remembering-settings)) |
@@ -1127,6 +1129,59 @@ and MCP show it, starts with it (`The tool is given its features in EPSG:32637.`
 whose `crs` changes is a new schema, so a run approved for the old one is refused. RustGIS
 versions before `crs` ignore it and give longitude/latitude, so set `minRustgisVersion` to the
 first version with it.
+
+### Measures and vertical systems
+
+GeoJSON has a place for a vertex's height, the third number of its position, but not for its
+measure (M) or for the vertical system the heights are in. A plugin that asks gets both beside the
+GeoJSON: `host.features` with `"measures": true` and `"verticalCrs": true`, or a tool's layer
+parameter with the same two members in `plugin.json`:
+
+```json
+{"name": "route", "label": "Route", "kind": "lineLayer", "required": true,
+ "crs": "layer", "measures": true, "verticalCrs": true}
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "crs": {"type": "name", "properties": {"name": "EPSG:32637"}},
+  "verticalCrs": {"code": "EPSG:5773", "name": "EGM96 height", "unitToMetre": 1.0, "direction": "up"},
+  "features": [{
+    "type": "Feature", "properties": {},
+    "geometry": {"type": "LineString", "coordinates": [[500000, 6200000, 0], [500010, 6200000, 105]]},
+    "measures": [1200, 1215]
+  }]
+}
+```
+
+- `measures` is one flat list for the feature, with a number for each vertex in the order of its
+  positions, whatever the geometry's kind, and `null` for a vertex without one. A feature without
+  measures has no list. A third number in a position is always a height, so a line with measures
+  and no heights has positions of two numbers.
+- `verticalCrs` is there when a feature given has a height. It is an object with the vertical
+  system's `code`, `name`, `unitToMetre` (metres per unit) and `direction` (`"up"`, or `"down"` for
+  depths), with its `projjson` instead of a `code` when it has none; `"ellipsoidal"` for heights
+  above the ellipsoid of the collection's datum (the datum of its `crs`, or WGS 84 when no `crs`
+  is given; the layer's own datum in `host.layers`); or `"unknown"`. Converting to another `crs`
+  leaves heights in a named vertical system as they are, while ellipsoidal heights move onto the
+  target datum's ellipsoid.
+
+`host.addLayer` and the layers a tool returns take the same two members:
+
+- `measures` is refused when it isn't one number or `null` for each vertex, naming the feature.
+- `verticalCrs` can also be a code alone (`"EPSG:5773"`). A `unitToMetre` or `direction` that isn't
+  the system's own is refused, as is a code that isn't a vertical system's.
+- **Heights returned without a `verticalCrs` are in an unknown vertical system.** It is never taken
+  from the input layer, as a tool may have read its heights from another surface. Give back the
+  member you were given only when your heights are still in that system.
+  One exception: when the collection's `crs` is a system that includes a vertical one, such as
+  `EPSG:7415`, that says it too. If your heights are in another, say so in `verticalCrs`.
+- `"ellipsoidal"` can't be recorded yet: the heights are kept as in an unknown system, with a
+  `dropped.vertical-crs` notice.
+
+Without these requests a layer's measures are left out of what a plugin is given. RustGIS versions
+before them ignore all four, so set `minRustgisVersion` to the first version with them.
 
 In the desktop app a plugin tool runs in the background, so the map and the rest of the window
 stay usable: the Tools pane shows the line the tool last logged, or a process plugin's last
