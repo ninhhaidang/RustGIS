@@ -170,6 +170,7 @@ mod table;
 mod textform;
 pub mod theme;
 mod threadsui;
+mod tileformat;
 mod tilelayer;
 mod tilelegend;
 mod tilt_drape;
@@ -5488,6 +5489,9 @@ impl RustGisApp {
         let before = self.session.check_elements_with_page(with_page);
         let out = panes::without_drag_previews(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params));
         self.session.check_elements_with_page(before);
+        if id == "map.selectTiles" && out.is_ok() {
+            graphicformat::picked_tile(self);
+        }
         if id == "labels.lock" && out.is_ok() {
             // Pressed by hand, Lock takes the view as it is: initialise a newly opened project's
             // waits first so only this map's is forgotten, and keep its camera as pressed (#5115).

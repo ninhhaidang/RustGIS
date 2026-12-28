@@ -16,6 +16,7 @@ use tiny_skia::{
 use crate::cache::{self, Payload, State, Want};
 use crate::dem;
 use crate::mvt::GeomKind;
+use crate::shapes::{MAX_CIRCLE_RADIUS, MAX_CIRCLE_STROKE, MAX_LINE_WIDTH, OUTLINE_WIDTH, sane};
 use crate::source::{Resolve, Resolved, Spec, resolve};
 use crate::sprite::{self, Load, Sprite};
 use crate::style::{FeatureCtx, LayerKind, Rgba, Source, StyleLayer};
@@ -855,21 +856,55 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
                     continue;
                 }
                 // How near counts, for what `draw` would draw of it (nothing: not reported).
+                let mut shape = layer.kind;
                 let reach = match layer.kind {
-                    LayerKind::Fill | LayerKind::FillExtrusion if f.kind == GeomKind::Polygon && layer.fill_color(&ctx).is_some() => tol_px,
-                    LayerKind::Line if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon) && layer.line_color(&ctx).is_some() => {
+                    LayerKind::Fill | LayerKind::FillExtrusion if f.kind == GeomKind::Polygon && layer.fill_opacity(&ctx) > 0.0 => {
+                        // With only the outline visible, test the rings rather than their interior.
+                        if pattern(layer).is_some() || layer.fill_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            tol_px
+                        } else if layer.fill_outline_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            shape = LayerKind::Line;
+                            tol_px + OUTLINE_WIDTH / 2.0
+                        } else {
+                            continue;
+                        }
+                    }
+                    LayerKind::Line
+                        if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon)
+                            && layer.line_opacity(&ctx) > 0.0
+                            && layer.line_color(&ctx).is_some_and(|c| c[3] > 0) =>
+                    {
                         let w = layer.line_width(&ctx);
                         if !(w.is_finite() && w > 0.0) {
                             continue;
                         }
-                        tol_px + w / 2.0
+                        tol_px + w.min(MAX_LINE_WIDTH) / 2.0
                     }
-                    LayerKind::Circle if f.kind == GeomKind::Point && layer.circle_color(&ctx).is_some() => {
+                    LayerKind::Circle if f.kind == GeomKind::Point && layer.circle_opacity(&ctx) > 0.0 => {
                         let r = layer.circle_radius(&ctx);
                         if !(r.is_finite() && r > 0.0) {
                             continue;
                         }
-                        tol_px + r
+                        let stroke = if layer.circle_stroke_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            layer.circle_stroke_width(&ctx).clamp(0.0, MAX_CIRCLE_STROKE)
+                        } else {
+                            0.0
+                        };
+                        let radius = r.min(MAX_CIRCLE_RADIUS);
+                        if layer.circle_color(&ctx).is_none_or(|c| c[3] == 0) {
+                            // Only the stroke is visible. The centre of a hollow point isn't a hit.
+                            let inner = (radius - stroke / 2.0 - tol_px).max(0.0) * px;
+                            let outer = (radius + stroke / 2.0 + tol_px) * px;
+                            if stroke == 0.0
+                                || !f.geometry.iter().flatten().any(|q| {
+                                    let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+                                    inner <= d && d <= outer
+                                })
+                            {
+                                continue;
+                            }
+                        }
+                        tol_px + radius + stroke / 2.0
                     }
                     // A label or icon's point, as near as a small symbol.
                     LayerKind::Symbol
@@ -880,7 +915,7 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
                     }
                     _ => continue,
                 };
-                if !hits(f, layer.kind, p, reach * px) || !seen.insert((src_id.to_string(), ti, l.name.clone(), fi)) {
+                if !hits(f, shape, p, reach * px) || !seen.insert((src_id.to_string(), ti, l.name.clone(), fi)) {
                     continue;
                 }
                 out.features.push(Picked { source_layer: l.name.clone(), id: f.id, kind: f.kind, props: f.props.clone() });
@@ -1558,7 +1593,7 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
                         pm.stroke_path(
                             &outline,
                             &paint,
-                            &Stroke { width: ppp.max(1.0) * 0.75, ..Stroke::default() },
+                            &Stroke { width: ppp.max(1.0) * OUTLINE_WIDTH, ..Stroke::default() },
                             Transform::identity(),
                             None,
                         );
@@ -1567,19 +1602,19 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
             }
             LayerKind::Line if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon) => {
                 let Some(c) = layer.line_color(&ctx) else { continue };
-                let width = layer.line_width(&ctx) * ppp;
+                let width = sane(layer.line_width(&ctx), MAX_LINE_WIDTH) * ppp;
                 if !(width.is_finite() && width > 0.0) {
                     continue;
                 }
                 let join = layer.line_join(&ctx);
                 // Cut past the pixmap by as far as its stroke reaches (a mitred corner up to
                 // twice the width).
-                let edge = cut(if join == crate::style::LineJoin::Miter { 2.0 } else { 0.75 } * width.min(512.0) + 2.0);
+                let edge = cut(if join == crate::style::LineJoin::Miter { 2.0 } else { 0.75 } * width + 2.0);
                 let mut paint = Paint::default();
                 paint.set_color(color(c, layer.line_opacity(&ctx)));
                 paint.anti_alias = true;
                 let mut stroke = Stroke {
-                    width: width.min(512.0),
+                    width,
                     line_cap: match layer.line_cap(&ctx) {
                         crate::style::LineCap::Round => LineCap::Round,
                         crate::style::LineCap::Square => LineCap::Square,
@@ -1632,18 +1667,18 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
             }
             LayerKind::Circle if f.kind == GeomKind::Point => {
                 let Some(c) = layer.circle_color(&ctx) else { continue };
-                let r = layer.circle_radius(&ctx) * ppp;
+                let r = sane(layer.circle_radius(&ctx), MAX_CIRCLE_RADIUS) * ppp;
                 if !(r.is_finite() && r > 0.0) {
                     continue;
                 }
                 let opacity = layer.circle_opacity(&ctx);
-                let stroke = layer.circle_stroke_color(&ctx).map(|sc| (sc, layer.circle_stroke_width(&ctx) * ppp));
+                let stroke = layer.circle_stroke_color(&ctx).map(|sc| (sc, sane(layer.circle_stroke_width(&ctx), MAX_CIRCLE_STROKE) * ppp));
                 for pt in f.geometry.iter().flatten() {
                     let (x, y) = to(pt);
                     if !inside(x, y, bounds) {
                         continue;
                     }
-                    let Some(path) = PathBuilder::from_circle(x, y, r.min(256.0)) else { continue };
+                    let Some(path) = PathBuilder::from_circle(x, y, r) else { continue };
                     let mut paint = Paint::default();
                     paint.set_color(color(c, opacity));
                     paint.anti_alias = true;
@@ -1652,7 +1687,7 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
                         && sw > 0.0
                     {
                         paint.set_color(color(sc, opacity));
-                        pm.stroke_path(&path, &paint, &Stroke { width: sw.min(64.0), ..Stroke::default() }, Transform::identity(), None);
+                        pm.stroke_path(&path, &paint, &Stroke { width: sw, ..Stroke::default() }, Transform::identity(), None);
                     }
                 }
             }
@@ -2169,6 +2204,45 @@ pub(crate) mod tests {
         let (x, y) = at(1024.0 - 80.0, 2048.0);
         let empty = pick(&spec, x, y, m_per_px, 3.0, 10);
         assert!(empty.features.is_empty() && empty.errors.is_empty(), "{empty:?}");
+        // The same loaded tile, with an edited fill, stroke and point. Check pixels
+        // and the reach of identify, including a transparent stroke and a hollow circle.
+        let painted = Spec {
+            style_layers: r##"[
+                {"id":"p","type":"fill","source-layer":"parks","paint":{"fill-color":"#ff0000","fill-opacity":0.5}},
+                {"id":"r","type":"line","source-layer":"roads","paint":{"line-color":"#00ff00","line-width":12,"line-opacity":0}},
+                {"id":"c","type":"circle","source-layer":"pois","paint":{"circle-color":"transparent","circle-radius":9,"circle-stroke-width":6,"circle-stroke-color":"#0000ff"}}
+            ]"##.into(),
+            ..spec.clone()
+        };
+        let mut image = Pixmap::new(256, 256).unwrap();
+        let frame = Frame { left: -half, top: half, m_per_px, ppp: 1.0 };
+        let drawn = draw(&mut image, &painted, 1.0, &frame, false);
+        assert!(drawn.error.is_none(), "{:?}", drawn.error);
+        let park = image.pixel(128, 128).unwrap();
+        assert!((127..=128).contains(&park.alpha()) && park.red() == park.alpha());
+        assert_eq!(image.pixel(128, 31).unwrap().alpha(), 0);
+        assert_eq!(image.pixel(218, 218).unwrap().alpha(), 0);
+        assert_eq!(image.pixel(229, 218).unwrap().blue(), 255);
+        for (u, v, count) in [(2048.0, 2048.0, 1), (200.0, 500.0, 0), (3500.0, 3500.0, 0), (3676.0, 3500.0, 1)] {
+            let (x, y) = at(u, v);
+            assert_eq!(pick(&painted, x, y, m_per_px, 0.1, 10).features.len(), count, "{u}, {v}");
+        }
+        // Large circles and wide lines are as large at any pixels per point, so identify finds
+        // the ring where it is drawn.
+        let large = Spec {
+            style_layers: r##"[{"id":"c","type":"circle","source-layer":"pois","paint":{"circle-color":"transparent","circle-radius":200,"circle-stroke-width":8,"circle-stroke-color":"#0000ff"}}]"##.into(),
+            ..spec.clone()
+        };
+        let mut image = Pixmap::new(512, 512).unwrap();
+        let frame = Frame { left: -half, top: half, m_per_px: m_per_px / 2.0, ppp: 2.0 };
+        assert!(draw(&mut image, &large, 1.0, &frame, false).error.is_none());
+        // The point is at (218.75, 218.75) points; 200 to its left the ring, 128 away nothing.
+        for (left, ring) in [(200.0, true), (128.0, false), (0.0, false)] {
+            let (px, py) = (((218.75 - left) * 2.0) as u32, 437);
+            assert_eq!(image.pixel(px, py).unwrap().alpha() > 0, ring, "{left}");
+            let (x, y) = at((218.75 - left) * 16.0, 3500.0);
+            assert_eq!(pick(&large, x, y, m_per_px, 1.0, 10).features.len(), usize::from(ring), "{left}");
+        }
         // What a style doesn't draw isn't picked: a label with no text, a line drawn with a pattern.
         let styled = Spec {
             style_layers: r#"[{"id": "l", "type": "symbol", "source": "x", "source-layer": "pois", "layout": {"text-field": "{missing}"}},

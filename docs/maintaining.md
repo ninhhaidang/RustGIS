@@ -365,6 +365,10 @@ blended and saving it again without the setting. So do projects with a saved `ma
 `map.setTiles` step (in a task, a model or a script) that sets it: an older reader would run the
 step without it, saying nothing.
 
+A saved `map.setTiles` step that sets or clears `layers` or `styleLayers` requires
+`tile-source-style`: an older reader would run it without changing the look. The tile layer
+itself and `map.addTiles` already keep both and need nothing new.
+
 Projects and map files that keep what an Earth Engine layer shows (`earthEngine` on a tile layer or a
 raster read from a box, written by `ee.add`) require `earth-engine-source`, as do saved `ee.add` steps
 with an expression and `ee.renew` steps. Saved `ee.composite` steps require `earth-engine-composite`.

@@ -1990,7 +1990,7 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
         action = Some(("map.setTiles", json!({"index": i, "visible": !tile.visible})));
     } else if ar_resp.is_some_and(|a| a.clicked()) {
         action = Some(("map.expandTiles", json!({"index": i})));
-    } else if resp.clicked() && !picked {
+    } else if resp.clicked() && (!picked || crate::graphicformat::selected(app).is_some()) {
         action = Some(("map.selectTiles", json!({"index": i})));
     }
     let mut hover = if elided { format!("{shown}\n{}", tile.url) } else { tile.url.clone() };
@@ -2003,8 +2003,17 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
         hover.push_str(detail);
     }
     let resp = resp.on_hover_text(hover);
+    let mut format = false;
     crate::widgets::show_context_menu(&resp, |ui| {
         service_login_menu(app, ui, &tile.connection);
+        if sources.is_some()
+            && (app.session.active_layout.is_none() || crate::layoutview::detached(app) || app.mb.shown())
+            && ui.button(tl!("Format source layers…")).clicked()
+        {
+            format = true;
+            action = Some(("map.selectTiles", json!({"index": i})));
+            ui.close();
+        }
         // Stored bounds, an archive, a GeoTIFF or a TileJSON document say what the layer covers.
         if tile.bounds.is_some()
             || matches!(tile.kind, TileKind::PmTiles | TileKind::Cog)
@@ -2178,8 +2187,11 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
     {
         action = Some(a);
     }
-    if let Some((cmd, p)) = action {
-        let _ = app.run(cmd, p);
+    if let Some((cmd, p)) = action
+        && app.run(cmd, p).is_ok()
+        && format
+    {
+        app.ui.open_right(crate::RightPane::Format);
     }
     r
 }
@@ -13967,6 +13979,184 @@ pub(crate) mod tests {
         h.run_steps(4);
         assert!(h.query_by_label("Hide legend and source layers").is_some());
         assert!(h.query_by_role_and_label(egui::Role::CheckBox, "roads").is_some());
+
+        // The archive menu opens Format. Point size is a diameter; the style saves
+        // radius. Neither the road rules nor the archive's visibility are lost.
+        use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+        h.get_by_label("town").click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Format source layers…").click();
+        h.run_steps(4);
+        let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Point size").accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_tree: tree,
+            target_node: node,
+            data: Some(ActionData::NumericValue(18.0)),
+        }));
+        h.run_steps(3);
+        let tile = &h.state().session.map().tiles[0];
+        let rules: Vec<Value> = serde_json::from_str(&tile.style_layers).unwrap();
+        let radius = |id: &str| rules.iter().find(|r| r["id"] == id).unwrap()["paint"]["circle-radius"].as_f64().unwrap();
+        assert_eq!((radius("water-point"), radius("roads-point")), (9.0, 3.0));
+        assert!(tile.hidden_layers.is_empty());
+        h.get_by_label("Reset archive style").click();
+        h.run_steps(3);
+        assert!(h.state().session.map().tiles[0].style_layers.is_empty());
+
+        // Drawing the pane must not clamp a wide stroke, replace expressions,
+        // or put another edit on top of the command (including after Undo).
+        let initial = json!([{"id":"shore","type":"line","source-layer":"water","paint":{
+            "line-width":600,"line-opacity":["get","visibility"],"line-color":["get","colour"]
+        }}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":initial})).unwrap();
+        h.run_steps(4);
+        let style = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            serde_json::from_str::<Value>(&h.state().session.map().tiles[0].style_layers).unwrap()
+        };
+        h.get_by_role_and_label(Role::SpinButton, "Width").click();
+        h.run_steps(3);
+        h.get_by_label("Lines and outlines").click();
+        h.run_steps(3);
+        assert_eq!(style(&h), initial);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.state().session.map().tiles[0].style_layers.is_empty());
+        h.state_mut().run("edit.redo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(style(&h), initial);
+        for _ in 0..2 {
+            h.query_all_by_label("Use value").next().unwrap().click();
+            h.run_steps(3);
+        }
+        let fixed = style(&h);
+        assert_eq!(fixed[0]["paint"]["line-opacity"], 1.0);
+        assert_eq!(fixed[0]["paint"]["line-color"], "#000000");
+        assert_eq!(fixed[0]["paint"]["line-width"], 600);
+
+        // A click can commit a typed width in the very frame the button acts.
+        // Changes combine in one edit, except Reset which discards the whole style.
+        let varying = json!([{"type":"line","source-layer":"water","paint":{"line-width":1,"line-opacity":["get","visibility"]}}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":varying})).unwrap();
+        h.run_steps(4);
+        for button in ["Use value", "Add points", "Reset archive style"] {
+            h.get_by_role_and_label(Role::SpinButton, "Width").click();
+            h.run_steps(2);
+            let all = egui::Modifiers { command: true, ctrl: true, ..egui::Modifiers::NONE };
+            h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: all });
+            h.event(egui::Event::Text("7".into()));
+            h.run_steps(2);
+            assert_eq!(style(&h), varying);
+            let pos = h.get_by_label(button).rect().center();
+            // Raw input, since Harness::event runs a separate frame per event.
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.input_mut().events.extend([egui::Event::PointerMoved(pos), click(true), click(false)]);
+            h.run_steps(3);
+            match button {
+                "Use value" => assert_eq!(style(&h)[0]["paint"], json!({"line-width":7.0,"line-opacity":1.0})),
+                "Add points" => {
+                    let both = style(&h);
+                    assert_eq!(both[0]["paint"]["line-width"], 7.0);
+                    assert_eq!(both[1]["type"], "circle");
+                }
+                _ => assert!(h.state().session.map().tiles[0].style_layers.is_empty()),
+            }
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            h.run_steps(3);
+            assert_eq!(style(&h), varying);
+        }
+
+        // A text row and a tile layer can both stay selected. The last choice
+        // wins, including Edit Text on a row that was already selected.
+        let added = h.state_mut().run("graphics.add", json!({"shape":"text","points":[[10,50]],"text":"Harbour"})).unwrap();
+        let (layer, row) = (added["layer"].as_u64().unwrap() as u32, added["row"].as_u64().unwrap() as usize);
+        h.state_mut().run("map.selectTiles", json!({"index":0})).unwrap();
+        h.state_mut().run("select.rows", json!({"layer":layer,"rows":[row]})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Bold").is_some());
+        h.get_by_label("town").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Reset archive style").is_some());
+        crate::graphicformat::edit(h.state_mut(), layer, row).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Bold").is_some());
+        // Picked by a script's step instead of the active layer, the archive is shown too.
+        h.state_mut().run("layer.select", json!({"layer":"Cities"})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Bold").is_some());
+        h.state_mut().run("script.run", json!({"script":"map.selectTiles {\"index\":0}"})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label("Reset archive style").is_some());
+
+        // Focusing and leaving a field without typing isn't a style edit, even
+        // when the displayed percentage has fewer decimals than the stored value.
+        let precise = json!([{"type":"circle","source-layer":"water","paint":{"circle-radius":9.061728,"circle-opacity":0.29123456789}}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":precise})).unwrap();
+        h.run_steps(4);
+        for field in ["Point size", "Opacity"] {
+            h.get_by_role_and_label(Role::SpinButton, field).click();
+            h.run_steps(3);
+            h.get_by_label("Points").click();
+            h.run_steps(3);
+            assert_eq!(style(&h), precise);
+        }
+
+        // Points added have no stroke colour: said, and the one shown can be set.
+        let points = json!([{"id":"shape-0","type":"circle","source-layer":"water"}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":points})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label("None").is_some());
+        h.get_by_label("Use value").click();
+        h.run_steps(3);
+        assert_eq!(style(&h)[0]["paint"], json!({"circle-stroke-color":"#000000"}));
+
+        // The pane's own edit keeps the box it was made in; a drag held as another style comes
+        // in isn't saved in that style.
+        let boxed = |h: &egui_kittest::Harness<'_, RustGisApp>, name: &str| {
+            h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().locate()
+        };
+        let line = |id: &str| json!([{"id":id,"type":"line","source-layer":"water","paint":{"line-width":1}}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":line("a")})).unwrap();
+        h.run_steps(4);
+        let before = boxed(&h, "Width");
+        let drag = |h: &mut egui_kittest::Harness<'_, RustGisApp>, pressed: bool, at: egui::Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run_steps(2);
+        };
+        let at = h.get_by_role_and_label(Role::SpinButton, "Width").rect().center();
+        drag(&mut h, true, at);
+        h.event(egui::Event::PointerMoved(at + vec2(40.0, 0.0)));
+        h.run_steps(2);
+        drag(&mut h, false, at + vec2(40.0, 0.0));
+        assert!(style(&h)[0]["paint"]["line-width"].as_f64().unwrap() > 1.0, "{}", style(&h));
+        assert_eq!(boxed(&h, "Width"), before);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":line("a")})).unwrap();
+        h.run_steps(4);
+        drag(&mut h, true, at);
+        h.event(egui::Event::PointerMoved(at + vec2(40.0, 0.0)));
+        h.run_steps(2);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":line("b")})).unwrap();
+        h.run_steps(2);
+        h.event(egui::Event::PointerMoved(at + vec2(44.0, 0.0)));
+        h.run_steps(2);
+        drag(&mut h, false, at + vec2(44.0, 0.0));
+        assert_eq!(style(&h), line("b"));
+
+        // An edit past the size a project keeps is refused, and said.
+        let big = json!([line("a")[0], {"id":"x".repeat(65_430),"type":"symbol"}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":big})).unwrap();
+        h.run_steps(4);
+        let mark = h.state().session.notice_mark();
+        h.get_by_label("Add fill").click();
+        h.run_steps(3);
+        assert_eq!(style(&h), big);
+        assert!(h.state().session.notices_since(mark).iter().any(|n| n.error && n.text.contains("64 KB")));
         let _ = std::fs::remove_dir_all(dir);
     }
 

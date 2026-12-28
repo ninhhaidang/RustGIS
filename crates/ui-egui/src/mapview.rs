@@ -4911,7 +4911,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         {
             app.map.popup = None;
             if crate::graphicformat::selected(app) == Some((layer, row)) {
-                app.ui.open_right(crate::RightPane::Format);
+                crate::graphicformat::open_text(app);
             } else {
                 let _ = app.run("select.rows", json!({"layer": layer, "rows": [row]}));
             }

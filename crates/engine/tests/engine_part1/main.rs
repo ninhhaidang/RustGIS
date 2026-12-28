@@ -14457,6 +14457,19 @@ fn a_vector_archive_refuses_resampling() {
     let url = imagery.display().to_string();
     s.run("map.addTiles", &json!({"url": url, "kind": "pmtiles", "resampling": "nearest"})).unwrap();
     assert_eq!(s.map().tiles[0].resampling, rustgis_map::raster::Resampling::Nearest);
+    let opacity = s.map().tiles[0].opacity;
+    for params in [json!({"index":0,"styleLayers":[],"opacity":0.2}), json!({"index":0,"layers":["parks"],"opacity":0.2})] {
+        let err = s.run("map.setTiles", &params).unwrap_err();
+        assert!(err.contains("picture tiles"), "{err}");
+        let tile = &s.map().tiles[0];
+        assert!(tile.layers.is_empty() && tile.style_layers.is_empty());
+        assert_eq!(tile.opacity, opacity);
+    }
+    // A style stored while metadata was pending can still be removed before reload.
+    s.map_mut().tiles[0].style_layers = "[]".into();
+    s.map_mut().tiles[0].layers.push("parks".into());
+    s.run("map.setTiles", &json!({"index":0,"layers":null,"styleLayers":null})).unwrap();
+    s.run("map.reloadTiles", &json!({"index":0})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -14526,6 +14539,41 @@ fn tile_source_layers_can_be_hidden() {
         }
         Vec::new()
     };
+    assert_eq!(found(&mut s), ["parks", "roads"]);
+    // The named look, then an inline style in its place. A transparent road stays
+    // out of identify, and resetting just the style restores the named look.
+    s.run("map.setTiles", &json!({"index": 0, "layers": ["roads"]})).unwrap();
+    assert_eq!(found(&mut s), ["roads"]);
+    let style = json!([
+        {"id":"park", "type":"fill", "source-layer":"parks", "paint":{"fill-color":"#009966","fill-opacity":0.6}},
+        {"id":"road", "type":"line", "source-layer":"roads", "paint":{"line-width":6,"line-opacity":0}}
+    ]);
+    s.run("map.setTiles", &json!({"index":0, "styleLayers":style})).unwrap();
+    assert_eq!(found(&mut s), ["parks"]);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(found(&mut s), ["roads"]);
+    s.run("edit.redo", &json!({})).unwrap();
+    let mut styled = new_session(Project::default());
+    styled.run("project.openText", &json!({"text":serde_json::to_string(&s.project).unwrap()})).unwrap();
+    assert_eq!(found(&mut styled), ["parks"]);
+    assert_eq!(serde_json::from_str::<Value>(&styled.map().tiles[0].style_layers).unwrap(), style);
+    // The first command must work with a cold header. Its result lists the tile
+    // layers, which can start a background read, but the edit cannot depend on it.
+    let cold = dir.join("cold.pmtiles");
+    std::fs::copy(&path, &cold).unwrap();
+    for url in [cold.display().to_string(), "https://example.invalid/cold.pmtiles".to_string()] {
+        styled.map_mut().tiles[0].url.clone_from(&url);
+        let text = serde_json::to_string(&styled.project).unwrap();
+        let mut fresh = new_session(Project::default());
+        fresh.run("project.openText", &json!({"text": text})).unwrap();
+        assert!(matches!(pmtiles::peek_info(&url), pmtiles::CachedInfo::Absent), "{url}");
+        fresh.run("map.setTiles", &json!({"index":0,"styleLayers":null,"layers":["parks"]})).unwrap();
+        assert_eq!(fresh.map().tiles[0].layers, ["parks"]);
+        assert!(fresh.map().tiles[0].style_layers.is_empty());
+    }
+    s.run("map.setTiles", &json!({"index":0, "styleLayers":null})).unwrap();
+    assert_eq!(found(&mut s), ["roads"]);
+    s.run("map.setTiles", &json!({"index":0, "layers":null})).unwrap();
     assert_eq!(found(&mut s), ["parks", "roads"]);
     s.run("map.setTiles", &json!({"index": 0, "hiddenLayers": ["parks"]})).unwrap();
     assert_eq!(s.map().tiles[0].hidden_layers, ["parks"]);

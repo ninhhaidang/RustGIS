@@ -382,7 +382,7 @@ map.selectTiles name? index? id?
 map.setBearing bearing by
 map.setPitch pitch by
 map.setScale scale
-map.setTiles name? index? id? visible? opacity? blend? resampling? move? to? rename? bands? range? dequantize? scaled? legend? hiddenLayers? singleImage? tileSize? minZoom? maxZoom? mask?
+map.setTiles name? index? id? visible? opacity? blend? resampling? move? to? rename? bands? range? dequantize? scaled? legend? hiddenLayers? layers? styleLayers? singleImage? tileSize? minZoom? maxZoom? mask?
 map.terrain layer? tiles? encoding? exaggeration? block? water? off?
 map.theme.add name map?
 map.theme.apply name map?

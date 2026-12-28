@@ -348,6 +348,14 @@ fn is_zero(x: &f64) -> bool {
     *x == 0.0
 }
 
+/// The named look draws at most this many source layers, in the order given.
+pub const MAX_NAMED_LAYERS: usize = 64;
+
+/// A name the named look can keep in the project.
+pub fn valid_named_layer(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 200 && !name.chars().any(char::is_control)
+}
+
 /// The longest `style_layers` kept (JSON text).
 pub const MAX_STYLE_LAYERS: usize = 64 << 10;
 /// The most style layers kept (as many as the tiles crate draws of a layer's own style).
@@ -746,8 +754,8 @@ impl TileLayer {
         }
         // Layer names (a project file is hostile input): at most 64, each short and printable.
         let entries = self.layers.len() + self.subdomains.len();
-        self.layers.retain(|l| !l.trim().is_empty() && l.len() <= 200 && !l.chars().any(char::is_control));
-        self.layers.truncate(64);
+        self.layers.retain(|l| valid_named_layer(l));
+        self.layers.truncate(MAX_NAMED_LAYERS);
         // A project file's style layers that don't read are dropped: the tiles keep their colours.
         if !self.style_layers.is_empty() && checked_style_layers(&self.style_layers).is_err() {
             self.style_layers.clear();

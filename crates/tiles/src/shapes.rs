@@ -25,6 +25,13 @@ use crate::template;
 /// The width of a fill's outline, points (as [`draw`](crate::draw::draw) strokes it).
 pub const OUTLINE_WIDTH: f32 = 0.75;
 
+/// The widest line, largest circle radius and widest circle outline drawn, points: the same on
+/// the GPU map, in [`draw`](crate::draw::draw) whatever its pixels per point, and to
+/// [`pick`](crate::draw::pick).
+pub(crate) const MAX_LINE_WIDTH: f32 = 512.0;
+pub(crate) const MAX_CIRCLE_RADIUS: f32 = 256.0;
+pub(crate) const MAX_CIRCLE_STROKE: f32 = 64.0;
+
 /// The most lengths a dash pattern drawn from [`shapes`] has, an odd count repeated once over
 /// (as tiny-skia draws it): a style showing a longer one is declined.
 pub const MAX_DASHES: usize = 4;
@@ -230,7 +237,7 @@ fn rgba(c: Rgba, opacity: f32) -> [f32; 4] {
 }
 
 /// Widths and radii as [`draw`](crate::draw::draw) takes them: finite and at most `max`, else 0.
-fn sane(v: f32, max: f32) -> f32 {
+pub(crate) fn sane(v: f32, max: f32) -> f32 {
     if v.is_finite() { v.clamp(0.0, max) } else { 0.0 }
 }
 
@@ -397,7 +404,7 @@ fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dy
                     }
                     LayerKind::Line if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon) => {
                         let (Some(ca), Some(cb)) = (layer.line_color(&a), layer.line_color(&b)) else { break 'p out };
-                        let width = [sane(layer.line_width(&a), 512.0), sane(layer.line_width(&b), 512.0)];
+                        let width = [sane(layer.line_width(&a), MAX_LINE_WIDTH), sane(layer.line_width(&b), MAX_LINE_WIDTH)];
                         if width == [0.0, 0.0] {
                             break 'p out;
                         }
@@ -412,14 +419,17 @@ fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dy
                     }
                     LayerKind::Circle if f.kind == GeomKind::Point => {
                         let (Some(ca), Some(cb)) = (layer.circle_color(&a), layer.circle_color(&b)) else { break 'p out };
-                        let radius = [sane(layer.circle_radius(&a), 256.0), sane(layer.circle_radius(&b), 256.0)];
+                        let radius = [sane(layer.circle_radius(&a), MAX_CIRCLE_RADIUS), sane(layer.circle_radius(&b), MAX_CIRCLE_RADIUS)];
                         if radius == [0.0, 0.0] {
                             break 'p out;
                         }
                         let (oa, ob) = (layer.circle_opacity(&a), layer.circle_opacity(&b));
                         let stroke = match (layer.circle_stroke_color(&a), layer.circle_stroke_color(&b)) {
                             (Some(sa), Some(sb)) => {
-                                let w = [sane(layer.circle_stroke_width(&a), 64.0), sane(layer.circle_stroke_width(&b), 64.0)];
+                                let w = [
+                                    sane(layer.circle_stroke_width(&a), MAX_CIRCLE_STROKE),
+                                    sane(layer.circle_stroke_width(&b), MAX_CIRCLE_STROKE),
+                                ];
                                 (w != [0.0, 0.0]).then_some(([rgba(sa, oa), rgba(sb, ob)], w))
                             }
                             _ => None,

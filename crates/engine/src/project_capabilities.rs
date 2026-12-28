@@ -995,6 +995,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layer-tone", command_sets_tone),
     ("layer-tone-mask", command_masks_tone),
     ("tile-resampling", command_resamples_tiles),
+    ("tile-source-style", command_styles_tiles),
     ("tile-mask", command_masks_tiles),
     ("earth-engine-source", command_computes_in_earth_engine),
     ("earth-engine-composite", command_composites_in_earth_engine),
@@ -1632,6 +1633,16 @@ fn command_resamples_tiles(id: &str, params: &Value) -> bool {
             crate::cmd::tiles::resampling(params).ok().flatten() == Some(rustgis_map::raster::Resampling::Nearest)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_resamples_tiles)),
+        _ => false,
+    }
+}
+
+/// Old versions already keep the style on a tile layer, but would skip a recorded change
+/// to it, including a reset to the built-in look.
+fn command_styles_tiles(id: &str, params: &Value) -> bool {
+    match id {
+        "map.setTiles" => params.get("layers").is_some() || params.get("styleLayers").is_some(),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_styles_tiles)),
         _ => false,
     }
 }
@@ -6919,6 +6930,9 @@ mod tests {
             (&[], "labels.placement", json!({"lineStyle": "simple"})),
             (&[], "labels.placement", json!({"lineStyle": null})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
+            (&["tile-source-style"], "map.setTiles", json!({"layers": ["roads"]})),
+            (&["tile-source-style"], "map.setTiles", json!({"styleLayers": null})),
+            (&[], "map.addTiles", json!({"layers": ["roads"]})),
             (&["tile-mask"], "map.setTiles", json!({"index": 0, "mask": "Countries"})),
             (&["earth-engine-source"], "ee.add", json!({"expression": {"result": "0", "values": {"0": {}}}})),
             (&["earth-engine-source"], "ee.renew", json!({})),

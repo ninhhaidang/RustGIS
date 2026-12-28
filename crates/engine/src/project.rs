@@ -234,6 +234,7 @@ pub const CAPABILITIES: &[&str] = &[
     FILL_LEVELS,
     LINE_ARROWS,
     "tile-resampling",
+    "tile-source-style",
     "tile-mask",
     "earth-engine-source",
     "earth-engine-composite",

@@ -27,6 +27,11 @@ pub struct GraphicFormat {
     /// The text the pane last opened for: a new one opens it again, so closing the pane keeps the
     /// selection without the pane coming back by itself.
     formatted: Option<Key>,
+    /// Picking a tile layer does not clear a graphic's row selection. When both
+    /// exist, remember which was picked last, without changing either selection.
+    tile_over_text: bool,
+    /// The tile layer picked as last seen (its map and address), to notice one a script picked.
+    tile: Option<(u64, String)>,
     /// The text being typed: its graphic, the project it is for (`Session::opened`), and the text.
     draft: Option<(Key, u64, String)>,
     refused: Option<RefusedText>,
@@ -52,13 +57,39 @@ fn key(app: &RustGisApp, (layer, row): (u32, usize)) -> Key {
     (app.session.map().instance_id(), layer, row)
 }
 
+pub(crate) fn picked_tile(app: &mut RustGisApp) {
+    app.graphic_format.formatted = selected(app).map(|s| key(app, s));
+    app.graphic_format.tile_over_text = true;
+    note_tile(app);
+}
+
+/// Notes the picked tile layer: whether it is another than the last one noted.
+fn note_tile(app: &mut RustGisApp) -> bool {
+    let map = app.session.map();
+    let now = app.session.selected_tile().and_then(|i| map.tiles.get(i)).map(|t| (map.instance_id(), t.url.as_str()));
+    if now == app.graphic_format.tile.as_ref().map(|(map, url)| (*map, url.as_str())) {
+        return false;
+    }
+    app.graphic_format.tile = now.map(|(map, url)| (map, url.to_string()));
+    app.graphic_format.tile.is_some()
+}
+
+pub(crate) fn open_text(app: &mut RustGisApp) {
+    app.graphic_format.tile_over_text = false;
+    app.ui.open_right(crate::RightPane::Format);
+}
+
 /// Opens the Format pane when another text is selected on the map (run each frame the map shows).
 pub(crate) fn follow(app: &mut RustGisApp, ctx: &egui::Context) {
     let now = selected(app).map(|s| key(app, s));
+    // Picked by a step of a script, which `RustGisApp::run` doesn't see as a pick.
+    if note_tile(app) {
+        app.graphic_format.tile_over_text = true;
+    }
     if now != app.graphic_format.formatted {
         app.graphic_format.formatted = now;
         if now.is_some() {
-            app.ui.open_right(crate::RightPane::Format);
+            open_text(app);
             ctx.request_repaint();
         }
     }
@@ -89,18 +120,22 @@ pub(crate) fn edit(app: &mut RustGisApp, layer: u32, row: usize) -> Result<(), S
     }
     app.run("select.rows", json!({"layer": layer, "rows": [row]}))?;
     app.graphic_format.formatted = Some(key(app, (layer, row)));
-    app.ui.open_right(crate::RightPane::Format);
+    open_text(app);
     Ok(())
 }
 
 /// The Format pane: a layout's element while a layout is in the view (Model Designer isn't), else
-/// the text selected on the map. A layout in its own window has its Format pane there, beside the sheet.
+/// a selected vector archive or text on the map. A detached layout has its pane beside its sheet.
 pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     if app.session.active_layout.is_some() && !app.mb.shown() && !crate::layoutview::detached(app) {
         crate::layoutview::format(app, ui, t);
         return;
     }
-    let Some((layer, row)) = selected(app) else {
+    let text = selected(app);
+    if (text.is_none() || app.graphic_format.tile_over_text) && crate::tileformat::show(app, ui) {
+        return;
+    }
+    let Some((layer, row)) = text else {
         let hint = if app.session.active_layout.is_some() && crate::layoutview::detached(app) {
             tl!("Select one text on the map to format it. The layout's elements are formatted in its window.")
         } else {

@@ -1,0 +1,25 @@
+{
+  "format": 2,
+  "name": "Archive appearance",
+  "requires": ["tile-source-style"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000},
+      "tiles": [{"name": "Town", "kind": "vector", "url": "https://example.org/{z}/{x}/{y}.pbf", "layers": ["roads"]}]
+    }
+  ],
+  "tasks": [
+    {
+      "name": "Show parks",
+      "steps": [
+        {"title": "Colour parks", "command": "map.setTiles", "params": {"name": "Town", "styleLayers": [
+          {"id": "parks", "type": "fill", "source-layer": "parks", "paint": {"fill-color": "#006640"}}
+        ]}}
+      ]
+    }
+  ]
+}

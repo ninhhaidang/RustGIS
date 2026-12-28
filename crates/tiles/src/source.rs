@@ -983,10 +983,24 @@ fn archive_style(spec: &Spec, info: Archive) -> Option<Value> {
     if let Some(doc) = own_style(spec, &source) {
         return Some(doc);
     }
+    default_archive_style(spec, source, &info.layers)
+}
+
+/// Style layers before hiding sources, for editing the same rules the map draws. Keep
+/// custom layers as given rather than rewriting their sources or evaluating expressions.
+pub fn editable_archive_layers(spec: &Spec, names: &[String]) -> Option<Vec<Value>> {
+    if !spec.style_layers.is_empty() {
+        return serde_json::from_str(&spec.style_layers).ok();
+    }
+    let mut doc = default_archive_style(spec, Value::Null, names)?;
+    let Value::Array(layers) = doc.get_mut("layers")?.take() else { return None };
+    Some(layers)
+}
+
+fn default_archive_style(spec: &Spec, source: Value, names: &[String]) -> Option<Value> {
     if !spec.layers.is_empty() {
         return Some(named_layers_style(spec, source, &spec.layers));
     }
-    let names = info.layers;
     let known = [
         "water",
         "roads",
@@ -1007,7 +1021,7 @@ fn archive_style(spec: &Spec, info: Archive) -> Option<Value> {
         *doc.get_mut("sources")?.get_mut("vector")? = source;
         return Some(doc);
     }
-    Some(named_layers_style(spec, source, &names))
+    Some(named_layers_style(spec, source, names))
 }
 
 /// Each named vector layer in a colour of its own (an archive's that isn't a basemap, or the
