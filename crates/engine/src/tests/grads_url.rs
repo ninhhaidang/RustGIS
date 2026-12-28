@@ -994,3 +994,32 @@ fn a_box_of_a_grads_address_is_read_with_callbacks() {
     let e = read(&format!("{base}/b/G.ctl"), false).0.err().unwrap();
     assert!(e.contains("marker gives 116 bytes, not the grid's 120"), "{e}");
 }
+
+/// A web page is known past its comments and XML declaration, and in UTF-16 (#6053); a grid that
+/// only starts like one of them isn't taken for a page.
+#[test]
+fn a_web_page_is_known_past_its_prolog() {
+    use crate::cmd::layer::is_html_page;
+    let page = "<!DOCTYPE html><html><body>Gone</body></html>";
+    for prolog in ["", "<!-- error -->\n", "<?xml version=\"1.0\"?>\n", "<?xml version=\"1.0\"?>\n<!-- a -->\n<!-- b -->\n"] {
+        let text = format!("{prolog}{page}");
+        assert!(is_html_page(text.as_bytes()), "{text}");
+        for big in [false, true] {
+            let wide = std::iter::once(0xFEFF).chain(text.encode_utf16());
+            let bytes: Vec<u8> = wide.flat_map(|u| if big { u.to_be_bytes() } else { u.to_le_bytes() }).collect();
+            assert!(is_html_page(&bytes), "UTF-16, big endian {big}: {text}");
+        }
+    }
+    let grids: [&[u8]; 6] =
+        [b"<!-- never closed", b"<?xml never closed", b"<!-- c -->\x00\x01\x02", b"<\x00\x00\x00", b"\xFF\xFE\x00\x00\x80\x3F", b""];
+    for grid in grids {
+        assert!(!is_html_page(grid), "{grid:?}");
+    }
+    // A long prolog is still looked past; one longer than any page's is left to the grid's reader.
+    let after = |comment: usize| format!("<!--{}-->{page}", " ".repeat(comment));
+    assert!(is_html_page(after(1 << 17).as_bytes()));
+    let long = std::iter::once(0xFEFF).chain(after(1 << 17).encode_utf16()).collect::<Vec<u16>>();
+    assert!(is_html_page(&long.iter().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>()));
+    assert!(is_html_page(&long.iter().flat_map(|u| u.to_be_bytes()).collect::<Vec<_>>()));
+    assert!(!is_html_page(after(1 << 20).as_bytes()));
+}
