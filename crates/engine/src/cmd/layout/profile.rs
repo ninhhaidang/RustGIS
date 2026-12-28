@@ -3,7 +3,7 @@
 
 use rustgis_map::layout::{
     MAX_PROFILE_BAND, MAX_PROFILE_TEXT, MIN_ELEMENT_MM, PROFILE_EXAGGERATIONS, PROFILE_GAP, PROFILE_GAPS, PROFILE_LINE_WIDTHS,
-    PROFILE_THICKNESS, PROFILE_THICKNESSES, Profile, ProfileSide,
+    PROFILE_THICKNESS, PROFILE_THICKNESSES, Profile, ProfileFills, ProfileSide,
 };
 
 use super::*;
@@ -21,6 +21,7 @@ const PROFILE_KEYS: &[&str] = &[
     "lineColor",
     "lineWidth",
     "fill",
+    "fills",
     "min",
     "max",
     "units",
@@ -87,6 +88,49 @@ fn bands_of(map: &Map, name: &str) -> Option<usize> {
         .and_then(|l| l.raster.as_ref())
         .and_then(|r| r.preview_ok("checking the profile's full-resolution input requirements"))
         .map(|r| r.bands.len())
+}
+
+/// A profile's `fills` as given in `v` over `base`'s, its layer a polygon layer of `map`.
+fn fills_param(map: &Map, v: &Value, base: Option<ProfileFills>) -> Result<ProfileFills, String> {
+    const SHAPE: &str = "fills is {\"layer\": a polygon layer, \"field\"?: one of its fields, \"labels\"?: true or false}, or null";
+    let given = v.as_object().ok_or(SHAPE)?;
+    if let Some(k) = given.keys().find(|k| !["layer", "field", "labels"].contains(&k.as_str())) {
+        return Err(format!("fills takes no \"{k}\": {SHAPE}"));
+    }
+    let new_layer = given_layer_in(map, v, "a polygon layer's name")?;
+    let other = new_layer.zip(base.as_ref()).is_some_and(|(n, b)| !n.trim().eq_ignore_ascii_case(&b.layer));
+    let mut fills = base.unwrap_or(ProfileFills { layer: String::new(), field: None, labels: false });
+    let name = new_layer.unwrap_or(&fills.layer).to_string();
+    if name.trim().is_empty() {
+        return Err(SHAPE.into());
+    }
+    let layer = map.layer_by_name(&name).ok_or_else(|| format!("no layer '{}' in {}", name.trim(), map.name))?;
+    if layer.is_raster() || layer.graphics || layer.geometry_type() != rustgis_data::GeometryType::Polygon {
+        return Err(format!("'{}' isn't a polygon layer: fills takes one", layer.name));
+    }
+    if layer.source.as_ref().is_some_and(|s| s.chunk_source().is_some()) {
+        return Err(format!("'{}' is read in place, a part at a time: fills reads a layer held whole", layer.name));
+    }
+    fills.layer = layer.name.clone();
+    // Another layer's field isn't this one's.
+    if other {
+        fills.field = None;
+    }
+    match given.get("field") {
+        None => {}
+        Some(Value::Null) => fills.field = None,
+        Some(Value::String(f)) => {
+            let i = layer.dataset.field_index(f).ok_or_else(|| format!("'{}' has no field '{f}'", layer.name))?;
+            fills.field = layer.dataset.fields.get(i).map(|f| f.name.clone());
+        }
+        Some(_) => return Err(SHAPE.into()),
+    }
+    match given.get("labels").filter(|v| !v.is_null()) {
+        None => {}
+        Some(Value::Bool(v)) => fills.labels = *v,
+        Some(_) => return Err(SHAPE.into()),
+    }
+    Ok(fills)
 }
 
 /// A number given as `k`, or null for none, when `p` has it: `Some(None)` for null.
@@ -176,6 +220,11 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
         None => {}
         Some(Value::Null) => base.fill = None,
         Some(_) => base.fill = Some(color(p, "fill", base.line_color)?),
+    }
+    match p.get("fills") {
+        None => {}
+        Some(Value::Null) => base.fills = None,
+        Some(v) => base.fills = Some(fills_param(map, v, base.fills.take())?),
     }
     if let Some(v) = number_or_null(p, "min")? {
         base.min = v;
@@ -346,10 +395,12 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         }
     }
     // A change of its box or its base can cut a profile at its exaggeration's top.
-    let reread = ["section", "layer", "band", "side"].iter().any(|k| gives(p, k))
+    let reread = ["section", "layer", "band", "side", "fills"].iter().any(|k| gives(p, k))
         // (Null too, which gives a `max` kept beside it back its reading.)
         || p.get("exaggeration").is_some()
         || (new.exaggeration.is_some() && (boxed || gives(p, "thickness") || p.get("min").is_some()))
+        || (new.fills.as_ref().is_some_and(|f| f.labels)
+            && (boxed || gives(p, "thickness") || p.get("min").is_some() || p.get("max").is_some() || p.get("unit").is_some()))
         || (placed.is_some() && (gives(p, "w") || gives(p, "h")));
     let off_before = off_page(s, li, id);
     let l = s.project.layouts.get_mut(li).ok_or("no layout")?;
@@ -388,11 +439,19 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
 }
 
 /// Says that profile `id` of layout `li` isn't drawn, and why, or that it is read at fewer samples
-/// than its raster's cells along its section line, when it is.
+/// than its raster's cells along its section line, or what its `fills` left out, when it is.
+///
+/// Runs on the UI thread within the `layout.addElement` or `layout.update` that changed the
+/// profile, as `say_legend_fit` and `say_frame_shape` do: those layout-editing commands have no
+/// background command path and return notices synchronously to CLI, Python, Assistant and UI
+/// callers. Only profile `id` is sampled, polygons whose bounding box misses the section line are
+/// skipped before edge tests, crossings and midpoint checks are capped (`MAX_CROSSINGS`,
+/// `MAX_MIDPOINT_CHECKS`), and `profile_fills::split` checks `cancel` / `progress` when called
+/// from background layout renders and exports. Moving synchronous layout-element notice scans off
+/// the desktop UI thread is tracked in #6128.
 pub(in crate::cmd::layout) fn say_profile_drawn(s: &mut Session, li: usize, id: u32) {
     let Some(l) = s.project.layouts.get(li) else { return };
-    let notes = rustgis_render::layout::profiles_not_drawn(l, &s.project.maps);
-    let notes = notes.into_iter().filter(|n| n.element == id).map(|n| (n, 1)).collect();
+    let notes = rustgis_render::layout::profile_not_drawn(l, &s.project.maps, id).into_iter().map(|n| (n, 1)).collect();
     for note in rustgis_render::layout::profiles_notice(&notes, 1) {
         s.warn(note);
     }
@@ -429,4 +488,14 @@ pub(in crate::cmd::layout) fn added_profile_layer(map: &Map, p: &Value) -> Resul
         Some(n) => profile_layer(map, n),
         None => first_profile_layer(map),
     }
+}
+
+/// The polygon layer a profile's `fills` in `p` read, over the one it has (`current`).
+pub(in crate::cmd::layout) fn added_fills_layer<'a>(
+    map: &'a Map,
+    p: &'a Value,
+    current: Option<&'a ProfileFills>,
+) -> Result<Option<&'a str>, String> {
+    let Some(fills) = p.get("fills").filter(|v| v.is_object()) else { return Ok(None) };
+    Ok(given_layer_in(map, fills, "a polygon layer's name")?.or_else(|| current.map(|f| f.layer.as_str())))
 }

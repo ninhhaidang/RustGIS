@@ -708,6 +708,9 @@ Projects with a section over the ground (`direction` line or path), or a profile
 `exaggeration`, require `layout-section-line` (#5194), and so do the saved commands and layout
 files that add one.
 
+A profile with `fills` (#5194) requires `layout-profile-fills`, and so do the saved commands and
+layout files that give it one.
+
 Projects with a profile beside a map frame (an element of kind `Profile`) require `layout-profile`,
 so an older reader refuses them instead of dropping the element (#2863 part 2). A saved
 `layout.addElement` of a profile requires it too, and so does a `layout.update` with a key only a

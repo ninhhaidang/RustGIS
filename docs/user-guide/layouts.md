@@ -577,7 +577,15 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   and `"color"`, its ink, are its options). `"exaggeration"` (0.01 to 10000) sets the vertical
   scale against the horizontal one, the raster's values taken as metres: the value axis then runs
   as high as the box holds, `"max"` isn't read, and samples over the top are drawn flat there,
-  which a notice and exports say. `layout.update` changes them, the frame aside:
+  which a notice and exports say.
+  `"fills": {"layer": "Geology"}` colours the area under the curve where the section line crosses
+  a polygon layer of the frame's map: each part in the colour the layer draws its polygon (its
+  patterns aren't drawn, which a notice says), `"fill"` elsewhere. Only the polygons the map
+  draws there count (its definition query, filters and classes switched off), the layer shown or
+  not. `"labels": true` writes each part's label where it fits: the value of `"field"`, by default
+  the class's label in the legend. `"fills": null` removes them.
+  The axes' numbers take the layout's decimal mark and have their thousands apart.
+  `layout.update` changes them, the frame aside:
   `layout.update={"element":7,"section":"B","thickness":40,"min":null}`.
 - **Measured grids**: a grid's **Type** is a **Graticule** (latitudes and longitudes, as above)
   or a **Measured grid**, as ArcGIS Pro has them: eastings and northings in a projected coordinate

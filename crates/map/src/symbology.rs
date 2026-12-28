@@ -2060,6 +2060,28 @@ impl Renderer {
         }
     }
 
+    /// The legend's label of the class a feature row falls in, and whether it is one written from
+    /// its numbers (a Graduated Colors range); `None` for a renderer without classes and a row
+    /// with no class (`c`, from [`Renderer::classer`]).
+    pub fn class_label(&self, ds: &Dataset, row: usize, c: &Classer) -> Option<(String, bool)> {
+        match (self, self.class_in(ds, row, c)?) {
+            (Renderer::Unique { classes, class_labels, .. }, Slot::Class(i)) => {
+                classes.get(i).map(|(k, _)| (unique_label(class_labels, k), false))
+            }
+            (Renderer::Unique { other_label, .. }, Slot::Other) => {
+                Some((other_label.clone().unwrap_or_else(|| OTHER_VALUES.into()), false))
+            }
+            (Renderer::Graduated { breaks, min, class_labels, .. }, Slot::Class(i)) => match class_labels.get(&i) {
+                Some(own) => Some((own.clone(), false)),
+                None => {
+                    let lo = i.checked_sub(1).and_then(|j| breaks.get(j).copied()).unwrap_or_else(|| graduated_low(breaks, *min));
+                    breaks.get(i).map(|hi| (range_label(lo, *hi), true))
+                }
+            },
+            _ => None,
+        }
+    }
+
     /// The stacked strokes a line feature row's class has of its own (`class_strokes`), or `None`
     /// when its class has none (the layer's `line_strokes` apply).
     pub fn strokes_for(&self, ds: &Dataset, row: usize) -> Option<&[LineStroke]> {

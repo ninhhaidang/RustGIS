@@ -51,6 +51,20 @@ impl ProfileSide {
     }
 }
 
+/// The polygons whose classes fill the area under a profile's curve (#5194): each part of the
+/// section line over one of them in the colour its layer draws it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileFills {
+    /// A polygon layer of the frame's map (by name, any case).
+    pub layer: String,
+    /// The field whose value labels each part; none, the label its class has in the legend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// Whether each part's label is written in it, where it fits.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub labels: bool,
+}
+
 /// A profile element: the values of a raster's band along a section line of its map frame, drawn
 /// beside the frame (or, for a section over the ground (#5194), anywhere on the page) as a line,
 /// filled under it or not, with a value axis, a distance axis and the section's names at its ends.
@@ -85,6 +99,9 @@ pub struct Profile {
     pub line_width: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<Rgba>,
+    /// Polygons colouring the area under the curve where the section crosses them, over `fill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fills: Option<ProfileFills>,
     /// The value axis' ends; none, the samples' own, out to round numbers. Two profiles given the
     /// same share a scale. A pair whose ends cross is dropped when read, counted as a repair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +185,7 @@ impl Profile {
             line_color: PROFILE_LINE,
             line_width: PROFILE_LINE_WIDTH,
             fill: Some(PROFILE_FILL),
+            fills: None,
             min: None,
             max: None,
             exaggeration: None,

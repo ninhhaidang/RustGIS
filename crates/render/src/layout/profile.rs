@@ -4,6 +4,7 @@
 
 use rustgis_map::layout::{MAX_PROFILE_SAMPLES, Profile, ProfileSide};
 
+use super::profile_fills::{self, Split};
 use super::*;
 
 /// What a profile reads along its section line ([`profile_samples`]).
@@ -22,6 +23,8 @@ pub struct ProfileSamples {
     /// About the section line's length in the raster's cells, when it is more than the samples read
     /// ([`MAX_PROFILE_SAMPLES`]).
     pub cells: Option<usize>,
+    /// The parts its polygons fill under the curve (#5194), when it has `fills`.
+    pub fills: Option<Split>,
 }
 
 impl ProfileSamples {
@@ -92,8 +95,17 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
     if band >= r.bands.len() {
         return Err(format!("its layer '{}' has no band {} (it has {})", layer.name, p.band, r.bands.len()));
     }
+    let base_env = p.fills.as_ref().map(|_| series_env(layout, maps)).transpose()?;
+    let split = |line: &[(Coord, f64)]| {
+        p.fills
+            .as_ref()
+            .map(|f| profile_fills::split(map, f, line, (*scale, layout.decimal_comma), base_env.as_ref().unwrap_or(&Env::default())))
+    };
     if let Some(path) = path {
-        let out = path_samples(r, band, path);
+        let mut out = path_samples(r, band, path);
+        if p.fills.is_some() {
+            out.fills = split(&path_line(path));
+        }
         if out.values.iter().all(Option::is_none) {
             return Err(format!("its layer '{}' has no data along section line '{}'", layer.name, section.name));
         }
@@ -132,7 +144,42 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
     if out.values.iter().all(Option::is_none) {
         return Err(format!("its layer '{}' has no data along section line '{}'", layer.name, section.name));
     }
+    if p.fills.is_some() {
+        // Between samples far apart, more places of the line, as it is straight on the page and
+        // not in longitude/latitude.
+        let pieces = FILL_PIECES.div_ceil(n - 1).max(1);
+        let mut line: Vec<(Coord, f64)> = Vec::with_capacity(pieces * (n - 1) + 1);
+        for i in 0..(n - 1) * pieces + 1 {
+            let t = i as f64 / pieces as f64;
+            let (j, f) = ((i / pieces).min(n - 2), t - (i / pieces).min(n - 2) as f64);
+            let (Some(m0), Some(m1)) = (out.metres.get(j), out.metres.get(j + 1)) else { break };
+            let Some(mut at) = lonlat(a + (b - a) * t / (n - 1) as f64) else { continue };
+            // Longitudes running on over 180°.
+            if let Some((before, _)) = line.last() {
+                at.x = before.x + rustgis_geom::fold_lon(at.x - before.x);
+            }
+            line.push((at, m0 + (m1 - m0) * f));
+        }
+        out.fills = split(&line);
+    }
     Ok((out, section.clone()))
+}
+
+/// About how many places of a section straight on the page its polygons are crossed along.
+const FILL_PIECES: usize = 512;
+
+/// A section over the ground's places with the metres from A to each.
+fn path_line(path: &[Coord]) -> Vec<(Coord, f64)> {
+    let mut total = 0.0;
+    let mut before: Option<Coord> = None;
+    path_points(path)
+        .into_iter()
+        .map(|p| {
+            total += before.map_or(0.0, |b| rustgis_geom::wgs84_distance_m(b, p));
+            before = Some(p);
+            (p, total)
+        })
+        .collect()
 }
 
 /// About the length of the line through `points` in the cells of `r`, on its own grid.
@@ -197,6 +244,19 @@ pub struct ProfileNote {
     pub cut: usize,
     /// Drawn, its samples over the top its `exaggeration` leaves room for, drawn flat there.
     pub over: usize,
+    /// Drawn, why its `fills` colour nothing, or the patterns they leave out.
+    pub unfilled: Option<String>,
+    pub unpatterned: bool,
+    /// Drawn, its parts' labels left out for want of room, and all the labels its parts have.
+    pub unlabelled: (usize, usize),
+    /// Drawn, the `fills.field` name missing when `labels` is on (fell back to class labels).
+    pub missing_field: Option<String>,
+    /// Drawn, its parts' labels cut to the maximum length.
+    pub cut_labels: usize,
+    /// Drawn, control characters replaced by spaces in its parts' labels.
+    pub cleaned_chars: usize,
+    /// Drawn, polygon rows skipped because their coordinates could not be converted to lon/lat.
+    pub unprojected: usize,
 }
 
 /// What `layout`'s visible profiles say as the page is now: those not drawn, and why, those read
@@ -210,50 +270,103 @@ pub fn profiles_not_drawn(layout: &Layout, maps: &[Map]) -> Vec<ProfileNote> {
     profiles.filter_map(|(e, p)| profile_note(e, &profile_samples(layout, maps, p))).collect()
 }
 
+/// What one visible profile (`id`) of `layout` says as the page is now, without reading other
+/// profiles on the page.
+pub fn profile_not_drawn(layout: &Layout, maps: &[Map], id: u32) -> Option<ProfileNote> {
+    let e = layout.element(id).filter(|e| e.visible)?;
+    let ElementKind::Profile(p) = &e.kind else { return None };
+    profile_note(e, &profile_samples(layout, maps, p))
+}
+
 /// What profile `e` says of what it read ([`profiles_not_drawn`]), if anything.
 pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(ProfileSamples, Section), String>) -> Option<ProfileNote> {
     let (min, max) = match &e.kind {
         ElementKind::Profile(p) => p.given_range(),
         _ => (None, None),
     };
-    let (why, cells, blank, cut, over) = match read {
-        Err(why) => (Some(why.clone()), 0, (0, 0), 0, 0),
+    let none = ProfileNote {
+        layout: String::new(),
+        element: e.id,
+        name: e.name.clone(),
+        why: None,
+        cells: 0,
+        blank: (0, 0),
+        cut: 0,
+        over: 0,
+        unfilled: None,
+        unpatterned: false,
+        unlabelled: (0, 0),
+        missing_field: None,
+        cut_labels: 0,
+        cleaned_chars: 0,
+        unprojected: 0,
+    };
+    match read {
+        Err(why) => Some(ProfileNote { why: Some(why.clone()), ..none }),
         Ok((s, section)) => {
             // Drawn as the placeholder when its box can't hold its axes and names.
-            let mut over = 0;
+            let (mut over, mut unlabelled) = (0, (0, 0));
             if let ElementKind::Profile(p) = &e.kind {
                 // A section over the ground runs along the box's width.
                 let horizontal = s.free || p.side.is_horizontal();
                 let (length, thick) = if horizontal { (e.w, e.h) } else { (e.h, e.w) };
-                let (_, _, (_, _, plot)) =
-                    profile_strips(p, (&s.fitted(length * PT_PER_MM), section), (thick * PT_PER_MM) as f32, 1.0, false);
+                let (length, thick) = ((length * PT_PER_MM) as f32, (thick * PT_PER_MM) as f32);
+                let fitted = s.fitted(f64::from(length));
+                let (_, _, (_, _, plot)) = profile_strips(p, (&fitted, section), thick, 1.0, false);
                 if let (Some(range), Some(exaggeration)) = (s.range(), p.exaggeration) {
-                    let (_, top, _) = scaled_axis(p, range, exaggeration, s, (length * PT_PER_MM) as f32, plot);
+                    let (_, top, _) = scaled_axis(p, range, exaggeration, s, length, plot);
                     over = s.values.iter().flatten().filter(|v| **v > top + top.abs() * 1e-9).count();
                 }
                 if plot < 2.0 {
-                    let why = "its box is too thin to hold its axes and names".to_string();
-                    return Some(ProfileNote {
-                        layout: String::new(),
-                        element: e.id,
-                        name: e.name.clone(),
-                        why: Some(why),
-                        cells: 0,
-                        blank: (0, 0),
-                        cut: 0,
-                        over: 0,
-                    });
+                    return Some(ProfileNote { why: Some("its box is too thin to hold its axes and names".into()), ..none });
+                }
+                if p.fills.as_ref().is_some_and(|f| f.labels) {
+                    let side = if s.free { ProfileSide::Bottom } else { p.side };
+                    let p = Profile { side, ..p.clone() };
+                    if let Some(curve) = Curve::of(&p, &fitted, (length, plot), 1.0) {
+                        let (places, left_out) = curve.labels(&p, &fitted, 1.0);
+                        unlabelled = (left_out, places.len() + left_out);
+                    }
                 }
             }
             let blank = (s.values.iter().filter(|v| v.is_none()).count(), s.values.len());
             let cut = s.values.iter().flatten().filter(|v| min.is_some_and(|m| **v < m) || max.is_some_and(|m| **v > m)).count();
-            if s.cells.is_none() && blank.0 == 0 && cut == 0 && over == 0 {
+            let unfilled = s.fills.as_ref().and_then(|f| f.why.clone());
+            let unpatterned = s.fills.as_ref().is_some_and(|f| f.patterns);
+            let missing_field = s.fills.as_ref().and_then(|f| f.missing_field.clone());
+            let cut_labels = s.fills.as_ref().map_or(0, |f| f.cut_labels);
+            let cleaned_chars = s.fills.as_ref().map_or(0, |f| f.cleaned_chars);
+            let unprojected = s.fills.as_ref().map_or(0, |f| f.unprojected);
+            if s.cells.is_none()
+                && blank.0 == 0
+                && cut == 0
+                && over == 0
+                && unfilled.is_none()
+                && !unpatterned
+                && unlabelled.0 == 0
+                && missing_field.is_none()
+                && cut_labels == 0
+                && cleaned_chars == 0
+                && unprojected == 0
+            {
                 return None;
             }
-            (None, s.cells.unwrap_or(0), blank, cut, over)
+            Some(ProfileNote {
+                cells: s.cells.unwrap_or(0),
+                blank,
+                cut,
+                over,
+                unfilled,
+                unpatterned,
+                unlabelled,
+                missing_field,
+                cut_labels,
+                cleaned_chars,
+                unprojected,
+                ..none
+            })
         }
-    };
-    Some(ProfileNote { layout: String::new(), element: e.id, name: e.name.clone(), why, cells, blank, cut, over })
+    }
 }
 
 /// What an export of `pages` pages says of its profiles ([`profiles_not_drawn`]), each with the
@@ -278,6 +391,13 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
     let mut gaps: BTreeMap<(&str, u32, &str), ((usize, usize), usize)> = BTreeMap::new();
     let mut cut: BTreeMap<(&str, u32, &str), ((usize, usize), usize)> = BTreeMap::new();
     let mut over: BTreeMap<(&str, u32, &str), ((usize, usize), usize)> = BTreeMap::new();
+    let mut unfilled: BTreeMap<(&str, u32, &str), Vec<String>> = BTreeMap::new();
+    let mut unpatterned: BTreeMap<(&str, u32, &str), usize> = BTreeMap::new();
+    let mut unlabelled: BTreeMap<(&str, u32, &str), ((usize, usize), usize)> = BTreeMap::new();
+    let mut missing_field: BTreeMap<(&str, u32, &str), Vec<String>> = BTreeMap::new();
+    let mut cut_labels: BTreeMap<(&str, u32, &str), (usize, usize)> = BTreeMap::new();
+    let mut cleaned_chars: BTreeMap<(&str, u32, &str), (usize, usize)> = BTreeMap::new();
+    let mut unprojected: BTreeMap<(&str, u32, &str), (usize, usize)> = BTreeMap::new();
     for (n, count) in notes {
         let key = (n.layout.as_str(), n.element, n.name.as_str());
         match &n.why {
@@ -298,6 +418,31 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
                 if n.over > 0 {
                     let (most, on) = over.entry(key).or_default();
                     (*most, *on) = ((*most).max((n.over, n.blank.1)), *on + count);
+                }
+                if let Some(why) = &n.unfilled {
+                    unfilled.entry(key).or_default().push(format!("{}: {why}", on(*count)));
+                }
+                if n.unpatterned {
+                    *unpatterned.entry(key).or_default() += count;
+                }
+                if n.unlabelled.0 > 0 {
+                    let (most, on) = unlabelled.entry(key).or_default();
+                    (*most, *on) = ((*most).max(n.unlabelled), *on + count);
+                }
+                if let Some(field) = &n.missing_field {
+                    missing_field.entry(key).or_default().push(format!("{}: no field '{field}'", on(*count)));
+                }
+                if n.cut_labels > 0 {
+                    let (most, on) = cut_labels.entry(key).or_default();
+                    (*most, *on) = ((*most).max(n.cut_labels), *on + count);
+                }
+                if n.cleaned_chars > 0 {
+                    let (most, on) = cleaned_chars.entry(key).or_default();
+                    (*most, *on) = ((*most).max(n.cleaned_chars), *on + count);
+                }
+                if n.unprojected > 0 {
+                    let (most, on) = unprojected.entry(key).or_default();
+                    (*most, *on) = ((*most).max(n.unprojected), *on + count);
                 }
             }
         }
@@ -336,6 +481,45 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
             over.into_iter().map(|(key, ((past, all), n))| format!("{}, {past} of {all} samples over it{}", named(key), on(n))).collect();
         out.push(format!("{count} profile(s) drawn cut at the top, their box too low for their exaggeration: {}", list(items)));
     }
+    if !unfilled.is_empty() {
+        let count = unfilled.len();
+        let items = unfilled.into_iter().map(|(key, why)| format!("{}{}", named(key), why.join(","))).collect();
+        out.push(format!("{count} profile(s) drawn without their polygons' colours: {}", list(items)));
+    }
+    if !unpatterned.is_empty() {
+        let count = unpatterned.len();
+        let items = unpatterned.into_iter().map(|(key, n)| format!("{}{}", named(key), on(n))).collect();
+        out.push(format!("{count} profile(s) filled with their polygons' colours alone, without their patterns: {}", list(items)));
+    }
+    if !unlabelled.is_empty() {
+        let count = unlabelled.len();
+        let items =
+            unlabelled.into_iter().map(|(key, ((left, all), n))| format!("{}, {left} of {all} labels{}", named(key), on(n))).collect();
+        out.push(format!("{count} profile(s) with labels left out, their parts too small to hold them: {}", list(items)));
+    }
+    if !missing_field.is_empty() {
+        let count = missing_field.len();
+        let items = missing_field.into_iter().map(|(key, why)| format!("{}{}", named(key), why.join(","))).collect();
+        out.push(format!("{count} profile(s) labelling parts by their legend classes, their fill field missing: {}", list(items)));
+    }
+    if !cut_labels.is_empty() {
+        let count = cut_labels.len();
+        let items = cut_labels.into_iter().map(|(key, (most, n))| format!("{}, {most} label(s){}", named(key), on(n))).collect();
+        out.push(format!("{count} profile(s) with fill labels cut to 100 characters: {}", list(items)));
+    }
+    if !cleaned_chars.is_empty() {
+        let count = cleaned_chars.len();
+        let items = cleaned_chars.into_iter().map(|(key, (most, n))| format!("{}, {most} character(s){}", named(key), on(n))).collect();
+        out.push(format!("{count} profile(s) with control characters replaced by spaces in their fill labels: {}", list(items)));
+    }
+    if !unprojected.is_empty() {
+        let count = unprojected.len();
+        let items = unprojected.into_iter().map(|(key, (most, n))| format!("{}, {most} polygon(s){}", named(key), on(n))).collect();
+        out.push(format!(
+            "{count} profile(s) skipped polygons whose coordinates could not be converted to longitude and latitude: {}",
+            list(items)
+        ));
+    }
     out
 }
 
@@ -366,7 +550,7 @@ fn number(v: f64, step: f64, comma: bool) -> String {
     }
     let decimals = if step >= 1.0 || step <= 0.0 { 0 } else { (-step.log10().floor()).clamp(0.0, 6.0) as usize };
     let k = 10f64.powi(decimals as i32);
-    decimal(format!("{:.*}", decimals, (v * k).round() / k + 0.0), comma)
+    super::scale_bar::fixed_number((v * k).round() / k, decimals, comma)
 }
 
 /// The value axis' ends and step for a profile whose samples run from `lo` to `hi`, the ends it is
@@ -434,13 +618,163 @@ fn profile_strips(
     (ticks, abbr, (axis, head, thick - axis - head))
 }
 
+/// A profile's curve over `length` pixels and `plot` pixels high: its value axis and its runs
+/// between gaps in the data, each sample `u` pixels along and `v` above the base.
+struct Curve {
+    lo: f64,
+    hi: f64,
+    step: f64,
+    length: f32,
+    plot: f32,
+    runs: Vec<Vec<(f32, f32)>>,
+}
+
+/// A part of a curve filled by a polygon: from and to (pixels along), its colour and label.
+struct Part<'a> {
+    from: f32,
+    to: f32,
+    colour: Rgba,
+    label: &'a str,
+}
+
+impl Curve {
+    /// Of `samples`, laid along the profile already, at `k` pixels a point; `None` without values.
+    fn of(p: &Profile, samples: &ProfileSamples, (length, plot): (f32, f32), k: f32) -> Option<Curve> {
+        let (lo_v, hi_v) = samples.range()?;
+        // (`along` is in points: its run in pixels against the plot's.)
+        let (lo, hi, step) = match p.exaggeration {
+            Some(e) => scaled_axis(p, (lo_v, hi_v), e, samples, length / k, plot / k),
+            None => value_axis(p, (lo_v, hi_v)),
+        };
+        let mut curve = Curve { lo, hi, step, length, plot, runs: vec![Vec::new()] };
+        for (a, v) in samples.along.iter().zip(&samples.values) {
+            let at = v.map(|v| (*a as f32 * k, curve.v_of(v)));
+            match (at, curve.runs.last_mut()) {
+                (Some(at), Some(run)) => run.push(at),
+                (None, Some(run)) if !run.is_empty() => curve.runs.push(Vec::new()),
+                _ => {}
+            }
+        }
+        curve.runs.retain(|r| !r.is_empty());
+        Some(curve)
+    }
+
+    fn v_of(&self, value: f64) -> f32 {
+        (((value - self.lo) / (self.hi - self.lo)) as f32 * self.plot).clamp(0.0, self.plot)
+    }
+
+    /// The parts its polygons fill; with `start` (where the profile starts on the page), their
+    /// ends at whole pixels so that no seam shows between two that meet.
+    fn parts<'a>(&self, samples: &'a ProfileSamples, k: f32, start: Option<f32>) -> Vec<Part<'a>> {
+        let Some(split) = &samples.fills else { return Vec::new() };
+        let total = samples.metres.last().copied().unwrap_or(0.0);
+        let whole = |u: f32| start.map_or(u, |start| (start + u).round() - start);
+        let u = |metres: f64| along_at(samples, metres.clamp(0.0, total)).map(|a| whole(a as f32 * k));
+        split
+            .bands
+            .iter()
+            .filter_map(|b| Some(Part { from: u(b.from)?, to: u(b.to)?, colour: b.colour, label: &b.label }))
+            .filter(|p| p.to > p.from)
+            .collect()
+    }
+
+    /// Where each part's label goes (pixels along and up, its middle), and how many parts with a
+    /// label have no room for it: under the curve, clear of the value axis' numbers.
+    fn labels(&self, p: &Profile, samples: &ProfileSamples, k: f32) -> (Vec<(f32, f32, String, Rgba)>, usize) {
+        let px = PROFILE_LABEL_PT * 1.33 * k;
+        let width = |s: &str| text::measure(s, px / 1.33, false);
+        let horizontal = p.side.is_horizontal();
+        // The room the value axis' numbers take, at the start or (vertical) the end.
+        let numbers = if horizontal {
+            let unit = if p.unit.trim().is_empty() { String::new() } else { format!(" {}", p.unit.trim()) };
+            let widest = [self.lo, self.hi].iter().map(|v| width(&format!("{}{unit}", number(*v, self.step, false)))).fold(0.0, f32::max);
+            (widest + 4.0 * k, self.length)
+        } else {
+            (0.0, self.length - px * 1.3)
+        };
+        let (mut out, mut left_out) = (Vec::new(), 0);
+        for part in self.parts(samples, k, None) {
+            // Parts with no label (such as a null field value or an empty class name) have
+            // nothing to write, so they are skipped rather than counted as omitted for space.
+            if part.label.is_empty() {
+                continue;
+            }
+            // Half its box along the curve, and its height over the base.
+            let (half, high) =
+                if horizontal { (width(part.label) / 2.0 + 2.0 * k, px + 2.0 * k) } else { (px / 2.0 + k, width(part.label) + 4.0 * k) };
+            let (from, to) = (part.from.max(numbers.0) + half, part.to.min(numbers.1) - half);
+            // The middle of the part first, then further out on either side.
+            let place = (from <= to).then_some(()).and_then(|()| {
+                (0..=16).find_map(|i| {
+                    let step = (to - from) / 16.0 * f32::from(((i + 1) / 2) as u8);
+                    let u = (from + to) / 2.0 + if i % 2 == 0 { step } else { -step };
+                    let u = u.clamp(from, to);
+                    let low = self.runs.iter().find_map(|run| lowest(run, u - half, u + half))?;
+                    (low >= high).then_some((u, low / 2.0))
+                })
+            });
+            match place {
+                Some((u, v)) => out.push((u, v, part.label.to_string(), part.colour)),
+                None => left_out += 1,
+            }
+        }
+        (out, left_out)
+    }
+}
+
+/// The part of a run from `u0` to `u1` pixels along, its ends on the curve there.
+fn clipped(run: &[(f32, f32)], u0: f32, u1: f32) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    let at = |(a, b): ((f32, f32), (f32, f32)), u: f32| (u, a.1 + (b.1 - a.1) * (u - a.0) / (b.0 - a.0));
+    for (i, &p) in run.iter().enumerate() {
+        if let Some(&before) = i.checked_sub(1).and_then(|j| run.get(j)) {
+            for u in [u0, u1] {
+                if before.0 < u && u < p.0 {
+                    out.push(at((before, p), u));
+                }
+            }
+        }
+        if (u0..=u1).contains(&p.0) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The least height of a run from `u0` to `u1`, when the run covers all of it.
+fn lowest(run: &[(f32, f32)], u0: f32, u1: f32) -> Option<f32> {
+    let (first, last) = (run.first()?, run.last()?);
+    (first.0 <= u0 && last.0 >= u1).then(|| clipped(run, u0, u1).iter().map(|p| p.1).fold(f32::INFINITY, f32::min))
+}
+
+/// The ink of a label on a part of `colour` over `paper`: dark on what looks light over the
+/// effective background, which shows through a transparent layer, else white.
+fn label_ink(colour: Rgba, paper: Rgba) -> Rgba {
+    let [r, g, b, a] = colour.0.map(f32::from);
+    let [pr, pg, pb, _] = paper.0.map(f32::from);
+    let alpha = a / 255.0;
+    let rr = r * alpha + pr * (1.0 - alpha);
+    let gg = g * alpha + pg * (1.0 - alpha);
+    let bb = b * alpha + pb * (1.0 - alpha);
+    let seen = 0.299 * rr + 0.587 * gg + 0.114 * bb;
+    if seen > 150.0 { INK } else { Rgba::rgb(255, 255, 255) }
+}
+
 /// A profile in `r` (pixels, at `ppp` pixels a point): the frame's side along its length, so a
 /// sample `along` points from the frame's start is drawn at `along` × `ppp` pixels from the
 /// element's. Along a horizontal side the values rise up the page; along a vertical one, away from
 /// the frame. The distance axis runs under the curve (beside it, on the frame's side, for a
 /// vertical one), the section's names at its ends over it, and the value axis' numbers on its
 /// guide lines at the start (at the end for a vertical one).
-pub(super) fn draw_profile(pm: &mut Canvas, r: Rect, p: &Profile, (samples, section): (&ProfileSamples, &Section), comma: bool, ppp: f64) {
+pub(super) fn draw_profile(
+    pm: &mut Canvas,
+    r: Rect,
+    p: &Profile,
+    (samples, section): (&ProfileSamples, &Section),
+    comma: bool,
+    paper: Rgba,
+    ppp: f64,
+) {
     let k = ppp as f32;
     let ink = p.color.unwrap_or(INK);
     let label_px = PROFILE_LABEL_PT * 1.33 * k;
@@ -466,13 +800,9 @@ pub(super) fn draw_profile(pm: &mut Canvas, r: Rect, p: &Profile, (samples, sect
         ProfileSide::Right => (r.x() + axis + v, r.y() + u),
         ProfileSide::Left => (r.x() + r.width() - axis - v, r.y() + u),
     };
-    let Some((lo_v, hi_v)) = samples.range() else { return };
-    // (`along` is in points: its run in pixels against the plot's.)
-    let (lo, hi, step) = match p.exaggeration {
-        Some(e) => scaled_axis(p, (lo_v, hi_v), e, samples, length / k, plot / k),
-        None => value_axis(p, (lo_v, hi_v)),
-    };
-    let v_of = |val: f64| (((val - lo) / (hi - lo)) as f32 * plot).clamp(0.0, plot);
+    let Some(curve) = Curve::of(p, samples, (length, plot), k) else { return };
+    let Curve { lo, hi, step, .. } = curve;
+    let v_of = |val: f64| curve.v_of(val);
     let line = |pts: &[(f32, f32)]| {
         let mut pb = PathBuilder::new();
         for (i, &(u, v)) in pts.iter().enumerate() {
@@ -493,28 +823,34 @@ pub(super) fn draw_profile(pm: &mut Canvas, r: Rect, p: &Profile, (samples, sect
             thin(pm, &[(0.0, v_of(*g)), (length, v_of(*g))], ink.with_alpha(70), 0.35 * k);
         }
     }
-    // The curve, a run between gaps in the data at a time, filled down to the base or not.
-    let runs = samples.along.iter().zip(&samples.values).map(|(a, v)| v.map(|v| (*a as f32 * k, v_of(v))));
-    let mut pieces: Vec<Vec<(f32, f32)>> = vec![Vec::new()];
-    for pt in runs {
-        match (pt, pieces.last_mut()) {
-            (Some(pt), Some(run)) => run.push(pt),
-            (None, Some(run)) if !run.is_empty() => pieces.push(Vec::new()),
-            _ => {}
-        }
-    }
-    for run in pieces.iter().filter(|r| !r.is_empty()) {
-        if let (Some(fill), Some(first), Some(last)) = (p.fill, run.first(), run.last()) {
+    // The curve, a run between gaps in the data at a time, filled down to the base or not: by
+    // its polygons' colours where it has them, `fill` elsewhere.
+    let parts = curve.parts(samples, k, Some(start));
+    for run in &curve.runs {
+        let mut area = |u0: f32, u1: f32, colour: Rgba| {
+            let top = clipped(run, u0, u1);
+            let (Some(first), Some(last)) = (top.first(), top.last()) else { return };
             let mut pb = PathBuilder::new();
             let (x, y) = page(first.0, 0.0);
             pb.move_to(x, y);
-            for (x, y) in run.iter().chain([&(last.0, 0.0)]).map(|&(u, v)| page(u, v)) {
+            for (x, y) in top.iter().chain([&(last.0, 0.0)]).map(|&(u, v)| page(u, v)) {
                 pb.line_to(x, y);
             }
             pb.close();
             if let Some(area) = pb.finish() {
-                pm.fill_path(&area, &paint(fill, 1.0), FillRule::Winding, Transform::identity(), None);
+                pm.fill_path(&area, &paint(colour, 1.0), FillRule::Winding, Transform::identity(), None);
             }
+        };
+        let mut from = f32::NEG_INFINITY;
+        for part in &parts {
+            if let Some(fill) = p.fill {
+                area(from, part.from, fill);
+            }
+            area(part.from, part.to, part.colour);
+            from = part.to;
+        }
+        if let Some(fill) = p.fill {
+            area(from, f32::INFINITY, fill);
         }
         // A sample alone between gaps has no line to draw: a dot, as wide as the line.
         if let [(u, v)] = run.as_slice() {
@@ -533,6 +869,13 @@ pub(super) fn draw_profile(pm: &mut Canvas, r: Rect, p: &Profile, (samples, sect
                 ..Stroke::default()
             };
             pm.stroke_path(&path, &paint(p.line_color, 1.0), &stroke, Transform::identity(), None);
+        }
+    }
+    if p.fills.as_ref().is_some_and(|f| f.labels) {
+        for (u, v, label, colour) in curve.labels(p, samples, k).0 {
+            let on = label_ink(colour, paper);
+            let (x, y) = page(u, v);
+            text::text_at(pm, &label, x, y, label_px, on, false, text::Align::Center, false);
         }
     }
     // The base and the distance axis: a tick and a number at each round distance, the unit after
@@ -636,7 +979,8 @@ pub(super) fn profile_title_cut(layout: &Layout, maps: &[Map], p: &Profile, r: R
     if title.is_empty() || !(p.side.is_horizontal() || layout.is_free_profile(p)) || p.color.unwrap_or(INK).a() == 0 {
         return false;
     }
-    let Ok((samples, section)) = profile_samples(layout, maps, p) else { return false };
+    // (The title has no use for the fills, which walk a layer.)
+    let Ok((samples, section)) = profile_samples(layout, maps, &Profile { fills: None, ..p.clone() }) else { return false };
     // (A section over the ground runs along the box's width whatever side is saved.)
     let samples = samples.fitted(f64::from(r.width() / ppp));
     let (_, _, (_, _, plot)) = profile_strips(p, (&samples, &section), r.height(), ppp, false);

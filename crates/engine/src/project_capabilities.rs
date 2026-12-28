@@ -929,6 +929,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-section", command_uses_section),
     ("layout-profile", command_uses_profile),
     ("layout-section-line", command_uses_section_line),
+    ("layout-profile-fills", command_uses_profile_fills),
     ("layout-bivariate", command_uses_bivariate),
     ("layout-bivariate-shares", command_uses_bivariate_shares),
     ("layout-text-size", command_uses_text_size),
@@ -2363,6 +2364,26 @@ fn command_uses_section(id: &str, params: &Value) -> bool {
     }
 }
 
+/// A profile filled by a layer's polygons (#5194).
+fn uses_profile_fills(e: &rustgis_map::layout::Element) -> bool {
+    matches!(&e.kind, rustgis_map::layout::ElementKind::Profile(p) if p.fills.is_some())
+}
+
+/// A layout command that gives a profile `fills` (#5194), which an older reader ignores.
+fn command_uses_profile_fills(id: &str, params: &Value) -> bool {
+    let filled = params.get("fills").is_some_and(|v| !v.is_null());
+    match id {
+        "layout.addElement" => {
+            filled && params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("profile"))
+        }
+        "layout.update" => filled,
+        // A layout file, read as each of these commands reads its own (`imported_layout_text`).
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"fills\""], uses_profile_fills),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_profile_fills)),
+        _ => false,
+    }
+}
+
 /// A map frame with a section over the ground, or a profile with an exaggeration (#5194).
 fn uses_section_line(e: &rustgis_map::layout::Element) -> bool {
     match &e.kind {
@@ -2397,7 +2418,8 @@ fn command_uses_section_line(id: &str, params: &Value) -> bool {
 /// The keys of `layout.update` only a profile reads (#2863 part 2), besides a `section` given as a
 /// name, which a map frame takes as an object. A chart drawn as a range takes `min` too (#5314):
 /// an update doesn't say which it changes, and a reader that knows the range knows the profile.
-const PROFILE_ONLY_KEYS: &[&str] = &["band", "side", "gap", "thickness", "unit", "lineColor", "lineWidth", "guides", "min", "exaggeration"];
+const PROFILE_ONLY_KEYS: &[&str] =
+    &["band", "side", "gap", "thickness", "unit", "lineColor", "lineWidth", "guides", "min", "exaggeration", "fills"];
 
 /// A layout command that adds, changes or brings in a profile beside a map frame (#2863 part 2): an
 /// older reader refuses the kind `profile` of `layout.addElement`, the keys of `layout.update` only
@@ -4994,6 +5016,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
         (elements().any(uses_section_line), "layout-section-line"),
+        (elements().any(uses_profile_fills), "layout-profile-fills"),
         (elements().any(is_bivariate), "layout-bivariate"),
         (elements().any(has_bivariate_shares), "layout-bivariate-shares"),
         (elements().any(|e| e.kind.has_custom_text_size()), "layout-text-size"),
@@ -7006,6 +7029,7 @@ mod tests {
                 json!({"kind": "section", "direction": "line", "from": [0, 0], "to": [1, 1]}),
             ),
             (&["layout-profile", "layout-section-line"], "layout.addElement", json!({"kind": "profile", "exaggeration": 5})),
+            (&["layout-profile", "layout-profile-fills"], "layout.addElement", json!({"kind": "profile", "fills": {"layer": "Geology"}})),
             (&["layout-grid-labels-outside"], "layout.addElement", json!({"kind": "grid", "labelPosition": "outside"})),
             (&["layout-grid-step-y"], "layout.addElement", json!({"kind": "grid", "step": 10, "stepY": 5})),
             // Classify by bounds typed by hand (#4074): breaks alone mean manual, and manual alone

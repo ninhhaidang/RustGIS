@@ -133,7 +133,7 @@ fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) ->
         let frame = frame_of(layout, p)?;
         let map = frame_map(input, layout, frame)?;
         let name = added_profile_layer(map, p)?;
-        let mut inputs = crate::cmd::Inputs::named(map, [name.as_str()])?;
+        let mut inputs = crate::cmd::Inputs::named(map, std::iter::once(name.as_str()).chain(added_fills_layer(map, p, None)?))?;
         inputs.maps.push(map.instance_id());
         inputs.state = json!({"layout":index(input,p)?,"instance":layout.instance_id(),"frame":frame});
         return Ok(inputs);
@@ -389,11 +389,13 @@ fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate
             let name = if gives(p, "layer") { added_bivariate_layer(map, p)? } else { key.layer.clone() };
             inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
         }
-        // A profile's new raster (#2863 part 2).
-        Some(ElementKind::Profile(profile)) if gives_layer(p) => {
+        // A profile's new raster (#2863 part 2), and the polygons that fill it (#5194).
+        Some(ElementKind::Profile(profile)) if gives_layer(p) || p.get("fills").is_some_and(Value::is_object) => {
             let map = frame_map(input, l, profile.frame)?;
-            let name = added_profile_layer(map, p)?;
-            inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
+            let raster = if gives_layer(p) { Some(added_profile_layer(map, p)?) } else { None };
+            let fills = added_fills_layer(map, p, profile.fills.as_ref())?;
+            let names = raster.as_deref().into_iter().chain(fills);
+            inputs.extend(crate::cmd::Inputs::named(map, names)?);
         }
         Some(ElementKind::Legend { frame, hidden_classes, headings, patches, .. }) => {
             let (names, labels) = (legend_exclude(input, l, *frame, p)?, legend_labels(input, l, *frame, p)?);
@@ -514,7 +516,7 @@ pub(in crate::cmd::layout) fn element_selectors(kind: &ElementKind) -> Option<Va
         }
         ElementKind::Colorbar { frame, layer, .. } => json!({"frame":frame,"layer":layer}),
         ElementKind::Bivariate(key) => json!({"frame":key.frame,"layer":key.layer}),
-        ElementKind::Profile(p) => json!({"frame":p.frame,"layer":p.layer,"section":p.section}),
+        ElementKind::Profile(p) => json!({"frame":p.frame,"layer":p.layer,"section":p.section,"fills":p.fills}),
         ElementKind::NorthArrow { frame, .. } | ElementKind::ScaleBar { frame, .. } => json!({"frame":frame}),
         _ => return None,
     })
