@@ -788,7 +788,7 @@ impl Relay {
         let scope = shot.scope;
         let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.finish_deferred(shot.completion, |s| match shot_png {
-                Ok(png) => crate::mcp::snapshot_result_checked(s, &png, "screen", settled, &shot.args, None, &scope),
+                Ok(png) => crate::mcp::snapshot_result_checked(s, &png, "screen", settled, &shot.args, None, Default::default(), &scope),
                 Err(why) => crate::mcp::render_snapshot_checked(s, &shot.args, Some(&why), &scope),
             })?
         }))

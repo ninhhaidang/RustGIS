@@ -93,7 +93,9 @@ fn saved_swapped(s: &mut Session, saving: &Saving, scope: Scope, args: &Value, a
     });
     let owned = s.defer(scope.clone(), &call, permit).unwrap();
     saving.swap();
-    s.finish_deferred(owned, |s| mcp::snapshot_result_checked(s, PNG, "render", true, args, None, &scope)).unwrap().unwrap_err()
+    s.finish_deferred(owned, |s| mcp::snapshot_result_checked(s, PNG, "render", true, args, None, Default::default(), &scope))
+        .unwrap()
+        .unwrap_err()
 }
 
 /// A render that reads no files, its `save_path` the only file: a standalone server at Full

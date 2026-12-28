@@ -1986,6 +1986,32 @@ fn mcp_snapshot_draws_offscreen_and_saves_with_access() {
     assert!(tools::gate(&s, &plain).is_none());
 }
 
+/// An offscreen `snapshot` carries what its render said, and a render that says nothing adds
+/// nothing.
+#[test]
+fn mcp_snapshot_gives_what_the_render_said() {
+    use rustgis_engine::map::{LineStroke, symbology::Dash};
+    let mut s = sample();
+    s.view_size = (1000.0, 500.0);
+    let meta = |s: &mut Session| -> Value {
+        let r = rpc(&mcp::Server::default(), s, "tools/call", json!({"name": "snapshot", "arguments": {"max_width": 400}}));
+        serde_json::from_str(r["content"][1]["text"].as_str().unwrap()).unwrap()
+    };
+    let clean = meta(&mut s);
+    assert!(clean["notices"].is_null() && clean["losses"].is_null(), "{clean}");
+    // Dashes under a pixel a round are drawn solid, which the render says.
+    let id = s.map().layer_by_name("Rivers").unwrap().id;
+    let stroke = LineStroke { dash: Dash::new(&[0.2, 0.2]), ..Default::default() };
+    s.map_mut().layer_mut(id).unwrap().line_strokes = vec![stroke];
+    let said = meta(&mut s);
+    assert!(said["notices"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.contains("Rivers")))), "{said}");
+    assert_eq!(said["losses"], json!([]), "{said}");
+    // A credit the picture's credit line can't hold is a loss, given with its code.
+    s.map_mut().layer_mut(id).unwrap().credit = Some("x".repeat(rustgis_engine::map::MAX_CREDIT + 1));
+    let lost = meta(&mut s);
+    assert!(lost["losses"].as_array().is_some_and(|l| l.iter().any(|l| l["code"] == "dropped.copyright")), "{lost}");
+}
+
 /// Image adapters share map-render source reach and exact private routes with command exports.
 #[test]
 fn permission_render_adapters_require_and_bind_remote_tile_sources() {

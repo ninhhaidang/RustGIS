@@ -569,7 +569,7 @@ fn tool_list() -> Vec<Value> {
         .collect();
     out.push(json!({
         "name": "snapshot",
-        "description": "The map as a PNG image with JSON metadata (mode, size, lon/lat extent, centre, scale, projection, render_settled). mode \"screen\" is exactly what the user sees in the RustGIS window, after waiting up to wait_s for drawing and tiles to finish (desktop app relay only); \"render\" draws the same layers, view and styling offscreen at max_width, which works while the window is hidden; \"auto\" (default) captures the screen when the map is on it. save_path writes the PNG to a file and follows the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant).",
+        "description": "The map as a PNG image with JSON metadata (mode, size, lon/lat extent, centre, scale, projection, render_settled, and, when an offscreen render says what it drew otherwise, notices and losses). mode \"screen\" is exactly what the user sees in the RustGIS window, after waiting up to wait_s for drawing and tiles to finish (desktop app relay only); \"render\" draws the same layers, view and styling offscreen at max_width, which works while the window is hidden; \"auto\" (default) captures the screen when the map is on it. save_path writes the PNG to a file and follows the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -606,15 +606,17 @@ pub(crate) fn render_snapshot_checked(s: &mut Session, a: &Value, note: Option<&
     let shape = if vw >= 1.0 && vh >= 1.0 { vh / vw } else { 0.625 };
     let width = asked.min(tools::MAX_VIEW / shape.max(f64::MIN_POSITIVE)).max(64.0);
     let height = (width * shape).clamp(64.0, tools::MAX_VIEW);
-    let png = rustgis_engine::cmd::share::map_png(s, Some(width), Some(height), None)?;
+    let (png, notices, losses) = tools::saying(s, |s| rustgis_engine::cmd::share::map_png(s, Some(width), Some(height), None));
+    let png = png?;
     // Tiles still on their way are missing from it.
     let settled = rustgis_engine::render::rustgis_tiles::cache::in_flight() == 0;
-    snapshot_result_checked(s, &png, "render", settled, a, note, scope)
+    snapshot_result_checked(s, &png, "render", settled, a, note, (notices, losses), scope)
 }
 
 /// A `snapshot` result, formatted inside its already resumed initiating scope: the image, and the
 /// view it shows as JSON. `mode` is how it was made (`screen` or `render`) and `settled` whether
-/// drawing had finished. Saves the PNG to `save_path` when the arguments name one, checking the
+/// drawing had finished. `said` is what the render said, its notices and losses ([`tools::saying`]):
+/// what the picture was drawn without, or otherwise than its layers ask. Saves the PNG to `save_path` when the arguments name one, checking the
 /// scope still allows writing files at that moment.
 pub(crate) fn snapshot_result_checked(
     s: &mut Session,
@@ -623,6 +625,7 @@ pub(crate) fn snapshot_result_checked(
     settled: bool,
     a: &Value,
     note: Option<&str>,
+    (notices, losses): (Vec<String>, Vec<Value>),
     scope: &Scope,
 ) -> Result<Value, String> {
     use base64::Engine;
@@ -640,7 +643,7 @@ pub(crate) fn snapshot_result_checked(
     // The PNG's own size, from its header.
     let dim = |at: usize| png.get(at..at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes);
     let info = s.run("info.project", &json!({"includeFields":false}))?;
-    let meta = json!({
+    let mut meta = json!({
         "mode": mode,
         "width": dim(16),
         "height": dim(20),
@@ -652,6 +655,10 @@ pub(crate) fn snapshot_result_checked(
         "saved": saved,
         "note": note,
     });
+    if !notices.is_empty() || !losses.is_empty() {
+        meta["notices"] = json!(notices);
+        meta["losses"] = json!(losses);
+    }
     Ok(json!({
         "content": [
             {"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png"},

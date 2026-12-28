@@ -1092,6 +1092,15 @@ impl Said {
     }
 }
 
+/// What `draw` says while it runs: its notices, and those that report a loss as [`losses_since`]
+/// gives them.
+pub(crate) fn saying<T>(s: &mut Session, draw: impl FnOnce(&mut Session) -> T) -> (T, Vec<String>, Vec<Value>) {
+    let said = Said::now(s);
+    let drawn = draw(s);
+    let notices = said.notices(s).into_iter().map(public_text).collect();
+    (drawn, notices, losses_since(s, &said))
+}
+
 /// The notices since `said` that report a classified loss, as `{code, kind, text, action}`: the
 /// code is never translated or renamed, so it can be matched where the text can't. Losses whose
 /// notices the session no longer keeps (past its last 200) come as one entry per code with their
