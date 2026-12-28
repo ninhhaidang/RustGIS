@@ -275,6 +275,7 @@ pub const CAPABILITIES: &[&str] = &[
     KEYFRAME_TURN,
     "shaded-relief-z-scaling",
     EMPTY_GROUP_ORDER,
+    MAP_THEMES,
     TABLE_DEFINITION_QUERY,
     "shaded-relief-tones",
     "layout-picture-clip",
@@ -295,6 +296,8 @@ pub(crate) const KEYFRAME_TURN: &str = "keyframe-turn";
 /// #4065): an older reader would list it at the end of its level and save the project without
 /// the anchor.
 pub(crate) const EMPTY_GROUP_ORDER: &str = "empty-group-order";
+/// A map's themes (`Map::themes`, #4887): an older reader would save the map without them.
+pub(crate) const MAP_THEMES: &str = "map-themes";
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.
 pub(crate) const FIELD_CONFLICTS: &str = "field-conflicts";
@@ -2334,6 +2337,7 @@ impl Project {
             let tidy = m.tidy_groups();
             done.group_parents.add(tidy.parents, &m.name);
             done.group_anchors.add(tidy.anchors, &m.name);
+            done.themes(m.repair_themes(), &m.name);
             // A projection this version can't use (a hand edit, or a newer file) falls back to
             // Web Mercator rather than being named while another is drawn.
             if let rustgis_map::Projection::Custom(code) = &m.projection
@@ -2397,7 +2401,8 @@ impl Project {
             // so they don't count toward the tile layers kept. As the project opens only: a tile
             // layer added this session stays one until the project is opened again.
             if opened {
-                crate::cmd::tiles::cog_tiles_to_rasters(m, |text| notices.push((ReadPart::Maps, text.into())));
+                let dropped = crate::cmd::tiles::cog_tiles_to_rasters(m, |text| notices.push((ReadPart::Maps, text.into())));
+                done.theme_entries_removed.add(dropped, &m.name);
                 // A raster layer whose path is a plain web address, from no saved connection, is
                 // read in place, the one way such a path is read (a login or S3 wrapper is
                 // downloaded whole, as is a connection's address, plain here until its login is
@@ -2527,6 +2532,7 @@ impl Project {
                 let tidy = area.data.tidy_groups();
                 done.group_parents.add(tidy.parents, &area.data.name);
                 done.group_anchors.add(tidy.anchors, &area.data.name);
+                done.themes(area.data.repair_themes(), &area.data.name);
             }
         }
         self.unread_rasters.absorb(unread_rasters);
@@ -4148,6 +4154,11 @@ struct Repaired {
     water_shore: Tally,
     /// A map whose projection was lost has bookmarks, which stay in that projection's units.
     bookmarks_kept: bool,
+    themes_removed: Tally,
+    theme_entries_removed: Tally,
+    theme_tile_entries_removed: Tally,
+    themes_renamed: Tally,
+    theme_tile_names_cut: Tally,
     tile_addresses: Tally,
     tile_entries: Tally,
     tile_styles: Tally,
@@ -4159,6 +4170,15 @@ struct Repaired {
 }
 
 impl Repaired {
+    /// What a map's themes lost or had renamed to be read.
+    fn themes(&mut self, done: rustgis_map::themes::ThemeRepairs, map: &str) {
+        self.themes_removed.add(done.themes_removed, map);
+        self.theme_entries_removed.add(done.entries_removed, map);
+        self.theme_tile_entries_removed.add(done.tile_entries_removed, map);
+        self.themes_renamed.add(done.renamed, map);
+        self.theme_tile_names_cut.add(done.tile_names_cut, map);
+    }
+
     /// Groups successful tile repairs by kind without keeping any saved addresses.
     fn tile(&mut self, repairs: rustgis_map::tiles::TileRepairs, name: &str) {
         self.tile_addresses.add(repairs.addresses, name);
@@ -4327,6 +4347,34 @@ impl Repaired {
             let full = NoticeText::format("{name}: {message}", [("name", name.clone().into()), ("message", text)]);
             notices.push((ReadPart::Maps, ReadNotice::loss(LossCode::DroppedReference, full)));
         }
+        for (t, code, key) in [
+            (&self.themes_removed, LossCode::DroppedOverLimit, "{n} map theme(s) past the 200 a map keeps removed {when} (in {places})"),
+            (
+                &self.theme_entries_removed,
+                LossCode::DroppedOverLimit,
+                "{n} map theme record(s) past the 10000 a theme keeps of each kind removed {when} (in {places})",
+            ),
+            (
+                &self.theme_tile_entries_removed,
+                LossCode::DroppedOverLimit,
+                "{n} web tile layer record(s) past the 32 a map theme keeps removed {when} (in {places})",
+            ),
+            (
+                &self.themes_renamed,
+                LossCode::ChangedRepaired,
+                "{n} map theme name(s) cut to 120 characters, filled in or numbered {when} (in {places})",
+            ),
+            (
+                &self.theme_tile_names_cut,
+                LossCode::ChangedTruncated,
+                "{n} web tile layer name(s) in map themes cut to 120 characters {when} (in {places})",
+            ),
+        ] {
+            if t.count > 0 {
+                let full = NoticeText::format("{name}: {message}", [("name", name.clone().into()), ("message", message(key, t, vec![]))]);
+                notices.push((ReadPart::Maps, ReadNotice::loss(code, full)));
+            }
+        }
         let t = &self.tile_settings;
         if t.count > 0 {
             let text = message("{n} tile coverage or numeric setting(s) removed or brought into range {when} ({places})", t, vec![]);
@@ -4335,6 +4383,18 @@ impl Repaired {
         }
         notices
     }
+}
+
+/// Read notices with loss codes for map theme repairs made while importing a standalone map file.
+pub(crate) fn theme_repair_notices(
+    project_name: &str,
+    map_name: &str,
+    when: &'static str,
+    repairs: rustgis_map::themes::ThemeRepairs,
+) -> Vec<ReadNotice> {
+    let mut done = Repaired::default();
+    done.themes(repairs, map_name);
+    done.notices(project_name, when).into_iter().map(|(_, n)| n).collect()
 }
 
 /// The raster layers of `maps` whose shared embedded file the read couldn't find

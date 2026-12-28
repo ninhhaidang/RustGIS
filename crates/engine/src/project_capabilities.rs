@@ -985,6 +985,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::FILL_LEVELS, command_sets_fill_levels),
     (super::LINE_ARROWS, command_draws_arrows),
     ("layer-glow", command_casts_glow),
+    (super::MAP_THEMES, command_uses_themes),
     ("layer-tone", command_sets_tone),
     ("layer-tone-mask", command_masks_tone),
     ("tile-resampling", command_resamples_tiles),
@@ -1459,6 +1460,15 @@ fn command_casts_glow(id: &str, params: &Value) -> bool {
     match id {
         "layer.glow" => true,
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_casts_glow)),
+        _ => false,
+    }
+}
+
+/// A saved step that records, applies or edits a map theme: an older reader has no such command.
+fn command_uses_themes(id: &str, params: &Value) -> bool {
+    match id {
+        "map.theme.add" | "map.theme.apply" | "map.theme.update" | "map.theme.rename" | "map.theme.remove" | "map.themes" => true,
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_themes)),
         _ => false,
     }
 }
@@ -4476,7 +4486,10 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut keyframe_turn = false;
     let mut undef_kept = false;
     let mut empty_group_order = false;
+    let mut themes = false;
     for map in maps {
+        // Map themes (#4887), which an older reader would save the map without.
+        themes |= !map.themes.is_empty();
         // A keyframe keeping a bearing or pitch (#4497), 0 included: an older reader would play
         // and export it at the camera's own and save it without, so it would follow the camera.
         keyframe_turn |= map.animation.iter().any(rustgis_map::view::Keyframe::keeps_turn);
@@ -4682,6 +4695,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (undef_kept, "grads-undef-kept"),
         (keyframe_turn, super::KEYFRAME_TURN),
         (empty_group_order, super::EMPTY_GROUP_ORDER),
+        (themes, super::MAP_THEMES),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -6846,6 +6860,8 @@ mod tests {
             (&["layer-shadow"], "layer.shadow", json!({"off": true})),
             (&["layer-glow"], "layer.glow", json!({"spread": 2})),
             (&["layer-glow"], "layer.glow", json!({"off": true})),
+            (&[crate::project::MAP_THEMES], "map.theme.add", json!({"name": "Day"})),
+            (&[crate::project::MAP_THEMES], "map.theme.apply", json!({"name": "Day"})),
             (&["layer-tone"], "layer.tone", json!({"saturation": -100})),
             (&["layer-tone"], "layer.tone", json!({"reset": true})),
             (&["layer-tone", "layer-tone-mask"], "layer.tone", json!({"saturation": -100, "mask": {"layer": "Area"}})),

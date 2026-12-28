@@ -888,6 +888,19 @@ fn raster_of(values: Vec<f32>, data_type: &str) -> (Map, u32) {
 }
 
 #[test]
+fn map_themes_are_said_to_be_unpublished() {
+    let (mut m, _) = with_raster();
+    let said = |m: &Map| {
+        let plan = map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
+        plan.loss.iter().any(|l| l.path == "settings" && l.detail.contains("map themes"))
+    };
+    assert!(!said(&m));
+    let theme = m.record_theme("All".into()).unwrap();
+    m.themes.push(theme);
+    assert!(said(&m));
+}
+
+#[test]
 fn a_raster_layer_is_uploaded_with_its_colormap_and_stretch() {
     use rustgis_map::{RasterRenderer, Stretch};
     let (mut m, id) = with_raster();

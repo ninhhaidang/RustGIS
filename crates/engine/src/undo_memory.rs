@@ -352,6 +352,16 @@ fn shallow_buffer_bytes(project: &Project) -> usize {
         add(vec_bytes(&map.groups));
         add(vec_bytes(&map.tiles));
         add(vec_bytes(&map.bookmarks));
+        add(vec_bytes(&map.themes));
+        for theme in &map.themes {
+            add(block(theme.name.capacity()));
+            add(vec_bytes(&theme.layers));
+            add(vec_bytes(&theme.groups));
+            add(vec_bytes(&theme.tiles));
+            for tile in &theme.tiles {
+                add(block(tile.name.capacity()));
+            }
+        }
         add(vec_bytes(&map.animation));
         add(vec_bytes(&map.editing.relationships));
         add(vec_bytes(&map.editing.topology));

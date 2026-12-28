@@ -149,6 +149,8 @@ mod label_report;
 mod label_shrink;
 mod label_stack;
 mod line_arrows;
+#[path = "tests/map_themes.rs"]
+mod map_themes;
 mod merged_features;
 #[path = "tests/point_clusters.rs"]
 mod point_clusters;

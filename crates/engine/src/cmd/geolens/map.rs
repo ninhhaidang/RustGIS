@@ -242,6 +242,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
         (m.swipe.is_some(), "the swipe comparison"),
         (m.time.is_some(), "the time slider"),
         (!m.animation.is_empty(), "the animation"),
+        (!m.themes.is_empty(), "map themes"),
         (m.view.terrain.is_some(), "3D terrain"),
         (m.label_display.paused, "labels switched off for the whole map (GeoLens draws them)"),
         (

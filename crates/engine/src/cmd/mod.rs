@@ -87,6 +87,7 @@ pub mod surface;
 pub mod symbology_copy;
 pub mod table_stats;
 pub(crate) mod terrain_blocks;
+mod themes;
 pub mod tile_export;
 pub mod tiles;
 pub mod time;
@@ -113,6 +114,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(qgis::commands());
     v.extend(geolibre::commands());
     v.extend(navigate::commands());
+    v.extend(themes::commands());
     v.extend(geocode::commands());
     v.extend(directions::commands());
     v.extend(search::commands());

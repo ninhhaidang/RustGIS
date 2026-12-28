@@ -2730,6 +2730,7 @@ stay linked to their sources. A mobile map package keeps visible layers and the 
 that terrain, block diagrams, labels and masks depend on. Those layers stay hidden, but their
 data may be included in the package. Where a block needs a unique layer name, the package keeps matching
 layers together so a duplicate name stays ambiguous.
+[Map themes](maps.md#map-themes) are left out of a mobile map package, with a notice.
 
 For phones and tablets the package simplifies geometry. It reports what simplifying changes
 or leaves alone (a latitude past a pole taken as the pole, a one-vertex line part left out,
