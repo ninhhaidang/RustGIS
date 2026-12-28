@@ -93,7 +93,10 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
         lines.push(r);
     }
     // Of the lines alone: a feature left out doesn't change how their values compare.
-    let zone = fi.and_then(|fi| ds.mixed_zone(fi, lines.iter().copied()));
+    let zone = match fi {
+        Some(fi) => crate::stats::checked_mixed_zone(ds, fi, lines.iter().copied(), |_| true)?,
+        None => None,
+    };
     for r in lines {
         crate::control::check()?;
         let value = fi.map_or(rustgis_data::ValueRef::Null, |fi| ds.value(r, fi));

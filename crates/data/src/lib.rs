@@ -3194,7 +3194,7 @@ impl Dataset {
     /// [`zone_of`](Self::zone_of), where `rows` hold date-times both with a zone of their own and
     /// without: only then are statistics by moment ([`ValueRef::moment_key`]) and not by the clock
     /// times as written. Reads no row of a field without a zone, and otherwise stops at the first
-    /// of each kind: one flat look at a column, so it doesn't check Cancel.
+    /// of each kind. It doesn't check Cancel: a caller with many rows ends `rows` once cancelled.
     /// `rows` are those the statistics take: another's zone mustn't change how theirs compare.
     pub fn mixed_zone(&self, field: usize, rows: impl IntoIterator<Item = usize>) -> Option<Zone> {
         let zone = self.zone_of(field)?;

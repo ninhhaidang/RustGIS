@@ -24,6 +24,8 @@
 //! - `web-pwa <dir>`: writes the web app's service worker into a `trunk build` output directory
 //!   (`dist/web`) from the template `apps/rustgis-web/sw.js`, listing the built files to cache.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 mod attribution;
 mod changed;
 mod memory;

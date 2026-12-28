@@ -223,13 +223,19 @@ pub(crate) fn key_part<'a>(v: impl Into<ValueRef<'a>>, zone: Option<Zone>) -> Ke
     }
 }
 
-/// [`Dataset::mixed_zone`], checking Cancel every 4096 rows so a homogeneously zoned or unzoned
-/// column with a configured field time zone still stops promptly.
-fn checked_mixed_zone(ds: &Dataset, field: usize, rows: &[usize]) -> Result<Option<Zone>, String> {
+/// [`Dataset::mixed_zone`] of the `rows` that `keep` takes, checking Cancel every 4096 rows, kept
+/// or not, so a homogeneously zoned or unzoned column with a configured field time zone still stops
+/// promptly.
+pub(crate) fn checked_mixed_zone(
+    ds: &Dataset,
+    field: usize,
+    rows: impl IntoIterator<Item = usize>,
+    keep: impl Fn(&usize) -> bool,
+) -> Result<Option<Zone>, String> {
     let mut cancelled = false;
     let zone = ds.mixed_zone(
         field,
-        rows.iter()
+        rows.into_iter()
             .enumerate()
             .take_while(|&(i, _)| {
                 if i % 4096 == 0 && crate::control::check().is_err() {
@@ -238,7 +244,8 @@ fn checked_mixed_zone(ds: &Dataset, field: usize, rows: &[usize]) -> Result<Opti
                 }
                 true
             })
-            .map(|(_, &r)| r),
+            .map(|(_, r)| r)
+            .filter(keep),
     );
     if cancelled {
         return Err(crate::control::Cancelled.into());
@@ -254,7 +261,7 @@ pub(crate) fn group_rows(ds: &Dataset, rows: &[usize], keys: &[usize]) -> Result
     let mut groups: Vec<Group> = Vec::new();
     let mut zones: Vec<Option<Zone>> = Vec::with_capacity(keys.len());
     for &k in keys {
-        zones.push(checked_mixed_zone(ds, k, rows)?);
+        zones.push(checked_mixed_zone(ds, k, rows.iter().copied(), |_| true)?);
     }
     for (n, &r) in rows.iter().enumerate() {
         if n % 4096 == 0 {
@@ -506,7 +513,7 @@ pub(crate) fn checked_column(ds: &Dataset, rows: &[usize], field: usize, as_numb
         // Only when every value is a date, so the two lists line up.
         if dates.len() == column_len(&column) {
             column.dates = dates;
-            column.zone = checked_mixed_zone(ds, field, rows)?;
+            column.zone = checked_mixed_zone(ds, field, rows.iter().copied(), |_| true)?;
         }
         crate::control::check()?;
         Ok(column)
@@ -1047,6 +1054,13 @@ mod tests {
             assert!(checked_column(&ds, &rows, 0, false).is_err());
         }
         assert_eq!(cancelled.looked(), 5);
+        // Rows that aren't kept (Dissolve's lines and points) are read too.
+        let cancelled = crate::control::Control::cancelled_at_look(2);
+        {
+            let _installed = crate::control::install(Some(cancelled.clone()));
+            assert!(super::checked_mixed_zone(&ds, 0, rows.iter().copied(), |_| false).is_err());
+        }
+        assert_eq!(cancelled.looked(), 2);
     }
 
     #[test]

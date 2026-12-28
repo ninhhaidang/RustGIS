@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 serde_json.workspace = true
 # The map package `cargo xtask memory` writes and opens (#5088).

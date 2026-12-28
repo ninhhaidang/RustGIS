@@ -5334,7 +5334,10 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut not_polygons = 0usize;
     let input_rows = each_once(rows(inp, p, "input", ds));
     let dissolved = |r: &usize| ds.features.geometry(*r).is_some_and(|g| has_polygon(&g));
-    let zone = fi.and_then(|fi| ds.mixed_zone(fi, input_rows.iter().copied().filter(dissolved)));
+    let zone = match fi {
+        Some(fi) => crate::stats::checked_mixed_zone(ds, fi, input_rows.iter().copied(), dissolved)?,
+        None => None,
+    };
     crate::control::begin(input_rows.len());
     for (done, r) in input_rows.into_iter().enumerate() {
         crate::control::check()?;

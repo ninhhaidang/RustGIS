@@ -1194,12 +1194,24 @@ fn print_dir() -> Result<std::path::PathBuf, String> {
 
 #[cfg(target_arch = "wasm32")]
 fn print_dir() -> Result<std::path::PathBuf, String> {
-    Err("printing needs the desktop app".into())
+    Err(tl!("printing needs the desktop app").into())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files [`open_with_system`] was asked to open on this thread: a test opens no program.
+    pub(crate) static OPENED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn open_with_system(path: &std::path::Path) -> Result<(), String> {
+    OPENED.with(|opened| opened.borrow_mut().push(path.to_path_buf()));
+    Ok(())
 }
 
 /// Opens a file with the system's default application (native only).
-#[cfg(not(target_arch = "wasm32"))]
-fn open_with_system(path: &std::path::Path) -> Result<(), String> {
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+pub(crate) fn open_with_system(path: &std::path::Path) -> Result<(), String> {
     let program = if cfg!(target_os = "windows") {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -1210,9 +1222,9 @@ fn open_with_system(path: &std::path::Path) -> Result<(), String> {
     std::process::Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("could not open {}: {e}", path.display()))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(test)))]
 fn open_with_system(_: &std::path::Path) -> Result<(), String> {
-    Err("printing needs the desktop app".into())
+    Err(tl!("printing needs the desktop app").into())
 }
 
 /// A map or feature service Add From Service connects to: its capabilities arrive in the
@@ -3790,29 +3802,6 @@ impl RustGisApp {
         let r = self.run("graphics.add", p);
         if r.is_ok() && !self.session.keep_tool {
             self.session.tool = rustgis_engine::Tool::Explore;
-        }
-        r
-    }
-
-    /// A layout as PDF or PNG bytes, guarded like `Session::run`; a PDF georeferenced as Publish ›
-    /// Export › Georeference PDF says.
-    fn layout_bytes(&mut self, li: usize, pdf: bool, dpi: f64) -> Result<Vec<u8>, String> {
-        let georeference = self.ui.pdf_georeference;
-        let session = &mut self.session;
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rustgis_engine::cmd::layout::layout_bytes_with(
-                session,
-                li,
-                pdf,
-                dpi,
-                true,
-                georeference,
-                rustgis_engine::render::pdf::Options::default(),
-            )
-        }))
-        .unwrap_or_else(|payload| Err(crate::bug("the layout export", payload.as_ref())));
-        if let Err(e) = &r {
-            self.session.notify(e.clone(), true);
         }
         r
     }
@@ -8118,14 +8107,10 @@ impl RustGisApp {
                     let file = format!("{name}.{}", format.unwrap_or("pdf"));
                     return self.run_offering("layout.export", &file, params, None);
                 } else if print {
-                    // Printing goes through the system's PDF viewer, which owns the printers.
-                    let bytes = self.layout_bytes(li, true, 300.0)?;
-                    let safe: String =
-                        name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
-                    let path = print_dir()?.join(format!("{safe}.pdf"));
-                    rustgis_engine::data::io::write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
-                    open_with_system(&path)?;
-                    self.session.notify(i18n::fmt("Opened {name} for printing", &[("name", &path.display().to_string())]), false);
+                    #[cfg(target_arch = "wasm32")]
+                    return Err(tl!("printing needs the desktop app").into());
+                    #[cfg(not(target_arch = "wasm32"))]
+                    return exportjob::print_layout(self, li, &name);
                 } else {
                     let (exts, kinds): (&[&str], _) = match format {
                         Some("png") => (&["png"], tl!("PNG")),
@@ -8447,7 +8432,17 @@ impl RustGisApp {
                     self.session.notify(tl!("Copied the layout to the clipboard"), false);
                 }
             }
+            // Drawn on the window's thread, as no export writes this PDF: `share.exportMap` gives an
+            // image, and this one keeps the map as vectors.
             "ui.printMap" => {
+                // Before an earlier print's folder, which may still be written, is removed.
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.services.download.is_none()
+                    && let Err(e) = exportjob::idle(self)
+                {
+                    self.session.notify(e.clone(), true);
+                    return Err(e);
+                }
                 let session = &mut self.session;
                 let pdf = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rustgis_engine::cmd::share::map_pdf(session, 300.0)))
                     .unwrap_or_else(|payload| Err(crate::bug("printing", payload.as_ref())))
