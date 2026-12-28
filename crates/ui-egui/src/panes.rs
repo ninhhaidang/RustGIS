@@ -10261,8 +10261,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             sun_color,
             shadow_color,
             adapt,
-            // Set by the command (#4000); the panel has no row for it yet, and its edits leave it as it is.
-            z_adjust: _,
+            z_adjust,
             tones,
             rock_hachures: _,
         } => {
@@ -10439,6 +10438,25 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             {
                 relief_edit(app, l.id, |p| p["balanced"] = json!(on));
             }
+            let mut scaled = z_adjust.is_some();
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut scaled, tl!("Adjust Z factor to the scale"))
+                    .on_hover_text(tl!(
+                        "The Z factor grows as the map zooms out, so the relief doesn't flatten. Turning it off forgets a power and pixel factor set by a command"
+                    ))
+                    .changed()
+                {
+                    relief_edit(app, l.id, |p| p["zScaling"] = json!(if scaled { "adjusted" } else { "none" }));
+                }
+                let m = app.session.map();
+                let (width, height) = app.session.view_size;
+                let view = rustgis_engine::render::View { width, height, pixels_per_point: 1.0, camera: m.camera, sky: false };
+                if let Some(z) = m.layer(l.id).and_then(|l| rustgis_engine::render::relief_z_factor(m, l, &view)) {
+                    let text = crate::i18n::fmt("× {z} at this scale", &[("z", &format!("{z:.2}"))]);
+                    ui.label(egui::RichText::new(text).size(11.5).color(t.text_dim));
+                }
+            });
             rock_on_slopes(app, ui, l.id, *rock);
             coloured_light(app, ui, l.id, (*sun_color, *shadow_color));
             relief_tones_row(app, ui, l.id, *tones);
@@ -16522,6 +16540,67 @@ pub(crate) mod tests {
         let top = |h: &egui_kittest::Harness<'_, RustGisApp>, label: &str| h.get_by_role_and_label(Role::SpinButton, label).rect().min.y;
         let (detail, size, generalise) = (top(&h, "Flat-area detail"), top(&h, "Flat-area size"), top(&h, "Generalise"));
         assert!(detail < size && size < generalise, "{detail} {size} {generalise}");
+    }
+
+    /// The check box adjusts the Z factor to the scale and back, and the factor of the view shows
+    /// beside it, more the further out (#5183).
+    #[test]
+    fn the_relief_pane_adjusts_the_z_factor_to_the_scale() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let mut app = RustGisApp::with_sample();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let r = Raster::new("dem", 2, 2, vec![vec![0.0, 1.0, 2.0, 3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let id = app.session.map_mut().add_raster("dem", rustgis_engine::map::RasterLayer::from_path(r, "dem.tif"));
+        app.session.active_layer = Some(id);
+        app.run("raster.symbology", json!({"layer": id, "type": "shadedRelief", "zFactor": 2})).unwrap();
+        app.session.map_mut().camera.center = rustgis_engine::data::Coord::new(0.0, 0.0);
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 1400.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let layer = app.session.map().layer(id).unwrap().clone();
+                egui::ScrollArea::vertical().show(ui, |ui| raster_symbology(app, ui, &layer, &Tokens::light()));
+            },
+            app,
+        );
+        h.run_steps(3);
+        let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| -> Option<f64> {
+            let at = h.query_by_label_contains("at this scale")?;
+            at.accesskit_node()
+                .value()
+                .or_else(|| at.accesskit_node().label())?
+                .trim_start_matches('×')
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        };
+        assert_eq!(shown(&h), None);
+        h.get_by_label("Adjust Z factor to the scale").click();
+        h.run_steps(3);
+        let mut z = Vec::new();
+        for res in [100_000.0, 200_000.0] {
+            h.state_mut().session.map_mut().camera.res = res;
+            h.run_steps(2);
+            z.push(shown(&h).expect("the factor of the view"));
+        }
+        assert!(z[0] > 2.0 && z[1] > z[0], "{z:?}");
+        // A tilted view is lit as its flat one is.
+        h.state_mut().session.map_mut().camera.pitch = 50.0;
+        h.run_steps(2);
+        assert_eq!(shown(&h), z.last().copied());
+        h.get_by_label("Adjust Z factor to the scale").click();
+        h.run_steps(3);
+        assert_eq!(shown(&h), None);
+        assert!(
+            h.state_mut().run("raster.symbology", json!({"layer": id, "type": "shadedRelief", "zPower": 1})).is_err(),
+            "a power is refused once it is off"
+        );
     }
 
     /// A value applied in the same frame as a Shaded Relief check box is clicked (a typed value

@@ -1218,6 +1218,16 @@ fn cell_ground_m_at(r: &Raster, lonlat: Option<Coord>) -> f64 {
     if m.is_finite() && m > 0.0 { m } else { 0.0 }
 }
 
+/// The Z factor a Shaded Relief adjusted to the scale (#4000) is lit with in `view`; `None` for
+/// any other style.
+pub(crate) fn adjusted_z(r: &Raster, style: &RasterStyle, view: &View, place: Place) -> Option<f64> {
+    let RasterRenderer::ShadedRelief { z_factor, z_adjust: Some(adjust), .. } = style.renderer else { return None };
+    // `pixel_ground_m` uses the direct operation only when the view's centre has no
+    // longitude/latitude; skip building it on ordinary views.
+    let direct = screen_to_lonlat(view, place, view.width * 0.5, view.height * 0.5).is_none().then(|| direct_of(r, place)).flatten();
+    Some(adjust.z_factor(z_factor, pixel_ground_m(r, view, place, direct.as_ref()).unwrap_or(0.0)))
+}
+
 /// Returns the larger of the horizontal and vertical ground steps (in metres) covered by one
 /// logical pixel at the view's centre, floored at one ground cell of `r` (#4000).
 ///
@@ -2617,7 +2627,7 @@ fn renderer_alpha(r: &Raster, renderer: &RasterRenderer) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform};
     use rustgis_geom::lonlat_to_merc;
     use rustgis_map::Camera;
@@ -3454,7 +3464,7 @@ mod tests {
     }
 
     /// A Shaded Relief without a ramp or rock, lit from `azimuth` and `altitude`.
-    fn grey_relief(azimuth: f64, altitude: f64, z_factor: f64, shadow: f64, sky: f64) -> RasterRenderer {
+    pub(crate) fn grey_relief(azimuth: f64, altitude: f64, z_factor: f64, shadow: f64, sky: f64) -> RasterRenderer {
         RasterRenderer::ShadedRelief {
             band: 0,
             ramp: None,

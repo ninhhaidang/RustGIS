@@ -15141,6 +15141,31 @@ pub fn render_png_within(map: &mut Map, view: &View, limit: &Limit) -> Result<Ve
     revisions.finish(map, None, Some(png), "could not encode the image")
 }
 
+/// The Z factor `layer`'s Shaded Relief is lit with in `view`, where it is adjusted to the scale
+/// (`raster.symbology`'s `"zScaling"`): `None` for any other layer or when scale adjustment is off.
+pub fn relief_z_factor(map: &Map, layer: &rustgis_map::Layer, view: &View) -> Option<f64> {
+    let rl = layer.raster.as_ref()?;
+    let (flat, key) = (map.flat(), map.projection.code());
+    let mut camera = view.camera;
+    camera.bearing = rustgis_map::camera::normalize_bearing(camera.bearing);
+    camera.pitch = rustgis_map::camera::normalize_pitch(camera.pitch);
+    // Match `render_pass`: the globe tilts and turns itself, a tilted flat map is lit at the
+    // scale of the view before the tilt (`raster::ScaleView`), and an unpitched turned flat map
+    // is drawn from `turned_north`.
+    let view = if map.projection.is_globe() {
+        View { camera, ..*view }
+    } else if camera.pitch != 0.0 {
+        View { camera: Camera { pitch: 0.0, ..camera }, ..*view }
+    } else if camera.bearing != 0.0 {
+        turned_north(&View { camera, ..*view })
+    } else {
+        View { camera, ..*view }
+    };
+    let globe = map.projection.is_globe().then(|| Globe::new(&view.camera, view.width, view.height));
+    let place = globe.as_ref().map_or(raster::Place::Flat(&flat, &key), raster::Place::Globe);
+    raster::adjusted_z(rl.drawing_grid()?, &rl.style, &view, place)
+}
+
 /// The picture [`render_png`] encodes, for a caller that puts its pixels elsewhere. Refuses an
 /// archive changed during rendering.
 pub fn render_pixmap(map: &mut Map, view: &View) -> Result<Pixmap, String> {
@@ -20205,6 +20230,52 @@ mod tests {
         let notes = approximations::take();
         assert!(notes.iter().any(|n| n.loss == Some(LossCode::DroppedRockHachures) && n.text.contains("read in place")), "{notes:?}");
         rustgis_tiles::cog::forget_local_file(address);
+    }
+
+    /// [`relief_z_factor`] is the number the map is lit with: the relief drawn with it as a plain Z
+    /// factor is the one drawn adjusted, on flat, turned, tilted and globe views (#5183).
+    #[test]
+    fn the_z_factor_told_for_a_view_is_the_one_its_relief_is_lit_with() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use rustgis_map::Projection;
+        use rustgis_map::raster::{RasterRenderer, ZAdjust};
+        let gt = GeoTransform { origin_x: -40.0, origin_y: 40.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let z = (0..160 * 160).map(|i| ((i % 160) as f32 * 0.3).sin() * 9000.0 + ((i / 160) as f32 * 0.2).cos() * 9000.0).collect();
+        let dem = Raster::new("dem", 160, 160, vec![z], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let cases = [
+            (Projection::WebMercator, 0.0, 0.0),
+            (Projection::WebMercator, 55.0, 0.0),
+            (Projection::Custom("robinson".into()), 0.0, 45.0),
+            (Projection::Custom("robinson".into()), 55.0, 45.0),
+            (Projection::Globe, 0.0, 0.0),
+            (Projection::Globe, 55.0, 45.0),
+        ];
+        for (projection, pitch, bearing) in cases {
+            let mut m = Map::new("relief");
+            m.projection = projection.clone();
+            let id = m.add_raster("dem", rustgis_map::RasterLayer::from_path(dem.clone(), "dem.tif"));
+            let camera = Camera { center: Coord::new(0.0, 0.0), res: 90_000.0, bearing, pitch };
+            let view = View { width: 200.0, height: 160.0, pixels_per_point: 1.0, camera, sky: false };
+            let mut lit = |factor: f64, adjust: Option<ZAdjust>| {
+                let style = &mut m.layer_mut(id).unwrap().raster.as_mut().unwrap().style;
+                style.renderer = raster::tests::grey_relief(315.0, 45.0, factor, 0.0, 0.0);
+                if let RasterRenderer::ShadedRelief { z_adjust, .. } = &mut style.renderer {
+                    *z_adjust = adjust;
+                }
+                let told = relief_z_factor(&m, m.layer(id).unwrap(), &view);
+                (render_pixmap(&mut m, &view).unwrap(), told)
+            };
+            let (adjusted, told) = lit(1.0, Some(ZAdjust::DEFAULT));
+            let told = told.unwrap();
+            assert!(told > 2.0, "{projection:?} {pitch} {bearing}: {told}");
+            let (plain, none) = lit(told, None);
+            assert_eq!(none, None);
+            assert!(
+                adjusted.data() == plain.data(),
+                "{projection:?}, pitch {pitch}, bearing {bearing}: lit with another Z factor than {told}"
+            );
+            assert!(lit(told * 1.2, None).0.data() != plain.data(), "the pictures tell Z factors apart");
+        }
     }
 
     /// A frame whose view exceeds the seed cap widens the spacing and emits
