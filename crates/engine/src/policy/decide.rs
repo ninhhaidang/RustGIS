@@ -17,14 +17,28 @@ pub(super) enum Decision {
 pub(super) struct DecisionContext {
     #[cfg(not(target_arch = "wasm32"))]
     protected_roots: std::cell::OnceCell<Option<Vec<std::path::PathBuf>>>,
-    /// The files each node [`Self::held`] checked, and whether none was in, or linked into, a
-    /// protected root, whether or not it could list them all ([`open_guard`]).
+    /// The files each node [`Self::held`] checked, and what it found of the one the call names
+    /// ([`open_guard`]).
     #[cfg(not(target_arch = "wasm32"))]
-    seen: std::cell::RefCell<Vec<(Vec<std::path::PathBuf>, bool)>>,
+    seen: std::cell::RefCell<Vec<(Vec<std::path::PathBuf>, Named)>>,
     /// The files Project folder access let through because they stay in this folder
     /// ([`super::folder::stays_inside`]): their guard keeps them there as they are opened.
     #[cfg(not(target_arch = "wasm32"))]
     inside: std::cell::RefCell<Vec<(Vec<std::path::PathBuf>, std::path::PathBuf)>>,
+}
+
+/// What a check of a node's files found, for the guard they are opened under.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq)]
+enum Named {
+    /// The file the call names isn't in, or linked into, a protected root, whether or not all the
+    /// others could be listed.
+    Outside,
+    /// It is in one, or can't be resolved: only the user's approval runs it, for that file. One
+    /// that couldn't be resolved is then refused as it is opened.
+    InRoot,
+    /// The roots aren't known, or the call names no one file.
+    Unknown,
 }
 
 impl DecisionContext {
@@ -35,11 +49,14 @@ impl DecisionContext {
             let held = super::protected_files::held_place(_node, &self.protected_roots);
             // A file found with the one the call names (a Shapefile's part, the style beside it)
             // in a protected root keeps the guard, which refuses it as it is opened. When the
-            // named file is itself in one (or can't be resolved), it decides alone, as when its
-            // parts weren't listed: only the user's approval runs it, with no guard, as before.
-            let passed =
-                matches!(held, Held::No | Held::Unlisted(_) | Held::Protected { with: true, .. } | Held::Unresolved { with: true, .. });
-            self.seen.borrow_mut().push((super::protected_files::bound(_node), passed));
+            // named file is itself in one (or can't be resolved), it decides alone: only the user's
+            // approval runs it, and the guard lets through that file and its own parts (#5119).
+            let named = match held {
+                Held::No | Held::Unlisted(_) | Held::Protected { with: true, .. } | Held::Unresolved { with: true, .. } => Named::Outside,
+                Held::Protected { with: false, .. } | Held::Unresolved { with: false, .. } if _node.file_given.is_some() => Named::InRoot,
+                Held::Protected { .. } | Held::Unresolved { .. } | Held::UnknownRoots => Named::Unknown,
+            };
+            self.seen.borrow_mut().push((super::protected_files::bound(_node), named));
             held
         }
         #[cfg(target_arch = "wasm32")]
@@ -60,11 +77,12 @@ impl DecisionContext {
 /// list). Taken from that decision,
 /// not a second look, so a file swapped after it is still guarded. A step the user approved while
 /// that was so keeps the guard its review fixed (`approved`, [`Node::guard_opens`]), with the
-/// roots as they are now when they can be listed. `None` when the decision didn't check them, or
-/// found the file the call names in a root (which only the user's approval runs, files found with
-/// it included) or couldn't resolve it. Found only with that file, a file in a root keeps the
-/// guard, so an approved run refuses it as it opens it. Files Project folder access let through
-/// are also kept to its folder ([`rustgis_data::open_guard::Guard::inside`]).
+/// roots as they are now when they can be listed. `None` when the decision didn't check them. The
+/// file the call names, found in a root or not resolved, runs only by the user's approval, which
+/// covers it where it led then, and its own parts
+/// ([`rustgis_data::open_guard::Guard::approving`]); any other file in a root is refused as an
+/// approved run opens it. Files Project folder access let through are also kept to its folder
+/// ([`rustgis_data::open_guard::Guard::inside`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn open_guard(
     context: &DecisionContext,
@@ -74,8 +92,10 @@ pub(super) fn open_guard(
 ) -> Option<rustgis_data::open_guard::Guard> {
     let files = super::protected_files::bound(node);
     let seen = context.seen.borrow();
-    let mut looks = seen.iter().filter(|(checked, _)| *checked == files).peekable();
-    let passed = looks.peek().is_some() && looks.all(|(_, passed)| *passed);
+    let looks: Vec<Named> = seen.iter().filter(|(checked, _)| *checked == files).map(|(_, named)| *named).collect();
+    let known = !looks.is_empty() && !looks.contains(&Named::Unknown);
+    // Only what its review found is approved: a file led into a root since then isn't.
+    let named = node.file_given.as_deref().filter(|_| approved.is_none() && looks.iter().all(|look| *look == Named::InRoot));
     let inside = context
         .inside
         .borrow()
@@ -84,8 +104,17 @@ pub(super) fn open_guard(
         .map(|(_, folder)| folder.clone())
         .or_else(|| approved.as_ref().and_then(|guard| guard.inside_folder().map(std::path::Path::to_path_buf)));
     match context.protected_roots.get() {
-        Some(Some(roots)) if passed || approved.is_some() => {
+        Some(Some(roots)) if known || approved.is_some() => {
             let guard = rustgis_data::open_guard::Guard::new(roots.clone(), &files, way_out(&scope.kind).0);
+            let guard = match (&approved, named) {
+                (Some(approved), _) => guard.approving_as(approved),
+                (None, Some(named)) => {
+                    let listed = node.file_places.iter().flatten().cloned();
+                    let (parts, others): (Vec<_>, Vec<_>) = listed.partition(|_| !node.file_written);
+                    guard.approving(named, &parts, &others.into_iter().chain(node.file_read.clone()).collect::<Vec<_>>())
+                }
+                (None, None) => guard,
+            };
             Some(match inside {
                 Some(folder) => guard.inside(folder),
                 None => guard,

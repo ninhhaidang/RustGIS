@@ -13,6 +13,7 @@
 //! Other files the run opens (RustGIS's own results and unpacked packages) aren't checked.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +27,78 @@ pub struct Guard {
     yourself: Arc<str>,
     /// The folder Project folder access admitted the files in (resolved), when it did.
     inside: Option<Arc<Path>>,
+    /// The file in one of the folders the user approved, when there is one.
+    approved: Option<Arc<Approved>>,
+}
+
+/// A file in, or linked into, a guarded folder that the user approved by name ([`Guard::approving`]).
+#[derive(Debug)]
+struct Approved {
+    /// As the call names it (absolute).
+    named: PathBuf,
+    /// Where it led when it was approved.
+    real: PathBuf,
+    /// The files its reader opens with it, whatever their names (absolute).
+    parts: HashSet<PathBuf>,
+    /// The other files the run reads (an export's sources), as they are called (absolute) and where
+    /// they lead: neither they nor their parts are covered, even those named as a part of `named`
+    /// would be.
+    others: Vec<PathBuf>,
+}
+
+impl Approved {
+    /// Whether the approval covers `path`: the file approved, while it leads where it did then; for a
+    /// folder (a grid's), any file directly in it, one made since included, as the folder is what the
+    /// user was asked about, but none in a folder below it nor one that leads elsewhere; or a part of it that leads into the folder it led to, or one
+    /// below it. A part is beside the file, or beside where it led, named after it, and leads to what
+    /// is named the same after the file it was approved as (`towns.dbf` to `cities.dbf`); or it is
+    /// one of `parts`, under its own name. A part's name that leads to some other file isn't covered.
+    fn covers(&self, path: &Path) -> bool {
+        let Ok(absolute) = std::path::absolute(path) else { return false };
+        let Some(place) = resolved(&absolute) else { return false };
+        let real = &self.real;
+        if absolute == self.named {
+            return place == *real;
+        }
+        let beside = |path: &Path, file: &Path| path.parent() == file.parent();
+        let of_other = |path: &Path, other: &Path| path == other || (beside(path, other) && part_of(path, other).is_some());
+        if self.others.iter().any(|other| of_other(&absolute, other) || of_other(&place, other)) {
+            return false;
+        }
+        let named_alike = || {
+            (beside(&absolute, &self.named) || beside(&absolute, real))
+                && part_of(&absolute, &self.named)
+                    .or_else(|| part_of(&absolute, real))
+                    .is_some_and(|part| part_of(&place, real) == Some(part))
+        };
+        let listed = || absolute.file_name() == place.file_name() && self.parts.contains(&absolute);
+        place == *real
+            || place.parent() == Some(real)
+            || (real.parent().is_some_and(|folder| place.starts_with(folder)) && (named_alike() || listed()))
+    }
+}
+
+/// Which part of a file another is, told by their names in any case.
+#[derive(Debug, PartialEq)]
+enum Part {
+    /// What SQLite adds to a database's name; nothing for the file itself.
+    Added(String),
+    /// What it has after the file's stem, from the dot on: a raster's sidecar, a Shapefile's part.
+    Extension(String),
+}
+
+/// The part of `file` that `path` is named as, if it is. One named as `file` is but for the case is
+/// no part of it: where the two aren't one file, it is another.
+fn part_of(path: &Path, file: &Path) -> Option<Part> {
+    let folded = |name: &std::ffi::OsStr| name.to_string_lossy().chars().flat_map(char::to_lowercase).collect::<String>();
+    let (name, whole, stem) = (folded(path.file_name()?), folded(file.file_name()?), folded(file.file_stem()?));
+    if name == whole {
+        return (path.file_name() == file.file_name()).then(|| Part::Added(String::new()));
+    }
+    if let Some(rest) = name.strip_prefix(&whole).filter(|rest| SQLITE_COMPANIONS.contains(rest)) {
+        return Some(Part::Added(rest.to_string()));
+    }
+    name.strip_prefix(&stem).filter(|rest| rest.starts_with('.')).map(|rest| Part::Extension(rest.to_string()))
 }
 
 impl Guard {
@@ -33,7 +106,7 @@ impl Guard {
     /// them; `yourself`, the caller's way out ("run it yourself in RustGIS"), ending the refusal.
     pub fn new(roots: Vec<PathBuf>, bound: &[PathBuf], yourself: &str) -> Self {
         let bound = bound.iter().filter_map(|path| std::path::absolute(path).ok()).collect();
-        Self { roots: roots.into(), bound, yourself: yourself.into(), inside: None }
+        Self { roots: roots.into(), bound, yourself: yourself.into(), inside: None, approved: None }
     }
 
     /// The same guard, also keeping its files to `folder` (resolved, as Project folder access
@@ -43,6 +116,42 @@ impl Guard {
     /// can be swapped for a link after it, or made after it beside one bound.
     pub fn inside(mut self, folder: PathBuf) -> Self {
         self.inside = Some(folder.into());
+        self
+    }
+
+    /// The same guard, letting through the file `named`, which is in one of the folders and which the
+    /// user is asked about by that name, where it leads now; and its own parts there, `parts` being
+    /// those its reader opens that may not be named after it. `others` are the other files the run
+    /// reads, which aren't let through (`named` itself and its database's companions among them
+    /// are). Nor is any the run opens besides, such as a part that is a link to one of the app's
+    /// settings: the user wasn't told of it (#5119). Where `named` leads can't be told (a dangling
+    /// link), nothing is let through.
+    pub fn approving(mut self, named: &Path, parts: &[PathBuf], others: &[PathBuf]) -> Self {
+        let leads = resolved(named);
+        // In the same case, as the admission lists them.
+        let added = |other: &Path, file: &Path| {
+            let rest = other.as_os_str().as_encoded_bytes().strip_prefix(file.as_os_str().as_encoded_bytes());
+            rest.is_some_and(|rest| rest.is_empty() || SQLITE_COMPANIONS.iter().any(|companion| rest == companion.as_bytes()))
+        };
+        let its_own = |other: &PathBuf| added(other, named) || leads.as_deref().is_some_and(|real| added(other, real));
+        // (A source that leads nowhere has no parts to keep out, and is refused itself.)
+        let others = others
+            .iter()
+            .filter(|other| !its_own(other))
+            .filter_map(|other| std::path::absolute(other).ok())
+            .flat_map(|other| resolved(&other).into_iter().chain([other]))
+            .collect();
+        let parts = parts.iter().filter_map(|part| std::path::absolute(part).ok()).collect();
+        self.approved = std::path::absolute(named)
+            .ok()
+            .and_then(|named| Some((resolved(&named)?, named)))
+            .map(|(real, named)| Arc::new(Approved { named, real, parts, others }));
+        self
+    }
+
+    /// The same guard, letting through what `other` does by the user's approval ([`Self::approving`]).
+    pub fn approving_as(mut self, other: &Self) -> Self {
+        self.approved = other.approved.clone();
         self
     }
 
@@ -138,6 +247,7 @@ fn check_for(path: &Path, named: &Path) -> std::io::Result<()> {
         }
         match in_root(path, &guard.roots) {
             Some(false) => {}
+            _ if guard.approved.as_ref().is_some_and(|approved| approved.covers(path)) => {}
             Some(true) => return Err(std::io::Error::other(Refused(protected(path, false, &guard.yourself)))),
             None => return Err(std::io::Error::other(Refused(unresolved(path, false, &guard.yourself)))),
         }
@@ -289,24 +399,25 @@ pub fn check_sqlite(path: &Path) -> std::io::Result<()> {
 pub const SQLITE_COMPANIONS: [&str; 3] = ["-journal", "-wal", "-shm"];
 
 /// The guard a source read in place was opened under, kept for the reads that open its file
-/// again later: on threads of their own and after the run, where no guard is in place.
+/// again later: on threads of their own and after the run, where no guard is in place. Behind a
+/// pointer, as every layer and what draws it holds one.
 #[derive(Clone, Debug, Default)]
-pub struct Kept(Option<Guard>);
+pub struct Kept(Option<Arc<Guard>>);
 
 impl Kept {
     /// The guard of the run on this thread, as a source is opened.
     pub fn now() -> Self {
-        Self(current())
+        Self(current().map(Arc::new))
     }
 
     /// [`check`] under the kept guard, just before the file is opened again.
     pub fn check(&self, path: &Path) -> std::io::Result<()> {
-        with_guard(self.0.clone(), || check(path))
+        with_guard(self.0.as_deref().cloned(), || check(path))
     }
 
     /// [`check_sqlite`] under the kept guard, just before the database is opened again.
     pub fn check_sqlite(&self, path: &Path) -> std::io::Result<()> {
-        with_guard(self.0.clone(), || check_sqlite(path))
+        with_guard(self.0.as_deref().cloned(), || check_sqlite(path))
     }
 
     /// [`Kept::with`] for the rest of a scope: the kept guard, when one was kept, is this thread's
@@ -315,7 +426,7 @@ impl Kept {
     /// from a [`with_guard`], or forgotten), it leaves its guard on the thread.
     #[must_use = "the guard is in place only until this is dropped"]
     pub fn enter(&self) -> Entered {
-        Entered(self.0.as_ref().map(|guard| GUARD.with(|g| g.replace(Some(guard.clone())))), std::marker::PhantomData)
+        Entered(self.0.as_ref().map(|guard| GUARD.with(|g| g.replace(Some(Guard::clone(guard))))), std::marker::PhantomData)
     }
 
     /// Runs `f` under the kept guard, in place of this thread's, when one was kept: a later read
@@ -323,7 +434,7 @@ impl Kept {
     /// none kept, this thread's stays: a run that names the file is checked by its own.
     pub fn with<T>(&self, f: impl FnOnce() -> T) -> T {
         match &self.0 {
-            Some(guard) => with_guard(Some(guard.clone()), f),
+            Some(guard) => with_guard(Some(Guard::clone(guard)), f),
             None => f(),
         }
     }
@@ -339,6 +450,11 @@ impl PartialEq for Kept {
             (Some(a), Some(b)) => {
                 Arc::ptr_eq(&a.roots, &b.roots)
                     && Arc::ptr_eq(&a.bound, &b.bound)
+                    && match (&a.approved, &b.approved) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                        _ => false,
+                    }
                     && match (&a.inside, &b.inside) {
                         (None, None) => true,
                         (Some(x), Some(y)) => Arc::ptr_eq(x, y),
@@ -474,6 +590,125 @@ mod tests {
             assert!(crate::photo::file_lacks_position(&b), "an ordinary one is");
         });
         assert!(!crate::photo::file_lacks_position(&c), "a folder isn't read");
+    }
+
+    #[test]
+    fn a_part_is_told_by_its_name_in_any_case() {
+        let part = |path: &str, file: &str| part_of(Path::new(path), Path::new(file));
+        assert_eq!(part("a/ROADS.dbf", "b/roads.shp"), Some(Part::Extension(".dbf".into())));
+        assert_eq!(part("Roads.GPKG-WAL", "roads.gpkg"), Some(Part::Added("-wal".into())));
+        assert_eq!((part("roads.shp", "a/roads.shp"), part("roads.shp", "Roads.SHP")), (Some(Part::Added(String::new())), None));
+        assert_eq!(
+            (part("roads2.dbf", "roads.shp"), part("roads.gpkg-wal", "roads.shp")),
+            (None, Some(Part::Extension(".gpkg-wal".into())))
+        );
+    }
+
+    /// An approval covers a file by where it led then: one that led nowhere isn't covered once it
+    /// leads into a protected folder, and another file the run opens isn't for being beside it.
+    #[cfg(unix)]
+    #[test]
+    fn an_approval_covers_only_what_its_file_led_to_and_its_parts() {
+        use std::os::unix::fs::symlink;
+        let (_dir, protected, ordinary) = folders("approved").unwrap();
+        let (named, own) = (ordinary.join("roads.shp"), protected.join("roads.shp"));
+        let guard = |named: &Path, bound: &[PathBuf], parts: &[PathBuf]| {
+            Guard::new(vec![protected.clone()], bound, YOURSELF).approving(named, parts, &[])
+        };
+        symlink(protected.join("no such folder/../roads.shp"), &named).unwrap();
+        let dangling = guard(&named, std::slice::from_ref(&named), &[]);
+        // Nor while it leads nowhere: the user can't have been told where a write would go.
+        with_guard(Some(dangling.clone()), || assert!(check(&named).is_err()));
+        std::fs::remove_file(&named).unwrap();
+        for part in ["roads.shp", "roads.dbf", "roads.settings.json", "terms.txt", "private.shp"] {
+            std::fs::write(protected.join(part), "").unwrap();
+        }
+        symlink(&own, &named).unwrap();
+        with_guard(Some(dangling), || assert!(check(&named).is_err()));
+        let (terms, private) = (protected.join("terms.txt"), protected.join("private.shp"));
+        let bound = [own.clone(), terms.clone(), private.clone()];
+        with_guard(Some(guard(&own, &bound, std::slice::from_ref(&terms))), || {
+            for covered in [&own, &protected.join("roads.dbf"), &terms] {
+                assert!(check(covered).is_ok(), "{}", covered.display());
+            }
+            assert!(check(&private).is_err());
+        });
+        // A part's name leads to that part, not to another file named after the one approved.
+        let dbf = ordinary.join("roads.dbf");
+        let linked = Kept(Some(Arc::new(guard(&named, std::slice::from_ref(&named), &[]))));
+        for (to, covered) in [("roads.dbf", true), ("roads.settings.json", false)] {
+            let _ = std::fs::remove_file(&dbf);
+            symlink(protected.join(to), &dbf).unwrap();
+            assert_eq!(linked.check(&dbf).is_ok(), covered, "{to}");
+        }
+        // An export's source isn't a part of its destination, whatever the two are called.
+        let out = protected.join("roads.geojson");
+        let bound = [out.clone(), own.clone()];
+        let export = Guard::new(vec![protected.clone()], &bound, YOURSELF).approving(&out, &[], &bound);
+        with_guard(Some(export), || {
+            assert!(check(&out).is_ok());
+            assert!(check(&own).is_err() && check(&protected.join("roads.dbf")).is_err());
+        });
+        // Nor are the parts of the file it leads to, when it is a link.
+        let (source_gpkg, real_gpkg) = (ordinary.join("source.gpkg"), ordinary.join("data.gpkg"));
+        let (real_wal, protected_wal) = (ordinary.join("data.gpkg-wal"), protected.join("data.gpkg-wal"));
+        std::fs::write(&real_gpkg, "").unwrap();
+        std::fs::write(&protected_wal, "").unwrap();
+        symlink(&real_gpkg, &source_gpkg).unwrap();
+        symlink(&protected_wal, &real_wal).unwrap();
+        let data_out = protected.join("data.geojson");
+        let gpkg_bound = [data_out.clone(), source_gpkg.clone()];
+        let gpkg_export = Guard::new(vec![protected.clone()], &gpkg_bound, YOURSELF).approving(&data_out, &[], &gpkg_bound);
+        with_guard(Some(gpkg_export), || {
+            assert!(check(&data_out).is_ok());
+            assert!(check_sqlite(&source_gpkg).is_err());
+        });
+        // A folder approved covers the files in it, one made since too, but no folder below it, nor
+        // a link in it to another file.
+        let grid = protected.join("grid");
+        std::fs::create_dir_all(grid.join("below")).unwrap();
+        for file in ["hdr.adf", "below/other.adf"] {
+            std::fs::write(grid.join(file), "").unwrap();
+        }
+        let listed = [grid.clone(), grid.join("below"), grid.join("hdr.adf")];
+        with_guard(Some(Guard::new(vec![protected.clone()], &listed, YOURSELF).approving(&grid, &[], &[])), || {
+            std::fs::write(grid.join("w001001.adf"), "").unwrap();
+            assert!(check(&grid.join("hdr.adf")).is_ok() && check(&grid.join("w001001.adf")).is_ok());
+            assert!(check(&grid.join("below").join("other.adf")).is_err());
+            #[cfg(unix)]
+            {
+                std::fs::write(protected.join("elsewhere.db"), "").unwrap();
+                std::os::unix::fs::symlink(protected.join("elsewhere.db"), grid.join("w001002.adf")).unwrap();
+                assert!(check(&grid.join("w001002.adf")).is_err());
+            }
+        });
+        // A source whose name differs from the destination's in case only is another file, where the
+        // disk tells them apart.
+        let (upper, lower) = (protected.join("PRIVATE.GPKG"), protected.join("private.gpkg"));
+        std::fs::write(&upper, "").unwrap();
+        if !lower.exists() {
+            let listed = [upper.clone(), protected.join("PRIVATE.GPKG-wal"), lower.clone(), protected.join("private.gpkg-wal")];
+            for others in [&listed[..], &[]] {
+                let export = Guard::new(vec![protected.clone()], &listed, YOURSELF).approving(&lower, &[], others);
+                with_guard(Some(export), || assert!(check(&lower).is_ok() && check(&upper).is_err()));
+            }
+        }
+        // A destination that is a link keeps the companions of the database it leads to.
+        let (linked, database) = (ordinary.join("export.gpkg"), protected.join("database.gpkg"));
+        let journal = protected.join("database.gpkg-journal");
+        std::fs::write(&database, "").unwrap();
+        std::fs::write(&journal, "").unwrap();
+        symlink(&database, &linked).unwrap();
+        let written = [linked.clone(), database.clone(), journal.clone(), own.clone()];
+        let linked_export = Guard::new(vec![protected.clone()], &written, YOURSELF).approving(&linked, &[], &written);
+        with_guard(Some(linked_export), || {
+            assert!(check(&linked).is_ok() && check(&database).is_ok() && check(&journal).is_ok());
+            assert!(check(&own).is_err());
+        });
+        // Kept distinguishes an approved guard from an unapproved one sharing roots and bound.
+        let unapproved = Guard::new(vec![protected.clone()], std::slice::from_ref(&own), YOURSELF);
+        let approved = unapproved.clone().approving(&own, &[], &[]);
+        assert_ne!(with_guard(Some(unapproved), Kept::now), with_guard(Some(approved), Kept::now));
     }
 
     /// Without a guard every path passes; with one, a file it binds in a protected folder is

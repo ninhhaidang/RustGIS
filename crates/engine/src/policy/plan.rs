@@ -355,6 +355,9 @@ pub(crate) struct Node {
     /// A file the call reads whole ([`crate::cmd::Inputs::file_read`]); its open guard binds it,
     /// but it does not affect the decision or its message.
     pub(super) file_read: Option<std::path::PathBuf>,
+    /// The call writes the file it names: the others in `file_places` are what it reads, not that
+    /// file's own parts.
+    pub(super) file_written: bool,
     /// Why `file_places` is `None` ([`crate::cmd::Inputs::unlisted`]).
     pub(super) unlisted: crate::cmd::Unlisted,
     pub(super) display: ReviewDetail,
@@ -727,6 +730,7 @@ impl<'a> Builder<'a> {
             file_places: None,
             file_given: None,
             file_read: None,
+            file_written: false,
             unlisted: crate::cmd::Unlisted::Unknown,
             display: ReviewDetail { operation: String::new(), targets: Vec::new(), places: Vec::new() },
             children: Vec::new(),
@@ -1233,6 +1237,8 @@ impl<'a> Builder<'a> {
             self.charge(&path)?;
             n.file_given = Some(path.into());
         }
+        n.file_written = crate::cmd::exports::destination(n.id(), params, tool)
+            .is_some_and(|(_, path)| n.file_given.as_deref() == Some(std::path::Path::new(path)));
         // The archive or style file Add Tile Layer names is bound as Add Data's file is (#4005).
         // It still asks, since what it reads can't all be listed; only the file it names is checked.
         if n.id() == "map.addTiles"
