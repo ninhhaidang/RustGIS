@@ -865,3 +865,165 @@ fn profile_fills_use_the_current_series_page_environment() {
     s.run("layout.seriesPage", &json!({"page": 1})).unwrap();
     assert_eq!(first_band(&s), "Granite");
 }
+
+/// A profile at its frame's scale is as wide as its section's ground length at 1:N, and follows
+/// the frame's scale; past an element's limits it is held, and said (#5194).
+#[test]
+fn a_profile_at_its_frames_scale_is_as_wide_as_its_section_at_one_to_n() {
+    let (mut s, frame) = with_ground();
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "line", "from": [9, 49], "to": [11, 50.2]})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "section"})).unwrap();
+    let ground = sections(&s, frame)[0].line.ground_length_m().unwrap();
+    let width = |s: &Session, id: u64| s.project.layouts[0].element(id as u32).map(|e| e.w).unwrap();
+    let mark = s.notice_mark();
+    let added = s.run("layout.addElement", &json!({"kind": "profile", "section": "A", "layer": "DEM", "scale": "frame", "w": 50})).unwrap();
+    let id = added["element"].as_u64().unwrap();
+    assert!((width(&s, id) - ground / 1e7 * 1000.0).abs() < 1e-9, "{}", width(&s, id));
+    assert!(said(&s, mark).iter().any(|t| t.starts_with("Add Element: w 50 not used")), "{:?}", said(&s, mark));
+    // The frame's scale changed, the profile with it; a width given isn't used.
+    s.run("layout.update", &json!({"element": frame, "scale": 5e6})).unwrap();
+    assert!((width(&s, id) - ground / 5e6 * 1000.0).abs() < 1e-9, "{}", width(&s, id));
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "w": 40})).unwrap();
+    assert!(said(&s, mark).iter().any(|t| t.contains("w 40 not used")), "{:?}", said(&s, mark));
+    assert!((width(&s, id) - ground / 5e6 * 1000.0).abs() < 1e-9);
+    // Past what an element holds: held, and said; within it again, nothing is.
+    let unscaled = |s: &Session, mark: u64| said(s, mark).iter().filter(|t| t.contains("not at their map's scale")).count();
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "scale": 1000})).unwrap();
+    assert_eq!(width(&s, id), 5000.0);
+    assert_eq!(unscaled(&s, mark), 1, "{:?}", said(&s, mark));
+    s.run("layout.update", &json!({"element": frame, "scale": 1e7})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "scale": "frame"})).unwrap();
+    assert!(said(&s, mark).iter().all(|t| !t.contains("scale")), "{:?}", said(&s, mark));
+    // A map series' page that needs it wider is said too; one that doesn't says nothing.
+    s.run("layout.series", &json!({"layer": "Ridges", "nameField": "n", "frame": frame})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.seriesPage", &json!({"page": 0})).unwrap();
+    assert_eq!(unscaled(&s, mark), 0, "{:?}", said(&s, mark));
+    let c = Coord::new;
+    let tiny = Geometry::Line(vec![vec![c(10.0, 50.0), c(10.0001, 50.0001)]]);
+    let mut ds = Dataset::new("Spots", GeometryType::Polyline, vec![Field::new("n", FieldType::Integer)]);
+    ds.push(Some(tiny), vec![Data::Int(1)]);
+    s.map_mut().add_dataset(ds);
+    s.run("layout.series", &json!({"layer": "Spots", "nameField": "n", "frame": frame})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.seriesPage", &json!({"page": 0})).unwrap();
+    assert_eq!((width(&s, id), unscaled(&s, mark)), (5000.0, 1), "{:?}", said(&s, mark));
+    s.run("layout.series", &json!({"off": true})).unwrap();
+    s.run("layout.update", &json!({"element": frame, "scale": 1e7, "center": [10, 50]})).unwrap();
+    // Locked, it keeps the scale until it is unlocked.
+    s.run("layout.update", &json!({"element": id, "locked": true})).unwrap();
+    let before = s.project.layouts[0].clone();
+    s.run("layout.update", &json!({"element": id, "scale": null})).unwrap_err();
+    assert_eq!(s.project.layouts[0], before);
+    // Off: its box is the user's again.
+    s.run("layout.update", &json!({"element": id, "scale": null, "locked": false})).unwrap();
+    s.run("layout.update", &json!({"element": id, "w": 40})).unwrap();
+    assert_eq!(width(&s, id), 40.0);
+    // Its section turned to lie beside the frame: the scale is dropped, and said.
+    s.run("layout.update", &json!({"element": id, "scale": "frame"})).unwrap();
+    let scaled =
+        |s: &Session| matches!(s.project.layouts[0].element(id as u32).map(|e| &e.kind), Some(ElementKind::Profile(p)) if p.frame_scale);
+    assert!(scaled(&s));
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "section": {"name": "A", "direction": "horizontal"}})).unwrap();
+    assert!(said(&s, mark).iter().any(|t| t.contains("scale dropped")), "{:?}", said(&s, mark));
+    assert!(!scaled(&s));
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(scaled(&s));
+    // Its section removed, it keeps the scale, a change of its own included, for the line over the
+    // ground that takes the name; one beside the frame drops it, and says so.
+    let line = json!({"kind": "section", "name": "A", "direction": "line", "from": [9, 49], "to": [11, 50.2]});
+    for (again, keeps) in [(line, true), (json!({"kind": "section", "name": "A"}), false)] {
+        s.run("layout.update", &json!({"element": frame, "section": {"name": "A", "remove": true}})).unwrap();
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": id, "title": "T"})).unwrap();
+        assert!(scaled(&s) && said(&s, mark).iter().all(|t| !t.contains("scale dropped")), "{:?}", said(&s, mark));
+        let mark = s.notice_mark();
+        s.run("layout.addElement", &again).unwrap();
+        assert_eq!(scaled(&s), keeps);
+        assert_eq!(said(&s, mark).iter().any(|t| t.contains("scale dropped")), !keeps, "{:?}", said(&s, mark));
+        if keeps {
+            assert!((width(&s, id) - ground / 1e7 * 1000.0).abs() < 1e-9, "{}", width(&s, id));
+        }
+    }
+    // Another kind takes no scale.
+    let err = s.run("layout.addElement", &json!({"kind": "text", "text": "T", "scale": "frame"})).unwrap_err();
+    assert!(err.contains("takes no \"scale\""), "{err}");
+    // Beside its frame a profile is at the map's scale already, and another word is no scale.
+    for (bad, key) in [
+        (json!({"kind": "profile", "section": "B", "layer": "DEM", "scale": "frame"}), "already at the map's scale"),
+        (json!({"kind": "profile", "section": "B", "layer": "DEM", "scale": 5}), "scale is \"frame\""),
+    ] {
+        let err = s.run("layout.addElement", &bad).unwrap_err();
+        assert!(err.contains(key), "{bad}: {err}");
+    }
+}
+
+/// A section's ticks are held to their limits, and those past what a line draws are counted (#5194).
+#[test]
+fn a_sections_ticks_are_held_and_those_left_out_counted() {
+    let (mut s, frame) = with_ground();
+    let mark = s.notice_mark();
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "line", "from": [9, 49], "to": [11, 50.2], "ticks": 25})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "section", "ticks": 50})).unwrap();
+    assert_eq!(sections(&s, frame)[0].ticks, Some(25.0));
+    assert!(said(&s, mark).is_empty(), "{:?}", said(&s, mark));
+    // 1 km over about 195 km of ground: the first 100 drawn.
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "section": {"name": "A", "ticks": 1}})).unwrap();
+    let ground = sections(&s, frame)[0].line.ground_length_m().unwrap();
+    let past = (ground / 1000.0) as usize - 100;
+    let note = format!("1 section line(s) drawn with ticks left out: 'A' of Map Frame ({frame}): {past} past the first 100");
+    assert_eq!(said(&s, mark), [note]);
+    let mark = s.notice_mark();
+    profile_of(&mut s, "A");
+    let curve = format!("{past} tick(s)");
+    assert!(said(&s, mark).iter().any(|t| t.contains("left off their curve") && t.ends_with(&curve)), "{:?}", said(&s, mark));
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "section": {"name": "A", "ticks": 1e9}})).unwrap();
+    assert_eq!(sections(&s, frame)[0].ticks, Some(10_000.0));
+    assert_eq!(said(&s, mark), ["Element Properties: section ticks 1000000000 held to 10000 (0.001 to 10000 km)"]);
+    // A layout file's ticks are held to the same limits, and one that is no distance is none.
+    for (given, kept) in [(1e9, Some(10_000.0)), (-1.0, None)] {
+        let mut l = s.project.layouts[0].clone();
+        if let Some(ElementKind::MapFrame { sections, .. }) = l.element_mut(frame as u32).map(|e| &mut e.kind) {
+            sections[0].ticks = Some(given);
+        }
+        l.clamp();
+        let Some(ElementKind::MapFrame { sections, .. }) = l.element(frame as u32).map(|e| &e.kind) else { panic!("a frame") };
+        assert_eq!(sections[0].ticks, kept);
+    }
+    s.run("layout.update", &json!({"element": frame, "section": {"name": "A", "ticks": null}})).unwrap();
+    assert_eq!(sections(&s, frame)[0].ticks, None);
+    for bad in [json!(0), json!(-3), json!("5")] {
+        let err = s.run("layout.update", &json!({"element": frame, "section": {"name": "A", "ticks": bad}})).unwrap_err();
+        assert!(err.contains("ticks is a number of km"), "{err}");
+    }
+}
+
+/// Ticks and a profile at its frame's scale are required where they are saved (#5194).
+#[test]
+fn section_scale_capability_follows_saved_layouts_and_commands() {
+    let text = include_str!("../../../../schema/fixtures/layout_section_scale.rgis");
+    let fixture = Project::from_json(text).unwrap();
+    let saved = serde_json::to_value(&fixture).unwrap();
+    assert!(saved["requires"].as_array().unwrap().contains(&json!("layout-section-scale")), "{}", saved["requires"]);
+    assert_eq!(Project::from_json(&saved.to_string()).unwrap().layouts, fixture.layouts);
+    let mut base = json!({"format": 2, "name": "p", "maps": saved["maps"], "active_map": 0});
+    for (command, params, required) in [
+        ("layout.addElement", json!({"kind": "section", "ticks": 5}), true),
+        ("layout.addElement", json!({"kind": "profile", "scale": "frame"}), true),
+        ("layout.addElement", json!({"kind": "section"}), false),
+        ("layout.update", json!({"element": 1, "scale": "frame"}), true),
+        ("layout.update", json!({"element": 1, "section": {"name": "A", "ticks": 5}}), true),
+        ("layout.update", json!({"element": 1, "scale": 5000}), false),
+    ] {
+        base["tasks"] = json!([{"name": "Task", "steps": [{"title": "S", "command": command, "params": params}]}]);
+        let saved = serde_json::to_value(Project::from_json(&base.to_string()).unwrap()).unwrap();
+        let needs = saved["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-section-scale")));
+        assert_eq!(needs, required, "{command} {params}");
+    }
+}

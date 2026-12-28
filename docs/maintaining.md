@@ -711,6 +711,10 @@ Projects with a section over the ground (`direction` line or path), or a profile
 `exaggeration`, require `layout-section-line` (#5194), and so do the saved commands and layout
 files that add one.
 
+Projects with a section that has `ticks`, or a profile at its frame's scale (`scale`, saved as
+`frame_scale`), require `layout-section-scale` (#5194), and so do the saved commands and layout
+files that give them.
+
 A profile with `fills` (#5194) requires `layout-profile-fills`, and so do the saved commands and
 layout files that give it one.
 

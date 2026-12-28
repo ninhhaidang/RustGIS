@@ -12672,3 +12672,69 @@ fn a_tilted_frame_takes_a_line_running_behind_its_camera_where_it_lies() {
     let shown = rows_in_frame(&map, &layer, &camera, (400.0, 400.0), &rustgis_map::layout::FrameShape::Rectangle, &Env::default());
     assert_eq!(shown, [false, true]);
 }
+
+/// A section's ticks lie every so many km of ground from its A end, over the ground and straight
+/// on the page alike, across the line, and those past the most drawn are counted (#5194).
+#[test]
+fn a_sections_ticks_lie_every_so_many_km_from_a() {
+    let map = Map::new("Map");
+    let cam = rustgis_map::layout::frame_camera(&map, Coord::new(0.0, 0.0), 1e7, 0.0, 0.0);
+    let size = (400.0, 300.0);
+    let lines = [SectionLine::Line([Coord::new(-4.0, 0.0), Coord::new(4.0, 0.0)]), SectionLine::Horizontal(Coord::new(0.0, 0.0))];
+    for line in lines {
+        let trace = section_trace(&map, &cam, size, Drawn::Shape(&FrameShape::Rectangle), &line).unwrap();
+        let ticks = |km: f64| {
+            let s = Section { ticks: Some(km), ..Section::new("A".into(), line.clone()) };
+            section_ticks(&map, &cam, size, &s, &trace).unwrap()
+        };
+        let (marks, past) = ticks(100.0);
+        assert_eq!(past, 0);
+        let lonlat = |(x, y): (f64, f64)| map.to_lonlat(cam.try_to_map(x, y, size.0, size.1).unwrap()).unwrap();
+        let from = lonlat(trace[0]);
+        for (i, (at, across)) in marks.iter().enumerate() {
+            let m = rustgis_geom::wgs84_distance_m(from, lonlat(*at));
+            assert!((m - (i + 1) as f64 * 100_000.0).abs() < 200.0, "{i}: {m}");
+            assert!(across.0.abs() < 1e-6 && (across.1.abs() - 1.0).abs() < 1e-6, "{across:?}");
+        }
+        let total = rustgis_geom::wgs84_distance_m(from, lonlat(*trace.last().unwrap()));
+        assert_eq!(marks.len(), (total / 100_000.0) as usize);
+        let (marks, past) = ticks(1.0);
+        assert_eq!((marks.len(), past), (MAX_SECTION_TICKS, (total / 1000.0) as usize - MAX_SECTION_TICKS));
+    }
+}
+
+/// A page is drawn with a profile as wide as its frame's scale says now, whatever box it had
+/// (#5194): a page of a map series sets the scale without refitting the layout.
+#[test]
+fn a_page_takes_a_scaled_profiles_width_from_the_frames_scale_as_it_is() {
+    use rustgis_map::layout::{FRAME_BORDER_COLOR, FRAME_BORDER_WIDTH, INDICATOR_COLOR, INDICATOR_WIDTH, Profile, ProfileSide};
+    let mut l = Layout::new("L", 297.0, 210.0);
+    let line = SectionLine::Line([Coord::new(0.0, 0.0), Coord::new(1.0, 0.0)]);
+    let ground = line.ground_length_m().unwrap();
+    let kind = ElementKind::MapFrame {
+        map: "Map".into(),
+        center: Coord::new(0.0, 0.0),
+        scale: 1e6,
+        shape: FrameShape::Rectangle,
+        grid: None,
+        grids: Vec::new(),
+        sections: vec![Section::new("A".into(), line)],
+        extent_of: None,
+        extent_color: INDICATOR_COLOR,
+        extent_width: INDICATOR_WIDTH,
+        extent_fill: None,
+        more_extents: Vec::new(),
+        extent_numbers: false,
+        hide_graticule: false,
+        border_color: FRAME_BORDER_COLOR,
+        border_width: FRAME_BORDER_WIDTH,
+        bearing: 0.0,
+        pitch: 0.0,
+    };
+    let frame = l.add("Frame", (0.0, 0.0, 100.0, 100.0), kind);
+    let mut p = Profile::new(frame, "A".into(), "DEM".into(), ProfileSide::Bottom);
+    p.frame_scale = true;
+    let id = l.add("Profile", (0.0, 110.0, 40.0, 30.0), ElementKind::Profile(p));
+    let drawn = anchored_page(&l, &[Map::new("Map")]);
+    assert!((drawn.element(id).unwrap().w - ground / 1e6 * 1000.0).abs() < 1e-9);
+}

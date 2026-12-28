@@ -988,6 +988,39 @@ impl Layout {
         Section::find(sections, &p.section).and_then(|i| sections.get(i)).is_some_and(|s| s.line.path().is_some())
     }
 
+    /// The width (mm) a profile at its frame's scale takes (#5194), held to an element's limits,
+    /// and the width its section's ground length at 1:N is. `None` for any other profile.
+    pub fn frame_scale_width(&self, p: &Profile) -> Option<(f64, f64)> {
+        if !p.frame_scale {
+            return None;
+        }
+        let ElementKind::MapFrame { sections, scale, .. } = &self.element(p.frame)?.kind else { return None };
+        let section = Section::find(sections, &p.section).and_then(|i| sections.get(i))?;
+        let natural = section.line.ground_length_m()? / *scale * 1000.0;
+        natural.is_finite().then(|| (natural.clamp(MIN_ELEMENT_MM, 5000.0), natural))
+    }
+
+    /// The profiles at their frames' scales whose boxes aren't as wide as that is now, and the
+    /// width each takes.
+    pub fn stale_scale_widths(&self) -> Vec<(u32, f64)> {
+        let stale = self.elements.iter().filter_map(|e| match &e.kind {
+            ElementKind::Profile(p) => self.frame_scale_width(p).filter(|(w, _)| *w != e.w).map(|(w, _)| (e.id, w)),
+            _ => None,
+        });
+        stale.collect()
+    }
+
+    /// Makes each profile at its frame's scale as wide as that is now. How many changed.
+    pub fn fit_scale_widths(&mut self) -> usize {
+        let stale = self.stale_scale_widths();
+        for &(id, w) in &stale {
+            if let Some(e) = self.element_mut(id) {
+                e.w = w;
+            }
+        }
+        stale.len()
+    }
+
     /// Puts each profile beside its frame (#2863), as [`Profile::rect`] lays it, after the frame
     /// was moved or resized, or the profile's side, gap or thickness changed. How many moved.
     pub fn fit_profiles(&mut self) -> usize {
@@ -1006,7 +1039,7 @@ impl Layout {
                 }
             }
         }
-        moved
+        moved + self.fit_scale_widths()
     }
 
     /// Keeps the page and elements sane after loading or editing (layout files are untrusted):

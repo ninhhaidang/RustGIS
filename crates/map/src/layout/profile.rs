@@ -115,6 +115,10 @@ pub struct Profile {
     /// What the distance axis counts in, as a scale bar does.
     #[serde(default, skip_serializing_if = "is_default")]
     pub units: ScaleUnits,
+    /// Its width is its section's ground length at its frame's scale (#5194), for a section over
+    /// the ground: map and profile then share a horizontal scale.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub frame_scale: bool,
     /// Lines across the curve at the value axis' numbers.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub guides: bool,
@@ -190,6 +194,7 @@ impl Profile {
             max: None,
             exaggeration: None,
             units: ScaleUnits::default(),
+            frame_scale: false,
             guides: true,
             color: None,
         }

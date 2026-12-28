@@ -113,14 +113,17 @@ pub fn anchored_page<'a>(layout: &'a Layout, maps: &[Map]) -> std::borrow::Cow<'
 }
 
 /// `layout` with every anchored element where its frame shows its place, and not drawn where it
-/// doesn't, and without their anchors; `None` when none is anchored, so a page without one is drawn as it is.
+/// doesn't, and without their anchors, and each profile at its frame's scale as wide as that is (#5194);
+/// `None` when there is neither to do, so such a page is drawn as it is.
 pub fn with_anchors(layout: &Layout, maps: &[Map]) -> Option<Layout> {
-    if layout.elements.iter().all(|e| e.anchor.is_none()) {
+    if layout.elements.iter().all(|e| e.anchor.is_none()) && layout.stale_scale_widths().is_empty() {
         return None;
     }
     #[cfg(test)]
     PLACEMENTS.with(|n| n.set(n.get() + 1));
     let mut placed = layout.clone();
+    // A profile at its frame's scale is as wide as the scale is now (#5194), as a series page sets it.
+    placed.fit_scale_widths();
     for e in &mut placed.elements {
         match anchored_at(layout, maps, e) {
             Some(Anchored::At(x, y)) => (e.x, e.y) = (x, y),

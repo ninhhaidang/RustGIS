@@ -103,7 +103,7 @@ fn section_rows(
                 range: least..=most,
             };
             outline_rows(app, ui, "section_look", line, None, &set);
-            if let Some(gap) = gaps.iter().find(|g| g.frame == id && g.section == s.name) {
+            if let Some(gap) = gaps.iter().find(|g| g.frame == id && g.section == s.name && g.ticks.is_none()) {
                 let why = if gap.names_only {
                     tl!("Its names aren't drawn: there is no room for them").to_string()
                 } else {

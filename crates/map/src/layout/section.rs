@@ -1,5 +1,8 @@
 //! A map frame's section lines (#2863): where each runs, its name at both ends and its look.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::*;
 
 /// A section line over a map frame (#2863): the trace of a cross-section, its name at both ends
@@ -15,11 +18,18 @@ pub struct Section {
     /// Dashed: the pattern along the line, in points ([`Dash`]); `None` is solid.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::symbology::de_dash")]
     pub dash: Option<Dash>,
+    /// Tick marks every so many km of ground along it, from its A end (#5194); none without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticks: Option<f64>,
     /// Tells this line from the frame's other lines in this session (#4353). Never saved: a loaded
     /// line gets a new one.
     #[serde(skip)]
     pub instance: Instance,
 }
+
+/// The least and most km between a section's ticks, and the most ticks one draws.
+pub const SECTION_TICKS_KM: (f64, f64) = (0.001, 10_000.0);
+pub const MAX_SECTION_TICKS: usize = 100;
 
 /// Where a section line runs, in longitude/latitude: across the frame, straight on the page,
 /// through a place it keeps to when the frame is moved or rescaled; or over the ground (#5194),
@@ -71,6 +81,12 @@ impl SectionLine {
         }
     }
 
+    /// The ground length in metres of a line over the ground, on the WGS 84 ellipsoid; `None` for
+    /// one straight on the page.
+    pub fn ground_length_m(&self) -> Option<f64> {
+        path_metres(self.path()?).last().copied()
+    }
+
     /// A line through `at` by its direction's name, `horizontal` or `vertical`.
     pub fn from_name(direction: &str, at: Coord) -> Option<SectionLine> {
         match direction.trim().to_ascii_lowercase().as_str() {
@@ -94,7 +110,7 @@ impl SectionLine {
 impl Section {
     /// A section line named `name`, in the default look.
     pub fn new(name: String, line: SectionLine) -> Section {
-        Section { name, line, color: SECTION_COLOR, width: SECTION_WIDTH, dash: None, instance: Instance::default() }
+        Section { name, line, color: SECTION_COLOR, width: SECTION_WIDTH, dash: None, ticks: None, instance: Instance::default() }
     }
 
     /// The first letter from A to Z that no section of `sections` is named, or `None` when all 26 are.
@@ -118,6 +134,7 @@ impl Section {
             cut |= s.name.trim().chars().nth(MAX_SECTION_NAME).is_some();
             s.name = s.name.trim().chars().take(MAX_SECTION_NAME).collect::<String>().trim_end().to_string();
             s.width = finite_or(s.width, SECTION_WIDTH).clamp(SECTION_WIDTHS.0, SECTION_WIDTHS.1);
+            s.ticks = s.ticks.filter(|t| t.is_finite() && *t > 0.0).map(|t| t.clamp(SECTION_TICKS_KM.0, SECTION_TICKS_KM.1));
             match &mut s.line {
                 SectionLine::Horizontal(at) | SectionLine::Vertical(at) => *at = section_place(*at),
                 SectionLine::Line(ends) => ends.iter_mut().for_each(|c| *c = section_place(*c)),
@@ -148,4 +165,75 @@ pub fn section_place(at: Coord) -> Coord {
     // (A longitude past ±180° is the same place a turn nearer.)
     let x = if x.abs() > 180.0 { (x + 180.0).rem_euclid(360.0) - 180.0 } else { x };
     Coord::new(x, finite_or(at.y, 0.0).clamp(-90.0, 90.0))
+}
+
+/// About how many pieces a section over the ground is cut into, so that it bends with the frame's
+/// projection, besides its own vertices.
+const PATH_PIECES: f64 = 256.0;
+
+/// A section's places over the ground, with points between them, evenly in longitude/latitude
+/// (as `profile.create` runs a line): each leg the short way round, its longitudes running on
+/// from the one before.
+pub fn path_points(path: &[Coord]) -> Vec<Coord> {
+    let step = |a: Coord, b: Coord| Coord::new(rustgis_geom::fold_lon(b.x - a.x), b.y - a.y);
+    let total: f64 = path.windows(2).filter_map(|w| if let [a, b] = w { Some(step(*a, *b)) } else { None }).map(|d| d.x.hypot(d.y)).sum();
+    let mut out: Vec<Coord> = path.first().copied().into_iter().collect();
+    for w in path.windows(2) {
+        let ([a, b], Some(from)) = (w, out.last().copied()) else { continue };
+        let d = step(*a, *b);
+        let pieces = if total > 0.0 { (d.x.hypot(d.y) / total * PATH_PIECES).ceil().max(1.0) as usize } else { 1 };
+        out.extend((1..=pieces).map(|i| {
+            let t = i as f64 / pieces as f64;
+            Coord::new(from.x + d.x * t, from.y + d.y * t)
+        }));
+    }
+    out
+}
+
+/// How many paths' distances [`path_metres`] keeps.
+const KEPT_PATHS: usize = 32;
+
+/// A path and the metres to each of its [`path_points`].
+type Measured = (Vec<Coord>, Rc<[f64]>);
+
+/// The ground metres from a path's start to each of its [`path_points`], on the WGS 84 ellipsoid.
+/// The last paths asked are kept: a page asks on every screen frame, and a long path takes
+/// thousands of geodesics. At most [`KEPT_PATHS`] on a thread, each up to `MAX_SECTION_VERTICES`
+/// places and about as many distances: 8 MB at worst, a few kB for usual lines.
+pub fn path_metres(path: &[Coord]) -> Rc<[f64]> {
+    thread_local!(static KEPT: RefCell<Vec<Measured>> = const { RefCell::new(Vec::new()) });
+    KEPT.with_borrow_mut(|kept| {
+        if let Some((_, metres)) = kept.iter().find(|(p, _)| p == path) {
+            return metres.clone();
+        }
+        let points = path_points(path);
+        let pieces = points.iter().zip(points.iter().skip(1)).scan(0.0, |total, (a, b)| {
+            *total += rustgis_geom::wgs84_distance_m(*a, *b);
+            Some(*total)
+        });
+        let metres: Rc<[f64]> = points.first().map(|_| 0.0).into_iter().chain(pieces).collect();
+        if kept.len() >= KEPT_PATHS {
+            kept.remove(0);
+        }
+        kept.push((path.to_vec(), metres.clone()));
+        metres
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path's distances are worked out once, and again when the path changes (#5194).
+    #[test]
+    fn a_paths_distances_are_kept_until_it_changes() {
+        let mut path = [Coord::new(179.0, 0.0), Coord::new(-179.0, 0.0)];
+        let first = path_metres(&path);
+        assert!(Rc::ptr_eq(&first, &path_metres(&path)));
+        // Across ±180° the short way: two degrees of the equator.
+        assert!((first.last().unwrap() - 222_639.0).abs() < 1.0, "{first:?}");
+        assert_eq!(first.len(), path_points(&path).len());
+        path[1].x = -178.0;
+        assert!((path_metres(&path).last().unwrap() - 333_958.5).abs() < 1.0);
+    }
 }

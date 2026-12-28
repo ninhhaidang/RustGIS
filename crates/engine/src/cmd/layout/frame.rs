@@ -534,6 +534,10 @@ pub(in crate::cmd::layout) fn frame_view_changed(s: &mut Session, li: usize, fra
     let bars: Vec<u32> = s.project.layouts.get(li).map_or_else(Vec::new, |l| {
         l.elements.iter().filter(|e| matches!(e.kind, ElementKind::ScaleBar { frame: f, .. } if f == frame)).map(|e| e.id).collect()
     });
+    // A profile at the frame's scale is as wide as that says now (#5194).
+    if let Some(l) = s.project.layouts.get_mut(li) {
+        l.fit_scale_widths();
+    }
     // A bar of asked divisions grows or shrinks with the frame's scale (#3741).
     super::text::say_bars_needed_width(s, li, &bars);
     let losses = text_fit_losses(s, li, &bars);
@@ -724,6 +728,7 @@ pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResul
         o => return Err(format!("unknown zoom '{o}'")),
     }
     frame_view_changed(s, li, frame, basis.as_ref());
+    super::profile::say_profiles_unscaled(s, li, frame);
     Ok(json!({"element": frame}))
 }
 

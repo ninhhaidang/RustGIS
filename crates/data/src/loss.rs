@@ -326,8 +326,8 @@ loss_codes! {
     DroppedSectionLine => (
         "dropped.section-line",
         Dropped,
-        "A map frame's section line was left out of the layout because the frame can't draw it (its place is outside the frame, for one), or was drawn without the names at its ends because the frame has no room for them. The notice says which, and why.",
-        "Move the section line, or the frame's centre or scale, so that all of it is inside the frame, and make the frame larger or its shape wider where the names have no room.",
+        "A map frame's section line was left out of the layout because the frame can't draw it (its place is outside the frame, for one), or was drawn without the names at its ends because the frame has no room for them, or with tick marks left out (past the first 100, or where the line runs off the ground). The notice says which, and why.",
+        "Move the section line, or the frame's centre or scale, so that all of it is inside the frame, make the frame larger or its shape wider where the names have no room, and give the ticks more km between them.",
     ),
     DroppedAnchorUnlinked => (
         "dropped.anchor-unlinked",

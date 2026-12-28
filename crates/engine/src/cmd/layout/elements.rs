@@ -1209,8 +1209,17 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             if let Some(ElementKind::MapFrame { sections, .. }) = l.element_mut(frame).map(|e| &mut e.kind) {
                 sections.push(new);
             }
-            say_held(s, "Add Element", held_width(p, "section width", rustgis_map::layout::SECTION_WIDTHS).into_iter().collect());
+            let held = held_width(p, "section width", rustgis_map::layout::SECTION_WIDTHS).into_iter().chain(held_ticks(p)).collect();
+            say_held(s, "Add Element", held);
             say_section_not_drawn(s, i, frame, &name);
+            // The profiles of a line removed before follow the one that takes its name (#5194).
+            let mut unscaled = Vec::new();
+            if let Some(l) = s.project.layouts.get_mut(i) {
+                unscaled = drop_frame_scales(l, frame, &name);
+                l.fit_profiles();
+            }
+            say_held(s, "Add Element", unscaled);
+            say_profiles_unscaled(s, i, frame);
             return Ok(json!({"element": frame, "section": name}));
         }
         o => return Err(format!("unknown element kind '{o}'")),
@@ -1404,10 +1413,11 @@ fn say_frame_ignored(s: &mut Session, p: &Value, kind: &str) {
 /// What a `direction` or an `at` given for an element that isn't a section is told.
 const ONLY_SECTION: &str = "only sections take a direction and a place (at)";
 /// What `layout.addElement` takes for a section.
-const ADDED_SECTION_KEYS: [&str; 13] =
-    ["layout", "kind", "frame", "name", "direction", "at", "from", "to", "layer", "where", "color", "width", "dash"];
+const ADDED_SECTION_KEYS: [&str; 14] =
+    ["layout", "kind", "frame", "name", "direction", "at", "from", "to", "layer", "where", "color", "width", "dash", "ticks"];
 /// What a map frame's `"section"` object takes in `layout.update`.
-const SECTION_KEYS: [&str; 12] = ["name", "newName", "direction", "at", "from", "to", "layer", "where", "color", "width", "dash", "remove"];
+const SECTION_KEYS: [&str; 13] =
+    ["name", "newName", "direction", "at", "from", "to", "layer", "where", "color", "width", "dash", "remove", "ticks"];
 
 /// The section name `p` gives as `key`, trimmed: refused blank or too long.
 fn section_name(p: &Value, key: &str) -> Result<String, String> {
@@ -1549,7 +1559,22 @@ fn section_params(
     }
     (new.color, new.width) = outline_style(p, (new.color, new.width), rustgis_map::layout::SECTION_WIDTHS)?;
     new.dash = element_dash(p)?.unwrap_or(new.dash);
+    match p.get("ticks") {
+        None => {}
+        Some(Value::Null) => new.ticks = None,
+        Some(v) => {
+            let km = v.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or("ticks is a number of km over 0, or null")?;
+            new.ticks = Some(km.clamp(SECTION_TICKS_KM.0, SECTION_TICKS_KM.1));
+        }
+    }
     Ok(new)
+}
+
+/// What is said of a section's `ticks` given past their limits ([`section_params`] holds them).
+pub(in crate::cmd::layout) fn held_ticks(p: &Value) -> Option<String> {
+    let (lo, hi) = rustgis_map::layout::SECTION_TICKS_KM;
+    let km = p.get("ticks").and_then(Value::as_f64).filter(|v| *v > 0.0 && !(lo..=hi).contains(v))?;
+    Some(format!("section ticks {km} held to {} ({lo} to {hi} km)", km.clamp(lo, hi)))
 }
 
 /// A map frame's section lines with the `"section"` object `v` of a `layout.update` applied, and

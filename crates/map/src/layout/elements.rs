@@ -1132,7 +1132,7 @@ impl ElementKind {
     /// text's, north arrow's, scale bar's or legend's `haloColor` (automatic) and `haloWidth`, a
     /// text's `outline` (none) and `fill` (solid, #3459), a table's `sort` (none), a north arrow's `svg` (its
     /// own drawing, the built-in arrow back), and a profile's
-    /// `fill` (none), `min` and `max` (its samples' own), a bivariate key's `xClasses` and `yClasses`
+    /// `fill` (none), `min` and `max` (its samples' own) and `scale` (its box's own width, #5194), a bivariate key's `xClasses` and `yClasses`
     /// (the order its classes are found in, #5197), a curved line's `points` (straight, #5199),
     /// and the weight, colour and size of each of
     /// a legend's levels (#3676).
@@ -1158,7 +1158,7 @@ impl ElementKind {
             || (matches!(self, ElementKind::Profile(_)) && key == "fills")
             || (self.line_curves() && key == "points")
             || (matches!(self, ElementKind::NorthArrow { .. }) && key == "svg")
-            || (self.is_profile() && matches!(key, "fill" | "min" | "max" | "exaggeration"))
+            || (self.is_profile() && matches!(key, "fill" | "min" | "max" | "exaggeration" | "scale"))
             || (matches!(self, ElementKind::Bivariate(_)) && matches!(key, "xClasses" | "yClasses"))
             || (matches!(self, ElementKind::Legend { .. })
                 && matches!(

@@ -550,6 +550,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   they need to be; where there is no room for both, neither is drawn, and the same places say so.
   Its profile takes `"x"`, `"y"`, `"w"` and `"h"` (mm) instead of a side, its distance axis
   counting from A along the ground, and it is read even on a tilted frame or the globe.
+  `"ticks": 5` marks a section every 5 km of ground from its A end (the first 100 marks; more are
+  counted in a notice), on the frame and on its profile's curve; `null` removes them.
 - **Profiles**: **Profile** in *Publish › Map Surrounds* draws, beside a frame, the profile of a
   raster along one of its section lines (#2863): under or over the frame for a horizontal line,
   right or left of it for a vertical one. It is lined up with the map: each sample is read at its
@@ -580,6 +582,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   scale against the horizontal one, the raster's values taken as metres: the value axis then runs
   as high as the box holds, `"max"` isn't read, and samples over the top are drawn flat there,
   which a notice and exports say.
+  `"scale": "frame"` makes a profile of a line or path section as wide as the section's ground
+  length at its frame's scale (the map's scale at the frame's centre), so the two share a
+  horizontal scale; it follows the frame's scale, and a width given isn't used. Past the widest an
+  element can be (5 m) it is held, and said. A profile beside its frame needs none: it is at the
+  map's scale already.
   `"fills": {"layer": "Geology"}` colours the area under the curve where the section line crosses
   a polygon layer of the frame's map: each part in the colour the layer draws its polygon (its
   patterns aren't drawn, which a notice says), `"fill"` elsewhere. Only the polygons the map

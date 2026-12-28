@@ -556,6 +556,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         }
         if let (Some((_, Some(_))), Some(v)) = (&sections, p.get("section")) {
             said.extend(held_width(v, "section width", rustgis_map::layout::SECTION_WIDTHS));
+            said.extend(held_ticks(v));
         }
         if let (ElementKind::MapFrame { .. }, Some(v @ Value::Object(_))) = (kind, p.get("extentIndicator"))
             && v.get("remove") != Some(&Value::Bool(true))
@@ -1701,11 +1702,17 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     }
     // A frame moved or resized takes its profiles with it, and a section line renamed its
     // profiles (#2863).
+    let mut unscaled = Vec::new();
     if let Some(l) = s.project.layouts.get_mut(li) {
         if let (Some((_, Some(new))), Some(old)) = (&new_sections, p.get("section").and_then(|v| ps(v, "name"))) {
             profiles_follow_section(l, id, old.trim(), new);
+            unscaled = drop_frame_scales(l, id, new);
         }
         l.fit_profiles();
+    }
+    say_held(s, "Element Properties", unscaled);
+    if frame_view || new_sections.is_some() {
+        say_profiles_unscaled(s, li, id);
     }
     // The element keeps its own notice, which says how far past which edge; its frame's profiles
     // and the elements anchored to it are said in one (#4013).

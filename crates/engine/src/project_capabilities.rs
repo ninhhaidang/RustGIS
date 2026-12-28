@@ -930,6 +930,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-profile", command_uses_profile),
     ("layout-section-line", command_uses_section_line),
     ("layout-profile-fills", command_uses_profile_fills),
+    ("layout-section-scale", command_uses_section_scale),
     ("layout-bivariate", command_uses_bivariate),
     ("layout-bivariate-shares", command_uses_bivariate_shares),
     ("layout-text-size", command_uses_text_size),
@@ -2411,6 +2412,34 @@ fn command_uses_section_line(id: &str, params: &Value) -> bool {
             imported_layout_uses(id, params, &["\"Line\"", "\"Path\"", "\"exaggeration\""], uses_section_line)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_section_line)),
+        _ => false,
+    }
+}
+
+/// A map frame with a section that has ticks, or a profile at its frame's scale (#5194).
+fn uses_section_scale(e: &rustgis_map::layout::Element) -> bool {
+    match &e.kind {
+        rustgis_map::layout::ElementKind::MapFrame { sections, .. } => sections.iter().any(|s| s.ticks.is_some()),
+        rustgis_map::layout::ElementKind::Profile(p) => p.frame_scale,
+        _ => false,
+    }
+}
+
+/// A layout command that gives a section `ticks` or a profile the `scale` "frame" (#5194), which an
+/// older reader ignores.
+fn command_uses_section_scale(id: &str, params: &Value) -> bool {
+    let ticked = |p: &Value| p.get("ticks").is_some_and(|v| !v.is_null());
+    let scaled = params.get("scale").and_then(Value::as_str).is_some_and(|s| s.trim().eq_ignore_ascii_case("frame"));
+    match id {
+        "layout.addElement" => params.get("kind").and_then(Value::as_str).is_some_and(|k| {
+            k.trim().eq_ignore_ascii_case("section") && ticked(params) || k.trim().eq_ignore_ascii_case("profile") && scaled
+        }),
+        "layout.update" => scaled || params.get("section").is_some_and(ticked),
+        // A layout file, read as each of these commands reads its own (`imported_layout_text`).
+        "layout.import" | "report.existingTemplate" => {
+            imported_layout_uses(id, params, &["\"ticks\"", "\"frame_scale\""], uses_section_scale)
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_section_scale)),
         _ => false,
     }
 }
@@ -5026,6 +5055,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
         (elements().any(uses_section_line), "layout-section-line"),
         (elements().any(uses_profile_fills), "layout-profile-fills"),
+        (elements().any(uses_section_scale), "layout-section-scale"),
         (elements().any(is_bivariate), "layout-bivariate"),
         (elements().any(has_bivariate_shares), "layout-bivariate-shares"),
         (elements().any(|e| e.kind.has_custom_text_size()), "layout-text-size"),
@@ -7076,6 +7106,7 @@ mod tests {
             ),
             (&["layout-profile", "layout-section-line"], "layout.addElement", json!({"kind": "profile", "exaggeration": 5})),
             (&["layout-profile", "layout-profile-fills"], "layout.addElement", json!({"kind": "profile", "fills": {"layer": "Geology"}})),
+            (&["layout-section-scale"], "layout.update", json!({"element": 2, "scale": "frame"})),
             (&["layout-grid-labels-outside"], "layout.addElement", json!({"kind": "grid", "labelPosition": "outside"})),
             (&["layout-grid-step-y"], "layout.addElement", json!({"kind": "grid", "step": 10, "stepY": 5})),
             // Classify by bounds typed by hand (#4074): breaks alone mean manual, and manual alone

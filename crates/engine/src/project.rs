@@ -164,6 +164,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-profile",
     "layout-section-line",
     "layout-profile-fills",
+    "layout-section-scale",
     "layout-bivariate",
     "layout-bivariate-shares",
     NATIVE_COORDINATES,
