@@ -103,8 +103,9 @@ pub(crate) fn list(s: &mut Session, _: &Value) -> CmdResult {
 /// Runs synchronously on the UI thread like `edit.undo` / `edit.redo` and `fresh_source_ids`: it
 /// swaps `Session::project`, trust state and constructions atomically inside the session's active
 /// transaction without a background copy. Unchanged layers share `Features` by `Arc` in O(1);
-/// `restored_source_ids` only scans editable database layers whose rows changed since the
-/// checkpoint, bounded by `memory::planned` (8-128 MiB, typically tens of milliseconds at peak).
+/// `restored_source_ids` only scans editable database layers that a transaction running now began
+/// with other rows of the checkpoint's own baseline, bounded by `memory::planned` (8-128 MiB,
+/// typically tens of milliseconds at peak).
 pub(crate) fn restore(s: &mut Session, p: &Value) -> CmdResult {
     let name = name_of(p)?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -124,12 +125,9 @@ pub(crate) fn restore(s: &mut Session, p: &Value) -> CmdResult {
         s.warn(warning);
     }
     let id_budget = rustgis_data::memory::planned(8 << 20, 128 << 20, 1);
-    let in_shared_tx = s.steps_running > 0 || s.task_running || s.notebook_running || s.depth > 1;
-    let existing_bytes: usize = s
-        .restored_checkpoint
-        .as_ref()
-        .map_or(0, |prev| prev.source_ids.iter().map(|(_, _, ids)| crate::source_id_set_bytes(ids.len())).sum());
-    let restored_ids = restored_source_ids(&s.project, &project, in_shared_tx, &name, id_budget, existing_bytes)?;
+    #[cfg(test)]
+    let id_budget = s.restore_budget.unwrap_or(id_budget);
+    let restored_ids = restored_source_ids(&s.layers_at_start, &s.project, &project, s.restored_checkpoint.as_deref(), &name, id_budget)?;
     let mut saved = saved_since(&s.project, &project);
     for layer in s.database_saves.get(saves..).unwrap_or_default() {
         if !saved.contains(layer) {
@@ -183,79 +181,98 @@ pub(crate) fn restore(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"name": name, "savedSince": saved}))
 }
 
-/// Loaded row IDs present in `checkpoint` that were absent from `current` (so `fresh_source_ids`
-/// preserves restored deletions' original keys without allocating full layer copies or exceeding
-/// the planned memory limit). Runs synchronously on the UI thread inside `project.restore`
-/// alongside `swap_project` and `fresh_source_ids`, skipping unchanged shared layers and refusing
-/// past `budget`.
+/// The rows an editable database layer had as a transaction started: what [`crate::fresh_source_ids`]
+/// compares the layer with as that transaction ends. Both are shared with its snapshot, not copied.
+pub(crate) struct Started {
+    map: u64,
+    layer: u32,
+    versions: rustgis_map::source::Versions,
+    features: rustgis_data::Features,
+}
+
+impl Started {
+    pub(crate) fn of(project: &Project) -> impl Iterator<Item = Self> + '_ {
+        project.maps.iter().flat_map(|m| {
+            m.layers.iter().filter_map(|l| {
+                let (versions, features) = (l.edit_versions()?.clone(), l.dataset.features.clone());
+                Some(Self { map: m.instance_id(), layer: l.id, versions, features })
+            })
+        })
+    }
+}
+
+/// The loaded rows' ids in `checkpoint` that `fresh_source_ids` would take for new rows and give new
+/// keys: those a layer lacked as a transaction running now (`started`) began, with the checkpoint's
+/// own baseline. With another one (saved or loaded again since) it leaves the layer alone, so none
+/// are needed. Those `noted` by an earlier restore in the same command are left out. Runs
+/// synchronously on the UI thread inside `project.restore` alongside `swap_project` and
+/// `fresh_source_ids`, skipping layers whose rows are still shared, and refuses past `budget` bytes.
 fn restored_source_ids(
+    started: &[Started],
     current: &Project,
     checkpoint: &Project,
-    in_shared_tx: bool,
+    noted: Option<&Restored>,
     name: &str,
     budget: usize,
-    starting_bytes: usize,
 ) -> Result<Vec<(u64, u32, HashSet<u64>)>, String> {
-    let too_large = || {
-        format!(
-            "restoring \"{name}\" needs more memory than planned to reconcile edited database row IDs; save or reload the database layer first"
-        )
-    };
+    let noted = noted.map_or(&[][..], |r| &r.source_ids);
+    let mut kept_bytes: usize = noted.iter().map(|(_, _, ids)| crate::source_id_set_bytes(ids.len())).sum();
     let mut out = Vec::new();
-    let mut kept_bytes = starting_bytes;
     for ma in &checkpoint.maps {
         let map_id = ma.instance_id();
-        let mb = current.maps.iter().find(|mb| mb.instance_id() == map_id);
         for la in &ma.layers {
             let Some(versions) = la.edit_versions() else { continue };
             let also = la.postgis.as_ref().and(la.gpkg.as_ref()).map(|g| &g.versions);
-            let loaded = |id: u64| versions.get(id).is_some() || also.is_some_and(|v| v.get(id).is_some());
-            let lb = mb.and_then(|m| m.layers.iter().find(|l| l.id == la.id));
-            let ids = match lb {
-                Some(lb) => {
-                    let same_rows = lb.edit_versions().is_some_and(|b| b.shares(versions));
-                    if !same_rows || la.dataset.features.shares(&lb.dataset.features) {
-                        continue;
-                    }
-                    let set_bytes = crate::source_id_set_bytes(lb.dataset.features.len());
-                    if kept_bytes.saturating_add(set_bytes) > budget {
-                        return Err(too_large());
-                    }
-                    let mut had = HashSet::new();
-                    had.try_reserve(lb.dataset.features.len()).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
-                    had.extend(lb.dataset.features.rows().map(|f| f.id()));
-                    let mut brought = HashSet::new();
-                    for id in la.dataset.features.rows().map(|f| f.id()).filter(|id| !had.contains(id) && loaded(*id)) {
-                        if !brought.contains(&id) {
-                            let next_bytes = kept_bytes.saturating_add(crate::source_id_set_bytes(brought.len().saturating_add(1)));
-                            if next_bytes.saturating_add(set_bytes) > budget {
-                                return Err(too_large());
-                            }
-                            brought.try_reserve(1).map_err(|e| format!("could not reserve restored row IDs: {e}"))?;
-                            brought.insert(id);
-                        }
-                    }
-                    brought
-                }
-                None if in_shared_tx => {
-                    let mut brought = HashSet::new();
-                    for id in la.dataset.features.rows().map(|f| f.id()).filter(|id| loaded(*id)) {
-                        if !brought.contains(&id) {
-                            let next_bytes = kept_bytes.saturating_add(crate::source_id_set_bytes(brought.len().saturating_add(1)));
-                            if next_bytes > budget {
-                                return Err(too_large());
-                            }
-                            brought.try_reserve(1).map_err(|e| format!("could not reserve restored row IDs: {e}"))?;
-                            brought.insert(id);
-                        }
-                    }
-                    brought
-                }
-                None => continue,
+            let known = noted.iter().find(|(m, l, _)| *m == map_id && *l == la.id).map(|(_, _, ids)| ids);
+            let loaded = |id: &u64| {
+                !known.is_some_and(|ids| ids.contains(id)) && (versions.get(*id).is_some() || also.is_some_and(|v| v.get(*id).is_some()))
             };
-            if !ids.is_empty() {
-                kept_bytes = kept_bytes.saturating_add(crate::source_id_set_bytes(ids.len()));
-                out.push((map_id, la.id, ids));
+            let too_large = || {
+                let mut layers = current.maps.iter().filter(|m| m.instance_id() == map_id).flat_map(|m| &m.layers);
+                let edited = layers.any(|l| l.id == la.id && l.edit_versions().is_some_and(|v| v.shares(versions)));
+                // By itself, a restore is compared with the layer as it is now: only these edits
+                // would then be in its way.
+                if edited {
+                    format!(
+                        "restoring \"{name}\" needs more memory than planned to keep the row keys of {}: save or discard that layer's edits first, as a command of its own",
+                        la.name
+                    )
+                } else {
+                    format!(
+                        "restoring \"{name}\" inside a script, a task or another command needs more memory than planned to keep the row keys of {}: run project.restore as a command of its own",
+                        la.name
+                    )
+                }
+            };
+            let mut brought = HashSet::new();
+            for start in started.iter().filter(|b| b.map == map_id && b.layer == la.id && b.versions.shares(versions)) {
+                let ids = || la.dataset.features.rows().map(|f| f.id()).filter(loaded);
+                // Edits keep the rows' order, so rows it all still had need no set to tell.
+                let mut then = start.features.rows().map(|f| f.id());
+                if start.features.shares(&la.dataset.features) || ids().all(|id| then.any(|t| t == id)) {
+                    continue;
+                }
+                let set_bytes = crate::source_id_set_bytes(start.features.len());
+                if kept_bytes.saturating_add(set_bytes) > budget {
+                    return Err(too_large());
+                }
+                let mut had = HashSet::new();
+                had.try_reserve(start.features.len()).map_err(|e| format!("could not reserve source row IDs: {e}"))?;
+                had.extend(start.features.rows().map(|f| f.id()));
+                for id in ids().filter(|id| !had.contains(id)) {
+                    if !brought.contains(&id) {
+                        let next_bytes = kept_bytes.saturating_add(crate::source_id_set_bytes(brought.len().saturating_add(1)));
+                        if next_bytes.saturating_add(set_bytes) > budget {
+                            return Err(too_large());
+                        }
+                        brought.try_reserve(1).map_err(|e| format!("could not reserve restored row IDs: {e}"))?;
+                        brought.insert(id);
+                    }
+                }
+            }
+            if !brought.is_empty() {
+                kept_bytes = kept_bytes.saturating_add(crate::source_id_set_bytes(brought.len()));
+                out.push((map_id, la.id, brought));
             }
         }
     }

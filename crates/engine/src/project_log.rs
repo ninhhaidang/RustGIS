@@ -689,6 +689,7 @@ pub(crate) fn entry(
         project: project.0,
         opened: project.1,
         seq: 0,
+        restored: false,
         partial,
         plugin: None,
         rustgis_version: Some(env!("CARGO_PKG_VERSION").into()),
@@ -769,6 +770,11 @@ pub struct LogEntry {
     /// first's), so one entry's notice is told from another's. The session's own: not saved.
     #[serde(skip)]
     pub seq: u64,
+    /// It restored a checkpoint as it ran, itself or in a step of its own (a script's line, a
+    /// task's step): what a task held then can't be told from the project later. The session's
+    /// own: not saved.
+    #[serde(skip)]
+    pub restored: bool,
     /// Its parameters aren't all as given (cut to fit, or with secrets taken out): copied, they
     /// wouldn't run as they ran.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -957,6 +963,7 @@ impl SessionLog {
             e.bound_inputs();
             e.at = last.at;
             e.seq = last.seq;
+            e.restored |= last.restored;
             e.millis = last.millis.saturating_add(e.millis);
             *last = e;
             // The newest entry changed: a view of the log reads it again.

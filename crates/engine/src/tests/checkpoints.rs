@@ -318,9 +318,7 @@ fn session_script_comments_out_restore_after_failed_script() {
 
     // Nested project.restore inside a later script.run must also be commented out in Python format.
     run(&mut s, "script.run", json!({"script": "project.restore {\"name\": \"a\"}\nproject.rename {\"name\": \"ok\"}"}));
-    let py = run(&mut s, "project.sessionScript", json!({"format": "python"}));
-    let py_text = py["text"].as_str().unwrap();
-    assert!(!py_text.lines().any(|l| l.trim_start().starts_with("s.run(\"script.run\"")), "{py_text}");
+    assert_eq!(lines_running(&mut s, "python", "script.run"), [""; 0]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -396,7 +394,276 @@ fn session_script_comments_out_task_restore_after_divergence() {
         s.run("script.run", &json!({"script": "project.checkpoint {\"name\": \"a\"}\nlayer.remove {\"layer\": \"missing\"}"})).is_err()
     );
     run(&mut s, "task.run", json!({"task": "Rollback"}));
-    let out = run(&mut s, "project.sessionScript", json!({"format": "python"}));
-    let text = out["text"].as_str().unwrap();
-    assert!(!text.lines().any(|l| l.trim_start().starts_with("s.run(\"task.run\"")), "{text}");
+    assert_eq!(lines_running(&mut s, "python", "task.run"), [""; 0]);
+}
+
+/// A failed step the session's script can't make as it was made then.
+fn diverge(s: &mut Session) {
+    let failing = "project.checkpoint {\"name\": \"a\"}\nlayer.remove {\"layer\": \"missing\"}";
+    assert!(s.run("script.run", &json!({"script": failing})).is_err());
+}
+
+/// A task named Rollback whose steps are `steps`, each a command and its parameters.
+fn rollback_task(s: &mut Session, steps: &[(&str, Value)]) {
+    let steps: Vec<_> = steps.iter().map(|(command, params)| json!({"title": command, "command": command, "params": params})).collect();
+    run(s, "task.new", json!({"name": "Rollback", "steps": steps}));
+}
+
+/// The lines of the session's script in `format` that run `command`.
+fn lines_running(s: &mut Session, format: &str, command: &str) -> Vec<String> {
+    let out = run(s, "project.sessionScript", json!({"format": format}));
+    // In Python the command has a line of its own; a commented one starts with `#`.
+    let starts = if format == "python" { format!("    \"{command}\",") } else { command.to_string() };
+    out["text"].as_str().unwrap().lines().filter(|l| l.starts_with(&starts)).map(str::to_string).collect()
+}
+
+/// A task that restored a checkpoint is judged by what it did as it ran, whatever became of it.
+#[test]
+fn session_script_comments_out_a_task_restore_though_the_task_changed_since() {
+    let restores = [("project.restore", json!({"name": "a"}))];
+    let in_a_script = [("script.run", json!({"script": "project.restore {\"name\": \"a\"}"}))];
+    for steps in [&restores[..], &in_a_script[..]] {
+        for since in ["removed", "gone with the restore", "a step less", "another by its name"] {
+            let mut s = world();
+            if since == "gone with the restore" {
+                // The checkpoint is of before the task: restoring it takes the task away.
+                diverge(&mut s);
+                rollback_task(&mut s, steps);
+            } else {
+                rollback_task(&mut s, steps);
+                diverge(&mut s);
+            }
+            run(&mut s, "task.run", json!({"task": "Rollback"}));
+            match since {
+                "removed" => drop(run(&mut s, "task.remove", json!({"task": "Rollback"}))),
+                "a step less" => drop(run(&mut s, "task.removeStep", json!({"task": "Rollback", "step": 0}))),
+                "another by its name" => {
+                    run(&mut s, "task.remove", json!({"task": "Rollback"}));
+                    rollback_task(&mut s, &[("map.rename", json!({"name": "M"}))]);
+                }
+                _ => assert!(s.project.tasks.is_empty()),
+            }
+            for format in ["python", "command"] {
+                assert_eq!(lines_running(&mut s, format, "task.run"), [""; 0], "{since}, {format}: {steps:?}");
+            }
+        }
+    }
+}
+
+/// The other way: a run that restored nothing is run again, though its task has a restore since.
+#[test]
+fn session_script_runs_a_task_that_restored_nothing_when_it_ran() {
+    let mut s = world();
+    rollback_task(&mut s, &[("map.rename", json!({"name": "M"}))]);
+    diverge(&mut s);
+    run(&mut s, "task.run", json!({"task": "Rollback"}));
+    run(&mut s, "task.addStep", json!({"task": "Rollback", "title": "Restore", "command": "project.restore", "params": {"name": "a"}}));
+    for format in ["python", "command"] {
+        assert_eq!(lines_running(&mut s, format, "task.run").len(), 1, "{format}");
+    }
+}
+
+#[test]
+fn session_script_comments_out_a_script_whose_task_restores() {
+    for diverged in [true, false] {
+        let mut s = world();
+        rollback_task(&mut s, &[("project.restore", json!({"name": "a"}))]);
+        take(&mut s, "a");
+        if diverged {
+            diverge(&mut s);
+        }
+        run(&mut s, "script.run", json!({"script": "task.run {\"task\": \"Rollback\"}"}));
+        // Nothing before it is left out: it restores the checkpoint it did then.
+        let kept = usize::from(!diverged);
+        assert_eq!(lines_running(&mut s, "python", "script.run").len(), kept);
+        assert_eq!(lines_running(&mut s, "command", "task.run").len(), kept);
+    }
+}
+
+/// Rows a restore brings back keep their keys though the layer was saved, or another checkpoint
+/// restored, earlier in the same script: with new ones, saving would add them again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_restore_across_saves_in_one_script_keeps_the_rows_keys() {
+    let (save, a, b) = ("gpkg.saveEdits {\"layer\": \"R\"}", "project.restore {\"name\": \"a\"}", "project.restore {\"name\": \"b\"}");
+    // A row added after the restore still takes a key of its own.
+    let select = "select.rows {\"layer\": \"R\", \"rows\": [1]}";
+    let add = "edit.addFeature {\"layer\": \"R\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [9, 0]}}";
+    let new_row = vec![save, a, select, "edit.delete", add];
+    let remove = "layer.remove {\"layer\": \"R\"}";
+    let cases = [
+        (vec![save, a], vec![1, 2, 3], 0),
+        (vec![a, b], vec![1, 3], 0),
+        (vec![a, a], vec![1, 2, 3], 0),
+        (vec![remove, a], vec![1, 2, 3], 0),
+        (new_row, vec![1, 3, 4], 1),
+    ];
+    for (lines, want, edits) in cases {
+        for how in ["commands", "script", "task", "script in a task"] {
+            let fixture = GpkgRegressionFixture::new("restore-saves");
+            let mut s = fixture.session();
+            let parsed: Vec<_> = lines.iter().map(|l| crate::script_line(l).unwrap().unwrap()).collect();
+            // The task is there before the checkpoint: restoring one older than it takes it away.
+            let steps: Vec<_> = parsed.iter().map(|(id, p)| (id.as_str(), p.clone())).collect();
+            let script = json!({"script": lines.join("\n")});
+            let in_a_script = [("script.run", script.clone())];
+            rollback_task(&mut s, if how == "task" { &steps } else { &in_a_script });
+            take(&mut s, "a");
+            delete_second(&mut s);
+            if lines == [a, b] {
+                run(&mut s, "gpkg.saveEdits", json!({"layer": "R"}));
+                take(&mut s, "b");
+                delete_second(&mut s);
+            }
+            match how {
+                "commands" => parsed.into_iter().for_each(|(id, p)| drop(run(&mut s, &id, p))),
+                "script" => drop(run(&mut s, "script.run", script)),
+                _ => drop(run(&mut s, "task.run", json!({"task": "Rollback"}))),
+            }
+            assert_eq!(keys(&s, "R"), want, "{lines:?} as {how}");
+            let pending = run(&mut s, "gpkg.pendingEdits", json!({"layer": "R"}));
+            assert_eq!(
+                (&pending["inserts"], &pending["updates"], &pending["deletes"]),
+                (&json!(edits), &json!(0), &json!(edits)),
+                "{lines:?} as {how}"
+            );
+        }
+    }
+}
+
+/// The GeoPackage session of the tests below: checkpoint `a` has rows 1 to 3, and row 2 is deleted
+/// since, not saved. A restore may hold 16 bytes of row keys, less than a set of any takes.
+#[cfg(not(target_arch = "wasm32"))]
+fn short_of_key_memory(fixture: &GpkgRegressionFixture) -> Session {
+    let mut s = fixture.session();
+    take(&mut s, "a");
+    delete_second(&mut s);
+    s.restore_budget = Some(16);
+    s
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn delete_second(s: &mut Session) {
+    run(s, "select.rows", json!({"layer": "R", "rows": [1]}));
+    run(s, "edit.delete", json!({}));
+}
+
+fn keys(s: &Session, layer: &str) -> Vec<u64> {
+    s.map().layer_by_name(layer).unwrap().dataset.features.rows().map(|f| f.id()).collect()
+}
+
+/// Saved before the script or task starts, the layer has another baseline than the checkpoint, so
+/// the rows keep their keys with none noted, and the restore needs no memory for them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_restore_after_a_save_of_its_own_needs_no_memory_for_keys() {
+    for how in ["command", "script", "task"] {
+        let fixture = GpkgRegressionFixture::new("restore-memory");
+        let mut s = fixture.session();
+        rollback_task(&mut s, &[("project.restore", json!({"name": "a"}))]);
+        take(&mut s, "a");
+        delete_second(&mut s);
+        run(&mut s, "gpkg.saveEdits", json!({"layer": "R"}));
+        s.restore_budget = Some(16);
+        match how {
+            "command" => drop(restore(&mut s, "a")),
+            "script" => drop(run(&mut s, "script.run", json!({"script": "project.restore {\"name\": \"a\"}"}))),
+            _ => drop(run(&mut s, "task.run", json!({"task": "Rollback"}))),
+        }
+        assert_eq!(keys(&s, "R"), [1, 2, 3], "{how}");
+    }
+}
+
+/// A restore refused for memory changes nothing, and what its message says to do works.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_restore_short_of_memory_for_keys_says_what_works() {
+    let refused = |s: &mut Session, id: &str, params: Value, why: &str| {
+        let before = (serde_json::to_value(&s.project).unwrap(), s.undo_depth(), keys(s, "R"));
+        let err = s.run(id, &params).unwrap_err();
+        assert!(err.contains(why), "{err}");
+        assert_eq!((serde_json::to_value(&s.project).unwrap(), s.undo_depth(), keys(s, "R")), before);
+    };
+    // Between two baselines in one script: each by itself needs none.
+    let fixture = GpkgRegressionFixture::new("restore-refused");
+    let mut s = short_of_key_memory(&fixture);
+    run(&mut s, "gpkg.saveEdits", json!({"layer": "R"}));
+    take(&mut s, "b");
+    delete_second(&mut s);
+    let both = json!({"script": "project.restore {\"name\": \"a\"}\nproject.restore {\"name\": \"b\"}"});
+    let why = "restoring \"b\" inside a script, a task or another command needs more memory than planned to keep the row keys \
+               of R: run project.restore as a command of its own";
+    refused(&mut s, "script.run", both, why);
+    restore(&mut s, "a");
+    restore(&mut s, "b");
+    assert_eq!(keys(&s, "R"), [1, 3]);
+
+    // Over edits of the checkpoint's own baseline, by itself or not.
+    let why = "restoring \"a\" needs more memory than planned to keep the row keys of R: save or discard that layer's \
+               edits first, as a command of its own";
+    for first in ["gpkg.saveEdits", "gpkg.discardEdits"] {
+        let fixture = GpkgRegressionFixture::new("restore-refused");
+        let mut s = short_of_key_memory(&fixture);
+        refused(&mut s, "project.restore", json!({"name": "a"}), why);
+        refused(&mut s, "script.run", json!({"script": "project.restore {\"name\": \"a\"}"}), why);
+        run(&mut s, first, json!({"layer": "R"}));
+        restore(&mut s, "a");
+        assert_eq!(keys(&s, "R"), [1, 2, 3], "{first}");
+    }
+}
+
+/// A restore undone with the command around it isn't one the log says that command made.
+#[test]
+fn a_restore_rolled_back_with_its_script_is_not_logged_as_one() {
+    let mut s = world();
+    take(&mut s, "a");
+    let script = |last: &str| json!({"script": format!("project.restore {{\"name\": \"a\"}}\n{last}")});
+    for (last, restored) in [("map.rename {\"name\": \"M\"}", true), ("layer.remove {\"layer\": \"missing\"}", false)] {
+        assert_eq!(s.run("script.run", &script(last)).is_ok(), restored);
+        assert_eq!(s.log.entries().last().unwrap().restored, restored, "{last}");
+    }
+}
+
+/// The same for a PostGIS layer, between the baselines of two saves (made here without a server).
+#[test]
+fn a_restore_across_postgis_saves_in_one_script_keeps_the_rows_keys() {
+    use rustgis_map::source::{PostgisEdit, PostgisOrigin, RowVersion, row_hash};
+    let saved = |s: &mut Session| {
+        let layer = s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap();
+        layer.postgis = Some(PostgisEdit {
+            origin: PostgisOrigin {
+                database: "postgres:host=127.0.0.1 port=1 dbname=gis".into(),
+                table: "t".into(),
+                family: None,
+                crs: None,
+            },
+            key: "fid".into(),
+            srid: 4326,
+            writable: true,
+            condition: None,
+            limit: 0,
+            versions: layer.dataset.features.rows().map(|f| (f.id(), RowVersion { version: 1, hash: row_hash(f) })).collect(),
+        });
+    };
+    let delete = |s: &mut Session| {
+        run(s, "select.rows", json!({"layer": "Cities", "rows": [1]}));
+        run(s, "edit.delete", json!({}));
+    };
+    let mut s = world();
+    let features = &mut s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap().dataset.features;
+    features.truncate_rows(3);
+    for (row, key) in [1, 2, 3].into_iter().enumerate() {
+        features.set_id(row, key);
+    }
+    saved(&mut s);
+    take(&mut s, "a");
+    delete(&mut s);
+    saved(&mut s);
+    take(&mut s, "b");
+    delete(&mut s);
+    run(&mut s, "script.run", json!({"script": "project.restore {\"name\": \"a\"}\nproject.restore {\"name\": \"b\"}"}));
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(keys(&s, "Cities"), [1, 3]);
+    let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+    assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (0, 0, 0));
 }

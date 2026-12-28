@@ -172,6 +172,23 @@ fn manual_archive_reload_reads_new_pixels_and_credits_without_touching_other_sou
     }
 }
 
+/// A checkpoint doesn't hold an archive's tiles, so restoring one names those read again since.
+#[test]
+fn a_restored_checkpoint_names_the_archives_read_again_since() {
+    let f = Scoped::new("reload-checkpoint");
+    let path = f.file("linked.pmtiles");
+    write_archive(&path, [255, 0, 0, 255], "Credits");
+    let mut s = session();
+    s.run("map.addTiles", &json!({"url": path, "name": "Linked"})).unwrap();
+    s.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+    assert_eq!(s.run("project.restore", &json!({"name": "a"})).unwrap()["savedSince"], json!([]));
+    s.run("map.reloadTiles", &json!({"index": 0})).unwrap();
+    let mark = s.notice_mark();
+    assert_eq!(s.run("project.restore", &json!({"name": "a"})).unwrap()["savedSince"], json!(["Linked"]));
+    let ends = "Saved or read again from their source since: Linked. Restoring doesn't take back what was written there.";
+    assert!(s.notices_since(mark).iter().any(|n| n.text.ends_with(ends)), "{:?}", s.notices_since(mark));
+}
+
 fn rejected(s: &mut Session, params: Value, expected: &str) {
     let before = s.map().tiles.clone();
     let undo = s.undo_label();

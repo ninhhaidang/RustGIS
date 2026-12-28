@@ -67,8 +67,7 @@ enum Step {
 }
 
 /// What the script knows while it goes through the log.
-struct Walk<'a> {
-    session: &'a Session,
+struct Walk {
     format: Format,
     gone: Files,
     /// Files a step the script runs writes: a later read of one finds it there again.
@@ -77,7 +76,7 @@ struct Walk<'a> {
     /// makes in parts): an undo or redo from here on would take back a different one.
     diverged: bool,
     /// A step before this was omitted or failed (not just flattened from a succeeding script),
-    /// so a later `project.restore` could restore a different checkpoint than the session did.
+    /// so a later restore could bring back a different checkpoint than the session did.
     checkpoint_diverged: bool,
 }
 
@@ -107,14 +106,8 @@ fn script(s: &mut Session, p: &Value) -> CmdResult {
     let off_entries = turned_off_in_entries(s.log.entries());
     let off = turned_off > 0;
     let initial_diverged = s.log.dropped() > 0 || turned_off > off_entries;
-    let mut walk = Walk {
-        session: s,
-        format,
-        gone: Files::default(),
-        made: HashSet::new(),
-        diverged: initial_diverged,
-        checkpoint_diverged: initial_diverged,
-    };
+    let mut walk =
+        Walk { format, gone: Files::default(), made: HashSet::new(), diverged: initial_diverged, checkpoint_diverged: initial_diverged };
     let mut cleared = false;
     let mut on = true;
     let mut steps = Vec::with_capacity(s.log.len());
@@ -291,7 +284,7 @@ fn script(s: &mut Session, p: &Value) -> CmdResult {
     super::history::written(s, "project.sessionScript", p, &text, answer)
 }
 
-impl Walk<'_> {
+impl Walk {
     /// What the script does with log entry `e`.
     fn step(&mut self, e: &LogEntry) -> Step {
         let step = self.step_of(e);
@@ -329,7 +322,8 @@ impl Walk<'_> {
                 "a step before it isn't made here as it was made then, so this would take back or bring back a different one".into(),
             );
         }
-        if cmd == "project.restore" && self.checkpoint_diverged {
+        // As it ran, not as its parameters read: a task may be another one since, or gone.
+        if e.restored && self.checkpoint_diverged {
             return with("a step before it isn't made here as it was made then, so this would restore a different state".into());
         }
         if e.partial {
@@ -355,17 +349,6 @@ impl Walk<'_> {
         let mut notes = Vec::new();
         if let Some(path) = e.inputs.iter().find(|i| i.incomplete.is_none() && self.gone.changed(i)) {
             notes.push(format!("It read {}, which has changed since.", line(&path.path)));
-        }
-        if cmd == "script.run"
-            && self.checkpoint_diverged
-            && params.get("script").and_then(Value::as_str).is_some_and(|lines| {
-                lines.lines().filter_map(crate::parameters::script_line).any(|l| l.is_ok_and(|(id, _)| id == "project.restore"))
-            })
-        {
-            return with("a step before it isn't made here as it was made then, so this would restore a different state".into());
-        }
-        if cmd == "task.run" && self.checkpoint_diverged && super::items::task_restores_checkpoint(self.session, &params) {
-            return with("a step before it isn't made here as it was made then, so this would restore a different state".into());
         }
         if self.format == Format::Command && super::workflows::refused_in_script(&cmd) {
             // A script's own lines run one by one; anything else a script can't run is run by itself.

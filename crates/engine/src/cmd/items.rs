@@ -1557,19 +1557,6 @@ pub(crate) struct PreparedTaskSql {
     pub(crate) steps: std::collections::VecDeque<(usize, super::layer::PreparedSql)>,
 }
 
-/// Whether `task.run` with `p` resolves to a task whose selected steps invoke `project.restore`
-/// (directly or via `script.run`).
-pub(crate) fn task_restores_checkpoint(s: &Session, p: &Value) -> bool {
-    let Ok((_, steps)) = selected_task_steps(s, p) else { return false };
-    steps.iter().any(|(_, st)| {
-        st.command == "project.restore"
-            || (st.command == "script.run"
-                && st.params.get("script").and_then(Value::as_str).is_some_and(|lines| {
-                    lines.lines().filter_map(crate::parameters::script_line).any(|l| l.is_ok_and(|(id, _)| id == "project.restore"))
-                }))
-    })
-}
-
 /// Resolves the task and selected steps (either one `"step"` or all steps) for `task.run` (#4846).
 fn selected_task_steps(s: &Session, p: &Value) -> Result<(Task, Vec<(usize, TaskStep)>), String> {
     let t = task_ref(s, p)?.clone();

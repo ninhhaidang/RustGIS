@@ -1633,6 +1633,11 @@ pub struct Session {
     /// Shared record of streamed layers left empty and editable-layer row IDs brought back by a
     /// checkpoint restore in the running command/script (#4884).
     restored_checkpoint: Option<std::sync::Arc<checkpoints::Restored>>,
+    /// The editable database layers as each transaction running now started, outermost first.
+    layers_at_start: Vec<checkpoints::Started>,
+    /// The bytes a checkpoint restore may hold row ids in, when a test sets them.
+    #[cfg(test)]
+    restore_budget: Option<usize>,
     /// File writes committed inside the outer command, retained through layer removal or a
     /// project replacement so its rollback can restore the current source-file record.
     published_syncs: Vec<(u64, String, rustgis_data::sync::Synced)>,
@@ -2555,6 +2560,9 @@ impl Session {
             restores: 0,
             archive_restores: 0,
             restored_checkpoint: None,
+            layers_at_start: Vec::new(),
+            #[cfg(test)]
+            restore_budget: None,
             published_syncs: Vec::new(),
             actor: None,
             back: Vec::new(),
@@ -3169,6 +3177,7 @@ impl Session {
             let files_before: Vec<String> = self.mbtiles_files().map(str::to_string).collect();
             let history_before = self.history_position();
             let kept_before = self.undo.len() + self.redo.len();
+            let restores = self.restores;
             // What frames drew since the last command isn't this command's conversion.
             let _ = rustgis_data::raster::crs::take_converted();
             self.crs_converted_elsewhere.clear();
@@ -3236,7 +3245,8 @@ impl Session {
                             None => project_log::kept_and_partial(params),
                         };
                         let project = (project_log::kept_name(&self.title()), self.opened);
-                        let e = project_log::entry(project, id, params, partial, &res, at, start.elapsed());
+                        let mut e = project_log::entry(project, id, params, partial, &res, at, start.elapsed());
+                        e.restored = self.restores != restores;
                         self.log_entry(e, joins && res.is_ok());
                     }
                 }));
@@ -4054,12 +4064,15 @@ impl Session {
         f: impl FnOnce(&mut Session) -> CmdResult,
     ) -> CmdResult {
         let snapshot = mutates.then(|| self.project.clone());
+        let layers_at_start = self.layers_at_start.len();
+        self.layers_at_start.extend(snapshot.iter().flat_map(checkpoints::Started::of));
         let construction_snapshot = self.constructions.clone();
         let trust = (self.trusted_tasks.clone(), self.trusted_models.clone(), self.trusted_notebooks.clone());
         let state = self.state;
         let start_user_steps = self.user_steps;
         let start_archive_restores = self.archive_restores;
         let saved_restored = self.restored_checkpoint.clone();
+        let restores = self.restores;
         // The merge key asked for applies to this command only, whatever it does; and to a
         // command run by itself, not to those it runs.
         let merge = if self.depth == 0 { self.merge.take() } else { None };
@@ -4111,6 +4124,7 @@ impl Session {
             let incident = rustgis_data::incident::caught(payload.as_ref());
             Err(rustgis_data::incident::message(label, mutates, &incident.id))
         });
+        self.layers_at_start.truncate(layers_at_start);
         self.shared_steps = outer_steps;
         self.depth = self.depth.saturating_sub(1);
         if self.depth == 0 {
@@ -4251,6 +4265,7 @@ impl Session {
                 }
                 self.user_steps = start_user_steps;
                 self.restored_checkpoint = saved_restored;
+                self.restores = restores;
                 if let Some(c) = counts {
                     self.edit_counts = c;
                 }
