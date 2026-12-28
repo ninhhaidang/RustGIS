@@ -499,6 +499,9 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     let mut kept_queries: Vec<(String, String)> = Vec::new();
     let mut kept_filters: Vec<(String, usize, String)> = Vec::new();
     let mut singled = Vec::new();
+    // Layers whose symbology, sizes or labels read a field a cut answer lacks: kept, as their
+    // queries are.
+    let mut kept_style = Vec::new();
     let mut size_cleared = Vec::new();
     let mut heat_cleared = Vec::new();
     let mut heat_unchecked = Vec::new();
@@ -531,7 +534,8 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                     layer.dataset.field_index(field).and_then(|i| layer.dataset.fields.get(i)).is_none_or(|f| !f.ty.is_numeric())
                 }
             };
-            if changed_type || invalid_renderer {
+            let mut kept = invalid_renderer && partial && !changed_type;
+            if changed_type || (invalid_renderer && !partial) {
                 layer.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol::default_for(layer.geometry_type(), layer.id));
                 if invalid_renderer {
                     singled.push(layer.name.clone());
@@ -542,8 +546,12 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             let numeric =
                 |field: &str| layer.dataset.field_index(field).and_then(|i| layer.dataset.fields.get(i)).is_some_and(|f| f.ty.is_numeric());
             if layer.size_by.as_ref().is_some_and(|by| !numeric(&by.field)) {
-                layer.size_by = None;
-                size_cleared.push(layer.name.clone());
+                if partial {
+                    kept = true;
+                } else {
+                    layer.size_by = None;
+                    size_cleared.push(layer.name.clone());
+                }
             }
             // A heat map's weight that no longer reads, or reads a field the service now gives as text
             // with no numbers, would weigh nothing: each point counts 1 again, as deleting its field
@@ -572,7 +580,14 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                 t.as_deref().is_some_and(|t| rustgis_data::query::parse_fields(t, ds).is_ok())
             };
             let by_text = |c: &rustgis_map::LabelClass, ds: &rustgis_data::Dataset| reads(&c.by.text, ds);
-            if layer.dataset.field_index(&layer.labels.default.field).is_none() {
+            if partial {
+                let ds = &layer.dataset;
+                kept |= layer.labels.enabled
+                    && layer
+                        .labels
+                        .in_order()
+                        .any(|c| c.visible && !c.field.is_empty() && ds.field_index(&c.field).is_none() && !by_text(c, ds));
+            } else if layer.dataset.field_index(&layer.labels.default.field).is_none() {
                 // A field the service dropped isn't kept, even under a text expression (a web style
                 // would label by it).
                 layer.labels.default.field.clear();
@@ -585,7 +600,10 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                     layer.labels.enabled = false;
                 }
             }
-            let moved_classes = layer.labels.repoint_missing_fields(&layer.dataset);
+            let moved_classes = if partial { Vec::new() } else { layer.labels.repoint_missing_fields(&layer.dataset) };
+            if kept {
+                kept_style.push(crate::clip(&layer.name, 60));
+            }
             // Expressions, priorities and callout lines that no longer read against the service's
             // fields are kept (a field may come back), but draw as if unset: said once for the
             // refresh.
@@ -794,6 +812,15 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             false,
         );
     }
+    if !kept_style.is_empty() {
+        let count = ("count", kept_style.len().to_string().into());
+        let names = kept_style.into_iter().map(Into::into).collect();
+        let text = crate::notice_text::NoticeText::format(
+            "{count} layer(s) keep symbology, marker sizes or labels that read fields the cut-short answer lacks or doesn't give as the numbers they need ({layers}); they may draw as unset until a whole answer settles them",
+            [count, ("layers", crate::notice_text::NoticeText::list_capped(names))],
+        );
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedKeptStyle, text);
+    }
     if !singled.is_empty() {
         s.notify(
             format!(
@@ -961,6 +988,48 @@ mod tests {
             assert!(said(rustgis_data::loss::LossCode::AssumedNoQuery).contains("definition quer"));
             let filters = said(rustgis_data::loss::LossCode::DroppedDisplayFilter);
             assert!(filters.contains("2 display filter(s)") && filters.contains("kept") == kept, "{filters}");
+        }
+    }
+
+    /// A cut answer may leave out the only features with a field: the renderer, marker sizes and
+    /// labels reading it are kept and said, where a whole answer resets them (#6053).
+    #[test]
+    fn refresh_from_a_cut_answer_keeps_symbology_sizes_and_labels() {
+        let url = "https://group-none757.example.org/collections";
+        let full = json!({"type": "FeatureCollection", "features": [{
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"name": "a", "size": 3}
+        }]})
+        .to_string();
+        let cut = json!({"type": "FeatureCollection", "numberMatched": 5, "numberReturned": 1, "features": [{
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"other": 1}
+        }]})
+        .to_string();
+        for (answer, kept) in [(cut.clone(), true), (cut.replace("\"numberMatched\":5", "\"numberMatched\":1"), false)] {
+            let mut s = Session::new(crate::Project::default());
+            let mut p = json!({"url": url, "type": "ogcapi", "text": document(&["old"]).to_string()});
+            p["responses"] = answers(&mut s, &p, &full);
+            let imported = s.run("service.import", &p).unwrap();
+            let old = imported["layers"][0].as_u64().unwrap() as u32;
+            s.run("layer.symbology", &json!({"layer": old, "type": "unique", "field": "name"})).unwrap();
+            s.run("layer.sizeBy", &json!({"layer": old, "field": "size", "min": 3, "max": 8})).unwrap();
+            let layer = s.map_mut().layer_mut(old).unwrap();
+            layer.labels.enabled = true;
+            layer.labels.default.field = "name".into();
+            let mut q = json!({"url": url, "group": imported["group"], "text": document(&["old"]).to_string()});
+            q["responses"] = answers(&mut s, &q, &answer);
+            let mark = s.notice_mark();
+            s.run("service.refresh", &q).unwrap();
+            let layer = s.map().layer(old).unwrap();
+            assert_eq!(matches!(layer.renderer, rustgis_map::Renderer::Unique { .. }), kept);
+            assert_eq!(layer.size_by.is_some(), kept);
+            assert_eq!(layer.labels.enabled, kept);
+            assert_eq!(layer.labels.default.field == "name", kept);
+            let said = s.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedKeptStyle));
+            assert_eq!(said, kept);
+            // It draws, with a field gone or not.
+            let camera = s.map().camera;
+            let view = crate::render::View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
+            assert!(!crate::render::render_png(s.map_mut(), &view).unwrap().is_empty());
         }
     }
 

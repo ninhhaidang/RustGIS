@@ -1127,6 +1127,14 @@ A polygon layer set to be filled outside its polygons drew them filled instead: 
 
 **What to do:** Load the whole layer (Load All Features, `layer.loadAll`) to fill outside it; on the globe, switch to a flat map; style the layer by class, not feature by feature, and without extrusion; zoom in, or filter or clip the layer to fewer features. Apply a style with an inverted polygon renderer to a polygon layer, with a renderer inside it.
 
+### `approximated.kept-style` { #approximated.kept-style }
+
+A service refresh got an answer cut short that lacks a field the layer's symbology, marker sizes or labels read, or gives no numbers in one they need numbers from. They were kept, as what was left out may supply them, and may draw as unset until an answer does.
+
+**Where you see it:** refreshing a service layer or group (`service.refresh`) whose service answers with only part of its features.
+
+**What to do:** Refresh again with a filter or limit that returns the whole answer, or set the symbology, sizes or labels to fields the layer has.
+
 ### `approximated.merged-features` { #approximated.merged-features }
 
 A layer set to merge its features drew them apart, each with its own outline or line ends: it is read in place from its file, whose features are read a batch and a view at a time; it was drawn on the globe; its features are styled one by one (symbols by expression, sizes by field, Proportional Symbols) or it is extruded, the setting kept; or its lines and polygons have more vertices than memory allows merging. An imported style's merged feature renderer was left out where the layer can't take it: on a layer of points it draws with the renderer inside it, on a graphics layer each graphic with its own symbol; one with no renderer inside it, or none RustGIS reads, or a heat map, draws without it.
