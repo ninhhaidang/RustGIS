@@ -25,7 +25,7 @@ enum At<'a> {
 
 /// Whether two geometries have the same vertices in the same order and parts, each within the
 /// rounding of a conversion into another system and back (under a centimetre).
-fn same_places(a: &Geometry, b: &Geometry) -> bool {
+pub(crate) fn same_places(a: &Geometry, b: &Geometry) -> bool {
     if a == b {
         return true;
     }

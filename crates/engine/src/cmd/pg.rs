@@ -152,7 +152,11 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         // column given another SRID since), converted straight to the table's.
         // Its heights are converted too where the two say they are in different systems.
         let held = rustgis_data::source::edits::HeldIn::of(&s.map().layer(id).ok_or("no such layer")?.dataset);
-        let saved = match src.save(&edits, &fields, held).map_err(err)? {
+        // Runs synchronously on the UI thread with the rest of `pg.saveEdits` (matching
+        // `gpkg.saveEdits`) so the layer features, `PostgisEdit` baseline, and `saved_over` state
+        // update atomically inside `Session`; moving database edit saves off the UI thread is
+        // separate work.
+        let mut saved = match src.save(&edits, &fields, held).map_err(err)? {
             Ok(saved) => saved,
             Err(conflicts) => {
                 let mut said: Vec<String> = conflicts.iter().take(20).map(ToString::to_string).collect();
@@ -170,22 +174,31 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         // take the keys they were saved with.
         let key_field = fields.iter().position(|f| f.name == edit.key);
         let versions: std::collections::HashMap<u64, i64> = saved.versions.iter().copied().collect();
+        let mut changed = 0usize;
+        let mut drops = rustgis_data::ZmDrops::default();
         if let Some(l) = s.map_mut().layer_mut(id) {
-            if !saved.moments.is_empty() {
-                use rustgis_data::source::edits::SavedRow;
+            use rustgis_data::source::edits::SavedRow;
+            let needs_updated = saved.moments.iter().any(|(r, ..)| matches!(r, SavedRow::Updated(_)))
+                || saved.read_back.keys().any(|r| matches!(r, SavedRow::Updated(_)));
+            let updated: std::collections::HashMap<u64, usize> = if needs_updated {
                 // The first row of an id is the loaded one, as `Versions::changes` tells them apart.
-                let mut wanted: std::collections::HashSet<u64> =
-                    saved.moments.iter().filter_map(|(r, ..)| if let SavedRow::Updated(id) = r { Some(*id) } else { None }).collect();
-                let updated: std::collections::HashMap<u64, usize> =
-                    l.dataset.features.rows().enumerate().filter(|(_, f)| wanted.remove(&f.id())).map(|(row, f)| (f.id(), row)).collect();
-                for (saved_row, field, moment) in &saved.moments {
-                    let row = match saved_row {
-                        SavedRow::Updated(id) => updated.get(id),
-                        SavedRow::Inserted(n) => rows.get(*n),
-                    };
-                    if let Some(row) = row {
-                        l.dataset.features.set_value(*row, *field, rustgis_data::Value::DateTime(*moment));
-                    }
+                let mut wanted: std::collections::HashSet<u64> = saved
+                    .moments
+                    .iter()
+                    .filter_map(|(r, ..)| if let SavedRow::Updated(id) = r { Some(*id) } else { None })
+                    .chain(saved.read_back.keys().filter_map(|r| if let SavedRow::Updated(id) = r { Some(*id) } else { None }))
+                    .collect();
+                l.dataset.features.rows().enumerate().filter(|(_, f)| wanted.remove(&f.id())).map(|(row, f)| (f.id(), row)).collect()
+            } else {
+                std::collections::HashMap::new()
+            };
+            let row_index = |saved_row: SavedRow| match saved_row {
+                SavedRow::Updated(id) => updated.get(&id).copied(),
+                SavedRow::Inserted(n) => rows.get(n).copied(),
+            };
+            for &(saved_row, field, moment) in &saved.moments {
+                if let Some(row) = row_index(saved_row) {
+                    l.dataset.features.set_value(row, field, rustgis_data::Value::DateTime(moment));
                 }
             }
             for (row, (_, key)) in rows.iter().zip(&saved.inserted) {
@@ -194,6 +207,26 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
                 {
                     l.dataset.features.set_value(*row, i, rustgis_data::Value::Int(key.cast_signed()));
                 }
+            }
+            let mut moved = false;
+            for (saved_row, change) in saved.read_back.drain() {
+                let Some(i) = row_index(saved_row) else { continue };
+                let mut different = change.shape.is_some();
+                if let Some(shape) = change.shape {
+                    l.dataset.features.set_shape(i, shape, &mut drops);
+                    moved = true;
+                }
+                for (field, value) in change.values {
+                    // The moments taken back above already have their own notices.
+                    if !rustgis_data::source::edits::same_value(l.dataset.features.value(i, field), value.view()) {
+                        l.dataset.features.set_value(i, field, value);
+                        different = true;
+                    }
+                }
+                changed += usize::from(different);
+            }
+            if moved {
+                l.touch_geometry();
             }
             let baseline = rustgis_map::source::versions_of(l.dataset.features.rows(), &edit.versions, &versions);
             if let Some(pg) = l.postgis.as_mut() {
@@ -209,6 +242,18 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             format!("{name}: saved to {table}: {} new, {} changed, {} deleted", saved.inserted.len(), saved.updated, saved.deleted),
             false,
         );
+        if changed > 0 {
+            s.say(rustgis_data::loss::Note::loss(
+                rustgis_data::loss::LossCode::ChangedDatabase,
+                format!("{name}: {table} stored different values for {changed} feature(s). The layer now shows the saved values"),
+            ));
+        }
+        if let Some(note) = drops.note(&super::saved_target(&name, &table)) {
+            s.say(note);
+        }
+        for note in std::mem::take(&mut saved.read_notes) {
+            s.say(note.prefixed(&super::saved_target(&name, &table)));
+        }
         if !saved.skipped_fields.is_empty() {
             // Their values aren't in the table: lost from the save, as a GeoPackage save says.
             s.say(rustgis_data::loss::Note::loss(

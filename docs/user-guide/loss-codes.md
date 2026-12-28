@@ -897,6 +897,14 @@ Text could not be represented in its source or destination encoding, so replacem
 
 **What to do:** For a Shapefile or dBASE table, set the encoding Add Data parameter or provide a matching .cpg file. Save a DXF as UTF-8 or with its $DWGCODEPAGE, or use a service that sends UTF-8. For a MapInfo file, correct the Charset line of its .mif. For a member of a ZIP, rename it and zip it again with UTF-8 names. TIFF copyright tags hold ASCII only. Keep the original credits with the exported file.
 
+### `changed.database` { #changed.database }
+
+The database stored different coordinates, heights, measures or field values for a feature. The layer shows the saved values.
+
+**Where you see it:** Save to PostGIS (`pg.saveEdits`) when a trigger or a column changes a value.
+
+**What to do:** Check the column types, defaults and triggers on the table before you edit the feature again.
+
 ### `changed.rounded` { #changed.rounded }
 
 A number or time was rounded to what the format or the field holds.

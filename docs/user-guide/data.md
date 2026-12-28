@@ -674,7 +674,11 @@ back to it. In **Home › Add › Add Data › Database…**, give a PostgreSQL 
 
 - **Edit › Manage Edits › Save to PostGIS…** (`pg.saveEdits`), there while a layer is loaded for
   editing, shows how many of the layer's rows are new, changed and deleted, and writes them to its
-  table in one transaction. **Discard PostGIS Edits…** (`pg.discardEdits`)
+  table in one transaction. RustGIS reads back the rows it inserts or updates before committing. If
+  the database changes a value, for example when a trigger rounds a coordinate, the layer shows the
+  stored value and a message counts the affected features (deferred constraint triggers that run
+  only at commit are loaded by Discard PostGIS Edits). If a written row can no longer be read back,
+  the transaction is refused. **Discard PostGIS Edits…** (`pg.discardEdits`)
   loads the rows again as they are in the database, dropping the edits (Undo brings them back).
 
 A table needs a single-column integer primary key to be added this way. The key becomes each
