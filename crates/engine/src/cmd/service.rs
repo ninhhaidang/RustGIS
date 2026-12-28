@@ -803,7 +803,11 @@ fn install_service_layer(
         }
         // Read in protocol buffer pages: their positions as the service's system places them, so
         // there are no axes to check.
-        Downloaded::Read(read) => super::layer::add_read(s, p, *read, zoom)?,
+        Downloaded::Read(read) => {
+            // As the bytes of any file but a GeoParquet are: refused rather than left unread.
+            super::layer::columns_heard(p, "").map_err(|e| format!("{name}: {e}"))?;
+            super::layer::add_read(s, p, *read, zoom)?
+        }
     };
     mark_service_source(s, &r, url);
     match &drawing {
@@ -2893,6 +2897,27 @@ mod tests {
         let url = serve_slow_squares(std::time::Duration::ZERO);
         let r = s.run("service.add", &json!({"url": url, "layer": "squares", "text": doc})).unwrap();
         assert_eq!(r["features"], 6, "{r}");
+    }
+
+    /// Nested columns asked of an ArcGIS layer read in protocol buffers are refused, as they are of
+    /// one read in GeoJSON: nothing is added without them.
+    #[test]
+    fn columns_asked_of_a_layer_read_in_protocol_buffers_are_refused() {
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType, ReadReport};
+        let url = "https://x.example.invalid/arcgis/rest/services/P/FeatureServer/0/query?where=1%3D1&f=geojson";
+        let install = |s: &mut Session, p: &Value| {
+            let mut ds = Dataset::new("query", GeometryType::Point, Vec::new());
+            ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), Vec::new());
+            let read = Downloaded::Read(Box::new((ds, ReadReport::default())));
+            super::install_service_layer(s, p, "wells", url, read, None, None, None, |_| Ok("wells.geojson".to_string()))
+        };
+        let mut s = Session::new(crate::Project::default());
+        let e = install(&mut s, &json!({"columns": ["names.primary"]})).unwrap_err();
+        assert_eq!(e, format!("wells: {}", crate::cmd::layer::ONLY_GEOPARQUET_COLUMNS));
+        assert!(s.map().layers.is_empty());
+        // None asked for: added.
+        install(&mut s, &json!({"columns": []})).unwrap();
+        assert_eq!(s.map().layers.len(), 1);
     }
 
     /// An OGC API Features layer whose next page runs out of the command's wait isn't used, the

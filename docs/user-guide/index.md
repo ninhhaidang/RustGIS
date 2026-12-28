@@ -582,11 +582,13 @@ refuses, with nothing written, when:
   exactly, columns of a type RustGIS doesn't write (memo, binary), text in a code page RustGIS
   can't write. The message names what would change and where;
 - the file can't hold the layer as it is: a feature without a shape, a field name longer than 10
-  bytes, text in characters the file's code page lacks.
+  bytes, text in characters the file's code page lacks;
+- the layer's coordinate system was defined anew, and the new `.prj` would no longer name the
+  vertical system of its heights.
 
 Heights (Z) and measures (M) are written back with their vertices. A Shapefile has one kind of
-shape, so when the first feature of a layer gets heights, or the last loses them, the file's kind
-changes (Point to PointZ, for example), and the publish says so.
+shape, so when a layer gets its first height, or loses its last, the file's kind changes (Point to
+PointZ, for example), and the publish says so.
 
 The file keeps its code page (its `.cpg` and the language driver in its `.dbf`), each column's
 width, decimals and type where the values still fit, and its `.prj`. A float (`F`) column holds

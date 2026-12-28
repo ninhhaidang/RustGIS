@@ -95,6 +95,33 @@ fn a_layer_with_fewer_heights_says_what_the_file_becomes() {
     assert!(read(&path).0.features.rows().all(|r| r.zm().is_none()));
 }
 
+/// A layer whose system was defined anew would put a `.prj` without the vertical system of its
+/// heights in place of the one naming it: refused, the file left as it is. A file that names none
+/// has nothing to lose.
+#[test]
+fn a_prj_naming_the_vertical_system_of_heights_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    for vertical in [true, false] {
+        let path = dir.path().join(format!("wells{vertical}.shp"));
+        file(&path, GeometryType::Point, &[(Geometry::Point(Coord::new(1.0, 2.0)), zm(Some(&[3.0]), None))]);
+        let prj = path.with_extension("prj");
+        let mut text = std::fs::read_to_string(&prj).unwrap();
+        if vertical {
+            text.push_str(r#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],UNIT["Meter",1.0]]"#);
+        }
+        std::fs::write(&prj, &text).unwrap();
+        let (ds, sync) = read(&path);
+        let defined = crate::io::define_projection(&ds, Crs::WebMercator).unwrap();
+        let shp = std::fs::read(&path).unwrap();
+        let done = shapefile(&defined, &path, &sync);
+        assert_eq!(done.is_err(), vertical);
+        if let Err(e) = done {
+            assert!(e.to_string().contains("its .prj names the vertical system of its heights"), "{e}");
+            assert_eq!((std::fs::read(&path).unwrap(), std::fs::read_to_string(&prj).unwrap()), (shp, text));
+        }
+    }
+}
+
 /// A file of a kind with measures that gives none would be written again as another kind: refused.
 /// A height or a measure that would differ is a shape that would change, and a missing one, however
 /// the file says it, isn't.

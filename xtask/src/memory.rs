@@ -46,6 +46,10 @@ const JOIN_ROWS: usize = ROWS / 2;
 /// as the list holds fewer than its sample's cap.
 const TILES: usize = 4;
 const TILE_POINTS: usize = 60_000;
+/// Lines of the layer with heights, and the vertices in each (#726): 48 MiB of places and 24 MiB of
+/// heights, so that a second copy of the heights alone is past the headroom.
+const TALL_LINES: usize = 1_500;
+const TALL_VERTICES: usize = 2_000;
 /// Attribute fields besides the coordinates: text, whole numbers and decimals in turn.
 const FIELDS: usize = 60;
 /// The memory the command line plans its limits for (`RUSTGIS_MEMORY_BYTES`), whatever the
@@ -171,6 +175,17 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
             cmds: vec![format!(r#"layer.addData={{"path":{},"name":"cloud"}}"#, path("cloud.vpc"))],
             save: false,
         },
+        // A layer whose vertices have heights holds them once beside its places (#726), through an
+        // edit that Undo can take back too.
+        Scenario {
+            name: "heights",
+            what: "add 1,500 lines with heights, 3,000,000 vertices, and 1 one-cell edit",
+            cmds: vec![
+                format!(r#"layer.addData={{"path":{},"name":"tall","stream":false}}"#, path("tall.fgb")),
+                r#"edit.setValue={"layer":"tall","row":0,"field":"n","value":-1}"#.into(),
+            ],
+            save: false,
+        },
         // A fifth of the table: a publish in the dev build CI runs takes about a minute for all of it.
         Scenario {
             name: "publish_geojson",
@@ -266,6 +281,25 @@ fn write_tables(dir: &Path) -> Result<(), String> {
     }
     std::fs::write(dir.join("join.csv"), join).map_err(|e| format!("join.csv: {e}"))?;
     write_tiles(dir, &mut rng)
+}
+
+/// Writes `tall.geojson`, [`TALL_LINES`] lines of [`TALL_VERTICES`] vertices, each with a height,
+/// into `dir`; the scenario reads them from a FlatGeobuf, as the points.
+fn write_tall(dir: &Path) -> Result<(), String> {
+    let mut rng = Rng(2);
+    let mut text = String::from(r#"{"type":"FeatureCollection","features":["#);
+    for line in 0..TALL_LINES {
+        let start = if line == 0 { "" } else { "," };
+        let _ = write!(text, r#"{start}{{"type":"Feature","properties":{{"n":{line}}},"geometry":{{"type":"LineString","coordinates":["#);
+        let y = 44.8 + line as f64 / 1e4;
+        for vertex in 0..TALL_VERTICES {
+            let start = if vertex == 0 { "" } else { "," };
+            let _ = write!(text, "{start}[{:.4},{y:.4},{:.1}]", -93.5 + vertex as f64 / 1e4, rng.below(10_000) as f64 / 10.0);
+        }
+        text.push_str("]}}");
+    }
+    text.push_str("]}");
+    std::fs::write(dir.join("tall.geojson"), text).map_err(|e| format!("tall.geojson: {e}"))
 }
 
 /// Writes [`TILES`] LAS 1.2 tiles of [`TILE_POINTS`] points (format 0, in longitude/latitude) and
@@ -738,6 +772,7 @@ fn read_formats_in(cli: &Path, dir: &Path) -> Result<(), String> {
 /// Runs every scenario on freshly written tables.
 fn measure(cli: &Path, dir: &Path) -> Result<Vec<(Scenario, u64)>, String> {
     write_tables(dir)?;
+    write_tall(dir)?;
     let mut convert = Command::new(cli);
     isolate(&mut convert, dir)?;
     let out = convert
@@ -748,14 +783,22 @@ fn measure(cli: &Path, dir: &Path) -> Result<Vec<(Scenario, u64)>, String> {
         .arg(format!(r#"share.exportLayer={{"layer":"rows","path":{}}}"#, quoted(&dir.join("rows.fgb"))))
         .arg("--cmd")
         .arg(format!(r#"share.exportLayer={{"layer":"rows","path":{}}}"#, quoted(&dir.join("rows.zip"))))
+        .arg("--cmd")
+        .arg(format!(r#"layer.addData={{"path":{},"name":"tall","stream":false}}"#, quoted(&dir.join("tall.geojson"))))
+        .arg("--cmd")
+        .arg(format!(r#"share.exportLayer={{"layer":"tall","path":{}}}"#, quoted(&dir.join("tall.fgb"))))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output()
         .map_err(|e| format!("{}: {e}", cli.display()))?;
     if !out.status.success() {
-        return Err(format!("writing rows.fgb and rows.zip failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "writing rows.fgb, rows.zip and tall.fgb failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
-    echo_notices("rows.fgb and rows.zip", &out.stderr);
+    echo_notices("rows.fgb, rows.zip and tall.fgb", &out.stderr);
     // As before each later round ([`checked`]), so that their readings compare.
     if let Err(e) = evict(cli) {
         println!("memory: measuring with the program in the page cache: {e}");
