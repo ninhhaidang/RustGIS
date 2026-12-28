@@ -267,10 +267,24 @@ fn geocode(s: &mut Session, p: &Value) -> CmdResult {
         // Rows not found stay in the table, without a point.
         ds.features.push_parts(i as u64, place.map(|pl| Geometry::Point(Coord::new(pl.lon, pl.lat))), attrs);
     }
+    // With answers given, nothing was asked here to say why a row has none.
+    let missing = (failed > 0 && p.get("places").is_some()).then(|| {
+        format!(
+            "{failed} of {} rows have no answer for their address (its lookup failed, or the address changed after it was sent)",
+            rows.len()
+        )
+    });
     if matched == 0 {
-        return Err("none of the addresses was found".into());
+        return Err(match missing {
+            Some(missing) => format!("none of the addresses was found: {missing}"),
+            None => "none of the addresses was found".into(),
+        });
     }
     let new = super::layer::add_dataset(s, ds);
+    if let Some(missing) = missing {
+        let kept = format!("{missing}; they are in the table without a point, as \"failed\": run again for them");
+        s.say_warning(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedGeometry, kept));
+    }
     if unmatched > 0 {
         s.notify(format!("{unmatched} of {} rows weren't found; they are in the table without a point", rows.len()), false);
     }

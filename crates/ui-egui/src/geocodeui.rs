@@ -626,7 +626,8 @@ mod tests {
             assert!(app.ui.geocode.job.is_none(), "{switch}: {said:?}");
             match switch {
                 "none" => {
-                    assert!(said.is_empty(), "{said:?}");
+                    // B was sent and no answer is in for it, so the points leave it out.
+                    assert!(said.len() == 1 && said[0].starts_with("1 of 2 rows have no answer"), "{said:?}");
                     assert_eq!(layers(&app), had + 1);
                 }
                 "map" => {

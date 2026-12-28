@@ -25671,6 +25671,23 @@ fn geocoding_places_and_addresses() {
         (0..4).map(|r| l.dataset.value(r, status).to_string()).collect::<Vec<_>>(),
         ["matched", "matched", "unmatched", "unmatched"]
     );
+    // An address the answers leave out, such as one edited while they were looked up, is said; one
+    // answered with nothing found is not.
+    let unanswered = |s: &Session, mark| {
+        let lost = s.notices_since(mark).iter().filter(|n| n.text.contains("rows have no answer"));
+        lost.map(|n| (n.text.clone(), n.loss())).collect::<Vec<_>>()
+    };
+    let mark = s.notice_mark();
+    s.run("layer.geocode", &json!({"layer": "sites", "address": "street, city", "places": places, "name": "H"})).unwrap();
+    assert_eq!(unanswered(&s, mark), []);
+    let partial = json!({"5 Av. Anatole, Paris": {"lon": 2.29, "lat": 48.85, "name": "Anatole"}});
+    let mark = s.notice_mark();
+    let r = s.run("layer.geocode", &json!({"layer": "sites", "address": "street, city", "places": partial, "name": "I"})).unwrap();
+    assert_eq!(r["failed"], 2, "{r}");
+    let said = unanswered(&s, mark);
+    assert!(said.len() == 1 && said[0].0.starts_with("2 of 4 rows") && said[0].1 == Some(rustgis_data::loss::LossCode::DroppedGeometry));
+    let e = s.run("layer.geocode", &json!({"layer": "sites", "address": "street, city", "places": {}})).unwrap_err();
+    assert!(e.contains("3 of 4 rows have no answer"), "{e}");
     for bad in
         [json!({"layer": "sites"}), json!({"layer": "sites", "address": "nope"}), json!({"layer": "sites", "address": "id", "places": 7})]
     {
