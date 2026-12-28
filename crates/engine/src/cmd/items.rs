@@ -1584,6 +1584,33 @@ fn selected_task_steps(s: &Session, p: &Value) -> Result<(Task, Vec<(usize, Task
     Ok((t, steps))
 }
 
+/// How many of `steps` can run on a copy of the session ([`super::workflows::ahead_on_copy`]):
+/// those before the first that runs a task, is unknown, edits a table (a task can't) or may reach
+/// outside the session (#5670).
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_prefix(s: &Session, steps: &[(usize, TaskStep)]) -> usize {
+    steps
+        .iter()
+        .position(|(_, st)| {
+            st.command.starts_with("task.")
+                || s.registry.get(&st.command).is_none()
+                || super::edit::table_edit_in_background(&st.command).is_some()
+                || !super::workflows::runs_on_a_copy(s, &st.command, &st.params)
+        })
+        .unwrap_or(steps.len())
+}
+
+/// The task's name and selected steps, when its prefix on a copy has a step to work out there.
+/// One of only SQL queries is left to [`preparable_task_sql`], which bounds what the queries hold
+/// (#5201).
+#[cfg(not(target_arch = "wasm32"))]
+fn copyable_task(s: &Session, p: &Value) -> Option<(String, Vec<(usize, TaskStep)>)> {
+    let (t, steps) = selected_task_steps(s, p).ok()?;
+    let prefix = copy_prefix(s, &steps);
+    let works = steps.iter().take(prefix).any(|(_, st)| st.command != "layer.addSql");
+    works.then_some((t.name, steps))
+}
+
 /// Collects the task name, selected steps snapshot, and preparable `layer.addSql` steps for a
 /// trusted native `task.run`, stopping before any non-`layer.addSql` step that reaches outside
 /// the project (e.g. writing a file a later query might read), or an invalid/nested task step (#4846).
@@ -1593,8 +1620,15 @@ fn preparable_task_sql(s: &Session, p: &Value) -> Option<(String, Vec<(usize, Ta
     if !s.item_trusted("task", &t.name) {
         return None;
     }
+    let specs = task_sql_specs(s, &steps);
+    (!specs.is_empty()).then_some((t.name, steps, specs))
+}
+
+/// The `layer.addSql` queries among `steps` that can run before the steps do.
+#[cfg(not(target_arch = "wasm32"))]
+fn task_sql_specs(s: &Session, steps: &[(usize, TaskStep)]) -> Vec<(usize, super::layer::SqlSpec)> {
     let mut specs = Vec::new();
-    for &(i, ref st) in &steps {
+    for &(i, ref st) in steps {
         if st.command.starts_with("task.") || s.registry.get(&st.command).is_none() {
             break;
         }
@@ -1608,32 +1642,41 @@ fn preparable_task_sql(s: &Session, p: &Value) -> Option<(String, Vec<(usize, Ta
             break;
         }
     }
-    (!specs.is_empty()).then_some((t.name, steps, specs))
+    specs
 }
 
-/// Whether `task.run` with `p` prepares background `layer.addSql` work on the desktop (#4846).
+/// Whether `task.run` with `p` works on a thread of its own on the desktop (#4846, #5670).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn task_reads_ahead(s: &Session, p: &Value) -> bool {
-    preparable_task_sql(s, p).is_some()
+    copyable_task(s, p).is_some() || preparable_task_sql(s, p).is_some()
 }
 
-/// Prepares `layer.addSql` steps of a native trusted task on a worker thread so DuckDB queries
-/// run off the window with progress and Cancel, then land in step order inside the task's
-/// transaction (#4846).
+/// Works out a native task's steps on a worker thread, with progress and Cancel, then lands them
+/// in step order inside the task's transaction (#4846, #5670). The steps that can run on a copy of
+/// the session do, as a script's lines do ([`super::workflows::ahead_on_copy`]). Its `layer.addSql`
+/// steps are kept by step, run by the copy or else prepared after it, so what stops the copy or a
+/// tool that isn't taken doesn't send them to the window. A task of only SQL queries just prepares
+/// them.
 ///
 /// Steps that must stay inline (and why, per AGENTS.md "Never hold the window"):
 /// 1. Any `layer.addSql` step at or after a file-writing step (`touches_files`) cannot run before
 ///    the earlier step creates or updates its output file; when all SQL steps sit after such a
-///    barrier, `task_reads_ahead` returns `false` and the task runs inline.
+///    barrier and no step runs on a copy, `task_reads_ahead` returns `false` and the task runs
+///    inline.
 /// 2. When a task mixes SQL steps before and after a file-writing barrier, only the pre-barrier
 ///    SQL steps prepare ahead; post-barrier SQL steps run inline inside [`run_task_steps`].
-/// 3. An untrusted task (`!s.item_trusted`) skips preparation because [`run_task_steps`] refuses
+/// 3. An untrusted task (`!s.item_trusted`) prepares no SQL, because [`run_task_steps`] refuses
 ///    every `layer.addSql` step (`touches_files` is true) with `OperationNotPermitted` before
-///    DuckDB ever runs.
+///    DuckDB ever runs. Its other steps still run on a copy, under its narrowed authority.
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_task(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     if !ctx.native {
         return Ok(super::reads::Preparation::default());
+    }
+    if let Some((name, steps)) = copyable_task(s, p) {
+        // An untrusted task's queries are refused, so none are run for it.
+        let sql = if s.item_trusted("task", &name) { task_sql_specs(s, &steps) } else { Vec::new() };
+        return Ok(Some(super::workflows::ahead_on_copy_with_sql(s, TASK_AHEAD, p, sql)).into());
     }
     let Some((task_name, selected_steps, specs)) = preparable_task_sql(s, p) else {
         return Ok(super::reads::Preparation::default());
@@ -1659,16 +1702,14 @@ fn run_task(s: &mut Session, p: &Value) -> CmdResult {
     }
     s.task_running = true;
     let mut ignored = Vec::new();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let name = task_ref(s, p)?.name.clone();
-        if s.item_trusted("task", &name) {
-            run_task_steps(s, p, &mut ignored)
-        } else {
-            s.narrowed(crate::policy::Narrow::Item { kind: "task", name }, |s| run_task_steps(s, p, &mut ignored))?
-        }
-    }))
-    .unwrap_or_else(|payload| Err(crate::bug("The task", payload.as_ref())));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_task_taking(s, p, &mut ignored)))
+        .unwrap_or_else(|payload| Err(crate::bug("The task", payload.as_ref())));
     s.task_running = false;
+    // The copy's stop is read as it is ([`super::workflows::ahead_on_copy`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    if result.as_ref().is_err_and(|e| e == super::gp::NOT_AHEAD) {
+        return result;
+    }
     // A failed task rolls back its notices with its changes, so the error carries the summary.
     let said = crate::model::ignored_summary(&ignored);
     if said.is_empty() {
@@ -1683,13 +1724,78 @@ fn run_task(s: &mut Session, p: &Value) -> CmdResult {
     }
 }
 
+/// The queries a task's run on a copy of the session prepared past its prefix, by step.
+#[cfg(not(target_arch = "wasm32"))]
+type CopiedSql = std::collections::VecDeque<(usize, super::layer::PreparedSql)>;
+
+/// [`run_task_steps`], taking what [`prepare_task`] worked out on a copy of the session, when it
+/// did: its tools' runs, and the queries past them.
+fn run_task_taking(s: &mut Session, p: &Value, ignored: &mut Vec<String>) -> CmdResult {
+    // Looked at before it's taken: the queries of a task of only those are under the same key.
+    #[cfg(not(target_arch = "wasm32"))]
+    if super::reads::peek::<super::gp::RanAheads>(s, TASK_AHEAD).is_some()
+        && let Some(mut ran) = super::reads::take::<super::gp::RanAheads>(s, TASK_AHEAD)
+    {
+        task_ref(s, p)?;
+        if ran.item != super::workflows::item_snapshot(s, TASK_AHEAD, p) {
+            return Err("the task changed since it was prepared: run it again".into());
+        }
+        // Handed to the steps, so a script among them can't take one by its line's number.
+        let sql = std::mem::take(&mut ran.sql_steps);
+        return super::gp::taking(s, ran, |s| run_task_trusted(s, p, ignored, sql));
+    }
+    run_task_trusted(
+        s,
+        p,
+        ignored,
+        #[cfg(not(target_arch = "wasm32"))]
+        CopiedSql::new(),
+    )
+}
+
+/// [`run_task_steps`], under the narrowed authority of a task that isn't the user's own.
+fn run_task_trusted(
+    s: &mut Session,
+    p: &Value,
+    ignored: &mut Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))] copied_sql: CopiedSql,
+) -> CmdResult {
+    let name = task_ref(s, p)?.name.clone();
+    // Written out in both arms: a closure called in one and handed on in the other would have to
+    // be `mut` on wasm32 only.
+    if s.item_trusted("task", &name) {
+        run_task_steps(
+            s,
+            p,
+            ignored,
+            #[cfg(not(target_arch = "wasm32"))]
+            copied_sql,
+        )
+    } else {
+        s.narrowed(crate::policy::Narrow::Item { kind: "task", name }, |s| {
+            run_task_steps(
+                s,
+                p,
+                ignored,
+                #[cfg(not(target_arch = "wasm32"))]
+                copied_sql,
+            )
+        })?
+    }
+}
+
 /// Executes the selected task steps inside the caller's transaction and re-entry guard,
 /// retaining the existing direct task ban and imported-task restrictions. Any `layer.addSql`
 /// step before a file-writing barrier in a native trusted task is prepared off the window thread
 /// by [`prepare_task`] and lands in step order when the task and query are unchanged; SQL steps
 /// after a file-writing barrier run inline because they depend on the written file, and untrusted
 /// tasks refuse `layer.addSql` with `OperationNotPermitted` before running DuckDB (#4846).
-fn run_task_steps(s: &mut Session, p: &Value, ignored: &mut Vec<String>) -> CmdResult {
+fn run_task_steps(
+    s: &mut Session,
+    p: &Value,
+    ignored: &mut Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))] copied_sql: CopiedSql,
+) -> CmdResult {
     let (t, steps) = selected_task_steps(s, p)?;
     #[cfg(not(target_arch = "wasm32"))]
     let (had_prepared, mut prepared_sql) = match super::reads::take::<PreparedTaskSql>(s, TASK_AHEAD) {
@@ -1699,10 +1805,13 @@ fn run_task_steps(s: &mut Session, p: &Value, ignored: &mut Vec<String>) -> CmdR
             }
             (true, ready.steps)
         }
-        None => (false, std::collections::VecDeque::new()),
+        None => (false, copied_sql),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let mut past_barrier = false;
+    // What the queries a copy of the session has run hold (#5201).
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut held_sql = 0usize;
     let mut done = Vec::new();
     for (i, st) in steps {
         if st.command.starts_with("task.") {
@@ -1726,6 +1835,19 @@ fn run_task_steps(s: &mut Session, p: &Value, ignored: &mut Vec<String>) -> CmdR
         })?;
         s.composite_conditions(&spec, &st.params)
             .map_err(|error| ErrorCode::with_context(&error, format!("step {} ({})", i + 1, st.title)))?;
+        // On a copy of the session: from a step that may reach outside it, or a query past the
+        // memory budget for them, the run here runs the rest. Cancel is looked at between steps.
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(s.tools_ahead, Some(super::gp::Ahead::Recording(_))) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            let over = st.command == "layer.addSql" && held_sql > 0 && held_sql >= super::workflows::sql_prepare_budget();
+            if over
+                || super::edit::table_edit_in_background(&st.command).is_some()
+                || !super::workflows::runs_on_a_copy(s, &st.command, &st.params)
+            {
+                return Err(super::gp::NOT_AHEAD.into());
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let step_sql = {
             if st.command != "layer.addSql" && touches_files(s, &st.command, &st.params) {
@@ -1745,6 +1867,8 @@ fn run_task_steps(s: &mut Session, p: &Value, ignored: &mut Vec<String>) -> CmdR
             }
             taken
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let recorded = super::gp::recorded_len(s);
         // A step that panics fails the task instead of the app (the whole task is one undo step).
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut invoke = |s: &mut Session| {
@@ -1761,9 +1885,15 @@ fn run_task_steps(s: &mut Session, p: &Value, ignored: &mut Vec<String>) -> CmdR
                 return super::reads::taking(s, super::layer::ADD_SQL_AHEAD, prepared, invoke);
             }
             invoke(s)
-        }))
-        .unwrap_or_else(|payload| Err(crate::bug(&st.command, payload.as_ref())))
-        .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.title)))?;
+        }));
+        // A failed query is kept by its step too, for the run here to fail with it.
+        #[cfg(not(target_arch = "wasm32"))]
+        if st.command == "layer.addSql" {
+            held_sql = held_sql.saturating_add(super::gp::keep_step_query(s, recorded, i));
+        }
+        let r = r
+            .unwrap_or_else(|payload| Err(crate::bug(&st.command, payload.as_ref())))
+            .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.title)))?;
         done.push(json!({"step": i, "title": st.title, "result": r}));
     }
     // An undo step only when a step edited ([`Session::shared_step`]); run inside a script, the

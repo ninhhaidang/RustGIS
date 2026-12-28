@@ -190,6 +190,65 @@ fn add_sql_in_task_and_script_prepares_and_lands_in_step_order() {
     assert!(s_eng.map().layer_by_name("Path").is_some(), "analysis.route must land on bound geographic map");
 }
 
+/// A task whose tools run on a copy keeps its queries by step, whatever stops the copy: the copy's
+/// own run of one, and those it never reached (#5670).
+#[test]
+fn add_sql_of_a_task_with_tools_is_kept_by_step() {
+    let points = r#"{"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [1.0, 2.0]}}]}"#;
+    let buffer = |input: &str| json!({"title": "Buffer", "command": "gp.run", "params": {"tool": "buffer", "params": {"input": input, "distance": 1000}}});
+    let query = json!({"title": "Query", "command": "layer.addSql", "params": {"sql": SAMPLE_SQL, "name": "SqlPts", "stream": false}});
+    let seed = json!({"title": "Seed", "command": "layer.template", "params": {"template": "points", "name": "Seed"}});
+    for (name, steps, kept) in [
+        // The copy stops at the template, before the query.
+        ("stopped", vec![buffer("Pts"), seed, query.clone()], 2),
+        // The copy fails at its first step.
+        ("failed", vec![buffer("Nothing"), query.clone()], 1),
+        // The copy runs the query itself, succeeding only where DuckDB is installed.
+        ("ran", vec![buffer("Pts"), query.clone()], 1),
+    ] {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addDataText", &json!({"fileName": "Pts.geojson", "text": points})).unwrap();
+        s.run("task.new", &json!({"name": name, "steps": steps})).unwrap();
+        let read = read_ahead(&mut s, "task.run", &json!({"task": name})).unwrap().run(&Control::stoppable()).unwrap();
+        let ran = crate::cmd::reads::prepared::<crate::cmd::gp::RanAheads>(&read).expect("run on a copy");
+        assert_eq!(ran.sql_steps.iter().map(|(step, _)| *step).collect::<Vec<_>>(), [kept], "{name}");
+    }
+
+    if !rustgis_data::source::duckdb::test_runs().unwrap() {
+        return;
+    }
+    // A layer a tool reads changes before the run lands: the tools run again, the query doesn't.
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataText", &json!({"fileName": "Pts.geojson", "text": points})).unwrap();
+    s.run("task.new", &json!({"name": "Both", "steps": [buffer("Pts"), query.clone(), buffer("SqlPts")]})).unwrap();
+    for changed in [false, true] {
+        let taken = s.tools_taken;
+        let read = read_ahead(&mut s, "task.run", &json!({"task": "Both"})).unwrap().run(&Control::stoppable()).unwrap();
+        let ran = crate::cmd::reads::prepared::<crate::cmd::gp::RanAheads>(&read).expect("run on a copy");
+        let rows = ran.sql_steps[0].1.materialized_allocation_key(0).expect("materialized");
+        if changed {
+            let pts = s.map().layer_by_name("Pts").unwrap().id;
+            s.run("select.all", &json!({"layer": pts})).unwrap();
+        }
+        read_land(&mut s, read).unwrap();
+        assert_eq!(s.tools_taken - taken, if changed { 0 } else { 2 }, "changed: {changed}");
+        let landed = s.map().layers.iter().rev().find(|l| l.name.starts_with("SqlPts") && !l.name.contains("buffer")).unwrap();
+        assert!(landed.dataset.features.allocation_key().ptr_eq(&rows), "changed: {changed}: the query ran again");
+        assert!(s.undo());
+    }
+
+    // The queries the copy runs count toward the budget for them (#5201).
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataText", &json!({"fileName": "Pts.geojson", "text": points})).unwrap();
+    s.run("task.new", &json!({"name": "Capped", "steps": [buffer("Pts"), query.clone(), query]})).unwrap();
+    let read = crate::cmd::workflows::with_sql_prepare_budget(1, || {
+        read_ahead(&mut s, "task.run", &json!({"task": "Capped"})).unwrap().run(&Control::stoppable()).unwrap()
+    });
+    let err = read_land(&mut s, read).unwrap_err();
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&err), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded), "{err}");
+    assert_eq!(s.map().layers.len(), 1, "a refused task adds nothing");
+}
+
 /// A replayed SQL read keeps its read-time name so a notice is renamed to the unique layer name.
 #[test]
 fn add_sql_copy_ahead_rewrites_a_notice_to_the_unique_layer_name() {

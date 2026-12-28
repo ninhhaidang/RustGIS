@@ -5656,9 +5656,12 @@ impl RustGisApp {
             if id == "layer.addSql" && params.get("ran").is_none_or(Value::is_null) {
                 return readjob::run(self, "layer.addSql", params);
             }
-            // Tasks containing `layer.addSql` prepare their SQL queries off the frame (#4846).
+            // Tasks and notebooks work out their tools and queries off the frame (#4846, #5670).
             if id == "task.run" && rustgis_engine::cmd::items::task_reads_ahead(&self.session, &params) {
                 return readjob::run(self, "task.run", params);
+            }
+            if id == "notebook.run" && rustgis_engine::cmd::notebook::notebook_reads_ahead(&self.session, &params) {
+                return readjob::run(self, "notebook.run", params);
             }
             // Parquet files and point clouds are decoded, opened and read off the frame.
             if id == "layer.addDataBytes" && rustgis_engine::cmd::raster::reads_bytes_ahead(&params) {

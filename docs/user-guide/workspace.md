@@ -1038,6 +1038,11 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
       **Delete**. A recorded tool's step is named after the tool.
     - In the Browser pane, a click on a task opens its steps; **Run All Steps** is in its context
       menu.
+    - On the desktop, a run's tools, routes, simulations and queries are worked out in the
+      background first, as a script's are: the status bar shows **Run Task** and **Cancel**, and a
+      cancelled run adds nothing. From the first step of any other kind, the rest holds the window
+      until it finishes, except the task's SQL query steps before any step that reaches outside the
+      project, which still run in the background.
     - A task from a file (`.rgistask`, or inside a project or a package) can't read or write files,
       use the network, run other software or perform actions reserved to the user. Its built-in analysis tools may still name their output layers with a plain
       name: one with `/`, `\`, `.` or `:` (a folder, an extension or a drive) makes the task count

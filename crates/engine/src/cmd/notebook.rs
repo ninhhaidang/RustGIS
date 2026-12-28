@@ -230,6 +230,7 @@ pub fn commands() -> Vec<C> {
         .when(need_notebook)
         .params(r#"{"notebook"?, "cell": index}"#),
         C::new("notebook.run", "Run Cells", "Notebook", run)
+            .read_ahead("Run Cells", false, prepare_run)
             .roles(&[])
             .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Automation).with(crate::policy::Effect::Files))
             .when(need_notebook)
@@ -299,23 +300,83 @@ fn unique_name(s: &Session, command: &str, whose: &str, base: &str) -> (String, 
     super::numbered_saying(command, "a notebook", whose, base, 200, taken)
 }
 
+/// Key for what `notebook.run` worked out on a copy of the session.
+#[cfg(not(target_arch = "wasm32"))]
+const NOTEBOOK_AHEAD: &str = "notebook.run";
+
+/// Whether `notebook.run` with `p` works on a thread of its own on the desktop (#5670): the first
+/// command it runs can run on a copy of the session ([`super::workflows::ahead_on_copy`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn notebook_reads_ahead(s: &Session, p: &Value) -> bool {
+    let Ok(i) = index(s, p) else { return false };
+    let Some(nb) = s.project.notebooks.get(i) else { return false };
+    if nb.language().is_some() {
+        return false;
+    }
+    let one = match p.get("cell") {
+        Some(_) => match cell_of(s, p) {
+            Ok((_, k)) => Some(k),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    for (k, c) in nb.cells.iter().enumerate() {
+        if c.kind != CellKind::Code || one.is_some_and(|one| one != k) {
+            continue;
+        }
+        let Ok(lines) = super::workflows::script_commands(&c.source) else { return false };
+        if let Some((_, id, params)) = lines.first() {
+            return super::edit::table_edit_in_background(id).is_none() && super::workflows::runs_on_a_copy(s, id, params);
+        }
+    }
+    false
+}
+
+/// Works out a native notebook's cells on a worker thread, as a script's lines are (#5670).
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_run(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    Ok((ctx.native && notebook_reads_ahead(s, p)).then(|| super::workflows::ahead_on_copy(s, NOTEBOOK_AHEAD, p)).into())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn prepare_run(s: &mut Session, p: &Value, c: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    super::reads::no_read(s, p, c)
+}
+
 fn run(s: &mut Session, p: &Value) -> CmdResult {
     if s.notebook_running {
         return Err("a notebook is already running (a cell can't run notebooks, even through a task or model)".into());
     }
     s.notebook_running = true;
     // The flag is cleared on every path, a panic included.
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let name = s.item_name("notebook", p)?;
-        if s.item_trusted("notebook", &name) {
-            run_cells(s, p)
-        } else {
-            s.narrowed(crate::policy::Narrow::Item { kind: "notebook", name }, |s| run_cells(s, p))?
-        }
-    }))
-    .unwrap_or_else(|payload| Err(crate::bug("The notebook", payload.as_ref())));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_taking(s, p)))
+        .unwrap_or_else(|payload| Err(crate::bug("The notebook", payload.as_ref())));
     s.notebook_running = false;
     r
+}
+
+/// [`run_cells`], taking the tools' runs [`prepare_run`] worked out on a copy of the session, when
+/// it did.
+fn run_taking(s: &mut Session, p: &Value) -> CmdResult {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ran) = super::reads::take::<super::gp::RanAheads>(s, NOTEBOOK_AHEAD) {
+        s.item_name("notebook", p)?;
+        if ran.item != super::workflows::item_snapshot(s, NOTEBOOK_AHEAD, p) {
+            return Err("the notebook changed since it was prepared: run it again".into());
+        }
+        return super::gp::taking(s, ran, |s| run_trusted(s, p));
+    }
+    run_trusted(s, p)
+}
+
+/// [`run_cells`], under the narrowed authority of a notebook that isn't the user's own.
+fn run_trusted(s: &mut Session, p: &Value) -> CmdResult {
+    let name = s.item_name("notebook", p)?;
+    if s.item_trusted("notebook", &name) {
+        run_cells(s, p)
+    } else {
+        s.narrowed(crate::policy::Narrow::Item { kind: "notebook", name }, |s| run_cells(s, p))?
+    }
 }
 
 /// Runs cells through the shared command boundary and cleans retained generated output.
@@ -345,6 +406,11 @@ fn run_cells(s: &mut Session, p: &Value) -> CmdResult {
             continue;
         }
         let script = c.source.clone();
+        // On a copy of the session, Cancel is looked at between cells.
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(s.tools_ahead, Some(super::gp::Ahead::Recording(_))) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        }
         // A notebook from a file (opened, or in an opened project) is someone else's: its
         // cells may not read or write files or run other scripts.
         let trusted = s.project.notebooks.get(i).is_some_and(|nb| s.item_trusted("notebook", &nb.name));

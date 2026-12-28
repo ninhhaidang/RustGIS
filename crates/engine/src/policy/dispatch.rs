@@ -221,10 +221,11 @@ impl Session {
             return Err(crate::cmd::reads::not_in_background(command));
         }
         let original_params = params;
-        // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, and
-        // Paste Symbology with null params read as `{}`; other reads still need an object.
+        // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
+        // Symbology, tasks and notebooks with null params read as `{}`; other reads still need an
+        // object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
-            || matches!(command, "labels.convert" | "labels.report" | "layer.pasteSymbology" | "task.run");
+            || matches!(command, "labels.convert" | "labels.report" | "layer.pasteSymbology" | "task.run" | "notebook.run");
         let mut params = if null_as_empty && params.is_null() {
             Default::default()
         } else {
@@ -296,6 +297,12 @@ impl Session {
             let name = crate::cmd::items::task_ref(self, &Value::Object(params.clone()))?.name.clone();
             params.insert("task".into(), json!(name));
         }
+        // A notebook is pinned by name, so switching or removing one while the run waits doesn't
+        // retarget it (#5670).
+        if command == "notebook.run" && self.policy_user() {
+            let name = self.item_name("notebook", &Value::Object(params.clone()))?;
+            params.insert("notebook".into(), json!(name));
+        }
         // A QGIS project's import runs on a copy that borrows the logins its services need: they
         // are opened here, before its approval and its read record the accounts they are checked
         // against (#2476).
@@ -315,10 +322,11 @@ impl Session {
         (|s: &mut Self| -> Result<crate::cmd::reads::ReadAhead, String> {
             let mut op = s.authorize(command, &Value::Object(params))?;
             s.check_read_command(&op)?;
-            let copy_command = matches!(command, "model.run" | "script.run") && s.policy_user();
+            let copy_command = matches!(command, "model.run" | "script.run" | "task.run" | "notebook.run") && s.policy_user();
             if copy_command {
-                // A model's or script's native copy may read through several tools. Bind the original
-                // session's runtime stores, including web logins, before that copy exists.
+                // The native copy of a model, script, task or notebook may read through several
+                // tools. Bind the original session's runtime stores, including web logins, before
+                // that copy exists.
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::service_logins::adopt_held(s);
                 let mut node = (*op.node).clone();

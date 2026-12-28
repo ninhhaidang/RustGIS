@@ -1957,7 +1957,10 @@ previews, edits and plays it.
 **Analyze › New Notebook** starts a notebook of text and command cells; **Add and Open** opens a
 RustGIS (`.rgisnb`) or Jupyter (`.ipynb`) notebook. A command cell runs one command per line
 (`id {json}` or `id={json}`, as in scripts) and shows each command's result beneath it. Notebooks save in
-either format. The Notebook pane opens beside the map, on half of the room right of the left
+either format. On the desktop, a run's tools, routes, simulations and queries are worked out in the
+background first, as a script's are: the status bar shows **Run Cells** and **Cancel**, and a
+cancelled run adds nothing. From the first command of any other kind, the rest holds the window until
+it finishes. The Notebook pane opens beside the map, on half of the room right of the left
 pane (at least 320 points where the window allows); drag its edge to give the notebook or the
 map more room.
 The cells of a RustGIS notebook contain RustGIS commands, not Python, even in an `.ipynb` file.

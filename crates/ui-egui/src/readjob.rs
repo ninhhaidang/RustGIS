@@ -539,6 +539,7 @@ fn run_presented(
         // A model by its name (one drawn but not yet named has none: see `called`).
         None if command == "model.run" => p.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string(),
         None if command == "task.run" => p.get("task").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string(),
+        None if command == "notebook.run" => p.get("notebook").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string(),
         None if command == "service.add" => {
             p.get("name").or_else(|| p.get("layer")).and_then(Value::as_str).unwrap_or_default().to_string()
         }
@@ -753,6 +754,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "script.run") => tl_raw!("Run Script"),
         (true, "model.run") => tl_raw!("Run Model"),
         (true, "task.run") => tl_raw!("Run Task"),
+        (true, "notebook.run") => tl_raw!("Run Cells"),
         (true, "layer.addSql") => tl_raw!("Add Data From SQL"),
         (true, "topology.validate") => tl_raw!("Error Inspector"),
         (true, "table.statistics") => tl_raw!("Column Statistics"),
@@ -3729,6 +3731,8 @@ mod tests {
         s.map_mut().editing.settings.elevation = Elevation::Surface(dem_name);
         s.run("task.new", &json!({"name": "SQL", "steps": [{"title": "Query", "command": "layer.addSql", "params": {"sql": "SELECT 1"}}]}))
             .unwrap();
+        s.run("notebook.new", &json!({"name": "SQL"})).unwrap();
+        s.run("notebook.addCell", &json!({"source": "layer.addSql {\"sql\":\"SELECT 1\"}"})).unwrap();
 
         let mut polygon = Dataset::new("Polygon", GeometryType::Polygon, vec![]);
         let ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)];
@@ -4407,6 +4411,25 @@ mod tests {
         assert_eq!(app.session.project.tables[0].dataset.value(0, 0).as_f64(), Some(9.0));
         assert_eq!(app.session.undo_depth(), depth);
         assert!(app.session.notices.iter().any(|n| n.text.contains("table changed")));
+    }
+
+    /// A task's and a notebook's tools are worked out off the window, and added when they land.
+    #[test]
+    fn a_task_and_a_notebook_run_off_the_window() {
+        let mut app = RustGisApp::with_sample();
+        let simulate = json!({"layer": "Countries", "count": 2});
+        app.run("task.new", json!({"name": "Dots", "steps": [{"title": "Dots", "command": "analysis.simulate", "params": simulate}]}))
+            .unwrap();
+        app.run("notebook.new", json!({"name": "Dots"})).unwrap();
+        app.run("notebook.addCell", json!({"source": format!("analysis.simulate {simulate}")})).unwrap();
+        app.reads_off_frame = true;
+        for (command, params, called) in [("task.run", json!({"task": "Dots"}), "Run Task"), ("notebook.run", Value::Null, "Run Cells")] {
+            let layers = app.session.map().layers.len();
+            assert_eq!(app.run(command, params).unwrap()["started"], called, "{command} finished synchronously");
+            assert_eq!(app.session.map().layers.len(), layers, "{command}");
+            landed(&mut app, 60);
+            assert_eq!(app.session.map().layers.len(), layers + 1, "{command}: {:?}", app.session.notices);
+        }
     }
 
     #[test]

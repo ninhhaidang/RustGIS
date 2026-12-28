@@ -8794,9 +8794,12 @@ impl PreparedSql {
         }
     }
 
-    /// Estimated bytes held by this step's already-materialized non-streamed datasets (#5201).
+    /// Estimated bytes held by this step's already-materialized non-streamed datasets (#5201),
+    /// prepared or made by a copy of the session.
     pub(crate) fn materialized_bytes(&self) -> usize {
-        self.materialized_parts.iter().fold(0usize, |total, (_, read)| {
+        let copied = self.created_layers.iter().filter(|layer| layer.4.is_some());
+        let copied = copied.fold(0usize, |total, layer| total.saturating_add(layer.3.held_bytes()));
+        self.materialized_parts.iter().fold(copied, |total, (_, read)| {
             let Some(Ok((ds, report))) = read else {
                 return total;
             };
@@ -8858,7 +8861,10 @@ impl PreparedSql {
 
     #[cfg(test)]
     pub(crate) fn materialized_allocation_key(&self, index: usize) -> Option<std::sync::Weak<rustgis_data::Table>> {
-        self.materialized_parts.get(index).and_then(|(_, read)| read.as_ref()?.as_ref().ok().map(|(ds, _)| ds.features.allocation_key()))
+        self.materialized_parts
+            .get(index)
+            .and_then(|(_, read)| read.as_ref()?.as_ref().ok().map(|(ds, _)| ds.features.allocation_key()))
+            .or_else(|| self.created_layers.get(index).map(|layer| layer.3.allocation_key()))
     }
 }
 
