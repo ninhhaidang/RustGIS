@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	既定値: {default}。時刻: {times
 its drawing thread ended unexpectedly	描画スレッドが予期せず終了しました
 Its file isn't open.	そのファイルは開かれていません。
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	ファイアウォール ({firewall}) が RustGIS をブロックしました。このサービスは一部のアプリケーションのみを許可している可能性があります: 管理者に連絡し、以下の詳細を送ってください。
+Its names aren't drawn: there is no room for them	名前は描画されません: 配置する余地がありません
 its layer was removed	レイヤーが削除されました
 Its own colour for its text and lines; off, the default dark grey	テキストとラインに独自の色を使用します。オフ: 既定の濃い灰色
 Its place is not shown in the frame	その場所はフレームに表示されていません

@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	Mặc định: {default}. Thời gian
 its drawing thread ended unexpectedly	luồng vẽ của nó đã kết thúc bất ngờ
 Its file isn't open.	Tệp của nó chưa được mở.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	Tường lửa của nó ({firewall}) đã chặn RustGIS. Dịch vụ có thể chỉ cho phép một số ứng dụng: hãy liên hệ quản trị viên và gửi cho họ các chi tiết bên dưới.
+Its names aren't drawn: there is no room for them	Tên không được vẽ: không có chỗ cho chúng
 its layer was removed	lớp của nó đã bị gỡ bỏ
 Its own colour for its text and lines; off, the default dark grey	Màu riêng cho chữ và đường của nó; tắt thì dùng màu xám đậm mặc định
 Its place is not shown in the frame	Vị trí của nó không hiển thị trong khung

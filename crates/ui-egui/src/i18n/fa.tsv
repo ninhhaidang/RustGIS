@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	پیش‌فرض آن: {default}. زم
 its drawing thread ended unexpectedly	رشته ترسیم آن به‌طور غیرمنتظره پایان یافت
 Its file isn't open.	فایل آن باز نیست.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	فایروال آن ({firewall}) RustGIS را مسدود کرد. ممکن است سرویس فقط به بعضی برنامه‌ها اجازه بدهد: با مدیر آن تماس بگیرید و جزئیات زیر را برایش بفرستید.
+Its names aren't drawn: there is no room for them	نام‌های آن رسم نشد: جایی برای آن‌ها نیست
 its layer was removed	لایه آن حذف شد
 Its own colour for its text and lines; off, the default dark grey	رنگ خودش برای متن و خطوطش؛ خاموش، خاکستری تیره پیش‌فرض
 Its place is not shown in the frame	محل آن در قاب نشان داده نمی‌شود

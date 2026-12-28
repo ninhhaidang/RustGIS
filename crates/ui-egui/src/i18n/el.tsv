@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	Προεπιλογή: {default}. Χρ
 its drawing thread ended unexpectedly	το νήμα σχεδίασής του τερματίστηκε απροσδόκητα
 Its file isn't open.	Το αρχείο του δεν είναι ανοιχτό.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	Το τείχος προστασίας ({firewall}) της υπηρεσίας απέκλεισε το RustGIS. Η υπηρεσία ίσως επιτρέπει μόνο ορισμένες εφαρμογές: επικοινωνήστε με τον διαχειριστή της και στείλτε του τις παρακάτω λεπτομέρειες.
+Its names aren't drawn: there is no room for them	Τα ονόματά της δεν σχεδιάστηκαν: δεν υπάρχει χώρος για αυτά
 its layer was removed	το επίπεδό του αφαιρέθηκε
 Its own colour for its text and lines; off, the default dark grey	Δικό του χρώμα για το κείμενο και τις γραμμές του· ανενεργό: το προεπιλεγμένο σκούρο γκρι
 Its place is not shown in the frame	Η θέση του δεν εμφανίζεται στο πλαίσιο

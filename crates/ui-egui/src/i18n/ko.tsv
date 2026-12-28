@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	기본값: {default}. 시간: {times}
 its drawing thread ended unexpectedly	그리기 스레드가 예기치 않게 종료되었습니다
 Its file isn't open.	해당 파일이 열려 있지 않습니다.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	방화벽({firewall})이 RustGIS를 차단했습니다. 이 서비스는 일부 애플리케이션만 허용할 수 있습니다: 관리자에게 연락하여 아래 세부 정보를 보내세요.
+Its names aren't drawn: there is no room for them	이름이 그려지지 않음: 넣을 공간이 없습니다
 its layer was removed	레이어가 제거되었습니다
 Its own colour for its text and lines; off, the default dark grey	텍스트와 선에 자체 색상 사용. 끄면 기본 진회색
 Its place is not shown in the frame	해당 위치가 프레임에 표시되지 않습니다

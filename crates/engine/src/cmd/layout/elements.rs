@@ -1594,7 +1594,7 @@ pub(in crate::cmd::layout) fn say_section_not_drawn(s: &mut Session, li: usize, 
     let gaps = rustgis_render::layout::sections_not_drawn(l, &s.project.maps);
     let gap = gaps.into_iter().filter(|g| g.frame == frame && g.section == name).map(|g| (g, 1)).collect();
     if let Some(note) = rustgis_render::layout::sections_notice(&gap, 1) {
-        s.warn(note);
+        s.say_warning(note);
     }
 }
 

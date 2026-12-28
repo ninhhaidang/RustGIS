@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	По умолчанию: {default}. �
 its drawing thread ended unexpectedly	его поток отрисовки неожиданно завершился
 Its file isn't open.	Его файл не открыт.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	Его брандмауэр ({firewall}) заблокировал RustGIS. Сервис может разрешать только некоторые приложения: свяжитесь с его администратором и отправьте ему подробности ниже.
+Its names aren't drawn: there is no room for them	Названия не нарисованы: для них нет места
 its layer was removed	его слой удалён
 Its own colour for its text and lines; off, the default dark grey	Свой цвет для текста и линий; выкл.: тёмно-серый по умолчанию
 Its place is not shown in the frame	Его место не показано во фрейме

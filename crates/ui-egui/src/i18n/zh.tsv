@@ -2996,6 +2996,7 @@ Its default: {default}. Its times: {times}	默认值：{default}。时间：{tim
 its drawing thread ended unexpectedly	其绘制线程意外结束
 Its file isn't open.	其文件未打开。
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	其防火墙（{firewall}）阻止了 RustGIS。该服务可能只允许部分应用程序访问：请联系其管理员并将以下详细信息发送给他们。
+Its names aren't drawn: there is no room for them	名称未绘制：没有足够的空间
 its layer was removed	其图层已被移除
 Its own colour for its text and lines; off, the default dark grey	为文字和线条单独设色；关闭时使用默认深灰色
 Its place is not shown in the frame	其位置未在图框中显示

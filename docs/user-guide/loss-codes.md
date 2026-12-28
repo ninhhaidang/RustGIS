@@ -407,6 +407,16 @@ a code.
 element's anchor, or remove the anchor. If the frame's map is missing, put the map back or point
 the frame at another one.
 
+### `dropped.section-line` { #dropped.section-line }
+
+A map frame's section line was left out of the layout because the frame can't draw it (its place is outside the frame, for one), or was drawn without the names at its ends because the frame has no room for them. The notice says which, and why.
+
+**Where you see it:** adding or changing a section line, the Layout view, and exporting a layout, a
+map series or a report. The Format pane says it under the section too.
+
+**What to do:** Move the section line, or the frame's centre or scale, so that all of it is inside
+the frame, and make the frame larger or its shape wider where the names have no room.
+
 ### `dropped.anchor-unlinked` { #dropped.anchor-unlinked }
 
 A layout element that followed a place on a map frame is no longer anchored, because the frame was deleted. It keeps the place its box was set at.

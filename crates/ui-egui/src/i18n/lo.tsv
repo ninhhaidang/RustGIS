@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	ຄ່າເລີ່ມຕົ້ນ�
 its drawing thread ended unexpectedly	ເທຣດແຕ້ມຂອງມັນສິ້ນສຸດໂດຍບໍ່ຄາດຄິດ
 Its file isn't open.	ໄຟລ໌ຂອງມັນບໍ່ໄດ້ເປີດຢູ່.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	ໄຟວໍລ໌ ({firewall}) ໄດ້ບລັອກ RustGIS. ບໍລິການອາດອະນຸຍາດສະເພາະບາງແອັບພລິເຄຊັນ: ໃຫ້ຕິດຕໍ່ຜູ້ເບິ່ງແຍງລະບົບ ແລະ ສົ່ງລາຍລະອຽດດ້ານລຸ່ມນີ້ໃຫ້ເຂົາເຈົ້າ.
+Its names aren't drawn: there is no room for them	ບໍ່ໄດ້ແຕ້ມຊື່ຂອງມັນ: ບໍ່ມີບ່ອນຫວ່າງສຳລັບຊື່
 its layer was removed	ຊັ້ນຂໍ້ມູນຂອງມັນຖືກລຶບອອກ
 Its own colour for its text and lines; off, the default dark grey	ສີຂອງມັນເອງສຳລັບຂໍ້ຄວາມ ແລະ ເສັ້ນ; ປິດ, ສີເທົາເຂັ້ມເລີ່ມຕົ້ນ
 Its place is not shown in the frame	ຕຳແໜ່ງຂອງມັນບໍ່ໄດ້ສະແດງໃນກອບ

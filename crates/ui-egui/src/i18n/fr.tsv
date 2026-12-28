@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	Par défaut : {default}. Ses temps : 
 its drawing thread ended unexpectedly	son fil de dessin s'est terminé de façon inattendue
 Its file isn't open.	Son fichier n'est pas ouvert.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	Son pare-feu ({firewall}) a bloqué RustGIS. Le service n'autorise peut-être que certaines applications : contactez son administrateur et envoyez-lui les détails ci-dessous.
+Its names aren't drawn: there is no room for them	Ses noms ne sont pas dessinés : il n'y a pas de place pour eux
 its layer was removed	sa couche a été supprimée
 Its own colour for its text and lines; off, the default dark grey	Sa propre couleur pour son texte et ses lignes ; désactivé, le gris foncé par défaut
 Its place is not shown in the frame	Son emplacement n'est pas affiché dans le bloc

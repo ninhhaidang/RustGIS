@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	Standart dəyəri: {default}. Vaxtlar
 its drawing thread ended unexpectedly	onun çəkiliş axını gözlənilmədən bitdi
 Its file isn't open.	Onun faylı açıq deyil.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	Onun firewall-u ({firewall}) RustGIS-i blokladı. Xidmət yalnız bəzi tətbiqlərə icazə verə bilər: onun administratoru ilə əlaqə saxlayın və aşağıdakı təfərrüatları göndərin.
+Its names aren't drawn: there is no room for them	Adları çəkilmədi: onlar üçün yer yoxdur
 its layer was removed	onun layı silindi
 Its own colour for its text and lines; off, the default dark grey	Mətni və xətləri üçün öz rəngi; söndürüldükdə standart tünd boz
 Its place is not shown in the frame	Onun yeri çərçivədə göstərilmir

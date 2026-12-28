@@ -102,7 +102,7 @@ pub(super) fn path_points(path: &[Coord]) -> Vec<Coord> {
 
 /// A frame's outline as drawn, in its points, its sides listed by the rows of the frame they reach,
 /// so that a long section is checked against a layer's polygons without reading every side each time.
-struct Bounds {
+pub(super) struct Bounds {
     sides: Vec<[(f64, f64); 2]>,
     rows: Vec<Vec<usize>>,
     top: f64,
@@ -181,6 +181,23 @@ impl Bounds {
             b - a <= least || self.holds((p.0 + dx * t, p.1 + dy * t))
         })
     }
+
+    /// Whether it holds a whole box: its corners, its sides, and both sides of any of the outline
+    /// within it, which is then a border between polygons and not a hole smaller than the box.
+    fn holds_box(&self, b: NameBox) -> bool {
+        let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)];
+        let within = |p: &(f64, f64)| p.0 > b.x0 && p.0 < b.x1 && p.1 > b.y0 && p.1 < b.y1;
+        corners.iter().all(|&c| self.holds(c))
+            && corners.iter().zip(corners.iter().cycle().skip(1)).all(|(&p, &q)| self.holds_piece(p, q))
+            && self.reaching(self.row(b.y0), self.row(b.y1)).filter(|[p, _]| within(p)).all(|[p, q]| {
+                // Just off the side, by its first end.
+                let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                let long = dx.hypot(dy);
+                let (off, on) = (1e-3 / long, (1e-3 / long).min(0.5));
+                let at = |k: f64| self.holds((p.0 + dx * on - dy * off * k, p.1 + dy * on + dx * off * k));
+                long <= 0.0 || (at(1.0) && at(-1.0))
+            })
+    }
 }
 
 /// Where `line` is drawn on a frame `w` × `h` points, from its A end: the two ends of one straight
@@ -194,19 +211,19 @@ pub(super) fn section_trace(
     shape: Drawn,
     line: &SectionLine,
 ) -> Result<Vec<(f64, f64)>, &'static str> {
-    section_traces(map, cam, size, shape, std::slice::from_ref(line)).pop().unwrap_or(Err(TOO_SHORT))
+    section_traces(map, cam, size, shape, std::slice::from_ref(line), &Default::default()).pop().unwrap_or(Err(TOO_SHORT))
 }
 
-/// [`section_trace`] of each of a frame's section lines, its outline read once for them all, and only
-/// for one over the ground.
+/// [`section_trace`] of each of a frame's section lines, its outline read once for them all, into
+/// `bounds`, and only for one over the ground.
 pub(super) fn section_traces<'a>(
     map: &Map,
     cam: &rustgis_map::Camera,
     size: (f64, f64),
     shape: Drawn,
     lines: impl IntoIterator<Item = &'a SectionLine>,
+    bounds: &std::cell::OnceCell<Bounds>,
 ) -> Vec<Result<Vec<(f64, f64)>, &'static str>> {
-    let bounds = std::cell::OnceCell::new();
     let within = || bounds.get_or_init(|| Bounds::new(shape, size));
     lines.into_iter().map(|line| trace_within(map, cam, size, shape, line, within)).collect()
 }
@@ -334,17 +351,20 @@ fn same_place(back: Coord, at: Coord) -> bool {
     (back.y - at.y).abs() < 1e-6 && (at.y.abs() > 90.0 - 1e-6 || (back.x - turns - at.x).abs() < 1e-6)
 }
 
-/// A section line its frame doesn't draw ([`section_ends`]).
+/// A section line its frame doesn't draw ([`section_ends`]), or draws without its names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SectionGap {
     pub frame: u32,
     pub frame_name: String,
     pub section: String,
     pub why: &'static str,
+    /// Whether the line is drawn, and only its names aren't.
+    pub names_only: bool,
 }
 
 /// The section lines of `layout`'s visible frames they don't draw, as the page is now: those
-/// [`section_ends`] gives no ends for, and every one of a frame whose map is missing.
+/// [`section_ends`] gives no ends for, and every one of a frame whose map is missing; and those over
+/// the ground drawn without their names, which have no room ([`names_over_ground`]).
 pub fn sections_not_drawn(layout: &Layout, maps: &[Map]) -> Vec<SectionGap> {
     let mut gaps = Vec::new();
     for e in layout.elements.iter().filter(|e| e.visible) {
@@ -355,44 +375,66 @@ pub fn sections_not_drawn(layout: &Layout, maps: &[Map]) -> Vec<SectionGap> {
         }
         let shown = map_index(maps, map).and_then(|i| maps.get(i)).map(|m| (m, frame_camera(m, *center, *scale, *bearing, *pitch)));
         let size = (e.w * PT_PER_MM, e.h * PT_PER_MM);
-        // The polygons that shape it, as it is drawn: only a section over the ground asks for them.
-        let rings =
-            shown.as_ref().filter(|_| sections.iter().any(|s| s.line.path().is_some())).and_then(|(m, cam)| shape_rings(m, e, *cam));
+        // The polygons that shape it, as it is drawn.
+        let rings = shown.as_ref().and_then(|(m, cam)| shape_rings(m, e, *cam));
         let drawn = match (&rings, shape) {
             (Some(rings), _) => Drawn::Rings(rings),
             (None, FrameShape::Layer { .. }) => Drawn::Shape(&FrameShape::Rectangle),
             (None, shape) => Drawn::Shape(shape),
         };
-        let whys: Vec<Option<&'static str>> = match &shown {
-            Some((m, cam)) => section_traces(m, cam, size, drawn, sections.iter().map(|s| &s.line)).into_iter().map(Result::err).collect(),
-            None => vec![Some("its frame's map is missing"); sections.len()],
+        let bounds = std::cell::OnceCell::new();
+        let whys: Vec<Option<(&'static str, bool)>> = match &shown {
+            Some((m, cam)) => section_traces(m, cam, size, drawn, sections.iter().map(|s| &s.line), &bounds)
+                .into_iter()
+                .zip(sections)
+                .map(|(trace, s)| match trace {
+                    Err(why) => Some((why, false)),
+                    Ok(trace) => {
+                        let named =
+                            !names_fitted(s, drawn) || names_over_ground(s, &trace, size, name_bounds(&bounds, drawn, size)).is_some();
+                        (!named).then_some((NO_ROOM, true))
+                    }
+                })
+                .collect(),
+            None => vec![Some(("its frame's map is missing", false)); sections.len()],
         };
         gaps.extend(sections.iter().zip(whys).filter_map(|(s, why)| {
-            let why = why?;
-            Some(SectionGap { frame: e.id, frame_name: e.name.clone(), section: s.name.clone(), why })
+            let (why, names_only) = why?;
+            Some(SectionGap { frame: e.id, frame_name: e.name.clone(), section: s.name.clone(), why, names_only })
         }));
     }
     gaps
 }
 
 /// What an export of `pages` pages says of the section lines not drawn, each with the pages it is
-/// missing from, by reason: one notice, the lines counted, the first ten named; `None` for none.
-pub fn sections_notice(gaps: &BTreeMap<SectionGap, usize>, pages: usize) -> Option<String> {
-    if gaps.is_empty() {
-        return None;
-    }
-    // A line can be missing for one reason on some pages and another on others: one line still.
+/// missing from, by reason: one notice, the lines counted, the first ten named, then as much of those
+/// drawn without their names; `None` for none.
+pub fn sections_notice(gaps: &BTreeMap<SectionGap, usize>, pages: usize) -> Option<rustgis_data::loss::Note> {
+    let said: Vec<String> = [(false, "not drawn"), (true, "drawn without names")]
+        .into_iter()
+        .filter_map(|(names_only, what)| gaps_said(gaps.iter().filter(|(g, _)| g.names_only == names_only), what, pages))
+        .collect();
+    (!said.is_empty()).then(|| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedSectionLine, said.join(". ")))
+}
+
+/// The part of [`sections_notice`] on the lines `what` is said of.
+fn gaps_said<'a>(gaps: impl Iterator<Item = (&'a SectionGap, &'a usize)>, what: &str, pages: usize) -> Option<String> {
+    // A line can be missing for one reason on some pages and another on others: one line still. (One
+    // drawn without its names on some pages and not at all on others is in both parts of the notice.)
     let mut lines: BTreeMap<(u32, &str, &str), Vec<String>> = BTreeMap::new();
     for (g, on) in gaps {
         let on = if pages > 1 { format!(" on {on} of {pages} pages") } else { String::new() };
         lines.entry((g.frame, &g.frame_name, &g.section)).or_default().push(format!("{on}: {}", g.why));
+    }
+    if lines.is_empty() {
+        return None;
     }
     let named = lines.iter().take(10).map(|((frame, name, section), why)| format!("'{section}' of {name} ({frame}){}", why.join(",")));
     let mut named = named.collect::<Vec<_>>().join("; ");
     if lines.len() > 10 {
         named.push_str(&format!("; and {} more", lines.len() - 10));
     }
-    Some(format!("{} section line(s) not drawn: {named}", lines.len()))
+    Some(format!("{} section line(s) {what}: {named}", lines.len()))
 }
 
 /// The size of a section's name at its ends, in points.
@@ -400,13 +442,161 @@ pub(super) const SECTION_NAME_PT: f32 = 8.0;
 /// The least share of [`SECTION_NAME_PT`] a line too short for both its names draws them at.
 const SECTION_NAME_LEAST: f32 = 0.4;
 
+const NO_ROOM: &str = "the frame has no room for them near the line's ends";
+
+/// A section's name, and the one at its other end.
+fn section_names(s: &Section) -> [String; 2] {
+    [s.name.clone(), format!("{}'", s.name)]
+}
+
+/// Half the width of the box of a `name` drawn `px` high.
+fn name_half(name: &str, px: f32) -> f32 {
+    (text::measure(name, px / 1.33, true) / 2.0 + px * 0.35).max(px * 0.8)
+}
+
+/// The box of a section's name, in its frame's points.
+#[derive(Clone, Copy, Debug)]
+struct NameBox {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+impl NameBox {
+    fn around((x, y): (f64, f64), (hw, hh): (f64, f64)) -> Self {
+        NameBox { x0: x - hw, y0: y - hh, x1: x + hw, y1: y + hh }
+    }
+
+    /// It less `by` on every side: a box that only touches an outline is in it.
+    fn within(self, by: f64) -> NameBox {
+        NameBox { x0: self.x0 + by, y0: self.y0 + by, x1: self.x1 - by, y1: self.y1 - by }
+    }
+
+    fn centre(self) -> (f64, f64) {
+        ((self.x0 + self.x1) / 2.0, (self.y0 + self.y1) / 2.0)
+    }
+
+    fn meets(self, o: NameBox) -> bool {
+        self.x0 < o.x1 && o.x0 < self.x1 && self.y0 < o.y1 && o.y0 < self.y1
+    }
+}
+
+/// The outline names keep inside in a frame `size` points drawn as `shape`, made once in `cell`;
+/// `None` for the whole box.
+fn name_bounds<'b>(cell: &'b std::cell::OnceCell<Bounds>, shape: Drawn, size: (f64, f64)) -> Option<&'b Bounds> {
+    (!shape.is_box()).then(|| cell.get_or_init(|| Bounds::new(shape, size)))
+}
+
+/// Whether a section's names are placed by [`names_over_ground`]: those of one over the ground, and
+/// of one straight on the page in a frame of another shape than a box, which would cut them.
+fn names_fitted(s: &Section, shape: Drawn) -> bool {
+    s.line.path().is_some() || !shape.is_box()
+}
+
+/// Where the names of a section over the ground go, drawn along `trace` on a frame `w` × `h` points:
+/// the size of their text and the box of each, whole in the frame and its `shape` ([`name_bounds`])
+/// and clear of the other. Each goes just inside its end; where it can't, further along the line,
+/// then beside the end, then smaller (down to [`SECTION_NAME_LEAST`]). `None` when no such places
+/// are found.
+fn names_over_ground(s: &Section, trace: &[(f64, f64)], (w, h): (f64, f64), shape: Option<&Bounds>) -> Option<(f32, [NameBox; 2])> {
+    let names = section_names(s);
+    let pieces = || trace.iter().zip(trace.iter().skip(1));
+    let length: f64 = pieces().map(|(p, q)| (q.0 - p.0).hypot(q.1 - p.1)).sum();
+    let full = SECTION_NAME_PT * 1.33;
+    // (Those of a vertical line are one above the other.)
+    let vertical = matches!(s.line, SectionLine::Vertical(_));
+    let boxes_long: f32 = names.iter().map(|n| 2.0 * if vertical { full * 0.8 } else { name_half(n, full) }).sum();
+    let fitted = ((length as f32 - 2.0) / boxes_long).clamp(SECTION_NAME_LEAST, 1.0);
+    let back: Vec<(f64, f64)> = trace.iter().rev().copied().collect();
+    let fits = |b: &NameBox| {
+        b.x0 >= -1e-6 && b.y0 >= -1e-6 && b.x1 <= w + 1e-6 && b.y1 <= h + 1e-6 && shape.is_none_or(|shape| shape.holds_box(b.within(1e-3)))
+    };
+    [fitted, 0.8, 0.6, SECTION_NAME_LEAST].into_iter().filter(|&k| k <= fitted).find_map(|k| {
+        let px = full * k;
+        let half = |name: &str| (f64::from(name_half(name, px)), f64::from(px) * 0.8);
+        let [first, second] = &names;
+        let (first, second) = (half(first), half(second));
+        let firsts = || name_places(trace, length, first, (w, h), 1.0).filter(&fits);
+        let seconds = || name_places(&back, length, second, (w, h), -1.0).filter(&fits);
+        // Each at its best place, or where that leaves the other none, any two that are apart; of
+        // very many places, evenly some.
+        let best = firsts().next()?;
+        if let Some(other) = seconds().find(|p| !p.meets(best)) {
+            return Some((px, [best, other]));
+        }
+        let some = |all: Vec<NameBox>| {
+            let step = all.len().div_ceil(MOST_PLACES).max(1);
+            all.into_iter().step_by(step).collect::<Vec<_>>()
+        };
+        let (firsts, seconds) = (some(firsts().collect()), some(seconds().collect()));
+        firsts.iter().find_map(|a| Some((px, [*a, *seconds.iter().find(|b| !b.meets(*a))?])))
+    })
+}
+
+/// The most places of each name tried with every one of the other's.
+const MOST_PLACES: usize = 512;
+
+/// The places tried for a name whose box is `half` as wide and high at the first end of `trace`,
+/// `length` points long, the best first, each inside the frame's box where it fits there. A line
+/// that never gets clear of the box is taken to leave towards `ahead` (right, or left).
+fn name_places(trace: &[(f64, f64)], length: f64, half: (f64, f64), (w, h): (f64, f64), ahead: f64) -> impl Iterator<Item = NameBox> {
+    let (hw, hh) = half;
+    let end = trace.first().copied().unwrap_or_default();
+    // Along the line as it leaves this end: towards the first point clear of it.
+    let toward = trace.iter().find(|p| (p.0 - end.0).hypot(p.1 - end.1) >= hw.max(hh)).or(trace.last()).copied().unwrap_or(end);
+    let d = (toward.0 - end.0).hypot(toward.1 - end.1);
+    let (ux, uy) = if d > 0.0 { ((toward.0 - end.0) / d, (toward.1 - end.1) / d) } else { (ahead, 0.0) };
+    // Inside the end by a point, but never past the line's middle.
+    let inset = (1.0 + ux.abs() * hw + uy.abs() * hh).min(length / 2.0);
+    let near = std::iter::once((end.0 + ux * inset, end.1 + uy * inset));
+    // One straight on the page runs across the whole box of a frame shaped by a layer's polygons, so
+    // its names go where it first has room in them, which may be past its middle.
+    let far = if trace.len() == 2 { length } else { 0.0 };
+    let steps = (4.0 * (hw + hh)).max(far).ceil() as usize;
+    let along = points_along(trace, (1..=steps).map(move |i| inset + i as f64).take_while(move |d| *d <= length));
+    let beside = (2..=6).flat_map(move |r| {
+        let (rx, ry) = ((hw + 1.0) * f64::from(r) / 2.0, (hh + 1.0) * f64::from(r) / 2.0);
+        (0..16).map(|i| f64::from(i) / 16.0 * std::f64::consts::TAU).map(move |t| (end.0 + rx * t.cos(), end.1 + ry * t.sin()))
+    });
+    let inside = |c: f64, half: f64, size: f64| if size >= 2.0 * half { c.clamp(half, size - half) } else { c };
+    near.chain(along).chain(beside).map(move |(x, y)| NameBox::around((inside(x, hw, w), inside(y, hh, h)), half))
+}
+
+/// The points as far along `trace` as each of `at` (points, never less than the one before), as many
+/// as it is long enough for: `trace` is walked once.
+fn points_along(trace: &[(f64, f64)], at: impl Iterator<Item = f64>) -> impl Iterator<Item = (f64, f64)> {
+    let mut pieces = trace.iter().zip(trace.iter().skip(1));
+    let (mut piece, mut before) = (pieces.next(), 0.0);
+    at.map_while(move |d| {
+        loop {
+            let (p, q) = piece?;
+            let long = (q.0 - p.0).hypot(q.1 - p.1);
+            if d - before <= long && long > 0.0 {
+                let t = (d - before) / long;
+                return Some((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
+            }
+            before += long;
+            piece = pieces.next();
+        }
+    })
+}
+
 /// A frame's section lines, each from end to end with its name in a box of its colour at both (A
-/// and A'), just inside them and wholly in the frame; on a line too short for both at their size,
-/// smaller (down to [`SECTION_NAME_LEAST`] of it), each clear of the other. Gives the names drawn, as [`plan_grid`]
+/// and A'), just inside them and wholly in the frame, and for one over the ground in its `shape`
+/// ([`names_over_ground`], which leaves out names that have no room); on a line too short for both at their size,
+/// smaller (down to [`SECTION_NAME_LEAST`] of it), each clear of the other. `size` is the frame's in
+/// points, as [`sections_not_drawn`] takes it: the canvas is rounded to whole pixels. Gives the names drawn, as [`plan_grid`]
 /// gives its labels, each with the edge the credit treats it as: a vertical line's names and a
 /// horizontal line's right one as right labels, which it goes left of (above, where it can't), and
 /// a horizontal line's left one as a bottom label, which it goes above.
-pub(super) fn draw_sections(pm: &mut Canvas, sections: &[(&Section, Vec<(f64, f64)>)], ppp: f64) -> Vec<(Edge, [f32; 4])> {
+pub(super) fn draw_sections(
+    pm: &mut Canvas,
+    sections: &[(&Section, Vec<(f64, f64)>)],
+    ppp: f64,
+    size: (f64, f64),
+    shape: Drawn,
+) -> Vec<(Edge, [f32; 4])> {
     let k = ppp as f32;
     let (fw, fh) = (pm.width() as f32, pm.height() as f32);
     // A centre `c` of a box `half` across, inside `0..size` when the box fits there.
@@ -424,52 +614,40 @@ pub(super) fn draw_sections(pm: &mut Canvas, sections: &[(&Section, Vec<(f64, f6
         }
     }
     // The names over every line.
+    let bounds = std::cell::OnceCell::new();
     for (s, trace) in sections {
         let at = |p: &(f64, f64)| (p.0 as f32 * k, p.1 as f32 * k);
         let (Some(a), Some(b)) = (trace.first().map(at), trace.last().map(at)) else { continue };
-        let free = s.line.path().is_some();
+        let fitted = names_fitted(s, shape);
         let vertical = matches!(s.line, SectionLine::Vertical(_));
-        // Half a name's box along the line, its text `px` pixels.
-        let half_along =
-            |px: f32, name: &str| if vertical { px * 0.8 } else { (text::measure(name, px / 1.33, true) / 2.0 + px * 0.35).max(px * 0.8) };
-        let names = [s.name.clone(), format!("{}'", s.name)];
-        let length = if free {
-            trace.windows(2).map(|w| if let [p, q] = w { (q.0 - p.0).hypot(q.1 - p.1) as f32 * k } else { 0.0 }).sum()
+        let [first, second] = section_names(s);
+        let (px, places) = if fitted {
+            let Some((px, places)) = names_over_ground(s, trace, size, name_bounds(&bounds, shape, size)) else { continue };
+            // (The boxes as they were fitted: text measured at another size can be a little wider.)
+            (px * k, places.map(|b| (b.centre(), b.x1 - b.x0)).map(|((x, y), w)| (x as f32 * k, y as f32 * k, w as f32 / 2.0 * k)))
         } else {
-            (b.0 - a.0).max(b.1 - a.1)
+            // Half a name's box along the line, its text `px` pixels.
+            let half_along = |px: f32, name: &str| if vertical { px * 0.8 } else { name_half(name, px) };
+            let length = (b.0 - a.0).max(b.1 - a.1);
+            // Each name takes a point at its end and its box's length: smaller where both don't fit.
+            let full = SECTION_NAME_PT * 1.33 * k;
+            let boxes_long = 2.0 * (half_along(full, &first) + half_along(full, &second));
+            let px = full * ((length - 2.0 * k) / boxes_long).clamp(SECTION_NAME_LEAST, 1.0);
+            // Inside the end by a point, but never past the line's middle; across the line, the whole
+            // box inside the frame too.
+            let place = |(x, y): (f32, f32), inward: f32, name: &str| {
+                let inset = inward * (k + half_along(px, name)).min(length / 2.0);
+                if vertical { (inside(x, name_half(name, px), fw), y + inset) } else { (x + inset, inside(y, px * 0.8, fh)) }
+            };
+            let [(ax, ay), (bx, by)] = [place(a, 1.0, &first), place(b, -1.0, &second)];
+            (px, [(ax, ay, name_half(&first, px)), (bx, by, name_half(&second, px))])
         };
-        // Each name takes a point at its end and its box's length: smaller where both don't fit.
-        let full = SECTION_NAME_PT * 1.33 * k;
-        let boxes_long = names.iter().map(|n| 2.0 * half_along(full, n)).sum::<f32>();
-        let px = full * ((length - 2.0 * k) / boxes_long).clamp(SECTION_NAME_LEAST, 1.0);
         // Dark on a light colour, or one the map shows through, else white.
         let [r, g, b_, alpha] = s.color.0.map(f32::from);
         let ink = if alpha < 128.0 || 0.299 * r + 0.587 * g + 0.114 * b_ > 150.0 { INK } else { Rgba::rgb(255, 255, 255) };
-        let [first, second] = names;
-        let boxes = [(a, 1.0, first), (b, -1.0, second)];
-        for ((x, y), inward, name) in boxes {
+        let [at_first, at_second] = places;
+        for ((cx, cy, hw), inward, name) in [(at_first, 1.0, first), (at_second, -1.0, second)] {
             let hh = px * 0.8;
-            let hw = (text::measure(&name, px / 1.33, true) / 2.0 + px * 0.35).max(hh);
-            // Inside the end by a point, but never past the line's middle.
-            let inset = inward * (k + if vertical { hh } else { hw }).min(length / 2.0);
-            // Across the line, the whole box inside the frame too.
-            let (cx, cy) = if free {
-                // Along the line as it leaves this end, the first point clear of it.
-                let far = |p: &(f64, f64)| {
-                    let (px, py) = at(p);
-                    (px - x).hypot(py - y) >= hw.max(hh)
-                };
-                let toward = if inward > 0.0 { trace.iter().find(|p| far(p)) } else { trace.iter().rev().find(|p| far(p)) };
-                let (tx, ty) = toward.map_or(if inward > 0.0 { b } else { a }, at);
-                let d = (tx - x).hypot(ty - y);
-                let (ux, uy) = if d > 0.0 { ((tx - x) / d, (ty - y) / d) } else { (inward, 0.0) };
-                let inset = (k + ux.abs() * hw + uy.abs() * hh).min(length / 2.0);
-                (inside(x + ux * inset, hw, fw), inside(y + uy * inset, hh, fh))
-            } else if vertical {
-                (inside(x, hw, fw), y + inset)
-            } else {
-                (x + inset, inside(y, hh, fh))
-            };
             if let Some(path) = Rect::from_ltrb(cx - hw, cy - hh, cx + hw, cy + hh).and_then(|r| rounded_rect(r, hh)) {
                 pm.fill_path(&path, &paint(s.color, 1.0), FillRule::Winding, Transform::identity(), None);
             }
@@ -478,8 +656,8 @@ pub(super) fn draw_sections(pm: &mut Canvas, sections: &[(&Section, Vec<(f64, f6
             // do, so the credit keeps clear of every one, whichever end it is.
             // A vertical line's two names are one above the other: going left clears both, where
             // going above one can meet the other.
-            // Over the ground, by the half of the frame it is in.
-            let right = if free { cx > fw / 2.0 } else { vertical || inward < 0.0 };
+            // Where [`names_over_ground`] placed it, by the half of the frame it is in.
+            let right = vertical || if fitted { cx > fw / 2.0 } else { inward < 0.0 };
             let edge = if right { Edge::Right } else { Edge::Bottom };
             drawn.push((edge, [(cx - hw) / k, (cy - hh) / k, (cx + hw) / k, (cy + hh) / k]));
         }

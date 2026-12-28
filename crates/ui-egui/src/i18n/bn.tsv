@@ -3023,6 +3023,7 @@ Its default: {default}. Its times: {times}	এর ডিফল্ট: {default}�
 its drawing thread ended unexpectedly	এর অঙ্কন থ্রেড অপ্রত্যাশিতভাবে শেষ হয়েছে
 Its file isn't open.	এর ফাইল খোলা নেই।
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	এর firewall ({firewall}) RustGIS-কে আটকেছে। service হয়তো শুধু কিছু application অনুমোদন করে: administrator-এর সঙ্গে যোগাযোগ করে নিচের বিবরণ পাঠান।
+Its names aren't drawn: there is no room for them	এর নামগুলি আঁকা হয়নি: সেগুলির জন্য জায়গা নেই
 its layer was removed	এর লেয়ার সরানো হয়েছে
 Its own colour for its text and lines; off, the default dark grey	টেক্সট ও লাইনের জন্য এর নিজস্ব রং; বন্ধ থাকলে ডিফল্ট গাঢ় ধূসর
 Its place is not shown in the frame	এর স্থান ফ্রেমে দেখানো হয় না

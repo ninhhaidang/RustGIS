@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	Bawaannya: {default}. Waktunya: {time
 its drawing thread ended unexpectedly	thread penggambarannya berakhir secara tak terduga
 Its file isn't open.	File-nya tidak terbuka.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	Firewall-nya ({firewall}) memblokir RustGIS. Layanan ini mungkin hanya mengizinkan beberapa aplikasi: hubungi administratornya dan kirimkan detail di bawah.
+Its names aren't drawn: there is no room for them	Namanya tidak digambar: tidak ada ruang untuknya
 its layer was removed	layernya dihapus
 Its own colour for its text and lines; off, the default dark grey	Warna sendiri untuk teks dan garisnya; nonaktif, abu-abu gelap bawaan
 Its place is not shown in the frame	Tempatnya tidak ditampilkan di bingkai

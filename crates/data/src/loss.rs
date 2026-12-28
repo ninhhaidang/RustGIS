@@ -323,6 +323,12 @@ loss_codes! {
         "A layout element anchored to a place on a map frame was left out of the export, because the frame doesn't show that place.",
         "Move the frame's centre or change its scale so the place is inside it, change the element's anchor, or remove the anchor.",
     ),
+    DroppedSectionLine => (
+        "dropped.section-line",
+        Dropped,
+        "A map frame's section line was left out of the layout because the frame can't draw it (its place is outside the frame, for one), or was drawn without the names at its ends because the frame has no room for them. The notice says which, and why.",
+        "Move the section line, or the frame's centre or scale, so that all of it is inside the frame, and make the frame larger or its shape wider where the names have no room.",
+    ),
     DroppedAnchorUnlinked => (
         "dropped.anchor-unlinked",
         Dropped,

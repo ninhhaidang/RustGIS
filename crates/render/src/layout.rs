@@ -922,7 +922,7 @@ fn draw_page(
                 // The grid is drawn with the frame's map, before its attribution, which keeps
                 // clear of the grid's labels.
                 let grids: Vec<Grid> = drawn_grids(e).cloned().collect();
-                let traces = section_traces(map, &cam, (fw, fh), outline, sections.iter().map(|s| &s.line));
+                let traces = section_traces(map, &cam, (fw, fh), outline, sections.iter().map(|s| &s.line), &Default::default());
                 let sections: Vec<_> = sections.iter().zip(traces).filter_map(|(s, trace)| Some((s, trace.ok()?))).collect();
                 let over = FrameOver {
                     grids: &grids,

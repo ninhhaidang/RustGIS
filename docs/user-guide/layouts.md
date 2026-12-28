@@ -545,9 +545,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `layout.addElement={"kind":"section","direction":"path","layer":"Ridges","where":"name = 'A'"}`.
   It runs straight in longitude/latitude between its places, and a path keeps a copy of the
   feature's vertices (up to 10,000), which editing the layer doesn't change. It is drawn only
-  when all of it is inside the frame, and isn't dragged. Its profile takes `"x"`, `"y"`, `"w"` and
-  `"h"` (mm) instead of a side, its distance axis counting from A along the ground, and it is read
-  even on a tilted frame or the globe.
+  when all of it is inside the frame, and isn't dragged. Its two names are placed whole inside the
+  frame's shape and clear of each other, further along the line, beside its end or smaller where
+  they need to be; where there is no room for both, neither is drawn, and the same places say so.
+  Its profile takes `"x"`, `"y"`, `"w"` and `"h"` (mm) instead of a side, its distance axis
+  counting from A along the ground, and it is read even on a tilted frame or the globe.
 - **Profiles**: **Profile** in *Publish › Map Surrounds* draws, beside a frame, the profile of a
   raster along one of its section lines (#2863): under or over the frame for a horizontal line,
   right or left of it for a vertical one. It is lined up with the map: each sample is read at its

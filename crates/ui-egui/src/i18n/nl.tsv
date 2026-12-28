@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	Standaard: {default}. Tijden: {times}
 its drawing thread ended unexpectedly	de tekenthread ervan is onverwacht beëindigd
 Its file isn't open.	Het bestand ervan is niet geopend.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	De firewall ({firewall}) heeft RustGIS geblokkeerd. De dienst staat misschien alleen bepaalde toepassingen toe: neem contact op met de beheerder en stuur de onderstaande details.
+Its names aren't drawn: there is no room for them	De namen zijn niet getekend: er is geen ruimte voor
 its layer was removed	de laag is verwijderd
 Its own colour for its text and lines; off, the default dark grey	Een eigen kleur voor de tekst en lijnen; uit: het standaard donkergrijs
 Its place is not shown in the frame	De plaats ervan wordt niet in het kader getoond

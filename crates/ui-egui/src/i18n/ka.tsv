@@ -2986,6 +2986,7 @@ Its default: {default}. Its times: {times}	მისი ნაგულისხ
 its drawing thread ended unexpectedly	მისი ხატვის ნაკადი მოულოდნელად დასრულდა
 Its file isn't open.	მისი ფაილი გახსნილი არ არის.
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	მისმა ფაიერვოლმა ({firewall}) დაბლოკა RustGIS. სერვისი შესაძლოა მხოლოდ ზოგიერთ აპლიკაციას უშვებდეს: დაუკავშირდით მის ადმინისტრატორს და გაუგზავნეთ ქვემოთ მოცემული დეტალები.
+Its names aren't drawn: there is no room for them	სახელები არ დაიხატა: მათთვის ადგილი არ არის
 its layer was removed	მისი ფენა წაიშალა
 Its own colour for its text and lines; off, the default dark grey	საკუთარი ფერი ტექსტისა და ხაზებისთვის; გამორთულისას ნაგულისხმევი მუქი ნაცრისფერი
 Its place is not shown in the frame	მისი ადგილი ჩარჩოში არ ჩანს

@@ -748,7 +748,8 @@ pub(super) fn finish_frame(
     }
     // So are the section lines (#2863).
     pm.layer((!sections.is_empty()).then_some("Section lines"));
-    kept_clear.extend(draw_sections(&mut pm, sections, ppp));
+    let points = fills.map_or((f64::from(size.0) / ppp, f64::from(size.1) / ppp), |(view, _)| (view.width, view.height));
+    kept_clear.extend(draw_sections(&mut pm, sections, ppp, points, shape.unwrap_or(Drawn::Shape(&FrameShape::Rectangle))));
     pm.layer(None);
     // Before the attribution, so an opaque fill hides no credit.
     if let Some((view, fills)) = fills {

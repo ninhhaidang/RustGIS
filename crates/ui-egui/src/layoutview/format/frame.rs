@@ -23,7 +23,20 @@ fn section_rows(
     sections: &[Section],
     update: &dyn Fn(&mut RustGisApp, Value),
 ) -> Option<&'static str> {
-    let gaps = rustgis_engine::render::layout::sections_not_drawn(layout, &app.session.project.maps);
+    // On this thread: once per change (`LayoutView::section_gaps`), as the page itself is drawn, from
+    // the same polygons as thinned for the frame and a bounded number of places for each name.
+    let read = (rustgis_engine::map::source::generation(), rustgis_engine::render::fonts::font_generation());
+    let of = (layout.instance_id(), app.session.revision, read);
+    let gaps = match &app.layout.section_gaps {
+        Some((was, gaps)) if *was == of => gaps.clone(),
+        _ => {
+            // Of the layout as it is now: a row above can have changed it since `layout` was taken.
+            let layout = app.session.project.layouts.get(li).unwrap_or(layout);
+            let gaps = std::rc::Rc::new(rustgis_engine::render::layout::sections_not_drawn(layout, &app.session.project.maps));
+            app.layout.section_gaps = Some((of, gaps.clone()));
+            gaps
+        }
+    };
     for s in sections {
         let set = |app: &mut RustGisApp, mut p: Value| {
             p["section"]["name"] = json!(s.name);
@@ -91,7 +104,11 @@ fn section_rows(
             };
             outline_rows(app, ui, "section_look", line, None, &set);
             if let Some(gap) = gaps.iter().find(|g| g.frame == id && g.section == s.name) {
-                let why = crate::i18n::fmt("Not drawn: {why}", &[("why", tl_raw!(gap.why))]);
+                let why = if gap.names_only {
+                    tl!("Its names aren't drawn: there is no room for them").to_string()
+                } else {
+                    crate::i18n::fmt("Not drawn: {why}", &[("why", tl_raw!(gap.why))])
+                };
                 ui.label(egui::RichText::new(why).size(11.5).color(ui.visuals().warn_fg_color));
             }
             if ui.button(tl!("Remove Section Line")).clicked() {
