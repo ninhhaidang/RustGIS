@@ -14409,8 +14409,7 @@ fn a_point_with_no_residual_is_written_as_zero_and_said() {
 }
 
 /// #4714: a warp made ahead on a thread (the desktop app, with Cancel) lands the layer the command
-/// makes here, bit for bit and with what it says besides; a Cancel stops it before a layer is added;
-/// a request that writes a file is made where the command runs.
+/// makes here, bit for bit and with what it says besides; a Cancel stops it before a layer is added.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_warp_made_ahead_lands_what_the_command_makes_here() {
@@ -14460,7 +14459,7 @@ fn a_warp_made_ahead_lands_what_the_command_makes_here() {
     assert_eq!(crate::cmd::reads::read_land(&mut s, read).unwrap_err(), here);
     assert!(s.map().layer_by_name("few").is_none());
 
-    // With a file to write the command runs inline.
+    // With a file to write, the file goes in its place as the layer lands (`a_warp_that_writes_a_file_is_staged_ahead...`).
     let dir = std::env::temp_dir().join(format!("rustgis-warp-ahead-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("warped.tif");
@@ -14481,6 +14480,116 @@ fn a_warp_made_ahead_lands_what_the_command_makes_here() {
     let here = s.run("raster.georeference", &json!({"layer": "twin", "points": shifted["points"]})).unwrap();
     assert_eq!(landed["extent"], here["extent"]);
     assert_eq!(s.map().layer_by_name("scan").unwrap().extent(), s.map().layer_by_name("twin").unwrap().extent());
+}
+
+/// #4735: a warp that writes a file is made ahead too, with the file staged beside its place and put there as the layer
+/// lands: a Cancel, or a result that never lands, leaves the file there as it was and no stray one beside it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_warp_that_writes_a_file_is_staged_ahead_and_put_in_place_as_it_lands() {
+    use rustgis_analysis::control::Control;
+    let mut s = world();
+    scan_layer(&mut s, "scan");
+    let map = |c: f64, r: f64| (500_000.0 + 10.0 * c + 2.0 * r, 4_000_000.0 - 10.0 * r + c);
+    let dir = std::env::temp_dir().join(format!("rustgis-warp-staged-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("warped.tif");
+    std::fs::write(&file, b"earlier").unwrap();
+    let asked = |name: &str, path: &std::path::Path| json!({"layer": "scan", "transform": "affine", "pointsCrs": 32613, "crs": 32613, "points": points_of(map), "name": name, "path": path.display().to_string()});
+    let listing = || {
+        let mut names: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Cancelled before it starts: nothing is added, the file is as it was and no staged one is left (a Cancel
+        // during the write is the `long_commands` sweep's).
+        let run = crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &asked("cancelled", &file)).unwrap();
+        let control = Control::new();
+        control.cancel();
+        assert!(run.run(&control).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+        assert_eq!(listing(), ["warped.tif"]);
+        assert!(s.map().layer_by_name("cancelled").is_none());
+
+        // Made but never landed (the layer changed, the project closed): the same.
+        let made = crate::cmd::imagery::made::count();
+        let read =
+            crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &asked("dropped", &file)).unwrap().run(&Control::new()).unwrap();
+        assert_eq!(crate::cmd::imagery::made::count() - made, 1, "the warp is made ahead, not where the command runs");
+        assert_eq!(std::fs::read(&file).unwrap(), b"earlier", "the file is put in place as the layer lands, not before");
+        assert!(
+            listing().iter().any(|n| n.starts_with(".warped.tif.") && n.ends_with(".tmp")),
+            "the file is written on the thread, beside its place: {:?}",
+            listing()
+        );
+        drop(read);
+        assert_eq!(listing(), ["warped.tif"], "a result that never landed leaves no staged file");
+        assert!(s.map().layer_by_name("dropped").is_none());
+
+        // The layer's pixels replaced while the file waits (an Undo, a shift and scale): said, and the file is as it was.
+        let read =
+            crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &asked("stale", &file)).unwrap().run(&Control::new()).unwrap();
+        let before = crate::cmd::imagery::raster(&s, &json!({"layer": "scan"}), "test fixture").unwrap();
+        let mut raised = (*before).clone();
+        raised.bands.iter_mut().for_each(|b| b.data.iter_mut().for_each(|v| *v += 1000.0));
+        let id = s.map().layer_by_name("scan").unwrap().id;
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data =
+            Some(rustgis_data::raster::LayerPixels::new(std::sync::Arc::new(raised)));
+        let said = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+        assert!(said.contains("the layer changed while the warp ran"), "{said}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"earlier", "a refused landing leaves the file as it was");
+        assert_eq!(listing(), ["warped.tif"], "and no staged one");
+        assert!(s.map().layer_by_name("stale").is_none());
+
+        // The destination turned into a folder while the file waited: the rename fails, said with where, and nothing is left.
+        let read =
+            crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &asked("blocked", &file)).unwrap().run(&Control::new()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let said = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+        assert!(said.contains("warped.tif"), "{said}");
+        assert!(s.map().layer_by_name("blocked").is_none());
+        assert_eq!(listing(), ["warped.tif"], "no staged file beside the folder");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, b"earlier").unwrap();
+
+        // Landed: the file is there, the layer reads it, and the command made the warp once.
+        let mark = s.notice_mark();
+        let made = crate::cmd::imagery::made::count();
+        let read =
+            crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &asked("written", &file)).unwrap().run(&Control::new()).unwrap();
+        let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+        assert_eq!(crate::cmd::imagery::made::count() - made, 1, "the landing took the warp made ahead");
+        // What it says, with the file's name taken out (the two runs write different ones).
+        let said = |s: &Session, mark, name: &str| -> Vec<String> {
+            s.notices_since(mark).iter().map(|n| n.text.replace(name, "<file>")).collect()
+        };
+        let ahead_notes = said(&s, mark, "warped.tif");
+        assert!(!ahead_notes.is_empty(), "the writer says where it wrote");
+        assert_eq!(there["path"], json!(file.display().to_string()));
+        let back = rustgis_data::raster::read_path(&file).unwrap();
+        assert_eq!(back.crs.epsg(), 32613);
+        assert_eq!(listing(), ["warped.tif"]);
+        let layer = s.map().layer_by_name("written").unwrap().raster.as_ref().unwrap();
+        assert_eq!(layer.path.as_deref(), Some(file.display().to_string().as_str()), "the file is the layer's source");
+
+        // What the command says and makes is the same where it is run: said once, the same answer, the same file.
+        let inline = dir.join("inline.tif");
+        let mark = s.notice_mark();
+        let here = s.run("raster.georeference", &asked("inline", &inline)).unwrap();
+        assert_eq!(said(&s, mark, "inline.tif"), ahead_notes);
+        assert_eq!(here["cog"], there["cog"]);
+        let same = rustgis_data::raster::read_path(&inline).unwrap();
+        assert_eq!((same.width, same.height, same.transform.origin_x), (back.width, back.height, back.transform.origin_x));
+        let bits = |r: &rustgis_data::raster::Raster| r.bands[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&same), bits(&back));
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e);
+    }
 }
 
 /// A 30° rotation, nearest sampling, replacing the layer's raster: the cells of the bright pixel

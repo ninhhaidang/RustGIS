@@ -2727,6 +2727,37 @@ mod tests {
         assert_eq!(extent(&app), original);
     }
 
+    /// #4735: a georeference that writes a file is made off the frame like one that doesn't: nothing is on disk or on the map
+    /// until it lands, and then the file and the layer that reads it are both there.
+    #[test]
+    fn a_georeference_that_writes_a_file_lands_off_the_frame() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "grid.asc", "data": grid})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        let dir = std::env::temp_dir().join(format!("rustgis-georef-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("warped.tif");
+        let depth = app.session.undo_depth();
+        app.reads_off_frame = true;
+        let points = json!([[0, 0, 10, 20], [2, 0, 12, 20], [0, 2, 10, 22], [2, 2, 12.1, 22.1]]);
+        app.run(
+            "raster.georeference",
+            json!({"layer": id, "transform": "affine", "points": points, "name": "warped", "path": file.display().to_string()}),
+        )
+        .unwrap();
+        let under_way = app.reads.job.is_some() || !app.reads.waiting.is_empty();
+        let before = (file.exists(), app.session.map().layer_by_name("warped").is_some(), app.session.undo_depth());
+        landed(&mut app, 60);
+        let after = (file.exists(), app.session.map().layer_by_name("warped").is_some(), app.session.undo_depth());
+        let stray: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(under_way, "a request with a file is made off the frame");
+        assert_eq!(before, (false, false, depth), "nothing is on disk or on the map before it lands");
+        assert_eq!(after, (true, true, depth + 1), "the file and the layer that reads it land together, as one Undo step");
+        assert_eq!(stray, ["warped.tif"], "no staged file is left beside it");
+    }
+
     /// #5932: a turn runs off the frame; a move asked while it is still under way waits behind it, so the two land in the order they
     /// were asked and the later one is not applied under the earlier one's pixels.
     #[test]

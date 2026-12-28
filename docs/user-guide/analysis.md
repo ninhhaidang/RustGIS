@@ -3206,8 +3206,10 @@ commands described here aren't on the tab or part of the extension, and run whet
   **Check Fit** shows the RMSE and each point's residual and
   leave-one-out error for the chosen transformation, and **Compare All** the RMSE and leave-one-out
   error of every transformation, the recommended one starred, with why one can't be fitted under the
-  table. A warp, Check Fit and Compare All run on a thread of their own with progress and Cancel; a
-  request with `path`, shift and scale, and the browser run where the command runs.
+  table. A warp, Check Fit and Compare All run on a thread of their own with progress and Cancel, and so does
+  a shift and scale; a warp with `path` writes its file beside the place it is for and puts it there as the layer
+  lands, so a Cancel leaves what was there. The browser, the Assistant, MCP, scripts and tasks run them where the
+  command runs.
 - **Control Point Fit** (`raster.gcpFit`) fits a similarity, affine, projective, second- or
   third-order polynomial, or thin plate spline transform to control points and reports how well
   it holds: each point's residual in pixels and map units, the RMSE, and each point's error when

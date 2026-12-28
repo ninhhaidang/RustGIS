@@ -839,6 +839,16 @@ struct Warped {
     /// placed some less accurately): its own thread's, said by the command as it lands.
     crs_used: Vec<(String, String)>,
     crs_converted: Vec<(String, String)>,
+    /// A warp asked to write a file, made on a thread: the file staged beside its place (put there as the layer
+    /// lands, so a Cancel leaves what was there), what its writer says, and what it answers of the file.
+    written: Option<Staged>,
+}
+
+/// A file written beside its place, to be put there once the layer that reads it is added.
+struct Staged {
+    file: rustgis_data::io::StagedWrite,
+    notes: rustgis_data::loss::Notes,
+    cog: Value,
 }
 
 impl WarpPlan {
@@ -956,7 +966,7 @@ impl WarpPlan {
         } else {
             WarpOut::Raster(Box::new(out))
         };
-        Ok(Warped { out, used, info, crs_used: Vec::new(), crs_converted: Vec::new() })
+        Ok(Warped { out, used, info, crs_used: Vec::new(), crs_converted: Vec::new(), written: None })
     }
 }
 
@@ -1200,8 +1210,8 @@ fn warp_plan_of(p: &Value, r: &Arc<Raster>) -> Result<(WarpPlan, Option<String>,
 
 /// On desktop, prepare a warp, a shift or an extent placement on a
 /// worker with Cancel. The command accepts the result only while the source is
-/// current. The browser has no worker, and a request with `path` writes through
-/// `write_and_report`, which isn't ready to run off the window (#4735).
+/// current. A warp that writes a file stages it beside the file's place, and the command puts it in place as the
+/// layer lands (#4735). The browser has no worker.
 pub(crate) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1210,7 +1220,8 @@ pub(crate) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
         if let Ok(name) = raster_name(s.map(), p) {
             refuse_fitted(s, p, name)?;
         }
-        if asked("path") || (asked("extent") && asked("transform")) {
+        // A `path` with no transform is refused by the command.
+        if (asked("path") && !asked("transform")) || (asked("extent") && asked("transform")) {
             return Ok(None);
         }
         if !asked("transform") {
@@ -1226,16 +1237,26 @@ pub(crate) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
             })));
         }
         let r = raster(s, p, "warping the held grid and reporting overview loss")?;
-        let (plan, ..) = warp_plan(s, p, &r)?;
+        let (plan, path, ..) = warp_plan(s, p, &r)?;
         let source = plan.source.clone();
         Ok(Some(super::reads::ahead("Georeference", warp_key(p), move || {
             // The conversions this thread makes are its own: taken here, said by the command as it lands.
             let _ = rustgis_data::raster::crs::take_used();
             let _ = rustgis_data::raster::crs::take_approximated();
-            let mut done = rustgis_data::raster::crs::on_worker(|| plan.run(true));
+            // With a file to write the pixels are kept as they are warped, and written beside their place.
+            let mut done = rustgis_data::raster::crs::on_worker(|| plan.run(path.is_none()));
             if let Ok(warped) = &mut done {
                 warped.crs_used = rustgis_data::raster::crs::take_used();
                 warped.crs_converted = rustgis_data::raster::crs::take_approximated();
+                if let (Some(path), WarpOut::Raster(out)) = (&path, &warped.out) {
+                    match super::raster::write_cog_staged(out, 0, path, super::raster::RESULT_BAND) {
+                        Ok((wrote, file)) => {
+                            warped.written =
+                                Some(Staged { file, notes: wrote.notes, cog: wrote.answer.get("cog").cloned().unwrap_or(Value::Null) });
+                        }
+                        Err(e) => done = Err(e),
+                    }
+                }
             }
             (source, done)
         })))
@@ -1303,7 +1324,7 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
         Some(_) => return Err(format!("{layer}: the layer changed while the warp ran; apply the control points again")),
         None => plan.run(path.is_none())?,
     };
-    let Warped { out, used, mut info, crs_used, crs_converted } = warped;
+    let Warped { out, used, mut info, crs_used, crs_converted, written } = warped;
     s.crs_used_elsewhere.extend(crs_used);
     s.crs_converted_elsewhere.extend(crs_converted);
     {
@@ -1342,9 +1363,26 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
         // The plan makes no layer for a kept scan.
         (WarpOut::Layer(_), None) if keep => return Err("the warp was made for a layer; ask again".into()),
         (WarpOut::Raster(out), Some(path)) => {
-            let wrote = super::raster::write_and_report(s, &out, 0, path)?;
+            match written {
+                // A warp made ahead wrote its file beside its place: put there now, the source being the one it was made from.
+                // As the inline write does: the file renamed into place, with what its writer said joined to a failure.
+                Some(Staged { file, notes, cog }) => {
+                    let said: Vec<String> = notes.texts().map(str::to_string).collect();
+                    file.commit().map_err(|e| {
+                        let error = super::exports::io_error(&e, path);
+                        if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) }
+                    })?;
+                    for note in notes {
+                        s.say_written(note);
+                    }
+                    info["cog"] = cog;
+                }
+                None => {
+                    let wrote = super::raster::write_and_report(s, &out, 0, path)?;
+                    info["cog"] = wrote.get("cog").cloned().unwrap_or(Value::Null);
+                }
+            }
             info["path"] = json!(path);
-            info["cog"] = wrote.get("cog").cloned().unwrap_or(Value::Null);
             RasterLayer::from_path(*out, path.clone())
         }
         (WarpOut::Layer(rl), None) => *rl,
