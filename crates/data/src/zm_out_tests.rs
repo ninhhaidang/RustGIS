@@ -305,6 +305,57 @@ fn an_export_says_the_vertical_system_it_leaves_out() {
     assert_eq!(written(&of(None, navd88), rd_nap, ZmHeld::Both), None);
 }
 
+/// A layer with no system of its own is written in the project's without its vertical part when nothing
+/// says its heights are in that (#6095), and in the whole of it when they are, when it has none, or
+/// when the project's says nothing of heights.
+#[test]
+fn a_default_export_names_no_vertical_system_the_heights_are_not_known_to_be_in() {
+    use crate::crs_block::CrsBlock;
+    let of = |z: Option<f64>, block: Option<CrsBlock>| {
+        let mut ds = Dataset::new("t", GeometryType::Point, vec![]);
+        let at = Geometry::Point(c(5.0, 52.0));
+        ds.push(Some(at.clone()), vec![]);
+        if let Some(z) = z {
+            let shape = Shape::with_zm(at, Zm::new(Some(vec![z]), None).unwrap()).unwrap();
+            ds.features.set_shape(0, Some(shape), &mut ZmDrops::default());
+        }
+        ds.crs_block = block;
+        ds
+    };
+    let unknown = || Some(CrsBlock::unknown());
+    let above = || Some(CrsBlock::ellipsoidal());
+    let (nap, navd88) = (CrsBlock::of_epsg(5709), CrsBlock::of_epsg(5703));
+    assert!(nap.is_some() && navd88.is_some());
+    // As a layer read in place describes its rows before they are read.
+    let unread = Dataset::new("t", GeometryType::Point, vec![]);
+    for (ds, project, written) in [
+        (of(Some(3.0), unknown()), 7415, 28992),
+        (of(Some(3.0), None), 7415, 28992),
+        (of(Some(3.0), navd88), 7415, 28992),
+        (of(Some(3.0), above()), 7415, 28992),
+        (unread, 7415, 28992),
+        (of(Some(3.0), nap.clone()), 7415, 7415),
+        (of(None, None), 7415, 7415),
+        (of(None, unknown()), 7415, 7415),
+        (of(Some(3.0), unknown()), 28992, 28992),
+        // Geographic 3D systems: heights above the ellipsoid are converted to the one written in.
+        (of(Some(3.0), unknown()), 4979, 4326),
+        (of(Some(3.0), nap), 4979, 4326),
+        (of(Some(3.0), above()), 4979, 4979),
+        (of(Some(3.0), unknown()), 4937, 4258),
+    ] {
+        let case = format!("{:?} in {project}", ds.crs_block);
+        for ext in ["gpkg", "fgb", "parquet", "shp"] {
+            let (crs, note) = crate::io::default_export_in(&ds, &format!("a.{ext}"), Crs::from_epsg(project));
+            assert_eq!(Some(crs), Crs::from_epsg(written), "{case}, {ext}");
+            let note = note.unwrap();
+            let part = note.contains(&format!("written in EPSG:{written}, the project's coordinate system (EPSG:{project}) without"));
+            assert_eq!(part, written != project, "{case}, {ext}: {note}");
+        }
+        assert_eq!(crate::io::default_export_in(&ds, "a.geojson", Crs::from_epsg(project)), (Crs::LonLat, None), "{case}");
+    }
+}
+
 /// Heights recorded as above the ellipsoid of the layer's own datum are written above that of the
 /// target's: those EPSG:4979 and GeoJSON say, whatever the layer's datum. Written where nothing says
 /// so, they are said.

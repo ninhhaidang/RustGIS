@@ -1123,7 +1123,10 @@ the Geostatistical Wizard make a raster from a layer in degrees, or with no syst
 project's when it is projected,
 and say so (`crs: "EPSG:4326"` still makes it in degrees). An export of a layer with no system of
 its own (one drawn in longitude/latitude, say) is written in the project's system where the format
-can hold one (GeoPackage, Shapefile, FlatGeobuf, GeoParquet), and says so. A geocentric project system holds no map
+can hold one (GeoPackage, Shapefile, FlatGeobuf, GeoParquet), and says so. Where that system also
+names what heights are in (`EPSG:7415`, RD New with NAP heights) and the layer's aren't known to be
+in it, the export is written in the horizontal part alone (`EPSG:28992`), and says so; ask for
+`EPSG:7415` to write it all the same. A geocentric project system holds no map
 coordinates, so outputs and exports stay in longitude/latitude in it.
 
 **While it has none, take it from the first layer added**, on in a new project (**New Project**,

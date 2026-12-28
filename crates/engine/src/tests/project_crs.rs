@@ -703,6 +703,46 @@ fn an_export_of_a_layer_with_no_system_takes_the_projects() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Heights in an unknown vertical system aren't given the project's by an export nobody gave a
+/// system (#6095), whole or read in place; one asked for is written, with its notice.
+#[test]
+fn an_export_does_not_give_unknown_heights_the_projects_vertical_system() {
+    use rustgis_data::crs_block::CrsBlock;
+    let dir = std::env::temp_dir().join(format!("rustgis-project-crs-{}-heights", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("wells.geojson");
+    let wells = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[5.387,52.155,3.5]}}]}"#;
+    std::fs::write(&source, wells).unwrap();
+    for stream in [false, true] {
+        let mut s = Session::new(Project::default());
+        s.run("project.coordinateSystem", &json!({"crs": "EPSG:7415"})).unwrap();
+        s.run("layer.addData", &json!({"path": source, "stream": stream})).unwrap();
+        let layer = &s.map().layers[0];
+        assert_eq!(layer.is_streamed(), stream);
+        let id = layer.id;
+        let mut export = |asked: Option<&str>| {
+            let path = dir.join(format!("{stream}-{}.gpkg", asked.is_some()));
+            let mut params = json!({"layer": id, "path": path});
+            if let Some(crs) = asked {
+                params["crs"] = crs.into();
+            }
+            let out = said(&mut s, "share.exportLayer", &params).join("\n");
+            let back = rustgis_data::io::read_path(&path).unwrap().0;
+            assert_eq!(back.features.rows().next().unwrap().zm().unwrap().z(), Some(&[3.5][..]), "stream {stream}");
+            (back.crs, back.crs_block, out)
+        };
+        let (crs, heights, out) = export(None);
+        assert_eq!((crs, heights), (Crs::from_epsg(28992), Some(CrsBlock::unknown())), "stream {stream}: {out}");
+        assert!(out.contains("written in EPSG:28992, the project's coordinate system (EPSG:7415) without its vertical part"), "{out}");
+        assert!(!out.contains("not converted"), "{out}");
+        let (crs, heights, out) = export(Some("EPSG:7415"));
+        assert_eq!((crs, heights), (Crs::from_epsg(7415), CrsBlock::of_epsg(5709)), "stream {stream}: {out}");
+        assert!(out.contains("written as they are, not converted"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A Cancel while a tool's output is converted into the project's system stops the run, which
 /// adds nothing: stopped at each of its looks in turn, the last of which is the conversion's.
 #[test]

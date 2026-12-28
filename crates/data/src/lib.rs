@@ -2036,6 +2036,18 @@ impl HeightsIn {
         }
     }
 
+    /// What the heights of `layer` are in once written in `crs`, `None` when that isn't known: those in
+    /// a vertical system keep it, and those above the ellipsoid are above that of `crs`'s datum by then
+    /// ([`Dataset::heights_to`]).
+    fn written_from(layer: &Dataset, crs: raster::Crs) -> Option<Self> {
+        match &layer.crs_block {
+            Some(block) if *block == crs_block::CrsBlock::unknown() => None,
+            Some(block) if block.is_ellipsoidal() => Some(HeightsIn::above_ellipsoid_of(crs)),
+            Some(block) => Some(HeightsIn::System(block.clone())),
+            None => HeightsIn::of_epsg(u32::from(layer.crs.unwrap_or(layer.held_in).epsg())),
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (HeightsIn::System(a), HeightsIn::System(b)) => a.same_system(b),
@@ -2096,18 +2108,18 @@ enum VerticalPlace {
     Wgs84,
 }
 
+/// Whether `crs` names a vertical system (`EPSG:7415`) or an ellipsoid (`EPSG:4979`) that the heights
+/// of `layer` written in it aren't in, or aren't known to be in.
+pub(crate) fn names_other_heights(layer: &Dataset, crs: raster::Crs) -> bool {
+    HeightsIn::of_epsg(u32::from(crs.epsg())).is_some_and(|named| HeightsIn::written_from(layer, crs).is_none_or(|own| !own.same(&named)))
+}
+
 fn vertical_lost(layer: &Dataset, n: usize, target: &str, crs: raster::Crs, place: VerticalPlace) -> Option<loss::Note> {
     if n == 0 {
         return None;
     }
-    let own = match &layer.crs_block {
-        Some(block) if *block == crs_block::CrsBlock::unknown() => None,
-        Some(block) if block.is_ellipsoidal() => Some(HeightsIn::above_ellipsoid_of(crs)),
-        Some(block) => Some(HeightsIn::System(block.clone())),
-        None => HeightsIn::of_epsg(u32::from(layer.crs.unwrap_or(layer.held_in).epsg())),
-    };
     let named = HeightsIn::of_epsg(u32::from(crs.epsg()));
-    let text = match (own, named) {
+    let text = match (HeightsIn::written_from(layer, crs), named) {
         (None, None) => return None,
         (Some(own), Some(named)) if own.same(&named) => return None,
         (Some(HeightsIn::System(own)), None) if place == VerticalPlace::Beside && file_crs::FileCrs::of(layer, crs).says(&own) => {

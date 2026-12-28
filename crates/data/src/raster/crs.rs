@@ -675,6 +675,19 @@ impl Crs {
         }
     }
 
+    /// The system in x and y alone of one whose EPSG code also says what heights are in: the
+    /// horizontal part of a compound system (`EPSG:28992` of `EPSG:7415`), or the 2D system of a
+    /// geographic 3D one (`EPSG:4326` of `EPSG:4979`). `None` for any other, or when it isn't known.
+    pub(crate) fn without_heights(self) -> Option<Crs> {
+        let system = terrio_crs::SpatialRef::from_epsg(u32::from(self.epsg())).ok()?;
+        let code = match system.compound_parts() {
+            Some((horizontal, _)) => horizontal,
+            None if system.has_height() && system.is_geographic() => system.geographic_code()?,
+            None => return None,
+        };
+        Crs::from_epsg(code)
+    }
+
     /// Text [`Crs::parse`] reads back as this system: `EPSG:32645`, `ENGINEERING`, or a custom
     /// one's definition.
     pub fn code(self) -> String {

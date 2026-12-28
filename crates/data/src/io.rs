@@ -514,6 +514,10 @@ fn unwritable(ext: &str, crs: Crs) -> &'static str {
 /// [`default_export_note`] for a dataset with a system of its own, or in a project without one. A
 /// dataset with none of its own, in longitude/latitude, is written in the project's where the
 /// format can say it, and that is said; in WGS 84, said, when the format can't hold that system.
+/// Where the project's names the vertical system of its heights too (`EPSG:7415`), and those of the
+/// dataset aren't known to be in it, it is written in the horizontal part alone (`EPSG:28992`), said:
+/// the file would otherwise give heights that aren't converted a system they aren't in. A dataset
+/// without rows, as a layer read in place describes its own, may have heights.
 /// Places that system can't hold are written as any export into it writes them (at 85.05° in Web
 /// Mercator, said).
 pub fn default_export_in(ds: &Dataset, path: &str, project: Option<Crs>) -> (Crs, Option<String>) {
@@ -537,6 +541,21 @@ pub fn default_export_in(ds: &Dataset, path: &str, project: Option<Crs>) -> (Crs
     };
     if check_projected(&ext, p).is_err() {
         return in_wgs84(format!("that {}", unwritable(&ext, p)));
+    }
+    let may_have_heights = || ds.features.is_empty() || ds.features.rows().any(crate::has_height);
+    if crate::names_other_heights(ds, p)
+        && may_have_heights()
+        && let Some(flat) = p.without_heights().filter(|&flat| check_projected(&ext, flat).is_ok())
+    {
+        return (
+            flat,
+            Some(format!(
+                "{path}: written in {}, the project's coordinate system ({}) without its vertical part, as {} has no system of its own and its heights aren't known to be in that part; give a \"crs\" to write another",
+                flat.label(),
+                p.label(),
+                ds.name
+            )),
+        );
     }
     (p, Some(format!("{path}: written in {}, the project's coordinate system, as {} has none of its own", p.label(), ds.name)))
 }
