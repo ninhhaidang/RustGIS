@@ -2324,6 +2324,7 @@ Files ({n})	فایل‌ها ({n})
 Fill	پرکننده
 Fill Cache	پرکردن حافظه نهان
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	هر خوشه را با رنگ نقطه‌هایش پر کن اگر همه یک رنگ دارند، وگرنه با رنگ نخستین نماد لایه.
+Fill in dynamic text	پر کردن متن پویا
 Fill in: {fields}	پر کنید: {fields}
 Fill Layers	لایه‌های پرکننده
 Fill light	نور پرکننده
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	نمایش باند انتخاب‌شده، خوانده‌شده در جا وقتی نقشه لازمشان دارد
 Show the column by another name; the field keeps its own.	ستون را با نام دیگری نشان بده؛ فیلد نام خود را نگه می‌دارد.
 Show the credit the file gives	نمایش اعتباری که فایل می‌دهد
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	نمایش تاریخ، نام نقشه و مانند آن به جای {date}، {map}… در حالت خاموش، همان‌گونه که نوشته شده‌اند رسم می‌شوند
 Show the description	نمایش توضیحات
 Show the Labeling pane for the selected layer.	نمایش پنل برچسب‌گذاری برای لایه انتخاب‌شده.
 Show the labels of {name}	نمایش برچسب‌های {name}

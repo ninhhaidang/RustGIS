@@ -1309,6 +1309,7 @@ fn draw_page(
                 outline,
                 fill,
                 markup,
+                literal,
             } => {
                 let first = layout.first_frame().and_then(frame);
                 let style = text_style(*bold, *italic, *font, font_name.as_deref(), *align, *letter_spacing)
@@ -1316,7 +1317,9 @@ fn draw_page(
                     .justified(*justify);
                 // Its marks read (#5198), its tokens filled in, then its case, then its wrap, and
                 // the lines it spreads ([`drawn_text`]).
-                let filled = |t: &str| expand(t, layout, info, first.and_then(|f| maps.get(f.1).map(|m| (m, f.2))));
+                let filled = |t: &str| {
+                    if *literal { t.to_string() } else { expand(t, layout, info, first.and_then(|f| maps.get(f.1).map(|m| (m, f.2)))) }
+                };
                 let drawn = drawn_text(t, *markup, filled, *case, *wrap, e.w, *size, style);
                 let words = drawn.words();
                 let look = TextLook { halo: *halo, outline: *outline, fill: *fill };

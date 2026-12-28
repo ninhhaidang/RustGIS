@@ -443,7 +443,7 @@ fn publication_inner(
         let texts: Vec<&str> = [&kicker, &title, &subtitle, &note, &author]
             .into_iter()
             .filter_map(|t| t.as_deref())
-            .chain(sources.iter().chain(&reference).chain(&headings).map(String::as_str))
+            .chain(sources.iter().filter(|_| !sources_auto).chain(&reference).chain(&headings).map(String::as_str))
             .chain(headlines.iter().flat_map(|(value, label)| [Some(value), label.as_ref()]).flatten().map(String::as_str))
             .chain(panels.iter().filter_map(|panel| panel.label.as_deref()))
             .collect();
@@ -477,10 +477,17 @@ fn publication_inner(
     // sized by the lines the page draws it in, which measures a line's ink.
     let broken_inner = |t: &str, w: f64, pt: f64, bold: bool, align: TextAlign, font: FontFamily, expand_sheet: bool| {
         let (t, w) = (if expand_sheet { fill(t) } else { t.to_string() }, w.max(1.0));
-        let width = |x: &str| match font {
-            FontFamily::Serif => crate::render::report::serif_width_mm(&drawn(x), pt as f32, bold),
-            FontFamily::Sans => crate::render::report::width_mm(&drawn(x), pt as f32, bold),
+        let width = |x: &str| {
+            let x = if expand_sheet { drawn(x) } else { x.to_string() };
+            match font {
+                FontFamily::Serif => crate::render::report::serif_width_mm(&x, pt as f32, bold),
+                FontFamily::Sans => crate::render::report::width_mm(&x, pt as f32, bold),
+            }
         };
+        // A credit is drawn as written (#5303): its braces are its own.
+        if !expand_sheet {
+            return Broken::from(crate::render::report::wrap_with(&t, w, width));
+        }
         // A line with `{map}`, too wide for its box with the name in it, is kept whole and wrapped by
         // the page, so it still follows a rename of the map. So is any line with a layer statistic
         // (#2853): its figure is as wide as its data makes it, which is only known when the page is
@@ -495,6 +502,21 @@ fn publication_inner(
     let broken = |t: &str, w: f64, pt: f64, bold: bool, align: TextAlign, font: FontFamily| broken_inner(t, w, pt, bold, align, font, true);
     let wrap_as = |t: &str, w: f64, pt: f64, bold: bool| broken(t, w, pt, bold, TextAlign::Left, FontFamily::Sans);
     let wrap = |t: &str, w: f64, pt: f64| wrap_as(t, w, pt, false);
+    // A layer's credit, not the author's text: drawn as written, whatever braces it holds (#5303).
+    // Only a text with dynamic text in it needs saying so, so that other layouts open in an older
+    // reader.
+    let dynamic = |t: &String| {
+        let tokens = rustgis_map::graphics::TOKENS.iter().chain(rustgis_map::layout::PAGE_TOKENS);
+        tokens.into_iter().any(|(token, _)| t.contains(token)) || !rustgis_map::layout::stat_tokens(t).is_empty()
+    };
+    let literal_sources = sources_auto && sources.iter().any(dynamic);
+    let section_text = |name: &str, lines: Broken, pt: f64, color: Rgba| {
+        let mut kind = pub_text(lines, pt, color, false, TextAlign::Left);
+        if let ElementKind::Text { literal, .. } = &mut kind {
+            *literal = literal_sources && name == "Sources";
+        }
+        kind
+    };
     let wrap_auto_source = |t: &str, w: f64, pt: f64| broken_inner(t, w, pt, false, TextAlign::Left, FontFamily::Sans, false);
     let pitch = crate::render::layout::line_pitch_mm;
     let ink = Rgba::rgb(0x2B, 0x26, 0x20);
@@ -717,7 +739,7 @@ fn publication_inner(
                             ));
                             if !lines.lines.is_empty() {
                                 let body = (tx, foot + inner + head_h, tw, lines.lines.len() as f64 * pitch(body_pt));
-                                around.push((name.to_string(), body, pub_text(lines, body_pt, look.body, false, TextAlign::Left)));
+                                around.push((name.to_string(), body, section_text(name, lines, body_pt, look.body)));
                             }
                         }
                     }
@@ -1086,11 +1108,7 @@ fn publication_inner(
                                 pub_text(head, head_pt, accent, true, TextAlign::Left),
                             ));
                             if !lines.lines.is_empty() {
-                                around.push((
-                                    name.to_string(),
-                                    (ix, yb + hh, tw, bh),
-                                    pub_text(lines, body_pt, soft, false, TextAlign::Left),
-                                ));
+                                around.push((name.to_string(), (ix, yb + hh, tw, bh), section_text(name, lines, body_pt, soft)));
                             }
                             yb -= 3.0 * k;
                         }

@@ -2324,6 +2324,7 @@ Files ({n})	ໄຟລ໌ ({n})
 Fill	ສີພື້ນ
 Fill Cache	ຕື່ມແຄຊ
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	ຕື່ມແຕ່ລະກຸ່ມດ້ວຍສີຂອງຈຸດໃນກຸ່ມຖ້າເປັນສີດຽວກັນ, ຖ້າບໍ່ດັ່ງນັ້ນໃຊ້ສີຂອງສັນຍະລັກທຳອິດຂອງຊັ້ນຂໍ້ມູນ.
+Fill in dynamic text	ຕື່ມຂໍ້ຄວາມໄດນາມິກ
 Fill in: {fields}	ຕື່ມ: {fields}
 Fill Layers	ຊັ້ນຂໍ້ມູນສີພື້ນ
 Fill light	ແສງເສີມ
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	ສະແດງແຖບຄື້ນທີ່ເລືອກ, ອ່ານຂໍ້ມູນໂດຍກົງຕາມທີ່ແຜນທີ່ຕ້ອງການ
 Show the column by another name; the field keeps its own.	ສະແດງຖັນດ້ວຍຊື່ອື່ນ; ຟິວຍັງຮັກສາຊື່ຂອງມັນເອງ.
 Show the credit the file gives	ສະແດງເຄຣດິດທີ່ໄຟລ໌ໃຫ້ມາ
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	ສະແດງວັນທີ, ຊື່ແຜນທີ່ ແລະ ອື່ນໆ ແທນ {date}, {map}… ເມື່ອປິດ, ຈະແຕ້ມຕາມທີ່ພິມ
 Show the description	ສະແດງຄຳອະທິບາຍ
 Show the Labeling pane for the selected layer.	ສະແດງໜ້າຕ່າງການໃສ່ປ້າຍກຳກັບສຳລັບຊັ້ນຂໍ້ມູນທີ່ເລືອກ.
 Show the labels of {name}	ສະແດງປ້າຍກຳກັບຂອງ {name}

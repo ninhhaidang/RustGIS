@@ -2324,6 +2324,7 @@ Files ({n})	Dosyalar ({n})
 Fill	Dolgu
 Fill Cache	Önbelleği Doldur
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Her kümeyi, noktalarının ortak rengiyle doldur; ortak renk yoksa katmanın ilk sembolününki kullanılır.
+Fill in dynamic text	Dinamik metni doldur
 Fill in: {fields}	Doldurun: {fields}
 Fill Layers	Dolgu Katmanları
 Fill light	Dolgu ışığı
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Seçilen bantları, harita ihtiyaç duydukça yerinde okuyarak göster
 Show the column by another name; the field keeps its own.	Sütunu başka bir adla göster; alan kendi adını korur.
 Show the credit the file gives	Dosyanın belirttiği katkıyı göster
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	{date}, {map}… yerine tarihi, haritanın adını ve benzerlerini göster. Kapalıyken yazıldıkları gibi çizilirler
 Show the description	Açıklamayı göster
 Show the Labeling pane for the selected layer.	Seçili katman için Etiketleme bölmesini göster.
 Show the labels of {name}	{name} etiketlerini göster

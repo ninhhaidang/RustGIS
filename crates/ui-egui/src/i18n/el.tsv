@@ -2324,6 +2324,7 @@ Files ({n})	Αρχεία ({n})
 Fill	Γέμισμα
 Fill Cache	Γέμισμα cache
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Γέμισμα κάθε συστάδας με το χρώμα των σημείων της όταν το μοιράζονται, αλλιώς με του πρώτου συμβόλου του επιπέδου.
+Fill in dynamic text	Συμπλήρωση δυναμικού κειμένου
 Fill in: {fields}	Συμπληρώστε: {fields}
 Fill Layers	Επίπεδα γεμίσματος
 Fill light	Φως πλήρωσης
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Εμφάνιση των επιλεγμένων καναλιών, με ανάγνωση επί τόπου όποτε τα χρειάζεται ο χάρτης
 Show the column by another name; the field keeps its own.	Εμφάνιση της στήλης με άλλο όνομα· το πεδίο κρατά το δικό του.
 Show the credit the file gives	Εμφάνιση της αναφοράς που δίνει το αρχείο
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Εμφάνιση της ημερομηνίας, του ονόματος του χάρτη κ.λπ. στη θέση των {date}, {map}… Όταν είναι ανενεργό, σχεδιάζονται όπως πληκτρολογήθηκαν
 Show the description	Εμφάνιση της περιγραφής
 Show the Labeling pane for the selected layer.	Εμφάνιση του πλαισίου Απόδοση ετικετών για το επιλεγμένο επίπεδο.
 Show the labels of {name}	Εμφάνιση των ετικετών του {name}

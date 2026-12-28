@@ -2324,6 +2324,7 @@ Files ({n})	ფაილები ({n})
 Fill	შევსება
 Fill Cache	ქეშის შევსება
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	თითოეული კლასტერის შევსება მისი წერტილების ფერით, თუ ისინი ერთ ფერს იზიარებენ, წინააღმდეგ შემთხვევაში ფენის პირველი სიმბოლოს ფერით.
+Fill in dynamic text	დინამიკური ტექსტის შევსება
 Fill in: {fields}	შეავსეთ: {fields}
 Fill Layers	შევსების ფენები
 Fill light	შემავსებელი სინათლე
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	არჩეული არხების ჩვენება, ადგილზე წაკითხული რუკის საჭიროებისამებრ
 Show the column by another name; the field keeps its own.	სვეტის ჩვენება სხვა სახელით; ველი საკუთარს ინარჩუნებს.
 Show the credit the file gives	ფაილში მითითებული ავტორის ჩვენება
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	{date}, {map}… ადგილას თარიღის, რუკის სახელისა და მსგავსის ჩვენება. გამორთვისას ისინი აკრეფილი სახით იხატება
 Show the description	აღწერის ჩვენება
 Show the Labeling pane for the selected layer.	მონიშნული ფენისთვის წარწერების პანელის ჩვენება.
 Show the labels of {name}	{name}-ის წარწერების ჩვენება

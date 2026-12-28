@@ -753,6 +753,10 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         Some(_) if !matches!(kind_now, Some(ElementKind::Text { .. })) => return Err(super::text::ONLY_TEXT_MARKUP.into()),
         m => m,
     };
+    let new_literal = match super::text::text_literal(p)? {
+        Some(_) if !matches!(kind_now, Some(ElementKind::Text { .. })) => return Err(super::text::ONLY_TEXT_LITERAL.into()),
+        m => m,
+    };
     // A text's block alignment, line spacing and case, checked before anything changes.
     let new_block = match kind_now {
         Some(ElementKind::Text { valign, line_spacing, case, .. }) => Some(text_block_settings(p, (*valign, *line_spacing, *case))?),
@@ -1222,10 +1226,14 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             outline,
             fill,
             markup,
+            literal,
             ..
         } => {
             if let Some(m) = new_markup {
                 *markup = m;
+            }
+            if let Some(l) = new_literal {
+                *literal = l;
             }
             if let Some(h) = new_halo {
                 *halo = h;
@@ -1632,7 +1640,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         let restyled = id == basis.bar_id && BAR_FIT_KEYS.iter().any(|k| p.get(*k).is_some());
         // Its frame's centre and map fill the text's tokens and set the bar's ground too.
         (id == basis.frame && given(&["scale", "w", "center", "map"]))
-            || (id == basis.text_id && given(&["text", "size", "bold", "case", "markup"]))
+            || (id == basis.text_id && given(&["text", "size", "bold", "case", "markup", "literal"]))
             || restyled
     });
     // A map frame drawn at another view: its scale bars' lengths and labels change (#2581).
@@ -1665,7 +1673,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     super::text::say_justify_unwrapped(s, li, id, p);
     super::text::say_marks_unread(s, li, id, p);
     say_fit_unread(s, li, id, p);
-    if p.get("text").is_some_and(Value::is_string) {
+    if p.get("text").is_some_and(Value::is_string) || p.get("literal").is_some_and(|v| !v.is_null()) {
         say_text_statistics(s, li, id);
     }
     // The first frame's map decides every text's figures (#2853): another map, which may lack a

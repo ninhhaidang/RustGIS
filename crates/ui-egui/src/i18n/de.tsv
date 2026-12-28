@@ -2324,6 +2324,7 @@ Files ({n})	Dateien ({n})
 Fill	Füllung
 Fill Cache	Cache füllen
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Jeden Cluster mit der Farbe seiner Punkte füllen, wenn sie eine gemeinsame haben, sonst mit der des ersten Symbols des Layers.
+Fill in dynamic text	Dynamischen Text ausfüllen
 Fill in: {fields}	Ausfüllen: {fields}
 Fill Layers	Füllungs-Layer
 Fill light	Aufhelllicht
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Die gewählten Kanäle zeigen, direkt gelesen, wie die Karte sie braucht
 Show the column by another name; the field keeps its own.	Die Spalte unter einem anderen Namen anzeigen; das Feld behält seinen eigenen.
 Show the credit the file gives	Die Quellenangabe der Datei anzeigen
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Datum, Kartenname und Ähnliches anstelle von {date}, {map}… anzeigen. Ausgeschaltet werden sie wie eingegeben dargestellt
 Show the description	Die Beschreibung anzeigen
 Show the Labeling pane for the selected layer.	Den Beschriftungsbereich für den ausgewählten Layer anzeigen.
 Show the labels of {name}	Die Beschriftungen von {name} anzeigen

@@ -297,7 +297,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     font (the title and headings bold, as drawn) and wrapped to their box, so none runs past it,
     and each box grows to hold them. `{projection}`, `{datum}` and
     `{grid}` are filled from the map when the layout is made. `{date}` and the other dynamic text
-    tokens stay live. The reference defaults to the projection, datum and grid (the
+    tokens stay live, except in the credits that **Sources** fills in by itself, which are drawn as
+    written. The reference defaults to the projection, datum and grid (the
     projection and datum alone with `"grid": "none"`), and the authorship to
     "Made with RustGIS · {date}" (`"author": ""` leaves it out). `headings` renames the two columns.
   - **The locator** (at the frame's top left unless the data is there): `"locator": "globe"` (a
@@ -1342,6 +1343,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     `layout.addElement` and `layout.update` say which marks in braces are drawn as typed. PDF and
     SVG keep each part as text. It is off by default. Scripts set `"markup": true`. A project with
     such a text needs this release or a later one to open.
+    **Fill in dynamic text**, turned off, draws `{date}`, `{map}` and the like as typed, as in a
+    credit someone else wrote. Scripts set `"literal": true`. A project with such a text needs this
+    release or a later one to open.
 
   Scripts give the family's name: `"font": "Garamond"`, with `"fallback": "serif"` if wanted;
   `labels.fonts` lists the installed families. The project keeps the name, never a file. A PDF

@@ -2324,6 +2324,7 @@ Files ({n})	Bestanden ({n})
 Fill	Vulling
 Fill Cache	Cache vullen
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Elk cluster vullen met de kleur van zijn punten als ze die delen, anders met die van het eerste symbool van de laag.
+Fill in dynamic text	Dynamische tekst invullen
 Fill in: {fields}	Vul in: {fields}
 Fill Layers	Vullingslagen
 Fill light	Vullicht
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	De gekozen banden tonen, ter plekke gelezen wanneer de kaart ze nodig heeft
 Show the column by another name; the field keeps its own.	De kolom onder een andere naam tonen; het veld behoudt zijn eigen naam.
 Show the credit the file gives	De bronvermelding van het bestand tonen
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Toon de datum, de naam van de kaart enzovoort in plaats van {date}, {map}… Uitgeschakeld worden ze getekend zoals getypt
 Show the description	De beschrijving tonen
 Show the Labeling pane for the selected layer.	Het labelvenster voor de geselecteerde laag tonen.
 Show the labels of {name}	De labels van {name} tonen

@@ -222,6 +222,7 @@ pub(in crate::cmd::layout) fn pub_text_in(
         line_spacing: LINE_SPACING,
         case: TextCase::None,
         markup: false,
+        literal: false,
         halo: Default::default(),
         outline: None,
         fill: Default::default(),

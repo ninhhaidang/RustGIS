@@ -2330,6 +2330,7 @@ Files ({n})	文件（{n}）
 Fill	填充
 Fill Cache	填充缓存
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	若聚类中各点颜色相同，则用该颜色填充聚类，否则用图层第一个符号的颜色。
+Fill in dynamic text	填充动态文本
 Fill in: {fields}	请填写：{fields}
 Fill Layers	填充图层
 Fill light	补光
@@ -5554,6 +5555,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	显示选定的波段，按地图需要就地读取
 Show the column by another name; the field keeps its own.	以其他名称显示该列；字段保留其自己的名称。
 Show the credit the file gives	显示文件提供的来源
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	在 {date}、{map} 等位置显示日期、地图名称等内容。关闭后按输入的原样绘制
 Show the description	显示描述
 Show the Labeling pane for the selected layer.	显示所选图层的标注窗格。
 Show the labels of {name}	显示 {name} 的标注

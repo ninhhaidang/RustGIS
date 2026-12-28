@@ -210,6 +210,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     outline,
                     fill,
                     markup,
+                    literal,
                     ..
                 } if rustgis_map::layout::text_shows(*color, *fill, *outline) || *markup && marked_shows(t, *fill) => {
                     let style = text_style(*bold, *italic, *font, font_name.as_deref(), *align, *letter_spacing)
@@ -217,7 +218,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                         .justified(*justify);
                     // Its lines as they are drawn: in its case, a wrapped text's broken to its box.
                     let s;
-                    let filled = |t: &str| expand(t, layout, info, first);
+                    let filled = |t: &str| if *literal { t.to_string() } else { expand(t, layout, info, first) };
                     DrawnText { s, spread, looks, rest } = drawn_text(t, *markup, filled, *case, *wrap, e.w, *size, style);
                     (
                         s,

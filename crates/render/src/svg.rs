@@ -149,6 +149,7 @@ fn elements(
                 outline,
                 fill,
                 markup,
+                literal,
             } => {
                 let first = layout.first_frame().and_then(|id| layout.element(id)).and_then(|f| match &f.kind {
                     ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } => {
@@ -163,7 +164,7 @@ fn elements(
                 // Its marks read (#5198), its tokens filled in, then its case, then, wrapped, the
                 // lines the page breaks it into (#2346), each its own line, and those it spreads
                 // ([`crate::layout::drawn_text`]).
-                let filled = |t: &str| expand(t, layout, info, first);
+                let filled = |t: &str| if *literal { t.to_string() } else { expand(t, layout, info, first) };
                 let drawn = crate::layout::drawn_text(t, *markup, filled, *case, *wrap, w, *size, style);
                 let words = drawn.words();
                 // As the page draws it: the size in points, the block at the top, middle or bottom

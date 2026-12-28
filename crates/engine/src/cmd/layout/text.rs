@@ -28,7 +28,7 @@ pub(crate) fn say_map_texts(s: &mut Session, before: &[Option<(u32, String)>]) {
         if now.as_ref().is_none_or(|(_, now)| !now.eq_ignore_ascii_case(was)) {
             figures.push(i);
         }
-        let n = l.elements.iter().filter(|e| matches!(&e.kind, ElementKind::Text { text, .. } if text.contains("{map}"))).count();
+        let n = l.elements.iter().filter(|e| e.kind.dynamic_text().is_some_and(|t| t.contains("{map}"))).count();
         match now {
             _ if n == 0 => {}
             None => empty.push((l.name.as_str(), n)),
@@ -317,14 +317,7 @@ pub(in crate::cmd::layout) fn first_frame_map(s: &Session, li: usize) -> Option<
 /// each layer.
 pub(in crate::cmd::layout) fn say_layout_text_statistics(s: &mut Session, li: usize) {
     let Some(l) = s.project.layouts.get(li) else { return };
-    let texts: Vec<&str> = l
-        .elements
-        .iter()
-        .filter_map(|e| match &e.kind {
-            ElementKind::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let texts: Vec<&str> = l.elements.iter().filter_map(|e| e.kind.dynamic_text()).collect();
     for w in rustgis_render::layout::statistic_notices_each(l, &s.project.maps, &texts).into_iter().flatten() {
         s.warn(w);
     }
@@ -337,10 +330,9 @@ pub(in crate::cmd::layout) fn say_layout_text_statistics(s: &mut Session, li: us
 /// rows (a debug build; a layer read in place holds only its loaded window), the same read a bar
 /// chart on the layer makes each time it is drawn.
 pub(in crate::cmd::layout) fn say_text_statistics(s: &mut Session, li: usize, id: u32) {
-    let said = match s.project.layouts.get(li).map(|l| (l, l.element(id).map(|e| &e.kind))) {
-        Some((l, Some(ElementKind::Text { text, .. }))) => rustgis_render::layout::statistic_notices(l, &s.project.maps, text),
-        _ => return,
-    };
+    let Some(l) = s.project.layouts.get(li) else { return };
+    let Some(text) = l.element(id).and_then(|e| e.kind.dynamic_text()) else { return };
+    let said = rustgis_render::layout::statistic_notices(l, &s.project.maps, text);
     for w in said {
         s.warn(w);
     }
@@ -348,8 +340,8 @@ pub(in crate::cmd::layout) fn say_text_statistics(s: &mut Session, li: usize, id
 
 /// Whether `kind` is a text that shows the page's number or name, so it needs the series.
 fn reads_page_token(kind: &ElementKind) -> bool {
-    matches!(kind, ElementKind::Text { text, .. }
-        if rustgis_map::layout::PAGE_TOKENS.iter().any(|(token, _)| *token != "{layout}" && text.contains(token)))
+    kind.dynamic_text()
+        .is_some_and(|text| rustgis_map::layout::PAGE_TOKENS.iter().any(|(token, _)| *token != "{layout}" && text.contains(token)))
 }
 
 /// What each of the elements `ids` that is there loses of its text on the page its series shows, as
@@ -392,7 +384,7 @@ pub(crate) fn text_fit_losses(s: &mut Session, li: usize, ids: &[u32]) -> Vec<ru
 /// them, among them. A move, a turn or a block alignment changes no line, so `update` says only
 /// whether the text runs off the page then (#2703); nor does a colour (the Format pane sets one at
 /// each step of a pick), except one that shows a text without ink, which `update` tells apart.
-pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 15] = [
+pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 16] = [
     "text",
     "size",
     "w",
@@ -408,6 +400,7 @@ pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 15] = [
     "lineSpacing",
     "case",
     "markup",
+    "literal",
 ];
 
 /// A text size given as `key` (#2581): a legend's or a scale bar's `textSize`, a grid's
@@ -507,6 +500,17 @@ pub(in crate::cmd::layout) fn text_markup(p: &Value) -> Result<Option<bool>, Str
     match p.get("markup").filter(|v| !v.is_null()) {
         None => Ok(None),
         Some(v) => crate::cmd::bool_value(v).map(Some).ok_or_else(|| "markup must be true or false".into()),
+    }
+}
+
+/// What a `literal` given for an element that isn't a text is told (#5303).
+pub(in crate::cmd::layout) const ONLY_TEXT_LITERAL: &str = "only text elements take literal";
+
+/// A text's `literal` when given (#5303): read and refused as its [`text_wrap`] is.
+pub(in crate::cmd::layout) fn text_literal(p: &Value) -> Result<Option<bool>, String> {
+    match p.get("literal").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => crate::cmd::bool_value(v).map(Some).ok_or_else(|| "literal must be true or false".into()),
     }
 }
 

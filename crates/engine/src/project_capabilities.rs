@@ -893,6 +893,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-text-block", command_uses_text_block),
     ("layout-text-justify", command_justifies_text),
     ("layout-text-markup", command_marks_text),
+    ("layout-text-literal", command_keeps_text_literal),
     ("layout-curved-lines", command_curves_line),
     ("layout-chart-data", command_uses_chart_data),
     ("layout-chart-look", command_uses_chart_look),
@@ -1685,7 +1686,7 @@ fn command_scales_tiles(id: &str, params: &Value) -> bool {
 
 /// A layout text holding a layer statistic (#2853): an older reader prints the token as written.
 fn text_statistics(e: &rustgis_map::layout::Element) -> bool {
-    matches!(&e.kind, rustgis_map::layout::ElementKind::Text { text, .. } if !rustgis_map::layout::stat_tokens(text).is_empty())
+    e.kind.dynamic_text().is_some_and(|text| !rustgis_map::layout::stat_tokens(text).is_empty())
 }
 
 /// A presentation with a layer statistic in the title of a map page, which draws it over its map
@@ -2649,6 +2650,12 @@ fn marks(e: &rustgis_map::layout::Element) -> bool {
     e.kind.text_reads_markup()
 }
 
+/// Whether a layout element is a text drawn as typed, its dynamic text not filled in (#5303): an
+/// older reader would ignore `literal`, fill it in, and save it again without it.
+fn literal(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.text_is_literal()
+}
+
 /// Whether a layout element is a line curved through points (#5199): an older reader would ignore
 /// `points`, draw it straight, and save it again without them.
 fn curves(e: &rustgis_map::layout::Element) -> bool {
@@ -2684,6 +2691,20 @@ fn command_marks_text(id: &str, params: &Value) -> bool {
                 .is_some_and(|l| l.elements.iter().any(marks))
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_marks_text)),
+        _ => false,
+    }
+}
+
+/// A layout command that draws a text as typed (#5303): `literal` on, as the command reads it, as
+/// [`command_marks_text`] is for `markup`.
+fn command_keeps_text_literal(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params.get("literal").and_then(crate::cmd::bool_value) == Some(true),
+        "layout.import" | "report.existingTemplate" => {
+            imported_layout_if(id, params, |text| text.contains("\"literal\"") || may_hold_listed_text(text))
+                .is_some_and(|l| l.elements.iter().any(literal))
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_keeps_text_literal)),
         _ => false,
     }
 }
@@ -4939,6 +4960,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(text_blocks), "layout-text-block"),
         (elements().any(justifies), "layout-text-justify"),
         (elements().any(marks), "layout-text-markup"),
+        (elements().any(literal), "layout-text-literal"),
         (elements().any(curves), "layout-curved-lines"),
         (elements().any(charts_data), "layout-chart-data"),
         (elements().any(charts_look), "layout-chart-look"),
@@ -6653,6 +6675,7 @@ mod tests {
             (&["layout-text-block"], "layout.update", json!({"element": 1, "lineSpacing": 1.5})),
             (&["layout-text-justify"], "layout.update", json!({"element": 1, "align": "justify"})),
             (&["layout-text-markup"], "layout.update", json!({"element": 1, "markup": true})),
+            (&["layout-text-literal"], "layout.update", json!({"element": 1, "literal": true})),
             (&["layout-curved-lines"], "layout.update", json!({"element": 1, "points": [[10, 10], [30, 20]]})),
             (&["layout-chart-data"], "layout.addElement", json!({"kind": "chart", "group": "Region"})),
             (&["layout-chart-look"], "layout.update", json!({"element": 1, "values": true})),
@@ -8652,6 +8675,52 @@ mod tests {
                 let saved = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
                 let requires = saved.get("requires").and_then(Value::as_array).cloned().unwrap_or_default();
                 assert_eq!(requires.contains(&json!("layout-text-markup")), required, "{id} {params}");
+            }
+        }
+    }
+
+    /// A text drawn as typed is required where it is saved (#5303), so an older reader refuses the
+    /// project instead of filling its dynamic text in and saving it again as such; so is a saved
+    /// command that draws one so. Off, null or a value refused need nothing.
+    #[test]
+    fn text_literal_capability_follows_saved_layouts_and_commands() {
+        use rustgis_map::layout::ElementKind;
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_text_literal.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["layout-text-literal"]));
+        let reread = Project::from_json(&saved.to_string()).unwrap();
+        assert!(reread.layouts[0].elements[1].kind.text_is_literal());
+        assert!(!reread.layouts[0].elements[2].kind.text_is_literal());
+        let mut clean = fixture;
+        for e in &mut clean.layouts[0].elements {
+            if let ElementKind::Text { text, size, color, bold, .. } = &e.kind {
+                e.kind = ElementKind::text(text.clone(), *size, *color, *bold);
+            }
+        }
+        let base = serde_json::to_value(&clean).unwrap();
+        assert!(base.get("requires").is_none() && !base["layouts"].to_string().contains("literal"), "a plain text needs nothing");
+        for (id, params, required) in [
+            ("layout.addElement", json!({"kind": "text", "literal": true}), true),
+            ("layout.addElement", json!({"kind": "dynamicText", "literal": "true"}), true),
+            ("layout.update", json!({"element": 2, "literal": true}), true),
+            ("layout.update", json!({"element": 2, "literal": false}), false),
+            ("layout.update", json!({"element": 2, "literal": null}), false),
+            ("layout.update", json!({"element": 2, "literal": "typed"}), false),
+            ("layout.update", json!({"element": 2, "text": "{date}"}), false),
+            ("layout.import", json!({"text": saved["layouts"][0].to_string()}), true),
+            ("report.existingTemplate", json!({"text": saved["layouts"][0].to_string()}), true),
+            ("layout.import", json!({"text": base["layouts"][0].to_string()}), false),
+        ] {
+            let script = format!("{id}= {params}");
+            for value in [
+                json!([{"name": "Task", "steps": [{"title": "Text", "command": id, "params": params}]}]),
+                json!([{"name": "Script", "steps": [{"title": "Text", "command": "script.run", "params": {"script": script}}]}]),
+            ] {
+                let mut document = base.clone();
+                document["tasks"] = value;
+                let saved = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
+                let requires = saved.get("requires").and_then(Value::as_array).cloned().unwrap_or_default();
+                assert_eq!(requires.contains(&json!("layout-text-literal")), required, "{id} {params}");
             }
         }
     }

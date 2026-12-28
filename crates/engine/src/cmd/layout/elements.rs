@@ -695,6 +695,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if !matches!(kind, "text" | "dynamicText") && gives(p, "markup") {
         return Err(super::text::ONLY_TEXT_MARKUP.into());
     }
+    if !matches!(kind, "text" | "dynamicText") && gives(p, "literal") {
+        return Err(super::text::ONLY_TEXT_LITERAL.into());
+    }
     if !matches!(kind, "text" | "dynamicText") && gives_text_block(p) {
         return Err(ONLY_TEXT_BLOCK.into());
     }
@@ -955,6 +958,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 outline,
                 fill,
                 markup: super::text::text_markup(p)?.unwrap_or(false),
+                literal: super::text::text_literal(p)?.unwrap_or(false),
             };
             (if kind == "text" { "Text" } else { "Dynamic Text" }, place(p, l, (15.0, 12.0, 120.0, (size * 0.5).max(8.0)))?, k)
         }
@@ -1928,6 +1932,7 @@ const ADD_TEXT_KEYS: &[&str] = &[
     "lineSpacing",
     "case",
     "markup",
+    "literal",
     "halo",
     "haloColor",
     "haloWidth",
@@ -2511,7 +2516,7 @@ mod tests {
             json!({"kind": "legend", "frame": frame, "title": "T", "allClasses": true, "hideOther": true, "showNoData": true, "exclude": [], "layerOrder": [], "columns": 2, "labels": {}, "textSize": 8, "fit": "adjustSize", "showLayerNames": false, "showCounts": true, "sizes": "nested", "patchWidth": 20, "patchHeight": 12, "patchShape": "circle", "wrapWidth": 30, "titleBold": false, "titleColor": "#112233", "layerNameBold": true, "layerNameColor": "#112233", "labelBold": true, "labelColor": "#112233", "titleSizeFactor": 2, "layerNameSizeFactor": 1.5, "labelSizeFactor": 0.5, "color": "#112233"}),
             json!({"kind": "bivariate", "frame": frame, "x": 10, "y": 10, "w": 40, "h": 40, "layer": "Countries", "xTitle": "X", "yTitle": "Y", "xClasses": [2, 1], "yClasses": ["1", "2"], "shares": true, "color": "#112233", "textSize": 9, "rotation": 15, "background": {"fill": "#FFFFFF"}}),
             json!({"kind": "colorbar", "frame": frame, "title": "T", "orientation": "vertical", "ticks": 3, "tickSide": "left", "reverse": true, "color": "#112233"}),
-            json!({"kind": "text", "text": "A", "size": 14, "color": "#112233", "bold": true, "italic": true, "align": "center", "letterSpacing": 1, "font": "Some Family", "fallback": "serif", "rotation": 90, "wrap": true, "valign": "middle", "markup": true, "lineSpacing": 1.5, "case": "upper", "name": "ignored"}),
+            json!({"kind": "text", "text": "A", "size": 14, "color": "#112233", "bold": true, "italic": true, "align": "center", "letterSpacing": 1, "font": "Some Family", "fallback": "serif", "rotation": 90, "wrap": true, "valign": "middle", "markup": true, "literal": true, "lineSpacing": 1.5, "case": "upper", "name": "ignored"}),
             json!({"kind": "dynamicText", "text": "{map}", "size": 10}),
             json!({"kind": "picture", "image": PNG, "x": 10, "y": 10, "w": 20, "h": 20}),
             json!({"kind": "table", "frame": frame, "layer": "Countries", "rows": 5, "color": "#112233"}),

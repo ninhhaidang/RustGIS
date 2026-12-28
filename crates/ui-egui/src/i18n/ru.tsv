@@ -2324,6 +2324,7 @@ Files ({n})	Файлы ({n})
 Fill	Заливка
 Fill Cache	Заполнить кэш
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Заливать каждый кластер цветом его точек, если он у них общий, иначе цветом первого символа слоя.
+Fill in dynamic text	Подставлять динамический текст
 Fill in: {fields}	Заполните: {fields}
 Fill Layers	Слои заливки
 Fill light	Заполняющий свет
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Показать выбранные каналы, читаемые на месте по мере необходимости
 Show the column by another name; the field keeps its own.	Показывать столбец под другим именем; поле сохраняет своё.
 Show the credit the file gives	Показать автора, указанного в файле
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Показывать дату, название карты и подобное вместо {date}, {map}… Если выключено, они рисуются так, как введены
 Show the description	Показать описание
 Show the Labeling pane for the selected layer.	Показать панель подписей для выбранного слоя.
 Show the labels of {name}	Показать подписи {name}

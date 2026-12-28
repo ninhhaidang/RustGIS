@@ -2324,6 +2324,7 @@ Files ({n})	File ({n})
 Fill	Isian
 Fill Cache	Isi Cache
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Isi setiap klaster dengan warna titiknya jika sama, jika tidak dengan warna simbol pertama layer.
+Fill in dynamic text	Isi teks dinamis
 Fill in: {fields}	Isi: {fields}
 Fill Layers	Layer Isian
 Fill light	Cahaya pengisi
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Tampilkan band yang dipilih, dibaca di tempat sesuai kebutuhan peta
 Show the column by another name; the field keeps its own.	Tampilkan kolom dengan nama lain; kolom tetap menyimpan namanya sendiri.
 Show the credit the file gives	Tampilkan kredit yang diberikan berkas
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Tampilkan tanggal, nama peta, dan sejenisnya sebagai ganti {date}, {map}… Jika nonaktif, digambar seperti yang diketik
 Show the description	Tampilkan deskripsi
 Show the Labeling pane for the selected layer.	Tampilkan panel Pelabelan untuk layer terpilih.
 Show the labels of {name}	Tampilkan label {name}

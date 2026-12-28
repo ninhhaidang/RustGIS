@@ -2354,6 +2354,7 @@ Files ({n})	ফাইল ({n})
 Fill	পূরণ
 Fill Cache	Cache পূরণ করুন
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	প্রতিটি ক্লাস্টার তার বিন্দুগুলোর রঙে পূরণ করুন যদি সবার একই রং থাকে, নইলে লেয়ারের প্রথম প্রতীকের রঙে।
+Fill in dynamic text	গতিশীল পাঠ্য পূরণ করুন
 Fill in: {fields}	পূরণ করুন: {fields}
 Fill Layers	পূরণ layer
 Fill light	পূরক আলো
@@ -5616,6 +5617,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	নির্বাচিত band দেখান; map-এর প্রয়োজন অনুযায়ী একই জায়গায় পড়া হবে
 Show the column by another name; the field keeps its own.	কলামটি অন্য নামে দেখান; ফিল্ড তার নিজের নাম রাখে।
 Show the credit the file gives	ফাইলের দেওয়া কৃতজ্ঞতা দেখান
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	{date}, {map}… এর জায়গায় তারিখ, মানচিত্রের নাম ইত্যাদি দেখান। বন্ধ থাকলে যেমন লেখা তেমনই আঁকা হয়
 Show the description	বর্ণনা দেখান
 Show the Labeling pane for the selected layer.	নির্বাচিত layer-এর জন্য Labeling pane দেখান।
 Show the labels of {name}	{name}-এর লেবেল দেখান

@@ -2324,6 +2324,7 @@ Files ({n})	파일({n})
 Fill	채우기
 Fill Cache	캐시 채우기
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	각 클러스터를 점들의 색상이 같으면 그 색으로, 그렇지 않으면 레이어의 첫 번째 심볼 색으로 채웁니다.
+Fill in dynamic text	동적 텍스트 채우기
 Fill in: {fields}	입력하세요: {fields}
 Fill Layers	채우기 레이어
 Fill light	보조광
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	선택한 밴드를 표시하며, 지도에 필요한 만큼 제자리에서 읽습니다
 Show the column by another name; the field keeps its own.	열을 다른 이름으로 표시합니다. 필드는 원래 이름을 유지합니다.
 Show the credit the file gives	파일에 있는 출처 표시
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	{date}, {map} 등의 자리에 날짜, 지도 이름 등을 표시합니다. 끄면 입력한 그대로 그려집니다
 Show the description	설명 표시
 Show the Labeling pane for the selected layer.	선택한 레이어의 라벨링 창을 표시합니다.
 Show the labels of {name}	{name}의 라벨 표시

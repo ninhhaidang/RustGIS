@@ -14607,7 +14607,7 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
                 {
                     replace(layer)
                 }
-                ElementKind::Text { text, .. } if texts_read_this_map => {
+                ElementKind::Text { text, literal: false, .. } if texts_read_this_map => {
                     match renamed_statistics(text, rustgis_map::layout::MAX_TEXT_CHARS, braces, &mut replace) {
                         Renamed::To(renamed) => *text = renamed,
                         Renamed::TooLong => texts_too_long += 1,
@@ -15097,7 +15097,7 @@ fn layouts_follow_removal(s: &mut Session, names: &[String]) {
                 ElementKind::Colorbar { frame, layer: Some(layer), .. } if frames.contains(frame) => vec![layer],
                 ElementKind::Profile(p) if frames.contains(&p.frame) => vec![&p.layer],
                 ElementKind::Bivariate(key) if frames.contains(&key.frame) => vec![&key.layer],
-                ElementKind::Text { text, .. } if texts_read_this_map => {
+                ElementKind::Text { text, literal: false, .. } if texts_read_this_map => {
                     rustgis_map::layout::stat_tokens(text).iter().map(|t| t.layer).collect()
                 }
                 // A frame shaped by its polygons (#3457), drawn as its rectangle without them.

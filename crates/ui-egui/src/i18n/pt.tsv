@@ -2324,6 +2324,7 @@ Files ({n})	Arquivos ({n})
 Fill	Preenchimento
 Fill Cache	Preencher cache
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Preencher cada agrupamento com a cor dos seus pontos quando a compartilham; senão, com a do primeiro símbolo da camada.
+Fill in dynamic text	Preencher o texto dinâmico
 Fill in: {fields}	Preencha: {fields}
 Fill Layers	Camadas de preenchimento
 Fill light	Luz de preenchimento
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Mostrar as bandas escolhidas, lidas no local conforme o mapa precisar
 Show the column by another name; the field keeps its own.	Mostrar a coluna com outro nome; o campo mantém o seu.
 Show the credit the file gives	Mostrar o crédito informado pelo arquivo
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Mostrar a data, o nome do mapa e similares no lugar de {date}, {map}… Desativado, são desenhados como digitados
 Show the description	Mostrar a descrição
 Show the Labeling pane for the selected layer.	Mostrar o painel Rotulagem da camada selecionada.
 Show the labels of {name}	Mostrar os rótulos de {name}

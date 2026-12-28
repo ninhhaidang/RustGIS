@@ -2324,6 +2324,7 @@ Files ({n})	Tệp ({n})
 Fill	Tô
 Fill Cache	Nạp bộ đệm
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Tô mỗi cụm bằng màu của các điểm nếu chúng cùng màu, nếu không thì dùng màu ký hiệu đầu tiên của lớp.
+Fill in dynamic text	Điền văn bản động
 Fill in: {fields}	Hãy điền: {fields}
 Fill Layers	Lớp tô
 Fill light	Ánh sáng phụ
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Hiển thị các kênh đã chọn, đọc tại chỗ khi bản đồ cần
 Show the column by another name; the field keeps its own.	Hiện cột bằng tên khác; trường vẫn giữ tên của nó.
 Show the credit the file gives	Hiện ghi công mà tệp cung cấp
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Hiển thị ngày, tên bản đồ và các giá trị tương tự thay cho {date}, {map}… Khi tắt, chúng được vẽ như đã nhập
 Show the description	Hiện mô tả
 Show the Labeling pane for the selected layer.	Hiện ngăn Gán nhãn cho lớp được chọn.
 Show the labels of {name}	Hiện nhãn của {name}

@@ -2324,6 +2324,7 @@ Files ({n})	File ({n})
 Fill	Riempimento
 Fill Cache	Riempi cache
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Riempi ogni cluster con il colore dei suoi punti se lo condividono, altrimenti con quello del primo simbolo del layer.
+Fill in dynamic text	Compila il testo dinamico
 Fill in: {fields}	Compila: {fields}
 Fill Layers	Layer di riempimento
 Fill light	Luce di riempimento
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Mostra le bande scelte, lette sul posto quando la mappa ne ha bisogno
 Show the column by another name; the field keeps its own.	Mostra la colonna con un altro nome; il campo mantiene il proprio.
 Show the credit the file gives	Mostra i crediti indicati dal file
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Mostra la data, il nome della mappa e simili al posto di {date}, {map}… Se disattivato, sono disegnati come digitati
 Show the description	Mostra la descrizione
 Show the Labeling pane for the selected layer.	Mostra il pannello Etichettatura per il layer selezionato.
 Show the labels of {name}	Mostra le etichette di {name}

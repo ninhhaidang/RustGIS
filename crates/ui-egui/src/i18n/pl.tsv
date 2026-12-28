@@ -2324,6 +2324,7 @@ Files ({n})	Pliki ({n})
 Fill	Wypełnienie
 Fill Cache	Wypełnij pamięć podręczną
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	Wypełnij każdy klaster kolorem jego punktów, jeśli mają wspólny, w przeciwnym razie kolorem pierwszego symbolu warstwy.
+Fill in dynamic text	Wypełnij tekst dynamiczny
 Fill in: {fields}	Uzupełnij: {fields}
 Fill Layers	Warstwy wypełnienia
 Fill light	Światło wypełniające
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	Pokaż wybrane kanały, czytane w miejscu, gdy mapa ich potrzebuje
 Show the column by another name; the field keeps its own.	Pokaż kolumnę pod inną nazwą; pole zachowuje własną.
 Show the credit the file gives	Pokaż informację o autorze podaną w pliku
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	Pokaż datę, nazwę mapy i podobne w miejscu {date}, {map}… Po wyłączeniu są rysowane tak, jak je wpisano
 Show the description	Pokaż opis
 Show the Labeling pane for the selected layer.	Pokaż panel Etykiety dla wybranej warstwy.
 Show the labels of {name}	Pokaż etykiety {name}

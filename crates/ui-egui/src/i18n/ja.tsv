@@ -2324,6 +2324,7 @@ Files ({n})	ファイル ({n})
 Fill	塗りつぶし
 Fill Cache	キャッシュの作成
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	各クラスターを、点の色が共通ならその色で、そうでなければレイヤーの最初のシンボルの色で塗りつぶします。
+Fill in dynamic text	動的テキストを置き換える
 Fill in: {fields}	入力してください: {fields}
 Fill Layers	塗りつぶしレイヤー
 Fill light	フィル ライト
@@ -5535,6 +5536,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	選択したバンドを表示し、マップに必要な分だけその場で読み込みます
 Show the column by another name; the field keeps its own.	列を別の名前で表示します。フィールド自体の名前は変わりません。
 Show the credit the file gives	ファイルが示すクレジットを表示
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	{date}、{map} などの代わりに日付や地図の名前などを表示します。オフにすると入力したとおりに描画されます
 Show the description	説明を表示
 Show the Labeling pane for the selected layer.	選択したレイヤーのラベリング ウィンドウを表示します。
 Show the labels of {name}	{name} のラベルを表示

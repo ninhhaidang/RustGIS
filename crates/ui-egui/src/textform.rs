@@ -131,6 +131,9 @@ pub struct Fields<'a> {
     pub wrap: Option<&'a mut bool>,
     /// Its marked parts drawn in their own looks (#5198): a layout text's.
     pub markup: Option<&'a mut bool>,
+    /// Its dynamic text drawn as typed (#5303): a layout text's, offered as a check box that is
+    /// on while it is filled in.
+    pub literal: Option<&'a mut bool>,
     /// What is lost of a layout text, said under its wrap row in the warning colour: its lines
     /// that don't fit its box (#2346).
     pub warning: Option<String>,
@@ -170,6 +173,7 @@ pub struct Settled {
     pub align: bool,
     pub wrap: bool,
     pub markup: bool,
+    pub literal: bool,
     /// Another vertical alignment was picked.
     pub valign: bool,
     /// The line spacing changed and was let go, as the size.
@@ -279,6 +283,18 @@ pub fn show(
             let on = *m;
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, tl!("Read marks")));
             out.markup = r.changed();
+            ui.end_row();
+        }
+        if let Some(l) = f.literal {
+            let input_label = ui.label(tl!("Fill in dynamic text"));
+            let mut on = !*l;
+            let r = ui
+                .checkbox(&mut on, "")
+                .labelled_by(input_label.id)
+                .on_hover_text(tl!("Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed"));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, tl!("Fill in dynamic text")));
+            *l = !on;
+            out.literal = r.changed();
             ui.end_row();
         }
         if let Some(b) = f.bold {
@@ -606,6 +622,7 @@ mod tests {
         /// Whether wrapping is offered, as a layout text's form offers it.
         wraps: bool,
         markup: bool,
+        literal: bool,
         valign: TextVAlign,
         line_spacing: f64,
         case: TextCase,
@@ -638,6 +655,7 @@ mod tests {
                         justify: f.wraps.then_some(&mut f.justify),
                         wrap: f.wraps.then_some(&mut f.wrap),
                         markup: f.wraps.then_some(&mut f.markup),
+                        literal: f.wraps.then_some(&mut f.literal),
                         warning: None,
                         valign: f.blocks.then_some(&mut f.valign),
                         line_spacing: f.blocks.then_some(&mut lines),
@@ -655,6 +673,7 @@ mod tests {
                     (s.color.is_some(), "color"),
                     (s.bold, "bold"),
                     (s.markup, "markup"),
+                    (s.literal, "literal"),
                     (s.italic, "italic"),
                     (s.align, "align"),
                     (s.wrap, "wrap"),
@@ -906,6 +925,22 @@ mod tests {
         h.run();
         assert!(h.state().markup);
         assert_eq!(h.state().settled, ["markup"]);
+    }
+
+    #[test]
+    fn dynamic_text_is_filled_in_unless_turned_off() {
+        let form = |wraps| Form { text: "{date}".into(), size: 12.0, styled: true, wraps, line_spacing: 1.0, ..Form::default() };
+        let mut h = harness(form(false));
+        h.run();
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Fill in dynamic text").is_none(), "a text graphic has none");
+        let mut h = harness(form(true));
+        h.run();
+        for literal in [true, false] {
+            h.get_by_role_and_label(Role::CheckBox, "Fill in dynamic text").click();
+            h.run();
+            assert_eq!(h.state().literal, literal);
+        }
+        assert_eq!(h.state().settled, ["literal", "literal"]);
     }
 
     /// A number dragged and let go keeps the dragged value, though the caller lends the saved one

@@ -2328,6 +2328,7 @@ Files ({n})	檔案（{n}）
 Fill	填滿
 Fill Cache	填入快取
 Fill each cluster with its points' colour where they share one, else the layer's first symbol's.	若群集內的點顏色相同，就用該顏色填滿群集，否則使用圖層第一個符號的顏色。
+Fill in dynamic text	填入動態文字
 Fill in: {fields}	請填寫：{fields}
 Fill Layers	填滿圖層
 Fill light	補光
@@ -5543,6 +5544,7 @@ Show the bands picked of every year on the time slider, read in place as the map
 Show the bands picked, read in place as the map needs them	顯示選定的波段，依地圖需要就地讀取
 Show the column by another name; the field keeps its own.	以其他名稱顯示該欄；欄位保留其自己的名稱。
 Show the credit the file gives	顯示檔案提供的來源
+Show the date, the map's name and the like in place of {date}, {map}… Off, they are drawn as typed	在 {date}、{map} 等位置顯示日期、地圖名稱等內容。關閉後按輸入的原樣繪製
 Show the description	顯示描述
 Show the Labeling pane for the selected layer.	顯示所選圖層的標註窗格。
 Show the labels of {name}	顯示 {name} 的標註

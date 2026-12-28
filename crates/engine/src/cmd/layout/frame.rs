@@ -434,6 +434,8 @@ pub(in crate::cmd::layout) struct BoxBasis {
     pub(in crate::cmd::layout) text_id: u32,
     pub(in crate::cmd::layout) text: String,
     pub(in crate::cmd::layout) markup: bool,
+    /// Its dynamic text is drawn as typed (#5303).
+    pub(in crate::cmd::layout) literal: bool,
     pub(in crate::cmd::layout) size: f64,
     pub(in crate::cmd::layout) bold: bool,
     pub(in crate::cmd::layout) case: TextCase,
@@ -446,7 +448,10 @@ fn basis_text_mm(l: &Layout, m: &rustgis_map::Map, b: &BoxBasis) -> f64 {
     let info = crate::render::layout::PageInfo { page: 1, pages: 1, page_name: String::new() };
     let cam = rustgis_map::layout::frame_camera(m, b.center, b.scale, 0.0, 0.0);
     let ratio = crate::render::layout::scale_ratio_text(b.scale, l.decimal_comma);
-    let filled = |t: &str| crate::render::layout::expand(&t.replace("{scale}", &ratio), l, &info, Some((m, cam)));
+    let filled = |t: &str| match b.literal {
+        true => t.to_string(),
+        false => crate::render::layout::expand(&t.replace("{scale}", &ratio), l, &info, Some((m, cam))),
+    };
     if !b.markup {
         return scale_text_mm(&b.case.kept().apply(filled(&b.text)), b.size, b.bold);
     }
@@ -488,7 +493,9 @@ pub(in crate::cmd::layout) fn scale_box_basis(s: &Session, li: usize) -> Option<
     let l = s.project.layouts.get(li)?;
     let named = |name: &str| l.elements.iter().find(|e| e.name == name);
     let (bar, written) = (named("Scale Bar")?, named("Scale")?);
-    let (ElementKind::ScaleBar { frame, .. }, ElementKind::Text { text, size, bold, case, markup, .. }) = (&bar.kind, &written.kind) else {
+    let (ElementKind::ScaleBar { frame, .. }, ElementKind::Text { text, size, bold, case, markup, literal, .. }) =
+        (&bar.kind, &written.kind)
+    else {
         return None;
     };
     let fr = l.element(*frame)?;
@@ -504,6 +511,7 @@ pub(in crate::cmd::layout) fn scale_box_basis(s: &Session, li: usize) -> Option<
         text_id: written.id,
         text: text.clone(),
         markup: *markup,
+        literal: *literal,
         size: *size,
         bold: *bold,
         case: *case,
@@ -564,7 +572,7 @@ pub(in crate::cmd::layout) fn refit_scale_box(s: &mut Session, li: usize, before
     if *letter_spacing != 0.0
         || *font != FontFamily::Sans
         || font_name.is_some()
-        || (l.series.is_some() && written.contains("{page"))
+        || (l.series.is_some() && !now.literal && written.contains("{page"))
         || l.first_frame() != Some(frame)
     {
         return;

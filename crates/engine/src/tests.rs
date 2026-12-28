@@ -10331,6 +10331,30 @@ fn a_publication_scale_box_follows_a_detailed_bar() {
     assert!((boxed(&s) - hand).abs() < 1e-9, "set by hand, kept plain again: {} vs {hand}", boxed(&s));
 }
 
+/// In a map series the box keeps its width for a text that differs by page (`{page}`), and follows
+/// one drawn as typed, which is the same on every page (#5303).
+#[test]
+fn a_series_scale_box_follows_a_scale_text_drawn_as_typed() {
+    for literal in [false, true] {
+        let mut s = world();
+        s.run("layout.publication", &json!({"profile": "thesis-half", "extent": [-46.8, -11.6, -38.5, -2.2]})).unwrap();
+        let li = s.project.layouts.len() - 1;
+        let named = |s: &Session, n: &str| s.project.layouts[li].elements.iter().find(|e| e.name == n).unwrap().clone();
+        s.run("layout.series", &json!({"layout": li, "layer": "Lakes"})).unwrap();
+        let text = named(&s, "Scale").id;
+        s.run("layout.update", &json!({"layout": li, "element": text, "text": "Sheet {page}", "literal": literal})).unwrap();
+        // (The series gave the frame another scale: the box as a publication would make it there.)
+        let before = crate::cmd::layout::scale_box_auto(&s, li).unwrap();
+        for n in ["Scale Box", "Scale Bar", "Scale"] {
+            s.run("layout.update", &json!({"layout": li, "element": named(&s, n).id, "w": before})).unwrap();
+        }
+        let bar = named(&s, "Scale Bar").id;
+        s.run("layout.update", &json!({"layout": li, "element": bar, "unitLabel": "Kilometres", "unitLabelPosition": "afterBar"})).unwrap();
+        let moved = (named(&s, "Scale Box").w - before).abs() > 0.5;
+        assert_eq!(moved, literal, "literal {literal}: {before} to {}", named(&s, "Scale Box").w);
+    }
+}
+
 /// A publication's scale bar box is measured from the text under its bar in the case it is drawn
 /// in: upper case, which widens the line, widens the box, and the box goes back with the case.
 #[test]
@@ -50759,6 +50783,7 @@ fn the_footer_lines_up_with_a_legend_at_the_right() {
     use rustgis_map::layout::{ElementKind, FontFamily, TextAlign};
     let text = |t: &str, size: f64| ElementKind::Text {
         text: t.into(),
+        literal: false,
         size,
         color: rustgis_map::Rgba::rgb(0, 0, 0),
         bold: false,
