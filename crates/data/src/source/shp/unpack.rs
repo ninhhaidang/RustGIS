@@ -111,7 +111,8 @@ fn planned(name: &str) -> u64 {
 
 /// Removes the folders in `root` whose owner ended: its lock free, or missing (an owner that
 /// ended making it), whatever its marker holds. The caller holds the folder's lock, so no
-/// creator is between making a folder and locking it.
+/// creator is between making a folder and locking it. Cancel stops it between folders: what is
+/// left goes at the next sweep.
 fn sweep_locked(root: &Path) -> Swept {
     let mut swept = Swept { removed: 0, held: 0, coming: 0, complete: true };
     let Ok(entries) = std::fs::read_dir(root) else { return swept };
@@ -174,11 +175,18 @@ pub(super) fn create_workspace(need: u64) -> Result<Arc<UnpackWorkspace>, Unpack
     let unusable = |e: io::Error| fallback(format!("{} can't be used ({e})", root.display()));
     // Another RustGIS may hold the folder while it clears gigabytes: asked again, so Cancel ends
     // the wait.
+    let mut waited = false;
     let directory = loop {
         crate::progress::check().map_err(|_| UnpackError::Cancelled)?;
         match try_directory_lock(&root).map_err(unusable)? {
             Some(directory) => break directory,
-            None => std::thread::sleep(LOCK_RETRY),
+            None => {
+                if !waited {
+                    crate::progress::wait("Waiting for another unpack…");
+                    waited = true;
+                }
+                std::thread::sleep(LOCK_RETRY);
+            }
         }
     };
     let at = directory.root.display();

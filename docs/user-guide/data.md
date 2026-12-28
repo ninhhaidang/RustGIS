@@ -1798,7 +1798,9 @@ can also be deleted by hand.
 On the desktop, a zip past 8 MiB holding a Shapefile that would be read in place unzipped and
 unpacks to 32 MiB or more is unpacked once into a private folder, `zip-shp` in the index folder,
 and read there in place, with the zip's size and checksum checks; Add Data's `"stream": false`
-reads it whole instead. Its saved path, inputs and reload stay the zip's. The copy goes when the
+reads it whole instead. With `"layer"` given, only the Shapefile it picks is unpacked. Cancel
+also stops the wait for the folder and the clearing of old copies; the next unpack clears the
+rest. Its saved path, inputs and reload stay the zip's. The copy goes when the
 layer and its Undo steps do, and one an ended RustGIS left behind goes at the next start; it is
 never reused, so a changed zip is unpacked again. Without room on the disk, past 8 GiB of
 unpacked copies or more of them than it counts, with the index folder in the system's temporary

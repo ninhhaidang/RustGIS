@@ -906,11 +906,12 @@ pub(crate) fn inflate(src: impl std::io::Read + Seek, entry: &Entry, budget: &mu
 
 /// Checks `entry` of `src` is whole (its size and checksum) without holding it, a window at a time:
 /// for a member the read doesn't use, which reading the archive whole checked too. It takes what the
-/// member expands to from `budget`, as [`inflate`] does. Cancel isn't looked at while the member
-/// inflates (up to [`MAX_ENTRY`]), as [`read_all_within`] says.
-pub(crate) fn check(src: impl std::io::Read + Seek, entry: &Entry, budget: &mut usize) -> Result<(), String> {
-    expands_within(entry, budget)?;
-    Member::new(src, entry.clone())?.finish()
+/// member expands to from `budget`, as [`inflate`] does, and checks Cancel before each [`WINDOW`]
+/// chunk.
+pub(crate) fn check(src: impl std::io::Read + Seek, entry: &Entry, budget: &mut usize) -> crate::Result<()> {
+    crate::progress::check()?;
+    expands_within(entry, budget).map_err(crate::DataError::Format)?;
+    Member::new(src, entry.clone()).map_err(crate::DataError::Format)?.finish_cancellable()
 }
 
 /// Takes what `entry` says it expands to from `budget`, refused as [`inflate`] refuses it: for a
@@ -1048,7 +1049,19 @@ impl<R: std::io::Read + Seek> Member<R> {
 
     /// Inflates what is left of the member, checking it is whole: its size and checksum.
     pub(crate) fn finish(&mut self) -> Result<(), String> {
+        self.finish_after(|| Ok(())).map_err(|e| e.to_string())
+    }
+
+    /// Like [`Self::finish`], checking Cancel before each [`WINDOW`] chunk.
+    pub(crate) fn finish_cancellable(&mut self) -> crate::Result<()> {
+        self.finish_after(crate::progress::check)
+    }
+
+    /// Reads to the member's end, calling `before` ahead of each [`WINDOW`] chunk: a fault is a
+    /// [`crate::DataError::Format`], an error of `before`'s ends it as it is.
+    fn finish_after(&mut self, mut before: impl FnMut() -> crate::Result<()>) -> crate::Result<()> {
         while self.fault.is_none() && self.end() < self.entry.size {
+            before()?;
             if self.refill().is_err() {
                 break;
             }
@@ -1058,7 +1071,7 @@ impl<R: std::io::Read + Seek> Member<R> {
             let _ = self.check_end();
         }
         match &self.fault {
-            Some(fault) => Err(fault.clone()),
+            Some(fault) => Err(crate::DataError::Format(fault.clone())),
             None => Ok(()),
         }
     }
@@ -1438,7 +1451,10 @@ mod tests {
         // A stored member whose sizes differ is refused before its body is read, whole or checked.
         let mismatched = Entry { size: 1, ..found[1].clone() };
         assert_eq!(inflate(Cursor::new(archive.as_slice()), &mismatched, &mut budget), Err("n is damaged (wrong size)".into()));
-        assert_eq!(check(Cursor::new(archive.as_slice()), &mismatched, &mut budget), Err("n is damaged (wrong size)".into()));
+        assert!(matches!(
+            check(Cursor::new(archive.as_slice()), &mismatched, &mut budget),
+            Err(crate::DataError::Format(ref s)) if s == "n is damaged (wrong size)"
+        ));
         // One read out of order whose directory says it expands to more than its compressed bytes
         // could is refused before it is held whole, not set aside at the size it claims.
         let mut huge = Member::new(Cursor::new(archive.as_slice()), Entry { size: could_expand_to(t) + 1, ..t.clone() }).unwrap();
@@ -1449,7 +1465,18 @@ mod tests {
         assert!(huge.win.capacity() <= WINDOW && huge.finish().is_err());
         // A damaged member read whole says so as a member read as a stream does.
         assert!(inflate(Cursor::new(flipped.as_slice()), t, &mut budget).is_err_and(|e| e.starts_with("t is damaged")));
-        assert_eq!(check(Cursor::new(archive.as_slice()), &wrong, &mut budget), Err("t is damaged (checksum mismatch)".into()));
+        assert!(matches!(
+            check(Cursor::new(archive.as_slice()), &wrong, &mut budget),
+            Err(crate::DataError::Format(ref s)) if s == "t is damaged (checksum mismatch)"
+        ));
+        // Cancel stops `check` between `WINDOW` chunks on a multi-window member.
+        let probe = std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(2), ..Default::default() });
+        let cancelled = {
+            let _probe = crate::progress::install(Some(probe.clone()));
+            check(Cursor::new(archive.as_slice()), t, &mut budget)
+        };
+        assert!(matches!(cancelled, Err(crate::DataError::Cancelled)), "{cancelled:?}");
+        assert_eq!(probe.checks.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     /// Every way of reading a member whose stored name isn't UTF-8 gives its Unicode Path name

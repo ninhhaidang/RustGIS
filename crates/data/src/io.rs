@@ -8532,6 +8532,19 @@ fn read_zip_budget(file_name: &str, bytes: &[u8], crs: Option<Crs>, budget: &mut
 pub enum ZipLayerRead {
     Whole(Box<LayerRead>),
     Streamed(Box<ZipStreamedLayer>),
+    /// A Shapefile that isn't the layer picked ([`ZipStreamOptions::pick`]): its members checked,
+    /// never unpacked or read. Its name, and what the zip says of itself when this is its first
+    /// layer.
+    Unpicked {
+        name: String,
+        notes: crate::loss::Notes,
+    },
+}
+
+/// Whether a layer named `name` is the one `want` picks: by its full name or its last word
+/// ("tracks" for "walk tracks"), whatever the case.
+pub fn picks_layer(name: &str, want: &str) -> bool {
+    name.eq_ignore_ascii_case(want) || name.rsplit(' ').next().is_some_and(|w| w.eq_ignore_ascii_case(want))
 }
 
 /// A zipped Shapefile unpacked into a private folder and opened there in place
@@ -8551,13 +8564,15 @@ pub struct ZipStreamedLayer {
 /// [`crate::source::shp::UNPACK_ABOVE`] (below it, reading from the archive is faster).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
-pub struct ZipStreamOptions {
+pub struct ZipStreamOptions<'a> {
     pub stream: Option<bool>,
     pub stream_above: u64,
+    /// The one layer wanted ([`picks_layer`]): no other Shapefile is unpacked or read.
+    pub pick: Option<&'a str>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl ZipStreamOptions {
+impl ZipStreamOptions<'_> {
     /// Whether a Shapefile of these members' sizes is unpacked; its `.shx` counts its records.
     fn unpacks(self, shp: u64, dbf: u64, shx: Option<u64>) -> bool {
         self.stream.unwrap_or_else(|| {
@@ -8583,7 +8598,7 @@ impl ZipLayerRead {
         match self {
             Self::Whole(layer) => Some(*layer),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Streamed(_) => None,
+            Self::Streamed(_) | Self::Unpicked { .. } => None,
         }
     }
 
@@ -8591,7 +8606,7 @@ impl ZipLayerRead {
         match self {
             Self::Whole(layer) => layer.dataset.dbf_encoding.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Streamed(_) => true,
+            Self::Streamed(_) | Self::Unpicked { .. } => true,
         }
     }
 
@@ -8600,6 +8615,8 @@ impl ZipLayerRead {
             Self::Whole(layer) => &mut layer.report.messages,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streamed(streamed) => &mut streamed.extra_notes,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Unpicked { notes, .. } => notes,
         }
     }
 }
@@ -8610,7 +8627,7 @@ struct ZipInPlace<'a> {
     zip_path: &'a Path,
     zip_stamp: Option<crate::source::shp::Stamp>,
     zip_fingerprints: Vec<crate::provenance::Fingerprint>,
-    stream_opts: ZipStreamOptions,
+    stream_opts: ZipStreamOptions<'a>,
     /// Reopening a saved layer ([`open_zip_shapefile_member_in_place`]): only the `.shp` member
     /// `only` and its sidecars when given, which must unpack.
     reopening: bool,
@@ -8671,7 +8688,7 @@ pub fn read_zip_layers_file_in_place(
     file: &std::fs::File,
     opts: &CsvOptions,
     encoding: Option<&str>,
-    stream_opts: ZipStreamOptions,
+    stream_opts: ZipStreamOptions<'_>,
 ) -> Result<Vec<ZipLayerRead>> {
     read_zip_in_place(zip_path, file, opts, encoding, stream_opts, false, None)
 }
@@ -8683,7 +8700,7 @@ fn read_zip_in_place(
     file: &std::fs::File,
     opts: &CsvOptions,
     encoding: Option<&str>,
-    stream_opts: ZipStreamOptions,
+    stream_opts: ZipStreamOptions<'_>,
     reopening: bool,
     only: Option<&str>,
 ) -> Result<Vec<ZipLayerRead>> {
@@ -8723,13 +8740,13 @@ pub(crate) fn open_zip_shapefile_member_in_place(
     crate::open_guard::check(zip_path)?;
     let file = std::fs::File::open(zip_path)?;
     let opts = CsvOptions { crs, ..Default::default() };
-    let stream_opts = ZipStreamOptions { stream: Some(true), stream_above: 0 };
+    let stream_opts = ZipStreamOptions { stream: Some(true), stream_above: 0, pick: None };
     let reads = read_zip_in_place(zip_path, &file, &opts, override_name, stream_opts, true, Some(member))?;
     reads
         .into_iter()
         .find_map(|read| match read {
             ZipLayerRead::Streamed(layer) => Some(layer.source),
-            ZipLayerRead::Whole(_) => None,
+            ZipLayerRead::Whole(_) | ZipLayerRead::Unpicked { .. } => None,
         })
         .ok_or_else(|| DataError::Format(format!("{}: no Shapefile '{}' in the archive", zip_path.display(), name_said(member))))
 }
@@ -8851,13 +8868,14 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let geotiffs = std::cell::RefCell::new(Vec::new());
     let rasters = std::cell::RefCell::new(Vec::new());
     let ctl_dats = std::cell::RefCell::new(std::collections::BTreeMap::<String, Vec<String>>::new());
-    // Reopening one Shapefile of the zip: only its members.
+    // Reopening one Shapefile of the zip: only its parts, not another file of the same name.
     #[cfg(not(target_arch = "wasm32"))]
     let only = in_place.and_then(|c| c.only).map(stem);
     #[cfg(target_arch = "wasm32")]
     let only: Option<String> = None;
     let wanted = |n: &str| {
-        if crate::progress::check().is_err() || only.as_ref().is_some_and(|o| stem(n) != *o) {
+        let its_part = |o: &String| stem(n) == *o && matches!(ext_of(n).as_str(), "shp" | "shx" | "dbf" | "prj" | "cpg" | "cst");
+        if crate::progress::check().is_err() || only.as_ref().is_some_and(|o| !its_part(o)) {
             return false;
         }
         if !is_resource_fork(n) && n.split('/').any(|part| part.to_ascii_lowercase().ends_with(".gdb")) {
@@ -8915,7 +8933,10 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     // member was inflated whole, without holding it.
     let check = |entry: &crate::zip::Entry| {
         let mut left = inflated.get();
-        let checked = crate::zip::check(archive.reader(), entry, &mut left).map_err(archive_error);
+        let checked = crate::zip::check(archive.reader(), entry, &mut left).map_err(|e| match e {
+            DataError::Format(why) => archive_error(why),
+            other => other,
+        });
         inflated.set(left);
         checked
     };
@@ -8962,6 +8983,12 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     };
     let cst_names = cst_names.into_inner();
     let mut out = Vec::new();
+    // The layers that count toward [`MAX_ZIP_LAYERS`]: a Shapefile another layer is picked over is
+    // only named, so it hides no picked layer behind it.
+    #[cfg(not(target_arch = "wasm32"))]
+    let held = |out: &[ZipLayerRead]| out.iter().filter(|r| !matches!(r, ZipLayerRead::Unpicked { .. })).count();
+    #[cfg(target_arch = "wasm32")]
+    let held = |out: &[ZipLayerRead]| out.len();
     // Members that couldn't be read are skipped, and said in the first layer's report.
     let mut skipped: Vec<String> = left_inside.into_inner();
     // Shapefiles picked to be read in place but read from the archive, each with why.
@@ -8970,9 +8997,10 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     // Members whose expanded size passes the member, archive or per-file limit, reported with
     // `LossCode::DroppedOverLimit` while the other members still open (#5515).
     let mut over_limit: Vec<String> = Vec::new();
-    // In-limit members of groups skipped for another oversized member, CRC-checked once at least
-    // one layer opens so damaged core or sidecar members still refuse the archive without
-    // inflating forged central-directory sizes on an archive with no readable layers (#5515).
+    // Members of Shapefiles that aren't the layer picked, and in-limit members of groups skipped
+    // for another oversized member, CRC-checked once at least one layer opens or is named, so
+    // damaged core or sidecar members still refuse the archive without inflating forged
+    // central-directory sizes on an archive with no readable layers (#5515).
     let mut deferred_checks: Vec<crate::zip::Entry> = Vec::new();
     // When any member of a group exceeds its limit, skip the whole group without consuming budget
     // for the oversized member(s), record every over-limit reason, and defer CRC checks for each
@@ -8999,7 +9027,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     // KML and KMZ members with ground overlays, which aren't drawn from a zip: each, and how many.
     let mut overlays_left: Vec<(String, usize)> = Vec::new();
     for n in shps {
-        if out.len() >= MAX_ZIP_LAYERS {
+        if held(&out) >= MAX_ZIP_LAYERS {
             skipped.push(format!("{n} (past the {MAX_ZIP_LAYERS}-layer limit)"));
             // Its `.dbf` goes with it, as a read one's does: it isn't a table of its own.
             if let Some(dbf) = take(&mut entries, &stem(&n), "dbf") {
@@ -9030,6 +9058,17 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         let shx = take(&mut entries, &base, "shx");
         let prj_entry = take(&mut entries, &base, "prj");
         let cpg_entry = take(&mut entries, &base, "cpg");
+        // One that isn't the layer picked is never unpacked or read, only named, for the error a
+        // pick that matches none gives. Its members are checked after the layers are read, so they
+        // take none of the archive's allowance from the layer picked.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ctx) = in_place
+            && ctx.stream_opts.pick.is_some_and(|want| !picks_layer(&name, want))
+        {
+            deferred_checks.extend([Some(shp), Some(dbf), shx, prj_entry, cpg_entry].into_iter().flatten());
+            out.push(ZipLayerRead::Unpicked { name, notes: crate::loss::Notes::new() });
+            continue;
+        }
         if skip_over_limit_group(
             &[prj_entry.as_ref(), cpg_entry.as_ref(), shx.as_ref(), Some(&shp), Some(&dbf)],
             &mut over_limit,
@@ -9171,7 +9210,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     mifs.sort();
     for n in mifs {
         // The `.mif` files not taken stay in `entries`, so the loop below names them as past the limit.
-        if out.len() >= MAX_ZIP_LAYERS {
+        if held(&out) >= MAX_ZIP_LAYERS {
             // Its `.mid` goes with it, checked as a read one's is.
             if let Some(mid) = take(&mut entries, &stem(&n), "mid") {
                 if let Some(why) = crate::zip::over_limit(&mid, inflated.get()) {
@@ -9241,7 +9280,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
                 continue;
             }
         }
-        if out.len() >= MAX_ZIP_LAYERS {
+        if held(&out) >= MAX_ZIP_LAYERS {
             if let Some(cpg) = cpg_entry {
                 check(&cpg)?;
             }
@@ -9335,7 +9374,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         match read {
             Ok(layers) => {
                 for mut layer in layers {
-                    if out.len() >= MAX_ZIP_LAYERS {
+                    if held(&out) >= MAX_ZIP_LAYERS {
                         skipped.push(format!("{n}: {} (past the {MAX_ZIP_LAYERS}-layer limit)", layer.dataset.name));
                         continue;
                     }
