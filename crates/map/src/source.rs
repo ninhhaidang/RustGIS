@@ -1636,6 +1636,19 @@ impl PartialEq for ReadIdentity {
     }
 }
 
+/// The servers a live PostGIS source reads, `None` for one that can't be named: the one its next read
+/// goes to and, where it has read rows, the one those came from, which the connection may have left
+/// since ([`rustgis_data::source::RowsServer`]). Non-blocking.
+pub fn postgis_servers(src: &dyn FeatureSource) -> Vec<Option<String>> {
+    let mut servers = vec![src.postgis_server_id()];
+    if let Some(read) = src.postgis_rows_server().and_then(|rows| rows.read_from())
+        && !servers.contains(&read)
+    {
+        servers.push(read);
+    }
+    servers
+}
+
 impl SourceLayer {
     /// The system a point cloud's or a GeoParquet's coordinates are read in whatever the file
     /// declares, which opening the file takes: one of them is ever kept, for its kind of file.
@@ -2302,6 +2315,12 @@ impl SourceLayer {
     /// Cached server identity of a live PostGIS source, non-blocking (safe on the UI thread).
     pub fn postgis_server_id(&self) -> Option<String> {
         self.handle.as_deref().and_then(FeatureSource::postgis_server_id)
+    }
+
+    /// The servers a PostGIS source reads, as [`postgis_servers`] gives them; one that isn't known
+    /// while it isn't open.
+    pub fn postgis_servers(&self) -> Vec<Option<String>> {
+        self.handle.as_deref().map_or_else(|| vec![None], postgis_servers)
     }
 
     /// Cloned live source handle, when open, so background guards can observe reconnect

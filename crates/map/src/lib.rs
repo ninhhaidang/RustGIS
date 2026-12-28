@@ -384,9 +384,11 @@ pub struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postgis: Option<source::PostgisEdit>,
     /// Server-side PostgreSQL cluster + database identity (`<system_identifier>:<datname>`) observed
-    /// when this layer connected to PostGIS; never saved in project files.
+    /// when this layer's rows were read from PostGIS: `Some(None)` for rows of a server that didn't
+    /// say, `None` for rows not read in this session (reopened from a project). Never saved in
+    /// project files.
     #[serde(skip)]
-    pub postgis_server_id: Option<String>,
+    pub postgis_server_id: Option<Option<String>>,
     /// The GeoPackage table this layer's edits save to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpkg: Option<source::GpkgEdit>,

@@ -522,6 +522,30 @@ pub(crate) fn server_date(text: Option<&str>, ty: crate::FieldType, unread: &mut
     gpkg_blob::temporal(Some(text), ty, unread, None, k)
 }
 
+/// The server identity ([`FeatureSource::postgis_server_id`]) verified on the clients that read a
+/// source's rows, shared by its clones and the sources narrowed from it. A connection's own identity
+/// is that of its latest client, which can be another server than the one an earlier read was on.
+#[derive(Clone, Debug, Default)]
+pub struct RowsServer(std::sync::Arc<std::sync::Mutex<Option<Option<String>>>>);
+
+impl RowsServer {
+    /// Notes that rows were read from the server `id` (`None`: one that doesn't say). Rows from two
+    /// servers are from none that can be named, whatever is read later.
+    pub fn note(&self, id: Option<String>) {
+        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match slot.as_mut() {
+            None => *slot = Some(id),
+            Some(was) if *was != id => *was = None,
+            Some(_) => {}
+        }
+    }
+
+    /// The server every row read so far came from; the outer `None` when none was read.
+    pub fn read_from(&self) -> Option<Option<String>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
 /// Adds the counts of a later read to `counts` ([`Batch::unread_dates`]).
 pub fn add_unread_dates(counts: &mut Vec<usize>, more: &[usize]) {
     if counts.len() < more.len() {
@@ -770,6 +794,11 @@ pub trait FeatureSource: Send + Sync {
     /// non-blocking (never opens a connection or runs a query); `None` for non-PostGIS sources or
     /// when unavailable.
     fn postgis_server_id(&self) -> Option<String> {
+        None
+    }
+    /// Which PostGIS server this source's rows came from, kept up to date by its reads: taken before
+    /// a read, it can be asked after it. `None` for non-PostGIS sources.
+    fn postgis_rows_server(&self) -> Option<RowsServer> {
         None
     }
     /// Whether the map draws the source by complete traversal ([`FeatureSource::visit_chunks`])
