@@ -242,6 +242,37 @@ fn a_fit_tries_fewer_sizes_for_much_text() {
     assert!(few > 0 && many < few * 2, "{few} {many}");
 }
 
+/// A fit of many long texts cancelled part-way through a trial stops at the next row, in each way
+/// of fitting, and measures no more sizes; one that isn't goes on to many more.
+#[test]
+fn a_cancelled_fit_stops_between_rows() {
+    let long = "Sand gravel ".repeat(83);
+    let map = classed(GeometryType::Polygon, &[NAVY; 26]);
+    let names: Vec<String> = ('a'..='z').map(String::from).collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), ["", "", long.as_str()])).collect();
+    let given = details("shapes", &all);
+    let o = LegendOptions { wrap: Some(60.0), size: legend_size(72.0), text_size: 72.0, ..own(opts(false)) };
+    let (rows, ..) = legend_rows_headed(&map, None, &o, (&[], Some(&given)));
+    let breaks = |fit, at: Option<usize>| {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _installed = crate::cancel::install(flag.clone());
+        CANCEL_AT_BREAK.set(at.map(|at| (at, flag)));
+        TEXT_BREAKS.set(0);
+        fit_legend_patched(&rows, o.look(), (1, fit), (1.0, 1e9), (1e6, 72.0));
+        CANCEL_AT_BREAK.set(None);
+        TEXT_BREAKS.get()
+    };
+    for fit in [LegendFit::Manual, LegendFit::AdjustSize, LegendFit::AdjustColumns, LegendFit::AdjustColumnsAndSize] {
+        let whole = breaks(fit, None);
+        assert!(whole >= 26, "{fit:?}: {whole}");
+        // In the first size tried, and in the second where there is one.
+        for at in [5, 30] {
+            assert_eq!(breaks(fit, Some(at)), at.min(whole), "{fit:?}");
+        }
+    }
+    assert!(breaks(LegendFit::AdjustSize, None) > 26 * 3);
+}
+
 /// A row whose text the box has no height for is left out whole; a text in a legend in one row keeps
 /// its entries' first lines level.
 #[test]

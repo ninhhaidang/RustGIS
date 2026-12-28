@@ -548,6 +548,8 @@ impl LegendRow<'_> {
             return drawn_pieces(shown.lines()).take(MAX_TEXT_LINES + 1).map(str::to_string).collect();
         };
         let width = (width + COLORBAR_TITLE_SLACK_MM) * PT_PER_MM;
+        #[cfg(test)]
+        tests::text_broken();
         let lines = crate::report::wrap_lines(shown, width, |t| measure_all(t, pt, face), MAX_TEXT_LINES);
         drawn_pieces(lines.iter().map(String::as_str)).take(MAX_TEXT_LINES + 1).map(str::to_string).collect()
     }
@@ -678,14 +680,18 @@ pub(super) struct RowSizes {
 
 impl RowSizes {
     /// `rows` beside their point symbols' `sides` ([`symbol_sides`]), measured at `size` times the
-    /// default.
+    /// default. A thousand rows of long texts take a while to break, so it looks at
+    /// [`fit_cancelled`] before each row's: once cancelled, the rest are taken as rows without a
+    /// text, for a drawing that is thrown away.
     pub(super) fn of(rows: &[LegendRow], sides: &[f32], size: f32, look: impl Into<Look>) -> Self {
         let look: Look = look.into();
         let (patch, flush) = (look.patch, look.flush);
         let mut heights: Vec<f32> = rows.iter().zip(sides).map(|(row, &side)| row.height_beside(side, size, look)).collect();
-        let (lines, pitches): (Vec<Vec<String>>, Vec<f32>) = rows.iter().map(|row| row.broken_lines(size, look)).unzip();
+        let (lines, pitches): (Vec<Vec<String>>, Vec<f32>) =
+            rows.iter().map(|row| if fit_cancelled() { Default::default() } else { row.broken_lines(size, look) }).unzip();
         let mut below: Vec<f32> = lines.iter().zip(pitches).map(|(lines, pitch)| lines.len().saturating_sub(1) as f32 * pitch).collect();
-        let paragraphs: Vec<Vec<String>> = rows.iter().map(|row| row.paragraph_lines(size, look)).collect();
+        let paragraphs: Vec<Vec<String>> =
+            rows.iter().map(|row| if fit_cancelled() { Vec::new() } else { row.paragraph_lines(size, look) }).collect();
         for ((row, lines), below) in rows.iter().zip(&paragraphs).zip(&mut below) {
             if !lines.is_empty() {
                 let (first, pitch) = row.paragraph_pitches(size, look);
@@ -715,6 +721,7 @@ impl RowSizes {
             .zip(lines.iter().zip(&paragraphs))
             .map(|(row, (lines, paragraph))| match row {
                 LegendRow::Picture(p, _) => (LEGEND_INDENT + picture_size(p).0) * size,
+                _ if fit_cancelled() => 0.0,
                 _ => row.lines_width(lines, size, look).max(row.paragraph_width(paragraph, size, look)),
             })
             .collect();
