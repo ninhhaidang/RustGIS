@@ -66,8 +66,9 @@ pub struct State {
     sources_for: Option<(u64, &'static str)>,
     pub source: String,
     plotted: bool,
-    /// The layers this result added.
-    layers: Vec<u32>,
+    /// The layers this result added: each one's id and instance, as another project or map
+    /// reuses ids.
+    layers: Vec<(u32, u64)>,
     waiting: Option<(Asked, Answer)>,
     pub error: Option<String>,
     pub info: Option<String>,
@@ -163,10 +164,24 @@ fn add(app: &mut RustGisApp, id: &str, p: Value) -> Result<Value, String> {
     let v = app.run(id, p)?;
     for k in ["layer", "raindrop"] {
         if let Some(l) = v[k].as_u64().and_then(|l| u32::try_from(l).ok()) {
-            app.ui.nldi.layers.push(l);
+            keep(app, l);
         }
     }
     Ok(v)
+}
+
+/// Keeps layer `id` of the map in view as one of this result's.
+fn keep(app: &mut RustGisApp, id: u32) {
+    if let Some(instance) = app.session.map().layer(id).map(|l| l.instance_id()) {
+        app.ui.nldi.layers.push((id, instance));
+    }
+}
+
+/// This result's layers that are in the map in view.
+fn result_layers(app: &RustGisApp) -> Vec<u32> {
+    let map = app.session.map();
+    let here = |(id, instance): &(u32, u64)| map.layer(*id).is_some_and(|l| l.instance_id() == *instance);
+    app.ui.nldi.layers.iter().filter(|l| here(l)).map(|(id, _)| *id).collect()
 }
 
 /// Lands the answers and moves the steps along.
@@ -380,11 +395,11 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
     if plot {
         navigate(app);
     }
-    if !app.ui.nldi.layers.is_empty() && ui.add_enabled(!busy, egui::Button::new(tl!("Clear NLDI result"))).clicked() {
-        for id in std::mem::take(&mut app.ui.nldi.layers) {
-            if app.session.map().layer(id).is_some() {
-                let _ = app.run("layer.remove", json!({"layer": id}));
-            }
+    let result = result_layers(app);
+    if !result.is_empty() && ui.add_enabled(!busy, egui::Button::new(tl!("Clear NLDI result"))).clicked() {
+        // Kept, so an Undo that brings the layers back offers to clear them again.
+        for id in result {
+            let _ = app.run("layer.remove", json!({"layer": id}));
         }
         let st = &mut app.ui.nldi;
         st.at = None;
@@ -417,5 +432,40 @@ pub fn paint(app: &RustGisApp, p: &egui::Painter, rect: Rect, t: &crate::theme::
     {
         p.circle_filled(s, 6.0, t.accent);
         p.circle_stroke(s, 6.0, Stroke::new(2.0, egui::Color32::WHITE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    /// Clear NLDI result removes the layers the result added, not those that have their ids in
+    /// another project (#6053), and offers again once Undo brings them back.
+    #[test]
+    fn clear_removes_only_the_results_own_layers() {
+        let mut app = RustGisApp::with_sample();
+        let id = app.session.map().layer_by_name("Cities").unwrap().id;
+        keep(&mut app, id);
+        let count = app.session.map().layers.len();
+        let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, app: &mut RustGisApp| pane(app, ui), app);
+        h.run();
+        let clear = "Clear NLDI result";
+        h.get_by_label(clear);
+        // Another project, whose Cities has the same id.
+        let own = std::mem::replace(&mut h.state_mut().session, RustGisApp::with_sample().session);
+        h.run();
+        assert!(h.state().session.map().layer(id).is_some());
+        assert!(h.query_by_label(clear).is_none(), "none of the result is here");
+        h.state_mut().session = own;
+        h.run();
+        h.get_by_label(clear).click();
+        h.run();
+        assert_eq!(h.state().session.map().layers.len(), count - 1);
+        assert!(h.query_by_label(clear).is_none());
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        h.run();
+        h.get_by_label(clear);
     }
 }
