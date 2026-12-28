@@ -1924,13 +1924,63 @@ pub(crate) fn projection_refused(map: &Map, next: &Projection) -> Option<String>
 
 /// Readies the active map for a layer in `system` named `name` (#1971): a layer in a local
 /// engineering system and a georeferenced one never share a map. An empty map takes the layer's
-/// kind; one holding the other kind is left for a new map. Whether the map changed, so the
-/// caller frames the layer.
+/// kind; one holding the other kind is left for the map this add already put that kind on, or else
+/// a new map, so a drawing and the rest of one add land on two maps whatever their order. Whether
+/// the map changed to one made ready for the layer, so the caller frames it.
 pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs, name: &str) -> bool {
     let engineering = system == rustgis_data::raster::Crs::Engineering;
-    if engineering == (s.map().projection == Projection::Engineering) {
+    // The map in view is its kind's map for the rest of this add.
+    let shown = s.map().projection == Projection::Engineering;
+    note_landing(s, shown);
+    if engineering == shown {
         return false;
     }
+    // Back to the map this add already put this kind on, still of that kind; an empty map in view
+    // takes the layer first, as it does for the first layer.
+    let went = s.landing.and_then(|l| if engineering { l.drawing } else { l.globe });
+    if !super::map_is_empty(s)
+        && let Some(at) =
+            s.project.maps.iter().position(|m| Some(m.instance_id()) == went && (m.projection == Projection::Engineering) == engineering)
+    {
+        s.project.active_map = at;
+        s.active_layer = None;
+        s.table_layer = None;
+        return false;
+    }
+    let moved = map_for_kind(s, engineering, name);
+    note_landing(s, engineering);
+    moved
+}
+
+/// Records the map in view as the one the running command's drawings, or its other layers, go on.
+fn note_landing(s: &mut Session, engineering: bool) {
+    let map = Some(s.map().instance_id());
+    if let Some(landing) = &mut s.landing {
+        *(if engineering { &mut landing.drawing } else { &mut landing.globe }) = map;
+    }
+}
+
+/// Where one add's layers went when a local engineering drawing and layers with a place on the
+/// globe come in together (#1971): the map each kind is on, by its [`Map::instance_id`], as a
+/// command can move, remove or roll back maps between two layers. Each command starts with neither,
+/// and the one around it gets its own back after it (`Session::invoke`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Landing {
+    globe: Option<u64>,
+    drawing: Option<u64>,
+}
+
+impl Landing {
+    /// Whether it is on `map` that the command's layers of either kind went.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn went_to(&self, map: &Map) -> bool {
+        [self.globe, self.drawing].contains(&Some(map.instance_id()))
+    }
+}
+
+/// Makes the map in view ready for a layer of the other kind than it shows, or adds a map for it
+/// ([`map_for_system`]).
+fn map_for_kind(s: &mut Session, engineering: bool, name: &str) -> bool {
     // A map leaving a drawing behind takes the basemap new maps get (paper without one), not the
     // drawing's blank one.
     let basemap = |s: &mut Session| {

@@ -715,6 +715,7 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
     let mut added = Vec::new();
     // Every layer added, with its map: a dataset can land on another than the one before it.
     let mut landed = Vec::new();
+    let maps_before = s.project.maps.len();
     let mut failed: Vec<(String, String)> = unresolved.into_iter().map(|(name, why)| (name, why.unwrap_or_default())).collect();
     for Member { item, params, ready, geodatabase } in members {
         let add = |s: &mut Session| match (geodatabase, ps(&params, "path")) {
@@ -762,6 +763,7 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
         };
         s.notify_loss(rustgis_data::loss::LossCode::DroppedFeature, text.into());
     }
+    super::layer::frame_made_maps(s, maps_before, None);
     // Layer ids are each map's (#1971): those on the map in view are `layers`, the rest named by map.
     let (layers, elsewhere) = super::layer::layers_by_view(s, &landed);
     let mut out = json!({

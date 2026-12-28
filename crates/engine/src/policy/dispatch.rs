@@ -1402,7 +1402,12 @@ impl Session {
         if self.depth == 0 && self.on_journal.is_some() {
             self.journal_command_caller = Some(self.journal_caller(op.node.id()));
         }
+        // Where the layers of an add land is the command's own, a script's or a task's line too:
+        // each starts afresh, and the command it is a part of gets its own back. One run by itself
+        // is part of none, whatever a panic left.
+        let outer_landing = self.landing.replace(crate::cmd::navigate::Landing::default()).filter(|_| self.depth > 0);
         let result = self.invoke_unfloored(op, txn);
+        self.landing = outer_landing;
         // Whatever the command replaced, new features stay above the ids field packages hold: here,
         // where every command runs (a script's or a task's lines too), so the next one allocates
         // above them.

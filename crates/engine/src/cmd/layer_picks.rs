@@ -167,6 +167,7 @@ fn add_each(s: &mut Session, p: &Value, path: &str) -> CmdResult {
         s.notify(format!("{path}: the name '{name}' was not used: the {asked} layers keep their own names"), false);
     }
     let (mut added, mut landed, mut tables) = (Vec::new(), Vec::new(), Vec::new());
+    let maps_before = s.project.maps.len();
     let mut failed: Vec<(String, String)> = Vec::new();
     let (mut features, mut streamed) = (0u64, false);
     for Member { layer, params, ready, geodatabase } in members {
@@ -232,6 +233,7 @@ fn add_each(s: &mut Session, p: &Value, path: &str) -> CmdResult {
             format!("{path}: {n} of the {asked} layers {were} added: {}", said(&failed)).into(),
         );
     }
+    super::layer::frame_made_maps(s, maps_before, None);
     // Layer ids are each map's (#1971): those on the map in view are `layers`, the rest named by map.
     let (layers, elsewhere) = super::layer::layers_by_view(s, &landed);
     let mut out = json!({

@@ -2392,8 +2392,15 @@ pub(crate) fn say_unread_label_fields(s: &mut Session, id: u32, was_on: bool) {
     }
 }
 
-/// Adds a dataset to the active map, selects it and returns its id.
-pub fn add_dataset(s: &mut Session, mut ds: rustgis_data::Dataset) -> u32 {
+/// Adds a dataset to the active map, selects it and returns its id. A map made ready for it is
+/// framed on it.
+pub fn add_dataset(s: &mut Session, ds: rustgis_data::Dataset) -> u32 {
+    add_dataset_framed(s, ds, true)
+}
+
+/// As [`add_dataset`]; without `frame`, a map made ready for it keeps its view, or is framed by
+/// the caller.
+fn add_dataset_framed(s: &mut Session, mut ds: rustgis_data::Dataset, frame: bool) -> u32 {
     // A local engineering drawing and a layer with a place on the globe never share a map (#1971).
     let has_geometry = ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.has_geometry());
     let moved = has_geometry && super::navigate::map_for_system(s, ds.coord_crs(), &ds.name);
@@ -2406,10 +2413,30 @@ pub fn add_dataset(s: &mut Session, mut ds: rustgis_data::Dataset) -> u32 {
     }
     let id = s.map_mut().add_dataset(ds);
     s.active_layer = Some(id);
-    if moved && let Some(e) = s.map().layer(id).map(rustgis_map::Layer::extent) {
+    if moved
+        && frame
+        && let Some(e) = s.map().layer(id).map(rustgis_map::Layer::extent)
+    {
         s.zoom_to(&e);
     }
     id
+}
+
+/// Frames each map an add of several layers made (those past the `maps_before` it began with), on
+/// all its layers, which are all the add's: a later one can come back to a map framed on the first
+/// alone (#1971). `"zoom": false` leaves them as made.
+pub(crate) fn frame_made_maps(s: &mut Session, maps_before: usize, zoom: Option<bool>) {
+    if zoom == Some(false) {
+        return;
+    }
+    for at in maps_before..s.project.maps.len() {
+        let ids: Vec<u32> = s.project.maps.get(at).into_iter().flat_map(|m| m.layers.iter().map(|l| l.id)).collect();
+        s.frame_map_layers(at, &ids, rustgis_map::ExtentOf::All);
+        // It had no view before the add: none to go back to, not one of its first layer alone.
+        if at == s.project.active_map {
+            s.back.clear();
+        }
+    }
 }
 
 /// The photo layer single photos join (added by Add Data, dropped or uploaded one at a time).
@@ -2905,10 +2932,12 @@ pub(crate) fn landed_layers(s: &Session, began: usize, result: &Value) -> Vec<(u
     };
     let elsewhere = result.get("onOtherMaps").and_then(Value::as_array).into_iter().flatten().filter_map(|other| {
         let map = other.get("map")?.as_str()?;
-        // An add puts layers only on the map it began on and on maps it makes, whose names no
-        // other map has. A file can hold two maps of one name, so the first of it isn't taken.
-        let named = |m: &rustgis_map::Map| m.name == map;
-        let at = if s.project.maps.get(began).is_some_and(named) { began } else { s.project.maps.iter().position(named)? };
+        // A file can hold two maps of one name, so the first of it isn't taken: an add puts layers
+        // only on the map it began on and on those its command's layers went to.
+        let named = |at: &usize| *at != here && s.project.maps.get(*at).is_some_and(|m| m.name == map);
+        let went = |at: &usize| s.landing.zip(s.project.maps.get(*at)).is_some_and(|(l, m)| l.went_to(m));
+        let all = 0..s.project.maps.len();
+        let at = Some(began).filter(named).or_else(|| all.clone().filter(named).find(went)).or_else(|| all.clone().find(named))?;
         Some((at, id(other.get("layer")?)?))
     });
     in_view.into_iter().filter_map(id).map(|id| (here, id)).chain(elsewhere).collect()
@@ -3070,6 +3099,7 @@ pub(crate) fn add_geodatabase_with(
     let mut grouped: Vec<DatasetLayers> = Vec::new();
     // Every layer added, with its map: the parts below can land on different ones.
     let mut added: Vec<(usize, u32)> = Vec::new();
+    let maps_before = s.project.maps.len();
     // The tables read, then those it couldn't read (compressed, standalone raster fields), through
     // GDAL's vector route when installed; else, or if GDAL can't either, said. Raster datasets go
     // through GDAL 3.7+'s raster route (`OpenFileGDB`), or give one notice when unavailable.
@@ -3221,6 +3251,7 @@ pub(crate) fn add_geodatabase_with(
     if let Some(text) = gdb_raster_failed_notice(path, &raster_failed) {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedFeature, text.into());
     }
+    frame_made_maps(s, maps_before, None);
     let groups = group_feature_datasets(s, path, grouped);
     // One result, as adding a single file gives it: every layer, the first, and the features. The
     // ids are each map's: those on the map in view are `layers`, the rest named by map (#1971).
@@ -5666,6 +5697,7 @@ fn add_picked_zip(
     // A layer that can't be added is skipped and said, the others still added, as [`add_reads`]
     // adds them; Cancel stops them all, and the command's rollback takes out what went in.
     let (mut results, mut failed) = (Vec::new(), Vec::new());
+    let maps_before = s.project.maps.len();
     // Layer ids are each map's: a local engineering drawing lands on a map of its own (#1971).
     let before: std::collections::HashSet<(usize, u32)> =
         s.project.maps.iter().enumerate().flat_map(|(m, map)| map.layers.iter().map(move |l| (m, l.id))).collect();
@@ -5708,6 +5740,7 @@ fn add_picked_zip(
     if results.is_empty() {
         return Err(failed.join("; "));
     }
+    frame_made_maps(s, maps_before, zoom);
     for f in &failed {
         s.notify(format!("{file_name}: {f}"), true);
     }
@@ -5791,6 +5824,7 @@ fn add_reads(
     overlays: Vec<(String, rustgis_data::raster::Raster)>,
     zoom: Option<bool>,
 ) -> CmdResult {
+    let maps_before = s.project.maps.len();
     let mut q = p.clone();
     let expanded = reads.iter().any(|read| !read.report.split.is_empty());
     if expanded {
@@ -5919,6 +5953,7 @@ fn add_reads(
     {
         zoom_to_added(s, first);
     }
+    frame_made_maps(s, maps_before, zoom);
     added.extend(images);
     if added.is_empty() {
         return Err(failed.join("; "));
@@ -7070,9 +7105,8 @@ fn add_source_prepared(
             None => format!("{label}: {noun}"),
         });
     }
+    let (start_map, maps_before) = (s.project.active_map, s.project.maps.len());
     let empty_before = super::map_is_empty(s);
-    // Whether a layer read in place went to a map made ready for it, to be framed there (#1971).
-    let mut moved = false;
     let mut ids = Vec::new();
     // The map each of `ids` landed on (#1971).
     let mut landed: Vec<usize> = Vec::new();
@@ -7212,8 +7246,8 @@ fn add_source_prepared(
                     ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse_coded).transpose()?;
             }
             // Read in place, it has a place on the globe (a drawing is read whole, above): never
-            // on a drawing's map (#1971), and framed on a map made for it.
-            moved |= super::navigate::map_for_system(s, rustgis_data::raster::Crs::LonLat, &name);
+            // on a drawing's map (#1971).
+            super::navigate::map_for_system(s, rustgis_data::raster::Crs::LonLat, &name);
             let unique = unique_name(s, &name);
             for n in &info.notes {
                 s.say(n.clone().prefixed(&unique));
@@ -7278,7 +7312,8 @@ fn add_source_prepared(
                     ds.dbf_encoding = dbf_encoding(p)?.map(std::borrow::Cow::into_owned);
                 }
                 features = features.saturating_add(ds.features.len() as u64);
-                let id = add_dataset(s, ds);
+                // Framed below, with the add's other layers on its map.
+                let id = add_dataset_framed(s, ds, false);
                 if let Some(l) = s.map_mut().layer_mut(id) {
                     if let Some(r) = style.clone() {
                         l.renderer = r;
@@ -7351,13 +7386,10 @@ fn add_source_prepared(
                         _ => return Ok(()),
                     };
                     rl.subdataset = Some(table_name);
-                    let before = s.project.active_map;
                     let added = super::raster::add_file_raster(s, &title, rl, Some(false), None)?;
                     if let Some(id) = added["layer"].as_u64().and_then(|v| u32::try_from(v).ok()) {
                         ids.push(id);
                         landed.push(s.project.active_map);
-                        // Gone to a map made for it (#1971): framed there.
-                        moved |= s.project.active_map != before;
                     }
                     tables_added += 1;
                     if data_type == RasterDataType::GriddedCoverage {
@@ -7416,9 +7448,13 @@ fn add_source_prepared(
         .map(|(id, m)| json!({"map": s.project.maps.get(*m).map(|m| m.name.as_str()), "layer": id}))
         .collect();
     let shown: Vec<u32> = ids.iter().zip(&landed).filter(|(_, m)| **m == here).map(|(id, _)| *id).collect();
-    if zoom.unwrap_or(empty_before || moved) {
-        s.zoom_to_layers(&shown, rustgis_map::ExtentOf::All);
+    // Each map is framed once, now that all of its layers are on it (#1971): the one the add began
+    // on when it was empty (it keeps its view otherwise), and each it made.
+    if zoom.unwrap_or(empty_before) {
+        let on_start: Vec<u32> = ids.iter().zip(&landed).filter(|(_, m)| **m == start_map).map(|(id, _)| *id).collect();
+        s.frame_map_layers(start_map, &on_start, rustgis_map::ExtentOf::All);
     }
+    frame_made_maps(s, maps_before, zoom);
     if let Some(note) = attribute_note {
         s.notify(format!("{label}: {note}"), false);
     }
@@ -13899,7 +13935,7 @@ pub(crate) fn add_read(
         for mut ds in layers {
             ds.name = rustgis_data::source::split::layer_name(&name, ds.geometry_type);
             features = features.saturating_add(ds.features.len());
-            ids.push(add_dataset(s, ds));
+            ids.push(add_dataset_framed(s, ds, zoom != Some(false)));
             say_missing_codes(s, ids.last().copied());
         }
         if zoom.unwrap_or(empty_before) {
@@ -13918,7 +13954,7 @@ pub(crate) fn add_read(
     let n = ds.features.len();
     let empty_before = super::map_is_empty(s);
     let synced = report.synced;
-    let id = add_dataset(s, ds);
+    let id = add_dataset_framed(s, ds, zoom != Some(false));
     if let Some(l) = s.map_mut().layer_mut(id) {
         l.synced = synced;
         if let Some(x) = report.extrusion {
@@ -18822,6 +18858,424 @@ mod geodatabase_tests {
         let zip = dir.join(name);
         std::fs::write(&zip, rustgis_data::zip::write(&parts)?)?;
         Ok(zip)
+    }
+
+    /// One add holding a local engineering drawing and layers with a place on the globe (#1971)
+    /// lands them on two maps, whatever order they go in: the drawing's on one map of its own, the
+    /// rest on the map in view when the add began, never a third map each time the kind changes.
+    /// The result names each layer on the map it is on.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_drawing_and_the_rest_of_one_add_land_on_two_maps_whatever_the_order() {
+        use rustgis_data::GeometryType::{Point, Polygon};
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-drawing-maps-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let existing = dir.0.join("existing.geojson");
+        std::fs::write(&existing, br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#).unwrap();
+        let site = Some(SITE_PRJ);
+        // Polygons go in before points: the drawing first, last, and on both sides of the rest.
+        let first = padded_zip(&dir.0, "first.zip", &[("pts", Point, None), ("site", Polygon, site)], Vec::new()).unwrap();
+        let last = padded_zip(&dir.0, "last.zip", &[("area", Polygon, None), ("marks", Point, site)], Vec::new()).unwrap();
+        let both =
+            padded_zip(&dir.0, "both.zip", &[("a_site", Polygon, site), ("b_area", Polygon, None), ("c_marks", Point, site)], Vec::new())
+                .unwrap();
+        let alone = padded_zip(&dir.0, "alone.zip", &[("plan", Polygon, site)], Vec::new()).unwrap();
+        // Every map's layers, top first, and the names the result gives: `layers` on the map in
+        // view, each of `onOtherMaps` on the map it names.
+        let maps = |s: &crate::Session| -> Vec<Vec<String>> {
+            s.project.maps.iter().map(|m| m.layers.iter().map(|l| l.name.clone()).collect()).collect()
+        };
+        let said = |s: &crate::Session, out: &serde_json::Value| -> Vec<String> {
+            let name = |m: &rustgis_map::Map, id: &serde_json::Value| {
+                let id = u32::try_from(id.as_u64().unwrap()).unwrap();
+                m.layer(id).map(|l| l.name.clone()).unwrap_or_else(|| panic!("no layer {id} on '{}': {out}", m.name))
+            };
+            let mut names: Vec<String> = out["layers"].as_array().unwrap().iter().map(|id| name(s.map(), id)).collect();
+            for e in out["onOtherMaps"].as_array().into_iter().flatten() {
+                let map = s.project.maps.iter().find(|m| e["map"] == m.name.as_str()).unwrap();
+                assert_ne!(map.name, s.map().name, "{out}");
+                names.push(name(map, &e["layer"]));
+            }
+            names.sort();
+            names
+        };
+        let add = |start: &std::path::Path, zip: &std::path::Path| {
+            let mut s = crate::Session::new(crate::Project::default());
+            s.run("layer.addData", &serde_json::json!({"path": start, "stream": false})).unwrap();
+            let out = s.run("layer.addData", &serde_json::json!({"path": zip, "stream": false, "zoom": false})).unwrap();
+            let landed = said(&s, &out);
+            (maps(&s), landed)
+        };
+        let names = |v: &[&[&str]]| -> Vec<Vec<String>> { v.iter().map(|m| m.iter().map(|n| n.to_string()).collect()).collect() };
+        let sorted = |v: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = v.iter().map(|n| n.to_string()).collect();
+            v.sort();
+            v
+        };
+        rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
+            assert_eq!(add(&existing, &first), (names(&[&["pts", "existing"], &["site"]]), sorted(&["pts", "site"])), "drawing first");
+            assert_eq!(add(&existing, &last), (names(&[&["area", "existing"], &["marks"]]), sorted(&["area", "marks"])), "drawing last");
+            assert_eq!(
+                add(&existing, &both),
+                (names(&[&["b_area", "existing"], &["c_marks", "a_site"]]), sorted(&["a_site", "b_area", "c_marks"])),
+                "drawing on both sides"
+            );
+            // Begun on a drawing's map: the drawing's layers go on it, the rest on one map of their own.
+            assert_eq!(add(&alone, &last), (names(&[&["marks", "plan"], &["area"]]), sorted(&["area", "marks"])), "begun on a drawing");
+        });
+    }
+
+    /// Each command's layers are its own add: in a script, a drawing after New Map goes on the new
+    /// empty map, one after another map is shown lands as it would alone, and one line adding a
+    /// zip of a drawing and the rest still gives two maps. A geodatabase of root classes with a
+    /// place on the globe and a drawing's classes lands on two maps too, and layers added outside a
+    /// command are each an add of their own (#1971).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn each_command_of_a_script_lands_its_drawing_as_an_add_of_its_own() {
+        use rustgis_data::GeometryType::{Point, Polygon};
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-drawing-script-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let existing = dir.0.join("existing.geojson");
+        std::fs::write(&existing, br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#).unwrap();
+        let alone = padded_zip(&dir.0, "alone.zip", &[("plan", Polygon, Some(SITE_PRJ))], Vec::new()).unwrap();
+        let mixed = padded_zip(&dir.0, "mixed.zip", &[("pts", Point, None), ("site", Polygon, Some(SITE_PRJ))], Vec::new()).unwrap();
+        let add = |path: &std::path::Path| format!("layer.addData {}", serde_json::json!({"path": path, "stream": false, "zoom": false}));
+        let maps = |s: &crate::Session| -> Vec<(String, Vec<String>)> {
+            s.project.maps.iter().map(|m| (m.name.clone(), m.layers.iter().map(|l| l.name.clone()).collect())).collect()
+        };
+        let script = |lines: &[String]| {
+            let mut s = crate::Session::new(crate::Project::default());
+            s.run("layer.addData", &serde_json::json!({"path": existing})).unwrap();
+            let first = s.map().name.clone();
+            let lines: Vec<String> = lines.iter().map(|l| l.replace("{first}", &first)).collect();
+            s.run("script.run", &serde_json::json!({"script": lines.join("\n")})).unwrap();
+            let landed: Vec<Vec<String>> = maps(&s).into_iter().map(|(_, layers)| layers).collect();
+            (s, landed)
+        };
+        let names = |v: &[&[&str]]| -> Vec<Vec<String>> { v.iter().map(|m| m.iter().map(|n| n.to_string()).collect()).collect() };
+        rustgis_data::source::shp::with_index_dir(dir.0.join("idx"), || {
+            let (s, after_new) = script(&[add(&alone), "map.new {\"name\":\"Fresh\"}".to_string(), add(&alone)]);
+            let fresh = s.map().name.clone();
+            let (_, after_shown) = script(&[add(&alone), "map.activate {\"name\":\"{first}\"}".to_string(), add(&alone)]);
+            let (_, one_line) = script(&[add(&mixed)]);
+            // All three at once, so a failure shows each.
+            assert_eq!(
+                (after_new, fresh, after_shown, one_line),
+                (
+                    names(&[&["existing"], &["plan"], &["plan"]]),
+                    "Fresh".to_string(),
+                    names(&[&["existing"], &["plan"], &["plan"]]),
+                    names(&[&["pts", "existing"], &["site"]])
+                )
+            );
+        });
+
+        // A geodatabase: a root class with a place on the globe, and a drawing's classes, one in a
+        // feature dataset and one at the root.
+        const ITEMS: &[[&str; 4]] = &[
+            ["Site", "\\Site", "", "<DEFeatureDataset/>"],
+            ["pipes", "\\Site\\pipes", "", "<DEFeatureClassInfo/>"],
+            ["roads", "\\roads", "", "<DEFeatureClassInfo/>"],
+            ["yard", "\\yard", "", "<DEFeatureClassInfo/>"],
+        ];
+        let gdb = dir.0.join("site.gdb");
+        write_test_gdb(
+            &gdb,
+            &[
+                ("GDB_Items", TestGdbTable::Items(ITEMS)),
+                ("roads", TestGdbTable::Point(8.5, 47.4)),
+                ("yard", TestGdbTable::LocalPoint(10.0, 20.0)),
+                ("pipes", TestGdbTable::LocalPoint(30.0, 40.0)),
+            ],
+        )
+        .unwrap();
+        let mut s = crate::Session::new(crate::Project::default());
+        s.run("layer.addData", &serde_json::json!({"path": existing})).unwrap();
+        s.run("layer.addData", &serde_json::json!({"path": gdb.display().to_string()})).unwrap();
+        let sorted: Vec<Vec<String>> = s
+            .project
+            .maps
+            .iter()
+            .map(|m| {
+                let mut n: Vec<String> = m.layers.iter().map(|l| l.name.clone()).collect();
+                n.sort();
+                n
+            })
+            .collect();
+        assert_eq!(sorted, names(&[&["existing", "roads"], &["pipes", "yard"]]), "a geodatabase");
+        // The map made for the drawing is framed on both of its layers, (10, 20) and (30, 40).
+        let center = s.project.maps[1].camera.center;
+        assert!((center.x - 20.0).abs() < 1.0 && (center.y - 30.0).abs() < 1.0, "{center:?}");
+
+        // Layers added outside a command (a download that lands) are adds of their own too.
+        let mut s = crate::Session::new(crate::Project::default());
+        s.run("layer.addData", &serde_json::json!({"path": existing})).unwrap();
+        let first = s.map().name.clone();
+        let drawing = |s: &mut crate::Session| {
+            let mut ds = rustgis_data::Dataset::new("plan", Point, vec![]);
+            ds.held_in = rustgis_data::raster::Crs::Engineering;
+            ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), vec![]);
+            super::add_dataset(s, ds);
+        };
+        drawing(&mut s);
+        s.run("map.activate", &serde_json::json!({"name": first})).unwrap();
+        drawing(&mut s);
+        let landed: Vec<Vec<String>> = maps(&s).into_iter().map(|(_, layers)| layers).collect();
+        assert_eq!(landed, names(&[&["existing"], &["plan"], &["plan"]]), "outside a command");
+    }
+
+    /// Adding a GeoPackage whose streamed globe tables create a new map and whose later drawing
+    /// table returns to the populated drawing map keeps the drawing map's camera unchanged while
+    /// framing the new globe map once around all of its tables (#1971).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn returning_to_a_drawing_map_after_a_streamed_globe_table_keeps_its_camera() {
+        use rustgis_data::GeometryType::Point;
+        use rustgis_data::io::{GpkgMode, GpkgTable};
+        use rustgis_data::raster::Crs;
+        use rustgis_data::source::gpkg;
+
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-drawing-gpkg-cam-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let gpkg_path = dir.0.join("mixed.gpkg");
+        let mut globe_west = rustgis_data::Dataset::new("a_globe_west", Point, vec![]);
+        globe_west.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(10.0, 50.0))), vec![]);
+        gpkg::write_in(&globe_west, &gpkg_path, Crs::LonLat).unwrap();
+
+        let mut globe_east = rustgis_data::Dataset::new("b_globe_east", Point, vec![]);
+        globe_east.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(20.0, 50.0))), vec![]);
+        gpkg::write_table_in(&globe_east, &gpkg_path, Crs::LonLat, &GpkgTable { mode: GpkgMode::AddTable, name: None }).unwrap();
+
+        let mut drawing = rustgis_data::Dataset::new("c_drawing", Point, vec![]);
+        drawing.held_in = Crs::Engineering;
+        drawing.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(50_000.0, 50_000.0))), vec![]);
+        gpkg::write_table_in(&drawing, &gpkg_path, Crs::Engineering, &GpkgTable { mode: GpkgMode::AddTable, name: None }).unwrap();
+
+        let mut s = crate::Session::new(crate::Project::default());
+        let mut plan = rustgis_data::Dataset::new("plan", Point, vec![]);
+        plan.held_in = Crs::Engineering;
+        plan.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![]);
+        plan.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(100.0, 100.0))), vec![]);
+        super::add_dataset(&mut s, plan);
+        let before = s.map().camera;
+
+        s.run("layer.addData", &serde_json::json!({"path": gpkg_path, "stream": true})).unwrap();
+
+        assert_eq!(s.project.maps.len(), 2);
+        assert_eq!(s.project.active_map, 0);
+        let on_drawing: Vec<&str> = s.project.maps[0].layers.iter().map(|l| l.name.as_str()).collect();
+        let on_globe: Vec<&str> = s.project.maps[1].layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(on_drawing, vec!["c_drawing", "plan"]);
+        assert_eq!(on_globe, vec!["b_globe_east", "a_globe_west"]);
+        assert_eq!(s.project.maps[0].camera, before, "returning to the drawing map must not reframe it");
+        // The new globe map is framed around both streamed tables (midpoint lon 15), not just the first (lon 10).
+        let center_lon = s.project.maps[1].to_lonlat(s.project.maps[1].camera.center).unwrap().x;
+        assert!((center_lon - 15.0).abs() < 1.0, "expected globe map framed around both tables, got center lon {center_lon}");
+
+        // When the add ends on the new globe map, it frames both tables once without pushing an
+        // intermediate first-table extent into navigation history.
+        let globe_only = dir.0.join("globe_only.gpkg");
+        gpkg::write_in(&globe_west, &globe_only, Crs::LonLat).unwrap();
+        gpkg::write_table_in(&globe_east, &globe_only, Crs::LonLat, &GpkgTable { mode: GpkgMode::AddTable, name: None }).unwrap();
+        let mut s2 = crate::Session::new(crate::Project::default());
+        let mut plan2 = rustgis_data::Dataset::new("plan", Point, vec![]);
+        plan2.held_in = Crs::Engineering;
+        plan2.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![]);
+        plan2.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(100.0, 100.0))), vec![]);
+        super::add_dataset(&mut s2, plan2);
+        s2.run("layer.addData", &serde_json::json!({"path": globe_only, "stream": true})).unwrap();
+        assert_eq!(s2.project.active_map, 1);
+        let center_lon2 = s2.map().to_lonlat(s2.map().camera.center).unwrap().x;
+        assert!((center_lon2 - 15.0).abs() < 1.0, "expected globe map framed around both tables, got center lon {center_lon2}");
+        assert!(s2.back.is_empty(), "new map framing should not push an intermediate first-table extent: {:?}", s2.back);
+
+        // Starting from an empty default project, a mixed GeoPackage whose streamed globe tables
+        // take the empty map before a drawing table opens a second map still frames the taken map.
+        let mut s3 = crate::Session::new(crate::Project::default());
+        s3.run("layer.addData", &serde_json::json!({"path": gpkg_path, "stream": true})).unwrap();
+        assert_eq!(s3.project.maps.len(), 2);
+        assert_eq!(s3.project.active_map, 1);
+        let center_lon3 = s3.project.maps[0].to_lonlat(s3.project.maps[0].camera.center).unwrap().x;
+        assert!((center_lon3 - 15.0).abs() < 1.0, "expected taken empty map framed around both globe tables, got center lon {center_lon3}");
+
+        // Starting from an empty default project, a GeoPackage with a local drawing raster listed
+        // before a globe raster frames both the taken drawing map and the newly created globe map.
+        let raster_gpkg = dir.0.join("mixed_rasters.gpkg");
+        {
+            let conn = rusqlite::Connection::open(&raster_gpkg).unwrap();
+            let mut tile = Vec::new();
+            let pixels = [100.0f32; 16];
+            tile.extend_from_slice(b"II");
+            tile.extend_from_slice(&42u16.to_le_bytes());
+            tile.extend_from_slice(&8u32.to_le_bytes());
+            let entries: &[(u16, u16, u32, u32)] = &[
+                (256, 4, 1, 4),
+                (257, 4, 1, 4),
+                (258, 3, 1, 32),
+                (259, 3, 1, 1),
+                (262, 3, 1, 1),
+                (273, 4, 1, 8 + 2 + 10 * 12 + 4),
+                (277, 3, 1, 1),
+                (278, 4, 1, 4),
+                (279, 4, 1, (pixels.len() * 4) as u32),
+                (339, 3, 1, 3),
+            ];
+            tile.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            for &(tag, ty, count, val) in entries {
+                tile.extend_from_slice(&tag.to_le_bytes());
+                tile.extend_from_slice(&ty.to_le_bytes());
+                tile.extend_from_slice(&count.to_le_bytes());
+                tile.extend_from_slice(&val.to_le_bytes());
+            }
+            tile.extend_from_slice(&0u32.to_le_bytes());
+            for p in pixels {
+                tile.extend_from_slice(&p.to_le_bytes());
+            }
+            conn.execute_batch(
+                "CREATE TABLE gpkg_spatial_ref_sys (
+                    srs_name TEXT NOT NULL,
+                    srs_id INTEGER NOT NULL PRIMARY KEY,
+                    organization TEXT NOT NULL,
+                    organization_coordsys_id INTEGER NOT NULL,
+                    definition TEXT NOT NULL,
+                    description TEXT
+                 );
+                 CREATE TABLE gpkg_contents (
+                    table_name TEXT NOT NULL PRIMARY KEY,
+                    data_type TEXT NOT NULL,
+                    identifier TEXT,
+                    description TEXT DEFAULT '',
+                    last_change DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    min_x DOUBLE,
+                    min_y DOUBLE,
+                    max_x DOUBLE,
+                    max_y DOUBLE,
+                    srs_id INTEGER
+                 );
+                 CREATE TABLE gpkg_tile_matrix_set (
+                    table_name TEXT NOT NULL PRIMARY KEY,
+                    srs_id INTEGER NOT NULL,
+                    min_x DOUBLE NOT NULL,
+                    min_y DOUBLE NOT NULL,
+                    max_x DOUBLE NOT NULL,
+                    max_y DOUBLE NOT NULL
+                 );
+                 CREATE TABLE gpkg_tile_matrix (
+                    table_name TEXT NOT NULL,
+                    zoom_level INTEGER NOT NULL,
+                    matrix_width INTEGER NOT NULL,
+                    matrix_height INTEGER NOT NULL,
+                    tile_width INTEGER NOT NULL,
+                    tile_height INTEGER NOT NULL,
+                    pixel_x_size DOUBLE NOT NULL,
+                    pixel_y_size DOUBLE NOT NULL,
+                    PRIMARY KEY (table_name, zoom_level)
+                 );
+                 CREATE TABLE gpkg_2d_gridded_coverage_ancillary (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tile_matrix_set_name TEXT NOT NULL UNIQUE,
+                    datatype TEXT NOT NULL DEFAULT 'float',
+                    scale REAL NOT NULL DEFAULT 1.0,
+                    offset REAL NOT NULL DEFAULT 0.0,
+                    precision REAL DEFAULT 1.0,
+                    data_null REAL,
+                    grid_cell_encoding TEXT DEFAULT 'grid-value-is-center'
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO gpkg_spatial_ref_sys VALUES ('Local Site', 999001, 'LOCAL', 999001, ?1, NULL)",
+                [std::str::from_utf8(SITE_PRJ).unwrap()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO gpkg_spatial_ref_sys VALUES ('WGS 84 / Pseudo-Mercator', 3857, 'EPSG', 3857, 'PROJCS[\"WGS 84 / Pseudo-Mercator\"]', NULL)",
+                [],
+            )
+            .unwrap();
+            for (table, srs_id, min_x, min_y, max_x, max_y, px) in [
+                ("a_drawing_dem", 999001i64, 5000.0, 5000.0, 5040.0, 5040.0, 10.0),
+                ("b_globe_dem", 3857i64, 1_100_000.0, 6_000_000.0, 1_200_000.0, 6_100_000.0, 25_000.0),
+            ] {
+                conn.execute(
+                    "INSERT INTO gpkg_contents (table_name, data_type, identifier, min_x, min_y, max_x, max_y, srs_id)
+                     VALUES (?1, '2d-gridded-coverage', ?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![table, min_x, min_y, max_x, max_y, srs_id],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO gpkg_tile_matrix_set VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![table, srs_id, min_x, min_y, max_x, max_y],
+                )
+                .unwrap();
+                conn.execute("INSERT INTO gpkg_tile_matrix VALUES (?1, 0, 1, 1, 4, 4, ?2, ?2)", rusqlite::params![table, px]).unwrap();
+                conn.execute(
+                    "INSERT INTO gpkg_2d_gridded_coverage_ancillary (tile_matrix_set_name, datatype, scale, offset, precision, data_null, grid_cell_encoding)
+                     VALUES (?1, 'float', 1.0, 0.0, 1.0, NULL, 'grid-value-is-center')",
+                    [table],
+                )
+                .unwrap();
+                conn.execute_batch(&format!(
+                    "CREATE TABLE \"{table}\" (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        zoom_level INTEGER NOT NULL,
+                        tile_column INTEGER NOT NULL,
+                        tile_row INTEGER NOT NULL,
+                        tile_data BLOB NOT NULL
+                     );"
+                ))
+                .unwrap();
+                conn.execute(
+                    &format!("INSERT INTO \"{table}\" (zoom_level, tile_column, tile_row, tile_data) VALUES (0, 0, 0, ?1)"),
+                    [&tile],
+                )
+                .unwrap();
+            }
+        }
+        let mut s4 = crate::Session::new(crate::Project::default());
+        s4.run("layer.addData", &serde_json::json!({"path": raster_gpkg})).unwrap();
+        assert_eq!(s4.project.maps.len(), 2);
+        assert_eq!(s4.project.active_map, 1);
+        assert!(
+            (s4.project.maps[0].camera.center.x - 5020.0).abs() < 1.0 && (s4.project.maps[0].camera.center.y - 5020.0).abs() < 1.0,
+            "expected taken empty drawing map framed around its raster, got {:?}",
+            s4.project.maps[0].camera.center
+        );
+        let center_lon4 = s4.project.maps[1].to_lonlat(s4.project.maps[1].camera.center).unwrap().x;
+        assert!((center_lon4 - 10.33).abs() < 0.5, "expected new globe map framed around its raster, got center lon {center_lon4}");
+
+        // When framing an inactive new map fails (e.g. latitude 89° in Web Mercator), report
+        // BEYOND_PROJECTION once without changing the active map, its camera, or navigation history.
+        let polar_gpkg = dir.0.join("polar_mixed.gpkg");
+        let mut polar_a = rustgis_data::Dataset::new("a_polar_1", Point, vec![]);
+        polar_a.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(10.0, 89.0))), vec![]);
+        gpkg::write_in(&polar_a, &polar_gpkg, Crs::LonLat).unwrap();
+        let mut polar_b = rustgis_data::Dataset::new("b_polar_2", Point, vec![]);
+        polar_b.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(20.0, 89.0))), vec![]);
+        gpkg::write_table_in(&polar_b, &polar_gpkg, Crs::LonLat, &GpkgTable { mode: GpkgMode::AddTable, name: None }).unwrap();
+        gpkg::write_table_in(&drawing, &polar_gpkg, Crs::Engineering, &GpkgTable { mode: GpkgMode::AddTable, name: None }).unwrap();
+
+        let mut s5 = crate::Session::new(crate::Project::default());
+        let mut plan5 = rustgis_data::Dataset::new("plan", Point, vec![]);
+        plan5.held_in = Crs::Engineering;
+        plan5.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![]);
+        plan5.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(100.0, 100.0))), vec![]);
+        super::add_dataset(&mut s5, plan5);
+        let mark5 = s5.notice_mark();
+        let before5 = s5.map().camera;
+        s5.run("layer.addData", &serde_json::json!({"path": polar_gpkg, "stream": true})).unwrap();
+        assert_eq!(s5.project.maps.len(), 2);
+        assert_eq!(s5.project.active_map, 0);
+        assert_eq!(s5.project.maps[0].camera, before5);
+        assert!(s5.back.is_empty(), "inactive map framing must not push navigation history: {:?}", s5.back);
+        let notices: Vec<String> = s5.notices_since(mark5).iter().map(|n| n.text.clone()).collect();
+        let beyond_count = notices.iter().filter(|t| t.as_str() == crate::BEYOND_PROJECTION).count();
+        assert_eq!(beyond_count, 1, "expected BEYOND_PROJECTION once, got {notices:?}");
     }
 
     /// A layer picked of a zip read whole (a large one with "stream": false, a small one, one

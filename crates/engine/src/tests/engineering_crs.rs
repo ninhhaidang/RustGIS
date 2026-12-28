@@ -735,3 +735,162 @@ fn engineering_review_regressions() {
     assert_eq!(echoed["panel"]["values"]["spot"], json!({"x": 12.5, "y": 40.0, "crs": "ENGINEERING"}), "{echoed}");
     rustgis_plugins::unload("eng-crs-pick");
 }
+
+/// Each map an add makes is framed once, on all of the add's layers there, whichever map it ends
+/// on, and framing one out of view leaves the extent history of the map in view (#1971).
+#[test]
+fn a_map_an_add_makes_is_framed_once_on_all_its_layers() {
+    use rustgis_data::io::{GpkgMode, GpkgTable};
+    let dir = Dir::new("framed-once");
+    // Tables come in by name: the drawing's last, or first.
+    let gpkg = |drawing: &str| {
+        let path = dir.file(&format!("{drawing}.gpkg"));
+        for (name, x, y, crs) in
+            [("b_west", -60.0, 10.0, Crs::LonLat), ("c_east", 60.0, 40.0, Crs::LonLat), (drawing, 4000.0, 9000.0, Crs::Engineering)]
+        {
+            let mut ds = rustgis_data::Dataset::new(name, GeometryType::Point, vec![]);
+            ds.held_in = crs;
+            ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(x, y))), vec![]);
+            let table = GpkgTable { mode: GpkgMode::AddTable, name: Some(name.into()) };
+            rustgis_data::source::gpkg::write_table_in(&ds, std::path::Path::new(&path), crs, &table).unwrap();
+        }
+        path
+    };
+    for (drawing, ends_on) in [("d_plan", 0), ("a_plan", 1)] {
+        let path = gpkg(drawing);
+        for stream in [true, false] {
+            let mut s = Session::new(Project::default());
+            add(&mut s, "Section", SECTION);
+            s.run("map.zoomIn", &json!({})).unwrap();
+            s.record_extent();
+            let (view, back) = (s.map().camera, s.back.len());
+            assert!(back > 0);
+            s.run("layer.addData", &json!({"path": path, "stream": stream})).unwrap();
+            let way = format!("{drawing}, stream {stream}");
+            assert_eq!((s.project.maps.len(), s.project.active_map), (2, ends_on), "{way}");
+            assert_eq!(s.project.maps[0].camera, view, "the drawing's map keeps its view: {way}");
+            if ends_on == 0 {
+                assert_eq!(s.back.len(), back, "{way}");
+            } else {
+                assert!(s.back.is_empty(), "one framing of the new map, none to go back to: {way}");
+            }
+            // Framed on both: as zooming to them again leaves it.
+            let framed = s.project.maps[1].camera;
+            s.project.active_map = 1;
+            let ids: Vec<u32> = s.map().layers.iter().map(|l| l.id).collect();
+            assert_eq!(ids.len(), 2, "{way}");
+            s.zoom_to_layers(&ids, rustgis_map::ExtentOf::All);
+            assert_eq!(s.map().camera, framed, "{way}");
+        }
+        // Begun on an empty map, the one it takes is framed as well as the one it makes.
+        for stream in [true, false] {
+            let mut s = Session::new(Project::default());
+            s.run("layer.addData", &json!({"path": path, "stream": stream})).unwrap();
+            assert_eq!(s.project.maps.len(), 2, "{drawing}, stream {stream}");
+            for map in 0..2 {
+                let framed = s.project.maps[map].camera;
+                assert_ne!(framed, rustgis_map::Map::new("Made").camera, "map {map}: {drawing}, stream {stream}");
+                s.project.active_map = map;
+                let ids: Vec<u32> = s.map().layers.iter().map(|l| l.id).collect();
+                s.zoom_to_layers(&ids, rustgis_map::ExtentOf::All);
+                assert_eq!(s.map().camera, framed, "map {map}: {drawing}, stream {stream}");
+            }
+        }
+    }
+}
+
+/// `"zoom": false` keeps the view of a map a GeoPackage's tables are given too, read whole or in
+/// place; without it that map is framed (#1971).
+#[test]
+fn zoom_false_leaves_a_map_made_for_a_geopackage_as_made() {
+    use base64::Engine;
+    let dir = Dir::new("zoom-false");
+    let path = dir.file("places.gpkg");
+    let mut places = rustgis_data::Dataset::new("places", GeometryType::Point, vec![]);
+    places.push(Some(Geometry::Point(rustgis_geom::Coord::new(10.0, 50.0))), vec![]);
+    rustgis_data::source::gpkg::write_in(&places, std::path::Path::new(&path), Crs::LonLat).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+    for stream in [false, true] {
+        let camera = |zoom: Value| {
+            let mut s = Session::new(Project::default());
+            add(&mut s, "Section", SECTION);
+            let p = json!({"fileName": "places.gpkg", "data": data, "stream": stream, "zoom": zoom});
+            s.run("layer.addDataBytes", &p).unwrap();
+            assert_eq!((s.project.maps.len(), s.project.active_map), (2, 1), "stream {stream}");
+            // A new map starts where the map in view was.
+            (s.project.maps[0].camera, s.map().camera)
+        };
+        // Its resolution is in its own projection's units, so the centre says whether it moved.
+        let same = |(a, b): (rustgis_map::Camera, rustgis_map::Camera)| {
+            (a.center.x - b.center.x).abs() < 1.0 && (a.center.y - b.center.y).abs() < 1.0
+        };
+        let (kept, framed) = (camera(json!(false)), camera(Value::Null));
+        assert!(same(kept), "stream {stream}: {kept:?}");
+        assert!(!same(framed), "stream {stream}: {framed:?}");
+    }
+}
+
+/// An add of several layers that comes back to a map it made frames it on all of them, not only on
+/// the first (#1971).
+#[test]
+fn an_add_that_comes_back_frames_the_map_it_makes_on_all_its_layers() {
+    let point = |x: f64, crs: &str| {
+        format!(
+            r#"{{"type":"FeatureCollection"{crs},"features":[{{"type":"Feature","properties":{{}},"geometry":{{"type":"Point","coordinates":[{x},{x}]}}}}]}}"#
+        )
+    };
+    let site = r#","crs":{"type":"name","properties":{"name":"ENGINEERING"}}"#;
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Places", PLACES);
+    s.registry.commands.push(crate::CommandSpec::new("test.addAll", "Add All", "Test", |s, p| {
+        let maps_before = s.project.maps.len();
+        for text in p["texts"].as_array().unwrap() {
+            crate::cmd::layer::add_data_text(s, &json!({"fileName": "part.geojson", "text": text}))?;
+        }
+        crate::cmd::layer::frame_made_maps(s, maps_before, None);
+        Ok(Value::Null)
+    }));
+    s.run("test.addAll", &json!({"texts": [point(100.0, site), point(20.0, ""), point(900.0, site)]})).unwrap();
+    assert_eq!((s.project.maps.len(), s.project.active_map), (2, 1));
+    let framed = s.map().camera;
+    assert!((framed.center.x - 500.0).abs() < 1.0 && (framed.center.y - 500.0).abs() < 1.0, "{framed:?}");
+    assert!(s.back.is_empty());
+}
+
+/// A command's record of where its layers went is of the map itself, not its place among the maps
+/// or its name: one moved meanwhile is still gone back to, and a result that names a map another
+/// has the name of is read as the one the layer is on (#1971).
+#[test]
+fn a_commands_maps_are_known_by_themselves_not_by_place_or_name() {
+    fn point(name: &str, crs: Crs) -> rustgis_data::Dataset {
+        let mut ds = rustgis_data::Dataset::new(name, GeometryType::Point, vec![]);
+        ds.held_in = crs;
+        ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), vec![]);
+        ds
+    }
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Places", PLACES);
+    // Two maps of one name, as a file can hold; the add begins on the second.
+    s.project.maps.push(rustgis_map::Map::new(s.project.maps[0].name.clone()));
+    s.project.active_map = 1;
+    add(&mut s, "Start", PLACES);
+    s.registry.commands.push(crate::CommandSpec::new("test.twoMembers", "Two Members", "Test", |s, _| {
+        use crate::cmd::layer::{add_dataset, landed_layers};
+        add_dataset(s, point("first", Crs::LonLat));
+        add_dataset(s, point("plan", Crs::Engineering));
+        // A second member begins and ends on the drawing's map, and goes back to the first's.
+        let began = s.project.active_map;
+        let back = add_dataset(s, point("back", Crs::LonLat));
+        let name = s.map().name.clone();
+        let marks = add_dataset(s, point("marks", Crs::Engineering));
+        let result = json!({"layers": [marks], "onOtherMaps": [{"map": name, "layer": back}]});
+        assert_eq!(landed_layers(s, began, &result), [(2, marks), (1, back)]);
+        // The two maps with a place on the globe change places.
+        s.project.maps.swap(0, 1);
+        add_dataset(s, point("again", Crs::LonLat));
+        Ok(Value::Null)
+    }));
+    s.run("test.twoMembers", &json!({})).unwrap();
+    let landed: Vec<Vec<&str>> = s.project.maps.iter().map(|m| m.layers.iter().map(|l| l.name.as_str()).collect()).collect();
+    assert_eq!(landed, [vec!["again", "back", "first", "Start"], vec!["Places"], vec!["marks", "plan"]]);
+}
