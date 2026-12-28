@@ -5,10 +5,16 @@
 //! JTS's TopologyPreservingSimplifier does, until no segment does. A vertex at the same place as
 //! one of another ring (a border or corner two rings share) is kept, so it stays on both sides.
 //! Everything is in the analysis plane; what is kept is said as a mask over each ring's vertices.
+//! Each ring has a tree of boxes over its vertices ([`boxes_of`]), so a simplified segment is
+//! checked against what is near it rather than against every kept vertex.
 
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::{Coord, MultiPolygon};
 use std::collections::HashMap;
+
+/// The edges of a run at the bottom of a ring's index ([`boxes_of`]), and the most kept vertices a
+/// longer run has for them to be walked one by one rather than halved again ([`Swept::blocked`]).
+const LEAF: usize = 16;
 
 /// Why keeping the rings apart stopped before it was done.
 #[derive(Debug, PartialEq)]
@@ -39,20 +45,22 @@ impl Budget {
     }
 }
 
-/// A ring's vertices before simplifying, which of them are kept, and the box around them.
+/// A ring's vertices before simplifying, which of them are kept, and the boxes around them.
 #[derive(Clone, Debug)]
 struct Ring {
     at: Vec<Coord<f64>>,
     keep: Vec<bool>,
     /// The indices kept, in order.
     kept: Vec<usize>,
-    bbox: [f64; 4],
+    /// The boxes around its vertices by halves ([`boxes_of`]), the first around them all. Putting
+    /// a vertex back changes none of them.
+    boxes: Vec<[f64; 4]>,
 }
 
 impl Ring {
     fn new(at: Vec<Coord<f64>>, keep: Vec<bool>) -> Result<Ring, Halt> {
-        let bbox = bbox_of(&at);
-        let mut ring = Ring { at, keep, kept: Vec::new(), bbox };
+        let boxes = boxes_of(&at)?;
+        let mut ring = Ring { at, keep, kept: Vec::new(), boxes };
         ring.rebuild_kept()?;
         Ok(ring)
     }
@@ -97,7 +105,7 @@ fn try_copy<T: Clone>(src: &[T]) -> Result<Vec<T>, Halt> {
 }
 
 /// `n` copies of `value`, or [`Halt::Memory`] when there isn't room for them.
-fn try_filled(n: usize, value: bool) -> Result<Vec<bool>, Halt> {
+fn try_filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>, Halt> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| Halt::Memory)?;
     v.resize(n, value);
@@ -117,6 +125,34 @@ fn bbox_of(coords: &[Coord<f64>]) -> [f64; 4] {
     coords.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, c| {
         [b[0].min(c.x), b[1].min(c.y), b[2].max(c.x), b[3].max(c.y)]
     })
+}
+
+/// The box around both.
+fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// The boxes around `at` by halves: box 0 around it all, and box `n`'s halves at `2n + 1` and
+/// `2n + 2`, down to runs of at most [`LEAF`] edges. Two halves share the vertex between them, so
+/// an edge between two vertices of a run lies in its box.
+fn boxes_of(at: &[Coord<f64>]) -> Result<Vec<[f64; 4]>, Halt> {
+    let bottom = at.len().saturating_sub(1).div_ceil(LEAF).next_power_of_two();
+    let mut boxes = try_filled(2 * bottom - 1, bbox_of(&[]))?;
+    fill_boxes(&mut boxes, 0, at);
+    Ok(boxes)
+}
+
+/// Sets box `node` of `boxes`, and those of its halves, to the boxes around `run`; returns it.
+fn fill_boxes(boxes: &mut [[f64; 4]], node: usize, run: &[Coord<f64>]) -> [f64; 4] {
+    let edges = run.len().saturating_sub(1);
+    let around = match (run.get(..=edges / 2), run.get(edges / 2..)) {
+        (Some(low), Some(high)) if edges > LEAF => union(fill_boxes(boxes, 2 * node + 1, low), fill_boxes(boxes, 2 * node + 2, high)),
+        _ => bbox_of(run),
+    };
+    if let Some(slot) = boxes.get_mut(node) {
+        *slot = around;
+    }
+    around
 }
 
 /// Whether two boxes share a point.
@@ -196,9 +232,7 @@ impl Shape {
     }
 
     fn from_rings(rings: Vec<Ring>, parts: Vec<usize>) -> Shape {
-        let bbox = rings.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, r| {
-            [b[0].min(r.bbox[0]), b[1].min(r.bbox[1]), b[2].max(r.bbox[2]), b[3].max(r.bbox[3])]
-        });
+        let bbox = rings.iter().filter_map(|r| r.boxes.first()).fold(bbox_of(&[]), |b, &r| union(b, r));
         Shape { rings, parts, bbox }
     }
 
@@ -317,43 +351,93 @@ fn inside_or_on(poly: &[Coord<f64>], c: Coord<f64>) -> bool {
     inside
 }
 
+/// A simplified segment from `p` to `q`, and what it took the place of.
+struct Swept<'a> {
+    p: Coord<f64>,
+    q: Coord<f64>,
+    /// The vertices from `p` to `q` before simplifying.
+    at: &'a [Coord<f64>],
+    /// The box around them.
+    reach: [f64; 4],
+}
+
+impl Swept<'_> {
+    /// Whether it sweeps over `c`: one inside, or on the edge of, its vertices closed by the segment.
+    fn covers(&self, c: Coord<f64>, budget: &mut Budget) -> Result<bool, Halt> {
+        if c == self.p || c == self.q || !touch(self.reach, [c.x, c.y, c.x, c.y]) {
+            return Ok(false);
+        }
+        budget.spend(self.at.len())?;
+        Ok(inside_or_on(self.at, c))
+    }
+
+    /// Whether it crosses the segment of `ring` from vertex `i` to vertex `j`, unless that is
+    /// `own`, the simplified segment itself.
+    fn crosses(&self, ring: &Ring, own: Option<(usize, usize)>, i: usize, j: usize) -> bool {
+        let (Some(&d), Some(&c)) = (ring.at.get(i), ring.at.get(j)) else { return false };
+        own != Some((i, j)) && touch(self.reach, bbox_of(&[d, c])) && meets(self.p, self.q, d, c)
+    }
+
+    /// Whether it crosses a kept segment of `ring` between its vertices `lo` and `hi`, or sweeps
+    /// over a kept vertex there. `node` is the box around that run ([`boxes_of`]): a run whose box
+    /// is out of reach isn't looked into.
+    fn blocked(
+        &self,
+        ring: &Ring,
+        own: Option<(usize, usize)>,
+        node: usize,
+        (lo, hi): (usize, usize),
+        budget: &mut Budget,
+    ) -> Result<bool, Halt> {
+        budget.spend(1)?;
+        if !ring.boxes.get(node).is_some_and(|&b| touch(b, self.reach)) {
+            return Ok(false);
+        }
+        let from = ring.kept.partition_point(|&i| i < lo);
+        let to = ring.kept.partition_point(|&i| i <= hi);
+        let Some(run) = ring.kept.get(from..to) else { return Ok(false) };
+        if hi - lo <= LEAF || run.len() <= LEAF {
+            let mut last = None;
+            for &i in run {
+                budget.spend(1)?;
+                let Some(&c) = ring.at.get(i) else { continue };
+                if self.covers(c, budget)? || last.is_some_and(|j| self.crosses(ring, own, j, i)) {
+                    return Ok(true);
+                }
+                last = Some(i);
+            }
+            return Ok(false);
+        }
+        // The one kept segment with an end on each side of the middle: the others lie in a half.
+        let mid = lo.midpoint(hi);
+        let past = run.partition_point(|&i| i <= mid);
+        if let (Some(&i), Some(&j)) = (past.checked_sub(1).and_then(|k| run.get(k)), run.get(past))
+            && i < mid
+            && self.crosses(ring, own, i, j)
+        {
+            return Ok(true);
+        }
+        Ok(self.blocked(ring, own, 2 * node + 1, (lo, mid), budget)? || self.blocked(ring, own, 2 * node + 2, (mid, hi), budget)?)
+    }
+}
+
 /// Whether the simplified segment of `target`'s ring `r` from vertex `a` to vertex `b` crosses a
 /// segment of its rings or of `others`' as they are kept, or sweeps over one of their kept vertices
-/// (one inside, or on the edge of, the ring's vertices from `a` to `b` closed by the segment).
+/// ([`Swept`]).
 fn breaks(target: &Shape, r: usize, a: usize, b: usize, others: &[&Shape], budget: &mut Budget) -> Result<bool, Halt> {
     let Some(ring) = target.rings.get(r) else { return Ok(false) };
-    let (Some(&p), Some(&q), Some(swept)) = (ring.at.get(a), ring.at.get(b), ring.at.get(a..=b)) else { return Ok(false) };
-    let reach = bbox_of(swept);
-    budget.spend(swept.len())?;
+    let (Some(&p), Some(&q), Some(at)) = (ring.at.get(a), ring.at.get(b), ring.at.get(a..=b)) else { return Ok(false) };
+    let swept = Swept { p, q, at, reach: bbox_of(at) };
+    budget.spend(at.len())?;
     for (s, shape) in std::iter::once(target).chain(others.iter().copied()).enumerate() {
         budget.spend(1)?;
-        if !touch(shape.bbox, reach) {
+        if !touch(shape.bbox, swept.reach) {
             continue;
         }
         for (t, other) in shape.rings.iter().enumerate() {
-            budget.spend(1)?;
-            if !touch(other.bbox, reach) {
-                continue;
-            }
-            let own = s == 0 && t == r;
-            budget.spend(other.kept.len())?;
-            let mut last: Option<(usize, Coord<f64>)> = None;
-            for &i in &other.kept {
-                let Some(&c) = other.at.get(i) else { continue };
-                if c != p && c != q && touch(reach, [c.x, c.y, c.x, c.y]) {
-                    budget.spend(swept.len())?;
-                    if inside_or_on(swept, c) {
-                        return Ok(true);
-                    }
-                }
-                if let Some((j, d)) = last
-                    && !(own && j == a && i == b)
-                    && touch(reach, bbox_of(&[d, c]))
-                    && meets(p, q, d, c)
-                {
-                    return Ok(true);
-                }
-                last = Some((i, c));
+            let own = (s == 0 && t == r).then_some((a, b));
+            if swept.blocked(other, own, 0, (0, other.at.len().saturating_sub(1)), budget)? {
+                return Ok(true);
             }
         }
     }
@@ -522,6 +606,49 @@ mod tests {
         let below = polygon(&[&[(-5.0, 0.0), (10.0, 0.0), (10.0, -5.0), (-5.0, -5.0), (-5.0, 0.0)]]);
         let mut a = Shape::new(&square, &flat).unwrap().unwrap();
         assert_eq!(keep_apart(&mut a, &[&Shape::whole(&below).unwrap()], &mut Budget::new(1_000)), Ok(0));
+    }
+
+    /// #5087: a ring of 4096 kept vertices, every other one taken away, takes under 2^20 units of
+    /// work: an edge is not checked against all of them (2^24 units).
+    #[test]
+    fn a_long_ring_is_checked_without_walking_all_of_it_for_each_edge() {
+        let circle = |step: usize| {
+            let mut ring: Vec<Coord<f64>> = (0..8192)
+                .step_by(step)
+                .map(|i| {
+                    let a = f64::from(i) / 8192.0 * std::f64::consts::TAU;
+                    c(1e6 * a.cos(), 1e6 * a.sin())
+                })
+                .collect();
+            ring.push(ring[0]);
+            MultiPolygon::new(vec![Polygon::new(LineString::new(ring), Vec::new())])
+        };
+        let mut shape = Shape::new(&circle(1), &circle(2)).unwrap().unwrap();
+        assert_eq!(keep_apart(&mut shape, &[], &mut Budget::new(1 << 20)), Ok(0));
+    }
+
+    /// #5087: a neighbour's one long edge through the notch, none of its kept vertices near, is
+    /// found: its ends lie far apart among the neighbour's vertices, in different halves of its
+    /// index.
+    #[test]
+    fn a_long_edge_across_the_index_is_found() {
+        let square = polygon(&[&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (5.0, 6.0), (0.0, 10.0), (0.0, 0.0)]]);
+        let flat = polygon(&[&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]]);
+        // A rectangle whose left side alone passes the notch, from halfway along its top: that side
+        // is vertices 32 to 96 of 256, the others are all kept.
+        let corners = [c(52.0, 20.0), c(4.9, 20.0), c(4.9, -5.0), c(100.0, -5.0), c(100.0, 20.0), c(52.0, 20.0)];
+        let mut before = vec![corners[0]];
+        for (side, n) in corners.windows(2).zip([32, 64, 64, 64, 32]) {
+            for i in 1..=n {
+                let t = f64::from(i) / f64::from(n);
+                before.push(c(side[0].x + t * (side[1].x - side[0].x), side[0].y + t * (side[1].y - side[0].y)));
+            }
+        }
+        let after: Vec<Coord<f64>> = before.iter().enumerate().filter(|(i, _)| !(33..96).contains(i)).map(|(_, v)| *v).collect();
+        let ring = |r: Vec<Coord<f64>>| MultiPolygon::new(vec![Polygon::new(LineString::new(r), Vec::new())]);
+        let neighbour = Shape::new(&ring(before), &ring(after)).unwrap().unwrap();
+        let mut target = Shape::new(&square, &flat).unwrap().unwrap();
+        assert_eq!(keep_apart(&mut target, &[&neighbour], &mut Budget::new(10_000)), Ok(1));
     }
 
     /// A place two rings share is kept on both; `after` that isn't `before` with vertices taken

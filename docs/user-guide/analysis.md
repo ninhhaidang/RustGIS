@@ -761,9 +761,11 @@ share, is kept; the run says how many vertices it kept. A shared border keeps it
 than being simplified once for both, and the vertices kept are the input's own (but for latitudes
 past a pole, taken as the pole). Borders whose vertices are only near each other aren't shared:
 they keep vertices where they would cross. Where parts or features already cross or overlap
-before simplifying, the vertices around that are kept and they still cross. The work grows with
-the square of a ring's kept vertices: in a script, the Assistant or the web app, a layer that needs
-more than those take is refused, and the desktop app shows its progress and can cancel it. Lines
+before simplifying, the vertices around that are kept and they still cross. Each simplified edge is
+checked against the kept vertices and edges near it, found through an index of each ring, so the
+work grows most where long edges have many vertices near them, or a polygon has very many rings or
+neighbours: in a script, the Assistant or the web app, a layer that needs more than those take is
+refused, and the desktop app shows its progress and can cancel it. Lines
 are simplified as without it. A polygon feature that was valid and is
 invalid after simplifying (a part now covering another, say) is counted in the run's messages
 under `changed.invalid-geometry`, with the kinds of problem as Check Geometry names them; Repair

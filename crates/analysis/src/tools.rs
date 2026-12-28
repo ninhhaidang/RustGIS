@@ -7539,9 +7539,9 @@ const APART_WORK: usize = 1 << 28;
 /// none changes: a vertex put back in one can call for one in a neighbour. Each polygon feature's
 /// output is then its own input vertices that are kept, so a border two features share has the
 /// same coordinates on both. Holds each polygon feature's vertices in the analysis plane (about 25
-/// bytes a vertex), one entry per distinct place while shared ones are found (about 40 bytes), and
-/// two indices (16 bytes) for each two features whose boxes touch. A run that can't be stopped is
-/// refused past [`APART_WORK`].
+/// bytes a vertex, and at most about 8 more for each ring's index), one entry per distinct place
+/// while shared ones are found (about 40 bytes), and two indices (16 bytes) for each two features
+/// whose boxes touch. A run that can't be stopped is refused past [`APART_WORK`].
 fn keep_features_apart(ds: &Dataset, rows: &[usize], made: &mut [Option<SimplifiedRow>]) -> Result<Apart, String> {
     use crate::apart::{Budget, Halt, Shape, keep_apart, keep_shared, touch};
     let cap = crate::parallel::work_cap(APART_WORK, 1);
