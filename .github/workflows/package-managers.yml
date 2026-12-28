@@ -1,7 +1,8 @@
 # Publishes each release to the package managers once the Release workflow has attached its
 # files: a Homebrew tap, the AUR, Fedora COPR and winget. Every channel is its own job, skips
 # itself when its secret is missing and never fails the others. Pre-releases are not published.
-# Run it by hand with a tag to republish a release. See packaging/README.md.
+# Run it by hand with a tag to republish a release, to every channel or to one. See
+# packaging/README.md.
 #
 # Repository secrets:
 #   HOMEBREW_TAP_DEPLOY_KEY - private half of an SSH deploy key with write access to
@@ -22,6 +23,12 @@ on:
         description: Release tag to publish (defaults to the latest release)
         required: false
         type: string
+      channel:
+        description: Package manager to publish to
+        required: false
+        default: all
+        type: choice
+        options: [all, homebrew, aur, copr, winget]
 
 permissions:
   contents: read
@@ -74,7 +81,9 @@ jobs:
   homebrew:
     name: Homebrew tap
     needs: release
-    if: needs.release.outputs.publish == 'true'
+    if: >-
+      needs.release.outputs.publish == 'true' &&
+      contains(fromJSON('["all", "homebrew"]'), inputs.channel || 'all')
     runs-on: ubuntu-latest
     continue-on-error: true
     concurrency:
@@ -113,7 +122,9 @@ jobs:
   aur:
     name: AUR
     needs: release
-    if: needs.release.outputs.publish == 'true'
+    if: >-
+      needs.release.outputs.publish == 'true' &&
+      contains(fromJSON('["all", "aur"]'), inputs.channel || 'all')
     runs-on: ubuntu-latest
     continue-on-error: true
     concurrency:
@@ -156,9 +167,12 @@ jobs:
   copr:
     name: Fedora COPR
     needs: release
-    if: needs.release.outputs.publish == 'true'
+    if: >-
+      needs.release.outputs.publish == 'true' &&
+      contains(fromJSON('["all", "copr"]'), inputs.channel || 'all')
     runs-on: ubuntu-latest
-    continue-on-error: true
+    # Waits for the build and fails with it: a failed build otherwise goes unnoticed.
+    timeout-minutes: 90
     concurrency:
       group: copr
       cancel-in-progress: false
@@ -170,7 +184,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build the source RPM and submit it to giswqs/rustgis
+      - name: Build the source RPM, submit it to giswqs/rustgis and wait for the build
         if: env.COPR_CONFIG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -200,12 +214,14 @@ jobs:
           (cd "$src" && sha256sum --check --ignore-missing SHA256SUMS)
           srpm="$(rpmbuild -bs "$src/rustgis.spec" --define "_topdir $HOME/rpmbuild" | sed -n 's/^Wrote: //p')"
           [ -n "$srpm" ] || { echo "::error::rpmbuild wrote no source RPM"; exit 1; }
-          copr-cli build --nowait giswqs/rustgis "$srpm"
+          copr-cli build giswqs/rustgis "$srpm"
 
   winget:
     name: winget
     needs: release
-    if: needs.release.outputs.publish == 'true'
+    if: >-
+      needs.release.outputs.publish == 'true' &&
+      contains(fromJSON('["all", "winget"]'), inputs.channel || 'all')
     runs-on: ubuntu-latest
     continue-on-error: true
     concurrency:
