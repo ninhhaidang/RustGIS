@@ -516,6 +516,55 @@ impl LegendRow<'_> {
         self.label(size, look).map_or(0.0, |(_, pt, _)| (line_pitch_mm(f64::from(pt)) * PT_PER_MM) as f32)
     }
 
+    /// The text a legend writes under its title or label (#5196).
+    fn paragraph(&self) -> Option<&str> {
+        match self {
+            LegendRow::Class(_, _, own) => own.detail.filter(|d| d.has_text()).map(|d| d.text.trim()),
+            _ => None,
+        }
+    }
+
+    /// The size in points and the face of the text under its title or label; `None` without one.
+    fn paragraph_face(&self, size: f32, look: Look) -> Option<(f32, text::Face)> {
+        let level = look.styles.label;
+        self.paragraph()?;
+        Some((LEGEND_LABEL_PT * size * level.factor() * details::TEXT_PART, level_face(level, look.face, false)))
+    }
+
+    /// The distances, in points, from the last line of its title or label to the first of the text
+    /// under it, and between two of the text's.
+    fn paragraph_pitches(&self, size: f32, look: Look) -> (f32, f32) {
+        let pitch = self.broken_lines_pitch(size, look);
+        let next = pitch * details::TEXT_PART;
+        ((pitch + next) / 2.0, next)
+    }
+
+    /// The lines of the text under its title or label: broken to the legend's wrap width as its label
+    /// is ([`LegendRow::broken_lines`]), or at the text's own line breaks alone without one. One line
+    /// past [`MAX_TEXT_LINES`] when the text goes on.
+    fn paragraph_lines(&self, size: f32, look: Look) -> Vec<String> {
+        let (Some(shown), Some((pt, face))) = (self.paragraph(), self.paragraph_face(size, look)) else { return Vec::new() };
+        let Some(width) = look.wrap else {
+            return drawn_pieces(shown.lines()).take(MAX_TEXT_LINES + 1).map(str::to_string).collect();
+        };
+        let width = (width + COLORBAR_TITLE_SLACK_MM) * PT_PER_MM;
+        let lines = crate::report::wrap_lines(shown, width, |t| measure_all(t, pt, face), MAX_TEXT_LINES);
+        drawn_pieces(lines.iter().map(String::as_str)).take(MAX_TEXT_LINES + 1).map(str::to_string).collect()
+    }
+
+    /// Whether the wrap width broke the text under its title or label into its `lines`, beyond the
+    /// text's own line breaks.
+    fn breaks_paragraph(&self, lines: &[String], look: Look) -> bool {
+        let own = |t: &str| drawn_pieces(t.lines()).take(MAX_TEXT_LINES + 1).count();
+        look.wrap.is_some() && self.paragraph().is_some_and(|t| lines.len() > own(t))
+    }
+
+    /// How wide the widest of the drawn `lines` of the text under its title or label is, in points.
+    fn paragraph_width(&self, lines: &[String], size: f32, look: Look) -> f32 {
+        let Some((pt, face)) = self.paragraph_face(size, look) else { return 0.0 };
+        lines.iter().take(MAX_TEXT_LINES).map(|line| text::measure_in(line, pt, face)).fold(0.0, f32::max)
+    }
+
     /// How wide its name or label is in a legend `size` times the default drawn as `look`, on one
     /// line, in points; 0 for a picture, which has none.
     pub(super) fn text_width(&self, size: f32, look: Look) -> f32 {
@@ -621,6 +670,8 @@ pub(super) struct RowSizes {
     /// The lines each row's name or label is broken into ([`LegendRow::broken_lines`]); none for
     /// one drawn as it is.
     lines: Vec<Vec<String>>,
+    /// The lines of the text under each row's title or label (#5196); none for one without.
+    paragraphs: Vec<Vec<String>>,
     /// How much of each row's height lies under the room its first line takes.
     below: Vec<f32>,
 }
@@ -634,6 +685,13 @@ impl RowSizes {
         let mut heights: Vec<f32> = rows.iter().zip(sides).map(|(row, &side)| row.height_beside(side, size, look)).collect();
         let (lines, pitches): (Vec<Vec<String>>, Vec<f32>) = rows.iter().map(|row| row.broken_lines(size, look)).unzip();
         let mut below: Vec<f32> = lines.iter().zip(pitches).map(|(lines, pitch)| lines.len().saturating_sub(1) as f32 * pitch).collect();
+        let paragraphs: Vec<Vec<String>> = rows.iter().map(|row| row.paragraph_lines(size, look)).collect();
+        for ((row, lines), below) in rows.iter().zip(&paragraphs).zip(&mut below) {
+            if !lines.is_empty() {
+                let (first, pitch) = row.paragraph_pitches(size, look);
+                *below += first + (lines.len().min(MAX_TEXT_LINES) - 1) as f32 * pitch;
+            }
+        }
         // In one row, every entry is as tall as the tallest, so their first lines share one line;
         // a block of nested sizes keeps its own height. So do the names over them.
         if matches!(rows.first(), Some(LegendRow::OneRow)) {
@@ -654,13 +712,13 @@ impl RowSizes {
         }
         let texts = rows
             .iter()
-            .zip(&lines)
-            .map(|(row, lines)| match row {
+            .zip(lines.iter().zip(&paragraphs))
+            .map(|(row, (lines, paragraph))| match row {
                 LegendRow::Picture(p, _) => (LEGEND_INDENT + picture_size(p).0) * size,
-                _ => row.lines_width(lines, size, look),
+                _ => row.lines_width(lines, size, look).max(row.paragraph_width(paragraph, size, look)),
             })
             .collect();
-        RowSizes { size, patch, flush, heights, texts, lines, below }
+        RowSizes { size, patch, flush, heights, texts, lines, paragraphs, below }
     }
 
     /// These measures as a box `room` points wide draws the rows: a legend picture wider than it,
@@ -695,6 +753,8 @@ pub(super) struct Measured<'m, 'a> {
     texts: &'m [f32],
     /// The lines each row's name or label is drawn in; none for one drawn as it is.
     pub(super) lines: &'m [Vec<String>],
+    /// The lines of the text under each row's title or label; none for one without.
+    paragraphs: &'m [Vec<String>],
     below: &'m [f32],
     /// How many times the default the rows are measured at ([`legend_size`]).
     size: f32,
@@ -713,6 +773,7 @@ impl<'m, 'a> Measured<'m, 'a> {
             heights: &sizes.heights,
             texts: &sizes.texts,
             lines: &sizes.lines,
+            paragraphs: &sizes.paragraphs,
             below: &sizes.below,
             size: sizes.size,
             patch: sizes.patch,
@@ -730,6 +791,7 @@ impl<'m, 'a> Measured<'m, 'a> {
             heights: cut(self.heights),
             texts: cut(self.texts),
             lines: self.lines.get(range.clone()).unwrap_or_default(),
+            paragraphs: self.paragraphs.get(range.clone()).unwrap_or_default(),
             below: self.below.get(range).unwrap_or_default(),
             size: self.size,
             patch: self.patch,
@@ -1317,13 +1379,56 @@ fn fit_measured(
         LegendFit::AdjustColumnsAndSize => largest_fitting(text_size, |pt| trials.columns_at(n, pt)),
     };
     let fitted = match fit.kept() {
-        LegendFit::AdjustSize | LegendFit::AdjustColumnsAndSize if look.wrap.is_some() && !fitted.fits() => {
+        LegendFit::AdjustSize | LegendFit::AdjustColumnsAndSize if look.wrap.is_some() && !fitted.fits() && !fit_cancelled() => {
             trials.between(n, fit.kept(), text_size).unwrap_or(fitted)
         }
         _ => fitted,
     };
     let sizes = trials.take(fitted.size);
     (fitted, sizes)
+}
+
+/// Whether the layout view or export running this fit has been cancelled.
+fn fit_cancelled() -> bool {
+    crate::cancel::requested() || rustgis_data::progress::check().is_err()
+}
+
+/// How wide `text` is in `face` at `pt` points, measured in chunks of [`text::MAX_LINE_CHARS`] so
+/// a candidate line past a single shaper call's limit isn't under-measured while wrapping.
+fn measure_all(text: &str, pt: f32, face: text::Face) -> f64 {
+    if text.len() <= text::MAX_LINE_CHARS {
+        return f64::from(text::measure_in(text, pt, face));
+    }
+    let mut rest = text;
+    let mut total = 0.0;
+    while !rest.is_empty() {
+        let end = rest.char_indices().nth(text::MAX_LINE_CHARS).map_or(rest.len(), |(i, _)| i);
+        total += f64::from(text::measure_in(&rest[..end], pt, face));
+        rest = &rest[end..];
+    }
+    total
+}
+
+/// How many characters the texts under a legend's classes hold for [`Trials::between`] to skip one
+/// more size at each step: each size breaks them all again, so the work of a fit stays about that of
+/// this many, however long the texts are.
+const BETWEEN_TEXT_CHARS: usize = 10_000;
+
+/// `lines` with each longer than a line draws ([`text::MAX_LINE_CHARS`]) in pieces that are drawn
+/// whole, parted at a space when it has one.
+fn drawn_pieces<'t>(lines: impl Iterator<Item = &'t str>) -> impl Iterator<Item = &'t str> {
+    lines.flat_map(|line| {
+        let mut rest = Some(line);
+        std::iter::from_fn(move || {
+            let line = rest.take()?;
+            let Some((end, _)) = line.char_indices().nth(text::MAX_LINE_CHARS) else { return Some(line) };
+            let (piece, _) = line.split_at(end);
+            let at = piece.rfind(' ').filter(|&at| !piece[..at].trim().is_empty()).unwrap_or(end);
+            let (piece, after) = line.split_at(at);
+            rest = Some(after.trim_start_matches(' ')).filter(|after| !after.is_empty());
+            Some(piece)
+        })
+    })
 }
 
 /// What [`fit_measured`] tries a legend's rows at: the rows, their point symbols' sides, the room
@@ -1368,13 +1473,15 @@ impl Trials<'_, '_> {
     /// more words on a line: when neither `text_size` nor the least size fits (what
     /// [`largest_fitting`] leaves then), the largest of the sizes between them that does, each
     /// tried in turn in `n` columns (or from `n` up under [`LegendFit::AdjustColumnsAndSize`]).
-    /// None are tried when no name is broken at `text_size`, as none is at a smaller one and rows
-    /// as they are only narrow with their text; nor when the rows are too tall at the least size
-    /// in the most columns the fit may use, since a smaller text is never taller (both but for a
-    /// name past the lines a text draws).
+    /// None are tried when no name, nor text under one, is broken at `text_size`, as none is at a
+    /// smaller one and rows as they are only narrow with their text; nor when the rows are too tall
+    /// at the least size in the most columns the fit may use, since a smaller text is never taller
+    /// (both but for a name past the lines a text draws). Fewer are tried the more the texts hold
+    /// ([`BETWEEN_TEXT_CHARS`]), and no more once the drawing is out of date.
     fn between(&mut self, n: usize, fit: LegendFit, text_size: f64) -> Option<Fitted> {
         let start = self.take(legend_size(text_size));
-        let breaks = start.lines.iter().any(|lines| !lines.is_empty());
+        let breaks = start.lines.iter().any(|lines| !lines.is_empty())
+            || self.rows.iter().zip(&start.paragraphs).any(|(row, lines)| row.breaks_paragraph(lines, self.look));
         self.sizes.push(start);
         if !breaks {
             return None;
@@ -1385,8 +1492,13 @@ impl Trials<'_, '_> {
         if self.at(most, least).too_tall {
             return None;
         }
-        let mut step = 1;
+        let held: usize = self.rows.iter().filter_map(LegendRow::paragraph).map(|t| t.chars().count()).sum();
+        let stride = u32::try_from(1 + held / BETWEEN_TEXT_CHARS).unwrap_or(u32::MAX);
+        let mut step = 1_u32;
         loop {
+            if fit_cancelled() {
+                return None;
+            }
             let pt = text_size - LEGEND_FIT_STEP_PT * f64::from(step);
             if pt <= least {
                 return None;
@@ -1403,7 +1515,7 @@ impl Trials<'_, '_> {
             }
             // A size that doesn't fit is not drawn: its measures go, however many are tried.
             self.sizes.clear();
-            step += 1;
+            step = step.saturating_add(stride);
         }
     }
 
@@ -1438,20 +1550,20 @@ impl Trials<'_, '_> {
 /// by a rounding; then it can be a smaller size that fits, never one that doesn't. The list holds
 /// at most 385 sizes, `text_size` being in range, so `try_at` is asked at most 11 times here, where
 /// trying each size in turn would ask up to 385. Each answer is one `try_at` measured, so a size
-/// called fitting fits.
+/// called fitting fits. Stops early when the drawing is cancelled.
 fn largest_fitting(text_size: f64, mut try_at: impl FnMut(f64) -> (Fitted, bool)) -> Fitted {
     let least = *LAYOUT_TEXT_SIZE.start();
     let most_steps = ((*LAYOUT_TEXT_SIZE.end() - least) / LEGEND_FIT_STEP_PT).ceil();
     let first = try_at(text_size);
     let steps = ((text_size - least) / LEGEND_FIT_STEP_PT).ceil().clamp(0.0, most_steps) as usize;
-    if first.1 || steps == 0 {
+    if first.1 || steps == 0 || fit_cancelled() {
         return first.0;
     }
     let (last, last_fits) = try_at(least);
     // The size `low` steps down doesn't fit; `high` steps down, the best so far, does.
     let (mut low, mut high, mut best) = (0, steps, last);
     if last_fits {
-        while high - low > 1 {
+        while high - low > 1 && !fit_cancelled() {
             let middle = low + (high - low) / 2;
             let (f, fits) = try_at((text_size - LEGEND_FIT_STEP_PT * middle as f64).max(least));
             if fits {
@@ -1635,7 +1747,8 @@ pub(super) fn legend_rows_missing<'a>(
 /// under them shows, each as `"<heading>": layer '<name>'` or `"<heading>": class '<label>' of
 /// '<layer>'`.
 ///
-/// Under `details` (#5196), a class's row bears its title in place of its label, and its code.
+/// Under `details` (#5196), a class's row bears its title in place of its label, its code, and its
+/// text under them.
 pub(super) fn legend_rows_headed<'a>(
     map: &'a Map,
     drawn: Option<&[(u32, Vec<LegendEntry>)]>,
@@ -2254,10 +2367,10 @@ pub(super) fn legend_column(
     // Where a class's swatch and its label start: in under its layer's name, or flush without one.
     let (swatch_in, label_in) = class_indents(!opts.names);
     let (swatch_in, label_in) = (swatch_in * size * ppp, label_in * size * ppp);
-    let mut rows = m.rows.iter().zip(m.heights).zip(m.sides).zip(m.lines.iter().zip(m.below)).peekable();
+    let mut rows = m.rows.iter().zip(m.heights).zip(m.sides).zip(m.lines.iter().zip(m.below).zip(m.paragraphs)).peekable();
     // The rows' index as the iterator gives them, so a stop says which row it left first.
     let mut at = 0usize;
-    while let Some((((row, &row_height), &side), (lines, &below))) = rows.next() {
+    while let Some((((row, &row_height), &side), ((lines, &below), paragraph))) = rows.next() {
         at += 1;
         if let LegendRow::Picture(p, _) = row {
             match &**p {
@@ -2399,12 +2512,19 @@ pub(super) fn legend_column(
                             }
                         }
                     }
-                    undrawn.count(given.detail.filter(|d| d.has_text()).map(|_| details::Unwritten::Text));
+                    undrawn.count((paragraph.len() > MAX_TEXT_LINES).then_some(details::Unwritten::Text));
                     undrawn.count(given.eclipsed_label.then_some(details::Unwritten::Label));
                 }
                 let at = (r.x() + sw + label_in, top + own / 2.0);
                 let pt = LEGEND_LABEL_PT * size * label.factor() * 1.33 * ppp;
                 write(pm, &en.label, at, pt, label_ink, level_face(label, opts.face, given.titled()));
+                if let Some((px, face)) = row.paragraph_face(size, opts.look()) {
+                    let (first, next) = row.paragraph_pitches(size, opts.look());
+                    let y = at.1 + pitch * lines.len().saturating_sub(1) as f32 + first * ppp;
+                    for (i, line) in paragraph.iter().take(MAX_TEXT_LINES).enumerate() {
+                        legend_line(pm, line, (at.0, y + next * ppp * i as f32), px * 1.33 * ppp, label_ink, face, text);
+                    }
+                }
             }
             LegendRow::Heat(l, heat) => {
                 // Its labels in the first and last of the rows the bar is tall.

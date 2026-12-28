@@ -163,8 +163,7 @@ pub const MAX_LEGEND_CODE_CHARS: usize = 20;
 pub const MAX_LEGEND_TEXT_CHARS: usize = 1000;
 
 /// What a legend holds for a class (#5196), each empty when not given: a `code` written in its patch,
-/// a `title` drawn in bold in place of its label, and a `text` kept as it is from files that carry
-/// one (not drawn by this version).
+/// a `title` drawn in bold in place of its label, and a `text` written under either.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ClassDetail {
     #[serde(skip_serializing_if = "String::is_empty")]

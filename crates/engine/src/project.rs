@@ -174,6 +174,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-legend-hidden-classes",
     "layout-legend-headings",
     "layout-legend-class-titles",
+    "layout-legend-class-texts",
     "layout-legend-patches",
     "layout-legend-counts",
     "layout-legend-subtitle",
@@ -720,10 +721,6 @@ pub struct Project {
     /// `read_notices` and never saved.
     #[serde(skip)]
     pub(crate) styles_unread: usize,
-    /// Legends a read found with a class's text ([`CLASS_TEXTS_UNDRAWN`]), consumed by
-    /// the session with `read_notices` and never saved.
-    #[serde(skip)]
-    pub(crate) class_texts_undrawn: usize,
     /// Raster layers a read couldn't read, said with the read's notices ([`Project::take_read_notices`])
     /// unless the open takes them first to count them with its own reads; never saved.
     #[serde(skip)]
@@ -1874,7 +1871,6 @@ impl Project {
             removed_shared: Vec::new(),
             read_notices: Vec::new(),
             styles_unread: 0,
-            class_texts_undrawn: 0,
             unread_rasters: Tally::default(),
             halos_unread: Vec::new(),
             turns_dropped: Vec::new(),
@@ -2206,8 +2202,6 @@ impl Project {
         for l in &mut self.layouts {
             let r = l.clamp();
             self.styles_unread = self.styles_unread.saturating_add(r.styles_unread);
-            let class_texts = l.elements.iter().filter(|e| e.kind.legend_has_class_texts()).count();
-            self.class_texts_undrawn = self.class_texts_undrawn.saturating_add(class_texts);
             if r.halos_unread > 0 {
                 self.halos_unread.push((l.name.clone(), r.halos_unread));
             }
@@ -4422,10 +4416,6 @@ pub(crate) fn shared_files_lost<'a>(maps: impl Iterator<Item = &'a mut Map>) -> 
 pub(crate) const STYLES_UNREAD: &str =
     "{n} legend(s) whose title, layer-name or label weight, colour or size couldn't be read were left unset";
 
-/// The loss said for legends a read found with a class's text (#5196), counted.
-pub(crate) const CLASS_TEXTS_UNDRAWN: &str =
-    "{n} legend(s) give classes a text (classDetails), which is kept but not drawn: a legend draws their codes and titles alone";
-
 /// The loss said for layout elements whose halo a read couldn't take in full (#3722): how many,
 /// and in which of `layouts`, each given with its count. `None` when there are none.
 pub(crate) fn halos_unread_notice(layouts: &[(String, usize)]) -> Option<NoticeText> {
@@ -4563,7 +4553,6 @@ impl Durable for Project {
             removed_shared: _,
             read_notices: _,
             styles_unread: _,
-            class_texts_undrawn: _,
             unread_rasters: _,
             halos_unread: _,
             turns_dropped: _,

@@ -96,21 +96,168 @@ fn a_legend_without_details_draws_as_before() {
     }
 }
 
-/// The text a file gives a class beside its title, or alone, isn't drawn, which is said with the
-/// classes counted.
+/// A class's text is written under its title or its label, at the same left edge and nine tenths of
+/// the size, and the rows below move down by its lines; a class without one keeps its row.
 #[test]
-fn a_text_is_not_drawn_and_said() {
+fn a_text_is_under_its_title_or_label_and_moves_the_rows_below() {
     let map = classed(GeometryType::Polygon, &[NAVY, SAND, NAVY]);
-    let given = details("shapes", &[("a", ["", "Quartz", "in veins"]), ("b", ["", "", "alone"]), ("c", ["", "Clay", ""])]);
+    let plain = drawn(&map, None, own(opts(false)), (300.0, 200.0, 1), WHITE).1.0;
+    let given = details("shapes", &[("a", ["", "Quartz", "in veins\nand sills"]), ("b", ["", "", "alone"])]);
     let (_, (lines, said)) = drawn(&map, Some(&given), own(opts(false)), (300.0, 200.0, 1), WHITE);
-    assert_eq!(lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["Quartz", "b", "Clay"]);
-    let want = "the text of 2 class(es) isn't drawn".to_string();
+    assert_eq!(said, []);
+    assert_eq!(lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["Quartz", "in veins", "and sills", "b", "alone", "c"]);
+    let [title, one, two, label, alone, last] = lines.as_slice() else { panic!("{lines:?}") };
+    assert_eq!((title.1, title.2, title.3), (plain[0].1, plain[0].2, plain[0].3), "the first row starts where it did");
+    for text in [one, two, alone] {
+        assert!(text.1 == title.1 && (text.3 - title.3 * 0.9).abs() < 1e-3, "{text:?}");
+    }
+    let (first, next) = (one.2 - title.2, two.2 - one.2);
+    assert!(first > next && next > one.3 * 0.9, "{first} {next}");
+    assert!((alone.2 - label.2 - first).abs() < 0.01);
+    let row = plain[1].2 - plain[0].2;
+    for (above, below, more) in [(title, label, first + next), (label, last, first)] {
+        assert!((below.2 - above.2 - row - more).abs() < 0.01, "{above:?} {below:?}");
+    }
+}
+
+/// A text is broken to the legend's wrap width, whole words to a line; one longer than a text draws
+/// is cut there, and said.
+#[test]
+fn a_text_is_broken_to_the_wrap_width_and_cut_past_200_lines() {
+    let map = classed(GeometryType::Polygon, &[NAVY, SAND]);
+    let shown = "Sand, silt and gravel of the present rivers and their terraces";
+    let given = details("shapes", &[("a", ["", "Alluvium", shown])]);
+    let o = || LegendOptions { wrap: Some(30.0), ..own(opts(false)) };
+    let (_, (lines, said)) = drawn(&map, Some(&given), o(), (300.0, 300.0, 1), WHITE);
+    let text: Vec<&str> = lines[1..lines.len() - 1].iter().map(|l| l.0.as_str()).collect();
+    assert!(text.len() > 2 && text.join(" ") == shown, "{text:?}");
+    assert_eq!((lines.last().unwrap().0.as_str(), said), ("b", vec![]));
+    // The column is as wide as the lines, not the whole text.
+    let width = |o: LegendOptions| {
+        let (rows, ..) = legend_rows_headed(&map, None, &o, (&[], Some(&given)));
+        let sizes = RowSizes::of(&rows, &symbol_sides(&rows, 1e6), 1.0, o.look());
+        widest(Measured::new(&rows, &symbol_sides(&rows, 1e6), &sizes))
+    };
+    assert!(width(o()) < width(own(opts(false))) / 2.0);
+    let long = vec!["x"; 201].join("\n");
+    let given = details("shapes", &[("a", ["", "T", &long])]);
+    let (_, (lines, said)) = drawn(&map, Some(&given), own(opts(false)), (300.0, 3000.0, 1), WHITE);
+    assert_eq!(lines.iter().filter(|l| l.0 == "x").count(), 200);
+    let want = "the text of 1 class(es) is cut at its 200th line: a wider wrapWidth or fewer line breaks of its own shorten it".to_string();
     assert_eq!(said, [(Some(LossCode::DroppedLegendDetail), want)]);
+    // The line past the last is given no room, up or across.
+    let sizes = |text: &str| {
+        let given = details("shapes", &[("a", ["", "T", text])]);
+        let o = own(opts(false));
+        let (rows, ..) = legend_rows_headed(&map, None, &o, (&[], Some(&given)));
+        let sides = symbol_sides(&rows, 1e6);
+        let sizes = RowSizes::of(&rows, &sides, 1.0, o.look());
+        let m = Measured::new(&rows, &sides, &sizes);
+        (m.heights.to_vec(), widest(m))
+    };
+    let drawn = vec!["x"; 200].join("\n");
+    assert_eq!(sizes(&format!("{drawn}\nwide wide wide wide wide wide")), sizes(&drawn));
+}
+
+/// A text broken at the wrap width can be narrower at a middle size than at the least: a fit finds
+/// that size, as it does for a broken name.
+#[test]
+fn a_fit_finds_a_middle_size_for_a_broken_text() {
+    let map = classed(GeometryType::Polygon, &[NAVY]);
+    let given = details("shapes", &[("a", ["", "", "CCCC CCCC"])]);
+    let o = |mm: f64, pt: f64| LegendOptions { wrap: Some(mm), size: legend_size(pt), text_size: pt, ..own(opts(false)) };
+    let at = |mm: f64, pt: f64| {
+        let o = o(mm, pt);
+        let (rows, ..) = legend_rows_headed(&map, None, &o, (&[], Some(&given)));
+        let sides = symbol_sides(&rows, 1e6);
+        widest(Measured::new(&rows, &sides, &RowSizes::of(&rows, &sides, legend_size(pt), o.look())))
+    };
+    let (mm, pt) = (50..300)
+        .flat_map(|tenth| (1..20).map(move |step| (f64::from(tenth) / 10.0, 4.0 + 0.25 * f64::from(step))))
+        .find(|&(mm, pt)| at(mm, pt) < at(mm, 4.0) - 1.0 && at(mm, pt) < at(mm, 9.0) - 1.0)
+        .expect("a width that breaks the text at a middle size and not at the least");
+    let o = o(mm, 9.0);
+    let (rows, ..) = legend_rows_headed(&map, None, &o, (&[], Some(&given)));
+    let room = (at(mm, pt) + 0.5, 600.0);
+    let fitted = fit_legend_patched(&rows, o.look(), (1, LegendFit::AdjustSize), room, (1e6, 9.0));
+    assert!(fitted.fits() && fitted.text_size >= pt, "{mm} mm, {pt} pt: {fitted:?}");
+}
+
+/// A text's line longer than a line draws goes on in the next, parted at a space when it has one, with
+/// a wrap width or without: none of it is lost, and wrapping still measures past 500 characters.
+#[test]
+fn a_line_past_500_characters_is_drawn_whole() {
+    let map = classed(GeometryType::Polygon, &[NAVY]);
+    let (word, spaced) = (format!("{}Z", "a".repeat(500)), format!("{} {}Z", "a".repeat(300), "b".repeat(300)));
+    for (text, want) in [(&word, vec![500, 1]), (&spaced, vec![300, 301])] {
+        let given = details("shapes", &[("a", ["", "", text])]);
+        for wrap in [None, Some(2000.0)] {
+            let o = LegendOptions { wrap, size: legend_size(4.0), text_size: 4.0, ..own(opts(false)) };
+            let (_, (lines, said)) = drawn(&map, Some(&given), o, (300.0, 300.0, 1), WHITE);
+            let got: Vec<usize> = lines[1..].iter().map(|l| l.0.chars().count()).collect();
+            assert_eq!((got, said), (want.clone(), vec![]), "{wrap:?}");
+            assert!(lines.last().unwrap().0.ends_with('Z'));
+        }
+    }
+    // A wide word past the 500th character still wraps to `wrapWidth` instead of being ignored
+    // by a single 500-character shaper call.
+    let narrow_prefix = "i".repeat(500);
+    let wide_tail = "W".repeat(400);
+    let long = format!("{narrow_prefix} {wide_tail}");
+    let given = details("shapes", &[("a", ["", "", &long])]);
+    let base = LegendOptions { size: legend_size(4.0), text_size: 4.0, ..own(opts(false)) };
+    let pt = LEGEND_LABEL_PT * base.size * 0.9;
+    let prefix_w = text::measure_in(&narrow_prefix, pt, base.face);
+    let wrap_mm = (f64::from(prefix_w) / PT_PER_MM).ceil() + 5.0;
+    let o = LegendOptions { wrap: Some(wrap_mm), ..base };
+    let (_, (lines, said)) = drawn(&map, Some(&given), o, (600.0, 300.0, 1), WHITE);
+    assert_eq!(said, []);
+    let para: Vec<&str> = lines[1..].iter().map(|l| l.0.as_str()).collect();
+    let limit = (wrap_mm + COLORBAR_TITLE_SLACK_MM) * PT_PER_MM;
+    assert!(f64::from(prefix_w) < limit, "prefix should fit inside wrapWidth: {prefix_w} vs {limit}");
+    assert!(para.len() > 2, "wide tail past 500 chars must wrap: {para:?}");
+    for line in &para {
+        let w = f64::from(text::measure_in(line, pt, o.face));
+        assert!(w <= limit + 1e-3, "wrapped line exceeds wrapWidth ({w} > {limit}): len={}", line.len());
+    }
+}
+
+/// A fit that finds no size tries fewer the more its texts hold, so its work doesn't grow with them.
+#[test]
+fn a_fit_tries_fewer_sizes_for_much_text() {
+    let long = "Sand gravel ".repeat(83);
+    let measures = |classes: u8| {
+        let map = classed(GeometryType::Polygon, &vec![NAVY; usize::from(classes)]);
+        let names: Vec<String> = (0..classes).map(|i| char::from(b'a' + i).to_string()).collect();
+        let all: Vec<_> = names.iter().map(|n| (n.as_str(), ["", "", long.as_str()])).collect();
+        let given = details("shapes", &all);
+        let o = LegendOptions { wrap: Some(60.0), size: legend_size(72.0), text_size: 72.0, ..own(opts(false)) };
+        let (rows, ..) = legend_rows_headed(&map, None, &o, (&[], Some(&given)));
+        TEXT_MEASURES.with(|n| n.set(0));
+        let fitted = fit_legend_patched(&rows, o.look(), (1, LegendFit::AdjustSize), (1.0, 1e9), (1e6, 72.0));
+        assert!(!fitted.fits());
+        TEXT_MEASURES.with(std::cell::Cell::get)
+    };
+    let (few, many) = (measures(9), measures(26));
+    assert!(few > 0 && many < few * 2, "{few} {many}");
+}
+
+/// A row whose text the box has no height for is left out whole; a text in a legend in one row keeps
+/// its entries' first lines level.
+#[test]
+fn a_text_stays_whole_with_its_row() {
+    let map = classed(GeometryType::Polygon, &[NAVY, SAND]);
+    let given = details("shapes", &[("b", ["", "", "one\ntwo\nthree\nfour"])]);
+    let names = |h: f32, o: LegendOptions| drawn(&map, Some(&given), o, (300.0, h, 1), WHITE).1.0;
+    assert_eq!(names(50.0, own(opts(false))).iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["a"]);
+    assert_eq!(names(200.0, own(opts(false))).len(), 6);
+    let level = names(200.0, LegendOptions { one_row: true, ..own(opts(false)) });
+    assert!(level.len() == 6 && (level[0].2 - level[1].2).abs() < 0.01, "{level:?}");
 }
 
 /// When a file gives a class both a title and a `classLabels` text, the title is drawn and the
 /// skipped `classLabels` text is said with the classes counted; a class with only a text
-/// still draws its `classLabels` text.
+/// draws its `classLabels` text over it.
 #[test]
 fn a_class_with_both_a_title_and_a_class_label_draws_the_title_and_says_so() {
     let map = classed(GeometryType::Polygon, &[NAVY, SAND]);
@@ -119,9 +266,8 @@ fn a_class_with_both_a_title_and_a_class_label_draws_the_title_and_says_so() {
     labels.by_layer.insert("shapes".into(), [("a".into(), "Label A".into()), ("b".into(), "Label B".into())].into());
     let o = LegendOptions { class_labels: &labels, ..own(opts(false)) };
     let (_, (lines, said)) = drawn(&map, Some(&given), o, (300.0, 200.0, 1), WHITE);
-    assert_eq!(lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["Quartz", "Label B"]);
-    let want = "the text of 1 class(es) isn't drawn; the classLabels text of 1 class(es) isn't drawn, as each has a title in classDetails"
-        .to_string();
+    assert_eq!(lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["Quartz", "Label B", "Sand"]);
+    let want = "the classLabels text of 1 class(es) isn't drawn, as each has a title in classDetails".to_string();
     assert_eq!(said, [(Some(LossCode::DroppedLegendDetail), want)]);
 }
 

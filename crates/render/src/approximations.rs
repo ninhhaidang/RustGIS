@@ -833,14 +833,17 @@ pub(crate) fn legend_swatch_left_out(name: &str) {
     );
 }
 
-/// A legend left out what it gives some classes (#5196), each how many: the text a file gave them,
-/// the code of a row with no box to write it in, a code its patch has no room for, the details of
-/// sizes drawn one inside another, and the `classLabels` text of those that also have a title.
+/// A legend left out what it gives some classes (#5196), each how many: the end of a text
+/// longer than a text draws, the code of a row with no box to write it in, a code its patch has no
+/// room for, the details of sizes drawn one inside another, and the `classLabels` text of those that
+/// also have a title.
 pub(crate) fn legend_details_left_out([texts, no_box, cramped, nested, labels]: [usize; 5]) {
     let legend = ELEMENT.with_borrow(Clone::clone).map_or_else(String::new, |e| format!("{e}: "));
     let mut left = Vec::new();
     if texts > 0 {
-        left.push(format!("the text of {texts} class(es) isn't drawn"));
+        left.push(format!(
+            "the text of {texts} class(es) is cut at its 200th line: a wider wrapWidth or fewer line breaks of its own shorten it"
+        ));
     }
     if no_box > 0 {
         left.push(format!("the code of {no_box} class(es) isn't drawn, as a line or point row has no box to write it in"));

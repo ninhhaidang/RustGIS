@@ -1099,6 +1099,8 @@ pub(in crate::cmd::layout) struct GivenDetail {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
 
 /// How a key that gives something to a legend's classes by name is refused.
@@ -1120,7 +1122,7 @@ const CLASS_LABELS: ByClass = ByClass {
 
 const CLASS_DETAILS: ByClass = ByClass {
     key: "classDetails",
-    shape: r#"classDetails is an object of layer names and their classes' details: {"<layer>": {"<class label>": {"code"?: "<text>", "title"?: "<text>"} | null} | null}"#,
+    shape: r#"classDetails is an object of layer names and their classes' details: {"<layer>": {"<class label>": {"code"?: "<text>", "title"?: "<text>", "text"?: "<text>"} | null} | null}"#,
     too_many: "a legend can give details to at most",
     no_classes: "has no classes to give details",
 };
@@ -1150,8 +1152,8 @@ pub(in crate::cmd::layout) fn legend_class_labels(
     )
 }
 
-/// A legend's `classDetails` from `p` (#5196), as [`given_by_class`] reads them: a class's code
-/// and title, each within its limit; a blank or `null` one clears that one alone, while `{}` or
+/// A legend's `classDetails` from `p` (#5196), as [`given_by_class`] reads them: a class's code,
+/// title and text, each within its limit; a blank or `null` one clears that one alone, while `{}` or
 /// `null` takes off all the class holds; another key is an error.
 pub(in crate::cmd::layout) fn legend_class_details(
     input: &impl crate::cmd::InputSource,
@@ -1173,7 +1175,8 @@ pub(in crate::cmd::layout) fn legend_class_details(
                 let (part, most) = match key.as_str() {
                     "code" => (&mut detail.code, MAX_LEGEND_CODE_CHARS),
                     "title" => (&mut detail.title, MAX_LEGEND_LABEL_CHARS),
-                    _ => return Err(format!("a class's details are its code and title: a legend draws no '{key}' for one")),
+                    "text" => (&mut detail.text, MAX_LEGEND_TEXT_CHARS),
+                    _ => return Err(format!("a class's details are its code, title and text: a legend draws no '{key}' for one")),
                 };
                 *part = Some(match text {
                     Value::Null => String::new(),
@@ -1188,7 +1191,7 @@ pub(in crate::cmd::layout) fn legend_class_details(
             }
             Ok(Some(detail))
         },
-        |detail| [&detail.code, &detail.title].into_iter().flatten().any(|t| !t.is_empty()),
+        |detail| [&detail.code, &detail.title, &detail.text].into_iter().flatten().any(|t| !t.is_empty()),
     )
 }
 
@@ -1548,9 +1551,8 @@ pub(in crate::cmd::layout) fn with_class_labels(kept: &ClassLabels, given: Given
 }
 
 /// A legend's class details with those `given` ([`legend_class_details`]) put in ([`put_by_class`]):
-/// a class's code or title in place of its own (a blank or `null` one clears it alone), beside what
-/// the command doesn't name and the text a file gave it, which no command could give again. `null`
-/// or `{}` takes off all the class holds.
+/// a class's code, title or text in place of its own (a blank or `null` one clears it alone), beside
+/// what the command doesn't name. `null` or `{}` takes off all the class holds.
 pub(in crate::cmd::layout) fn with_class_details(kept: &ClassDetails, given: GivenClassDetails) -> Result<ClassDetails, String> {
     let mut out = kept.clone();
     let merged = given
@@ -1565,7 +1567,7 @@ pub(in crate::cmd::layout) fn with_class_details(kept: &ClassDetails, given: Giv
                             let merged = ClassDetail {
                                 code: given.code.unwrap_or(had.code),
                                 title: given.title.unwrap_or(had.title),
-                                text: had.text,
+                                text: given.text.unwrap_or(had.text),
                             };
                             (!merged.is_blank()).then_some(merged)
                         });

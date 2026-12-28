@@ -18,7 +18,7 @@
       "height": 100,
       "elements": [
         {"id": 1, "name": "Map Frame", "x": 5, "y": 5, "w": 90, "h": 90, "kind": {"MapFrame": {"map": "Map", "center": {"x": 0, "y": 0}, "scale": 1000000}}},
-        {"id": 2, "name": "Titled", "x": 100, "y": 5, "w": 95, "h": 90, "kind": {"Legend": {"frame": 1, "title": "Legend", "class_details": {"Geology": {"Qa": {"code": "Qa", "title": "Alluvium"}, "Pg": {"title": "Granite"}}}}}}
+        {"id": 2, "name": "Titled", "x": 100, "y": 5, "w": 95, "h": 90, "kind": {"Legend": {"frame": 1, "title": "Legend", "class_details": {"Geology": {"Qa": {"code": "Qa", "title": "Alluvium", "text": "Sand and gravel"}, "Pg": {"title": "Granite"}}}}}}
       ]
     }
   ]

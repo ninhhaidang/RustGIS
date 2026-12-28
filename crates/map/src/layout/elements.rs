@@ -944,11 +944,6 @@ impl ElementKind {
         matches!(self, ElementKind::Legend { class_details, .. } if class_details.any(|d| !d.is_blank()))
     }
 
-    /// Whether this is a legend that gives a class a text (#5196).
-    pub fn legend_has_class_texts(&self) -> bool {
-        matches!(self, ElementKind::Legend { class_details, .. } if class_details.any(ClassDetail::has_text))
-    }
-
     /// Whether this is a legend that gives a layer or class a patch of its own (#3735).
     pub fn legend_has_patches(&self) -> bool {
         let ElementKind::Legend { patches, .. } = self else { return false };

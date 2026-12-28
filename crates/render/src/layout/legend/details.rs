@@ -1,10 +1,10 @@
-//! What a legend writes for a class (#5196): a code in its patch, a title in place of its label.
+//! What a legend writes for a class (#5196): a code in its patch, a title in place of its label,
+//! and a text under either.
 
 use super::*;
 use rustgis_map::layout::ClassDetail;
 
-/// What a legend gives a class's row of its own: a patch (#3735), and its code and title, with the
-/// text a file may have given it.
+/// What a legend gives a class's row of its own: a patch (#3735), and its code, title and text.
 #[derive(Clone, Copy, Default)]
 pub(in crate::layout) struct Own<'a> {
     pub(in crate::layout) patch: Option<LegendPatch>,
@@ -23,7 +23,7 @@ impl Own<'_> {
 /// What of a class's details wasn't drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Unwritten {
-    /// Its text, which a file gave it.
+    /// The end of its text, past the lines a text draws.
     Text,
     /// Its code: a line or point row, which has no box to write it in.
     NoBox,
@@ -66,6 +66,9 @@ fn code_room(area: Rect, shape: rustgis_map::layout::LegendPatchShape, edge: f32
     };
     (((area.left() + area.right()) / 2.0, (area.top() + area.bottom()) / 2.0), (room(area.width()), room(area.height())))
 }
+
+/// How tall the text under a class's title is, against the legend's labels.
+pub(super) const TEXT_PART: f32 = 0.9;
 
 /// The smallest a code is written, against the legend's labels: past it, it is left out and said.
 const LEAST_CODE: f32 = 0.5;
