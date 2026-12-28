@@ -227,6 +227,31 @@ fn reply(rx: &Receiver<Option<String>>) -> Value {
     serde_json::from_str(&rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()).unwrap()
 }
 
+/// #4735: a control point fit asked over MCP is made by the read worker (so a long spline fit doesn't hold the window) and its
+/// reply is the answer the command gives in the session.
+#[test]
+fn a_control_point_fit_over_mcp_waits_for_the_worker_and_replies_with_the_fit() {
+    let mut s = Session::new(Project::default());
+    let relay = Relay::start(0).unwrap();
+    let grant = relay.grant(true).unwrap();
+    let points = json!([[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]);
+    let params = json!({"points": points, "transform": "affine"});
+    let here = s.run("raster.gcpFit", &params).unwrap();
+    let (_, rx) = queue(&relay, &grant, command(1, "raster.gcpFit", params));
+    assert_eq!(relay.poll(&mut s), 0, "must not count inline");
+    assert!(rx.try_recv().is_err(), "no reply before the worker completes");
+    let done = worker(relay.take_archive_read().unwrap());
+    finish(&relay, &mut s, done);
+    let answer = reply(&rx);
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    let fit: Value = serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"));
+    assert_eq!(fit["transform"], here["transform"], "{text}");
+    assert_eq!(fit["rmse"], here["rmse"], "{text}");
+    relay.stop();
+    drop(grant);
+}
+
 #[test]
 fn scoped_archive_reply_reports_only_changes_made_when_it_lands() {
     let (_root, mut s, _, replacement) = fixture();

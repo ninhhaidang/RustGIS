@@ -2041,6 +2041,38 @@ mod tests {
         }
     }
 
+    /// A control point fit asks for nothing and reads no layer, and still waits for its read, made off the window's thread
+    /// (#4735): the call after it in the same reply is answered once the read has landed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_control_point_fit_waits_for_its_read() {
+        let mut s = identify_session();
+        let mut a = Agent::new(test_cfg(), &s);
+        assert!(matches!(a.ask("fit the points", &s), Step::Send(_)));
+        let tool = |id: &str, name: &str, args: serde_json::Value| json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+        let points = json!([[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]);
+        let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+            tool("fit","run_command",json!({"command":"raster.gcpFit","params":{"points":points,"transform":"affine"}})),
+            tool("suffix","list_layers",json!({}))
+        ]}}]});
+        let step =
+            a.receive(a.generation(), Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] }), &mut s);
+        assert_eq!(step, Step::Read, "the fit is made on a thread, not where the reply is read");
+        assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Tool { .. })), "nothing is answered before the read lands");
+        let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+        assert!(matches!(a.finish_read(a.generation(), read, &mut s), Step::Send(_)));
+        let answers: Vec<_> = a
+            .transcript
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool { result, error, .. } => Some((result, *error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers.len(), 2);
+        assert!(!answers[0].1 && answers[0].0.contains("rmse"), "{:?}", answers[0]);
+    }
+
     /// `raster.scaled` reads the whole raster again (#3954): the call waits for that read, made off
     /// the window's thread.
     #[cfg(not(target_arch = "wasm32"))]

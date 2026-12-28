@@ -4580,6 +4580,28 @@ fn adding_tiles_after_a_map_rename_is_refused_only_with_a_mask() {
     }
 }
 
+/// #4735: a control point fit asked by the Assistant or MCP is admitted as a read made on a thread (a view with no effects, so nothing
+/// is asked): it lands the answer the command gives in the session, with no Undo step, and a Cancel stops it before anything lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_control_point_fit_lands_the_session_answer() {
+    use rustgis_analysis::control::Control;
+    let mut s = super::world();
+    let p = json!({"compare": true, "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]});
+    let here = s.run("raster.gcpFit", &p).unwrap();
+    let call = Call::command("raster.gcpFit", p);
+    let (scope, _) = assistant(4735);
+    assert!(matches!(s.review(&scope, &call), Outcome::Allowed), "a fit asks for nothing");
+    let depth = s.undo_depth();
+    let read = s.start_scoped_archive_read(scope.clone(), &call, None).unwrap().run(&Control::new()).unwrap();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(there, here, "made ahead or here, the same answer");
+    assert_eq!(s.undo_depth(), depth, "a fit is a measurement: no Undo step");
+    let cancelled = Control::new();
+    cancelled.cancel();
+    assert!(s.start_scoped_archive_read(scope, &call, None).unwrap().run(&cancelled).is_err());
+}
+
 /// A declaration can opt an additional command into scoped preparation only deliberately.
 #[test]
 fn scoped_background_read_declarations_have_the_reviewed_ids() {
@@ -4615,6 +4637,7 @@ fn scoped_background_read_declarations_have_the_reviewed_ids() {
             "layer.sizeBy",
             "map.reloadTiles",
             "map.repairTiles",
+            "raster.gcpFit",
             "raster.imageGrid",
             "raster.scaled",
             "raster.spectral",
@@ -4654,6 +4677,7 @@ fn scoped_background_read_keeps_each_callers_routing_rules() {
         ("info.fileLayers", json!({"path": "map.lpk"}), (true, true), (false, false)),
         ("style.apply", json!({"layer": "Countries", "name": "Area labels"}), (true, true), (false, false)),
         ("analysis.route", json!({}), (true, true), (false, true)),
+        ("raster.gcpFit", json!({"points": [[0, 0, 10.0, 45.0], [1, 0, 11.0, 45.0], [0, 1, 10.0, 44.0]]}), (true, true), (false, true)),
     ];
     for (id, params, native, browser) in cases {
         for (target_is_native, expected) in [(true, native), (false, browser)] {
