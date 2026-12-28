@@ -1440,6 +1440,20 @@ impl Dataset {
         rule: RingSideRule,
         target_omit: Option<&raster::Transformer>,
         buf: &mut Vec<Coord>,
+        pace: impl FnMut(usize) -> bool,
+    ) -> RingSideScan {
+        let geometries = rows.into_iter().map(|i| self.features.geometry(i));
+        self.ring_side_scan_of(geometries, rule, target_omit, buf, pace)
+    }
+
+    /// [`Dataset::ring_side_scan_as`] over each feature's geometry, held as this dataset holds its
+    /// own: its rows' or those of features not put in it.
+    fn ring_side_scan_of<'a>(
+        &self,
+        geometries: impl Iterator<Item = Option<&'a Geometry>>,
+        rule: RingSideRule,
+        target_omit: Option<&raster::Transformer>,
+        buf: &mut Vec<Coord>,
         mut pace: impl FnMut(usize) -> bool,
     ) -> RingSideScan {
         let mut scan = RingSideScan::default();
@@ -1449,12 +1463,12 @@ impl Dataset {
         // Resolved lazily on the first non-empty ring so layers or selections with no rings never
         // fail on an unconvertible coordinate system.
         let mut from: Option<Option<raster::Transformer>> = None;
-        for i in rows {
+        for geometry in geometries {
             if pace(RING_SIDE_FEATURE_OVERHEAD) {
                 scan.stop = Some(RingSideStop::Cancelled);
                 return scan;
             }
-            let Some(Geometry::Polygon(polygons)) = self.features.geometry(i) else { continue };
+            let Some(Geometry::Polygon(polygons)) = geometry else { continue };
             let (mut changing, mut unchecked, mut omitted) = (0usize, 0usize, false);
             // Once one ring of a feature makes its whole feature omitted, its other rings needn't
             // be read.
@@ -2425,6 +2439,104 @@ fn ring_side_stop(scan: &mut RingSideScan, rule: RingSideRule, changing: usize, 
     scan.stop = Some(why);
 }
 
+/// The rings an export written a chunk at a time changes the side of, counted as the chunks pass,
+/// as [`export_notes`] counts them for a layer held whole.
+pub(crate) struct RingSideCount {
+    /// The layer's name and system, with no rows: what the chunks' geometries are read as.
+    chunk: Dataset,
+    rule: RingSideRule,
+    target_omit: Option<raster::Transformer>,
+    buf: Vec<Coord>,
+    changing: usize,
+    unchecked: usize,
+    cut_short: bool,
+}
+
+impl RingSideCount {
+    /// `None` when `layer`'s source doesn't say which side its polygons lie on, or has no poles.
+    pub(crate) fn new(layer: &Dataset, held: raster::Crs, crs: raster::Crs) -> Option<Self> {
+        let mut chunk = Dataset::new(layer.name.clone(), layer.geometry_type, layer.fields.clone());
+        chunk.crs = layer.crs;
+        chunk.held_in = held;
+        chunk.polygon_on_left = layer.polygon_on_left;
+        // Reprojecting leaves out the geometry of a feature with a place `crs` can't hold.
+        let same = crs == held;
+        let target_omit = (!same && crs != raster::Crs::LonLat).then(|| crs.transformer().ok().map(raster::Transformer::unnoted)).flatten();
+        let rule = if same { RingSideRule::PerRing } else { RingSideRule::WholeFeature };
+        chunk.ring_side_scan_applies().then(|| Self {
+            chunk,
+            rule,
+            target_omit,
+            buf: Vec::new(),
+            changing: 0,
+            unchecked: 0,
+            cut_short: false,
+        })
+    }
+
+    /// Forgets what was counted, for a writer that reads the features again.
+    pub(crate) fn reset(&mut self) {
+        (self.changing, self.unchecked, self.cut_short) = (0, 0, false);
+    }
+
+    /// Counts the rings of `features`, held as the source gives them.
+    pub(crate) fn add(&mut self, features: &[Feature]) {
+        let mut pace = |_| progress::check().is_err();
+        let geometries = features.iter().map(|f| f.geometry.as_ref());
+        let scan = self.chunk.ring_side_scan_of(geometries, self.rule, self.target_omit.as_ref(), &mut self.buf, &mut pace);
+        self.changing = self.changing.saturating_add(scan.changing);
+        self.unchecked = self.unchecked.saturating_add(scan.unchecked);
+        self.cut_short |= scan.stop.is_some();
+    }
+
+    pub(crate) fn note(&self, target: &str) -> Option<loss::Note> {
+        let names = [self.chunk.name.as_str()];
+        ring_side_loss_note((self.changing, &names), (self.unchecked, &names), self.cut_short, target).or_else(|| {
+            let what = "any rings going around a pole (not all checked) may";
+            self.cut_short.then(|| loss::Note::plain(ring_side_said(target, &names, what)))
+        })
+    }
+}
+
+fn ring_side_said(target: &str, names: &[&str], what: &str) -> String {
+    format!(
+        "{target}: the source of {} says its polygons lie on the left of their rings, which the file doesn't keep: {what} read back as their smaller side",
+        names.join(", ")
+    )
+}
+
+/// The loss an export says of `rings` rings it changes and `unchecked` it couldn't check, each with
+/// the names of the layers they are in; `None` when there are neither. `cut_short` when the scan
+/// stopped before the last ring, so the counts are the least there are.
+fn ring_side_loss_note(
+    (rings, names): (usize, &[&str]),
+    (unchecked, unchecked_names): (usize, &[&str]),
+    cut_short: bool,
+    target: &str,
+) -> Option<loss::Note> {
+    let text = if rings > 0 {
+        let least = if cut_short || unchecked > 0 { "at least " } else { "" };
+        let apart = if unchecked > 0 {
+            format!(
+                "; {unchecked} ring(s) of {} couldn't be checked: a place of theirs can't be converted to longitude/latitude",
+                unchecked_names.join(", ")
+            )
+        } else {
+            String::new()
+        };
+        format!("{}{apart}", ring_side_said(target, names, &format!("{least}{rings} ring(s) going around a pole will")))
+    } else if unchecked > 0 {
+        let least = if cut_short { "at least " } else { "" };
+        format!(
+            "{target}: the rings of {} couldn't be checked: {least}{unchecked} ring(s) have a place that can't be converted to longitude/latitude, so whether they read back as their smaller side is unknown",
+            unchecked_names.join(", ")
+        )
+    } else {
+        return None;
+    };
+    Some(loss::Note::loss(loss::LossCode::DroppedRingSide, text))
+}
+
 /// What an export in `crs` says of layers whose source says their polygons lie on the left of
 /// their rings ([`Dataset::polygon_on_left`]), which no file RustGIS writes keeps: their rings
 /// that loop around a pole, read back as their smaller side. Empty where that changes no ring
@@ -2487,43 +2599,18 @@ fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str, c
             Some(RingSideStop::Unconverted { held, .. }) => unconverted.push((*ds, held)),
         }
     }
-    let said = |names: &[&str], what: &str| {
-        format!(
-            "{target}: the source of {} says its polygons lie on the left of their rings, which the file doesn't keep: {what} read back as their smaller side",
-            names.join(", ")
-        )
-    };
     let mut notes = loss::Notes::new();
-    if rings > 0 {
-        let least = if cancelled || out_of_memory || unchecked > 0 { "at least " } else { "" };
-        let apart = if unchecked > 0 {
-            format!(
-                "; {unchecked} ring(s) of {} couldn't be checked: a place of theirs can't be converted to longitude/latitude",
-                unchecked_names.join(", ")
-            )
-        } else {
-            String::new()
-        };
-        notes.push(loss::Note::loss(
-            loss::LossCode::DroppedRingSide,
-            format!("{}{apart}", said(&names, &format!("{least}{rings} ring(s) going around a pole will"))),
-        ));
-    } else if unchecked > 0 {
-        let least = if cancelled || out_of_memory { "at least " } else { "" };
-        notes.push(loss::Note::loss(
-            loss::LossCode::DroppedRingSide,
-            format!(
-                "{target}: the rings of {} couldn't be checked: {least}{unchecked} ring(s) have a place that can't be converted to longitude/latitude, so whether they read back as their smaller side is unknown",
-                unchecked_names.join(", ")
-            ),
-        ));
+    let cut_short = cancelled || out_of_memory;
+    if let Some(note) = ring_side_loss_note((rings, &names), (unchecked, &unchecked_names), cut_short, target) {
+        notes.push(note);
     } else if cancelled || out_of_memory {
         // The layers the scan didn't finish: the one it stopped in and those after it.
         let rest: Vec<&str> =
             flagged[stopped_in.unwrap_or(0)..].iter().filter(|ds| ds.has_polygon_rings()).map(|ds| ds.name.as_str()).collect();
         if !rest.is_empty() {
             let why = if cancelled { "cancelled" } else { "out of memory" };
-            notes.push(loss::Note::plain(said(&rest, &format!("any rings going around a pole (not all checked: {why}) may"))));
+            let what = format!("any rings going around a pole (not all checked: {why}) may");
+            notes.push(loss::Note::plain(ring_side_said(target, &rest, &what)));
         }
     }
     if !unconverted.is_empty() {

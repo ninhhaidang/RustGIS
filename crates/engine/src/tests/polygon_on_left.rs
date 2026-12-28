@@ -48,6 +48,40 @@ fn ring_side_notes(s: &Session, mark: u64) -> Vec<String> {
     s.notices_since(mark).iter().filter(|n| n.loss() == lost).map(|n| n.text.clone()).collect()
 }
 
+/// An export written a chunk at a time, as with a definition query, says the side as one written
+/// whole does, counting only the rings the query keeps.
+#[test]
+fn an_export_in_chunks_says_the_side_of_the_rings_it_writes() {
+    let dir = std::env::temp_dir().join(format!("rustgis-chunked-ring-side-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (i, (ring, left, query, lost)) in
+        [(CAP, true, "$id > 0", true), (CAP, true, "$id < 0", false), (EASTWARD, true, "$id > 0", false), (CAP, false, "$id > 0", false)]
+            .into_iter()
+            .enumerate()
+    {
+        for (ext, crs) in [("gpkg", None), ("geojson", None), ("gpkg", Some("EPSG:3413")), ("shp", None), ("shp", Some("EPSG:3413"))] {
+            // A Shapefile with no features isn't written.
+            if ext == "shp" && query == "$id < 0" {
+                continue;
+            }
+            let mut s = Session::new(Project::default());
+            let id = s.map_mut().add_dataset(polygons("caps", &[ring], left));
+            s.map_mut().layer_mut(id).unwrap().definition_query = Some(query.into());
+            let path = dir.join(format!("{i}-{}.{ext}", crs.is_some()));
+            let _ = std::fs::remove_file(&path);
+            let mark = s.notice_mark();
+            s.run("share.exportLayer", &json!({"layer": id, "path": path, "crs": crs})).unwrap();
+            let said = ring_side_notes(&s, mark);
+            if lost {
+                assert!(said.len() == 1 && said[0].contains("1 ring(s)"), "{ext} {crs:?}: {said:?}");
+            } else {
+                assert!(said.is_empty(), "{ext} {crs:?} {query} {left}: {said:?}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Copy's GeoJSON text can't say the side, so Copy says the rings it changes; pasting that text back
 /// into its own layer says nothing, as no ring changes side.
 #[test]
