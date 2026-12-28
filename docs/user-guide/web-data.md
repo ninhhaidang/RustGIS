@@ -340,7 +340,11 @@ and band, such as INPE's [Brazil Data Cube](https://data.inpe.br/bdc/) or Sentin
   means one value throughout. It is in the band's own units: its `raster:bands` (or `eo:bands`)
   scale and offset turn it into the files' stored values. Without one, each file is stretched on
   its own, between its 2nd and 98th percentiles.
-- **Saved with the project:** each tile's dates and addresses.
+- **Saved with the project:** each tile's dates and addresses, and which dates are public where a tile
+  mixes them. A project with such a tile needs this release or a later one to open.
+- **Public and private files together:** a tile whose dates are partly public `s3://` files and partly
+  other web addresses reads the public ones without a login, and the others with yours. A file
+  that two dates name, one of them not as public, is read with your login at both.
 - **Files in public buckets:** a collection whose items give their files as `s3://` addresses
   (Digital Earth Australia, Digital Earth Africa, the Copernicus DEM on Earth Search) is read
   from AWS at the files' web addresses. Reads are anonymous unless an S3 connection explicitly

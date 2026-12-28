@@ -181,10 +181,10 @@ fn fade(mut l: PlacedLabel, opacity: f32) -> PlacedLabel {
     l
 }
 
-/// The address `t` is fetched from: wrapped for an anonymous read when `t.anonymous` is set,
+/// The address `t` is fetched from: wrapped for an anonymous read when the layer or the date shown takes one,
 /// while keeping `t.url` itself clean for display and saving.
 fn fetch_url(t: &TileLayer) -> String {
-    if t.anonymous { rustgis_tiles::s3::anonymous_once(&t.url) } else { t.url.clone() }
+    if t.reads_anonymously(&t.url) { rustgis_tiles::s3::anonymous_once(&t.url) } else { t.url.clone() }
 }
 
 /// How the tiles crate sees a tile layer.

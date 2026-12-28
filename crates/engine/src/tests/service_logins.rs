@@ -399,6 +399,34 @@ fn a_reopened_dated_tile_authenticates_its_recorded_origin_not_the_displayed_for
     assert_eq!(reopened.map().tiles[0].connection, a);
 }
 
+/// A public date's file (#5922) takes no login, though the layer's connection is for its origin and
+/// the other date's file takes it, whichever date shows as the project opens.
+#[test]
+fn a_public_date_takes_no_login_beside_one_that_does() {
+    let origin = "https://dates-c5922.example.org";
+    let mut seed = session(None);
+    let a = new(&mut seed, json!({"kind":"wmts","address":origin,"auth":"header","keyName":"X-Key"}));
+    let mut tile = rustgis_map::TileLayer::new("Dates", rustgis_map::TileKind::Raster, format!("{origin}/public/{{z}}/{{x}}/{{y}}.png"));
+    tile.connection = a.clone();
+    tile.time_urls = vec![(1704067200000.0, tile.url.clone()), (1704153600000.0, format!("{origin}/private/{{z}}/{{x}}/{{y}}.png"))];
+    tile.time_public = vec![1704067200000.0];
+    seed.map_mut().tiles.push(tile);
+    seed.run("time.set", &json!({"dates":["2024-01-01","2024-01-02"],"date":"2024-01-01"})).unwrap();
+    let text = seed.project.saved_text(None).unwrap().0;
+    let mut reopened = session(None);
+    reopened.connections = crate::connections::Connections::from_json(&seed.connections.to_json());
+    reopened.run("project.openText", &json!({"text":text})).unwrap();
+    let pending = requests(&mut reopened);
+    assert_eq!((pending[0]["origin"].as_str(), pending[0]["connections"].clone()), (Some(origin), json!([a])), "the other date needs it");
+    reopened.run("connection.login", &json!({"id":a,"apiKey":"dated-c-5922"})).unwrap();
+    for (date, login) in [("2024-01-01", false), ("2024-01-02", true), ("2024-01-01", false)] {
+        reopened.run("time.set", &json!({"date": date})).unwrap();
+        let tile = &reopened.map().tiles[0];
+        assert_eq!(header(&tile.url).is_some(), login, "{date}");
+        assert_eq!(tile.reads_anonymously(&tile.url), !login, "{date}");
+    }
+}
+
 #[test]
 fn a_missing_dated_tiles_connection_asks_only_about_its_displayed_origin() {
     let mut s = session(None);

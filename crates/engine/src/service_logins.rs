@@ -1145,11 +1145,14 @@ fn rebind_connection(s: &mut Session, c: &Connection) -> usize {
     };
     for m in &mut s.project.maps {
         for t in m.tiles.iter_mut().filter(|t| !t.anonymous && t.connection == c.id) {
-            rewrite(&mut t.url);
+            // A public date's file takes no login (#5922).
+            if !t.reads_anonymously(&t.url) {
+                rewrite(&mut t.url);
+            }
             if let Some(url) = &mut t.time_url {
                 rewrite(url);
             }
-            for (_, url) in &mut t.time_urls {
+            for (_, url) in t.time_urls.iter_mut().filter(|(d, _)| !rustgis_map::TileLayer::is_public_date(&t.time_public, *d)) {
                 rewrite(url);
             }
             for legend in &mut t.legends {
@@ -1208,7 +1211,7 @@ fn rebind_connection(s: &mut Session, c: &Connection) -> usize {
 fn record_choice(s: &mut Session, origin: &str, old: &str, c: &Connection) {
     for m in &mut s.project.maps {
         for t in &mut m.tiles {
-            if !t.anonymous && t.connection == old && logins::origin(tile_address(&t.url)).as_deref() == Some(origin) {
+            if !t.anonymous && t.connection == old && logins::origin(tile_address(t.login_url())).as_deref() == Some(origin) {
                 t.connection = c.id.clone();
             }
         }
@@ -1249,14 +1252,19 @@ fn reads(s: &Session) -> BTreeMap<(String, String), Reads> {
             // that other origin's saved login. If the connection is gone, only the displayed
             // address is evidence for the request: do not guess which dated origin owned it.
             let origin = if let Some(recorded) = recorded_origin {
-                std::iter::once(t.url.as_str())
+                std::iter::once(t.login_url())
                     .chain(t.time_url.as_deref())
-                    .chain(t.time_urls.iter().map(|(_, url)| url.as_str()))
+                    .chain(
+                        t.time_urls
+                            .iter()
+                            .filter(|(d, _)| !rustgis_map::TileLayer::is_public_date(&t.time_public, *d))
+                            .map(|(_, url)| url.as_str()),
+                    )
                     .any(|url| logins::origin(tile_address(url)).as_deref() == Some(recorded.as_str()))
                     .then_some(recorded)
-                    .or_else(|| logins::origin(tile_address(&t.url)))
+                    .or_else(|| logins::origin(tile_address(t.login_url())))
             } else {
-                logins::origin(tile_address(&t.url))
+                logins::origin(tile_address(t.login_url()))
             };
             let Some(origin) = origin else { continue };
             let r = out.entry((origin, t.connection.clone())).or_default();
@@ -1593,7 +1601,7 @@ pub(crate) fn tag(s: &mut Session, params: &Value, before: Before, out: &Value) 
                 t.connection.clear();
                 continue;
             }
-            let origin = logins::origin(tile_address(&t.url));
+            let origin = logins::origin(tile_address(t.login_url()));
             if let Some(id) = pick(origin.as_ref()) {
                 t.connection = id;
             }
@@ -1641,7 +1649,7 @@ pub(crate) fn tag(s: &mut Session, params: &Value, before: Before, out: &Value) 
             t.connection.clear();
             return Ok(());
         }
-        let origin = logins::origin(tile_address(&t.url));
+        let origin = logins::origin(tile_address(t.login_url()));
         if let Some(id) = pick(origin.as_ref()) {
             t.connection = id;
         }

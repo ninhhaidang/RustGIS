@@ -61,7 +61,7 @@ impl TileIdentity {
             kind: tile.kind,
             url: (tile.time_url.is_none() && tile.time_urls.is_empty()).then(|| tile.url.clone()),
             time_url: tile.time_url.clone(),
-            dated_sources: digest(&tile.time_urls),
+            dated_sources: digest(&tile.time_urls, &tile.time_public),
             overlay: tile.overlay,
             bounds: tile.bounds,
             layers: tile.layers.clone(),
@@ -74,7 +74,7 @@ impl TileIdentity {
             && self.kind == tile.kind
             && self.url.as_ref().is_none_or(|url| url == &tile.url)
             && self.time_url == tile.time_url
-            && self.dated_sources == digest(&tile.time_urls)
+            && self.dated_sources == digest(&tile.time_urls, &tile.time_public)
             && self.overlay == tile.overlay
             && self.bounds == tile.bounds
             && self.layers == tile.layers
@@ -84,12 +84,13 @@ impl TileIdentity {
 
 /// Digest of a layer's per-date addresses and dates, which stand in for the list itself: two
 /// dated layers that share a name are told apart by their sources, not just by having some.
-fn digest(time_urls: &[(f64, String)]) -> u64 {
+fn digest(time_urls: &[(f64, String)], public: &[f64]) -> u64 {
     let mut h = DefaultHasher::new();
     time_urls.len().hash(&mut h);
     for (date, url) in time_urls {
         date.to_bits().hash(&mut h);
         url.hash(&mut h);
+        rustgis_map::TileLayer::is_public_date(public, *date).hash(&mut h);
     }
     h.finish()
 }

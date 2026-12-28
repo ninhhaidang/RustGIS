@@ -86,7 +86,7 @@ fn theme_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inp
     }
     map.tiles.len().hash(&mut digest);
     for t in &map.tiles {
-        (&t.id, &t.name, &t.url, &t.connection, t.anonymous).hash(&mut digest);
+        (&t.id, &t.name, &t.url, &t.connection, t.reads_anonymously(&t.url)).hash(&mut digest);
     }
     inputs.state = json!({"theme": ti, "name": theme.name, "digest": digest.finish()});
     Ok(inputs)

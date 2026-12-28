@@ -185,6 +185,9 @@ bytes, so an ordinary PNG or plain KML upload needs no marker,
 `raster-scaled` (a raster layer whose values are in physical units, a band's scale and offset
 applied, stored as `scaled`, which an older reader would read as stored and save without; or a
 GeoTIFF tile layer's `#scaled=1`, or a saved step that adds or switches one so),
+`tile-public-dates` (a dated tile layer some of whose dates are read from public storage without a
+login, stored as `timePublic`, which an older reader would send the layer's login with, and save
+without saying which dates are public),
 `shaded-relief-texture` (a Shaded Relief's texture shading, stored as `texture`, left out at 0, or
 set by a saved step's `"texture"` on a Shaded Relief, where 0 and `null` are none),
 `shared-item-remote` (a shared item published to a server, such as a GeoLens dataset, whose

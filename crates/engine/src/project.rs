@@ -261,6 +261,7 @@ pub const CAPABILITIES: &[&str] = &[
     HEAT_MAP,
     "raster-relief-preset",
     "raster-scaled",
+    "tile-public-dates",
     "scan-exif",
     "scan-fit",
     "scan-turn",

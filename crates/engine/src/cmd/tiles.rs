@@ -602,14 +602,16 @@ fn extent_of(t: &TileLayer) -> Result<Option<rustgis_geom::Extent>, String> {
     use rustgis_render::rustgis_tiles::{mbtiles, pmtiles};
     let bounds = match (t.bounds, t.kind) {
         (Some(bounds), _) => Some(bounds),
-        (None, TileKind::PmTiles) => pmtiles::info(&crate::service_logins::fetch_url(t.anonymous, &t.url))?.map(|i| i.bounds),
+        (None, TileKind::PmTiles) => {
+            pmtiles::info(&crate::service_logins::fetch_url(t.reads_anonymously(&t.url), &t.url))?.map(|i| i.bounds)
+        }
         (None, TileKind::MbTiles) => mbtiles::info_ready(&t.url, web_time::Duration::ZERO)?.map(|i| i.bounds),
-        (None, TileKind::Cog) => cog::info(&crate::service_logins::fetch_url(t.anonymous, &t.url))?.map(|i| i.bounds),
+        (None, TileKind::Cog) => cog::info(&crate::service_logins::fetch_url(t.reads_anonymously(&t.url), &t.url))?.map(|i| i.bounds),
         // A raster TileJSON address (#3760): its document's `bounds`.
         (None, TileKind::Raster) if coverage_in_tilejson(t) => {
             // Read as the layer's own addresses are: an anonymous layer's document is an anonymous
             // read, which no saved S3 connection or login can sign.
-            rustgis_render::rustgis_tiles::source::tilejson_bounds(&crate::service_logins::fetch_url(t.anonymous, &t.url))
+            rustgis_render::rustgis_tiles::source::tilejson_bounds(&crate::service_logins::fetch_url(t.reads_anonymously(&t.url), &t.url))
                 .map_err(|e| format!("{}: {e}", t.name))?
         }
         _ => return Err(format!("{}: a {} doesn't say what it covers", t.name, t.kind.label().to_lowercase())),
@@ -790,7 +792,7 @@ fn tile_source_state(t: &TileLayer) -> Value {
         "connection":t.connection,"anonymous":t.anonymous,"subdomains":t.subdomains,
         "minZoom":t.min_zoom,"maxZoom":t.max_zoom,"tileSize":t.tile_size,"tms":t.tms,
         "singleImage":t.single_image,"layers":t.layers,"hiddenLayers":t.hidden_layers,
-        "timeUrl":t.time_url,"timeUrls":t.time_urls,"timeAt":t.time_at,"timeHidden":t.time_hidden,
+        "timeUrl":t.time_url,"timeUrls":t.time_urls,"timePublic":t.time_public,"timeAt":t.time_at,"timeHidden":t.time_hidden,
         "legends":t.legends,"visible":t.visible,"opacity":t.opacity,"error":t.error.is_some(),
         "overlay":t.overlay,"over":t.over
     })
@@ -1381,7 +1383,7 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     };
     let new_url = match look {
         Some(look) => {
-            let fetch = crate::service_logins::fetch_url(t.anonymous, &t.url);
+            let fetch = crate::service_logins::fetch_url(t.reads_anonymously(&t.url), &t.url);
             let old = cog::split(&t.url).1;
             let dated = t.time_url.is_some() || t.time_urls.iter().any(|(_, u)| cog::split(u).0 != cog::split(&t.url).0);
             let new = in_new_units(&fetch, dated, p, &old, look(old.clone()))?;
