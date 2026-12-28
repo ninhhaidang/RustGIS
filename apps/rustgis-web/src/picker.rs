@@ -56,7 +56,8 @@ pub(crate) fn refused_uploads(mark: &str, files: &[(String, f64)], markers: &Has
         })
         .collect();
     for (refused, name) in refused.iter_mut().zip(&names) {
-        *refused |= group(name).is_some_and(|stem| refused_shapes.contains(stem));
+        // A refused Shapefile takes its unread parts too: their own sizes refuse nothing.
+        *refused |= group(name).or_else(|| formats::unread_shapefile_part(name)).is_some_and(|stem| refused_shapes.contains(stem));
     }
     (refused, errors)
 }
@@ -191,10 +192,13 @@ mod tests {
             ("roads.prj".into(), 24.0),
             ("roads.csv".into(), 24.0),
             ("other.dbf".into(), 68.0),
+            ("Roads.sbn".into(), 24.0),
+            ("roads.shp.xml".into(), 24.0),
+            ("other.sbn".into(), 24.0),
         ];
         for mark in ["", rustgis_ui_egui::SHAPEFILE_PICK] {
             let (refused, errors) = refused_uploads(mark, &mixed, &HashSet::new());
-            assert_eq!(refused, [true, true, true, false, false]);
+            assert_eq!(refused, [true, true, true, false, false, true, true, false]);
             assert_eq!(errors, [file_too_large("roads.shp", MAX_BROWSER_UPLOAD_BYTES as u64 + 1, MAX_BROWSER_UPLOAD_BYTES as u64)]);
         }
     }

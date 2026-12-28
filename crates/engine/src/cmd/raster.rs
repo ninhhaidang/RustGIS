@@ -2973,15 +2973,22 @@ pub(crate) fn add_named_bytes_read(
     if rustgis_data::source::is_source_name(&name) {
         return super::layer::add_source(s, p, super::layer::Origin::Bytes(&name, bytes), zoom);
     }
+    // A Shapefile's `.shp` or `.shx` given by itself: its reader says what to add it with.
+    let lower = name.to_ascii_lowercase();
+    if (lower.ends_with(".shp") || lower.ends_with(".shx"))
+        && let Err(e) = rustgis_data::io::read_bytes(&name, &bytes)
+    {
+        return Err(format!("{name}: {e}"));
+    }
     // A standalone dBASE table is binary too, and uses the usual non-spatial table path.
-    if name.to_ascii_lowercase().ends_with(".dbf") {
+    if lower.ends_with(".dbf") {
         let read = rustgis_data::io::read_bytes_with_encoding(&name, &bytes, encoding).map_err(|e| e.to_string())?;
         return super::layer::add_read(s, p, read, zoom);
     }
-    if name.to_ascii_lowercase().ends_with(".gz") && !rustgis_data::io::is_gzip_text_name(&name) {
+    if lower.ends_with(".gz") && !rustgis_data::io::is_gzip_text_name(&name) {
         return Err(format!("{name}: decompress it first, then add the supported file inside"));
     }
-    if rustgis_data::io::is_gzip_text_name(&name) || (name.to_ascii_lowercase().ends_with(".dat") && std::str::from_utf8(&bytes).is_err()) {
+    if rustgis_data::io::is_gzip_text_name(&name) || (lower.ends_with(".dat") && std::str::from_utf8(&bytes).is_err()) {
         let read = super::layer::read_delimited_bytes(p, &name, &bytes)?;
         return super::layer::add_read(s, p, read, zoom);
     }

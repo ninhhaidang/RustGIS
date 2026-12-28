@@ -4083,6 +4083,8 @@ impl RustGisApp {
             || rustgis_engine::data::io::is_multi_layer_name(name)
             || rustgis_engine::data::sheets::is_sheet_name(name)
             || lower.ends_with(".dbf")
+            || lower.ends_with(".shp")
+            || lower.ends_with(".shx")
             || lower.ends_with(".gz")
             || (lower.ends_with(".dat") && std::str::from_utf8(bytes).is_err())
         {
@@ -17170,6 +17172,20 @@ mod peer_output_tests {
             app.open_bytes_with(file_name, bytes, None).unwrap_or_else(|e| panic!("{file_name}: {e}"));
             assert_eq!(app.session.project.maps.len(), maps_before + 1, "{file_name} must import a new map");
             assert_eq!(app.session.map().name, "Browser QGIS", "{file_name}");
+        }
+    }
+
+    /// A Shapefile's `.shp` or `.shx` picked by itself in the browser says what to add it with (#1414).
+    #[test]
+    fn open_bytes_says_what_a_lone_shapefile_part_needs() {
+        // The start of a .shp or .shx header: file code 9994, then version 1000, which isn't UTF-8.
+        let mut header = vec![0u8; 100];
+        header[2..4].copy_from_slice(&[0x27, 0x0a]);
+        header[28..30].copy_from_slice(&[0xe8, 0x03]);
+        for (file_name, said) in [("roads.shp", "together with its .dbf"), ("ROADS.SHX", "together with its .shp")] {
+            let mut app = RustGisApp::new(Session::new(Project::default()));
+            let error = app.open_bytes(file_name, &header).unwrap_err();
+            assert!(error.contains(file_name) && error.contains(said), "{error}");
         }
     }
 }

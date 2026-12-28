@@ -7873,6 +7873,8 @@ const SHAPEFILE_SIDECARS: [&str; 4] = ["dbf", "shx", "prj", "cpg"];
 /// `.dbf`, pass through as they came. A standalone `.dbf` with a `.cpg` or `.cst` is zipped with it too.
 /// Extra spellings of a Shapefile sidecar become zero-byte entries so the ZIP reader can
 /// refuse competing matches unless an explicit override replaces that sidecar.
+/// A gathered Shapefile's spatial indexes and metadata ([`crate::formats::unread_shapefile_part`])
+/// are left out, as they aren't read.
 /// Files whose parts are too large to read together (more than [`max_bytes`], or the zip
 /// reader's limit) are left out, with an explanation in the messages returned with the files.
 pub fn gather_shapefiles(files: Vec<(String, Vec<u8>)>) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
@@ -7919,6 +7921,13 @@ pub fn gather_shapefiles(files: Vec<(String, Vec<u8>)>) -> (Vec<(String, Vec<u8>
         let Some(&i) = shapefile_zips.get(&stem(name)) else { continue };
         if let Some(parts) = zips.get_mut(i).and_then(Option::as_mut) {
             parts.extend(file.take().map(|(name, _)| (name, Vec::new())));
+        }
+    }
+    // A gathered Shapefile's indexes and metadata go with it, unread, as when it is read from disk.
+    for file in &mut files {
+        let base = file.as_ref().and_then(|(name, _)| crate::formats::unread_shapefile_part(name));
+        if base.is_some_and(|base| shapefile_zips.contains_key(&base.to_ascii_lowercase())) {
+            *file = None;
         }
     }
     // A standalone DBF's .cpg travels through the browser's Services inbox in the same zip.
@@ -19548,6 +19557,36 @@ mod tests {
         let (gathered, notes) = gather_shapefiles(files.clone());
         assert_eq!(gathered, files);
         assert!(notes.is_empty());
+    }
+
+    /// The spatial indexes and metadata beside a gathered Shapefile go with it, unread; another
+    /// file's, a style and a plain `.xml` pass through, as does everything without the `.dbf`.
+    #[test]
+    fn gathering_leaves_a_shapefiles_unread_parts_to_it() {
+        let files: Vec<(String, Vec<u8>)> = [
+            "rivers.shp",
+            "rivers.dbf",
+            "rivers.sbn",
+            "RIVERS.SBX",
+            "rivers.qix",
+            "rivers.qpj",
+            "rivers.qmd",
+            "rivers.shp.xml",
+            "rivers.shp.iso.xml",
+            "rivers.shp.ea.iso.xml",
+            "lakes.sbn",
+            "rivers.xml",
+            "rivers.qml",
+        ]
+        .iter()
+        .map(|n| (n.to_string(), Vec::new()))
+        .collect();
+        let names = |files: &[(String, Vec<u8>)]| files.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let (out, problems) = gather_shapefiles(files.clone());
+        assert_eq!(names(&out), ["rivers.zip", "lakes.sbn", "rivers.xml", "rivers.qml"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let no_dbf: Vec<_> = files.into_iter().filter(|(n, _)| n != "rivers.dbf").collect();
+        assert_eq!(names(&gather_shapefiles(no_dbf.clone()).0), names(&no_dbf));
     }
 
     /// A Shapefile's loose files picked or dropped together are zipped into one, which reads as a
