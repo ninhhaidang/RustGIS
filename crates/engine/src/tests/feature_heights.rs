@@ -138,6 +138,47 @@ fn feature_heights_is_required_where_heights_are_saved() {
     }
 }
 
+/// A mobile map package simplifies geometry, and the vertices it keeps keep their heights and
+/// measures, 0 and a missing one among them, whatever system the layer is held in.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_mobile_map_package_keeps_the_heights_of_the_vertices_it_keeps() {
+    use rustgis_data::raster::Crs;
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm, ZmDrops};
+    // The second vertex of the first line is on the way to the third, and is left out.
+    let lines = [
+        ([(1.0, 1.0), (1.5, 1.0), (2.0, 1.0), (2.0, 2.0)], Some(([0.0, 5.0, -12.5, 7.0], [0.0, 1.0, f64::NAN, 3.0]))),
+        ([(3.0, 1.0), (3.5, 1.0), (4.0, 1.0), (4.0, 2.0)], None),
+    ];
+    let path = std::env::temp_dir().join(format!("rustgis-mobile-heights-{}.rgismpk", std::process::id()));
+    for crs in [Crs::LonLat, Crs::Epsg(3857)] {
+        let mut ds = Dataset::new("bores", GeometryType::Polyline, Vec::new());
+        ds.held_in = crs;
+        let to = Crs::LonLat.to(crs).unwrap();
+        for (at, zm) in lines {
+            let line = Geometry::Line(vec![at.iter().map(|(x, y)| to.point(Coord::new(*x, *y)).unwrap()).collect()]);
+            ds.push(Some(line.clone()), Vec::new());
+            if let Some((z, m)) = zm {
+                let zm = Zm::new(Some(z.to_vec()), Some(m.to_vec())).unwrap();
+                ds.features.set_shape(ds.features.len() - 1, Some(Shape::with_zm(line, zm).unwrap()), &mut ZmDrops::default());
+            }
+        }
+        let mut s = crate::Session::new(Project::default());
+        s.map_mut().add_dataset(ds);
+        let mark = s.notice_mark();
+        s.run("map.package", &json!({"path": path, "mobile": true, "tolerance": 0.001})).unwrap();
+        assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "{crs:?}: {:?}", s.notices_since(mark));
+        let entries = rustgis_data::zip::read_matching(&std::fs::read(&path).unwrap(), |n| n.ends_with(".rgismap")).unwrap();
+        let file: Value = serde_json::from_slice(&entries[0].1).unwrap();
+        assert!(file["requires"].as_array().unwrap().contains(&json!("feature-heights")), "{}", file["requires"]);
+        let rows = &file["layers"][0]["dataset"]["features"];
+        assert_eq!((&rows[0]["z"], &rows[0]["m"]), (&json!([0.0, -12.5, 7.0]), &json!([0.0, null, 3.0])), "{crs:?}");
+        assert!(rows[1].get("z").is_none() && rows[1].get("m").is_none(), "{crs:?}: {}", rows[1]);
+        crate::Session::new(Project::default()).run("map.import", &json!({"path": path})).unwrap();
+    }
+    let _ = std::fs::remove_file(path);
+}
+
 /// A layer's description says how many of its features have heights and measures; one with neither
 /// says so too.
 #[test]

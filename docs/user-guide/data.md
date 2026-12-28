@@ -2767,7 +2767,8 @@ data may be included in the package. Where a block needs a unique layer name, th
 layers together so a duplicate name stays ambiguous.
 [Map themes](maps.md#map-themes) are left out of a mobile map package, with a notice.
 
-For phones and tablets the package simplifies geometry. It reports what simplifying changes
+For phones and tablets the package simplifies geometry. The vertices it keeps keep their heights and
+measures. It reports what simplifying changes
 or leaves alone (a latitude past a pole taken as the pole, a one-vertex line part left out,
 a feature left as it was or too intricate to
 simplify whole), as Simplify does. Styles can also be imported from the layers of a

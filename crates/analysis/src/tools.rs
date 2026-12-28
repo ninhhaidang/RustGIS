@@ -7147,6 +7147,22 @@ pub fn simplify_geometry(g: &Geometry, tol_m: f64) -> (Geometry, SimplifyNotes) 
     (geometry, notes)
 }
 
+/// [`simplify_geometry`] of a geometry with the heights and measures `zm`: the vertices it keeps
+/// keep theirs, as Simplify's do (#726). `what` names the caller in an error.
+pub fn simplify_shape(
+    g: &Geometry,
+    zm: Option<&rustgis_data::Zm>,
+    tol_m: f64,
+    what: &str,
+) -> Result<(Option<rustgis_data::Shape>, SimplifyNotes), String> {
+    let (geometry, notes, kept) = simplify_keeping(g, tol_m, zm.is_some());
+    let zm = match (zm, kept) {
+        (Some(zm), Some(at)) => Some(crate::heights::picked(zm, &at, what)?),
+        (zm, _) => zm.cloned(),
+    };
+    Ok((crate::heights::shape(geometry, zm, what)?, notes))
+}
+
 /// [`simplify_geometry`], and with `track` which of `g`'s vertices those of the result are, in its
 /// order, for their heights and measures: `None` when it is `g` as it was.
 fn simplify_keeping(g: &Geometry, tol_m: f64, track: bool) -> (Geometry, SimplifyNotes, Option<Vec<usize>>) {

@@ -1344,8 +1344,6 @@ fn package_map(
     // polygon made invalid, #4520), over all the layers: said once the package is made, one notice
     // per kind (#1811).
     let mut notes = rustgis_analysis::SimplifyNotes::default();
-    // The features of the package's copy whose heights and measures simplifying dropped.
-    let mut drops = rustgis_data::ZmDrops::default();
     // Features with a place that can't be given in longitude/latitude, packaged without their
     // geometry: one notice for all the layers.
     let mut unplaced = (0usize, Vec::new());
@@ -1368,11 +1366,13 @@ fn package_map(
                 unplaced.1.push(l.name.clone());
             }
             for row in 0..l.dataset.features.len() {
-                if let Some(g) = l.dataset.features.geometry(row) {
-                    let (simple, said) = rustgis_analysis::simplify_geometry(&g, tol * 111_320.0);
-                    notes.add(&said);
-                    l.dataset.features.set_geometry(row, Some(simple), &mut drops);
-                }
+                let features = &l.dataset.features;
+                let Some(g) = features.geometry(row) else { continue };
+                let zm = features.zm(row);
+                let (simple, said) = rustgis_analysis::simplify_shape(&g, zm.as_deref(), tol * 111_320.0, "Mobile map package")?;
+                notes.add(&said);
+                // It has its heights and measures, so there are none to drop.
+                l.dataset.features.set_shape(row, simple, &mut rustgis_data::ZmDrops::default());
             }
             l.touch_geometry();
         }
@@ -1391,9 +1391,6 @@ fn package_map(
     parts.push("README.txt".into(), readme.into_bytes())?;
     let archive = parts.zip()?;
     for said in notes.without_polar().notes("Mobile map package, simplifying") {
-        s.say(said);
-    }
-    if let Some(said) = drops.note("Mobile map package, simplifying") {
         s.say(said);
     }
     if mobile && themes > 0 {
