@@ -1973,6 +1973,20 @@ fn field_list(fields: &[rustgis_data::Field]) -> Value {
     json!(fields.iter().map(|f| format!("{} ({})", f.name, f.ty.label())).collect::<Vec<_>>())
 }
 
+/// How many of a feature layer's features have heights (Z), and how many measures (M): "none",
+/// "some" or "all" (#726). A layer read in place answers for the features loaded now, and `None`
+/// when none are.
+pub fn heights_and_measures(layer: &rustgis_map::Layer) -> (Option<&'static str>, Option<&'static str>) {
+    let rows = &layer.dataset.features;
+    if layer.is_raster() || (layer.is_streamed() && rows.is_empty()) {
+        return (None, None);
+    }
+    // The first look after a geometry change scans every row on the calling thread, without Cancel:
+    // about 15 ms per million rows, once, then kept (see `panes.rs`, which says the same).
+    let held = rows.layer_zm();
+    (Some(held.z.code()), Some(held.m.code()))
+}
+
 /// The common layer metadata used by the inventory and Assistant mentions.
 pub fn layer_description(layer: &rustgis_map::Layer, include_fields: bool) -> Value {
     layer_description_with_fields(layer, include_fields.then_some(&layer.dataset.fields))
@@ -1987,6 +2001,14 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
             "id": layer.id, "name": layer.name, "type": layer.geometry_type().label(),
             "features": layer.feature_count(), "extent": bbox(layer.extent()),
         });
+        let (heights, measures) = heights_and_measures(layer);
+        description["heights"] = json!(heights);
+        description["measures"] = json!(measures);
+        // Those two are of the features loaded, where `features` is the source's.
+        if layer.is_streamed() {
+            description["streamed"] = json!(true);
+            description["loaded"] = json!(layer.dataset.features.len());
+        }
         if let Some(fields) = fields {
             description["fields"] = field_list(fields);
         }
@@ -2009,6 +2031,8 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
 /// whose name holds it (ignoring case); `includeFields: false` leaves out their fields.
 /// A feature layer's `features` is its size: for a layer read in place (`streamed`) its source's
 /// total, `null` when the source doesn't say or isn't open; `loaded` is what is in memory now.
+/// `heights` and `measures` say how many features have heights (Z) and measures (M): "none", "some"
+/// or "all" of those with a geometry; for a layer read in place, of those loaded (null when none are).
 /// With a definition query, `shown` is how many features it lets through and `shownExtent` their
 /// longitude/latitude box (null when it lets none through), by the definition query alone, read
 /// with no map scale (`@map_scale` is null), time window or display filters, as `layer.zoomTo`

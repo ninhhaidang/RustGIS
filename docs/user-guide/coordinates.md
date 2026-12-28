@@ -204,6 +204,9 @@ These are known limits. Where RustGIS can tell one applies, it says so:
   ([`dropped.zm`](loss-codes.md#dropped.zm)), except those of a GeoPackage, Shapefile, FlatGeobuf,
   GeoParquet, PostGIS table or ArcGIS layer and the heights of GeoJSON and TopoJSON; city models keep
   heights as fields. A compound system places data by its horizontal part.
+  Layer Properties › Source shows whether none, some or all of a layer's features have heights
+  and measures. Features without a geometry aren't counted, and a layer read in place answers for
+  the features loaded.
 - **Vertical systems.** A layer read from a format whose heights are kept (above) records the
   vertical system its file gives them in: in a GeoPackage's, FlatGeobuf's or GeoParquet's system,
   in a Shapefile's `.prj` (a compound system, or after its own, `,VERTCS[…]`), in an ArcGIS layer's

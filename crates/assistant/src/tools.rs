@@ -33,7 +33,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "list_layers",
-            description: "Everything about the open project in one call: its path and unsaved changes, the view (centre, lon/lat extent, scale, projection), the active layer, its layers in table-of-contents order, top first (id, name, group, type, source, lon/lat extent and feature count (the whole table's, whatever its definition query), selection, definition query (with it, shown and shownExtent: the feature count and extent the query alone lets through, read with no map scale, time window or display filters; for a layer read in place shown counts only the features loaded, shownOf \"loaded\", and shownExtent stays the source's whole extent), renderer, labels, fields, visibility), its web tile layers (XYZ, WMS, vector tiles; index 0 on top, each with the layer it's drawn over, changed with map.setTiles), basemap, tables and layouts with their map frames.",
+            description: "Everything about the open project in one call: its path and unsaved changes, the view (centre, lon/lat extent, scale, projection), the active layer, its layers in table-of-contents order, top first (id, name, group, type, source, lon/lat extent and feature count (the whole table's, whatever its definition query), heights and measures (whether none, some or all of its features with a geometry have Z and M values; for a layer read in place, of those loaded), selection, definition query (with it, shown and shownExtent: the feature count and extent the query alone lets through, read with no map scale, time window or display filters; for a layer read in place shown counts only the features loaded, shownOf \"loaded\", and shownExtent stays the source's whole extent), renderer, labels, fields, visibility), its web tile layers (XYZ, WMS, vector tiles; index 0 on top, each with the layer it's drawn over, changed with map.setTiles), basemap, tables and layouts with their map frames.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -1879,6 +1879,13 @@ pub fn context(s: &Session) -> String {
             };
             format!("\n- \"{}\" (id {}, {}, {size}", l.name, l.id, l.geometry_type().label())
         };
+        // Only a layer that has them says so: most have neither.
+        let (heights, measures) = rustgis_engine::cmd::project::heights_and_measures(l);
+        for (what, held) in [("heights (Z)", heights), ("measures (M)", measures)] {
+            if let Some(held @ ("some" | "all")) = held {
+                line.push_str(&format!(", {what} on {held}{}", if l.is_streamed() { " of those loaded" } else { "" }));
+            }
+        }
         if !l.visible {
             line.push_str(", hidden");
         }

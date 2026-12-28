@@ -9736,7 +9736,7 @@ pub(crate) fn source_details(ui: &mut Ui, l: &Layer, t: &Tokens) {
     // its own box converted to longitude/latitude (its edges' places, not every place), in
     // degrees. A streamed layer's is its source's whole extent, in longitude/latitude, read once.
     // A box with no place that converts shows none.
-    use rustgis_engine::data::raster::Crs;
+    use rustgis_engine::data::{HowMany, raster::Crs};
     let held = l.dataset.coord_crs();
     let degrees = held.is_geographic() || l.source.is_some();
     let e = if l.source.is_some() || held == Crs::LonLat {
@@ -9756,9 +9756,25 @@ pub(crate) fn source_details(ui: &mut Ui, l: &Layer, t: &Tokens) {
         raster_details(ui, rl, t);
         return;
     }
+    // Kept with the geometry, so a frame only reads it. The first after a change to the geometry looks
+    // at every row on this thread, without Cancel: it reads no coordinates, about 15 ms for a million
+    // rows even unoptimised, so a background job would cost the pane more than it saves.
+    let zm = l.dataset.features.layer_zm();
+    let how_many = |n: HowMany| match (n, l.is_streamed()) {
+        // Read in place: only the features loaded now are known.
+        (_, true) if l.dataset.features.is_empty() => "?".to_string(),
+        (HowMany::None, false) => tl!("None").to_string(),
+        (HowMany::Some, false) => tl!("Some features").to_string(),
+        (HowMany::All, false) => tl!("All features").to_string(),
+        (HowMany::None, true) => tl!("None of those loaded").to_string(),
+        (HowMany::Some, true) => tl!("Some of those loaded").to_string(),
+        (HowMany::All, true) => tl!("All of those loaded").to_string(),
+    };
     egui::Grid::new("details").num_columns(2).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
         let rows = [
             ("Geometry", tl!(l.geometry_type().label()).to_string()),
+            ("Heights (Z)", how_many(zm.z)),
+            ("Measures (M)", how_many(zm.m)),
             // A layer read in place has its source's total, "?" when the source doesn't say.
             ("Features", l.feature_count().map_or_else(|| "?".to_string(), |n| n.to_string())),
             ("Fields", l.dataset.fields.len().to_string()),

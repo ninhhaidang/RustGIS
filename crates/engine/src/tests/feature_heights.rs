@@ -137,3 +137,22 @@ fn feature_heights_is_required_where_heights_are_saved() {
         assert!(file["requires"].as_array().unwrap().contains(&json!("feature-heights")), "{}", file["requires"]);
     }
 }
+
+/// A layer's description says how many of its features have heights and measures; one with neither
+/// says so too.
+#[test]
+fn the_project_listing_says_which_layers_have_heights_and_measures() {
+    let held = |project: Project| {
+        let out = crate::Session::new(project).run("info.project", &json!({})).unwrap();
+        let layer = &out["layers"][0];
+        (layer["heights"].clone(), layer["measures"].clone())
+    };
+    assert_eq!(held(Project::from_json(FIXTURE).unwrap()), (json!("some"), json!("some")));
+    let mut flat = Project::from_json(FIXTURE).unwrap();
+    let rows = &mut flat.maps[0].layers[0].dataset.features;
+    for row in 0..rows.len() {
+        let geometry = rows.row(row).and_then(|r| r.geometry()).map(|g| g.into_owned());
+        rows.set_geometry(row, geometry, &mut Default::default());
+    }
+    assert_eq!(held(flat), (json!("none"), json!("none")));
+}

@@ -476,6 +476,7 @@ fn layers_of(s: &Session) -> Value {
             .layers
             .iter()
             .map(|l| {
+                let (heights, measures) = super::project::heights_and_measures(l);
                 json!({
                     "id": l.id, "name": l.name, "raster": l.is_raster(), "visible": l.visible,
                     "geometry": format!("{:?}", l.dataset.geometry_type), "features": l.feature_count(),
@@ -486,6 +487,7 @@ fn layers_of(s: &Session) -> Value {
                     "transparency": super::project::percent(l.transparency),
                     "crs": layer_crs(l).map(crs_name),
                     "verticalCrs": (!l.is_raster()).then(|| rustgis_data::exchange::vertical_of(&l.dataset)).flatten(),
+                    "heights": heights, "measures": measures,
                     "group": s.map().group_of(l.id).map(|g| g.name.as_str()),
                     "fields": l.dataset.fields.iter().map(|f| json!({"name": f.name, "type": format!("{:?}", f.ty)})).collect::<Vec<_>>(),
                 })
@@ -1493,6 +1495,26 @@ mod tests {
         let layers = layers_of(&s);
         let of = |name: &str| layers.as_array().unwrap().iter().find(|l| l["name"] == name).unwrap()["verticalCrs"].clone();
         assert_eq!((&of("zm")["code"], &of("zm")["unitToMetre"], of("m")), (&json!("EPSG:5773"), &json!(1.0), Value::Null));
+
+        let held = |name: &str| {
+            layers.as_array().unwrap().iter().find(|l| l["name"] == name).map(|l| (l["heights"].clone(), l["measures"].clone()))
+        };
+        assert_eq!(held("zm"), Some((json!("all"), json!("all"))));
+        assert_eq!(held("m"), Some((json!("none"), json!("all"))));
+        // Read in place, of the features loaded: unknown while there are none.
+        let rows = s.map().layers.iter().find(|l| l.name == "zm").unwrap().dataset.features.clone();
+        s.run("layer.addData", &json!({"path": file("zm.gpkg"), "stream": true})).unwrap();
+        for (loaded, said) in [(rustgis_data::Features::default(), Value::Null), (rows, json!("all"))] {
+            s.map_mut().layers.iter_mut().find(|l| l.is_streamed()).unwrap().dataset.features = loaded;
+            let layer = layers_of(&s).as_array().unwrap().iter().find(|l| l["streamed"] == true).unwrap().clone();
+            assert_eq!((&layer["heights"], &layer["measures"]), (&said, &said));
+            // What the Assistant is given of a layer named in a request says it too.
+            let layer = s.map().layers.iter().find(|l| l.is_streamed()).unwrap();
+            let described = crate::cmd::project::layer_description(layer, false);
+            assert_eq!((&described["heights"], &described["streamed"]), (&said, &json!(true)));
+            assert_eq!(described["loaded"], layer.dataset.features.len());
+        }
+        s.map_mut().layers.retain(|l| !l.is_streamed());
 
         let mut bridge = Bridge::new(&mut s, plugin, fetch::Calls::for_plugin("eng-measures"));
         let plain = bridge.call("host.features", &json!({"layer": "zm"})).unwrap();

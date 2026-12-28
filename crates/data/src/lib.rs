@@ -101,7 +101,7 @@ pub use geometry::{AMBIGUOUS_WHY, Geometry, GeometryType, Measure, VertexId, amb
 pub use geometry_z::{CoordZ, GeometryZ, Inserted};
 pub use row_access::{LeftOutZm, PerVertex, RowRef, RowsIter, SavedValues, Values};
 pub use rustgis_geom::{Coord, Extent};
-pub use shape::{Shape, Zm, ZmDrops, ZmError};
+pub use shape::{HowMany, LayerZm, Shape, Zm, ZmDrops, ZmError};
 pub use value::{Field, FieldType, Moment, Value, ValueRef};
 pub use zone::Zone;
 
@@ -906,11 +906,9 @@ pub struct Features {
     /// are, kept by changes to values and ids, so caches of projected or simplified shapes survive
     /// an attribute edit ([`Features::geometry_key`]).
     shapes: std::sync::Arc<()>,
-    /// The box in longitude/latitude around the geometry's places, with the system they are in
-    /// and the datum grids' generation it was found for, once a pass that converts each of them
-    /// has found it ([`Features::keep_lonlat_extent`]): dropped by any change to a row's geometry
-    /// or to which rows there are, as `shapes` is replaced, so it is never another geometry's.
-    lonlat_extent: std::sync::Arc<std::sync::RwLock<Option<(raster::Crs, u64, Extent)>>>,
+    /// What was found by looking at every row's geometry: dropped by any change to one or to which
+    /// rows there are, as `shapes` is replaced, so it is never another geometry's.
+    whole: std::sync::Arc<WholeLayer>,
     /// The missing-value codes found in the numeric fields looked through
     /// ([`Dataset::missing_codes`]): dropped by any change to the rows or their values.
     codes: KeptCodes,
@@ -923,6 +921,17 @@ pub struct Features {
     id_floor: u64,
     /// What `@row_number` counts these rows from ([`Features::number_rows`]). Not saved with them.
     numbers: RowNumbers,
+}
+
+/// Facts about a whole layer's geometry, each kept once it is found.
+#[derive(Default)]
+struct WholeLayer {
+    /// The box in longitude/latitude around the geometry's places, with the system they are in
+    /// and the datum grids' generation it was found for, once a pass that converts each of them
+    /// has found it ([`Features::keep_lonlat_extent`]).
+    lonlat_extent: std::sync::RwLock<Option<(raster::Crs, u64, Extent)>>,
+    /// How many of the features have heights, and measures ([`Features::layer_zm`]).
+    zm: std::sync::OnceLock<LayerZm>,
 }
 
 /// The fields looked through, by position, and the codes found in them.
@@ -1032,7 +1041,7 @@ impl Features {
         // Longitude/latitude geometry is boxed as it is, which needs no keeping. One kept for
         // another system or other grids is replaced: copies sharing it hold the same geometry.
         if crs != raster::Crs::LonLat {
-            *self.lonlat_extent.write().unwrap_or_else(|e| e.into_inner()) = Some((crs, generation, e));
+            *self.whole.lonlat_extent.write().unwrap_or_else(|e| e.into_inner()) = Some((crs, generation, e));
         }
     }
 
@@ -1040,7 +1049,7 @@ impl Features {
     /// if no datum grid has arrived since (one changes where places convert to).
     fn kept_lonlat_extent(&self, crs: raster::Crs) -> Option<Extent> {
         let generation = raster::crs::grid_generation();
-        let kept = *self.lonlat_extent.read().unwrap_or_else(|e| e.into_inner());
+        let kept = *self.whole.lonlat_extent.read().unwrap_or_else(|e| e.into_inner());
         kept.filter(|(kept, g, _)| (*kept, *g) == (crs, generation)).map(|(_, _, e)| e)
     }
 
@@ -1076,13 +1085,18 @@ impl Features {
         (t, copy)
     }
 
-    /// A new geometry identity, and the extent to be measured again. The identity is replaced only
-    /// when something could tell: a cache's key or a copy holds it.
+    /// A new geometry identity, and what was found of the whole geometry ([`WholeLayer`]) to be
+    /// found again. The identity is replaced only when something could tell: a cache's key or a
+    /// copy holds it.
     fn shapes_changed(&mut self) {
         if std::sync::Arc::get_mut(&mut self.shapes).is_none() {
             self.shapes = std::sync::Arc::new(());
         }
-        self.lonlat_extent = Default::default();
+        // Rows added one at a time come here for each: a new place only when a copy shares this one.
+        match std::sync::Arc::get_mut(&mut self.whole) {
+            Some(whole) => *whole = Default::default(),
+            None => self.whole = Default::default(),
+        }
     }
 
     /// After a row of id `id` is appended (by [`Features::push_row`] or [`Features::try_push_row`]):
@@ -1186,7 +1200,7 @@ impl From<Vec<Feature>> for Features {
         Features {
             table: std::sync::Arc::new(Table::from_rows(v)),
             shapes: Default::default(),
-            lonlat_extent: Default::default(),
+            whole: Default::default(),
             codes: Default::default(),
             max_id: None,
             id_floor: 0,

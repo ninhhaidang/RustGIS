@@ -1855,7 +1855,7 @@ impl ReadBuilder {
         crate::Features {
             table: Arc::new(self.table),
             shapes: Default::default(),
-            lonlat_extent: Default::default(),
+            whole: Default::default(),
             codes: Default::default(),
             max_id: None,
             id_floor: 0,

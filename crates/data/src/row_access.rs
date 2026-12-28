@@ -6,7 +6,7 @@
 //! Row positions stay dense: removing a row moves the rows after it up.
 
 use crate::columns::{Part, Rows};
-use crate::{CopyStop, Feature, Features, Geometry, Shape, Table, Value, ValueRef, Zm, ZmDrops};
+use crate::{CopyStop, Feature, Features, Geometry, LayerZm, Shape, Table, Value, ValueRef, Zm, ZmDrops};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -630,6 +630,12 @@ impl Features {
         self.rows().any(RowRef::has_zm)
     }
 
+    /// How many of the features have heights, and how many measures (#726). Looked for once for
+    /// their geometry and kept until it changes, so an interface can ask on every frame.
+    pub fn layer_zm(&self) -> LayerZm {
+        *self.whole.zm.get_or_init(|| LayerZm::of(self.rows()))
+    }
+
     /// Sets row `row`'s geometry in x and y, returning the one it replaced; `None`, and nothing
     /// changes, when there is no row `row`. The row is left without heights or measures: when it
     /// had some they are dropped, and `drops` counts the row, for the caller to say
@@ -812,7 +818,7 @@ impl Features {
         Ok(Features {
             table: Arc::new(table),
             shapes: Default::default(),
-            lonlat_extent: Default::default(),
+            whole: Default::default(),
             codes: Default::default(),
             max_id: Some(n as u64),
             id_floor: 0,
@@ -845,7 +851,7 @@ impl Features {
         Ok(Features {
             table: Arc::new(table),
             shapes: Default::default(),
-            lonlat_extent: Default::default(),
+            whole: Default::default(),
             codes: Default::default(),
             max_id: Some(n),
             id_floor: 0,
@@ -865,7 +871,7 @@ impl Features {
             return Ok(Features {
                 table: Arc::new(table),
                 shapes: Default::default(),
-                lonlat_extent: Default::default(),
+                whole: Default::default(),
                 codes: Default::default(),
                 max_id: (!keep_ids).then_some(n),
                 id_floor: 0,
