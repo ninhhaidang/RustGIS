@@ -5418,15 +5418,36 @@ impl RustGisApp {
         self.session.notify(text, true);
     }
 
+    /// Whether Undo does something now: a step to undo, or on the desktop a Move Scan of the Georeference section's scan to leave
+    /// (which has no step yet: the shortcut and the buttons are not inert for it).
+    pub fn can_undo(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self)
+            && self.reads.would_leave_scan_move(layer, &self.session)
+        {
+            return true;
+        }
+        self.session.can_undo()
+    }
+
+    /// An Undo jump leaves every Move Scan of the Georeference section's scan before its first step: one that landed in the middle of
+    /// it would clear Redo and stop the jump short of its state.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn leave_scan_moves_for_jump(&mut self) {
+        if let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self) {
+            self.reads.cancel_scan_moves(layer, &self.session, true);
+        }
+    }
+
     /// Runs a command by id: `ui.*` here, everything else in the engine.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         if id == "edit.undo"
             && let Some((_, (_, layer), _)) = analysispane::georef_scan_movable(self)
-            && self.reads.cancel_scan_moves(layer)
+            && self.reads.cancel_scan_moves(layer, &self.session, false)
         {
             // A Move Scan still queued has no step to undo: leaving it was the undo (the status bar says it was cancelled).
-            return Ok(json!({"cancelled": "raster.moveScan"}));
+            return Ok(json!({"cancelled": chrome::LEFT_MOVE_SCAN}));
         }
         let started = self.holds.start();
         let out = panes::without_drag_previews(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params));
@@ -11555,13 +11576,17 @@ impl RustGisApp {
             self,
             || tl_raw!("background results landed"),
             |app| {
-                workspacepanes::land_summary(app)
+                // Every landing of the frame: a step one makes is not a step made after a Move Scan still waiting.
+                let before = app.session.undo_height();
+                let more = workspacepanes::land_summary(app)
                     | workspacepanes::land_series(app)
                     | analysispane::land_trend(app)
                     | analysispane::land_job(app)
                     | exportjob::land(app)
                     | readjob::land(app)
-                    | publicationwizard::land_left(app)
+                    | publicationwizard::land_left(app);
+                readjob::follow_stack(app, before);
+                more
             },
         ) {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

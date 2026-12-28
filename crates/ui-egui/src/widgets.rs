@@ -397,6 +397,9 @@ pub fn shortcut_text(ctx: &egui::Context, app: &RustGisApp, id: &str) -> String 
 
 /// Whether a command exists and is enabled now.
 pub fn enabled(app: &RustGisApp, id: &str) -> bool {
+    if id == "edit.undo" && app.can_undo() {
+        return true;
+    }
     if matches!(id, "ui.reloadData" | "layer.reloadData") {
         return why_disabled(app, id).is_none();
     }
@@ -407,6 +410,9 @@ pub fn enabled(app: &RustGisApp, id: &str) -> bool {
 }
 
 pub fn why_disabled(app: &RustGisApp, id: &str) -> Option<&'static str> {
+    if id == "edit.undo" && app.can_undo() {
+        return None;
+    }
     if matches!(id, "ui.reloadData" | "layer.reloadData") {
         #[cfg(not(target_arch = "wasm32"))]
         return app

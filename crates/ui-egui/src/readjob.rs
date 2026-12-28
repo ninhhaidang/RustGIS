@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use egui::Ui;
 use rustgis_engine::analysis::control::Control;
+use rustgis_engine::cmd::imagery::ScanMove;
 use rustgis_engine::cmd::reads;
 use serde_json::{Value, json};
 
@@ -101,22 +102,41 @@ impl Reads {
             self.cancelled.append(&mut self.waiting);
         }
     }
-    /// What waits behind the run and will still run: not what the status bar's Cancel, pressed while it ran, leaves when it stops
-    /// (`land` does that), whose results are no longer where the scan will be.
-    fn waiting_live(&self) -> impl Iterator<Item = &Asked> {
+    /// The `raster.moveScan`s of the layer (by its instance) still under way or waiting, in the order they were asked: not one that
+    /// was cancelled, nor what the status bar's Cancel, pressed while the run went, leaves when it stops (`land` does that): their
+    /// results are no longer where the scan will be. What the outline and a drag are worked out from, and what Undo leaves.
+    fn live_scan_moves(&self, layer: u64) -> impl Iterator<Item = &Asked> {
         let dropped = self.job.as_ref().is_some_and(|j| j.cancel_waiting && j.control.is_cancelled());
-        self.waiting.iter().filter(move |_| !dropped)
+        let running = self.job.iter().filter(|j| j.gone.is_none() && !j.control.is_cancelled()).map(|j| &j.asked);
+        running
+            .chain(self.waiting.iter().filter(move |_| !dropped))
+            .filter(move |a| a.command == "raster.moveScan" && a.layer == Some(layer))
+    }
+    /// The pane's Move Scans of `layer` still under way or waiting that Undo leaves now: those with no retained step above the
+    /// height they were asked at (none of a task, a script or the Assistant). `all`: whatever the steps, as an Undo jump does.
+    fn scan_moves_to_leave<'a>(&'a self, layer: u64, session: &'a rustgis_engine::Session, all: bool) -> impl Iterator<Item = &'a Asked> {
+        self.live_scan_moves(layer).filter(move |a| a.relay.is_none() && a.then.is_none() && (all || !session.has_step_above(a.history)))
+    }
+    /// Whether Undo of the Georeference section's scan would leave a Move Scan now (so Undo is available with nothing to undo).
+    pub(crate) fn would_leave_scan_move(&self, layer: u64, session: &rustgis_engine::Session) -> bool {
+        self.scan_moves_to_leave(layer, session, false).next().is_some()
     }
     /// Undo of the Georeference section's scan, with Move Scan on or off, leaves its Move Scans still under way or waiting (those the
-    /// pane asked, none of a task or another layer): they were asked of the scan as it was, and landing after the step went back
-    /// would put the turn on top of the undone state (#5932). Redo leaves them alone. Whether anything was left: such a move has no
-    /// Undo step yet, so leaving it is the undo.
-    pub(crate) fn cancel_scan_moves(&mut self, layer: u64) -> bool {
-        let belongs = |a: &Asked| a.command == "raster.moveScan" && a.relay.is_none() && a.then.is_none() && a.layer == Some(layer);
-        let any = self.job.as_ref().is_some_and(|j| j.gone.is_none() && !j.control.is_cancelled() && belongs(&j.asked))
-            || self.waiting_live().any(belongs);
+    /// pane asked, none of a task or another layer) unless a step was pushed above the Undo stack's height they were asked at: they
+    /// were asked of the scan as it was, and landing after the step before them went back would put the turn on top of the undone
+    /// state (#5932). A step made after them is undone first, as it is the last; what queued work ahead of them lands doesn't count
+    /// (`land`). An Undo jump leaves them all before its first step (`all`), so none lands in the middle of it and clears Redo. Redo
+    /// leaves them alone. Whether anything was left: such a move has no Undo step yet, so leaving it is the undo.
+    pub(crate) fn cancel_scan_moves(&mut self, layer: u64, session: &rustgis_engine::Session, all: bool) -> bool {
+        let any = self.scan_moves_to_leave(layer, session, all).next().is_some();
         if any {
-            self.cancel_where(belongs);
+            self.cancel_where(|a| {
+                a.command == "raster.moveScan"
+                    && a.layer == Some(layer)
+                    && a.relay.is_none()
+                    && a.then.is_none()
+                    && (all || !session.has_step_above(a.history))
+            });
         }
         any
     }
@@ -175,6 +195,10 @@ struct Asked {
     /// desktop refuses changes while an open is under way; this catches those made around it (the
     /// Assistant, a script, a read that landed before the open started).
     replaces: Option<(u64, Option<u64>, u64)>,
+    /// The Undo stack's height when it was asked ([`rustgis_engine::Session::undo_height`]), moved along when queued work ahead of
+    /// it lands ([`land`]) and kept from rising above the stack: a step pushed above it is a step made after the move, which Undo
+    /// takes first ([`rustgis_engine::Session::has_step_above`]).
+    history: u64,
 }
 
 /// What a caller does once the command lands (Model Designer shows its run).
@@ -550,6 +574,7 @@ fn run_presented(
         #[cfg(not(target_arch = "wasm32"))]
         retried_overview: false,
         replaces: (command == "project.open").then(|| revision(app)),
+        history: app.session.undo_height(),
     };
     if command == "project.open" {
         // Text still being typed in the Format pane (a map text's, a layout element's) is saved
@@ -633,6 +658,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
         #[cfg(not(target_arch = "wasm32"))]
         retried_overview: false,
         replaces: None,
+        history: app.session.undo_height(),
     };
     app.reads.leave_cancelled();
     if busy(app) {
@@ -794,28 +820,17 @@ pub(crate) fn pending_scan_move(app: &RustGisApp, layer: u32) -> Option<([f64; 4
         .and_then(|l| l.raster.as_ref())
         .and_then(|r| r.turn)
         .map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees);
-    let asked = app
-        .reads
-        .job
-        .iter()
-        .filter(|j| j.gone.is_none() && !j.control.is_cancelled())
-        .map(|j| &j.asked)
-        .chain(app.reads.waiting_live())
-        .filter(|a| a.command == "raster.moveScan" && a.layer == Some(instance));
-    last_move_asked(own, asked.map(|a| &a.params))
+    last_move_asked(own, app.reads.live_scan_moves(instance).map(|a| &a.params))
 }
 
 /// The box and angle the moves asked, in order, leave a scan at, given the angle `own` it has now. A move with no `turn` keeps the
-/// angle the one before it leaves; one whose box can't be read is passed over, not taken for the end of the queue.
+/// angle the one before it leaves; one the command would refuse is passed over, not taken for the end of the queue.
 fn last_move_asked<'a>(own: f64, moves: impl IntoIterator<Item = &'a Value>) -> Option<([f64; 4], f64)> {
+    let none = |d: f64| Some(d).filter(|d| *d != 0.0);
     moves.into_iter().fold(None, |before: Option<([f64; 4], f64)>, params| {
-        let turn = match params.get("turn").filter(|t| !t.is_null()) {
-            Some(t) => t.as_f64().map_or(0.0, rustgis_engine::cmd::imagery::turn_degrees),
-            None => before.map_or(own, |(_, turn)| turn),
-        };
-        // The box as the command reads it: what it refuses is not a box the scan will be in.
-        let bbox = rustgis_engine::cmd::imagery::scan_box_param(params).ok();
-        bbox.map(|b| (b, turn)).or(before)
+        let Ok(asked) = ScanMove::parse(params) else { return before };
+        let was = none(before.map_or(own, |(_, turn)| turn));
+        Some((asked.bbox, asked.turn_after(was).unwrap_or(0.0)))
     })
 }
 
@@ -1143,6 +1158,27 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
 /// Runs the command a read was for once it's done (or says why it wasn't), then starts the next
 /// waiting: called every frame. `true` while one is under way or waiting.
 pub fn land(app: &mut RustGisApp) -> bool {
+    let before = app.session.undo_height();
+    let more = land_reads(app);
+    follow_stack(app, before);
+    more
+}
+
+/// What landed since the Undo stack stood at `before` (queued reads, which were asked before every move still in the queue, and a
+/// tool's or an export's result, which may not have been) is not a step made after the moves still in the queue: their asked heights
+/// go up with the stack, so Undo leaves them first (`cancel_scan_moves`) and never lets one land on a state it undid. For a tool or an
+/// export asked after the move that leaves the move first where the user made the tool's step later: only the order is inverted. A
+/// step taken off the stack by something else (a script's Undo) leaves a height asked above it too high: it comes down with the
+/// stack. Called around every landing of a frame.
+pub(crate) fn follow_stack(app: &mut RustGisApp, before: u64) {
+    let after = app.session.undo_height();
+    let live = app.reads.job.iter_mut().map(|j| &mut j.asked).chain(app.reads.waiting.iter_mut());
+    for asked in live {
+        asked.history = if after > before { after } else { asked.history.min(after) };
+    }
+}
+
+fn land_reads(app: &mut RustGisApp) -> bool {
     // History an ended edit set aside comes back now, not at the next command: Undo must see it.
     app.session.reclaim_rooms();
     // Each one's caller hears why; the notices say it once a kind, with a count.
@@ -2879,6 +2915,194 @@ mod tests {
         assert_eq!(app.session.undo_depth(), depth, "no step went back");
     }
 
+    /// #5932: a step made after a Move Scan was asked is behind it: Undo takes that step, as it is the last, and only the one after
+    /// cancels the turn. A move asked after that step goes first.
+    #[test]
+    fn undo_takes_a_step_made_after_the_move_before_it_cancels_the_move() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        let name = |app: &RustGisApp| app.session.map().layer(id).unwrap().name.clone();
+        let before = name(&app);
+        app.run("layer.rename", json!({"layer": id, "name": "Renamed"})).unwrap();
+        // The step made after the move is the last: Undo takes it, and the turn is still asked.
+        assert!(app.run("edit.undo", Value::Null).unwrap().get("cancelled").is_none(), "the rename is undone, not the move");
+        assert_eq!(name(&app), before);
+        assert_eq!(pending_scan_move(&app, id), Some(([0.0, 0.0, 4.0, 4.0], 30.0)), "the move still waits");
+        // Now nothing is after it: this Undo is the move's.
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan");
+        assert_eq!(pending_scan_move(&app, id), None);
+        landed(&mut app, 120);
+        assert_eq!(app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn, None, "the turn did not land");
+    }
+
+    /// #5932: a move that waits behind another that lands is still the last thing asked when it lands: Undo takes the landed step
+    /// only after leaving the waiting move, not first with the move landing on top of the undone state.
+    #[test]
+    fn a_move_waiting_behind_one_that_lands_is_still_left_by_undo() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        // A step of the user's between the asks and the landing: Undo still leaves the move before it takes the landed one.
+        app.run("layer.rename", json!({"layer": id, "name": "Renamed"})).unwrap();
+        let depth = app.session.undo_depth();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while app.session.undo_depth() == depth {
+            assert!(land(&mut app) && std::time::Instant::now() < end, "the first move never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: legacy polling for background read completion
+        }
+        assert_eq!(pending_scan_move(&app, id), Some(([0.0, 0.0, 4.0, 4.0], 60.0)), "the second still waits or runs");
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan", "Undo leaves it first");
+        landed(&mut app, 120);
+        let r = app.session.map().layer(id).unwrap().raster.clone().unwrap();
+        assert_eq!(r.turn, Some(30.0), "only the first landed");
+        assert_eq!(app.session.map().layer(id).unwrap().name, "Renamed", "and the rename is still there to undo after it");
+    }
+
+    /// #5932: Undo in the order of the stack for a waiting move with a step behind a second one: that second move first, then the
+    /// step, then the first.
+    #[test]
+    fn undo_leaves_waiting_moves_in_the_order_of_the_stack() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        let name = |app: &RustGisApp| app.session.map().layer(id).unwrap().name.clone();
+        let before = name(&app);
+        // A asked, a rename, B asked after it: Undo leaves B, then takes the rename, then leaves A.
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 30})).unwrap();
+        app.run("layer.rename", json!({"layer": id, "name": "Renamed"})).unwrap();
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": 60})).unwrap();
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan");
+        assert_eq!(name(&app), "Renamed", "the rename is still there");
+        assert_eq!(pending_scan_move(&app, id), Some(([0.0, 0.0, 4.0, 4.0], 30.0)), "A is the one left");
+        assert!(app.run("edit.undo", Value::Null).unwrap().get("cancelled").is_none());
+        assert_eq!(name(&app), before, "then the rename goes");
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan", "then A");
+        assert_eq!(pending_scan_move(&app, id), None);
+        landed(&mut app, 120);
+        assert_eq!(app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn, None, "nothing landed");
+    }
+
+    /// An app with the scan "plate" laid over a box and the Georeference section open on it with Move Scan on, its Undo history cleared,
+    /// and the layer's id.
+    fn scan_with_move_scan_on() -> (RustGisApp, u32) {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let png = crate::georefscan::TEST_SCAN_PNG;
+        let added = app.session.run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": png})).unwrap();
+        let id = added["layer"].as_u64().unwrap() as u32;
+        app.session.run("raster.moveScan", &json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0]})).unwrap();
+        app.session.clear_history();
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        crate::analysispane::georef_toggle_move(&mut app);
+        app.reads_off_frame = true;
+        (app, id)
+    }
+    fn ask_turn(app: &mut RustGisApp, id: u32, turn: f64) {
+        app.run("raster.moveScan", json!({"layer": id, "extent": [0.0, 0.0, 4.0, 4.0], "turn": turn})).unwrap();
+    }
+
+    /// #5932: with nothing to undo, Undo is there for a Move Scan that waits: the shortcut and the buttons are not inert for it.
+    #[test]
+    fn undo_is_available_while_only_a_move_waits() {
+        let (mut app, id) = scan_with_move_scan_on();
+        assert!(!app.can_undo(), "nothing to undo, nothing waiting");
+        ask_turn(&mut app, id, 30.0);
+        assert!(app.can_undo() && crate::widgets::enabled(&app, "edit.undo") && crate::widgets::why_disabled(&app, "edit.undo").is_none());
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan");
+        assert!(!app.can_undo(), "left, and nothing more to undo");
+        landed(&mut app, 120);
+        assert_eq!(app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn, None, "the turn did not land");
+    }
+
+    /// #5932: the step made after the move is taken first, and the next Undo, with the stack empty, still leaves the move.
+    #[test]
+    fn undo_after_the_last_step_still_leaves_the_move() {
+        let (mut app, id) = scan_with_move_scan_on();
+        ask_turn(&mut app, id, 30.0);
+        app.run("layer.rename", json!({"layer": id, "name": "Renamed"})).unwrap();
+        assert!(app.run("edit.undo", Value::Null).unwrap().get("cancelled").is_none(), "the rename first");
+        assert!(!app.session.can_undo(), "the stack is empty");
+        assert!(app.can_undo(), "and Undo is still there for the move");
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan");
+    }
+
+    /// #5932: steps pushed after the move stay above it when the bottom of the history is dropped for its budget, even when the move
+    /// was asked with the stack already full (its length can't tell: the height does).
+    #[test]
+    fn a_step_dropped_from_the_bottom_does_not_hide_one_above_the_move() {
+        let (mut app, id) = scan_with_move_scan_on();
+        for i in 0..250 {
+            app.run("layer.rename", json!({"layer": id, "name": format!("a{i}")})).unwrap();
+        }
+        let full = app.session.undo_depth();
+        ask_turn(&mut app, id, 30.0);
+        app.run("layer.rename", json!({"layer": id, "name": "after"})).unwrap();
+        assert_eq!(app.session.undo_depth(), full, "the stack was full: a step went in and one left the bottom");
+        assert!(app.run("edit.undo", Value::Null).unwrap().get("cancelled").is_none(), "the rename is undone, the move is not left");
+        assert!(pending_scan_move(&app, id).is_some(), "the move still waits");
+    }
+
+    /// #5932: a script's Undo that takes a step off the stack brings a waiting move's asked height down with it, so a step made after
+    /// is above the move.
+    #[test]
+    fn a_step_taken_off_the_stack_by_a_script_does_not_hide_the_next_one() {
+        let (mut app, id) = scan_with_move_scan_on();
+        app.run("layer.rename", json!({"layer": id, "name": "R1"})).unwrap();
+        ask_turn(&mut app, id, 30.0);
+        let before = app.session.undo_height();
+        app.session.run("edit.undo", &Value::Null).unwrap();
+        follow_stack(&mut app, before);
+        app.run("layer.rename", json!({"layer": id, "name": "R2"})).unwrap();
+        assert!(pending_scan_move(&app, id).is_some(), "the move still waits");
+        assert!(app.run("edit.undo", Value::Null).unwrap().get("cancelled").is_none(), "R2 is on top of the move: undone first");
+    }
+
+    /// #5932: a result that lands by another way than the read queue (a tool's, an export's) is asked before the moves still waiting:
+    /// the frame follows the stack around all of them, and Undo still leaves the move before taking that step.
+    #[test]
+    fn a_step_landed_by_another_way_counts_as_ahead_of_the_waiting_move() {
+        let (mut app, id) = scan_with_move_scan_on();
+        ask_turn(&mut app, id, 30.0);
+        let before = app.session.undo_height();
+        app.session.run("layer.rename", &json!({"layer": id, "name": "Landed"})).unwrap();
+        follow_stack(&mut app, before);
+        assert_eq!(app.run("edit.undo", Value::Null).unwrap()["cancelled"], "raster.moveScan", "the move is left first");
+        assert_eq!(app.session.map().layer(id).unwrap().name, "Landed", "and the landed step is still there to undo");
+    }
+
+    /// #5932: an Undo jump leaves the section's Move Scan before its first step, so it can't land in the middle of the jump and clear
+    /// Redo.
+    #[test]
+    fn an_undo_jump_leaves_the_move_before_its_first_step() {
+        let (mut app, id) = scan_with_move_scan_on();
+        ask_turn(&mut app, id, 30.0);
+        app.run("layer.rename", json!({"layer": id, "name": "Renamed"})).unwrap();
+        app.ui.history_jump = Some(crate::chrome::HistoryJump::undo(app.session.history_position(), 1));
+        crate::chrome::advance_history_jump(&mut app, &egui::Context::default());
+        assert!(pending_scan_move(&app, id).is_none(), "the move was left");
+        landed(&mut app, 120);
+        assert!(app.session.can_redo(), "Redo keeps the rename: nothing landed");
+        assert_eq!(app.session.map().layer(id).unwrap().raster.as_ref().unwrap().turn, None);
+    }
+
     /// #5932: an Undo jump (Undo History, the Messages pane's Undo to before this) that leaves a Move Scan under way still takes every
     /// step it asked: the cancel is not one of them.
     #[test]
@@ -2932,6 +3156,13 @@ mod tests {
         // And what else it refuses: a west past its east.
         assert_eq!(last_move_asked(0.0, [&good, &json!({"extent": [5.0, 1.0, 1.0, 5.0]})]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
         assert_eq!(last_move_asked(10.0, [&good, &bad, &after]), Some(([2.0, 2.0, 6.0, 6.0], 30.0)), "and the angle goes on past it");
+        // The same for an angle it refuses (a string): it is the command's to refuse, not a 0 turn, which turns the scan back.
+        let words = json!({"extent": [2.0, 2.0, 6.0, 6.0], "turn": "thirty"});
+        assert_eq!(last_move_asked(0.0, [&good, &words]), Some(([1.0, 1.0, 5.0, 5.0], 30.0)));
+        assert_eq!(last_move_asked(0.0, [&words]), None);
+        // And a turn of 0 does turn it back.
+        let back = json!({"extent": [2.0, 2.0, 6.0, 6.0], "turn": 0});
+        assert_eq!(last_move_asked(0.0, [&good, &back]), Some(([2.0, 2.0, 6.0, 6.0], 0.0)));
     }
 
     /// #5932: the status bar's Cancel leaves the moves waiting behind the one it stops, so they are no longer where the scan will be:

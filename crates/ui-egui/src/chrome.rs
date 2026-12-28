@@ -362,6 +362,10 @@ impl HistoryJump {
     }
 }
 
+/// What `edit.undo` answers when it only left a Move Scan: no step was undone (`Reads::cancel_scan_moves`), and an Undo jump does
+/// not count it as one.
+pub(crate) const LEFT_MOVE_SCAN: &str = "raster.moveScan";
+
 /// Advances a jump within the frame budget. Each step uses the UI's normal undo/redo cleanup.
 /// A step already in progress finishes before yielding. Project changes invalidate the rest.
 pub(crate) fn advance_history_jump(app: &mut RustGisApp, ctx: &egui::Context) {
@@ -384,12 +388,16 @@ pub(crate) fn advance_history_jump(app: &mut RustGisApp, ctx: &egui::Context) {
         return;
     }
     ctx.request_repaint();
+    #[cfg(not(target_arch = "wasm32"))]
+    if jump.command == "edit.undo" && jump.done == 0 {
+        app.leave_scan_moves_for_jump();
+    }
     let start = web_time::Instant::now();
     while jump.done < jump.total {
         match app.run_by_user(jump.command, Value::Null) {
             Err(_) => return,
             // Leaving a queued Move Scan went back no step (#5932): the jump still takes every step it asked.
-            Ok(v) if v.get("cancelled").and_then(Value::as_str) == Some("raster.moveScan") => continue,
+            Ok(v) if v.get("cancelled").and_then(Value::as_str) == Some(LEFT_MOVE_SCAN) => continue,
             Ok(_) => jump.done += 1,
         }
         if jump.done < jump.total && start.elapsed() >= std::time::Duration::from_millis(8) {
@@ -1879,7 +1887,7 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         }
         // Exhausted undo/redo shortcuts are inert, like their disabled toolbar buttons.
         // Do not dispatch them: a failed command is retained by Diagnostics.
-        if (id == "edit.undo" && !app.session.can_undo()) || (id == "edit.redo" && !app.session.can_redo()) {
+        if (id == "edit.undo" && !app.can_undo()) || (id == "edit.redo" && !app.session.can_redo()) {
             continue;
         }
         // A command that can't run now says why, as its greyed ribbon button does (#456).

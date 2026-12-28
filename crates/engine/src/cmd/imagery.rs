@@ -364,7 +364,7 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
 
 /// The box `raster.moveScan` lays a scan over: four finite degrees, each west below its east and south below its north,
 /// latitudes within ±90 (a scan can't lie past a pole).
-pub fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
+fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
     let a = p.get("extent").and_then(Value::as_array).ok_or("extent is [west, south, east, north] in degrees")?;
     let [w, south, e, north] = a
         .iter()
@@ -385,21 +385,52 @@ pub fn scan_box_param(p: &Value) -> Result<[f64; 4], String> {
     Ok([w, south, e, north])
 }
 
-/// The angle `raster.moveScan` is asked to turn by: degrees clockwise, any finite number, kept from 0 up to 360. `None` for a whole
-/// number of turns (the scan as the file has it) and for none given: [`kept_turn`] says what none given means for a scan.
-pub(crate) fn turn_param(p: &Value) -> Result<Option<f64>, String> {
-    let turn = match p.get("turn") {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::Number(n)) => n.as_f64().filter(|t| t.is_finite()),
-        Some(_) => None,
-    };
-    Ok(Some(turn_degrees(turn.ok_or("turn is a number of degrees clockwise")?)).filter(|t| *t != 0.0))
+/// What a `raster.moveScan` asks for: the box and the angle, read once, as the command, its read-ahead, the policy and the pane's
+/// queue all read them (#5932).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanMove {
+    pub bbox: [f64; 4],
+    turn: AskedTurn,
 }
 
-/// The angle a move lays the scan at: the one asked, or with no `turn` (absent or null) the one it has, so a move keeps the angle
-/// (no command reports it, so a caller could not give it back); `turn: 0` turns it back.
-pub(crate) fn kept_turn(rl: &RasterLayer, p: &Value) -> Result<Option<f64>, String> {
-    if p.get("turn").is_none_or(Value::is_null) { Ok(rl.turn) } else { turn_param(p) }
+/// What a move's `turn` says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AskedTurn {
+    /// None given (absent or null): the scan keeps the angle it has.
+    Kept,
+    /// 0, or a whole number of turns: the scan as the file has it.
+    File,
+    /// An angle, from 0 (not included) up to 360.
+    Degrees(f64),
+}
+
+impl ScanMove {
+    /// Refuses what the command refuses: a box that isn't one, a `turn` that isn't a number.
+    pub fn parse(p: &Value) -> Result<Self, String> {
+        let bbox = scan_box_param(p)?;
+        let turn = match p.get("turn") {
+            None | Some(Value::Null) => AskedTurn::Kept,
+            Some(Value::Number(n)) => {
+                let degrees = n.as_f64().filter(|t| t.is_finite()).ok_or("turn is a number of degrees clockwise")?;
+                match turn_degrees(degrees) {
+                    0.0 => AskedTurn::File,
+                    degrees => AskedTurn::Degrees(degrees),
+                }
+            }
+            Some(_) => return Err("turn is a number of degrees clockwise".into()),
+        };
+        Ok(Self { bbox, turn })
+    }
+
+    /// The angle the scan is at after the move, given the one it has `before`: the one asked, or with no `turn` the one it has, so
+    /// a move keeps the angle (no command reports it, so a caller could not give it back); `turn: 0` turns it back.
+    pub fn turn_after(&self, before: Option<f64>) -> Option<f64> {
+        match self.turn {
+            AskedTurn::Kept => before,
+            AskedTurn::File => None,
+            AskedTurn::Degrees(degrees) => Some(degrees),
+        }
+    }
 }
 
 pub use rustgis_map::raster::turn_degrees;
@@ -446,25 +477,29 @@ pub(crate) fn moves_pixels(rl: &RasterLayer, turn: Option<f64>) -> bool {
     turn.is_some() || rl.turn.is_some()
 }
 
+/// [`moves_pixels`] for the move `p` asks, `false` for one the command refuses.
+pub(crate) fn asked_moves_pixels(rl: &RasterLayer, p: &Value) -> bool {
+    ScanMove::parse(p).is_ok_and(|m| moves_pixels(rl, m.turn_after(rl.turn)))
+}
+
 /// Whether `raster.moveScan` with `p` makes pixels again (a turn, or going back from one): the desktop runs it off the window.
 pub fn move_scan_makes_pixels(s: &Session, p: &Value) -> bool {
-    let turn = turn_param(p).unwrap_or(None);
     raster_name(s.map(), p)
         .ok()
         .and_then(|n| s.map().layer_by_name(n))
         .and_then(|l| l.raster.as_ref())
-        .is_some_and(|rl| moves_pixels(rl, turn))
+        .is_some_and(|rl| asked_moves_pixels(rl, p))
 }
 
 /// The turn on a thread of its own, with Cancel (#5932). A move of a scan that is not turned and is not to be copies no pixel and runs where it is called.
 pub(crate) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let bbox = scan_box_param(p)?;
-        turn_param(p)?;
+        let asked = ScanMove::parse(p)?;
+        let bbox = asked.bbox;
         let name = raster_name(s.map(), p)?.to_string();
         let Some(rl) = s.map().layer_by_name(&name).and_then(|l| l.raster.as_ref()) else { return Ok(None) };
-        let turn = kept_turn(rl, p)?;
+        let turn = asked.turn_after(rl.turn);
         // The command refuses these itself.
         if rl.georef.is_some() || !moves_pixels(rl, turn) || rl.data.is_none() {
             return Ok(None);
@@ -488,11 +523,11 @@ pub(crate) fn move_scan_ahead(s: &Session, p: &Value) -> Result<Option<super::re
 /// to cancel. A turn makes new pixels from the file: the desktop app does it off the window ([`move_scan_ahead`]).
 fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
     let name = raster_name(s.map(), p)?.to_string();
-    let bbox = scan_box_param(p)?;
-    turn_param(p)?;
+    let asked = ScanMove::parse(p)?;
+    let bbox = asked.bbox;
     let id = s.map().layer_by_name(&name).map(|l| l.id).ok_or_else(|| format!("no raster layer '{name}'"))?;
     let rl = s.map().layer(id).and_then(|l| l.raster.as_ref()).ok_or_else(|| format!("no raster layer '{name}'"))?;
-    let turn = kept_turn(rl, p)?;
+    let turn = asked.turn_after(rl.turn);
     if rl.georef.is_some() {
         return Err(format!(
             "{name} is fitted to its control points: Apply Control Points fits it again from its file, and Undo puts it back where it was"

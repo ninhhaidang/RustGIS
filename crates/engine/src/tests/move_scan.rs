@@ -369,3 +369,73 @@ fn a_turned_scan_whose_file_is_gone_says_how_out() {
         s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [11.0, 20.0, 15.0, 22.0], "turn": 30})).expect_err("no file");
     assert!(error.contains("put the file back, or Undo"), "{error}");
 }
+
+/// The command, the policy and the queue read a move through `ScanMove`, so each says the same of one that
+/// isn't one: the box, then the angle.
+#[test]
+fn a_move_is_read_once_for_everyone() {
+    use crate::cmd::imagery::ScanMove;
+    let at = |turn: Value| ScanMove::parse(&json!({"extent": [1, 2, 3, 4], "turn": turn}));
+    let moves = ScanMove::parse(&json!({"extent": [1, 2, 3, 4]})).unwrap();
+    assert_eq!(moves.bbox, [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(moves.turn_after(Some(30.0)), Some(30.0), "no turn given keeps the angle the scan has");
+    assert_eq!(moves.turn_after(None), None);
+    assert_eq!(at(Value::Null).unwrap(), moves, "null is none given");
+    assert_eq!(at(json!(0)).unwrap().turn_after(Some(30.0)), None, "0 turns it back");
+    assert_eq!(at(json!(720)).unwrap().turn_after(Some(30.0)), None, "so does a whole number of turns");
+    assert_eq!(at(json!(-90)).unwrap().turn_after(None), Some(270.0));
+    assert_eq!(at(json!(-0.0)).unwrap().turn_after(Some(30.0)), None, "-0.0 is no turn, not an angle of -0");
+    for bad in [json!("30"), json!(true), json!([30])] {
+        assert!(at(bad.clone()).is_err(), "{bad} is not an angle");
+    }
+    assert!(ScanMove::parse(&json!({"extent": [3, 2, 1, 4]})).is_err(), "west below east");
+    assert!(ScanMove::parse(&json!({"turn": 30})).is_err(), "no box");
+}
+
+#[test]
+fn a_turn_of_negative_zero_is_zero() {
+    for turn in [-0.0, -360.0] {
+        let kept = rustgis_map::raster::turn_degrees(turn);
+        assert_eq!(kept, 0.0, "{turn} is no turn");
+        assert!(kept.is_sign_positive(), "and is not a negative zero");
+    }
+}
+
+/// The pane's Undo leaves a waiting Move Scan unless a step was pushed above the Undo stack's height it was asked at
+/// (`has_step_above`): a step counts while it is kept, not once undone, again once redone; a step merged into the one before it,
+/// the bottom of the history dropped for its budget, and the history cleared don't move the height wrongly.
+#[test]
+fn a_step_above_the_height_asked_is_found_while_it_is_kept() {
+    let mut s = scan(1);
+    let id = s.map().layer_by_name("portrait").unwrap().id;
+    let rename = |s: &mut Session, name: &str| s.run("layer.rename", &json!({"layer": id, "name": name})).unwrap();
+    let asked = s.undo_height();
+    assert!(!s.has_step_above(asked), "nothing was made since");
+    rename(&mut s, "A");
+    assert!(s.has_step_above(asked));
+    assert!(!s.has_step_above(s.undo_height()), "no step above the height it is at");
+    s.undo();
+    assert!(!s.has_step_above(asked), "undone");
+    s.redo();
+    assert!(s.has_step_above(asked), "redone");
+    // A step merged into the one before it pushes nothing.
+    let height = s.undo_height();
+    s.merge_undo("nudge");
+    rename(&mut s, "B");
+    let merged = s.undo_height();
+    s.merge_undo("nudge");
+    rename(&mut s, "C");
+    assert_eq!(s.undo_height(), merged, "a merged step adds no height");
+    assert_eq!(merged, height + 1);
+    // The bottom of the history goes for its budget while the steps above the height asked stay above it.
+    let asked = s.undo_height();
+    for i in 0..300 {
+        rename(&mut s, &format!("n{i}"));
+    }
+    assert_eq!(s.undo_height(), asked + 300, "the height counts every step pushed");
+    assert!(s.undo_depth() < 300 + 3, "some of the bottom was dropped");
+    assert!(s.has_step_above(asked));
+    s.clear_history();
+    assert!(!s.has_step_above(asked), "cleared");
+    assert_eq!(s.undo_height(), 0);
+}

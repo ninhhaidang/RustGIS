@@ -3298,7 +3298,8 @@ pub fn physical_units(raster: &mut Raster, scaled: bool) -> rustgis_data::raster
 /// the open-time turn, the capability checks and the Move Scan field all read an angle through it, so a whole round is no turn for
 /// every one of them (#5932).
 pub fn turn_degrees(degrees: f64) -> f64 {
-    let turn = degrees.rem_euclid(360.0);
+    // `+ 0.0` makes a `-0.0` a `0.0`, which `rem_euclid` leaves as it is.
+    let turn = degrees.rem_euclid(360.0) + 0.0;
     if turn < 360.0 { turn } else { 0.0 }
 }
 

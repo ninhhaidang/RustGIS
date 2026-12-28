@@ -177,7 +177,7 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
         && let Some(raster) = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref())
         && raster.embedded.is_none()
         && raster.path.as_deref().is_some_and(rustgis_map::paths::is_local)
-        && crate::cmd::imagery::moves_pixels(raster, crate::cmd::imagery::turn_param(params).unwrap_or(None))
+        && crate::cmd::imagery::asked_moves_pixels(raster, params)
     {
         effects = effects.with(Effect::Files);
     }

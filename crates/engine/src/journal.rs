@@ -586,6 +586,7 @@ impl Session {
             step.4 = offset_state(step.4);
         }
         self.undo = recovered.undo;
+        self.undo_height = self.undo.len() as u64;
         self.redo = recovered.redo;
         self.states = offset_state(recovered.states);
         self.state = offset_state(recovered.state);
