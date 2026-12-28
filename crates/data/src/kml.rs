@@ -84,33 +84,8 @@ pub struct Layer {
 pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<Layer>> {
     let path = std::path::Path::new(file_name);
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
-    let is_kmz =
-        path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("kmz")) || bytes.starts_with(b"PK\x03\x04");
-    let owned;
-    let text_bytes: &[u8] = if is_kmz {
-        // Inflated within the size every computer reads (a KML or KMZ is read as it is added, on
-        // the UI thread in the desktop app, so it stays there, #2408).
-        let budget = usize::try_from(crate::io::BYTES_FLOOR).unwrap_or(usize::MAX);
-        let mut entries =
-            crate::zip::read_matching_within_kind(bytes, |n| n.to_ascii_lowercase().ends_with(".kml"), budget).map_err(|e| match e {
-                // A document larger than the archive says is read from its file, whatever its size.
-                crate::zip::ReadWithinError::Budget(m) => {
-                    DataError::Format(format!("{file_name}: {m}; extract its .kml document from the archive and open that"))
-                }
-                crate::zip::ReadWithinError::Other(m) => DataError::Format(format!("{file_name}: {m}")),
-            })?;
-        // doc.kml by convention, else the shallowest .kml.
-        entries.sort_by_key(|(n, _)| (!n.eq_ignore_ascii_case("doc.kml"), n.matches('/').count(), n.clone()));
-        owned = entries
-            .into_iter()
-            .next()
-            .map(|(_, b)| b)
-            .ok_or_else(|| DataError::Format(format!("{file_name}: no .kml document in the archive")))?;
-        &owned
-    } else {
-        bytes
-    };
-    let text = std::str::from_utf8(text_bytes).map_err(|_| DataError::Format(format!("{file_name} is not UTF-8 text")))?;
+    let text_bytes = document(file_name, bytes)?;
+    let text = std::str::from_utf8(&text_bytes).map_err(|_| DataError::Format(format!("{file_name} is not UTF-8 text")))?;
     let text = text.trim_start_matches('\u{feff}');
     let opts = ParsingOptions { allow_dtd: false, nodes_limit: crate::io::XML_NODES, ..ParsingOptions::default() };
     let doc = crate::xml::parse(text, opts).map_err(|e| DataError::Format(format!("{file_name}: {e}")))?;
@@ -118,7 +93,66 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<Layer>> {
     r.collect_styles(doc.root());
     r.walk(doc.root(), &schema_strings(doc.root()), &mut Vec::new(), 0);
     r.collect_fields(doc.root());
-    Ok(r.layers(&name))
+    let links = r.network_links;
+    let layers = r.layers(&name);
+    if layers.is_empty() && links > 0 {
+        return Err(DataError::Format(format!("{file_name}: nothing to draw: {}", links_said(links))));
+    }
+    Ok(layers)
+}
+
+/// The KML document of a `.kml` or `.kmz`'s bytes: the bytes themselves, or the KMZ's inflated.
+fn document<'a>(file_name: &str, bytes: &'a [u8]) -> Result<std::borrow::Cow<'a, [u8]>> {
+    let path = std::path::Path::new(file_name);
+    let is_kmz =
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("kmz")) || bytes.starts_with(b"PK\x03\x04");
+    if !is_kmz {
+        return Ok(bytes.into());
+    }
+    // Inflated within the size every computer reads (a KML or KMZ is read as it is added, on
+    // the UI thread in the desktop app, so it stays there, #2408).
+    let budget = usize::try_from(crate::io::BYTES_FLOOR).unwrap_or(usize::MAX);
+    let mut entries =
+        crate::zip::read_matching_within_kind(bytes, |n| n.to_ascii_lowercase().ends_with(".kml"), budget).map_err(|e| match e {
+            // A document larger than the archive says is read from its file, whatever its size.
+            crate::zip::ReadWithinError::Budget(m) => {
+                DataError::Format(format!("{file_name}: {m}; extract its .kml document from the archive and open that"))
+            }
+            crate::zip::ReadWithinError::Other(m) => DataError::Format(format!("{file_name}: {m}")),
+        })?;
+    // doc.kml by convention, else the shallowest .kml.
+    entries.sort_by_key(|(n, _)| (!n.eq_ignore_ascii_case("doc.kml"), n.matches('/').count(), n.clone()));
+    entries
+        .into_iter()
+        .next()
+        .map(|(_, b)| b.into())
+        .ok_or_else(|| DataError::Format(format!("{file_name}: no .kml document in the archive")))
+}
+
+/// What is said of a document's `count` links to other KML files, which aren't followed.
+fn links_said(count: usize) -> String {
+    let (what, verb) = if count == 1 {
+        ("link to another KML file (NetworkLink) was left out; the file it names", "isn't")
+    } else {
+        ("links to other KML files (NetworkLink) were left out; the files they name", "aren't")
+    };
+    format!("{count} {what} {verb} read")
+}
+
+/// The loss of the links a document with nothing else to read as a layer leaves unread, for a
+/// caller that adds its ground overlays: [`read`] has no layer to say it with.
+pub fn network_links_note(file_name: &str, bytes: &[u8]) -> Option<crate::loss::Note> {
+    let text = document(file_name, bytes).ok()?;
+    let opts = ParsingOptions { allow_dtd: false, nodes_limit: crate::io::XML_NODES, ..ParsingOptions::default() };
+    let doc = crate::xml::parse(std::str::from_utf8(&text).ok()?.trim_start_matches('\u{feff}'), opts).ok()?;
+    // Counted by the walk [`read`] makes, so a link it passes over isn't counted here either.
+    let mut reader = Reader::new();
+    reader.walk(doc.root(), &schema_strings(doc.root()), &mut Vec::new(), 0);
+    let count = reader.network_links;
+    (count > 0).then(|| {
+        let text = format!("{file_name}: {}", links_said(count));
+        crate::loss::Note::loss(crate::loss::LossCode::DroppedElement, text)
+    })
 }
 
 /// A ground overlay: a picture laid over a longitude/latitude box.
@@ -1023,15 +1057,9 @@ impl Reader {
             ));
         }
         if self.network_links > 0 {
-            let what = if self.network_links == 1 {
-                "link to another KML file (NetworkLink) was left out; the file it names"
-            } else {
-                "links to other KML files (NetworkLink) were left out; the files they name"
-            };
-            let verb = if self.network_links == 1 { "isn't" } else { "aren't" };
             report.messages.push(crate::loss::Note::loss(
                 crate::loss::LossCode::DroppedElement,
-                format!("{name}: {} {what} {verb} read", self.network_links),
+                format!("{name}: {}", links_said(self.network_links)),
             ));
         }
         report.skipped = lost.skipped;

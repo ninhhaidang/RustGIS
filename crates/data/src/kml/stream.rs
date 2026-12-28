@@ -101,6 +101,9 @@ pub fn with_reads_from_file_above<T>(len: u64, f: impl FnOnce() -> T) -> T {
 pub struct FileRead {
     pub layers: Vec<Layer>,
     pub overlays: std::result::Result<Overlays, String>,
+    /// What to say of the links to other KML files left unread, when there is no layer to say it
+    /// with: a loss beside drawn overlays, else why nothing is drawn.
+    pub unread_links: Option<String>,
     /// The file's version as it was read.
     pub stamp: Stamp,
     /// The bytes the whole-read budget leaves beside the layers and a KMZ's pictures, for the
@@ -283,8 +286,18 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
     }
     reader.say(&name, &renamed, has_ids, &given, &mut layers, heights);
     let overlays = if pictures { doc.pictures(scan.overlays, scan.all_overlays, &mut room)? } else { Ok((Vec::new(), 0, 0)) };
+    // With no layer to say them with: refused here for layers only, else left to the caller, which
+    // knows once the overlays are drawn whether anything is.
+    let mut unread_links = None;
+    if layers.is_empty() && reader.network_links > 0 {
+        let said = super::links_said(reader.network_links);
+        if !pictures {
+            return Err(DataError::Format(format!("{file_name}: nothing to draw: {said}")));
+        }
+        unread_links = Some(said);
+    }
     doc.version.check(&doc.file, &file_name)?;
-    Ok(FileRead { layers, overlays, room, _reserved: reserved, stamp: Stamp(doc.version) })
+    Ok(FileRead { layers, overlays, unread_links, room, _reserved: reserved, stamp: Stamp(doc.version) })
 }
 
 /// Moves what the passes share (styles, style maps, extended data keys, inline styles, and the
