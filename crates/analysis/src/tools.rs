@@ -10460,11 +10460,20 @@ fn has_line_shape(g: &Geometry) -> bool {
 
 /// Converts `g` from the run's CRS to WGS 84 lon/lat, rejecting places beyond ±90° latitude.
 fn to_lonlat_checked<'a>(to: &rustgis_data::raster::Reprojection, g: &'a Geometry) -> Option<Cow<'a, Geometry>> {
-    Dataset::converted_to_lonlat(to, g).filter(|g| {
-        let mut placed = true;
-        g.for_each_coord(|c| placed &= !(c.is_finite() && c.y.abs() > 90.0));
-        placed
-    })
+    Dataset::converted_to_lonlat(to, g).filter(|g| within_poles(g))
+}
+
+/// [`to_lonlat_checked`] of a geometry whose area or perimeter is to be measured
+/// ([`Dataset::converted_for_measure`]).
+fn for_ground_measure<'a>(to: &rustgis_data::raster::Reprojection, g: &'a Geometry) -> Option<Cow<'a, Geometry>> {
+    Dataset::converted_for_measure(to, g).filter(|g| within_poles(g))
+}
+
+/// Whether no place of a lon/lat geometry lies beyond ±90° of latitude; a missing one doesn't.
+fn within_poles(g: &Geometry) -> bool {
+    let mut placed = true;
+    g.for_each_coord(|c| placed &= !(c.is_finite() && c.y.abs() > 90.0));
+    placed
 }
 
 /// The ground length (metres) of a lon/lat line geometry on the WGS 84 ellipsoid, as Calculate
@@ -10642,7 +10651,7 @@ fn summarize_polygon_feature(
         } else {
             cut_part = true;
         }
-        let ground_area = match to_lonlat_checked(to_lonlat, &piece) {
+        let ground_area = match for_ground_measure(to_lonlat, &piece) {
             Some(ll) => {
                 if let Some(message) = rustgis_data::ambiguous_area_message(std::iter::once(ll.as_ref())) {
                     return Err(format!("Summarize Within: {}: {message}", pts.name));
@@ -11029,11 +11038,7 @@ fn calculate_geometry(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
     ) -> Option<Cow<'a, Geometry>> {
         // A place given beyond the poles (a latitude past ±90°) has none either; a missing
         // coordinate is measured as it always was.
-        let g = Dataset::converted_to_lonlat(to, g).filter(|g| {
-            let mut placed = true;
-            g.for_each_coord(|c| placed &= !(c.is_finite() && c.y.abs() > 90.0));
-            placed
-        });
+        let g = for_ground_measure(to, g);
         if g.is_none() {
             unplaced.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -17840,6 +17845,21 @@ mod tests {
                 assert!((area - 3_908_572.76).abs() < 1.0, "reversed={reverse}: {area}");
             }
         }
+    }
+
+    /// A projected polygon around a pole by the straight edges it has there (#5280): 200 km square
+    /// on EPSG:3413, whose scale at the pole is about 0.97.
+    #[test]
+    fn calculate_geometry_measures_a_projected_ring_around_a_pole_by_its_edges() {
+        let ring = [(-1e5, -1e5), (1e5, -1e5), (1e5, 1e5), (-1e5, 1e5), (-1e5, -1e5)].map(|(x, y)| Coord::new(x, y));
+        let mut ds = Dataset::new("cap", GeometryType::Polygon, vec![]);
+        ds.push(Some(Geometry::Polygon(vec![vec![ring.to_vec()]])), vec![]);
+        ds.crs = rustgis_data::raster::Crs::from_epsg(3413);
+        ds.held_in = ds.crs.unwrap();
+        let inputs = Map(HashMap::from([("cap".into(), ds)]));
+        let out = layer(crate::run("calculateGeometry", &inputs, &serde_json::json!({"input": "cap"})).unwrap());
+        let area = out.value(0, out.field_index("area_km2").unwrap()).as_f64().unwrap();
+        assert!((area / 42_521.27 - 1.0).abs() < 1e-5, "{area}");
     }
 
     /// #1598: a globe-wide band's perimeter counts its two parallels (2 × 39,470.17 km) and its

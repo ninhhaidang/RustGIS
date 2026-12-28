@@ -76,7 +76,7 @@ fn parts_holes(g: Option<&Geometry>, polygon: bool) -> (i64, Option<i64>) {
 /// The ground area of `g` in square metres, given in longitude/latitude by `to`: none when it
 /// can't be placed there.
 fn ground_area(g: &Geometry, to: Option<&rustgis_data::raster::Reprojection>) -> Option<f64> {
-    let ll = to_lonlat_checked(to?, g)?;
+    let ll = for_ground_measure(to?, g)?;
     if ll.ambiguous_area_rings() > 0 {
         return None;
     }

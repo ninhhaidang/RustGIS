@@ -273,6 +273,26 @@ fn area_and_perimeter_are_planar_in_a_given_projected_system() {
     assert_eq!(s.run("edit.calculateGeometry", &p).unwrap()["measured"], "planar in EPSG:31983");
 }
 
+/// A polygon around the pole of a polar system, held there: on its plane as its vertices are,
+/// however small, and on the ellipsoid by the straight edges it has there (#5280).
+#[test]
+fn a_projected_ring_around_a_pole_is_measured_on_its_plane_and_on_the_ground() {
+    use rustgis_engine::data::raster::Crs;
+    for size in [5.0, 1e5] {
+        let ring = [(size, 0.0), (-size, size), (-size, -size)].map(|(x, y)| Coord::new(x, y)).to_vec();
+        let (mut s, id) = session(GeometryType::Polygon, vec![Some(Geometry::Polygon(vec![vec![ring]]))]);
+        let ds = &mut s.map_mut().layer_mut(id).unwrap().dataset;
+        ds.crs = Crs::from_epsg(3413);
+        ds.held_in = Crs::from_epsg(3413).unwrap();
+        let on_plane = 2.0 * size * size;
+        let planar = calculate(&mut s, id, "area", "m2", json!(3413)).unwrap();
+        assert!((planar / on_plane - 1.0).abs() < 1e-6, "{size}: {planar}");
+        // Over the square of the system's scale at the pole, 0.9698.
+        let ground = calculate(&mut s, id, "area", "m2", json!(null)).unwrap();
+        assert!((ground * 0.9698f64.powi(2) / on_plane - 1.0).abs() < 1e-3, "{size}: {ground}");
+    }
+}
+
 /// A line's length is planar in a projected `epsg` too, in that system's units turned to metres.
 #[test]
 fn length_is_planar_in_a_given_projected_system() {
