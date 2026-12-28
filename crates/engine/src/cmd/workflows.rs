@@ -998,23 +998,22 @@ pub(crate) fn add_made(s: &mut Session, m: Made) -> CmdResult {
         Some((file, said)) => {
             let dest = file.destination().to_path_buf();
             let path = dest.display().to_string();
+            // What making it had to say goes with the error of one that isn't put in place.
+            let with_said = |error: String| if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) };
             // Check again at installation because a companion can appear after staging.
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let revision = pam::Revision::of(&dest).map_err(|e| {
                     let error = super::exports::io_error(&e, &path);
-                    format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry")
+                    with_said(format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry"))
                 })?;
                 if revision != pam::Revision::embedded_only() {
-                    return Err(format!(
+                    return Err(with_said(format!(
                         "{path}: an .aux.xml sidecar appeared during writing. Move it aside or choose another output name and retry"
-                    ));
+                    )));
                 }
             }
-            file.commit().map_err(|e| {
-                let error = super::exports::io_error(&e, &path);
-                if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) }
-            })?;
+            file.commit().map_err(|e| with_said(super::exports::io_error(&e, &path)))?;
             #[cfg(not(target_arch = "wasm32"))]
             let layer = installed(layer, &dest);
             layer

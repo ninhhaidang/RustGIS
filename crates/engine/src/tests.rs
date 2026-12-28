@@ -25912,6 +25912,15 @@ fn raster_resampling_class_names_follow_the_values_and_report_losses() {
             }
         }
     }
+    // A file that can't be written gives what the projection lost with its error, and nothing of a
+    // projection that lost nothing.
+    for (method, loses) in [("bilinear", true), ("nearest", false)] {
+        let mut p = params("raster.project", "Classes");
+        p["resampling"] = json!(method);
+        p["path"] = json!(dir.join("no such folder").join("out.tif"));
+        let e = s.run("raster.project", &p).unwrap_err();
+        assert_eq!(e.contains("class names of 1 band(s) (1) not kept under bilinear"), loses, "{e}");
+    }
     // Palette requests use value-preserving methods, and report the effective method.
     for (cmd, requested, effective) in
         [("raster.georeference", "bilinear", "nearest"), ("raster.project", "bilinear", "nearest"), ("raster.project", "average", "mode")]
@@ -47196,6 +47205,8 @@ fn raster_tools_run_on_another_thread() {
         ("raster.process", json!({"layer": dem, "operation": "clip", "extent": [10.005, 45.005, 10.02, 45.02]})),
         ("raster.process", json!({"layer": dem, "operation": "resample", "factor": 4})),
         ("imagery.mosaic", json!({"name": "Valley"})),
+        ("raster.project", json!({"layer": dem, "crs": 32632, "cellSize": 200, "resampling": "bilinear"})),
+        ("raster.project", json!({"layer": dem, "crs": 3857, "extent": "Training", "name": "part"})),
         ("raster.rasterize", json!({"layer": "Training", "value": 3, "cellSize": 0.0005})),
         ("raster.rasterize", json!({"layer": "Training", "field": "name", "cellSize": 0.0005})),
     ] {

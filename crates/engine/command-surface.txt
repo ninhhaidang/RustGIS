@@ -527,7 +527,7 @@ raster.measurements clear?
 raster.mosaic inputs name? path? ran?
 raster.moveScan layer extent turn?
 raster.process layer operation extent? polygon? selectedOnly? factor? name? ran?
-raster.project layer crs? cellSize? origin? extent? grid? resampling? name? path?
+raster.project layer crs? cellSize? origin? extent? grid? resampling? name? path? ran?
 raster.rasterize layer field? value? nodata? crs? cellSize? origin? extent? grid? name? path? ran?
 raster.reliefPreset layer? preset settings?
 raster.resampling layer? type

@@ -1558,7 +1558,7 @@ fn pam_companions_prevent_installation_of_non_tiled_outputs() {
                 rustgis_map::RasterLayer::from_written(data, format!("{name}.tif"), bytes.clone())
             };
             let file = rustgis_data::io::stage_atomic(&path, &bytes).unwrap();
-            crate::cmd::workflows::made_layer(name.into(), layer, None, None).committing(file, Vec::new())
+            crate::cmd::workflows::made_layer(name.into(), layer, None, None).committing(file, vec!["class names not kept".into()])
         };
         let made = stage();
         let companion = path.with_extension("tif.aux.xml");
@@ -1567,6 +1567,7 @@ fn pam_companions_prevent_installation_of_non_tiled_outputs() {
         let mut session = Session::new(Project::default());
         let error = crate::cmd::workflows::add_made(&mut session, made).unwrap_err();
         assert!(error.contains("an .aux.xml sidecar appeared during writing"), "{error}");
+        assert!(error.ends_with("(class names not kept)"), "what making it had to say goes with the refusal: {error}");
         assert!(!path.exists());
         assert!(session.map().layer_by_name(name).is_none());
         assert_eq!(std::fs::read_to_string(&companion).unwrap(), pam);

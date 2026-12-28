@@ -67,8 +67,10 @@ pub fn commands() -> Vec<C> {
             .params(
             r#"{"layer": raster name|id (a scan laid over the map: with no coordinates of its own and not fitted to control points), "extent": [west, south, east, north] in degrees, the box to lay it over (each west below its east, each south below its north, latitudes within ±90, longitudes within ±720), "turn"?: degrees clockwise as seen on the map (Web Mercator), about the centre of the box (default: the angle the scan has, so a move keeps it; 0 turns it back; any number, taken from 0 up to 360). A turned scan is made from its file's pixels each time, never from an earlier turn, so a scan read from a file on this computer or held in the project} Answers the layer and the box. The scan stays a scan: it reopens in the box and angle, and Apply Control Points fits it again from its file."#,
         ),
-        C::new("raster.project", "Project Raster", "Analyze › Raster", project_raster).inputs(project_inputs).roles(&[]).effects(crate::policy::Effects::NONE).null_path_in_memory().params(
-            r#"{"layer": raster name|id, "crs"?: EPSG code or "EPSG:n" of the output (default the layer's), "cellSize"?: number or [x, y] in the output's units (default about the layer's pixel there), "origin"?: [x, y] a cell corner falls on (default [0, 0], so grids of the same cellSize line up), "extent"?: polygon layer (its selected or all features' bounds) | [west, south, east, north] in degrees | "view" (default the layer's footprint), "grid"?: raster layer whose coordinate system, cells and extent are taken exactly (instead of crs, cellSize, origin and extent), "resampling"?: "nearest" (default) | "bilinear" | "cubic" | "average" (the mean of the pixels whose centres fall in a cell) | "mode" (their most frequent value, the least of those tied), "name"?: new layer (default "<layer> projected"), "path"?: GeoTIFF to write it to}. nearest, bilinear and cubic place cells by interpolating between exact positions, checked to about 0.0005 of a raster pixel"#,
+        C::new("raster.project", "Project Raster", "Analyze › Raster", project_raster).inputs(project_inputs).roles(&[]).effects(crate::policy::Effects::NONE).null_path_in_memory()
+            .raster("Project Raster", project_work)
+            .params(
+            r#"{"layer": raster name|id, "crs"?: EPSG code or "EPSG:n" of the output (default the layer's), "cellSize"?: number or [x, y] in the output's units (default about the layer's pixel there), "origin"?: [x, y] a cell corner falls on (default [0, 0], so grids of the same cellSize line up), "extent"?: polygon layer (its selected or all features' bounds) | [west, south, east, north] in degrees | "view" (default the layer's footprint), "grid"?: raster layer whose coordinate system, cells and extent are taken exactly (instead of crs, cellSize, origin and extent), "resampling"?: "nearest" (default) | "bilinear" | "cubic" | "average" (the mean of the pixels whose centres fall in a cell) | "mode" (their most frequent value, the least of those tied), "name"?: new layer (default "<layer> projected"), "path"?: GeoTIFF to write it to, "ran"?: (internal: a raster the app has worked out)}. nearest, bilinear and cubic place cells by interpolating between exact positions, checked to about 0.0005 of a raster pixel"#,
         ),
         C::new("raster.rasterize", "Polygons to Raster", "Analyze › Raster", rasterize).inputs(rasterize_inputs).roles(&[]).effects(crate::policy::Effects::NONE).null_path_in_memory()
             .raster("Polygons to Raster", rasterize_work)
@@ -1412,7 +1414,16 @@ const EXTENT: &str = "extent is a polygon layer's name, [west, south, east, nort
 /// `raster.project`: the layer on a grid of another coordinate system, cell size, origin and
 /// extent, or on another raster's grid, each cell sampled at its centre or taken from every
 /// pixel whose centre falls in it (see `rustgis_analysis::warp::project`). A new layer.
+///
+/// Made on another thread from the app, with progress and Cancel ([`project_work`]).
 fn project_raster(s: &mut Session, p: &Value) -> CmdResult {
+    super::workflows::made_or_ran(s, p, "raster.project")
+}
+
+/// What `raster.project` reads of the session (the raster, shared, and the grid as its parameters
+/// give it), and the work that sizes the grid, projects the raster, writes the GeoTIFF to `path`
+/// when given and makes the layer; its notices are said once the layer is added.
+pub(crate) fn project_work(s: &Session, p: &Value) -> Result<super::workflows::Work, String> {
     super::exports::no_layer_file(s, p)?;
     let r = raster(s, p, "projecting the held grid and reporting overview loss")?;
     r.require_coordinates_coded()?;
@@ -1420,37 +1431,97 @@ fn project_raster(s: &mut Session, p: &Value) -> CmdResult {
         None | Some(Value::Null) => warp::Method::Sample(warp::Resampling::Nearest),
         Some(v) => v.as_str().and_then(warp::Method::parse).ok_or("resampling is nearest, bilinear, cubic, average or mode")?,
     };
-    let grid = grid_param(s, p, r.crs, |crs| warp::footprint_in(&r, crs).map(|(bounds, pixel)| (bounds, Some(pixel))))?;
+    // Before the grid, which has notices to give.
     let path = tif_path(p)?;
     let out_name = name(p, format!("{} projected", r.name))?;
-    let out = warp::project(&r, &grid, method, out_name.clone())?;
-    let used = method.used_on(&r);
-    report_resampled_classes(s, &r, &out, used.id());
-    let mut info = json!({
-        "name": out_name, "crs": grid.crs.label(), "resampling": used.id(), "width": out.width, "height": out.height, "bands": out.band_count(),
-        "cellSize": [grid.cell_x, grid.cell_y], "corner": [grid.min_x, grid.max_y],
-    });
-    if let Some((fw, fh)) = r.overview {
-        s.notify_loss(
-            rustgis_data::loss::LossCode::ApproximatedOverview,
-            crate::notice_text::NoticeText::format(
-                "{name}: projected at reduced resolution, from its {width} × {height} overview of the {full_width} × {full_height} raster",
-                [
-                    ("name", r.name.clone().into()),
-                    ("width", r.width.to_string().into()),
-                    ("height", r.height.to_string().into()),
-                    ("full_width", fw.to_string().into()),
-                    ("full_height", fh.to_string().into()),
-                ],
-            ),
-        );
-        info["projectedFromOverview"] = json!({"width": r.width, "height": r.height, "of": [fw, fh]});
-    }
-    add_output(s, out, path, false, info)
+    let (spec, notes) = grid_spec(s, p, r.crs)?;
+    Ok(Box::new(move || {
+        let mut notes = notes;
+        // Kept apart from the other notes: their texts are translated where they are shown.
+        let mut losses = Vec::new();
+        // What a run that fails had to say goes with its error.
+        let made = (|| -> Result<super::workflows::Made, String> {
+            let grid = spec.finish(&mut notes, |crs| warp::footprint_in(&r, crs).map(|(bounds, pixel)| (bounds, Some(pixel))))?;
+            let out = warp::project(&r, &grid, method, out_name.clone())?;
+            let used = method.used_on(&r);
+            let e = out.extent();
+            let mut info = json!({
+                "name": out_name, "crs": grid.crs.label(), "resampling": used.id(), "width": out.width, "height": out.height, "bands": out.band_count(),
+                "cellSize": [grid.cell_x, grid.cell_y], "corner": [grid.min_x, grid.max_y], "extent": [e.min_x, e.min_y, e.max_x, e.max_y],
+            });
+            losses.extend(resampled_classes(&r, &out, used.id()).map(|text| (rustgis_data::loss::LossCode::DroppedClassNames, text)));
+            if let Some((fw, fh)) = r.overview {
+                losses.push((
+                    rustgis_data::loss::LossCode::ApproximatedOverview,
+                    crate::notice_text::NoticeText::format(
+                        "{name}: projected at reduced resolution, from its {width} × {height} overview of the {full_width} × {full_height} raster",
+                        [
+                            ("name", r.name.clone().into()),
+                            ("width", r.width.to_string().into()),
+                            ("height", r.height.to_string().into()),
+                            ("full_width", fw.to_string().into()),
+                            ("full_height", fh.to_string().into()),
+                        ],
+                    ),
+                ));
+                info["projectedFromOverview"] = json!({"width": r.width, "height": r.height, "of": [fw, fh]});
+            }
+            // A file written is the layer's source; without one the pixels are kept in the project.
+            // Written beside it, the file is put in its place as the layer is added: a run cancelled
+            // before then leaves the file there as it was.
+            let (mut written, mut staged) = (rustgis_data::loss::Notes::new(), None);
+            let rl = match &path {
+                Some(path) => {
+                    let (wrote, file) = super::raster::write_cog_staged(&out, 0, path, super::raster::RESULT_BAND)?;
+                    written = wrote.notes;
+                    staged = Some(file);
+                    info["path"] = json!(path);
+                    info["cog"] = wrote.answer.get("cog").cloned().unwrap_or(Value::Null);
+                    RasterLayer::from_path(out, path.clone())
+                }
+                None => layer_of(out)?,
+            };
+            let (notes, losses) = (std::mem::take(&mut notes), std::mem::take(&mut losses));
+            // Said with the error should its file not go in place.
+            let said: Vec<String> = notes
+                .iter()
+                .map(|(n, _)| n.text.clone())
+                .chain(losses.iter().map(|(_, text)| text.english()))
+                .chain(written.texts().map(str::to_string))
+                .collect();
+            let asked = out_name.clone();
+            let then: super::workflows::Then = Box::new(move |s: &mut Session, v: &mut Value| {
+                say(s, notes);
+                for (code, text) in losses {
+                    s.notify_loss(code, text);
+                }
+                for note in written {
+                    s.say_written(note);
+                }
+                // The name the layer got (another may hold the one asked for: "… projected (2)").
+                let id = v.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok());
+                v["name"] = json!(id.and_then(|id| s.map().layer(id)).map_or(asked, |l| l.name.clone()));
+            });
+            let made = super::workflows::made_layer(out_name.clone(), rl, Some(info), Some(then));
+            Ok(match staged {
+                Some(file) => made.committing(file, said),
+                None => made,
+            })
+        })();
+        notes.extend(losses.into_iter().map(|(code, text)| (rustgis_data::loss::Note::loss(code, text.english()), false)));
+        made.map_err(|e| with_notes(e, &notes))
+    }))
 }
 
 /// Report categorical labels removed by value-mixing resampling, with bounded band numbers.
 fn report_resampled_classes(s: &mut Session, source: &Raster, out: &Raster, method: &str) {
+    if let Some(text) = resampled_classes(source, out, method) {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedClassNames, text);
+    }
+}
+
+/// What [`report_resampled_classes`] says, if any label was removed.
+fn resampled_classes(source: &Raster, out: &Raster, method: &str) -> Option<crate::notice_text::NoticeText> {
     let mut count = 0usize;
     let mut bands = Vec::new();
     for (i, band) in source.bands.iter().enumerate() {
@@ -1461,7 +1532,7 @@ fn report_resampled_classes(s: &mut Session, source: &Raster, out: &Raster, meth
             }
         }
     }
-    if count > 0 {
+    (count > 0).then(|| {
         let named = bands.len();
         let bands = crate::notice_text::NoticeText::list(bands.into_iter().map(Into::into));
         let bands = if count > named {
@@ -1472,19 +1543,16 @@ fn report_resampled_classes(s: &mut Session, source: &Raster, out: &Raster, meth
         } else {
             bands
         };
-        s.notify_loss(
-            rustgis_data::loss::LossCode::DroppedClassNames,
-            crate::notice_text::NoticeText::format(
-                "{name}: class names of {count} band(s) ({bands}) not kept under {method}: resampling can mix their values",
-                [
-                    ("name", source.name.clone().into()),
-                    ("count", count.to_string().into()),
-                    ("bands", bands),
-                    ("method", method.to_string().into()),
-                ],
-            ),
-        );
-    }
+        crate::notice_text::NoticeText::format(
+            "{name}: class names of {count} band(s) ({bands}) not kept under {method}: resampling can mix their values",
+            [
+                ("name", source.name.clone().into()),
+                ("count", count.to_string().into()),
+                ("bands", bands),
+                ("method", method.to_string().into()),
+            ],
+        )
+    })
 }
 
 /// The largest whole number a raster's 32-bit float pixels hold exactly.
@@ -1919,65 +1987,11 @@ fn tif_path(p: &Value) -> Result<Option<String>, String> {
     }
 }
 
-/// Adds `out` as a new layer, its classes drawn with unique values when `classes`; with a `path`,
-/// written there first as a cloud-optimised GeoTIFF, which becomes the layer's source. `info`,
-/// with the extent, the file and the name the layer got, is the result.
-fn add_output(s: &mut Session, out: Raster, path: Option<String>, classes: bool, mut info: Value) -> CmdResult {
-    let owner = s.continuation()?;
-    owner.check()?;
-    let _progress = rustgis_analysis::control::install_progress(None);
-    let out_name = out.name.clone();
-    let e = out.extent();
-    info["extent"] = json!([e.min_x, e.min_y, e.max_x, e.max_y]);
-    // A file written is the layer's source; without one the pixels are kept in the project.
-    let mut rl = match &path {
-        Some(path) => {
-            let wrote = super::raster::write_and_report(s, &out, 0, path)?;
-            info["path"] = json!(path);
-            info["cog"] = wrote.get("cog").cloned().unwrap_or(Value::Null);
-            RasterLayer::from_path(out, path.clone())
-        }
-        None => layer_of(out)?,
-    };
-    if classes && let Some(d) = rl.preview_ok("styling rasterized classes").cloned() {
-        rl.style.renderer = rustgis_map::raster::unique_values(&d, 0, rustgis_map::Ramp::Harbour);
-    }
-    s.check_continuation(&owner)?;
-    let v = super::raster::add_raster(s, &out_name, rl)?;
-    if let (Some(o), Some(i)) = (info.as_object_mut(), v.as_object()) {
-        for (k, val) in i {
-            o.entry(k.clone()).or_insert_with(|| val.clone());
-        }
-    }
-    // The name the layer got (another may hold the one asked for: "… projected (2)").
-    let id = v.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok());
-    if let Some(name) = id.and_then(|id| s.map().layer(id)).map(|l| l.name.clone()) {
-        info["name"] = json!(name);
-    }
-    Ok(info)
-}
-
 /// What a run says of `layer`'s definition query when it can't be read, so isn't applied.
 fn unreadable_query(layer: &str, error: String) -> Option<crate::notice_text::NoticeText> {
     use crate::notice_text::NoticeText;
     let detail = NoticeText::format("{layer}: {error}", [("layer", layer.to_string().into()), ("error", error.into())]);
     NoticeText::unreadable_queries(1, vec![detail])
-}
-
-/// The grid of `raster.project` and `raster.rasterize`: another raster's (`grid`), taken exactly,
-/// or one of `crs` (by default `crs`), `cellSize`, `origin` and `extent`. `natural` gives, in the
-/// grid's system, the bounds taken without an extent and the cell size taken without a cellSize
-/// (`None`: a cellSize is required).
-fn grid_param(
-    s: &mut Session,
-    p: &Value,
-    crs: Crs,
-    natural: impl FnOnce(Crs) -> Result<([f64; 4], Option<f64>), String>,
-) -> Result<warp::Grid, String> {
-    let (spec, mut notes) = grid_spec(s, p, crs)?;
-    let grid = spec.finish(&mut notes, natural);
-    say(s, notes);
-    grid
 }
 
 /// What to say: a notice, or a warning (`true`).
@@ -2127,7 +2141,8 @@ impl GridSpec {
     }
 }
 
-/// The grid `p` gives ([`grid_param`]), with what to say of it (a template read from its overview).
+/// The grid of `raster.project` and `raster.rasterize`: another raster's (`grid`), taken exactly,
+/// or one of `crs` (by default `crs`), `cellSize`, `origin` and `extent`; with what to say of it (a template read from its overview).
 fn grid_spec(s: &Session, p: &Value, crs: Crs) -> Result<(GridSpec, Notes), String> {
     let mut notes = Vec::new();
     // A refusal says what was to be said before it (a typed system's warning).
