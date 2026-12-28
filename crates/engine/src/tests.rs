@@ -40529,6 +40529,161 @@ fn geopackage_template_drops_edit_binding() {
     assert_eq!(rows(), before, "saving a feature-less template must not delete or modify its original source");
 }
 
+/// A row added after the last one is deleted takes a key of its own, in one script as in separate
+/// commands: with the deleted row's, saving would write over that row.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_gives_a_new_row_no_key_it_deleted() {
+    let delete = "select.rows {\"layer\": \"R\", \"rows\": [ROW]}\nedit.delete {\"layer\": \"R\"}\n";
+    let add = "edit.addFeature {\"layer\": \"R\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [9, 0]}, \"attributes\": {\"name\": \"new\"}}\n";
+    let back = "project.checkpoint {\"name\": \"a\"}\nDELETEproject.restore {\"name\": \"a\"}\n";
+    for script in [format!("{delete}{add}"), format!("{}{delete}{add}", back.replace("DELETE", delete))] {
+        let fixture = GpkgRegressionFixture::new("script-key");
+        let db = rusqlite::Connection::open(fixture.path()).unwrap();
+        let keys = || {
+            let mut q = db.prepare("SELECT fid, name FROM roads ORDER BY fid").unwrap();
+            q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        let before = keys();
+        let last = before.last().unwrap().0;
+        let mut s = fixture.session();
+        s.run("script.run", &json!({"script": script.replace("ROW", &(before.len() - 1).to_string())})).unwrap();
+        let pending = s.run("gpkg.pendingEdits", &json!({"layer": "R"})).unwrap();
+        assert_eq!((&pending["inserts"], &pending["updates"], &pending["deletes"]), (&json!(1), &json!(0), &json!(1)), "{script}");
+        s.run("gpkg.saveEdits", &json!({"layer": "R"})).unwrap();
+        let mut want = before[..before.len() - 1].to_vec();
+        want.push((last + 1, "new".into()));
+        assert_eq!(keys(), want, "{script}");
+    }
+}
+
+/// The same for a PostGIS layer, including keys at the signed 64-bit boundaries (`i64::MIN`,
+/// `i64::MAX`), deleting only the top key, repeated adds, checkpoint restore, and `edit.paste`.
+#[test]
+fn a_script_gives_a_new_postgis_row_no_key_it_deleted() {
+    use rustgis_map::source::{PostgisEdit, PostgisOrigin, RowVersion, row_hash};
+    let setup = |keys: &[u64]| {
+        let mut s = world();
+        let layer = s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap();
+        layer.dataset.features.truncate_rows(keys.len());
+        for (row, &key) in keys.iter().enumerate() {
+            layer.dataset.features.set_id(row, key);
+        }
+        layer.postgis = Some(PostgisEdit {
+            origin: PostgisOrigin {
+                database: "postgres:host=127.0.0.1 port=1 dbname=gis".into(),
+                table: "t".into(),
+                family: None,
+                crs: None,
+            },
+            key: "fid".into(),
+            srid: 4326,
+            writable: true,
+            condition: None,
+            limit: 0,
+            versions: layer.dataset.features.rows().map(|f| (f.id(), RowVersion { version: 1, hash: row_hash(f) })).collect(),
+        });
+        s
+    };
+    let (min, max) = (i64::MIN.cast_unsigned(), i64::MAX.unsigned_abs());
+    let add = "edit.addFeature {\"layer\": \"Cities\", \"geometry\": {\"type\": \"Point\", \"coordinates\": [9, 0]}}\n";
+
+    // Deleting all rows and adding one never reuses a loaded key.
+    for (keys, new) in [([1, 2], 3), ([1, max], 2), ([max - 1, max], 1), ([min, max], 1)] {
+        let mut s = setup(&keys);
+        let script = format!("select.rows {{\"layer\": \"Cities\", \"rows\": [0, 1]}}\nedit.delete {{\"layer\": \"Cities\"}}\n{add}");
+        s.run("script.run", &json!({"script": script})).unwrap();
+        let layer = s.map().layer_by_name("Cities").unwrap();
+        assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [new], "{keys:?}");
+        let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+        assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 2), "{keys:?}");
+    }
+
+    // Deleting only the top key at `i64::MAX` (with or without a checkpoint restore) or adjacent
+    // negative keys never reuses the deleted key.
+    for (keys, want) in [([max - 1, max], [max - 1, 1]), ([min, min + 1], [min, 1])] {
+        let delete_top = "select.rows {\"layer\": \"Cities\", \"rows\": [1]}\nedit.delete {\"layer\": \"Cities\"}\n";
+        let with_restore =
+            format!("project.checkpoint {{\"name\": \"a\"}}\n{delete_top}project.restore {{\"name\": \"a\"}}\n{delete_top}{add}");
+        for script in [format!("{delete_top}{add}"), with_restore] {
+            let mut s = setup(&keys);
+            s.run("script.run", &json!({"script": script})).unwrap();
+            let layer = s.map().layer_by_name("Cities").unwrap();
+            assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), want, "{keys:?} / {script}");
+            let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+            assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 1), "{keys:?} / {script}");
+        }
+    }
+
+    // Repeated additions near `i64::MAX` and `i64::MIN` never march into another loaded key.
+    for (rows_to_delete, expected_deletes, expected_ids) in [("[0, 1, 2]", 3, vec![1, 2, 3]), ("[1, 2]", 2, vec![max - 2, max - 1, 1, 2])] {
+        let mut s = setup(&[max - 2, max, min]);
+        let script = format!(
+            "select.rows {{\"layer\": \"Cities\", \"rows\": {rows_to_delete}}}\nedit.delete {{\"layer\": \"Cities\"}}\n{add}{add}{add}"
+        );
+        s.run("script.run", &json!({"script": script})).unwrap();
+        let layer = s.map().layer_by_name("Cities").unwrap();
+        assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), expected_ids, "{rows_to_delete}");
+        let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+        assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (3, 0, expected_deletes), "{rows_to_delete}");
+    }
+
+    // Deleting a single `i64::MAX - 1` row still lets `edit.paste` allocate a lower free key.
+    let mut s = setup(&[max - 1]);
+    let point =
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[9,0]}}]}"#;
+    let paste = json!({"layer": "Cities", "text": point});
+    let script =
+        format!("select.rows {{\"layer\": \"Cities\", \"rows\": [0]}}\nedit.delete {{\"layer\": \"Cities\"}}\nedit.paste {paste}\n");
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [1]);
+    let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+    assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 1));
+
+    // A live `-1` (`u64::MAX`) key does not duplicate on add (both in a script and standalone).
+    let neg_one = (-1_i64).cast_unsigned();
+    for in_script in [true, false] {
+        let mut s = setup(&[neg_one]);
+        if in_script {
+            s.run("script.run", &json!({"script": add})).unwrap();
+        } else {
+            s.run("edit.addFeature", &json!({"layer": "Cities", "geometry": {"type": "Point", "coordinates": [9, 0]}})).unwrap();
+        }
+        let layer = s.map().layer_by_name("Cities").unwrap();
+        assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [neg_one, 1], "in_script={in_script}");
+        let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+        assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (1, 0, 0), "in_script={in_script}");
+    }
+
+    // Archive restore in a script preserves the original source ID of a high-key row.
+    let mut s = setup(&[max - 2]);
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap().design.archive = Some(Vec::new());
+    let script = "select.rows {\"layer\": \"Cities\", \"rows\": [0]}\nedit.delete {\"layer\": \"Cities\"}\n\
+                  data.archiveRestore {\"layer\": \"Cities\", \"time\": 0}\n";
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [max - 2]);
+    let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+    assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (0, 0, 0));
+
+    // Rekeying an archived insertion updates its archive record so `data.archiveRestore` removes it.
+    let mut s = setup(&[max - 3, max - 2]);
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap().design.archive = Some(Vec::new());
+    let script = format!("select.rows {{\"layer\": \"Cities\", \"rows\": [1]}}\nedit.delete {{\"layer\": \"Cities\"}}\n{add}");
+    s.run("script.run", &json!({"script": script})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [max - 3, max - 1]);
+    let archive = layer.design.archive.as_ref().unwrap();
+    assert_eq!(archive.last().unwrap().id, max - 1);
+    assert_eq!(archive.last().unwrap().after.as_ref().unwrap().id, max - 1);
+    s.run("data.archiveRestore", &json!({"layer": "Cities", "time": 0})).unwrap();
+    let layer = s.map().layer_by_name("Cities").unwrap();
+    assert_eq!(layer.dataset.features.rows().map(|f| f.id()).collect::<Vec<_>>(), [max - 3, max - 2]);
+    let pending = layer.postgis.as_ref().unwrap().versions.changes(layer.dataset.features.rows());
+    assert_eq!((pending.inserts.len(), pending.updates.len(), pending.deletes.len()), (0, 0, 0));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn geopackage_stale_project_insert_replay_is_refused() {

@@ -3099,6 +3099,7 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
     e.modified += counts.modified;
     e.deleted += counts.deleted;
     s.topology_errors.clear();
+    s.archive_restores = s.archive_restores.wrapping_add(1);
     Ok(json!({"undone": undo.len()}))
 }
 

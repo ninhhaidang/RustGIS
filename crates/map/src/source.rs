@@ -640,6 +640,11 @@ impl Versions {
         Arc::strong_count(&self.0) > 1
     }
 
+    /// The largest stored key in raw `u64` order (negative `i64` keys sit above `i64::MAX`).
+    pub fn highest_raw_key(&self) -> Option<u64> {
+        self.0.last_key_value().map(|(k, _)| *k)
+    }
+
     /// The keys and rows, in key order.
     pub fn iter(&self) -> impl Iterator<Item = (u64, RowVersion)> + '_ {
         self.0.iter().map(|(k, v)| (*k, *v))
