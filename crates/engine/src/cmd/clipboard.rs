@@ -72,8 +72,13 @@ pub fn commands() -> Vec<C> {
 /// The layer whose selection is copied: the active layer if it has one, else the first layer
 /// with selected features.
 fn source(s: &Session) -> Option<u32> {
+    source_from(s, s.active_layer)
+}
+
+/// The layer a copy or cut takes from with `active` as the active layer.
+pub(crate) fn source_from(s: &Session, active: Option<u32>) -> Option<u32> {
     let m = s.map();
-    s.active_layer
+    active
         .and_then(|id| m.layer(id))
         .filter(|l| !l.selection.is_empty())
         .or_else(|| m.layers.iter().find(|l| !l.selection.is_empty()))

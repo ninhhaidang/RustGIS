@@ -2900,11 +2900,66 @@ mod tests {
         assert_eq!(session.map().layer(big).unwrap().dataset.features.len(), 1);
         assert_eq!(session.map().layer(tiny).unwrap().dataset.features.len(), 1);
 
+        // Move copies both layers' rows too (#6053).
+        let err = session.run("edit.move", &json!({"dx": 10, "dy": 0})).unwrap_err();
+        assert!(err.contains("not enough memory to edit 2 layers: the edit copies their rows"), "{err}");
+
         // Selecting only `tiny` still fits under the same budget.
         session.map_mut().layer_mut(big).unwrap().selection.clear();
         assert_eq!(session.run("edit.delete", &json!({})), Ok(json!({"deleted": 1})));
         assert_eq!(session.map().layer(big).unwrap().dataset.features.len(), 1);
         assert!(session.map().layer(tiny).unwrap().dataset.features.is_empty());
+    }
+
+    /// Under one limit, Move of the larger layer alone fits and Move of both layers doesn't: their
+    /// bytes are summed (#6053).
+    #[test]
+    fn move_memory_gate_sums_both_layers_where_the_larger_alone_fits() {
+        use rustgis_data::{Coord, Geometry};
+        let mut session = session(4096);
+        session.undo_memory.memory = None;
+        let big = session.map().layer_by_name("rows").unwrap().id;
+        let mut other_ds = Dataset::new("other", GeometryType::Point, vec![Field::new("text", FieldType::Text)]);
+        other_ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Text("x".repeat(2048))]);
+        let other = session.map_mut().add_dataset(other_ds);
+        let big_bytes = session.undo_memory.rows_bytes(&session.map().layer(big).unwrap().dataset.features.clone());
+        let other_bytes = session.undo_memory.rows_bytes(&session.map().layer(other).unwrap().dataset.features.clone());
+        assert!(big_bytes > other_bytes && other_bytes > 128, "big={big_bytes}, other={other_bytes}");
+        let need_big = session.undo_memory.held(&session.project, &[], &[]) + big_bytes + 64;
+        session.undo_memory.memory = Some((need_big * 4).div_ceil(3) + 4);
+        session.active_layer = Some(big);
+        session.map_mut().layer_mut(big).unwrap().selection = vec![0];
+        session.map_mut().layer_mut(other).unwrap().selection = vec![0];
+        let err = session.run("edit.move", &json!({"dx": 10, "dy": 0})).unwrap_err();
+        assert!(err.contains("not enough memory to edit 2 layers: the edit copies their rows"), "{err}");
+
+        session.map_mut().layer_mut(other).unwrap().selection.clear();
+        let ran = session.run("edit.move", &json!({"dx": 10, "dy": 0}));
+        assert!(ran.is_ok(), "{ran:?}");
+    }
+
+    /// Move leaves a row without a geometry as it is, so its layer isn't counted (#6053).
+    #[test]
+    fn move_memory_gate_leaves_out_rows_without_a_geometry() {
+        use rustgis_data::{Coord, Geometry};
+        let mut session = session(4096);
+        session.undo_memory.memory = None;
+        let bare = session.map().layer_by_name("rows").unwrap().id;
+        let mut bare_ds = Dataset::new("bare", GeometryType::Point, vec![Field::new("text", FieldType::Text)]);
+        bare_ds.push(None, vec![Value::Text("x".repeat(1 << 16))]);
+        let big = session.map_mut().add_dataset(bare_ds);
+        let mut tiny_ds = Dataset::new("tiny", GeometryType::Point, vec![Field::new("text", FieldType::Text)]);
+        tiny_ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Text("x".into())]);
+        let tiny = session.map_mut().add_dataset(tiny_ds);
+        let tiny_bytes = session.undo_memory.rows_bytes(&session.map().layer(tiny).unwrap().dataset.features.clone());
+        let need_tiny = session.undo_memory.held(&session.project, &[], &[]) + tiny_bytes + 64;
+        session.undo_memory.memory = Some((need_tiny * 4).div_ceil(3) + 4);
+        session.active_layer = Some(tiny);
+        session.map_mut().layer_mut(bare).unwrap().selection.clear();
+        session.map_mut().layer_mut(big).unwrap().selection = vec![0];
+        session.map_mut().layer_mut(tiny).unwrap().selection = vec![0];
+        let ran = session.run("edit.move", &json!({"dx": 10, "dy": 0}));
+        assert!(ran.is_ok(), "{ran:?}");
     }
 
     /// Preflighting a single-layer delete refuses before narrowing selections when the layer does

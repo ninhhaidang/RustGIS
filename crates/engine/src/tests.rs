@@ -19460,6 +19460,104 @@ fn a_streamed_active_layer_does_not_stop_a_delete_in_another() {
     let _ = std::fs::remove_file(path);
 }
 
+/// Cut and Move edit the selection, so an active layer read in place with nothing selected in it
+/// doesn't stop them, and a selected one does though it isn't active (#6053).
+#[test]
+fn cut_and_move_are_judged_by_the_layers_they_edit() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let path = grid_fgb("cut-move", 20);
+    let mut s = Session::new(Project::default());
+    let mut d = Dataset::new("other", GeometryType::Point, vec![]);
+    d.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+    let other = s.map_mut().add_dataset(d);
+    let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let streamed = r["layer"].as_u64().unwrap() as u32;
+    s.map_mut().editing.settings.enabled = true;
+    // Its rows, as the map reads them.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    s.active_layer = Some(streamed);
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    for (id, p) in [("edit.move", json!({"dx": 10, "dy": 0})), ("edit.cut", Value::Null)] {
+        let ran = s.run(id, &p);
+        assert!(ran.is_ok(), "{id}: {ran:?}");
+        s.active_layer = Some(streamed);
+    }
+    assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
+
+    // The others are let past the check too, to say what they need of the selection.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    for id in ["edit.flip", "edit.merge", "edit.explode"] {
+        s.active_layer = Some(streamed);
+        let ran = s.run(id, &Value::Null);
+        assert!(!format!("{ran:?}").contains("read in place"), "{id}: {ran:?}");
+    }
+    s.run("edit.cut", &Value::Null).unwrap();
+
+    // Selected in the layer read in place too: refused before anything changes.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
+    s.active_layer = Some(other);
+    let before = s.map().layer(other).unwrap().dataset.features.geometry(0).cloned();
+    let line = json!({"line": {"type": "LineString", "coordinates": [[0, -1], [0, 1]]}});
+    for (id, p) in [
+        ("edit.move", json!({"dx": 10, "dy": 0})),
+        ("edit.merge", Value::Null),
+        ("edit.explode", Value::Null),
+        ("edit.split", json!({"lon": 0, "lat": 0})),
+        ("edit.cutPolygon", line.clone()),
+        ("edit.reshape", line.clone()),
+    ] {
+        let e = s.run(id, &p).unwrap_err();
+        assert!(e.contains("read in place"), "{id}: {e}");
+    }
+    assert_eq!(s.map().layer(other).unwrap().dataset.features.geometry(0).cloned(), before);
+
+    // A script's Cut that names the layer is judged by it, as its step runs on it.
+    s.active_layer = Some(streamed);
+    let ran = s.run("script.run", &json!({"script": "edit.cut {\"layer\": \"other\"}"}));
+    assert!(ran.is_ok(), "{ran:?}");
+    assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
+/// Rotate, Scale and Flip leave points as they are, so points selected in a layer read in place
+/// don't stop them, and lines selected there do (#6053).
+#[test]
+fn rotate_scale_and_flip_are_judged_by_what_they_change() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let line = || Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]]);
+    let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+    lines.push(Some(line()), vec![]);
+    let line_path = std::env::temp_dir().join(format!("rustgis-engine-{}-lines.fgb", std::process::id()));
+    rustgis_data::io::write_path(&lines, &line_path).unwrap();
+    let points = grid_fgb("rotate-points", 20);
+    let commands = [("edit.rotate", json!({"angle": 9})), ("edit.scale", json!({"factor": 2})), ("edit.flip", Value::Null)];
+    for (path, stops) in [(&points, false), (&line_path, true)] {
+        let mut s = Session::new(Project::default());
+        let other = s.map_mut().add_dataset(lines.clone());
+        let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+        let streamed = r["layer"].as_u64().unwrap() as u32;
+        s.map_mut().editing.settings.enabled = true;
+        // Its rows, as the map reads them.
+        let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+        crate::render::render_png(s.map_mut(), &v).unwrap();
+        assert!(!s.map().layer(streamed).unwrap().dataset.features.is_empty());
+        for (id, p) in &commands {
+            s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+            s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
+            s.active_layer = Some(other);
+            let ran = s.run(id, p);
+            assert_eq!(ran.as_ref().is_err_and(|e| e.contains("read in place")), stops, "{id}: {ran:?}");
+            assert_eq!(ran.is_ok(), !stops, "{id}: {ran:?}");
+        }
+    }
+    let _ = std::fs::remove_file(points);
+    let _ = std::fs::remove_file(line_path);
+}
+
 #[test]
 fn large_sources_stream_a_view_at_a_time() {
     let path = grid_fgb("big", 150);
