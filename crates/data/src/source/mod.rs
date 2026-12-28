@@ -1199,6 +1199,26 @@ pub fn open_path_with_crs(
     saved: &[crate::Field],
     crs: Option<crate::raster::Crs>,
 ) -> Result<Box<dyn FeatureSource>> {
+    open_path_at(path, layer.map(parquet::Layer::Listed), saved, crs)
+}
+
+/// [`open_path_with_crs`] for a layer opened before, whose `layer` is the one it kept: a
+/// GeoParquet's is a geometry column alone ([`parquet::Layer::Saved`]).
+pub fn reopen_path_with_crs(
+    path: &Path,
+    layer: Option<&str>,
+    saved: &[crate::Field],
+    crs: Option<crate::raster::Crs>,
+) -> Result<Box<dyn FeatureSource>> {
+    open_path_at(path, layer.map(parquet::Layer::Saved), saved, crs)
+}
+
+fn open_path_at(
+    path: &Path,
+    layer: Option<parquet::Layer>,
+    saved: &[crate::Field],
+    crs: Option<crate::raster::Crs>,
+) -> Result<Box<dyn FeatureSource>> {
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     match ext(path).as_str() {
         "parquet" | "geoparquet" => parquet::open_any_path(path, &name, layer, crs),
@@ -1210,7 +1230,7 @@ pub fn open_path_with_crs(
             Ok(Box::new(lidar::LidarSource::open_vpc(path, &name, crs, colours)?))
         }
         #[cfg(not(target_arch = "wasm32"))]
-        "gpkg" => Ok(Box::new(gpkg::GpkgSource::open(path, layer)?)),
+        "gpkg" => Ok(Box::new(gpkg::GpkgSource::open(path, layer.map(parquet::Layer::name))?)),
         // Only large GeoJSON files are read in place (see `geojson`); `is_source_name` leaves
         // them out.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1253,6 +1273,25 @@ pub fn open_shared_with_crs(
     layer: Option<&str>,
     crs: Option<crate::raster::Crs>,
 ) -> Result<Box<dyn FeatureSource>> {
+    open_shared_at(file_name, bytes, layer.map(parquet::Layer::Listed), crs)
+}
+
+/// [`open_shared_with_crs`] for a layer opened before ([`reopen_path_with_crs`]).
+pub fn reopen_shared_with_crs(
+    file_name: &str,
+    bytes: std::sync::Arc<Vec<u8>>,
+    layer: Option<&str>,
+    crs: Option<crate::raster::Crs>,
+) -> Result<Box<dyn FeatureSource>> {
+    open_shared_at(file_name, bytes, layer.map(parquet::Layer::Saved), crs)
+}
+
+fn open_shared_at(
+    file_name: &str,
+    bytes: std::sync::Arc<Vec<u8>>,
+    layer: Option<parquet::Layer>,
+    crs: Option<crate::raster::Crs>,
+) -> Result<Box<dyn FeatureSource>> {
     let path = Path::new(file_name);
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     let bytes = Shared(bytes);
@@ -1264,9 +1303,9 @@ pub fn open_shared_with_crs(
         // The desktop reads GeoPackages with SQLite (and its R-tree); the browser, which has no
         // SQLite, with the pure-Rust reader.
         #[cfg(not(target_arch = "wasm32"))]
-        "gpkg" => Ok(Box::new(gpkg::GpkgSource::open_bytes(bytes.as_ref(), layer)?)),
+        "gpkg" => Ok(Box::new(gpkg::GpkgSource::open_bytes(bytes.as_ref(), layer.map(parquet::Layer::name))?)),
         #[cfg(target_arch = "wasm32")]
-        "gpkg" => Ok(Box::new(gpkg_mem::GpkgMemSource::open_shared(bytes, layer)?)),
+        "gpkg" => Ok(Box::new(gpkg_mem::GpkgMemSource::open_shared(bytes, layer.map(parquet::Layer::name))?)),
         other => {
             let _ = layer;
             Err(DataError::Unsupported(other.to_string()))
@@ -1790,10 +1829,16 @@ pub fn layers(path: &Path) -> Result<Vec<String>> {
     match ext(path).as_str() {
         #[cfg(not(target_arch = "wasm32"))]
         "gpkg" => gpkg::layers(path),
-        // A file of several geometry columns lists them, each a layer of its own.
+        // A file of several geometry columns lists them, each a layer of its own, as one does whose
+        // main column can't be read but another can.
         "parquet" | "geoparquet" => match parquet::geometry_columns(path)? {
-            columns if columns.len() > 1 => Ok(columns),
-            _ => Ok(vec![open_path(path, None)?.info().name.clone()]),
+            columns if columns.names.len() > 1 || (!columns.main && !columns.names.is_empty()) => Ok(columns.names),
+            columns => {
+                let name = open_path(path, None)?.info().name.clone();
+                // A file named as a geometry column of its that can't be read lists its main one's
+                // name: its own would name that column.
+                Ok(if columns.unread.contains(&name) && !columns.names.is_empty() { columns.names } else { vec![name] })
+            }
         },
         _ => Ok(vec![open_path(path, None)?.info().name.clone()]),
     }

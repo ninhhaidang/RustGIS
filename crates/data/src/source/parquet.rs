@@ -220,7 +220,7 @@ impl ParquetSource {
 
     /// [`ParquetSource::open_path_in`], reading the geometry column `chosen` names
     /// ([`geometry_columns`]).
-    fn open_path_chosen(path: &Path, name: &str, chosen: Option<&str>, given: Option<Crs>) -> Result<Self> {
+    fn open_path_chosen(path: &Path, name: &str, chosen: Option<Layer>, given: Option<Crs>) -> Result<Self> {
         let file = crate::provenance::open(path)?;
         let mut source = Self::new_chosen(Arc::new(SerializedFileReader::new(file).map_err(err)?), name, None, chosen, given)?;
         source.path = Some(Attributed::File(path.to_path_buf()));
@@ -487,12 +487,32 @@ impl ParquetSource {
     }
 }
 
+/// How a GeoParquet's geometry column is named.
+#[derive(Clone, Copy, Debug)]
+pub enum Layer<'a> {
+    /// As Add Data's `"layer"` names it: a column, or for a file of one geometry column the file's
+    /// own name, which `info.fileLayers` lists.
+    Listed(&'a str),
+    /// As a saved layer keeps it: a column and nothing else, so a file that lost the column is
+    /// refused even when it is named like it (#5341).
+    Saved(&'a str),
+}
+
+impl<'a> Layer<'a> {
+    /// The name as given.
+    pub fn name(self) -> &'a str {
+        match self {
+            Layer::Listed(name) | Layer::Saved(name) => name,
+        }
+    }
+}
+
 /// Opens a Parquet file: a GeoParquet as a layer's source, and one with no geometry column at all
 /// as a standalone table's ([`ParquetTable`], #3539).
 /// `layer` names a geometry column to read ([`geometry_columns`]); left out, the main one. A
 /// GeoParquet's coordinates are read in `given` when there is one ([`ParquetSource::open_path_in`]);
 /// a table has none.
-pub fn open_any_path(path: &Path, name: &str, layer: Option<&str>, given: Option<Crs>) -> Result<Box<dyn FeatureSource>> {
+pub fn open_any_path(path: &Path, name: &str, layer: Option<Layer>, given: Option<Crs>) -> Result<Box<dyn FeatureSource>> {
     match ParquetSource::open_path_chosen(path, name, layer, given) {
         Err(e) if declared::no_geometry(&e) => {
             let reader = SerializedFileReader::new(crate::provenance::open(path)?).map_err(err)?;
@@ -503,7 +523,7 @@ pub fn open_any_path(path: &Path, name: &str, layer: Option<&str>, given: Option
 }
 
 /// [`open_any_path`], for a file held in memory.
-pub fn open_any_shared(bytes: super::Shared, name: &str, layer: Option<&str>, given: Option<Crs>) -> Result<Box<dyn FeatureSource>> {
+pub fn open_any_shared(bytes: super::Shared, name: &str, layer: Option<Layer>, given: Option<Crs>) -> Result<Box<dyn FeatureSource>> {
     let reader = SerializedFileReader::new(Bytes::from_owner(bytes.clone())).map_err(err);
     match reader.and_then(|reader| ParquetSource::new_chosen(Arc::new(reader), name, None, layer, given)) {
         Err(e) if declared::no_geometry(&e) => {
@@ -514,9 +534,18 @@ pub fn open_any_shared(bytes: super::Shared, name: &str, layer: Option<&str>, gi
     }
 }
 
-/// The geometry columns of a Parquet file, which open as layers of their own (`"layer"`): the main
-/// one first. Empty for a table with no geometry column.
-pub fn geometry_columns(path: &Path) -> Result<Vec<String>> {
+/// The geometry columns of a Parquet file, which open as layers of their own (`"layer"`).
+pub struct GeometryColumns {
+    /// The main one first when it can be read. Empty for a table with no geometry column.
+    pub names: Vec<String>,
+    /// The first is the main one, read when none is named. Without it, one has to be named.
+    pub main: bool,
+    /// Those the metadata declares that can't be read, left out of `names`.
+    pub unread: Vec<String>,
+}
+
+/// [`GeometryColumns`] of the file at `path`.
+pub fn geometry_columns(path: &Path) -> Result<GeometryColumns> {
     let reader = SerializedFileReader::new(crate::provenance::open(path)?).map_err(err)?;
     Ok(declared::geometry_columns(reader.metadata()))
 }
@@ -580,16 +609,24 @@ impl ParquetSource {
         reader: Arc<dyn FileReader>,
         name: &str,
         remote: Option<Arc<Remote>>,
-        chosen: Option<&str>,
+        chosen: Option<Layer>,
         given: Option<Crs>,
     ) -> Result<Self> {
         let md = reader.metadata();
         validate_chunks(md)?;
         let schema = md.file_metadata().schema_descr();
         let chosen = match chosen {
-            Some(c) => {
+            Some(layer) => {
+                let (c, alias) = match layer {
+                    // (Not the name of a geometry column the file has but that can't be read.)
+                    Layer::Listed(c) => (c, c == name && !declared::geometry_columns(md).unread.iter().any(|u| u == c)),
+                    Layer::Saved(c) => (c, false),
+                };
                 let columns = declared::geometry_columns(md);
-                if columns.len() == 1 && (c == name || c == columns[0]) { None } else { Some(c) }
+                match columns.names.as_slice() {
+                    [only] if columns.main && (alias || c == only) => None,
+                    _ => Some(c),
+                }
             }
             None => None,
         };
@@ -958,7 +995,8 @@ impl FeatureSource for ParquetSource {
         let chosen = self.picked.clone();
         let suffix = chosen.as_ref().map(|c| format!(" ({c})"));
         let name = suffix.as_deref().and_then(|x| self.info.name.strip_suffix(x)).unwrap_or(&self.info.name).to_string();
-        let mut fresh = ParquetSource::new_chosen(self.reader.clone(), &name, self.remote.clone(), chosen.as_deref(), Some(crs))?;
+        let mut fresh =
+            ParquetSource::new_chosen(self.reader.clone(), &name, self.remote.clone(), chosen.as_deref().map(Layer::Saved), Some(crs))?;
         fresh.path = self.path.take();
         fresh.converted = self.converted;
         fresh.exact = self.exact;
