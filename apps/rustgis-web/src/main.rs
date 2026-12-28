@@ -40,10 +40,14 @@ mod request;
 mod signin_text;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+mod worker;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    web::start();
+    if web_sys::window().is_some() {
+        web::start();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

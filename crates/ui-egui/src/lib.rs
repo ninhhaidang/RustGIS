@@ -582,6 +582,9 @@ pub const SHORTCUT_FILE_MAX_BYTES: usize = keymap::MAX_PREF_BYTES + keymap::MAX_
 /// Starts the name of a file the web shell's tool file picker put in the inbox: it goes to the
 /// Tools pane's file parameter, not onto the map.
 pub const TOOL_FILE_PICK: &str = "\u{1}toolfile:";
+/// A browser file handle, scoped to one form parameter.
+#[cfg(target_arch = "wasm32")]
+pub const WORKER_PICK: &str = "\u{1}workerfile:";
 
 // The options of a GeoParquet export (`share.exportLayer`) that Export Features passes on.
 use rustgis_engine::cmd::share::PARQUET_KEYS;
@@ -1116,6 +1119,14 @@ pub struct Services {
     /// …and runs one tool in its in-memory `/work` folder, putting the new files and printed
     /// lines in the slot. The desktop app runs tools through the `geolibre` program instead.
     pub geolibre_run: Option<Box<dyn Fn(rustgis_engine::cmd::gp::ExternalRun, Slot<rustgis_engine::cmd::gp::ExternalOutput>)>>,
+    /// Dispatch a packet and file handles to a dedicated analysis worker.
+    #[cfg(target_arch = "wasm32")]
+    pub analysis_run: Option<fn(Vec<u8>, Vec<(&'static str, u32)>, Slot<Result<Vec<u8>, String>>, Slot<String>)>,
+    #[cfg(target_arch = "wasm32")]
+    pub analysis_cancel: Option<fn()>,
+    /// Release a browser file selection when the tool form drops it.
+    #[cfg(target_arch = "wasm32")]
+    pub analysis_release: Option<fn(u32)>,
     /// Downloads a URL into the slot (the browser's fetch; the desktop downloads on a thread).
     pub fetch: Option<Box<dyn Fn(&str, Slot<Result<Vec<u8>, String>>)>>,
     /// Makes an HTTP request (the AI assistant's calls to its model) and puts the response, of any
@@ -3833,6 +3844,22 @@ impl RustGisApp {
                 _ => Ok(Value::Null),
             };
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(name) = name.strip_prefix(WORKER_PICK) {
+            // Even a late answer that no longer has a form must release its file.
+            let Ok(token) = <[u8; 4]>::try_from(bytes) else { return Ok(Value::Null) };
+            let handle = panes::WorkerFile { id: u32::from_le_bytes(token), release: self.services.analysis_release };
+            if let Some((request, name)) = name.split_once('/')
+                && let Some((serial, param)) = request.split_once(':')
+                && let Some((&key, &expected)) = self.gp.requests.get_key_value(param)
+                && serial.parse::<u64>().ok() == Some(expected)
+            {
+                self.gp.requests.remove(key);
+                self.gp.handles.insert(key, handle);
+                self.gp.values.insert(key, name.to_string());
+            }
+            return Ok(Value::Null);
+        }
         if let Some(name) = name.strip_prefix(TOOL_FILE_PICK) {
             panes::received_file(self, name, bytes);
             return Ok(Value::Null);
@@ -6463,7 +6490,7 @@ impl RustGisApp {
         let here = (self.gp.tool_run.as_ref().filter(|job| own(job.recording) && !job.control.is_cancelled()).map(|job| name(job.tool)))
             .or_else(|| self.workflow.job.as_ref().and_then(|job| job.recorded_name(self)));
         #[cfg(target_arch = "wasm32")]
-        let here = None;
+        let here = self.gp.worker.as_ref().filter(|job| own(job.recording)).map(|job| name(job.tool));
         here.or(plugin)
     }
 

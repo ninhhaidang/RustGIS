@@ -480,6 +480,33 @@ fn nodes_in(block: &Block<'_>, each: &mut impl FnMut(i64, i32, i32)) -> Result<b
                         each(id, place(block.lon_offset, lon), place(block.lat_offset, lat));
                     }
                 }
+                (3, Wire::Bytes(way)) => {
+                    more = true;
+                    // LocationsOnWays can supply the only coordinates for these node ids.
+                    let mut w = Pb::new(way);
+                    let (mut ids, mut lats, mut lons) = (Vec::new(), Vec::new(), Vec::new());
+                    while let Some((field, value)) = w.next()? {
+                        match field {
+                            8 => append_repeated(&mut ids, value)?,
+                            9 => append_repeated(&mut lats, value)?,
+                            10 => append_repeated(&mut lons, value)?,
+                            _ => {}
+                        }
+                    }
+                    if lats.is_empty() && lons.is_empty() {
+                        continue;
+                    }
+                    if ids.len() != lats.len() || ids.len() != lons.len() {
+                        return Err(bad("way coordinates do not match its node references"));
+                    }
+                    let (mut id, mut lat, mut lon) = (0i64, 0i64, 0i64);
+                    for ((d, la), lo) in ids.into_iter().zip(lats).zip(lons) {
+                        id = id.wrapping_add(zigzag(d));
+                        lat = lat.wrapping_add(zigzag(la));
+                        lon = lon.wrapping_add(zigzag(lo));
+                        each(id, place(block.lon_offset, lon), place(block.lat_offset, lat));
+                    }
+                }
                 _ => more = true,
             }
         }

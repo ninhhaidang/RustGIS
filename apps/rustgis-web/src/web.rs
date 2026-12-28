@@ -535,6 +535,13 @@ async fn read_together(mut files: Vec<web_sys::File>, mark: &str, data_upload: b
             notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
             continue;
         }
+        // Refuse oversized tool inputs before allocating their contents in Wasm.
+        if mark == rustgis_ui_egui::TOOL_FILE_PICK && size > rustgis_engine::plugins::tools::MAX_FILE as f64 {
+            let mb = (rustgis_engine::plugins::tools::MAX_FILE >> 20).to_string();
+            let text = rustgis_ui_egui::i18n::fmt("{name} is larger than {mb} MB", &[("name", &name), ("mb", &mb)]);
+            notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
+            continue;
+        }
         if mark == rustgis_ui_egui::SCRIPT_PICK && size > rustgis_ui_egui::SCRIPT_FILE_MAX_BYTES as f64 {
             let text = rustgis_ui_egui::i18n::fmt("{file} is larger than 1 MB", &[("file", &name)]);
             notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
@@ -1595,6 +1602,12 @@ fn services(
             // A file picked for Add Delimited Text carries its dialog's options.
             // So does a file picked for a tool's file parameter, which goes to the Tools pane.
             let tool_exts = purpose.strip_prefix(rustgis_ui_egui::TOOL_FILE_PURPOSE);
+            let worker_pick = tool_exts.and_then(|s| s.strip_prefix('@')).and_then(|s| s.split_once('|'));
+            let worker_key = worker_pick.map(|(key, _)| key.to_owned());
+            if let Some(key) = &worker_key {
+                crate::worker::begin_pick(key);
+            }
+            let tool_exts = worker_pick.map(|(_, exts)| exts).or(tool_exts);
             let dxf = purpose.strip_prefix("dxf:");
             let delimited = purpose.strip_prefix("text:");
             let marker = purpose.strip_prefix("marker:");
@@ -1667,13 +1680,19 @@ fn services(
             let data_upload = matches!(purpose, "data" | "shapefile" | "project") || dxf.is_some() || delimited.is_some();
             // The host page's own picker, when it has one, is asked now (it may need this click's user
             // activation); `null` from it leaves the pick to the browser's dialog below.
+            let host_tool = worker_pick.map(|(_, exts)| format!("{}{exts}", rustgis_ui_egui::TOOL_FILE_PURPOSE));
+            let purpose = host_tool.as_deref().unwrap_or(purpose);
             let host_pick = crate::host_js::call_pick(purpose, many);
             let (host_purpose, host_queue) = (purpose.to_string(), host_queue.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 if let Some(call) = host_pick {
                     match crate::host_js::take_pick(call, &host_purpose, many, &mark, data_upload, &notes, &host_queue).await {
                         crate::host_js::Taken::Files(files) => {
-                            read_together(files, &mark, data_upload, &inbox, notes).await;
+                            if let Some(key) = worker_key {
+                                crate::worker::picked(&key, files.first(), &inbox);
+                            } else {
+                                read_together(files, &mark, data_upload, &inbox, notes).await;
+                            }
                             ctx.request_repaint();
                             return;
                         }
@@ -1682,7 +1701,11 @@ fn services(
                 }
                 let files: Vec<rfd::FileHandle> =
                     if many { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
-                read_together(files.iter().map(|f| f.inner().clone()).collect(), &mark, data_upload, &inbox, notes).await;
+                if let Some(key) = worker_key {
+                    crate::worker::picked(&key, files.first().map(|f| f.inner()), &inbox);
+                } else {
+                    read_together(files.iter().map(|f| f.inner().clone()).collect(), &mark, data_upload, &inbox, notes).await;
+                }
                 ctx.request_repaint();
             });
         })),
@@ -1706,6 +1729,9 @@ fn services(
         })),
         inbox: Some(inbox),
         geolibre_manifests: Some(Box::new(move |slot| crate::geolibre::manifests(slot, gl_list_ctx.clone()))),
+        analysis_run: Some(crate::worker::run),
+        analysis_cancel: Some(crate::worker::cancel),
+        analysis_release: Some(crate::worker::release),
         geolibre_run: Some(Box::new(move |job, slot| crate::geolibre::run(job, slot, gl_run_ctx.clone()))),
         http: Some(Box::new(move |req, slot| {
             let ctx = http_ctx.clone();

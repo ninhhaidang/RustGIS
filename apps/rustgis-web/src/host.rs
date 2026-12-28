@@ -199,6 +199,12 @@ pub(crate) fn plan(raw: &[Raw], total: usize, purpose: &str, multiple: bool) -> 
             (Bytes::Bad, _) => error(with("{name}: bytes must be a Uint8Array or an ArrayBuffer, so it was left out")),
             (Bytes::Len(_), Some(_)) => error(with("{name}: the host page gave both bytes and a url, so it was left out")),
             (Bytes::Missing, None) => error(with("{name}: the host page gave neither bytes nor a url, so it was left out")),
+            // Host bytes must be copied into a File on the page. Local picker
+            // handles can instead be passed straight to the worker for streaming.
+            (Bytes::Len(n), None) if purpose == "toolfile" && *n > rustgis_engine::plugins::tools::MAX_FILE => {
+                let mb = (rustgis_engine::plugins::tools::MAX_FILE >> 20).to_string();
+                error(i18n::fmt("{name} is larger than {mb} MB", &[("name", &name), ("mb", &mb)]));
+            }
             (Bytes::Len(_), None) => usable.push(Item::File(index, name)),
             (Bytes::Missing, Some(address)) => {
                 if !matches!(purpose, "data" | "project") {
@@ -414,6 +420,17 @@ mod tests {
         let p = plan(&[url("a.tif", "  ")], 1, "data", true);
         assert!(p.urls.is_empty());
         assert_eq!(texts(&p), ["a.tif: the host page's url is empty, too long or not text, so it was left out"]);
+    }
+
+    #[test]
+    fn host_tool_bytes_are_bounded_before_copying_to_a_file() {
+        let limit = rustgis_engine::plugins::tools::MAX_FILE;
+        for n in [limit, limit + 1] {
+            let input = Raw { bytes: Bytes::Len(n), ..bytes("streets.osm.pbf") };
+            let result = plan(&[input], 1, "toolfile", false);
+            assert_eq!(result.files.len(), usize::from(n == limit));
+            assert_eq!(result.notes.len(), usize::from(n > limit));
+        }
     }
 
     #[test]

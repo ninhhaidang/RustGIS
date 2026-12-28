@@ -95,6 +95,17 @@ impl Surface {
         self.cell_m
     }
 
+    /// Report the resolution actually used when the requested grid did not fit.
+    pub(crate) fn grid_loss(&self, tool: &str, requested_cell_m: f64) -> Option<rustgis_data::loss::LossMessage> {
+        self.coarsened().then(|| rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::ApproximatedAreaGrid,
+            text: format!(
+                "{tool}: polygon grid spacing was coarsened from {requested_cell_m:.1} m to {:.1} m to stay within memory",
+                self.cell_m()
+            ),
+        })
+    }
+
     /// Whether the grid spacing had to be coarsened to stay within the cell budget.
     pub fn coarsened(&self) -> bool {
         self.coarsened
@@ -403,9 +414,9 @@ mod tests {
         let world = Surface::new(e(-180.0, -90.0, 180.0, 90.0), 10_000.0, 1.0, 10.0).unwrap();
         assert!(world.size().0 * world.size().1 <= max_surface_cells());
         let fine = Surface::new_with_max_cells(e(0.0, 0.0, 0.01, 0.01), 10.0, 0.0, 50.0, 1_000_000).unwrap();
-        assert!(!fine.coarsened());
+        assert!(fine.grid_loss("Transit Isochrone", 10.0).is_none());
         let coarse = Surface::new_with_max_cells(e(0.0, 0.0, 0.1, 0.1), 10.0, 0.0, 50.0, 10_000).unwrap();
-        assert!(coarse.coarsened());
+        assert_eq!(coarse.grid_loss("Transit Isochrone", 10.0).unwrap().code, rustgis_data::loss::LossCode::ApproximatedAreaGrid);
         assert!(coarse.cell_m() > 10.0);
         assert!(coarse.size().0 * coarse.size().1 <= 10_000);
     }

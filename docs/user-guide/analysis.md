@@ -610,6 +610,10 @@ Use these ids in `gp.run`'s `tool` parameter (`gp.tools` lists the available too
 | Service Area | `serviceArea` | Analysis › Network |
 | Trace Network | `traceNetwork` | Analysis › Network |
 | OD Cost Matrix | `odCostMatrix` | Analysis › Network |
+| Streets From OpenStreetMap | `streetsFromOsm` | Analysis › Network |
+| Transit Isochrones | `transitIsochrone` | Analysis › Network |
+| Transit Travel Times | `transitTravelTimes` | Analysis › Network |
+| Transit Access | `transitAccess` | Analysis › Network |
 | Clip | `clip` | Analysis › Extract |
 | Split | `split` | Analysis › Extract |
 | Erase | `erase` | Analysis › Overlay |
@@ -1932,6 +1936,74 @@ still multiplies the time. OD Cost Matrix then gives `cost` in minutes and `leng
 **One-Way Field** (`onewayField`) says which way each line may be travelled: 1 or `yes` as it is drawn,
 −1 against that, 0, `no` or empty both ways. The codes `FT`, `TF`, `B` and `N` (closed) are read too.
 Another value leaves the line open both ways, with an `assumed.travel-direction` notice.
+
+**Streets From OpenStreetMap** (`streetsFromOsm`) makes such a
+layer from an `.osm.pbf` extract: the ways open to walking, cycling or driving, with `oneway` and
+`speed_kmh` ready for the two fields. Private drives are left out, with a notice that counts them. **Area** reads only the ways that
+enter a layer's extent.
+
+```text
+gp.run={"tool":"streetsFromOsm","params":{"streets":"tennessee.osm.pbf","mode":"Driving","output":"streets"}}
+gp.run={"tool":"serviceArea","params":{"network":"streets","point":"-90.05, 35.14","breaks":"5, 10, 15","units":"Minutes","speedField":"speed_kmh","onewayField":"oneway","outputType":"Polygons"}}
+```
+
+#### Walking and transit
+
+Three tools measure door-to-door travel by walking and transit, from an OpenStreetMap extract and a
+GTFS timetable. In the browser, use **Browse** beside each file input to choose the `.osm.pbf`
+extract, GTFS `.zip` and any optional LODES files. History keeps the names. Choose the files
+again when reopening a run. On the desktop, command line and in Python you can supply file paths.
+
+The browser runs these tools and **Streets From OpenStreetMap** in a background worker on
+your device. **Cancel** stops the worker and releases the files and prepared network for that run.
+Choose the files again to retry. Run the same tool
+again with the same files, walking speed and transfer time to reuse the network while it fits
+in the cache. The browser releases the worker after five idle minutes.
+
+Street extracts selected through the browser file dialog are read in blocks and may exceed
+64 MiB. An embedding page that supplies bytes through `rustgisHost.pick` is limited to 64 MiB
+per tool file because the page copies the bytes. For larger files, the host can return `null`
+to use the browser dialog. Desktop runs reread paths each time so replacing a file takes effect.
+Memory still limits the network
+that can be built. Use a local extract if the streets are too large. The browser accepts up to
+256 MiB per timetable or LODES file and up to 6 million stop times. The vector layers sent to
+the worker and the returned result each have a 128 MiB limit when encoded. Filter or clip
+large layers before running the tool.
+
+- **Transit Isochrones** (`transitIsochrone`) draws the areas reached from a point within given times.
+- **Transit Travel Times** (`transitTravelTimes`) makes a table of minutes between origins and
+  destinations.
+- **Transit Access** (`transitAccess`) counts what each origin can reach within a time: the features of a
+  layer, the sum of one of its fields, or jobs from the Census Bureau's LODES files.
+
+A journey leaves at **Date** and **Leave At**, in the timetable's time zone, and waiting at the first stop
+counts. The timetable's calendar and its exceptions decide which trips run, trips past midnight
+included. **Departures Over** takes the median of leaving every minute for that long, which depends less
+on just missing a bus. People walk along the streets at **Walking Speed**, wait 15 seconds at crossings
+with signals, lose a little time at turns, and may start or end on a private drive but not cut through
+one. They walk at most 45 minutes to or from a stop and 30 minutes between stops, and need **Time to
+Change** in addition to the walk between vehicles. Squares are walked around, not across. Fares, and vehicles running late, are
+not considered.
+
+For door-to-door travel, place the endpoints at street entrances. Where GTFS supplies station
+pathways, the tools follow their directions through entrances, gates, internal junctions and
+boarding areas. Riders can change platforms without leaving the station. Published traversal
+times take priority. Otherwise the tools estimate time from length, stair count or endpoint
+coordinates. When only a stair count is available, each step takes an estimated 0.55 seconds up
+or 0.45 seconds down at 1.33 m/s, scaled to **Walking Speed**. With no measurements, the estimate
+uses 5 m (3 m for gates). These are walking times and do not indicate wheelchair accessibility.
+
+At stations without pathways, the tools estimate straight-line walks to entrances within 500 m
+and other platforms within 100 m under the same station when entrances are listed. Connections
+to entrances require a walkable street within 40 m. Check the notices for estimated walks and
+omitted links.
+
+A pair without a route within the cutoff has no row in the travel-time table. Small disconnected groups of streets omitted when
+building the walking network are counted in the notices.
+
+```text
+gp.run={"tool":"transitIsochrone","params":{"streets":"tennessee.osm.pbf","timetable":"mata.zip","point":"-90.05, 35.14","date":"2025-02-18","time":"08:00","minutes":"15, 30, 45"}}
+```
 
 #### Where lines join
 

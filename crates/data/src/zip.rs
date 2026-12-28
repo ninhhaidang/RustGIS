@@ -881,6 +881,44 @@ pub(crate) fn entries(src: &mut (impl std::io::Read + Seek), want: impl FnMut(&s
     wanted.into_iter().map(|(entry, local)| resolve_entry(src, len, entry, local)).collect()
 }
 
+/// A selected member of an in-memory archive. The compressed bytes stay in the
+/// archive, so a table can be read again without retaining its expanded contents.
+pub struct StreamEntry<'a> {
+    bytes: &'a [u8],
+    entry: Entry,
+}
+
+impl<'a> StreamEntry<'a> {
+    pub fn name(&self) -> &str {
+        &self.entry.name
+    }
+
+    /// Read to EOF to verify the expanded size and checksum. Empty members
+    /// have no final window to check, so verify those immediately.
+    pub fn open(&self) -> Result<impl std::io::Read + 'a + use<'a>, String> {
+        let mut member = Member::new(std::io::Cursor::new(self.bytes), self.entry.clone())?;
+        if self.entry.size == 0 {
+            member.finish()?;
+        }
+        Ok(member)
+    }
+}
+
+/// Like [`read_matching`], but check the total expansion budget up front and
+/// let the caller stream the selected members in any order.
+pub fn streams(bytes: &[u8], want: impl FnMut(&str) -> bool) -> Result<Vec<StreamEntry<'_>>, String> {
+    let mut budget = MAX_TOTAL;
+    entries(&mut std::io::Cursor::new(bytes), want)?
+        .into_iter()
+        .map(|entry| {
+            let size = usize::try_from(entry.size).unwrap_or(usize::MAX);
+            check_expands(&entry, size, budget)?;
+            budget -= size;
+            Ok(StreamEntry { bytes, entry })
+        })
+        .collect()
+}
+
 /// `entry` of `src` inflated whole, as [`read_matching`] inflates a member: refused before anything
 /// is read when it would expand past [`MAX_ENTRY`] or what is left of `budget` (which it then takes
 /// from), or its method or sizes are wrong, and checked as it checks one. Its compressed bytes are

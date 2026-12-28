@@ -11,6 +11,7 @@ pattern_script = '''
 <script type="module">
 let bindings, wasm;
 try {
+  window.rustgisWorkerBundle = ['{base}{js}', '{base}{wasm}'].map(path => new URL(path, document.baseURI).href);
   bindings = await import('{base}{js}');
   wasm = await bindings.default({ module_or_path: '{base}{wasm}' });
 } catch (error) {

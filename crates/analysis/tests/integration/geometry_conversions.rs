@@ -415,9 +415,12 @@ fn run_with(tool: &str, l: &Layer, mut params: serde_json::Value) -> ToolResult 
 #[test]
 fn every_tool_says_what_it_does_with_heights() {
     // Those that write a table, a selection, a raster or a file, or features not made of an input's.
-    const NO_FEATURES: [&str; 19] = [
+    const NO_FEATURES: [&str; 22] = [
         "compareRepairs",
         "odCostMatrix",
+        "transitTravelTimes",
+        "transitIsochrone",
+        "streetsFromOsm",
         "xyTableToPoint",
         "tissot",
         "selectByLocation",

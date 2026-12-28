@@ -289,6 +289,31 @@ fn missing_interior_nodes_split_ways_without_bridging() {
 }
 
 #[test]
+fn coordinates_carried_on_ways_are_street_nodes() {
+    let (mut table, mut way, mut group, mut block, mut header, mut bytes) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for t in ["", "highway", "footway"] {
+        pbf::field_bytes(1, t.as_bytes(), &mut table);
+    }
+    pbf::field_varint(1, 42, &mut way);
+    pbf::field_varint(2, 1, &mut way);
+    pbf::field_varint(3, 2, &mut way);
+    for (f, vals) in [(8, [1, 2]), (9, [100, 200]), (10, [200, 300])] {
+        pbf::field_bytes(f, &pbf::delta(&vals), &mut way);
+    }
+    pbf::field_bytes(3, &way, &mut group);
+    pbf::field_bytes(1, &table, &mut block);
+    pbf::field_bytes(2, &group, &mut block);
+    pbf::field_bytes(4, b"OsmSchema-V0.6", &mut header);
+    pbf::field_bytes(4, b"LocationsOnWays", &mut header);
+    pbf::blob("OSMHeader", &header, false, &mut bytes);
+    pbf::blob("OSMData", &block, false, &mut bytes);
+    let streets = read(&bytes, WALK, None).unwrap();
+    assert_eq!(streets.nodes, [(200, 100), (300, 200)]);
+    assert_eq!(streets.ways.len(), 1);
+}
+
+#[test]
 fn repeated_split_protobuf_fields_are_concatenated() {
     let mut table = Vec::new();
     for t in ["", "highway", "footway", "crossing", "traffic_signals"] {

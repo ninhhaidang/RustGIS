@@ -921,6 +921,22 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         run_case(&s, tool, params, Kind::Tool);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use super::transit_tools::{Files, points, session as transit_session};
+        let files = Files::new(&format!("long-{boundaries}-{shard}"));
+        let fixture =
+            transit_session(vec![points("Cities", &[(-90.0, 35.0)]), points("homes", &[(-90.0, 35.0)]), points("work", &[(-89.96, 35.0)])]);
+        run_case(&fixture, "streetsFromOsm", &json!({"streets":files.path("town.osm.pbf")}), Kind::Tool);
+        for (tool, p) in [
+            ("transitIsochrone", json!({"point":"-90.0, 35.0","minutes":"10"})),
+            ("transitAccess", json!({"origins":"homes","destinations":"work","minutes":10})),
+            ("transitTravelTimes", json!({"origins":"homes","destinations":"work"})),
+        ] {
+            run_case(&fixture, tool, &files.params(p), Kind::Tool);
+        }
+    }
+
     // A layer read in place, loaded whole, converted to annotation and reloaded; one read whole
     // from its file, compared with it.
     s.run("layer.addData", &json!({"path": out("towns.shp"), "name": "towns in place", "stream": true})).unwrap();

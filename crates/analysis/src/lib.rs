@@ -132,7 +132,7 @@ pub enum ParamKind {
     VectorLayers,
     /// On or off.
     Bool,
-    /// A file path typed by the user (for data RustGIS doesn't open as a layer, such as LiDAR).
+    /// A file path, or the name of a file selected in the browser.
     Path,
     /// A file written by the tool, not an input to read. Native callers supply a destination;
     /// browser callers supply a download name (or use the tool's suggested name).
@@ -290,8 +290,23 @@ pub struct ToolResult {
     pub findings: Option<Box<findings::GeometryFindings>>,
 }
 
+/// A seekable input, such as a browser File read in blocks inside a worker.
+pub trait FileReader: std::io::Read + std::io::Seek {}
+impl<T: std::io::Read + std::io::Seek> FileReader for T {}
+
 /// Access to the map's layers by name.
 pub trait Inputs {
+    /// The id changes on every new selection, even if the file name stays the same.
+    fn file_reader(&self, _key: &str, _name: &str) -> Option<(u64, Box<dyn FileReader>)> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Open a named local input after the host has authorized the tool.
+    fn open_input(&self, _path: &str, what: &str) -> Result<Box<dyn FileReader>, String> {
+        Err(format!("{what} requires local file access"))
+    }
+
     /// A vector layer or table by name, in the system the tool works in: longitude/latitude, or
     /// for a tool that works in its first input's own system ([`ToolSpec::works_in_own_system`]),
     /// that system when it is a projected one. Its outputs are made in the same system.
@@ -897,7 +912,7 @@ fn params_for(spec: &ToolSpec, params: &Value, built_in: bool) -> Result<Value, 
     Ok(Value::Object(p))
 }
 
-pub use tools::JOIN_FIELD_ALIASES;
+pub use tools::{JOIN_FIELD_ALIASES, point_inside};
 
 /// Whether a parameter key is declared by `spec` or accepted as a valid parameter alias.
 pub fn is_accepted_param(spec: &ToolSpec, key: &str) -> bool {
@@ -1463,6 +1478,13 @@ impl<'a> LoopsRead<'a> {
 }
 
 impl Inputs for LoopsRead<'_> {
+    fn file_reader(&self, key: &str, name: &str) -> Option<(u64, Box<dyn FileReader>)> {
+        self.inner.file_reader(key, name)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_input(&self, path: &str, what: &str) -> Result<Box<dyn FileReader>, String> {
+        self.inner.open_input(path, what)
+    }
     fn dataset(&self, layer: &str) -> Option<&Dataset> {
         let key = layer.to_ascii_lowercase();
         match self.read.iter().find(|(k, _)| *k == key) {

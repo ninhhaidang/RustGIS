@@ -49,6 +49,7 @@ pub(crate) fn of_tool(id: &str) -> Option<Heights> {
     Some(match id {
         "exportFeatures"
         | "setValuesToNull"
+        | "transitAccess"
         | "joinField"
         | "calculateGeometry"
         | "polygonToLine"

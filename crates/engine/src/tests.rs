@@ -295,6 +295,9 @@ mod layout_page_scale;
 mod layout_publication_sources;
 #[path = "tests/map_credits.rs"]
 mod map_credits;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/transit_tools.rs"]
+mod transit_tools;
 #[path = "tests/transparent_export.rs"]
 mod transparent_export;
 

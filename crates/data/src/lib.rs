@@ -63,6 +63,8 @@ pub mod process;
 mod process_setting;
 pub use process_setting::SettingWrite;
 mod geometry_z;
+pub mod gtfs;
+pub mod lodes;
 pub mod progress;
 pub mod provenance;
 #[cfg(not(target_arch = "wasm32"))]

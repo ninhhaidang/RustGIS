@@ -746,15 +746,7 @@ fn areas(
             surface.cell_m()
         ));
     }
-    if surface.coarsened() {
-        net.losses.push(rustgis_data::loss::LossMessage {
-            code: rustgis_data::loss::LossCode::ApproximatedAreaGrid,
-            text: format!(
-                "{TOOL}: polygon grid spacing was coarsened from {requested_cell_m:.1} m to {:.1} m to stay within memory",
-                surface.cell_m()
-            ),
-        });
-    }
+    net.losses.extend(surface.grid_loss(TOOL, requested_cell_m));
     let surface_work_bytes = surface.size().0.saturating_mul(surface.size().1).saturating_mul(cell_bytes);
     surface.set_lines(pieces);
     let cell = surface.cell_m();

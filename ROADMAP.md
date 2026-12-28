@@ -233,9 +233,9 @@ Before adding a tool, check whether the GeoLibre suite already has it (`gp.tools
 version must justify itself: no runner download, the selection honoured, geodesic distances and
 attributes kept.
 - Network analysis over a line layer (#2344). Built in today: shortest path, Service Area (lines
-  or polygons, also from a point) and OD Cost Matrix with one-way travel and travel time, and online
-  Directions. Still to come: closest facility, isochrones through the map’s right-click menu, barriers
-  and turns; location-allocation and vehicle routing as a guided
+  or polygons, also from a point) and OD Cost Matrix with one-way travel and travel time, streets from an
+  OpenStreetMap extract, walking and transit travel times, and online Directions. Still to come:
+  closest facility, isochrones through the map's right-click menu, barriers and turns; location-allocation and vehicle routing as a guided
   workflow over the GeoLibre suite's network tools, once their results are checked against known
   answers. Follow the [ribbon guidelines](docs/contributing.md#ribbon-guidelines) for where it
   goes.

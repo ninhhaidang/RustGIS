@@ -17,6 +17,7 @@ mod repair_geometry;
 mod set_null;
 mod tabulate_area;
 mod texture_shading;
+mod transit;
 
 use geo::{
     Centroid, Contains, ConvexHull, CoordsIter, InteriorPoint, Intersects, MultiPolygon, Orient, Relate, indexed::PreparedGeometry,
@@ -488,6 +489,10 @@ pub static TOOLS: &[ToolSpec] = &[
         ],
         run: network_analysis::trace::run,
     },
+    transit::STREETS_TOOL,
+    transit::ISOCHRONE_TOOL,
+    transit::TIMES_TOOL,
+    transit::ACCESS_TOOL,
     ToolSpec {
         id: "serviceArea",
         name: "Service Area",
@@ -5685,6 +5690,15 @@ fn parse_point_location(p: &Json) -> Result<PointLocation, String> {
             }
         }
         Some(other) => Err(format!("Location must be one of {} (not {other})", POINT_LOCATIONS.join(", "))),
+    }
+}
+
+/// A point inside a geometry, for measuring from it as one place: a polygon's, a point on a line, a
+/// point itself. `None` for one with no usable coordinates.
+pub fn point_inside(g: &Geometry) -> Option<Coord> {
+    match interior_point(g)? {
+        Geometry::Point(c) => Some(c),
+        _ => None,
     }
 }
 

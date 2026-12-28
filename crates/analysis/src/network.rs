@@ -2,6 +2,8 @@
 //! attribute similarity and neighbourhood summaries.
 
 pub mod reach;
+pub mod transit;
+pub mod walk;
 
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1202,10 +1204,11 @@ struct CachedNetwork {
 
 static NETWORK: Mutex<Option<CachedNetwork>> = Mutex::new(None);
 
-/// Drops the cached network graph if its owning layer's table has already been dropped (e.g.
+/// Clears the file-based network and drops the cached layer graph if its owning layer's table has already been dropped (e.g.
 /// after a project closes or is replaced), without disturbing any graph whose layer is still live.
 pub fn purge_dead_cache() {
     purge_dead_cache_in(&NETWORK);
+    transit::cache::purge_cache();
 }
 
 fn purge_dead_cache_in(cache: &Mutex<Option<CachedNetwork>>) {

@@ -710,8 +710,8 @@ loss_codes! {
     ApproximatedTravelTime => (
         "approximated.travel-time",
         Approximated,
-        "A travel time was worked out with something assumed: a line with no usable speed was travelled at the tool's configured Speed.",
-        "Add the missing speeds to the network layer's speed field, or set Speed to the value you want for lines without one.",
+        "A travel time used a fallback speed, an estimated stop or station time, or a timetable with unknown clock changes.",
+        "Supply missing speeds or set Speed. For transit, check missing stop times, station paths and the timetable on days the clocks change.",
     ),
     ApproximatedAreaGrid => (
         "approximated.area-grid",

@@ -1037,11 +1037,11 @@ Approximated means data was kept as a close stand-in for the original.
 
 ### `approximated.travel-time` { #approximated.travel-time }
 
-A travel time was worked out with something assumed: a line with no usable speed was travelled at the tool's configured Speed.
+A travel time used a fallback speed, an estimated stop or station time, or a timetable with unknown clock changes.
 
-**Where you see it:** Service Area and OD Cost Matrix in Minutes with a Speed Field where some lines give no usable speed.
+**Where you see it:** Service Area and OD Cost Matrix with missing speeds, Streets From OpenStreetMap and the transit tools.
 
-**What to do:** Add the missing speeds to the network layer's speed field, or set Speed to the value you want for lines without one.
+**What to do:** Supply missing speeds or set Speed. For transit, check missing stop times, station paths and the timetable on days the clocks change.
 
 ### `approximated.area-grid` { #approximated.area-grid }
 
