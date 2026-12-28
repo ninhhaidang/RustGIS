@@ -9922,48 +9922,54 @@ mod tests {
         assert!(h.query_by_label("DEM A (not in the map)").is_some(), "the mask's raster still shows");
     }
 
+    /// One vector layer and no rasters, its mask as given.
+    fn one_vector_layer(mask: Option<ValueMask>) -> (RustGisApp, u32) {
+        use rustgis_engine::data::Dataset;
+
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_dataset(Dataset::new("Cities", GeometryType::Point, vec![]));
+        app.session.map_mut().layer_mut(id).unwrap().raster_mask = mask;
+        app.run("layer.select", json!({"layer": id})).unwrap();
+        (app, id)
+    }
+
+    /// A mask whose raster is not in the map.
+    fn missing_mask() -> Option<ValueMask> {
+        Some(ValueMask { raster: "DEM A".into(), min: Some(250.0), max: None, inside: true, feather: 0.0 })
+    }
+
+    /// The layer's mask in the Masking menu, or in a plain Ui as Layer Properties shows it.
+    fn mask_form_harness(app: RustGisApp, id: u32, in_menu: bool) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let layer = app.session.map().layer(id).unwrap().clone();
+                if in_menu {
+                    mask_menu(ui, app, &layer);
+                } else {
+                    raster_mask_form(ui, app, &layer);
+                }
+            },
+            app,
+        );
+        h.run();
+        h
+    }
+
     /// When no rasters remain in the map, a layer whose `raster_mask` names a missing raster
-    /// still shows `{name} (not in the map)` in both the Masking menu and a plain Ui (Layer
-    /// Properties), without an empty ComboBox, and "No mask" stays reachable (#5375). With no
-    /// mask and no rasters, only the hint shows.
+    /// still shows `{name} (not in the map)` in the Masking menu, without an empty ComboBox, and
+    /// "No mask" stays reachable (#5375).
     #[test]
     fn a_missing_raster_mask_still_shows_when_no_rasters_remain() {
         use egui::accesskit::Role;
-        use rustgis_engine::data::Dataset;
 
-        let one_vector_layer = |mask: Option<ValueMask>| {
-            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
-            let id = app.session.map_mut().add_dataset(Dataset::new("Cities", GeometryType::Point, vec![]));
-            app.session.map_mut().layer_mut(id).unwrap().raster_mask = mask;
-            app.run("layer.select", json!({"layer": id})).unwrap();
-            (app, id)
-        };
-        let missing_mask = || Some(ValueMask { raster: "DEM A".into(), min: Some(250.0), max: None, inside: true, feather: 0.0 });
-        let form_harness = |app: RustGisApp, id: u32, in_menu: bool| {
-            let mut fonts = false;
-            let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).build_ui_state(
-                move |ui, app: &mut RustGisApp| {
-                    if !fonts {
-                        crate::theme::install_fonts(ui.ctx(), &[], None);
-                        fonts = true;
-                        return;
-                    }
-                    let layer = app.session.map().layer(id).unwrap().clone();
-                    if in_menu {
-                        mask_menu(ui, app, &layer);
-                    } else {
-                        raster_mask_form(ui, app, &layer);
-                    }
-                },
-                app,
-            );
-            h.run();
-            h
-        };
-
-        // Case 1a: Masking menu with a missing raster mask and no rasters in the map.
         let (app, id) = one_vector_layer(missing_mask());
-        let mut h = form_harness(app, id, true);
+        let mut h = mask_form_harness(app, id, true);
         h.get_by_label("Masking").click();
         h.run_steps(3);
         assert!(
@@ -9975,18 +9981,28 @@ mod tests {
         h.get_by_label("No mask").click();
         h.run_steps(3);
         assert!(h.state().session.map().layer(id).unwrap().raster_mask.is_none(), "No mask clears the missing raster mask");
+    }
 
-        // Case 1b: Plain Ui (Layer Properties path) with a missing raster mask and no rasters.
+    /// As in the Masking menu, in a plain Ui (#5375).
+    #[test]
+    fn a_missing_raster_mask_still_shows_in_a_plain_ui() {
+        use egui::accesskit::Role;
+
         let (app, id) = one_vector_layer(missing_mask());
-        let h = form_harness(app, id, false);
+        let h = mask_form_harness(app, id, false);
         assert!(
             h.query_by_role_and_label(Role::Label, "Raster: DEM A (not in the map)").is_some(),
             "the missing raster's name still shows in a plain Ui"
         );
         assert!(h.query_by_label("Add a raster to mask by its values.").is_some());
         assert!(h.query_all_by_role(Role::ComboBox).next().is_none(), "no empty ComboBox in a plain Ui");
+    }
 
-        // Case 1c: Full Layer Properties Display tab keeps "No mask" reachable to clear it.
+    /// Layer Properties' Display tab keeps "No mask" reachable to clear a missing raster (#5375).
+    #[test]
+    fn layer_properties_clears_a_missing_raster_mask() {
+        use egui::accesskit::Role;
+
         let (mut app, id) = one_vector_layer(missing_mask());
         app.ui.layer_properties_tab = crate::layerprops::Topic::Display;
         let mut fonts = false;
@@ -10016,11 +10032,16 @@ mod tests {
             h.state().session.map().layer(id).unwrap().raster_mask.is_none(),
             "No mask in Layer Properties clears the missing raster mask"
         );
+    }
 
-        // Case 2: No mask and no rasters still shows only the hint in both paths.
+    /// With no mask and no rasters, only the hint shows, in the menu and in a plain Ui (#5375).
+    #[test]
+    fn no_mask_and_no_rasters_show_only_the_hint() {
+        use egui::accesskit::Role;
+
         for in_menu in [true, false] {
             let (app, id) = one_vector_layer(None);
-            let mut h = form_harness(app, id, in_menu);
+            let mut h = mask_form_harness(app, id, in_menu);
             if in_menu {
                 h.get_by_label("Masking").click();
                 h.run_steps(3);
