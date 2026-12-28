@@ -460,16 +460,23 @@ fn the_vertical_system_of_the_prj_is_recorded() {
     let after = r#"VERTCS["NAVD88_height_(ftUS)",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["US survey foot",0.304800609601219],AUTHORITY["EPSG","6360"]]"#;
     let compound = r#"VERT_CS["NAVD88 height (ftUS)",VERT_DATUM["North American Vertical Datum 1988",2005],UNIT["US survey foot",0.304800609601219],AUTHORITY["EPSG","6360"]]"#;
     let local = r#"VERTCS["Site",VDATUM["Site"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+    let gps = r#"VERTCS["WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
     let (feet, unknown) = (crate::crs_block::CrsBlock::of_epsg(6360), Some(crate::crs_block::CrsBlock::unknown()));
+    let ellipsoidal = Some(crate::crs_block::CrsBlock::ellipsoidal());
+    let unshifted = r#"GEOGCS["g",DATUM["D_Unheard_Of",SPHEROID["Clarke 1880",6378249.145,293.465]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
     assert!(feet.is_some());
     for (i, (rows, prj, block, lost)) in [
         (point(), format!("{utm},{after}"), &feet, 0),
         (point(), format!(r#"COMPD_CS["both",{utm},{compound}]"#), &feet, 0),
         (point(), format!("{utm},{local}"), &unknown, 1),
         (point(), utm.clone(), &unknown, 0),
+        (point(), format!("{utm},{gps}"), &ellipsoidal, 0),
         // A horizontal system that can't be read leaves the vertical one, which can.
         (point(), format!(r#"LOCAL_CS["local",UNIT["foot",0.3048]],{after}"#), &feet, 0),
         (point(), format!(r#"LOCAL_CS["local",UNIT["foot",0.3048]],{local}"#), &unknown, 1),
+        (point(), format!(r#"LOCAL_CS["local",UNIT["foot",0.3048]],{gps}"#), &unknown, 1),
+        // On a datum with no conversion to WGS 84.
+        (point(), format!("{unshifted},{}", gps.replace("D_WGS_1984", "D_Unheard_Of")), &unknown, 1),
         (measured(), utm.clone(), &None, 0),
         (flat(), utm.clone(), &None, 0),
     ]

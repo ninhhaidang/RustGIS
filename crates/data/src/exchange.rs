@@ -6,11 +6,12 @@
 use serde_json::{Value as Json, json};
 
 use crate::crs_block::CrsBlock;
+use crate::raster::Crs;
 use crate::{DataError, Dataset, HeightsIn, ReadReport, Result, Zm};
 
 /// Heights in a vertical system nobody gave.
 const UNKNOWN: &str = "unknown";
-/// Heights above the ellipsoid of the horizontal coordinate system's datum.
+/// Heights above the ellipsoid of the datum the coordinates are in.
 const ELLIPSOIDAL: &str = "ellipsoidal";
 
 /// What a plugin asks for beside a layer's GeoJSON.
@@ -51,11 +52,11 @@ pub fn vertical_of(ds: &Dataset) -> Option<Json> {
     Some(out)
 }
 
-/// Adds what is `asked` of `sent` to `gj`, its GeoJSON ([`crate::io::to_geojson`]). `layer` is the
-/// layer `sent` was taken from, which says what the heights are in: heights in a named vertical
-/// system keep their system across a conversion in x and y, while ellipsoidal heights move onto
-/// the ellipsoid of the sent coordinates' datum.
-pub fn add(gj: &mut Json, sent: &Dataset, layer: &Dataset, asked: Asked) {
+/// Adds what is `asked` of `sent` to `gj`, its GeoJSON ([`crate::io::to_geojson`]), whose
+/// coordinates are in `given`. `layer` is the layer `sent` was taken from, which says what the heights
+/// are in: those in a vertical system keep their numbers in `given`, and those recorded as above the
+/// ellipsoid are above that of its datum ([`Dataset::heights_to`]).
+pub fn add(gj: &mut Json, sent: &Dataset, layer: &Dataset, given: Crs, asked: Asked) {
     if asked.measures
         && let Some(features) = gj.get_mut("features").and_then(Json::as_array_mut)
     {
@@ -70,13 +71,20 @@ pub fn add(gj: &mut Json, sent: &Dataset, layer: &Dataset, asked: Asked) {
         && sent.features.rows().any(crate::has_height)
         && let Some(object) = gj.as_object_mut()
     {
-        object.insert("verticalCrs".into(), vertical_of(layer).unwrap_or_else(|| UNKNOWN.into()));
+        // Above the ellipsoid by the code of its system alone (`EPSG:4979`), heights aren't converted
+        // to another datum: they are above no ellipsoid of it.
+        let unconverted = layer.crs_block.is_none() && {
+            let own = layer.crs.unwrap_or(layer.held_in);
+            own != given && (own.geographic_code().is_none() || own.geographic_code() != given.geographic_code())
+        };
+        let vertical = vertical_of(layer).filter(|v| !(unconverted && *v == ELLIPSOIDAL));
+        object.insert("verticalCrs".into(), vertical.unwrap_or_else(|| UNKNOWN.into()));
     }
 }
 
 /// Reads the GeoJSON `gj` a plugin gives as [`crate::io::read_geojson`] does, with its features'
 /// `measures` and what its `verticalCrs` says the heights are in: without one, what the code of its
-/// `crs` says (`EPSG:7415`), else unknown.
+/// `crs` says (`EPSG:7415`, `EPSG:4979`), else unknown.
 ///
 /// # Errors
 ///
@@ -90,13 +98,10 @@ pub fn read(gj: &Json, name: &str) -> Result<(Dataset, ReadReport)> {
     if let Some(stated) = stated
         && ds.features.rows().any(crate::has_height)
     {
-        if stated.is_ellipsoidal() {
-            // Not recorded before a change of datum converts such heights (#2032).
-            report.messages.push(crate::raster::wkt::vertical_dropped("heights above the ellipsoid"));
-            ds.record_vertical(Some(CrsBlock::unknown()));
-        } else {
-            ds.record_vertical(Some(stated));
-        }
+        // As a file's: not above an ellipsoid that isn't converted to WGS 84's, or isn't the Earth's.
+        let own = (!crate::io::lonlat_assumed(gj)).then_some(ds.held_in);
+        let stated = crate::raster::heights::recordable(Some(stated), own, &mut report.messages);
+        ds.record_vertical(stated);
     }
     Ok((ds, report))
 }
@@ -142,7 +147,7 @@ fn stated(v: &Json) -> std::result::Result<CrsBlock, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Coord, Geometry, GeometryType, Shape, ZmDrops, loss::LossCode};
+    use crate::{Coord, Geometry, GeometryType, Shape, ZmDrops};
 
     const ASKED: Asked = Asked { measures: true, vertical: true };
 
@@ -157,12 +162,8 @@ mod tests {
 
     fn sent(ds: &Dataset, asked: Asked) -> Json {
         let mut gj = crate::io::to_geojson(ds);
-        add(&mut gj, ds, ds, asked);
+        add(&mut gj, ds, ds, ds.held_in, asked);
         gj
-    }
-
-    fn losses(report: &ReadReport) -> Vec<LossCode> {
-        report.messages.iter().filter_map(|n| n.loss).collect()
     }
 
     /// The case of #1969: one height changed, the measures and the vertical system given back.
@@ -266,13 +267,13 @@ mod tests {
         let member = vertical_of(&site).unwrap();
         assert!(member.get("code").is_none() && member["name"] == "Site datum height" && member["projjson"].is_object(), "{member}");
         assert_eq!(state(member).unwrap().0.crs_block, site.crs_block);
-        for v in [json!("unknown"), Json::Null] {
+        for (v, block) in
+            [(json!("unknown"), CrsBlock::unknown()), (Json::Null, CrsBlock::unknown()), (json!("ellipsoidal"), CrsBlock::ellipsoidal())]
+        {
             let (back, report) = state(v).unwrap();
-            assert_eq!((back.crs_block, losses(&report)), (Some(CrsBlock::unknown()), Vec::new()));
+            assert_eq!(back.crs_block, Some(block));
+            assert!(report.messages.is_empty(), "{:?}", report.messages);
         }
-        // Can't be recorded yet, and says so.
-        let (back, report) = state(json!("ellipsoidal")).unwrap();
-        assert_eq!((back.crs_block, losses(&report)), (Some(CrsBlock::unknown()), vec![LossCode::DroppedVerticalCrs]));
         for (v, says) in [
             (json!("EPSG:4326"), "isn't the EPSG code of a vertical system"),
             (json!("NAVD88"), "isn't the EPSG code of a vertical system"),
@@ -285,6 +286,103 @@ mod tests {
             let e = state(v).unwrap_err().to_string();
             assert!(e.contains("verticalCrs: ") && e.contains(says), "{e}");
         }
+    }
+
+    /// Heights above the ellipsoid are given above that of the datum the coordinates are in, and
+    /// what comes back is above it too: 600 m above WGS 84's is 550.378 m above that of CH1903+ in
+    /// Bern (PROJ 9.9.1, as in `raster::heights`). By the code of a system alone they aren't
+    /// converted, so in another datum they are in an unknown system.
+    #[test]
+    fn heights_above_the_ellipsoid_go_with_the_datum_they_are_given_in() {
+        let lv95 = Crs::Epsg(2056);
+        let bern = Geometry::Point(Coord::new(7.438_632_495, 46.951_082_877));
+        let mut ds = Dataset::new("gps", GeometryType::Point, Vec::new());
+        ds.push(Some(bern.clone()), Vec::new());
+        let zm = Zm::new(Some(vec![600.0]), Some(vec![4.0])).unwrap();
+        ds.features.set_shape(0, Some(Shape::with_zm(bern, zm).unwrap()), &mut ZmDrops::default());
+        ds.record_vertical(Some(CrsBlock::ellipsoidal()));
+        ds.hold_in(lv95).unwrap();
+        let z = |ds: &Dataset| ds.features.zm(0).and_then(Zm::z).unwrap()[0];
+        for (target, height) in [(None, 600.0), (Some(lv95), 550.377863)] {
+            let (sent, member) = crate::asked_crs::features_in(&ds, &[0], target).unwrap();
+            let mut gj = crate::io::to_geojson(&sent);
+            add(&mut gj, &sent, &ds, target.unwrap_or(Crs::LonLat), ASKED);
+            gj["crs"] = member.unwrap_or_default();
+            assert_eq!(gj["verticalCrs"], json!("ellipsoidal"));
+            let (mut back, report) = read(&gj, "gps").unwrap();
+            assert!(report.messages.is_empty(), "{:?}", report.messages);
+            assert_eq!(back.crs_block, Some(CrsBlock::ellipsoidal()));
+            assert!((z(&back) - height).abs() < 1e-5, "{target:?}: {}", z(&back));
+            back.hold_in(lv95).unwrap();
+            assert!((z(&back) - 550.377863).abs() < 1e-5, "{target:?}: {}", z(&back));
+            assert_eq!(back.features.zm(0).and_then(Zm::m), Some([4.0].as_slice()));
+        }
+
+        let mut by_code = layer(Zm::new(Some(vec![0.0, 1.0]), None).unwrap(), None);
+        by_code.crs = Some(Crs::Epsg(4979));
+        by_code.crs_block = None;
+        for (given, says) in [(Crs::LonLat, "ellipsoidal"), (Crs::Epsg(32632), "ellipsoidal"), (lv95, "unknown")] {
+            let mut gj = crate::io::to_geojson(&by_code);
+            add(&mut gj, &by_code, &by_code, given, ASKED);
+            assert_eq!(gj["verticalCrs"], json!(says), "{given:?}");
+        }
+    }
+
+    /// Heights above the ellipsoid of a datum that isn't converted to WGS 84 are recorded as a file's
+    /// are: nothing in CGCS2000's 3D system (`EPSG:4480`), whose code says it, and in an unknown one,
+    /// which is said, in its system in x and y alone. Either is still given in longitude/latitude.
+    #[test]
+    fn heights_above_an_ellipsoid_not_converted_to_wgs84_are_recorded_as_in_a_file() {
+        use crate::loss::LossCode::DroppedVerticalCrs;
+        for (code, block, losses) in [(4480, None, vec![]), (4490, Some(CrsBlock::unknown()), vec![DroppedVerticalCrs])] {
+            let gj = json!({
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": format!("EPSG:{code}")}},
+                "verticalCrs": "ellipsoidal",
+                "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [7.0, 47.0, 3.0]}}],
+            });
+            let (ds, report) = read(&gj, "gps").unwrap();
+            assert_eq!((ds.held_in, &ds.crs_block), (Crs::Epsg(code), &block), "{code}");
+            assert_eq!(report.messages.iter().filter_map(|n| n.loss).collect::<Vec<_>>(), losses, "{code}");
+            assert!(ds.in_lonlat().is_ok(), "{code}");
+        }
+    }
+
+    /// Nor are those of another body, or of a `crs` that isn't understood, above WGS 84's ellipsoid,
+    /// though their places are read as longitude/latitude. Those of a collection without a `crs`, or
+    /// in CRS84, are.
+    #[test]
+    fn heights_of_a_crs_only_read_as_longitude_latitude_are_in_an_unknown_system() {
+        use crate::loss::LossCode::DroppedVerticalCrs;
+        let ds = layer(Zm::new(Some(vec![0.0, 1.0]), None).unwrap(), None);
+        let named = |name: &str| json!({"type": "name", "properties": {"name": name}});
+        for (crs, block, dropped) in [
+            (named("urn:ogc:def:crs:IAU_2015::49900"), CrsBlock::unknown(), 1),
+            (named("EPSG:999999"), CrsBlock::unknown(), 1),
+            (json!({"type": "link"}), CrsBlock::unknown(), 1),
+            (Json::Null, CrsBlock::ellipsoidal(), 0),
+            (named("urn:ogc:def:crs:OGC:1.3:CRS84"), CrsBlock::ellipsoidal(), 0),
+        ] {
+            let mut gj = sent(&ds, Asked::default());
+            (gj["crs"], gj["verticalCrs"]) = (crs.clone(), json!("ellipsoidal"));
+            let (back, report) = read(&gj, "gps").unwrap();
+            let said = report.messages.iter().filter(|n| n.loss == Some(DroppedVerticalCrs)).count();
+            assert_eq!((back.held_in, back.crs_block, said), (Crs::LonLat, Some(block), dropped), "{crs}");
+        }
+    }
+
+    /// Without a `verticalCrs`, a geographic 3D `crs` says that heights are above the ellipsoid. A
+    /// plugin whose heights aren't says so.
+    #[test]
+    fn a_3d_crs_says_what_heights_are_in_unless_the_plugin_does() {
+        let ds = layer(Zm::new(Some(vec![0.0, 1.0]), None).unwrap(), None);
+        let mut gj = sent(&ds, Asked::default());
+        gj["crs"] = json!({"type": "name", "properties": {"name": "EPSG:4979"}});
+        assert_eq!(read(&gj, "gps").unwrap().0.crs_block, Some(CrsBlock::ellipsoidal()));
+        gj["verticalCrs"] = json!("unknown");
+        assert_eq!(read(&gj, "gps").unwrap().0.crs_block, Some(CrsBlock::unknown()));
+        gj["verticalCrs"] = json!("EPSG:5773");
+        assert_eq!(read(&gj, "gps").unwrap().0.crs_block, CrsBlock::of_epsg(5773));
     }
 
     #[test]

@@ -1726,6 +1726,21 @@ fn a_line_layer_is_widened_by_a_field() {
     assert_eq!(saved["requires"], json!([crate::project::SIZE_BY_CAPABILITY, crate::project::LINE_WIDTH_BY_CAPABILITY]));
 }
 
+/// A layer with heights in `EPSG:4979` that 0.13.0 saved without saying what they are in opens as it
+/// was saved, and is saved so again: its heights may be from another surface, so none is made up.
+#[test]
+fn a_project_with_unrecorded_3d_heights_opens_and_saves_without_a_record() {
+    let text = include_str!("../../../schema/fixtures/heights_3d_unrecorded.rgis");
+    assert!(!text.contains("crs_block") && !text.contains("crs-block"));
+    let project = Project::from_json(text).unwrap();
+    let dataset = |p: &Project| p.maps[0].layers[0].dataset.clone();
+    let opened = dataset(&project);
+    assert_eq!((&opened.crs_block, opened.crs), (&None, Some(rustgis_data::raster::Crs::Epsg(4979))));
+    let (text, _) = Session::new(project).project.saved_text(None).unwrap();
+    assert!(!text.contains("crs_block") && !text.contains("crs-block"));
+    assert_eq!(dataset(&Project::from_json(&text).unwrap()), opened);
+}
+
 /// New mappings name their required reader capability in projects and map/layer items. Removing
 /// the last mapping removes the requirement, so a plain project names none.
 #[test]

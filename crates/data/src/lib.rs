@@ -1786,23 +1786,32 @@ impl Dataset {
     }
 
     /// Records the vertical system of heights just read ([`Dataset::crs_block`]), once the features
-    /// and their system are set: `given` by the file's definition, else the vertical part of a
-    /// compound code (`EPSG:7415`), else unknown. A geographic 3D code (`EPSG:4979`) says of itself
-    /// that its heights are above the ellipsoid, so nothing is recorded; nor for features none of
-    /// which has a height, so a project of them opens in older releases as it did. A dataset with no
-    /// features (what a piece of a source looks like, for an export in pieces) keeps the one `given`.
+    /// and their system are set: `given` by the file's definition, else what its code says (the
+    /// vertical part of `EPSG:7415`, the ellipsoid for `EPSG:4979`), else unknown.
+    /// Nothing is recorded in a geographic 3D system with no conversion to WGS 84 (`EPSG:4480`): its
+    /// code still says the heights are above its ellipsoid. Nor for features none of which has a
+    /// height, so a project of them opens in older releases as it did. A dataset with no features
+    /// (what a piece of a source looks like, for an export in pieces) keeps the one `given`.
     pub fn record_vertical(&mut self, given: Option<crs_block::CrsBlock>) {
         if !self.features.rows().any(has_height) {
             self.crs_block = given.filter(|_| self.features.is_empty());
             return;
         }
         self.crs_block = given.or_else(|| {
-            let code = u32::from(self.crs.unwrap_or(self.held_in).epsg());
-            match crs_block::CrsBlock::of_epsg(code) {
-                None if terrio_crs::SpatialRef::from_epsg(code).is_ok_and(|sr| sr.has_height()) => None,
-                block => Some(block.unwrap_or_else(crs_block::CrsBlock::unknown)),
+            let own = self.crs.unwrap_or(self.held_in);
+            let by_code = crs_block::CrsBlock::of_code(u32::from(own.epsg()));
+            // The code still says it where it isn't recorded; a geocentric Z is no height.
+            let above_own = by_code.as_ref().is_some_and(crs_block::CrsBlock::is_ellipsoidal) && self.held_in_datum_of(own);
+            if own.is_geocentric() || above_own {
+                return raster::heights::said_by_code(own);
             }
+            Some(by_code.filter(|block| !block.is_ellipsoidal()).unwrap_or_else(crs_block::CrsBlock::unknown))
         });
+    }
+
+    /// Whether its coordinates are in the datum of `own`, the system it was read from.
+    fn held_in_datum_of(&self, own: raster::Crs) -> bool {
+        own == self.held_in || own.geographic_code().is_some_and(|datum| Some(datum) == self.held_in.geographic_code())
     }
 }
 

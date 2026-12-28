@@ -1981,7 +1981,8 @@ impl PostgisSource {
                 indexed: false,
                 notes,
                 zm_dropped: false,
-                crs_block: None,
+                // A table says what its heights are in by its SRID alone.
+                crs_block: crate::raster::heights::said_by_code(held),
             },
             conn,
             table,
@@ -2699,7 +2700,7 @@ impl PostgisSource {
     ) -> Result<std::result::Result<Saved, Vec<Conflict>>> {
         let given = held.into();
         let held = given.crs;
-        let table_heights = self.info.crs_block.clone().or_else(|| crate::crs_block::CrsBlock::of_epsg(u32::from(self.held.epsg())));
+        let table_heights = self.info.crs_block.clone().or_else(|| crate::raster::heights::said_by_code(self.held));
         let heights = TableHeights::between(given, self.held, table_heights.as_ref());
         // Heights that change with it aren't left to the server, which knows only x and y's system.
         let other = held != self.held && (held != Crs::LonLat || heights.is_some());
@@ -4703,7 +4704,7 @@ mod tests {
         let super::super::duckdb::Database::Postgres(dsn) = super::super::duckdb::Database::parse(&dsn) else { panic!("not a connection") };
         let writer = connect_writable(&dsn, true).unwrap_or_else(|e| panic!("{e}"));
         let name = format!("{SCRATCH}heights_{}", std::process::id());
-        let tables = ["z", "any", "flat", "check", "three", "infinite", "server"].map(|t| format!("{name}_{t}")).join(", ");
+        let tables = ["z", "any", "flat", "check", "three", "infinite", "server", "gps"].map(|t| format!("{name}_{t}")).join(", ");
         let setup = format!(
             "DROP TABLE IF EXISTS {tables}; \
              CREATE TABLE {name}_z (id integer PRIMARY KEY, geom geometry(PointZ, 4326)); \
@@ -4720,7 +4721,9 @@ mod tests {
              INSERT INTO {name}_infinite VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 'Infinity'), 4326)), \
              (2, ST_SetSRID(ST_MakePoint(3, 4, 5), 4326)); \
              CREATE TABLE {name}_server (id integer PRIMARY KEY, geom geometry(PointZ, 32632)); \
-             INSERT INTO {name}_server VALUES (1, ST_SetSRID(ST_MakePoint(500000, 5000000, 7), 32632));"
+             INSERT INTO {name}_server VALUES (1, ST_SetSRID(ST_MakePoint(500000, 5000000, 7), 32632)); \
+             CREATE TABLE {name}_gps (id integer PRIMARY KEY, geom geometry(PointZ, 4979)); \
+             INSERT INTO {name}_gps VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4979));"
         );
         struct Dropped<'a>(&'a Conn, &'a str);
         impl Drop for Dropped<'_> {
@@ -4752,6 +4755,12 @@ mod tests {
             };
             Feature::with_shape(id, Some(shape), Vec::new())
         };
+        // A table in a geographic 3D system has its heights above the ellipsoid, before any is read too.
+        let gps = open("gps");
+        let ellipsoidal = Some(crate::crs_block::CrsBlock::ellipsoidal());
+        assert_eq!(gps.info().crs_block, ellipsoidal);
+        assert_eq!(crate::source::materialize(&gps).unwrap().0.crs_block, ellipsoidal);
+        assert_eq!(open("z").info().crs_block, None);
         let moved = |id: u64| at(id, 5.0, 6.0, None, None);
         let update = |suffix: &str, id: i32, f: Feature| Edits { updates: vec![(f, version(suffix, id))], ..Edits::default() };
         let insert = |f: Feature| Edits { inserts: vec![f], ..Edits::default() };

@@ -132,7 +132,18 @@ impl CrsBlock {
         vertical(code).or_else(|| vertical(terrio_crs::SpatialRef::from_epsg(code).ok()?.compound_parts()?.1))
     }
 
-    /// The vertical part of the system a PROJJSON `crs` gives: `None` when it has none, and why when
+    /// What heights in EPSG's `code` are in: the vertical system [`CrsBlock::of_epsg`] gives, or above
+    /// the ellipsoid of its own datum for a geographic 3D system (`EPSG:4979`). `None` for a system in
+    /// x and y alone, and for a geocentric one, whose third number isn't a height.
+    pub fn of_code(code: u32) -> Option<Self> {
+        Self::of_epsg(code).or_else(|| {
+            let system = terrio_crs::SpatialRef::from_epsg(code).ok()?;
+            (system.has_height() && system.is_geographic() && system.compound_parts().is_none()).then(Self::ellipsoidal)
+        })
+    }
+
+    /// What the system a PROJJSON `crs` gives says heights are in: its vertical part, or above the
+    /// ellipsoid for one with a third axis of its own. `None` when it says nothing, and why when
     /// it can't be recorded. A bound system is read as its source, and a system given only by its
     /// EPSG code as the registry has it.
     pub(crate) fn of_projjson(crs: &serde_json::Value) -> Option<Result<Self, String>> {
@@ -149,10 +160,13 @@ impl CrsBlock {
         }
         let crs = unbound(crs);
         let Some(parts) = crs.get("components").and_then(|c| c.as_array()) else {
+            if let Some(height) = own_height_axis(crs) {
+                return Some(height.map(|()| Self::ellipsoidal()));
+            }
             let id =
                 crs.get("id").filter(|id| id.get("authority").and_then(|a| a.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("EPSG")))?;
             let code = id.get("code").and_then(|c| c.as_u64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))?;
-            return Self::of_epsg(u32::try_from(code).ok()?).map(Ok);
+            return Self::of_code(u32::try_from(code).ok()?).map(Ok);
         };
         let vertical = parts.iter().map(unbound).find(|part| part.get("type").and_then(|t| t.as_str()) == Some("VerticalCRS"))?;
         Some(serde_json::to_string(vertical).map_err(|e| e.to_string()).and_then(|text| Self::vertical(&text)))
@@ -244,6 +258,29 @@ impl CrsBlock {
             std::sync::Arc::make_mut(&mut self.0).unread = false;
         }
     }
+}
+
+/// Whether a PROJJSON system that isn't a compound one has a height of its own, the third axis of a
+/// geographic or projected 3D system: above the ellipsoid of its datum (ISO 19111). An error when it
+/// isn't in metres and up, as heights above the ellipsoid are recorded. `None` in x and y alone and for
+/// a geocentric system.
+fn own_height_axis(crs: &serde_json::Value) -> Option<Result<(), String>> {
+    let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(|t| t.as_str()).unwrap_or_default().to_ascii_lowercase();
+    let axes = crs.get("coordinate_system")?;
+    let third = axes.get("axis")?.as_array()?.get(2)?;
+    if text(crs, "type") != "projectedcrs" && text(axes, "subtype") != "ellipsoidal" {
+        return None;
+    }
+    let unit = third.get("unit");
+    let metres = unit.is_some_and(|u| {
+        u.as_str() == Some("metre")
+            || u.get("conversion_factor").and_then(serde_json::Value::as_f64).is_some_and(|f| (f - 1.0).abs() < 1e-9)
+    });
+    Some(if metres && text(third, "direction") == "up" {
+        Ok(())
+    } else {
+        Err("heights above the ellipsoid that aren't in metres, up".into())
+    })
 }
 
 /// The authority and code a system's definition gives (`EPSG`, `5703`).
@@ -431,6 +468,39 @@ mod tests {
             bound = serde_json::json!({"type": "BoundCRS", "source_crs": bound});
         }
         assert_eq!(CrsBlock::of_projjson(&bound), None);
+    }
+
+    /// A geographic 3D system's heights are above the ellipsoid, by its code or by its axes; a
+    /// geocentric one has none. An axis that isn't in metres and up can't be recorded so.
+    #[test]
+    fn a_3d_system_gives_heights_above_the_ellipsoid() {
+        for code in [4979, 4937, 6319] {
+            assert_eq!(CrsBlock::of_code(code), Some(CrsBlock::ellipsoidal()), "{code}");
+        }
+        assert_eq!(CrsBlock::of_code(7415), CrsBlock::of_epsg(5709));
+        for code in [4326, 28992, 4978, 4936, 0] {
+            assert_eq!(CrsBlock::of_code(code), None, "{code}");
+        }
+        let projjson = |code| -> serde_json::Value {
+            serde_json::from_str(&terrio_crs::SpatialRef::from_epsg(code).unwrap().to_projjson().unwrap()).unwrap()
+        };
+        let mut uncoded = projjson(4979);
+        uncoded.as_object_mut().unwrap().remove("id");
+        assert_eq!(CrsBlock::of_projjson(&uncoded), Some(Ok(CrsBlock::ellipsoidal())));
+        let by_code = serde_json::json!({"id": {"authority": "EPSG", "code": 4979}});
+        assert_eq!(CrsBlock::of_projjson(&by_code), Some(Ok(CrsBlock::ellipsoidal())));
+        let mut projected = projjson(32631);
+        projected.as_object_mut().unwrap().remove("id");
+        assert_eq!(CrsBlock::of_projjson(&projected), None);
+        let up = uncoded["coordinate_system"]["axis"][2].clone();
+        projected["coordinate_system"]["axis"].as_array_mut().unwrap().push(up);
+        assert_eq!(CrsBlock::of_projjson(&projected), Some(Ok(CrsBlock::ellipsoidal())));
+        for (key, value) in [("unit", serde_json::json!("foot")), ("direction", serde_json::json!("down"))] {
+            let mut other = uncoded.clone();
+            other["coordinate_system"]["axis"][2][key] = value;
+            assert!(matches!(CrsBlock::of_projjson(&other), Some(Err(_))), "{key}");
+        }
+        assert_eq!(CrsBlock::of_projjson(&projjson(4978)), None);
     }
 
     #[test]

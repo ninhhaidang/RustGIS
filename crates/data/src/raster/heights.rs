@@ -92,6 +92,36 @@ fn with_heights(crs: Crs, heights: &CrsBlock) -> Result<terrio_crs::SpatialRef, 
     Ok(compound)
 }
 
+/// Whether heights above the ellipsoid of the datum of `crs` can be given above that of WGS 84, with
+/// the longitude/latitude that tools, edits and GeoJSON take. Not from a datum with only a ballpark to
+/// it (CGCS2000, IGS20), so a reader doesn't record heights as such in one: each of those would be
+/// refused, where a layer that says nothing keeps its numbers.
+pub(crate) fn ellipsoid_reaches_lonlat(crs: Crs) -> bool {
+    let above = CrsBlock::ellipsoidal();
+    crs.geographic_code() == Some(4326) || HeightConversion::new(crs, &above, Crs::LonLat, &above).is_ok()
+}
+
+/// What the code of `crs` says heights in it are in, for a reader to record ([`CrsBlock::of_code`],
+/// [`ellipsoid_reaches_lonlat`]).
+pub(crate) fn said_by_code(crs: Crs) -> Option<CrsBlock> {
+    CrsBlock::of_code(u32::from(crs.epsg())).filter(|block| !block.is_ellipsoidal() || ellipsoid_reaches_lonlat(crs))
+}
+
+/// `vertical`, what a file's definition says its heights are in, as a layer read in `crs` records it.
+/// Above an ellipsoid that isn't converted to WGS 84's ([`ellipsoid_reaches_lonlat`]), or of a system
+/// that can't be read (`None`), they are in an unknown one, which is said; nothing is recorded where
+/// the code of `crs` says it.
+pub(crate) fn recordable(vertical: Option<CrsBlock>, crs: Option<Crs>, notes: &mut crate::loss::Notes) -> Option<CrsBlock> {
+    if !vertical.as_ref().is_some_and(CrsBlock::is_ellipsoidal) || crs.is_some_and(ellipsoid_reaches_lonlat) {
+        return vertical;
+    }
+    if crs.and_then(|crs| CrsBlock::of_code(u32::from(crs.epsg()))).is_some_and(|block| block.is_ellipsoidal()) {
+        return None;
+    }
+    notes.push(super::wkt::vertical_dropped("heights above the ellipsoid of a datum with no conversion to WGS 84"));
+    Some(CrsBlock::unknown())
+}
+
 impl HeightConversion {
     /// The conversion of places in `source` with heights in `from` to `target` with heights in
     /// `to`. Refused, saying why, when a vertical system isn't known, either horizontal system

@@ -193,10 +193,25 @@ fn heights_read_record_their_vertical_system_or_that_it_is_unknown() {
     assert_eq!(position(&named(28992), "[155000,463000,3]").crs_block, Some(CrsBlock::unknown()));
     let nap = position(&named(7415), "[155000,463000,3]").crs_block;
     assert_eq!((nap.is_some(), nap), (true, CrsBlock::of_epsg(5709)));
-    let mut ds = position("", "[1,2,3]");
-    ds.crs = Some(Crs::Epsg(4979));
-    ds.record_vertical(None);
-    assert_eq!(ds.crs_block, None, "its own code gives them");
+    assert_eq!(position(&named(4979), "[1,2,3]").crs_block, Some(CrsBlock::ellipsoidal()));
+    // Not above the ellipsoid of a datum its coordinates aren't in; a geocentric Z is no height.
+    for (own, held_in, block) in [
+        (4979, Crs::LonLat, Some(CrsBlock::ellipsoidal())),
+        (4979, Crs::Epsg(2056), Some(CrsBlock::unknown())),
+        (4978, Crs::Epsg(4978), None),
+        // CGCS2000 and IGS20, with only a ballpark to WGS 84.
+        (4480, Crs::Epsg(4480), None),
+        (10177, Crs::Epsg(10177), None),
+    ] {
+        let mut ds = position("", "[1,2,3]");
+        (ds.crs, ds.held_in) = (Some(Crs::Epsg(own)), held_in);
+        ds.record_vertical(None);
+        assert_eq!(ds.crs_block, block, "{own} {held_in:?}");
+        // Whatever is recorded, it is given in longitude/latitude, as tools take it.
+        if own != 4978 {
+            assert!(ds.in_lonlat().is_ok(), "{own} {held_in:?}");
+        }
+    }
     // Of a collection split by geometry type, for the layers with heights only.
     let mixed = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2,3]},{"type":"LineString","coordinates":[[1,2],[3,4]]}]}}]}"#;
     let (point, report) = crate::io::read_geojson_for_import(mixed, "t").unwrap();

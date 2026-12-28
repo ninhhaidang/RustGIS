@@ -208,7 +208,7 @@ impl Column {
             leaf,
             geo,
             native,
-            reproject: Reproject { crs: Crs::LonLat, t: None, vertical: None },
+            reproject: Reproject { crs: Crs::LonLat, t: None, vertical: None, assumed: false },
             notes,
             plain_bbox,
             unknown_crs: false,
@@ -417,11 +417,17 @@ impl Column {
                 Some(crate::crs_block::CrsBlock::unknown())
             }
         };
+        // Longitude/latitude because the definition gives it, not in place of one that can't be used.
+        let given = match &said {
+            Said::System(crs) => crs_code(Some(crs)).map_or_else(|| is_crs84(crs), |code| Crs::from_epsg(code).is_some()),
+            Said::Default | Said::Unknown | Said::Unresolved(_) => true,
+        };
         let crs = match self.system(said)? {
             ResolvedSystem::System(crs) => crs,
             ResolvedSystem::PlanetaryFallback => Crs::LonLat,
         };
-        Ok(Reproject::from_crs(crs, &mut self.notes).with_vertical(vertical))
+        let assumed = crs == Crs::LonLat && !given;
+        Ok(Reproject::from_crs(crs, &mut self.notes).assumed(assumed).with_vertical(vertical, &mut self.notes))
     }
 
     /// The declared system [`Column::resolve`] places coordinates from, without what converts from
@@ -1093,6 +1099,34 @@ mod tests {
         let note = super::unknown_note(&rustgis_geom::Extent::EMPTY);
         assert_eq!(note.loss, Some(LossCode::AssumedCrs));
         assert!(note.contains("couldn't be checked") && note.contains("Define Projection"), "{note:?}");
+    }
+
+    /// A 3D system without a code is read as longitude/latitude, so its heights aren't said to be
+    /// above WGS 84's ellipsoid; nor are another body's. With its code, or `OGC:CRS84`, they are as
+    /// the definition says.
+    #[test]
+    fn heights_of_a_system_only_assumed_arent_above_its_ellipsoid() {
+        use crate::crs_block::CrsBlock;
+        let system = |code: u32| -> Value {
+            serde_json::from_str(&terrio_crs::SpatialRef::from_epsg(code).unwrap().to_projjson().unwrap()).unwrap()
+        };
+        let mut uncoded = system(4480);
+        uncoded.as_object_mut().unwrap().remove("id");
+        let mut crs84 = system(4979);
+        crs84["id"] = json!({"authority": "OGC", "code": "CRS84"});
+        let mars = json!({"type": "GeographicCRS", "name": "Mars 2000", "datum": {"ellipsoid": {"semi_major_axis": 3_396_190.0}},
+            "coordinate_system": system(4979)["coordinate_system"]});
+        for (crs, block, dropped) in [
+            (uncoded, Some(CrsBlock::unknown()), 1),
+            (mars, Some(CrsBlock::unknown()), 1),
+            (system(4480), None, 0),
+            (system(4979), Some(CrsBlock::ellipsoidal()), 0),
+            (crs84, Some(CrsBlock::ellipsoidal()), 0),
+        ] {
+            let s = open(&[("geometry", None)], DEGREES, &[geo("2.0.0", json!({"crs": crs}))]);
+            let said = notes(&s).iter().filter(|(loss, _)| *loss == Some(LossCode::DroppedVerticalCrs)).count();
+            assert_eq!((&s.info().crs_block, said), (&block, dropped), "{crs}: {:?}", notes(&s));
+        }
     }
 
     #[test]

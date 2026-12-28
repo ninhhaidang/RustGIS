@@ -207,8 +207,8 @@ These are known limits. Where RustGIS can tell one applies, it says so:
   vertical system its file gives them in: in a GeoPackage's, FlatGeobuf's or GeoParquet's system,
   in a Shapefile's `.prj` (a compound system, or after its own, `,VERTCS[…]`), in an ArcGIS layer's
   description (not when it is read in GeoJSON, which says so), or by a compound EPSG code. Heights
-  without one are recorded as in an unknown one. It is only recorded: heights are never converted.
-  Exports to GeoPackage, FlatGeobuf and GeoParquet write it
+  without one are recorded as in an unknown one. It is only recorded: changing the horizontal
+  system or exporting never converts them. Exports to GeoPackage, FlatGeobuf and GeoParquet write it
   beside the horizontal system, as one compound system: EPSG's when it has one for the two
   (`EPSG:7415` for RD New with NAP heights), otherwise a compound definition without a code
   (GeoParquet still needs an EPSG code for the horizontal system). An
@@ -221,6 +221,15 @@ These are known limits. Where RustGIS can tell one applies, it says so:
   too, where a vertical system written after the body's own (`…],VERTCS[…]`, as Esri writes it) is
   refused instead, with the reason. Some don't say it yet, such as a GeoTIFF or LAS vertical GeoKey,
   imported QGIS projects and a tool's coordinate system given as WKT.
+- **Heights above the ellipsoid**, as GPS gives them, are recorded for a layer in a geographic 3D
+  system (`EPSG:4979` for WGS 84), and for a Shapefile whose `.prj` gives them on its own datum
+  (`,VERTCS["WGS_1984",DATUM[…]…]`). They are converted with the coordinates when the layer goes to
+  another datum, where they can differ by tens of metres, or refused, with the reason, when RustGIS
+  has no transformation between the two. In a 3D system it can't convert to WGS 84, such as
+  CGCS2000 (`EPSG:4480`) or IGS20 (`EPSG:10177`), nothing is recorded and heights keep their numbers.
+  Nor is it for a layer that a project saved with 0.13.0 has: add its file again to record it.
+  Those of an ArcGIS layer, in feet, or on another datum than the coordinates are recorded as in an
+  unknown system, which is said ([`dropped.vertical-crs`](loss-codes.md#dropped.vertical-crs)).
 - **Coordinate epochs.** In a system that moves with the ground (ITRF, a WGS 84 realisation), the
   date the coordinates are valid at isn't kept, so positions are read as if the system didn't
   change over time. GeoParquet and GeoPackage files that give an epoch say so

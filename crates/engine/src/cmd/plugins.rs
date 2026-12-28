@@ -619,7 +619,8 @@ impl<'a> Bridge<'a> {
         let (ds, member) = rustgis_data::asked_crs::features_in(&l.dataset, slice, target)?;
         let mut gj = rustgis_data::io::to_geojson(&ds);
         let asked = rustgis_data::exchange::Asked { measures: b(p, "measures") == Some(true), vertical: b(p, "verticalCrs") == Some(true) };
-        rustgis_data::exchange::add(&mut gj, &ds, &l.dataset, asked);
+        let given = target.unwrap_or(rustgis_data::raster::Crs::LonLat);
+        rustgis_data::exchange::add(&mut gj, &ds, &l.dataset, given, asked);
         if let (Some(m), Some(o)) = (member, gj.as_object_mut()) {
             o.insert("crs".into(), m);
         }

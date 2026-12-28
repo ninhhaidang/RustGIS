@@ -1794,7 +1794,7 @@ mod tests {
         ds.features.set_shape(0, Some(shape), &mut crate::ZmDrops::default());
         super::super::write_in(&ds, &path, crs).unwrap();
         let mut table = EditTable::open(&path, "roads").unwrap();
-        // No reader records heights above the ellipsoid yet.
+        // Its system in x and y alone doesn't say heights are above the ellipsoid.
         if heights.is_ellipsoidal() {
             table.src.info.crs_block = Some(heights);
         }

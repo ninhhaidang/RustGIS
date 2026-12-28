@@ -3287,6 +3287,12 @@ pub(crate) fn declared_crs(
     })
 }
 
+/// Whether the collection's `crs` is one [`declared_crs`] reads as longitude/latitude for want of the
+/// system itself, another body's or one that isn't understood, so its datum isn't WGS 84's.
+pub(crate) fn lonlat_assumed(collection: &Json) -> bool {
+    collection.get("crs").filter(|v| !v.is_null()).is_some_and(|crs| legacy_crs(crs).is_err())
+}
+
 /// The authority and code of a `crs` name whose authority is the IAU's: `IAU_2015:49900`,
 /// `urn:ogc:def:crs:IAU_2015::49900`, `urn:ogc:def:crs:IAU:2015:49900` or
 /// `http(s)://www.opengis.net/def/crs/IAU/2015/49900` (any case, whitespace around).
@@ -10756,7 +10762,11 @@ where
             t
         }),
     };
-    let vertical = prj.filter(|_| crs.is_none()).and_then(|prj| crate::raster::wkt::vertical_recorded(prj, &mut report.messages));
+    let vertical = prj.filter(|_| crs.is_none()).and_then(|prj| {
+        let vertical = crate::raster::wkt::vertical_recorded(prj, &mut report.messages)?;
+        let own = crate::raster::wkt::read_wkt_noted(prj).ok().map(|(crs, _)| crs);
+        crate::raster::heights::recordable(Some(vertical), own, &mut report.messages)
+    });
     let (mut not_numbers, mut infinite_zm) = (0usize, 0u64);
     // The datum grids the read began with, for the layer's box in longitude/latitude.
     let generation = crate::raster::crs::grid_generation();

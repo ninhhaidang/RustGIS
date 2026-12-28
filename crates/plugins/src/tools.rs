@@ -335,12 +335,12 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, zm: exchange::Asked
             if let Some(o) = gj.as_object_mut() {
                 o.insert("crs".into(), json!({"type": "name", "properties": {"name": "ENGINEERING"}}));
             }
-            exchange::add(&mut gj, sent, own, zm);
+            exchange::add(&mut gj, sent, own, sent.coord_crs(), zm);
             return Ok(gj);
         }
         let mut gj = rustgis_data::io::to_geojson(&*sent.in_lonlat()?);
-        // Converted row for row, each keeping its heights and measures.
-        exchange::add(&mut gj, sent, own, zm);
+        // Converted row for row, each keeping its measures.
+        exchange::add(&mut gj, sent, own, rustgis_data::raster::Crs::LonLat, zm);
         Ok(gj)
     };
     if sel.is_empty() && !empty {
@@ -365,7 +365,8 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, zm: exchange::Asked
         zm_dropped: false,
         windowed: false,
         held_in: ds.held_in,
-        crs_block: None,
+        // Heights above the ellipsoid are converted with x and y.
+        crs_block: ds.crs_block.clone(),
         shown_in: None,
         polygon_on_left: ds.polygon_on_left,
     };
@@ -437,7 +438,7 @@ fn layer_geojson_in(
     if let (Some(m), Some(o)) = (member, gj.as_object_mut()) {
         o.insert("crs".into(), m);
     }
-    exchange::add(&mut gj, &sent, own.unwrap_or(ds), zm);
+    exchange::add(&mut gj, &sent, own.unwrap_or(ds), crs, zm);
     Ok(gj)
 }
 
@@ -889,6 +890,41 @@ mod tests {
             }
             let plain = layer_geojson(&wells, "input", "Wells", Default::default(), &mut Default::default()).unwrap();
             assert!(plain.get("verticalCrs").is_none() && plain["features"][0].get("measures").is_none());
+        }
+    }
+
+    /// Heights above the ellipsoid of another datum reach a tool above WGS 84's with the longitude/latitude
+    /// they are given in, whole or as a selection: 550.378 m above CH1903+'s are 600 m in Bern.
+    #[test]
+    fn heights_above_the_ellipsoid_reach_a_tool_converted() {
+        use rustgis_data::crs_block::CrsBlock;
+        use rustgis_data::{Shape, Zm, ZmDrops};
+        struct Gps(Dataset, Vec<usize>);
+        impl Inputs for Gps {
+            fn dataset(&self, _: &str) -> Option<&Dataset> {
+                Some(&self.0)
+            }
+            fn selection(&self, _: &str) -> &[usize] {
+                &self.1
+            }
+        }
+        let mut ds = Dataset::new("gps", GeometryType::Point, vec![]);
+        let bern = Geometry::Point(Coord::new(7.438_632_495, 46.951_082_877));
+        ds.push(Some(bern.clone()), vec![]);
+        let shape = Shape::with_zm(bern, Zm::new(Some(vec![600.0]), None).unwrap()).unwrap();
+        ds.features.set_shape(0, Some(shape), &mut ZmDrops::default());
+        ds.record_vertical(Some(CrsBlock::ellipsoidal()));
+        ds.hold_in(Crs::Epsg(2056)).unwrap();
+        let asked = exchange::Asked { measures: false, vertical: true };
+        for picked in [vec![], vec![0]] {
+            let gps = Gps(ds.clone(), picked);
+            let whole = layer_geojson(&gps, "input", "gps", asked, &mut Default::default()).unwrap();
+            let own = layer_geojson_in(&gps, "input", "gps", Crs::Epsg(2056), asked, &mut Default::default()).unwrap();
+            for (gj, height) in [(whole, 600.0), (own, 550.377863)] {
+                assert_eq!(gj["verticalCrs"], "ellipsoidal");
+                let z = gj["features"][0]["geometry"]["coordinates"][2].as_f64().unwrap();
+                assert!((z - height).abs() < 1e-5, "{z}");
+            }
         }
     }
 

@@ -714,6 +714,33 @@ fn an_export_writes_heights_above_the_files_own_ellipsoid() {
     }
 }
 
+/// A file in a geographic 3D system (`EPSG:4979`) is read with its heights above the ellipsoid, whole
+/// and in place, and they are converted with a datum: 600 m above WGS 84's at Bern are 550.377863 m
+/// above LV95's (PROJ 9.9.1, `raster::heights`).
+#[test]
+fn a_file_in_a_3d_system_is_read_with_heights_above_the_ellipsoid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ds = raised(None);
+    let bern = Geometry::Point(Coord::new(7.438_632_495, 46.951_082_877));
+    let shape = crate::Shape::with_zm(bern, crate::Zm::new(Some(vec![600.0]), None).unwrap()).unwrap();
+    ds.features.set_shape(0, Some(shape), &mut crate::ZmDrops::default());
+    let ellipsoidal = Some(crate::crs_block::CrsBlock::ellipsoidal());
+    ds.crs_block.clone_from(&ellipsoidal);
+    for ext in ["gpkg", "fgb", "parquet", "shp"] {
+        let file = dir.path().join(format!("gps.{ext}"));
+        crate::io::write_path_in(&ds, &file, Crs::Epsg(4979)).unwrap();
+        let src = crate::source::open_path(&file, None).unwrap();
+        assert_eq!(src.info().crs_block, ellipsoidal, "{ext}");
+        for (mut read, report) in [crate::source::materialize(src.as_ref()).unwrap(), crate::io::read_path(&file).unwrap()] {
+            assert!(report.messages.iter().all(|n| n.loss.is_none()), "{ext}: {:?}", report.messages);
+            assert_eq!(read.crs_block, ellipsoidal, "{ext}");
+            read.hold_in(Crs::Epsg(2056)).unwrap();
+            let z = read.features.zm(0).and_then(crate::Zm::z).unwrap()[0];
+            assert!((z - 550.377863).abs() < 1e-5, "{ext}: {z}");
+        }
+    }
+}
+
 /// Heights in an unknown vertical system, and a layer without one, name none in the file.
 #[test]
 fn an_export_names_no_vertical_system_it_does_not_know() {

@@ -4096,6 +4096,11 @@ pub(crate) fn arcgis_vertical(layer: &serde_json::Value, query: &str) -> Option<
         let wkt = reference.get("wkt")?.as_str()?;
         let mut notes: crate::loss::Notes = crate::raster::wkt::vertical_note(wkt).into_iter().collect();
         let block = crate::raster::wkt::vertical_recorded(wkt, &mut notes)?;
+        if block.is_ellipsoidal() {
+            // Its answers can be in another datum than the description's, their heights as stored.
+            let dropped = crate::raster::wkt::vertical_dropped("heights above the ellipsoid");
+            return Some(ArcgisVertical { block: CrsBlock::unknown(), dropped: Some(dropped), has_z });
+        }
         Some(ArcgisVertical { block, dropped: notes.into_iter().next(), has_z })
     })
 }
