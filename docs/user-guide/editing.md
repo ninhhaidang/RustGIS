@@ -115,11 +115,15 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
 
 - **Modify**: move the selected features by distances east and north, rotate them, scale them, merge
   them (polygons are unioned), explode multipart features, split a line where you click, and flip
-  line direction. A single point turns and scales on itself, so Rotate and Scale leave points (text
-  graphics included) as they are: with only points selected they change nothing, say so, and add no
-  undo step. Edit › Tools lists every editing tool. In a layer held in a projected system (UTM, a
-  national grid; not Web Mercator, another world projection or a geographic system), Move, Rotate
-  and Scale work in the layer's own coordinates, as the analysis tools do: Move steps the distances
+  line direction. Heights (Z) and measures (M) stay with their vertices: a line split between two
+  vertices gets the value between theirs in both pieces (or none where either adjacent vertex has
+  none), with a notice when a value is interpolated or missing (matching endpoint values are copied
+  without a notice), and merged lines or points keep them when every one has them. Merged polygons
+  lose theirs, with a notice. A single point turns and scales on itself, so Rotate and Scale leave
+  points (text graphics included) as they are: with only points selected they change nothing, say
+  so, and add no undo step. Edit › Tools lists every editing tool. In a layer held in a projected
+  system (UTM, a national grid; not Web Mercator, another world projection or a geographic system),
+  Move, Rotate and Scale work in the layer's own coordinates, as the analysis tools do: Move steps the distances
   east and north along its grid, measured flat in its unit (so in UTM a kilometre on the grid is
   between about 0.999 and 1.0004 km on the ground, and its north is grid north; Ground to grid below
   corrects ground distances and directions to it), following the system's axes when they point west,

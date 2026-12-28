@@ -1119,11 +1119,11 @@ impl Features {
     /// Appends a row with the id one past the largest. `max_id` stays right because every change
     /// that removes or reorders rows clears it (`remove_row`, `retain_rows`, `truncate_rows`), and
     /// the pushes keep it.
-    fn push_with_new_id(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
+    fn push_with_new_id(&mut self, shape: Option<Shape>, attrs: Vec<Value>) {
         let max = self.max_id.unwrap_or_else(|| self.highest_row_id()).max(self.id_floor);
         let id = max.saturating_add(1);
         let (t, mut copy) = self.table_for_append();
-        t.push(Feature::new(id, geometry, attrs), &mut copy);
+        t.push(Feature::with_shape(id, shape, attrs), &mut copy);
         self.max_id = Some(id);
     }
 
@@ -3550,9 +3550,15 @@ impl Dataset {
     }
 
     /// Pushes a feature with the next id, padding/truncating attributes to the schema.
-    pub fn push(&mut self, geometry: Option<Geometry>, mut attrs: Vec<Value>) {
+    pub fn push(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
+        self.push_shape(geometry.map(Shape::flat), attrs);
+    }
+
+    /// [`Dataset::push`] of a geometry with the heights and measures of its vertices, when `shape`
+    /// has them.
+    pub fn push_shape(&mut self, shape: Option<Shape>, mut attrs: Vec<Value>) {
         attrs.resize(self.fields.len(), Value::Null);
-        self.features.push_with_new_id(geometry, attrs);
+        self.features.push_with_new_id(shape, attrs);
     }
 
     /// Pushes a feature with the id one past the last feature's, padding/truncating attributes:

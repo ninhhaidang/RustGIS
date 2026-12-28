@@ -16,13 +16,18 @@ fn line(points: &[(f64, f64)]) -> Geometry {
 /// 20, 40 and the measures 0, 5, 9, row 1 the same line a little north in x and y alone, and
 /// row 2 another line with heights. With `held`, the layer holds its coordinates in UTM zone 32N.
 fn session(held: bool) -> Session {
+    session_in(held.then_some(32632))
+}
+
+/// [`session`], the layer holding its coordinates in the system `held`.
+fn session_in(held: Option<u32>) -> Session {
     let mut s = crate::common::new_session(rustgis_engine::Project::default());
     let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
     for (i, north) in [0.0, 0.01, 0.02].into_iter().enumerate() {
         ds.push(Some(line(&[(10.0, 45.0 + north), (10.01, 45.0 + north), (10.03, 45.0 + north)])), vec![Value::Text(format!("line {i}"))]);
     }
-    if held {
-        ds.hold_in(Crs::from_epsg(32632).unwrap()).unwrap();
+    if let Some(held) = held {
+        ds.hold_in(Crs::from_epsg(held).unwrap()).unwrap();
     }
     for row in [0, 2] {
         let geometry = ds.features.geometry(row).unwrap().clone();
@@ -160,8 +165,114 @@ fn inserted_and_deleted_vertices_take_heights_along() {
     }
 }
 
-/// An edit that gives a feature a shape that isn't its own vertices (a new geometry, a merge, a
-/// split) leaves it in x and y and says how many features lost their heights, as `dropped.zm`;
+/// Every feature's heights and measures, in order.
+fn all(s: &Session) -> Vec<(Option<Vec<f64>>, Option<Vec<f64>>)> {
+    let rows = s.map().layer_by_name("lines").unwrap().dataset.features.len();
+    (0..rows).map(|row| (z(s, row), m(s, row))).collect()
+}
+
+/// Whether `found` is about `wanted`: the point of a line in UTM nearest one clicked beside it isn't
+/// at quite its longitude. A missing value (NaN) is missing in both.
+fn close(found: &Option<Vec<f64>>, wanted: &[f64]) -> bool {
+    let found = found.as_deref().unwrap_or_default();
+    found.len() == wanted.len() && found.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.3 || (a.is_nan() && b.is_nan()))
+}
+
+/// Split leaves every vertex its height and measure, and gives both pieces those along the edge
+/// where it cuts one, said as `approximated.zm`. At a vertex it works nothing out, and says nothing.
+#[test]
+fn a_split_line_keeps_its_heights_and_has_them_where_it_is_cut() {
+    for held in [None, Some(32632), Some(3857)] {
+        let mut s = session_in(held);
+        let before = all(&s);
+        // Halfway along the second edge of both lines with heights, and of the one in x and y.
+        select(&mut s, &[0, 1, 2]);
+        let (_, said) = run(&mut s, "edit.split", json!({"lon": 10.02, "lat": 45.01}));
+        let after = all(&s);
+        assert_eq!(after.len(), 6);
+        for (first, second) in [(0, 3), (2, 5)] {
+            assert!(close(&after[first].0, &[10.0, 20.0, 30.0]) && close(&after[second].0, &[30.0, 40.0]), "{after:?} ({held:?})");
+            assert!(close(&after[first].1, &[0.0, 5.0, 7.0]) && close(&after[second].1, &[7.0, 9.0]), "{after:?} ({held:?})");
+            let end = |v: &Option<Vec<f64>>| v.as_ref().and_then(|v| v.last().copied());
+            assert_eq!(end(&after[first].1), after[second].1.as_ref().map(|v| v[0]), "the pieces meet at one measure");
+        }
+        assert_eq!((&after[1], &after[4]), (&(None, None), &(None, None)));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0 == Some(LossCode::ApproximatedZm) && said[0].1.starts_with("Split: 2 line(s) were cut"), "{said:?}");
+        s.run("edit.undo", &serde_json::Value::Null).unwrap();
+        assert_eq!(all(&s), before, "undone ({held:?})");
+        s.run("edit.redo", &serde_json::Value::Null).unwrap();
+        assert_eq!(all(&s), after, "redone ({held:?})");
+        s.run("edit.undo", &serde_json::Value::Null).unwrap();
+
+        select(&mut s, &[0]);
+        let (_, said) = run(&mut s, "edit.split", json!({"lon": 10.01, "lat": 45.0}));
+        assert_eq!((z(&s, 0), m(&s, 0)), (Some(vec![10.0, 20.0]), Some(vec![0.0, 5.0])), "{held:?}");
+        assert_eq!((z(&s, 3), m(&s, 3)), (Some(vec![20.0, 40.0]), Some(vec![5.0, 9.0])), "{held:?}");
+        assert!(said.is_empty(), "{said:?}");
+        s.run("edit.undo", &serde_json::Value::Null).unwrap();
+
+        select(&mut s, &[1]);
+        let (_, said) = run(&mut s, "edit.split", json!({"lon": 10.02, "lat": 45.01}));
+        assert!(said.is_empty(), "{said:?}");
+        s.run("edit.undo", &serde_json::Value::Null).unwrap();
+
+        // Beside a vertex without a measure the cut has none, which the same notice says.
+        set_values(&mut s, 0, Some(vec![10.0, 20.0, 40.0]), Some(vec![0.0, 5.0, f64::NAN]));
+        select(&mut s, &[0]);
+        let (_, said) = run(&mut s, "edit.split", json!({"lon": 10.02, "lat": 45.0}));
+        assert!(close(&z(&s, 0), &[10.0, 20.0, 30.0]) && close(&m(&s, 0), &[0.0, 5.0, f64::NAN]), "{held:?}");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].1.contains("was interpolated") && said[0].1.contains("1 line(s) have no Z or M value"), "{said:?}");
+    }
+}
+
+/// Gives row `row` the heights and measures `z` and `m`.
+fn set_values(s: &mut Session, row: usize, z: Option<Vec<f64>>, m: Option<Vec<f64>>) {
+    let shape = Shape::with_zm(geometry(s, row), Zm::new(z, m).unwrap()).unwrap();
+    let id = s.map().layer_by_name("lines").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().dataset.features.set_shape(row, Some(shape), &mut ZmDrops::default());
+}
+
+/// Merge keeps the heights lines all have, and the measures they all have; those only some have
+/// are dropped and said. Explode gives each part its own again.
+#[test]
+fn merged_and_exploded_lines_keep_their_heights() {
+    for held in [None, Some(32632), Some(3857)] {
+        let mut s = session_in(held);
+        let before = all(&s);
+        select(&mut s, &[0, 2]);
+        let (_, said) = run(&mut s, "edit.merge", json!({}));
+        assert_eq!(z(&s, 0), Some(vec![10.0, 20.0, 40.0, 10.0, 20.0, 40.0]), "{held:?}");
+        assert_eq!(m(&s, 0), Some(vec![0.0, 5.0, 9.0, 0.0, 5.0, 9.0]), "{held:?}");
+        assert!(said.is_empty(), "{said:?}");
+        let (_, said) = run(&mut s, "edit.explode", json!({}));
+        assert_eq!(all(&s), [before[0].clone(), before[1].clone(), before[2].clone()], "{held:?}");
+        assert!(said.is_empty(), "{said:?}");
+        s.run("edit.undo", &serde_json::Value::Null).unwrap();
+        s.run("edit.undo", &serde_json::Value::Null).unwrap();
+        assert_eq!(all(&s), before, "undone ({held:?})");
+
+        set_values(&mut s, 2, Some(vec![1.0, 2.0, 3.0]), None);
+        select(&mut s, &[0, 2]);
+        let (_, said) = run(&mut s, "edit.merge", json!({}));
+        assert_eq!((z(&s, 0), m(&s, 0)), (Some(vec![10.0, 20.0, 40.0, 1.0, 2.0, 3.0]), None), "{held:?}");
+        assert_eq!(said, [(Some(LossCode::DroppedZm), DROPPED_BY_MERGE.to_string())]);
+        s.run("edit.undo", &serde_json::Value::Null).unwrap();
+        // The same, the line that loses its measures being the one removed.
+        set_values(&mut s, 0, Some(vec![1.0, 2.0, 3.0]), None);
+        set_values(&mut s, 2, Some(vec![1.0, 2.0, 3.0]), Some(vec![0.0, 5.0, 9.0]));
+        select(&mut s, &[0, 2]);
+        let (_, said) = run(&mut s, "edit.merge", json!({}));
+        assert_eq!((z(&s, 0), m(&s, 0)), (Some(vec![1.0, 2.0, 3.0, 1.0, 2.0, 3.0]), None), "{held:?}");
+        assert_eq!(said, [(Some(LossCode::DroppedZm), DROPPED_BY_MERGE.to_string())]);
+    }
+}
+
+const DROPPED_BY_MERGE: &str = "Merge: 1 feature(s) had Z or M values (heights or measures), which were dropped";
+
+/// An edit that gives a feature a shape that isn't its own vertices (a new geometry, a merge with
+/// one in x and y) leaves it in x and y and says how many features lost their heights, as `dropped.zm`;
 /// the same edit of features in x and y says nothing. Undo gives the heights back.
 #[test]
 fn edits_that_give_another_shape_say_the_heights_they_drop() {
@@ -180,23 +291,66 @@ fn edits_that_give_another_shape_say_the_heights_they_drop() {
     let (_, said) = run(&mut s, "edit.setGeometry", json!({"layer": "lines", "row": 1, "geometry": new}));
     assert!(said.is_empty(), "{said:?}");
 
-    // Split: the line keeps its first piece, in x and y.
+    // Merge: two lines had heights, the one kept and one removed; the third is in x and y.
     let mut s = session(false);
-    select(&mut s, &[0]);
-    let (_, said) = run(&mut s, "edit.split", json!({"lon": 10.02, "lat": 45.0}));
-    assert!(dropped(&said, "Split", 1), "{said:?}");
-    assert_eq!(z(&s, 0), None);
-    let mut s = session(false);
-    select(&mut s, &[1]);
-    let (_, said) = run(&mut s, "edit.split", json!({"lon": 10.02, "lat": 45.01}));
-    assert!(said.is_empty(), "{said:?}");
-
-    // Merge: both lines had heights, the one kept and the one removed.
-    let mut s = session(false);
-    select(&mut s, &[0, 2]);
+    select(&mut s, &[0, 1, 2]);
     let (_, said) = run(&mut s, "edit.merge", json!({}));
     assert!(dropped(&said, "Merge", 2), "{said:?}");
     assert_eq!(z(&s, 0), None);
     s.run("edit.undo", &serde_json::Value::Null).unwrap();
     assert_eq!((z(&s, 0), z(&s, 2)), (Some(vec![10.0, 20.0, 40.0]), Some(vec![10.0, 20.0, 40.0])), "undone");
+}
+
+/// Splitting a Web Mercator line spanning latitudes interpolates Z/M with the analysis-plane
+/// search parameter (0.5 at its Mercator midpoint), not a recomputed lon/lat ratio.
+#[test]
+fn split_interpolates_with_analysis_plane_parameter_across_latitudes() {
+    let mut s = crate::common::new_session(rustgis_engine::Project::default());
+    let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![]);
+    ds.push(Some(line(&[(0.0, 0.0), (60.0, 60.0)])), vec![]);
+    ds.hold_in(Crs::from_epsg(3857).unwrap()).unwrap();
+    let geometry = ds.features.geometry(0).unwrap().clone();
+    let zm = Zm::new(Some(vec![0.0, 100.0]), Some(vec![10.0, 110.0])).unwrap();
+    ds.features.set_shape(0, Some(Shape::with_zm(geometry, zm).unwrap()), &mut ZmDrops::default());
+    rustgis_engine::cmd::layer::add_dataset(&mut s, ds);
+    select(&mut s, &[0]);
+    // Mercator midpoint of (0, 0)..(60, 60): lat = atan(sinh(asinh(tan(60°)) / 2)) ≈ 35.264389683°.
+    let mid_lat = (60f64.to_radians().tan().asinh() / 2.0).sinh().atan().to_degrees();
+    let (_, said) = run(&mut s, "edit.split", json!({"lon": 30.0, "lat": mid_lat}));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, Some(LossCode::ApproximatedZm));
+    let (za, zb) = (z(&s, 0).unwrap(), z(&s, 1).unwrap());
+    let (ma, mb) = (m(&s, 0).unwrap(), m(&s, 1).unwrap());
+    assert!((za[1] - 50.0).abs() < 1e-4 && (zb[0] - 50.0).abs() < 1e-4, "za={za:?} zb={zb:?}");
+    assert!((ma[1] - 60.0).abs() < 1e-4 && (mb[0] - 60.0).abs() < 1e-4, "ma={ma:?} mb={mb:?}");
+}
+
+/// Merging points keeps their heights and measures when all have them, and exploding splits them
+/// back with each vertex's own values.
+#[test]
+fn merged_and_exploded_points_keep_their_heights() {
+    let mut s = crate::common::new_session(rustgis_engine::Project::default());
+    let mut ds = Dataset::new("lines", GeometryType::Point, vec![]);
+    ds.push_shape(
+        Some(Shape::with_zm(Geometry::Point(Coord::new(10.0, 45.0)), Zm::new(Some(vec![7.0]), Some(vec![1.0])).unwrap()).unwrap()),
+        vec![],
+    );
+    ds.push_shape(
+        Some(
+            Shape::with_zm(
+                Geometry::MultiPoint(vec![Coord::new(11.0, 45.0), Coord::new(12.0, 45.0)]),
+                Zm::new(Some(vec![8.0, 9.0]), Some(vec![2.0, 3.0])).unwrap(),
+            )
+            .unwrap(),
+        ),
+        vec![],
+    );
+    rustgis_engine::cmd::layer::add_dataset(&mut s, ds);
+    select(&mut s, &[0, 1]);
+    let (_, said) = run(&mut s, "edit.merge", json!({}));
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!((z(&s, 0), m(&s, 0)), (Some(vec![7.0, 8.0, 9.0]), Some(vec![1.0, 2.0, 3.0])));
+    let (_, said) = run(&mut s, "edit.explode", json!({}));
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(all(&s), vec![(Some(vec![7.0]), Some(vec![1.0])), (Some(vec![8.0]), Some(vec![2.0])), (Some(vec![9.0]), Some(vec![3.0]))]);
 }

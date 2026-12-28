@@ -169,6 +169,48 @@ impl Zm {
         (!values.iter().any(|v| v.is_infinite())).then(|| Zm { values: Values::of(values), has, of: 0 })
     }
 
+    /// Concatenates the heights (where every item has heights) and measures (where every item has
+    /// measures) of `all`, in order, into one [`Zm`] reserved fallibly. `Ok(None)` when `all` is
+    /// empty or neither heights nor measures are present on every item (with no allocation).
+    pub fn try_join<'a>(all: impl IntoIterator<Item = Option<&'a Zm>> + Clone) -> Result<Option<Zm>, TryReserveError> {
+        let (mut any, mut all_z, mut all_m, mut vertices) = (false, true, true, 0usize);
+        for zm in all.clone() {
+            any = true;
+            let Some(zm) = zm else {
+                return Ok(None);
+            };
+            all_z &= zm.z().is_some();
+            all_m &= zm.m().is_some();
+            if !all_z && !all_m {
+                return Ok(None);
+            }
+            vertices = vertices.saturating_add(zm.vertices());
+        }
+        if !any {
+            return Ok(None);
+        }
+        let dims = usize::from(all_z) + usize::from(all_m);
+        let total = vertices.saturating_mul(dims);
+        let mut values = Vec::new();
+        values.try_reserve_exact(total)?;
+        if all_z {
+            for z in all.clone().into_iter().flatten().filter_map(Zm::z) {
+                values.extend_from_slice(z);
+            }
+        }
+        if all_m {
+            for m in all.into_iter().flatten().filter_map(Zm::m) {
+                values.extend_from_slice(m);
+            }
+        }
+        Ok(Zm::of_list(values, all_z, all_m))
+    }
+
+    /// Whether a replacement with `has_z` heights and `has_m` measures drops either kind this has.
+    pub fn lost_kinds(&self, has_z: bool, has_m: bool) -> bool {
+        (self.z().is_some() && !has_z) || (self.m().is_some() && !has_m)
+    }
+
     /// How many vertices it has values for.
     pub fn vertices(&self) -> usize {
         let values = self.values.as_slice().len();
@@ -945,5 +987,34 @@ mod tests {
         assert_eq!(point(Some(vec![7.0]), None).held_bytes(), size_of::<Tall>());
         assert_eq!(point(Some(vec![7.0]), Some(vec![8.0])).held_bytes(), size_of::<Tall>());
         assert_eq!(size_of::<Tall>(), 72);
+    }
+
+    #[test]
+    fn try_join_keeps_common_dimensions_and_skips_flat() {
+        let a = Zm::new(Some(vec![1.0, 2.0]), Some(vec![10.0, 20.0])).unwrap();
+        let b = Zm::new(Some(vec![3.0, 4.0, 5.0]), Some(vec![30.0, 40.0, 50.0])).unwrap();
+        let z_only = Zm::new(Some(vec![6.0]), None).unwrap();
+        let m_only = Zm::new(None, Some(vec![60.0])).unwrap();
+
+        let both = Zm::try_join([Some(&a), Some(&b)]).unwrap().unwrap();
+        assert_eq!(both.z(), Some(&[1.0, 2.0, 3.0, 4.0, 5.0][..]));
+        assert_eq!(both.m(), Some(&[10.0, 20.0, 30.0, 40.0, 50.0][..]));
+
+        let only_z = Zm::try_join([Some(&a), Some(&z_only)]).unwrap().unwrap();
+        assert_eq!(only_z.z(), Some(&[1.0, 2.0, 6.0][..]));
+        assert_eq!(only_z.m(), None);
+
+        let only_m = Zm::try_join([Some(&a), Some(&m_only)]).unwrap().unwrap();
+        assert_eq!(only_m.z(), None);
+        assert_eq!(only_m.m(), Some(&[10.0, 20.0, 60.0][..]));
+
+        assert!(Zm::try_join([Some(&z_only), Some(&m_only)]).unwrap().is_none());
+        assert!(Zm::try_join([Some(&a), None]).unwrap().is_none());
+        assert!(Zm::try_join(std::iter::empty::<Option<&Zm>>()).unwrap().is_none());
+
+        assert!(a.lost_kinds(true, false));
+        assert!(a.lost_kinds(false, true));
+        assert!(!a.lost_kinds(true, true));
+        assert!(!z_only.lost_kinds(true, false));
     }
 }

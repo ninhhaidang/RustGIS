@@ -247,16 +247,6 @@ pub fn merge(geoms: &[Geometry]) -> Result<(Geometry, usize), (&'static str, Opt
     }
 }
 
-/// The parts of a multipart geometry as separate geometries.
-pub fn explode(g: &Geometry) -> Vec<Geometry> {
-    match g {
-        Geometry::MultiPoint(v) => v.iter().map(|c| Geometry::Point(*c)).collect(),
-        Geometry::Line(parts) => parts.iter().map(|p| Geometry::Line(vec![p.clone()])).collect(),
-        Geometry::Polygon(polys) => polys.iter().map(|p| Geometry::Polygon(vec![p.clone()])).collect(),
-        Geometry::Point(_) => vec![g.clone()],
-    }
-}
-
 /// Maximum Web Mercator bow (metres) tolerated on a longitude/latitude polygon edge before
 /// [`overlaps`] and [`gaps`] split it: well under [`SLIVER_WIDTH_M`] so long or steep sloping edges
 /// with differing vertex densities stay within a sliver's width of one another (#4503).
@@ -2164,7 +2154,6 @@ mod tests {
         // Merging two overlapping squares makes one polygon.
         let m = merge(&[square(0.0, 0.0, 1.0), square(0.5, 0.0, 1.0)]);
         assert!(matches!(&m, Ok((Geometry::Polygon(p), 0)) if p.len() == 1), "{m:?}");
-        assert_eq!(explode(&Geometry::MultiPoint(vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)])).len(), 2);
     }
 
     #[test]

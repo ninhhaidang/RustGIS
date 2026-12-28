@@ -658,12 +658,11 @@ impl Features {
         if row >= self.len() {
             return None;
         }
-        let has = |shape: &Shape| shape.zm().map_or((false, false), |zm| (zm.z().is_some(), zm.m().is_some()));
-        let given = shape.as_ref().map(has);
+        let given = shape.as_ref().map(|s| (s.zm().is_some_and(|zm| zm.z().is_some()), s.zm().is_some_and(|zm| zm.m().is_some())));
         let (t, mut copy) = self.table_mut(true);
         let old = t.set_shape(row, shape, &mut copy)?;
-        if let (Some((z, m)), Some((had_z, had_m))) = (given, old.as_ref().map(has))
-            && ((had_z && !z) || (had_m && !m))
+        if let (Some((z, m)), Some(had)) = (given, old.as_ref().and_then(Shape::zm))
+            && had.lost_kinds(z, m)
         {
             drops.add_row();
         }
