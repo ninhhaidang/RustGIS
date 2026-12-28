@@ -2857,6 +2857,68 @@ pub(crate) fn units_button(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) -> bool
     clicked
 }
 
+/// A layer's Transparency in its menu, as the group's menu has it: letting go of the slider, or a number typed and Enter, runs
+/// `layer.transparency` once, so a drag is one Undo step, and the menu stays open on the track and the number (#6097).
+fn layer_menu_transparency(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    let mut tr = l.transparency;
+    // Kept across a drag of the rail or number box until it is let go.
+    let drag = Dragged::lend(ui, egui::Id::unique(("layer_menu_transparency_drag", l.id)), &mut tr);
+    ui.horizontal(|ui| {
+        let input_label = ui.label(tl!("Transparency"));
+        // Clamping only on edits keeps a stored fractional value intact when opening the menu.
+        let r = ui
+            .add(
+                egui::Slider::new(&mut tr, 0.0..=100.0)
+                    .clamping(egui::SliderClamping::Edits)
+                    .update_while_editing(false)
+                    .suffix(" %")
+                    .integer(),
+            )
+            .labelled_by(input_label.id);
+        let released = r.drag_stopped().then_some(tr);
+        let settled = drag.settled(ui, &r, &mut tr);
+        if let Some(at) = released {
+            tr = at;
+        }
+        let typed_key = egui::Id::unique(("layer_menu_transparency_typed", l.id));
+        if r.gained_focus() {
+            ui.data_mut(|d| d.remove::<bool>(typed_key));
+        }
+        if (r.has_focus() || r.lost_focus())
+            && ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Cut
+                            | egui::Event::Ime(egui::ImeEvent::Commit(_))
+                            | egui::Event::Key {
+                                key: egui::Key::Backspace | egui::Key::Delete | egui::Key::ArrowUp | egui::Key::ArrowDown,
+                                pressed: true,
+                                ..
+                            }
+                    )
+                })
+            })
+        {
+            ui.data_mut(|d| d.insert_temp(typed_key, true));
+        }
+        let typed = r.lost_focus() && ui.data_mut(|d| d.remove_temp::<bool>(typed_key)).unwrap_or(false);
+        // Left with nothing typed, the box commits the text it showed (rounded to an integer), which is not an edit.
+        let left_as_it_was = r.lost_focus() && !typed && !r.drag_stopped();
+        let tr = tr.clamp(0.0, 100.0);
+        // Not when it was let go where it was: that would be an Undo step that changes nothing.
+        if settled
+            && !left_as_it_was
+            && tr != l.transparency
+            && let Err(e) = app.run("layer.transparency", json!({"layer": l.id, "value": tr}))
+        {
+            app.session.notify(e, true);
+        }
+    });
+}
+
 /// A layer's right-click menu (its row in any Layers view). Move Up and Move Down only with
 /// `reorder` (the drawing order view, unfiltered).
 fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
@@ -2927,6 +2989,7 @@ fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
             ui.close();
         }
     }
+    layer_menu_transparency(app, ui, l);
     if l.is_raster() && crate::analysispane::section_shown(&app.session, "georeference") && ui.button(tl!("Georeference…")).clicked() {
         if let Err(e) = app.run("ui.georeference", json!({"layer": l.id})) {
             app.session.notify(e, true);
@@ -13568,6 +13631,120 @@ pub(crate) mod tests {
         h.run_steps(2);
         assert!(!h.state().session.map().group(group).unwrap().visible);
         assert!(h.query_by_role(Role::Slider).is_none(), "a group command closes its menu");
+    }
+
+    /// A layer's menu has a Transparency slider that, like a group's, keeps the menu open on the track and the number, and one
+    /// change is one Undo step (#6097).
+    #[test]
+    fn layer_menu_transparency_stays_open_and_is_one_undo_step() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let app = RustGisApp::with_sample();
+        let layer = app.session.map().layers.iter().find(|l| l.name == "Rivers").unwrap().id;
+        let mut h = menu_controls_harness(app);
+        h.get_by_label("Rivers").click_secondary();
+        h.run_steps(3);
+        let transparency = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().layer(layer).unwrap().transparency;
+        assert_eq!(transparency(&h), 0.0);
+        let depth = h.state().session.undo_depth();
+        let track = h.get_by_role(Role::Slider).rect().center();
+        menu_controls_click(&mut h, track);
+        h.run_steps(2);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "clicking the transparency track keeps the layer menu open");
+        let before = transparency(&h);
+        assert!(before > 0.0 && before < 100.0, "the track click changes transparency: {before}");
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "one change, one Undo step");
+        // Letting go where it already was changes nothing, so it is no Undo step.
+        menu_controls_click(&mut h, track);
+        h.run_steps(2);
+        assert_eq!(transparency(&h), before);
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "letting go where it already was adds no Undo step");
+        let number = h.get_by_role(Role::SpinButton).rect().center();
+        menu_controls_click(&mut h, number);
+        h.run_steps(2);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "clicking the transparency number keeps the layer menu open");
+        h.event(egui::Event::Text("25".into()));
+        h.run();
+        assert_eq!(transparency(&h), before, "typing alone changes nothing");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(transparency(&h), 25.0);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "Enter commits without closing the layer menu");
+        assert_eq!(h.state().session.undo_depth(), depth + 2);
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        assert_eq!(transparency(&h), before, "Undo takes the typed value back");
+    }
+
+    /// Dragging the Transparency number box in a layer's menu keeps the dragged value on release and commits one Undo step (#6097).
+    #[test]
+    fn layer_menu_transparency_number_box_drag_commits_once() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let app = RustGisApp::with_sample();
+        let layer = app.session.map().layers.iter().find(|l| l.name == "Rivers").unwrap().id;
+        let mut h = menu_controls_harness(app);
+        h.get_by_label("Rivers").click_secondary();
+        h.run_steps(3);
+        let transparency = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().layer(layer).unwrap().transparency;
+        let depth = h.state().session.undo_depth();
+        let start = h.get_by_role(Role::SpinButton).rect().center();
+        let mid = pos2(start.x + 25.0, start.y);
+        let end = pos2(start.x + 50.0, start.y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(start));
+        h.run();
+        h.event(button(start, true));
+        h.run();
+        h.event(egui::Event::PointerMoved(mid));
+        h.run();
+        h.event(egui::Event::PointerMoved(end));
+        h.run();
+        assert_eq!(transparency(&h), 0.0, "nothing commits while dragging the number box");
+        h.event(button(end, false));
+        h.run_steps(2);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "dragging the number box keeps the layer menu open");
+        assert!(transparency(&h) > 0.0, "releasing the number box drag commits the dragged value: {}", transparency(&h));
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "one drag, one Undo step");
+    }
+
+    /// A fractional stored transparency is preserved when opening the menu and when focusing and leaving the number box untyped (#6097).
+    #[test]
+    fn layer_menu_transparency_fractional_preserved_on_open_and_untyped_blur() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        let layer = app.session.map().layers.iter().find(|l| l.name == "Rivers").unwrap().id;
+        app.run("layer.transparency", json!({"layer": layer, "value": 25.5})).unwrap();
+        let mut h = menu_controls_harness(app);
+        let transparency = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().layer(layer).unwrap().transparency;
+        let depth = h.state().session.undo_depth();
+        h.get_by_label("Rivers").click_secondary();
+        h.run_steps(3);
+        assert!(h.query_by_label("Zoom To Layer").is_some(), "layer menu is open");
+        assert_eq!(transparency(&h), 25.5, "opening the menu preserves fractional transparency");
+        assert_eq!(h.state().session.undo_depth(), depth, "opening the menu adds no Undo step");
+        // Click into the number box and leave it with Enter without typing anything.
+        let number = h.get_by_role(Role::SpinButton).rect().center();
+        menu_controls_click(&mut h, number);
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(transparency(&h), 25.5, "leaving the box untyped preserves fractional transparency");
+        assert_eq!(h.state().session.undo_depth(), depth, "leaving the box untyped adds no Undo step");
+        // Explicitly typing the rounded value does commit it.
+        menu_controls_click(&mut h, number);
+        h.run_steps(2);
+        h.event(egui::Event::Text("26".into()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(transparency(&h), 26.0, "explicitly typing commits the value");
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "explicit edit adds one Undo step");
     }
 
     /// Tile opacity and both zoom-range numbers can be edited without dismissing the menu (#5260).

@@ -49,6 +49,8 @@ This guide walks through RustGIS by task. Each page covers one part of the app:
   reorders layers. A layer that isn't selectable is skipped by the Select tool's clicks and boxes
   on the map; Select By Attributes, Select Layer By Location and the attribute table still select
   in it, since they name the layer.
+  Right-click one layer for its menu: among its items, **Transparency** (0 to 100 %) sets how
+  see-through it is, one Undo step per change, as the Symbology pane's does.
   **Pick several layers** with ++ctrl++ (++cmd++ on a Mac) and click to add or drop one, or
   ++shift++ and click to take the rows from the last one clicked; the layer clicked last,
   outlined, is the one the Style and Data tabs act on. Right-click one of them to zoom to them
