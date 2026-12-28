@@ -1037,6 +1037,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             Expect::Classified(LossCode::DroppedVerticalCrs, "vertical system for heights can't be read"),
         ),
         case("GeoParquet: a row without geometry", "a.parquet", parquet_rows(false), parquet_rows(true), Expect::Kept),
+        case(
+            "GeoParquet: an infinite height",
+            "a.parquet",
+            parquet_height(false),
+            parquet_height(true),
+            Expect::Classified(LossCode::DroppedZm, "infinite Z or M values"),
+        ),
     ]);
     // Independently encoded shapes: scalar Z, scalar M, and arrays with/without optional M.
     for (name, clean, lossy, clean_index, lossy_index) in [
@@ -1245,6 +1252,24 @@ fn parquet_compound(unreadable: bool) -> Vec<u8> {
         let key = b"\"coordinate_system\"";
         let at = bytes.windows(key.len()).rposition(|w| w == key).unwrap();
         bytes[at..at + key.len()].copy_from_slice(b"\"coordinate_nothin\"");
+    }
+    bytes
+}
+
+/// A point with a height as a GeoParquet file written by RustGIS, the height then made `infinite`.
+fn parquet_height(infinite: bool) -> Vec<u8> {
+    use rustgis_engine::data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm, ZmDrops};
+    // Eight bytes like no others in the file, which holds a page this small as it is.
+    let height = f64::from_le_bytes([0x11, 0x92, 0x23, 0xa4, 0x35, 0xb6, 0x47, 0x40]);
+    let point = Geometry::Point(Coord::new(1.0, 2.0));
+    let mut ds = Dataset::new("a", GeometryType::Point, Vec::new());
+    ds.push(Some(point.clone()), Vec::new());
+    let shape = Shape::with_zm(point, Zm::new(Some(vec![height]), None).unwrap()).unwrap();
+    ds.features.set_shape(0, Some(shape), &mut ZmDrops::default());
+    let mut bytes = rustgis_engine::data::source::parquet::write(&ds).unwrap();
+    if infinite {
+        let at = bytes.windows(8).position(|w| w == height.to_le_bytes()).unwrap();
+        bytes[at..at + 8].copy_from_slice(&f64::INFINITY.to_le_bytes());
     }
     bytes
 }

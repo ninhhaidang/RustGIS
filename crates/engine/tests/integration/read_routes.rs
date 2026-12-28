@@ -11,7 +11,7 @@
 //! - a refusal: a route that refuses what the path reads, or reads what it refuses, differs.
 //!
 //! A linked layer's codes are the ones linking it says; Load All may repeat them but says no
-//! new one.
+//! new one, except a loss that only the rows show, as linking reads none ([`ROWS_ONLY`]).
 //!
 //! Every file is read by path and linked in place. Files with others beside them (a
 //! Shapefile's parts) and folders (FileGDB) aren't read as bytes, text or a download, and folders
@@ -45,6 +45,11 @@ const REFUSED: &[(&str, Route)] = &[
     ("a.feature.pbf", Route::Zip),
 ];
 
+/// Losses that linking a file can't say, as only its rows show them and linking reads none: Load
+/// All says them. By case, with the code; one that linking starts to say fails until its entry is
+/// removed.
+const ROWS_ONLY: &[(&str, LossCode)] = &[("GeoParquet: an infinite height", LossCode::DroppedZm)];
+
 /// What one read gave: each layer and table as text, the loss codes said, and whether
 /// anything was said.
 #[derive(Debug, PartialEq)]
@@ -52,6 +57,8 @@ struct Read {
     layers: Vec<String>,
     codes: HashSet<LossCode>,
     said: bool,
+    /// The codes Load All said that linking didn't.
+    late: Vec<LossCode>,
 }
 
 /// Reads `content` named `file` (with `beside` next to it) by `route` in a fresh session, in
@@ -123,17 +130,15 @@ fn read(dir: &std::path::Path, route: Route, file: &str, content: &[u8], beside:
         .collect();
     let codes: HashSet<LossCode> = notices.iter().filter_map(|n| n.loss()).collect();
     let said = !notices.is_empty();
-    // A linked layer's rows come with Load All, which says no loss linking didn't.
+    // A linked layer's rows come with Load All, which says no loss linking didn't but those listed.
+    let mut late = Vec::new();
     let linked: Vec<u32> = s.map().layers.iter().filter(|l| l.is_streamed()).map(|l| l.id).collect();
     for id in linked {
         let mark = s.notice_mark();
         if let Err(e) = s.run("layer.loadAll", &json!({"layer": id})) {
             return Some(Err(format!("Load All: {e}")));
         }
-        let more: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).filter(|c| !codes.contains(c)).collect();
-        if !more.is_empty() {
-            return Some(Err(format!("Load All said {more:?}, which linking didn't")));
-        }
+        late.extend(s.notices_since(mark).iter().filter_map(|n| n.loss()).filter(|c| !codes.contains(c)));
     }
     let mut layers: Vec<String> = s
         .map()
@@ -142,12 +147,26 @@ fn read(dir: &std::path::Path, route: Route, file: &str, content: &[u8], beside:
         .map(|l| format!("{} {:?} {:?} {:?}", l.dataset.name, l.dataset.fields, l.dataset.features, l.dataset.held_in))
         .collect();
     layers.extend(s.project.tables.iter().map(|t| format!("table {} {:?} {:?}", t.dataset.name, t.dataset.fields, t.dataset.features)));
-    Some(Ok(Read { layers, codes, said }))
+    Some(Ok(Read { layers, codes, said, late }))
 }
 
 /// Fails the test on a file that couldn't be prepared for `route`.
 fn unprepared(file: &str, route: Route, e: &dyn std::fmt::Display) -> ! {
     panic!("preparing {file} for {route:?}: {e}")
+}
+
+/// `read` with what Load All alone said counted as said, where [`ROWS_ONLY`] lists it for `case`
+/// (kept in `shown`); anything else it said is a failure.
+fn with_rows_losses(read: Result<Read, String>, case: &'static str, shown: &mut HashSet<(&'static str, LossCode)>) -> Result<Read, String> {
+    let mut read = read?;
+    let (listed, more): (Vec<_>, Vec<_>) = std::mem::take(&mut read.late).into_iter().partition(|c| ROWS_ONLY.contains(&(case, *c)));
+    if !more.is_empty() {
+        return Err(format!("Load All said {more:?}, which linking didn't"));
+    }
+    read.said |= !listed.is_empty();
+    read.codes.extend(&listed);
+    shown.extend(listed.into_iter().map(|c| (case, c)));
+    Ok(read)
 }
 
 /// Whether a refusal is a crash `Session::run` caught, which is a bug on any route.
@@ -192,17 +211,19 @@ fn refuses(path: &Result<Read, String>, other: &Result<Read, String>) -> bool {
     path.is_ok() && other.is_err() && !crashed(other)
 }
 
-/// Reads every corpus file by `route` and by path, and fails on a difference [`REFUSED`]
-/// doesn't list, or an entry for `route` that no longer differs.
+/// Reads every corpus file by `route` and by path, and fails on a difference [`REFUSED`] and
+/// [`ROWS_ONLY`] don't list, or an entry for `route` that no longer differs.
 fn route_reads_as_the_path_does(route: Route) {
     let root = std::env::temp_dir().join(format!("rustgis-read-routes-{route:?}-{}", std::process::id()));
     let dir = root.join("case");
     let mut failures = Vec::new();
     let mut differing = HashSet::new();
+    let mut shown = HashSet::new();
     let mut compared = 0;
     for c in cases(&root.join("fixtures")) {
         for (kind, content, beside) in [("clean", &c.clean, &c.beside[0]), ("lossy", &c.lossy, &c.beside[1])] {
             let Some(other) = read(&dir, route, c.file, content, beside) else { continue };
+            let other = with_rows_losses(other, c.name, &mut shown);
             let Some(by_path) = read(&dir, Route::Path, c.file, content, beside) else { continue };
             compared += 1;
             let Some(what) = difference(&by_path, &other) else { continue };
@@ -217,6 +238,11 @@ fn route_reads_as_the_path_does(route: Route) {
     for &(file, r) in REFUSED {
         if r == route && !differing.contains(file) {
             failures.push(format!("{file} now reads as its path does: remove it from REFUSED"));
+        }
+    }
+    for entry in ROWS_ONLY {
+        if route == Route::Stream && !shown.contains(entry) {
+            failures.push(format!("{entry:?} isn't said by Load All alone any more: remove it from ROWS_ONLY"));
         }
     }
     assert!(compared > 0, "no file travels by {route:?}");
