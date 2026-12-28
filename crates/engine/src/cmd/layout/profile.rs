@@ -441,19 +441,19 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
 /// Says that profile `id` of layout `li` isn't drawn, and why, or that it is read at fewer samples
 /// than its raster's cells along its section line, or what its `fills` left out, when it is.
 ///
-/// Runs on the UI thread within the `layout.addElement` or `layout.update` that changed the
-/// profile, as `say_legend_fit` and `say_frame_shape` do: those layout-editing commands have no
-/// background command path and return notices synchronously to CLI, Python, Assistant and UI
-/// callers. Only profile `id` is sampled, polygons whose bounding box misses the section line are
-/// skipped before edge tests, crossings and midpoint checks are capped (`MAX_CROSSINGS`,
-/// `MAX_MIDPOINT_CHECKS`), and `profile_fills::split` checks `cancel` / `progress` when called
-/// from background layout renders and exports. Moving synchronous layout-element notice scans off
-/// the desktop UI thread is tracked in #6128.
+/// Only profile `id` is sampled, polygons whose bounding box misses the section line are skipped
+/// before edge tests, crossings and midpoint checks are capped (`MAX_CROSSINGS`,
+/// `MAX_MIDPOINT_CHECKS`), and `profile_fills::split` checks `cancel` / `progress`, so a page's
+/// drawing that makes this check can be stopped ([`super::checks`]).
 pub(in crate::cmd::layout) fn say_profile_drawn(s: &mut Session, li: usize, id: u32) {
-    let Some(l) = s.project.layouts.get(li) else { return };
-    let notes = rustgis_render::layout::profile_not_drawn(l, &s.project.maps, id).into_iter().map(|n| (n, 1)).collect();
+    super::checks::say(s, li, id, ElementCheck::Profile);
+}
+
+/// [`say_profile_drawn`] for profile `id` of `layout`, of `maps`.
+pub(in crate::cmd::layout) fn check_profile(layout: &Layout, maps: &[Map], id: u32, say: &mut Said) {
+    let notes = rustgis_render::layout::profile_not_drawn(layout, maps, id).into_iter().map(|n| (n, 1)).collect();
     for note in rustgis_render::layout::profiles_notice(&notes, 1) {
-        s.warn(note);
+        say.warn(note);
     }
 }
 

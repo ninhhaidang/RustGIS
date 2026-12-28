@@ -212,3 +212,80 @@ fn the_layer_a_frame_shape_names_is_the_commands_input() {
         assert!(inputs.layers.contains(&countries), "{cmd}: {:?}", inputs.layers);
     }
 }
+
+/// Where the page is drawn off the interface's thread, what a frame's shape and a legend's box lose
+/// waits for that drawing, which says the same as the command would have; a stopped drawing's
+/// checks are kept for the next, once each (#6128).
+#[test]
+fn what_an_element_loses_waits_for_a_page_drawn_off_the_thread() {
+    use crate::cmd::layout::{ElementCheck, check_elements};
+    struct Live;
+    impl crate::policy::Revocation for Live {
+        fn allows(&self, _: crate::policy::Effects) -> bool {
+            true
+        }
+    }
+    let texts = |s: &Session, mark| s.notices_since(mark).iter().map(|n| (n.text.to_string(), n.loss())).collect::<Vec<_>>();
+    let commands = |s: &mut Session| {
+        let mark = s.notice_mark();
+        let frame = s.run("layout.addFrame", &json!({"shape": {"layer": "Nowhere"}})).unwrap()["element"].as_u64().unwrap() as u32;
+        let legend = json!({"kind": "legend", "frame": frame, "x": 5, "y": 5, "w": 4, "h": 4});
+        let legend = s.run("layout.addElement", &legend).unwrap()["element"].as_u64().unwrap() as u32;
+        // Changed twice before the page is drawn: checked once, as it is then.
+        s.run("layout.update", &json!({"element": frame, "shape": {"layer": "Cities"}})).unwrap();
+        (mark, frame, legend)
+    };
+    let mut now = world_layout();
+    let (mark, ..) = commands(&mut now);
+    let expected = texts(&now, mark);
+    assert!(expected.iter().any(|(t, _)| t.ends_with("no layer named 'Nowhere'")) && expected.len() >= 3, "{expected:?}");
+
+    let mut s = world_layout();
+    let layout = s.project.layouts.last().unwrap().instance_id();
+    assert_eq!(s.check_elements_with_page(Some(layout)), None);
+    let (mark, frame, legend) = commands(&mut s);
+    assert!(texts(&s, mark).is_empty(), "{:?}", texts(&s, mark));
+    let checks = s.take_element_checks(layout);
+    assert_eq!(checks, [(legend, ElementCheck::LegendFit), (frame, ElementCheck::FrameShape)]);
+    assert!(s.take_element_checks(layout).is_empty());
+    // Stopped, and asked for again meanwhile.
+    s.run("layout.update", &json!({"element": frame, "shape": {"layer": "Cities"}})).unwrap();
+    s.keep_element_checks(layout, checks.clone());
+    assert_eq!(s.take_element_checks(layout), checks);
+    let page = s.project.layouts.last().unwrap().clone();
+    let said = check_elements(&page, &mut s.project.maps.clone(), &checks);
+    s.say_element_checks(said);
+    let mut expected: Vec<_> = expected.into_iter().filter(|(t, _)| !t.ends_with("no layer named 'Nowhere'")).collect();
+    let mut found = texts(&s, mark);
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(found, expected);
+    // A legend's headings kept from a stopped drawing are covered by its fit, asked for since.
+    s.run("layout.update", &json!({"element": legend, "w": 5})).unwrap();
+    s.keep_element_checks(layout, vec![(legend, ElementCheck::LegendHeadings)]);
+    assert_eq!(s.take_element_checks(layout), [(legend, ElementCheck::LegendFit)]);
+    // What is drawn whole says nothing.
+    s.run("layout.update", &json!({"element": frame, "shape": {"layer": "Countries", "where": "name = 'Brazil'"}})).unwrap();
+    s.run("layout.update", &json!({"element": legend, "w": 150, "h": 200})).unwrap();
+    let checks = s.take_element_checks(layout);
+    assert_eq!(checks, [(frame, ElementCheck::FrameShape), (legend, ElementCheck::LegendFit)]);
+    let mark = s.notice_mark();
+    let page = s.project.layouts.last().unwrap().clone();
+    let said = check_elements(&page, &mut s.project.maps, &checks);
+    s.say_element_checks(said);
+    assert!(texts(&s, mark).is_empty(), "{:?}", texts(&s, mark));
+    // Another caller's command answers with its notices, whatever page is drawn.
+    let mark = s.notice_mark();
+    let unshaped = crate::policy::Call::command("layout.update", json!({"element": frame, "shape": {"layer": "Nowhere"}}));
+    let scope = crate::policy::Scope::assistant(6128, std::sync::Arc::new(Live)).with_access(crate::policy::AssistantAccess::Full);
+    s.run_scoped(scope, &unshaped).unwrap();
+    assert_eq!(texts(&s, mark).len(), 1);
+    assert!(s.take_element_checks(layout).is_empty());
+    // Of a layout since removed, they are let go; and put back, the command says it itself.
+    s.keep_element_checks(layout + 1000, checks);
+    assert!(s.take_element_checks(layout + 1000).is_empty());
+    assert_eq!(s.check_elements_with_page(None), Some(layout));
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "shape": {"layer": "Nowhere"}})).unwrap();
+    assert_eq!(texts(&s, mark).len(), 1);
+}

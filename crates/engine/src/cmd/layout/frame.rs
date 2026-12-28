@@ -57,14 +57,19 @@ pub(crate) fn frame_shape(p: &Value) -> Result<FrameShape, String> {
 /// their outline left out ([`rustgis_render::layout::frame_shape_lost`]). Polygons that lie outside
 /// the frame, or are thinned at its scale, are said as it is drawn.
 ///
-/// Runs on the UI thread with the command, as `map.terrain` reads a block's polygons: one pass
-/// over the layer's rows and each picked ring's corners once, with no progress or Cancel, kept
-/// (`Outline::of`) for the draws that follow, which read it again only after the layer is edited; and
-/// a second when those polygons are all too narrow for that outline, kept for them too.
+/// One pass over the layer's rows and each picked ring's corners once, kept (`Outline::of`) for the
+/// draws that follow, which read it again only after the layer is edited; and a second when those
+/// polygons are all too narrow for that outline, kept for them too. The desktop's layout view has
+/// it done with the page's drawing, off its thread ([`super::checks`]).
 pub(in crate::cmd::layout) fn say_frame_shape(s: &mut Session, li: usize, id: u32) {
-    let Some(e) = s.project.layouts.get(li).and_then(|l| l.element(id)) else { return };
+    super::checks::say(s, li, id, ElementCheck::FrameShape);
+}
+
+/// [`say_frame_shape`] for frame `id` of `layout`, showing one of `maps`.
+pub(in crate::cmd::layout) fn check_frame_shape(layout: &Layout, maps: &[Map], id: u32, say: &mut Said) {
+    let Some(e) = layout.element(id) else { return };
     let ElementKind::MapFrame { map, shape: FrameShape::Layer { .. }, .. } = &e.kind else { return };
-    let Some(m) = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)) else { return };
+    let Some(m) = maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)) else { return };
     let name = if e.name.trim().is_empty() { "Map Frame" } else { e.name.as_str() };
     let Some(said) = rustgis_render::layout::frame_shape_lost(m, e) else { return };
     let (code, said) = match said {
@@ -74,7 +79,7 @@ pub(in crate::cmd::layout) fn say_frame_shape(s: &mut Session, li: usize, id: u3
         ),
         Ok(lost) => (rustgis_data::loss::LossCode::ApproximatedFrameShape, format!("{name}: {lost}")),
     };
-    s.notify_loss(code, said.into());
+    say.loss(code, said);
 }
 
 /// `"mapGraticule"`: `false` leaves the map's own graticule out of a frame (#3261), so this is

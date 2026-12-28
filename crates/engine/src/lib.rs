@@ -1411,6 +1411,8 @@ pub struct Session {
     /// The coordinate systems a background export or a layout page used on its worker thread, as
     /// (definition, label), for [`Session::say_grid_notes`].
     pub crs_used_elsewhere: Vec<(String, String)>,
+    /// What layout commands left for the page's drawing to say of their elements.
+    pub(crate) element_checks: cmd::layout::ElementChecks,
     /// The coordinate systems a background tool's run converted through on its worker thread,
     /// taken by the command that applies it (`gp.finish`, a script's run taken ahead), for
     /// [`Session::note_grid_conversions`] after it, as (definition, label).
@@ -2453,6 +2455,7 @@ impl Session {
             crs_notes_said: Vec::new(),
             grid_pairs: Vec::new(),
             crs_used_elsewhere: Vec::new(),
+            element_checks: Default::default(),
             crs_converted_elsewhere: Vec::new(),
             grid_approximated: Vec::new(),
             grid_again: Vec::new(),
