@@ -436,6 +436,20 @@ fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+/// What Elevation From Tiles is run with for a saved source of tiles that hold heights. What is
+/// saved goes on as it is, for the command to refuse what it can't read; a number saved as text, as
+/// the sources keep them, goes as a number.
+fn elevation_params(s: &Source) -> Value {
+    let mut p = json!({"tiles": s.address, "name": s.name});
+    for k in ["encoding", "attribution", "maxZoom"] {
+        if let Some(v) = s.extra.get(k) {
+            let number = v.as_str().filter(|_| k == "maxZoom").and_then(|z| z.trim().parse::<u64>().ok());
+            p[k] = number.map_or_else(|| v.clone(), |z| json!(z));
+        }
+    }
+    p
+}
+
 /// Adds a source, or opens the dialog that browses it (a service's layers, a database's tables,
 /// a STAC API's collections), connected.
 pub fn open(app: &mut RustGisApp, s: &Source) -> Result<(), String> {
@@ -477,11 +491,7 @@ pub fn open(app: &mut RustGisApp, s: &Source) -> Result<(), String> {
             app.run("ui.addUrl", p).map(|_| ())
         }
         "tiles" if text(x, "encoding").is_some() => {
-            let mut p = json!({"tiles": s.address, "name": s.name});
-            if let Some(encoding) = text(x, "encoding") {
-                p["encoding"] = json!(encoding);
-            }
-            crate::analysispane::run_elsewhere(app, "rasterFunctions", "raster.elevationFromTiles", p);
+            crate::analysispane::run_elsewhere(app, "rasterFunctions", "raster.elevationFromTiles", elevation_params(s));
             Ok(())
         }
         "tiles" => {
@@ -1150,5 +1160,45 @@ mod tests {
             "expected elevation tile error, got {:?}",
             app.workflow.error
         );
+    }
+
+    /// A saved source of heights that stops at zoom 9 is asked for no finer tile, and credited (#5183).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_saved_elevation_source_is_read_at_its_own_finest_zoom() {
+        let _turn = crate::fetching::turn();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        cache::set_fetcher(move |url, done| {
+            heard.lock().unwrap().push(url.to_string());
+            done(Err("offline".into()));
+        });
+        let mut app = RustGisApp::with_sample();
+        app.session.map_mut().camera.res = 10.0;
+        let extra = json!({"encoding": "terrarium", "maxZoom": "9", "attribution": "A survey"});
+        let saved = json!({"kind": "tiles", "name": "Survey", "address": "https://dem.example/{z}/{x}/{y}.png", "extra": extra});
+        app.session.run("sources.save", &saved).unwrap();
+        let source = app.session.sources.saved.first().cloned().unwrap();
+        assert_eq!(elevation_params(&source)["attribution"], "A survey");
+        let with = |k: &str, v: Value| {
+            let mut other = source.clone();
+            other.extra[k] = v;
+            elevation_params(&other)
+        };
+        for (k, v) in [("maxZoom", json!("nine")), ("maxZoom", json!("")), ("maxZoom", json!(9.5)), ("attribution", json!(1))] {
+            assert!(app.session.run("raster.elevationFromTiles", &with(k, v.clone())).unwrap_err().contains(k), "{k} {v}");
+        }
+        assert_eq!(
+            (&with("maxZoom", json!(9))["maxZoom"], &with("maxZoom", json!("4294967296"))["maxZoom"]),
+            (&json!(9), &json!(4_294_967_296_u64))
+        );
+        open(&mut app, &source).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::analysispane::land_job(&mut app) {
+            assert!(std::time::Instant::now() < deadline, "elevation job did not finish");
+            std::thread::yield_now();
+        }
+        let asked = asked.lock().unwrap();
+        assert!(!asked.is_empty() && asked.iter().all(|url| url.contains("dem.example/9/")), "{asked:?}");
     }
 }

@@ -12,7 +12,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("sources.list", "List Data Sources", "Home › Add › Data Sources", list).roles(&[]).effects(crate::policy::Effects::NONE).view(),
         C::new("sources.save", "Save Data Source", "Home › Add › Data Sources", |s, p| keep(s, p, "saved")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().params(
-            r#"{"kind": "service"|"database"|"stac"|"file"|"url"|"tiles"|"zarr"|"s3", "address": "its path, web address or connection (never with a password)", "name"?: text, "extra"?: {"type"?: service type, "layer"?: text, "service"?: "true" (a url source: a web service's features, read in pages), "coverage"?: "true" (a url source: a WCS coverage's GetCoverage address), "coverageCrs"?: "EPSG:<code>" (with coverage: the system it was asked in)}}"#,
+            r#"{"kind": "service"|"database"|"stac"|"file"|"url"|"tiles"|"zarr"|"s3", "address": "its path, web address or connection (never with a password)", "name"?: text, "extra"?: {"type"?: service type, "layer"?: text, "service"?: "true" (a url source: a web service's features, read in pages), "coverage"?: "true" (a url source: a WCS coverage's GetCoverage address), "coverageCrs"?: "EPSG:<code>" (with coverage: the system it was asked in), "maxZoom"?: "a whole number, as text" and "attribution"?: text (a tiles source: its finest zoom and its credits), "encoding"?: "terrarium"|"mapbox" (a tiles source of heights, opened with raster.elevationFromTiles instead of map.addTiles)}}"#,
         ),
         C::new("sources.favourite", "Favourite Data Source", "Home › Add › Data Sources", favourite).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()

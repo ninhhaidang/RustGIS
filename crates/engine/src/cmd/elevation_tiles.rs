@@ -22,7 +22,7 @@ pub fn commands() -> Vec<C> {
             .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             .raster("Elevation From Tiles", elevation_work)
             .params(
-                r#"{"bbox"?: [west, south, east, north] in degrees | "view" (default), "zoom"?: a whole number from 0 to 18 (default: the finest zoom the source has, 15 for the default one, that keeps the box to at most 240 tiles, fewer on a low-memory machine), "tiles"?: an elevation tile address with {z}, {x} and {y} (default: the Terrarium tiles of the source catalogue's Elevation group), "encoding"?: "terrarium"|"mapbox" (tiles; default terrarium), "crs"?: EPSG code or "EPSG:n" of the output (default: the WGS 84 UTM zone of the box's centre; Web Mercator cells are larger than the ground they cover, so slope and viewshed read too low there), "cellSize"?: a number in the output's units (default: about a tile cell's size on the ground at the box's centre), "name"?: text, "ran"?: (internal: a raster the app has worked out)} → a raster layer of one band: heights in metres, with no value where a tile couldn't be read"#,
+                r#"{"bbox"?: [west, south, east, north] in degrees | "view" (default), "zoom"?: a whole number from 0 to 18 (default: the finest zoom the source has, 15 for the default one, that keeps the box to at most 240 tiles, fewer on a low-memory machine), "tiles"?: an elevation tile address with {z}, {x} and {y} (default: the Terrarium tiles of the source catalogue's Elevation group), "encoding"?: "terrarium"|"mapbox" (tiles; default terrarium), "maxZoom"?: the finest zoom the tiles have, a whole number from 0, read as 18 past that (without zoom; default: 15), "attribution"?: text (the tiles' credits, kept as the raster's copyright; default: the default source's own for its address), "crs"?: EPSG code or "EPSG:n" of the output (default: the WGS 84 UTM zone of the box's centre; Web Mercator cells are larger than the ground they cover, so slope and viewshed read too low there), "cellSize"?: a number in the output's units (default: about a tile cell's size on the ground at the box's centre), "name"?: text, "ran"?: (internal: a raster the app has worked out)} → a raster layer of one band: heights in metres, with no value where a tile couldn't be read"#,
             ),
     ]
 }
@@ -222,6 +222,19 @@ mod desktop {
                     .ok_or_else(|| format!("zoom is a whole number from 0 to {LIMIT_ZOOM}"))? as u8,
             ),
         };
+        // The source's own limit; a source finer than a run may ask for stops at that.
+        let finest = match p.get("maxZoom").filter(|v| !v.is_null()) {
+            None => default_zoom.min(LIMIT_ZOOM),
+            Some(v) => v.as_u64().ok_or("maxZoom is a whole number from 0")?.min(u64::from(LIMIT_ZOOM)) as u8,
+        };
+        let attribution = match p.get("attribution").filter(|v| !v.is_null()) {
+            None => attribution,
+            Some(v) => {
+                let credits = v.as_str().ok_or("attribution is text")?.trim();
+                let credits = super::super::within("attribution", "the credits", credits, 2000)?;
+                (!credits.is_empty()).then_some(credits)
+            }
+        };
         let planned = rustgis_data::memory::planned(16, MAX_TILES, 600_000);
         let (zoom, columns, rows) = match given_zoom {
             Some(z) => {
@@ -236,7 +249,7 @@ mod desktop {
             }
             // The finest zoom the source has whose tiles fit.
             None => {
-                let mut z = default_zoom.min(LIMIT_ZOOM);
+                let mut z = finest;
                 loop {
                     let (c, r) = tile_range(bbox, z);
                     if tile_count(c, r) <= planned || z == 0 {
@@ -582,6 +595,23 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_source_that_stops_early_is_read_at_its_own_zoom_with_its_credits() {
+            let s = Session::new(crate::Project::default());
+            let at = |more: Value| {
+                let mut p = json!({"bbox": [8.0, 47.0, 8.001, 47.001], "tiles": "https://dem.example/{z}/{x}/{y}.png"});
+                p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                plan(&s, &p).map(|plan| (plan.zoom, plan.attribution))
+            };
+            assert_eq!(at(json!({})), Ok((DEFAULT_MAX_ZOOM, None)));
+            assert_eq!(at(json!({"maxZoom": 9, "attribution": " A survey "})), Ok((9, Some("A survey".into()))));
+            assert_eq!(at(json!({"maxZoom": 9, "zoom": 8})), Ok((8, None)));
+            assert_eq!(at(json!({"maxZoom": 40, "attribution": ""})), Ok((LIMIT_ZOOM, None)));
+            for wrong in [json!({"maxZoom": -1}), json!({"maxZoom": 9.5}), json!({"maxZoom": "9"}), json!({"attribution": 1})] {
+                assert!(at(wrong.clone()).is_err(), "{wrong}");
+            }
+        }
 
         #[test]
         fn tiles_cover_a_box_from_north_west_to_south_east() {
