@@ -324,7 +324,7 @@ A QGIS project (`.qgs`, or a `.qgz` archive) opens as a new map of the current p
 on the desktop, or **Project › New › QGIS Project…** (`project.importQgis={"path": "…/towns.qgs"}`).
 The QGIS Project picker filters for `.qgs` and `.qgz` files on both desktop and web.
 Its layers come in the layer tree's order, each from its file (GeoPackage, Shapefile, GeoJSON,
-GeoTIFF and the other formats RustGIS reads, a SpatiaLite table, a GPX file's waypoints, routes
+GeoTIFF and the other formats RustGIS reads, a GPX file's waypoints, routes
 or tracks), a CSV of points or WKT geometry, XYZ tiles (raster or vector, from their address),
 an MBTiles file on this computer (raster or vector), a PMTiles archive (raster or vector, a file
 or a web address) or a web service, unchecked layers and groups hidden. A web service's layer
