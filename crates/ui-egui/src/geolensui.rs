@@ -646,7 +646,8 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     {
         app.ui.geolens.running = None;
     }
-    ui.label(RichText::new(tl!("Publish a layer to a GeoLens server, as a dataset you can share from there.")).color(t.text_dim));
+    let about = tl!("Publish a layer to a GeoLens server, as a dataset you can share from there.");
+    ui.label(in_rows(ui, about, egui::TextStyle::Body).color(t.text_dim));
     ui.add_space(6.0);
     choosers(app, ui, t);
     ui.add_space(8.0);
@@ -715,7 +716,7 @@ fn sent(app: &RustGisApp) -> Option<bool> {
 fn details(typed: &mut Details, ui: &mut Ui, t: &Tokens, width: f32) {
     let refused = |ui: &mut Ui, why: Option<String>| {
         if let Some(why) = why {
-            ui.add(egui::Label::new(RichText::new(why).small().color(t.red)).wrap());
+            ui.add(egui::Label::new(in_rows(ui, &why, egui::TextStyle::Small).color(t.red)).wrap());
         }
     };
     let label = ui.label(RichText::new(tl!("Description")).strong());
@@ -748,11 +749,11 @@ fn choosers(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     });
     combo.response.labelled_by(label.id);
     if all.is_empty() {
-        ui.label(RichText::new(tl!("The map has no feature layer to publish.")).weak());
+        ui.label(in_rows(ui, tl!("The map has no feature layer to publish."), egui::TextStyle::Body).weak());
     }
     if app.session.map().layers.iter().any(rustgis_engine::map::Layer::is_raster) || !app.session.project.tables.is_empty() {
         let text = tl!("Only feature layers can be published here, so rasters and tables aren't listed.");
-        ui.add(egui::Label::new(RichText::new(text).small().color(t.text_dim)).wrap());
+        ui.add(egui::Label::new(in_rows(ui, text, egui::TextStyle::Small).color(t.text_dim)).wrap());
     }
     ui.add_space(4.0);
     if let Some(place) = place(app) {
@@ -786,20 +787,15 @@ fn choosers(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 "The address of the connection {name} doesn't end in /api, as a GeoLens server's does. If it is one, add /api to the address.",
                 &[("name", &name)],
             );
-            ui.add(egui::Label::new(text).wrap());
+            ui.add(egui::Label::new(in_rows(ui, &text, egui::TextStyle::Body)).wrap());
             if ui.button(tl!("Edit Connection…")).clicked() {
                 edit_connection(app, &id);
             }
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(tl!(
-                    "No saved GeoLens connection. Add an OGC API connection to the server's /api address, with an API key in the X-Api-Key header."
-                ))
-                .weak(),
-            )
-            .wrap(),
+        let none = tl!(
+            "No saved GeoLens connection. Add an OGC API connection to the server's /api address, with an API key in the X-Api-Key header."
         );
+        ui.add(egui::Label::new(in_rows(ui, none, egui::TextStyle::Body).weak()).wrap());
         if ui.button(tl!("New Connection…")).clicked() {
             let opened = app.run_by_user("ui.connection", json!({"kind": "ogcapi"}));
             report_error(app, opened);
@@ -876,7 +872,7 @@ fn actions(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, key: Option<&Key>) {
         }
     });
     if let Some(why) = publish_why.filter(|_| !busy) {
-        ui.add(egui::Label::new(RichText::new(why).small().color(t.text_dim)).wrap());
+        ui.add(egui::Label::new(in_rows(ui, why, egui::TextStyle::Small).color(t.text_dim)).wrap());
     }
     let Some(key) = key else { return };
     let mut p = params(app.ui.geolens.target, key.selection.layer, &key.selection.connection);
@@ -918,7 +914,7 @@ fn asking(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, server: bool) {
     };
     let (mut go, mut stop, mut fresh) = (false, false, false);
     card(ui, t, t.amber, |ui| {
-        ui.add(egui::Label::new(text).wrap());
+        ui.add(egui::Label::new(in_rows(ui, &text, egui::TextStyle::Body)).wrap());
         ui.horizontal_wrapped(|ui| {
             go = ui.button(if server { tl!("Continue") } else { tl!("Update It") }).clicked();
             if !server {
@@ -1014,10 +1010,10 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                         });
                     }
                     None => {
-                        ui.label(RichText::new(tl!("The server gave no link to the dataset yet.")).weak());
+                        ui.label(in_rows(ui, tl!("The server gave no link to the dataset yet."), egui::TextStyle::Body).weak());
                     }
                 }
-                ui.add(egui::Label::new(RichText::new(who).color(t.text_dim)).wrap());
+                ui.add(egui::Label::new(in_rows(ui, who, egui::TextStyle::Body).color(t.text_dim)).wrap());
                 // The summary below lists what Analyze said.
                 let below = shown_report(app, shown).map(|r| r.rows.as_slice()).unwrap_or_default();
                 let rows: Vec<&Row> = rows.iter().filter(|r| !below.iter().any(|b| b.code == r.code && b.text == r.text)).collect();
@@ -1029,7 +1025,7 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                 ui.label(RichText::new(tl!("Nothing was published: the server warns")).font(semibold(13.0)));
                 rows_list(ui, t, None, &warnings.iter().collect::<Vec<_>>());
                 if let Some(why) = why {
-                    ui.add(egui::Label::new(RichText::new(*why).color(t.text_dim)).wrap());
+                    ui.add(egui::Label::new(in_rows(ui, why, egui::TextStyle::Body).color(t.text_dim)).wrap());
                 } else if !codes.is_empty() {
                     let listed = codes.join(", ");
                     let unlisted = warnings.last().is_some_and(|w| w.text.ends_with(UNLISTED));
@@ -1041,7 +1037,7 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                     } else {
                         i18n::fmt("Accept and Publish goes ahead despite {codes}, this time only.", &[("codes", &listed)])
                     };
-                    ui.add(egui::Label::new(RichText::new(text).color(t.text_dim)).wrap());
+                    ui.add(egui::Label::new(in_rows(ui, &text, egui::TextStyle::Body).color(t.text_dim)).wrap());
                     let r = ui.add_enabled(!long, egui::Button::new(tl!("Accept and Publish")));
                     if r.on_disabled_hover_text(tl!("Shorten the description or the tags first.")).clicked() {
                         // What that publish already accepted stays accepted: its dry run left
@@ -1062,22 +1058,17 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
         Outcome::Unconfirmed(text) => {
             card(ui, t, t.amber, |ui| {
                 ui.label(RichText::new(tl!("Publish status unknown")).font(semibold(13.0)));
-                ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap().selectable(true));
+                ui.add(egui::Label::new(in_rows(ui, text, egui::TextStyle::Body).color(t.text)).wrap().selectable(true));
             });
         }
         Outcome::Refused { command, text, login, save: offer_save, new_key, update: from, .. } => {
             card(ui, t, t.red, |ui| {
                 let title = if *command == ANALYZE { tl!("Not analyzed") } else { tl!("Not published") };
                 ui.label(RichText::new(title).font(semibold(13.0)));
-                ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap().selectable(true));
+                ui.add(egui::Label::new(in_rows(ui, text, egui::TextStyle::Body).color(t.text)).wrap().selectable(true));
                 if *new_key {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(tl!("Choose Publish as New to get a new key. Save the project, then choose Publish."))
-                                .color(t.text_dim),
-                        )
-                        .wrap(),
-                    );
+                    let then = tl!("Choose Publish as New to get a new key. Save the project, then choose Publish.");
+                    ui.add(egui::Label::new(in_rows(ui, then, egui::TextStyle::Body).color(t.text_dim)).wrap());
                 }
                 edit = login.clone().filter(|_| ui.button(tl!("Edit Connection…")).clicked());
                 if *offer_save {
@@ -1143,9 +1134,8 @@ fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     card(ui, t, t.border_strong, |ui| {
         ui.label(RichText::new(title).font(semibold(13.0)));
         if a.get("onServer").and_then(Value::as_bool) == Some(true) {
-            ui.add(
-                egui::Label::new(tl!("This layer was read from this GeoLens server, so it is already there: nothing is uploaded.")).wrap(),
-            );
+            let there = tl!("This layer was read from this GeoLens server, so it is already there: nothing is uploaded.");
+            ui.add(egui::Label::new(in_rows(ui, there, egui::TextStyle::Body)).wrap());
             if let Some(link) = a.get("link").and_then(Value::as_str) {
                 ui.add(egui::Label::new(RichText::new(link).monospace().small()).wrap().selectable(true));
             }
@@ -1154,7 +1144,7 @@ fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         }
         let grid = |ui: &mut Ui, label: &str, value: String| {
             ui.label(RichText::new(label).color(t.text_dim));
-            ui.add(egui::Label::new(i18n::shaped(&value)).wrap());
+            ui.add(egui::Label::new(in_rows(ui, &value, egui::TextStyle::Body)).wrap());
             ui.end_row();
         };
         egui::Grid::new("geolens_report").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
@@ -1189,24 +1179,19 @@ fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     } else {
                         i18n::fmt("{name} · {type} · {alias}", &named)
                     };
-                    ui.add(egui::Label::new(i18n::shaped(&line)).wrap());
+                    ui.add(egui::Label::new(in_rows(ui, &line, egui::TextStyle::Body)).wrap());
                 }
             },
         );
         rows_list(ui, t, Some(tl!("Losses and warnings")), &rows);
         if unsaved {
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(if sent.is_some() {
-                        tl!("Save the project: it keeps the dataset's key, so the next publish updates the same dataset.")
-                    } else {
-                        tl!("Save the project before publishing: it keeps the dataset's key, so the next publish updates the same dataset.")
-                    })
-                    .color(t.text_dim),
-                )
-                .wrap(),
-            );
+            let text = if sent.is_some() {
+                tl!("Save the project: it keeps the dataset's key, so the next publish updates the same dataset.")
+            } else {
+                tl!("Save the project before publishing: it keeps the dataset's key, so the next publish updates the same dataset.")
+            };
+            ui.add(egui::Label::new(in_rows(ui, text, egui::TextStyle::Body).color(t.text_dim)).wrap());
             save = ui.button(tl!("Save Project")).clicked();
         }
     });
@@ -1243,12 +1228,19 @@ fn rows_list(ui: &mut Ui, t: &Tokens, title: Option<&str>, rows: &[&Row]) {
                 let color = if r.error { t.red } else { t.amber };
                 ui.label(RichText::new(format!("[{code}]")).small().monospace().color(color));
             }
-            ui.add(egui::Label::new(i18n::shaped(&r.text)).wrap().selectable(true));
+            ui.add(egui::Label::new(in_rows(ui, &r.text, egui::TextStyle::Body)).wrap().selectable(true));
         });
         if let Some(fix) = r.fix {
-            ui.add(egui::Label::new(RichText::new(i18n::t(fix)).small().color(t.text_dim)).wrap());
+            ui.add(egui::Label::new(in_rows(ui, i18n::t(fix), egui::TextStyle::Small).color(t.text_dim)).wrap());
         }
     }
+}
+
+/// `text` broken to the width left, so its first words are on the first row in a right-to-left
+/// interface too ([`i18n::fit_display_cached`]); any other text is left to the label's wrapping.
+fn in_rows(ui: &Ui, text: &str, style: egui::TextStyle) -> RichText {
+    let font = style.resolve(ui.style());
+    RichText::new(i18n::fit_display_cached(ui, text, &font)).text_style(style)
 }
 
 /// A framed block with a coloured edge.

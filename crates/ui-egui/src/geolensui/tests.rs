@@ -2186,6 +2186,28 @@ fn the_layer_list_says_what_it_leaves_out() {
     }
 }
 
+/// The toolkit fills the rows of a right-to-left paragraph from its end, so the pane breaks it first.
+#[test]
+fn a_wrapped_persian_paragraph_starts_with_its_first_words() {
+    let mut h = harness();
+    h.state_mut().run("ui.language", json!({"code": "fa"})).unwrap();
+    h.state_mut().run("ui.pane.geolens", json!({"open": true})).unwrap();
+    h.run_steps(3);
+    let fa = crate::i18n::Lang::from_code("fa").unwrap();
+    for key in [
+        "Publish a layer to a GeoLens server, as a dataset you can share from there.",
+        "No saved GeoLens connection. Add an OGC API connection to the server's /api address, with an API key in the X-Api-Key header.",
+    ] {
+        let whole = crate::i18n::outgoing(crate::i18n::tr(fa, key)).into_owned();
+        let first = whole.split(' ').take(3).collect::<Vec<_>>().join(" ");
+        let node = h.get_by_label_contains(&first);
+        let shown = node.accesskit_node().value().or_else(|| node.accesskit_node().label()).unwrap_or_default().to_string();
+        let rows: Vec<&str> = shown.split('\n').collect();
+        assert!(rows.len() > 1 && rows[0].starts_with(&first), "{rows:?}");
+        assert_eq!(rows.join(" "), whole);
+    }
+}
+
 /// While the server imports there is nothing to count, so the pane names the step instead of
 /// leaving the upload's bar full.
 #[test]
