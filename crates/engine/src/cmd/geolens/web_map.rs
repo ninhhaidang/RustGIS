@@ -1185,9 +1185,9 @@ impl Record {
         *newest = self.seq.max(*newest);
         let mut newer = Vec::new();
         for d in &self.datasets {
-            if let Some(project) = dataset_landed(s, &self.server, &d.key, self.seq, &self.project) {
-                reconcile_newer_dataset(s, &self.server, &d.key, &project, d.dataset.as_deref(), d.link.as_deref());
-                newer.push((d.key.as_str(), project));
+            if let Some(landed) = dataset_landed(s, &self.server, &d.key, self.seq, (&self.project, &self.connection)) {
+                reconcile_newer_dataset(s, &self.server, &d.key, &landed, d.dataset.as_deref(), d.link.as_deref());
+                newer.push((d.key.as_str(), landed.project));
                 continue;
             }
             mark_dataset_sent(s, &self.server, &d.key, &self.project, &self.connection, |i| d.mark_layer(i));
@@ -1214,10 +1214,10 @@ impl Record {
             }
             if let Some(d) = r.datasets.get_mut(at) {
                 d.sent = true;
-                let newer = newer.iter().find(|(key, _)| *key == taken.key).map(|(_, project)| project);
-                if stale || newer.is_some() {
+                let newer_project = newer.iter().find(|(key, _)| *key == taken.key).map(|(_, project)| project);
+                if stale || newer_project.is_some() {
                     // The newer one may have landed before the map listed the dataset as sent.
-                    if let Some(project) = newer {
+                    if let Some(project) = newer_project {
                         d.project = if r.project == *project { String::new() } else { project.clone() };
                     }
                     if d.id.is_none() {

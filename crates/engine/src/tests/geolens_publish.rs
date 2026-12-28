@@ -4362,7 +4362,13 @@ fn dataset_publish_sequence_edge_cases() {
         // Newer map publish from copy lands first, then user reopens orig.
         s.run("share.publishGeoLens", &map_update).unwrap();
         s.run("project.open", &json!({"path": orig})).unwrap();
+        // (As if it was last published over another connection to the server.)
+        for item in &mut s.project.shared {
+            item.remote.as_mut().unwrap().connection = "another".into();
+        }
         export_land(&mut s, started, done).unwrap();
+        let own = geolens_items(&s).into_iter().find(|i| i.kind == "geolens").unwrap().remote.unwrap();
+        assert_eq!(c, own.connection, "the newer publish's connection comes with its project");
 
         let err = s.run("share.publishGeoLens", &layer).unwrap_err();
         assert!(err.starts_with("(publish.update)") && err.contains("copy.rgis"), "{err}");

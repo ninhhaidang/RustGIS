@@ -117,12 +117,14 @@ fn publish_work(_: &Session, _: &Value) -> Result<Work, String> {
     Err(DESKTOP.into())
 }
 
-/// The newest publish of a dataset that landed: its place among those begun, and the project it was
-/// from.
+/// The newest publish of a dataset that landed: its place among those begun, and the project and
+/// connection it was from.
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
 pub(crate) struct DatasetPublished {
     seq: u64,
     project: String,
+    connection: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1101,14 +1103,21 @@ mod desktop {
         NEXT_PUBLISH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Records that publish `seq`, from `project`, of the dataset `key` on `server` landed, unless
-    /// a newer one already has: then the project that one was from.
-    pub(super) fn dataset_landed(s: &mut Session, server: &str, key: &str, seq: u64, project: &str) -> Option<String> {
+    /// Records that publish `seq`, from `project` over `connection`, of the dataset `key` on `server`
+    /// landed, unless a newer one already has: then that one.
+    pub(super) fn dataset_landed(
+        s: &mut Session,
+        server: &str,
+        key: &str,
+        seq: u64,
+        (project, connection): (&str, &str),
+    ) -> Option<super::DatasetPublished> {
         let id = (server_key(server), key.to_string());
         if let Some(newer) = s.geolens_datasets_published.get(&id).filter(|d| d.seq > seq) {
-            return Some(newer.project.clone());
+            return Some(newer.clone());
         }
-        s.geolens_datasets_published.insert(id, super::DatasetPublished { seq, project: project.to_string() });
+        let landed = super::DatasetPublished { seq, project: project.to_string(), connection: connection.to_string() };
+        s.geolens_datasets_published.insert(id, landed);
         None
     }
 
@@ -1119,16 +1128,18 @@ mod desktop {
         s: &mut Session,
         server: &str,
         key: &str,
-        newer_project: &str,
+        newer: &super::DatasetPublished,
         dataset: Option<&str>,
         link: Option<&str>,
     ) {
+        let newer_project = newer.project.as_str();
         let mut changed = false;
         for i in s.project.shared.iter_mut().chain(&mut s.project.removed_shared) {
             let Some(r) = i.remote.as_mut().filter(|r| same_server(&r.server, server)) else { continue };
             if i.kind == KIND && r.dataset_key == key {
-                if r.project != newer_project {
-                    r.project = newer_project.to_string();
+                // Its connection goes with it, as `mark_dataset_sent` sets them.
+                if r.project != newer_project || r.connection != newer.connection {
+                    (r.project, r.connection) = (newer.project.clone(), newer.connection.clone());
                     changed = true;
                 }
                 if r.dataset_id.is_none()
@@ -1748,7 +1759,7 @@ mod desktop {
                 let (server, key, project, connection) =
                     (server.clone(), remote.dataset_key.clone(), project.clone(), plan.connection.clone());
                 let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
-                    match dataset_landed(s, &server, &key, seq, &project) {
+                    match dataset_landed(s, &server, &key, seq, (&project, &connection)) {
                         None => mark_dataset_sent(s, &server, &key, &project, &connection, |_| {}),
                         Some(newer) => reconcile_newer_dataset(s, &server, &key, &newer, None, None),
                     }
@@ -1852,7 +1863,7 @@ mod desktop {
                 }
                 let replaced = s.opened != opened;
                 // A failed job can still be retried on the server with this key.
-                let newest = match dataset_landed(s, &server, &key, seq, &project) {
+                let newest = match dataset_landed(s, &server, &key, seq, (&project, &connection)) {
                     None => {
                         mark_dataset_sent(s, &server, &key, &project, &connection, |i| {
                             if let Some(r) = i.remote.as_mut() {
