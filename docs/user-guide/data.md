@@ -882,6 +882,10 @@ becomes a layer per type, points on top. Features keep their ids between views f
 integer primary key; a table without one has its rows numbered as read, so theirs can change
 between views.
 
+Reading a whole table (to load it, export it or run a tool on it) opens a connection of its own,
+read only and closed after the read, so other reads of the server go on meanwhile. When the server
+refuses another connection, the read uses the shared one, and other reads wait for it.
+
 A definition query on a layer read a view at a time is sent to the server as it is for
 [PostgreSQL](#postgresql-and-postgis), for the same part of it, except a `LIKE` with a backslash.
 Decimals are compared as the numbers RustGIS reads; a condition on a `FLOAT`, `DOUBLE`,
@@ -929,6 +933,11 @@ more rows match than a view draws; small tables are loaded whole. Curves are lin
 coordinates converted to longitude/latitude. Only rows with the first non-null geometry's SRID
 are read; give `"crs"` for SRID 0. Mixed geometry families become separate layers. An integer
 primary key provides stable feature ids; without one (including views), ids are numbered as read.
+
+Reading a whole table (to load it, export it or run a tool on it) opens a connection of its own,
+read only and closed after the read, so other reads of the server go on meanwhile. When the server
+refuses another connection, the read uses the shared one, and other reads wait for it.
+
 A definition query on a layer read a view at a time is sent to the server as it is for
 [PostgreSQL](#postgresql-and-postgis), for the same part of it, except a `LIKE`, a list of more than 10 texts, a float too small to be normal, more than 2,000 values, and a `BIT`, `DATE`, `DATETIME`, `DATETIME2`, `SMALLDATETIME` or `DATETIMEOFFSET` column, which the layer applies.
 

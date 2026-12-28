@@ -151,7 +151,8 @@ fn config(address: &str) -> Result<Config> {
 
 type Client = tiberius::Client<tokio_util::compat::Compat<tokio::net::TcpStream>>;
 
-/// A shared connection; statements run one at a time on its private runtime.
+/// A shared connection; statements run one at a time on its private runtime, but for a walk's,
+/// which has a client of its own ([`Conn::walk`]).
 pub struct Conn {
     config: Config,
     password: Option<String>,
@@ -491,16 +492,33 @@ impl Conn {
         self.query_within(sql, params, STATEMENT_TIMEOUT)?.ok_or_else(|| timed_out(STATEMENT_TIMEOUT))
     }
 
-    /// Runs `sql`, binding `params`, and hands `row` each row as the server sends it, holding the
-    /// connection's one client throughout (reads of other layers on it wait). The statement runs
-    /// without the statement timeout: it fails instead once the server has sent nothing for
-    /// `idle` while the walk waits for it, and only that waiting counts, not the work `row` does.
+    /// Runs `sql`, binding `params`, and hands `row` each row as the server sends it, on a client
+    /// of its own, opened for it and closed after, so reads of other layers go on meanwhile. When
+    /// none opens (the server at its connection limit, say), it runs on the shared client, which
+    /// those reads then wait for. The statement runs without the statement timeout: it fails
+    /// instead once the server has sent nothing for `idle` while the walk waits for it, and only
+    /// that waiting counts, not the work `row` does.
     /// Cancel is looked at every 100 ms of that waiting, and between rows by `row`. A walk that
     /// fails or is cancelled closes its connection, the client being dropped: TDS's own cancel
     /// isn't available, and the rest of the result would otherwise be read before the client's
     /// next statement. The server stops the statement once it finds the connection closed.
     fn walk(&self, sql: &str, params: &[&str], idle: Duration, mut row: impl FnMut(Row) -> Result<()>) -> Result<()> {
         let secret = self.password.as_deref().unwrap_or("");
+        // Tokio lets threads `block_on` one current-thread runtime at once, so a shared client's
+        // statements run beside this one. `open_on` doesn't check Cancel during sign-in (bounded
+        // by `connect_timeout`); `progress::check()` runs right after so no statement is sent if
+        // Cancel was pressed meanwhile.
+        if let Ok((mut own, ..)) = open_on(&self.rt, &self.config, self.password.as_deref()) {
+            crate::progress::check()?;
+            return self.walk_on(&mut own, sql, params, idle, &mut row).map_err(|failed| {
+                match failed {
+                    Walked::Dropped(e) => err(e),
+                    Walked::Failed(e) => e,
+                }
+                .redact_secret(secret)
+            });
+        }
+        crate::progress::check()?;
         let mut guard = self.client.lock().unwrap_or_else(|e| e.into_inner());
         for attempt in 0..2 {
             if guard.is_none() {
@@ -1671,6 +1689,55 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_connects_on_its_own_while_the_shared_client_is_busy() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = Conn {
+            config: config(&format!("mssql://sa@127.0.0.1:{port}/gis?encrypt=false&connect-timeout=5")).unwrap(),
+            password: Some("secret".into()),
+            major: 16,
+            schema: "dbo".into(),
+            compatibility: 160,
+            rt: tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().unwrap(),
+            client: Mutex::new(None),
+            geodatabase: OnceLock::new(),
+            geodatabase_problem: Mutex::new(None),
+        };
+        std::thread::scope(|s| {
+            // The closure's own, so a panic drops it and the walk isn't left connecting.
+            let listener = listener;
+            let conn = &conn;
+            // Drive `self.rt.block_on` on the shared client while it waits for the server to
+            // reply, proving the walk's own `open_on(&self.rt, ...)` runs concurrently rather
+            // than blocking behind the shared client's `block_on`.
+            let shared = std::thread::Builder::new().spawn_scoped(s, move || conn.query_within("SELECT 1", &[], 10)).unwrap();
+            let mut shared_stream =
+                super::super::client_pool::accepted_within(&listener, Duration::from_secs(10)).expect("shared client didn't connect");
+            // Wait until the shared client has sent TDS prelogin and is parked inside `rt.block_on`.
+            let mut prelogin = [0u8; 1];
+            let _ = shared_stream.read(&mut prelogin);
+
+            let walk = std::thread::Builder::new()
+                .spawn_scoped(s, move || conn.walk("SELECT 1", &[], Duration::from_secs(5), |_| Ok(())))
+                .unwrap();
+            // Each walk connection is closed as it comes, which refuses it.
+            let next = || super::super::client_pool::accepted_within(&listener, Duration::from_secs(10)).map(drop).is_some();
+            let own = next();
+            // Unblock the shared client before anything can panic: the scope waits for both threads.
+            drop(shared_stream);
+            let shared_res = shared.join().unwrap();
+            let fallback = next();
+            drop(listener);
+            let walked = walk.join().unwrap();
+            assert!(own, "the walk waited for the shared client without connecting on its own");
+            assert!(fallback, "refused a client of its own, the walk didn't go on to the shared one");
+            assert!(shared_res.is_err());
+            assert!(walked.is_err());
+        });
+    }
+
+    #[test]
     fn connection_deadlines_are_bounded() {
         for (given, expected) in [("1", 1), ("300", 300), ("301", 300), ("18446744073709551615", 300), ("0", 10), ("invalid", 10)] {
             let c = config(&format!("mssql://sa@h/gis?connect-timeout={given}")).unwrap();
@@ -2144,8 +2211,14 @@ mod tests {
                 let Self(rt, client, _) = self;
                 rt.block_on(async { client.simple_query(sql).await?.into_first_result().await }).unwrap_or_else(|e| panic!("{sql}: {e}"))
             }
-            fn requests(&mut self, spid: i64) -> u64 {
-                first_count(&self.run(&format!("SELECT COUNT_BIG(*) FROM sys.dm_exec_requests WHERE session_id = {spid}"))).unwrap_or(0)
+            /// The other sessions' running statements that name the test's tables.
+            fn requests(&mut self) -> u64 {
+                let sql = format!(
+                    "SELECT COUNT_BIG(*) FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+                     WHERE r.session_id <> @@SPID AND t.text LIKE '%{}%'",
+                    self.2
+                );
+                first_count(&self.run(&sql)).unwrap_or(0)
             }
         }
         impl Drop for Writer {
@@ -2194,6 +2267,11 @@ mod tests {
             let (mut ids, mut chunks) = (Vec::new(), 0);
             let batch = src
                 .visit_chunks(None, 64 * 1024, &mut |chunk| {
+                    // The walk has a client of its own: the connection reads beside it. Check
+                    // non-blockingly first so a fallback to the shared client fails instead of
+                    // deadlocking inside the callback.
+                    assert!(conn.client.try_lock().is_ok(), "{relation}: walk fell back to the shared client");
+                    conn.query("SELECT 1", &[])?;
                     chunks += 1;
                     ids.extend(chunk.iter().map(|f| f.id));
                     Ok(())
@@ -2213,16 +2291,13 @@ mod tests {
             let (ds, _) = crate::source::materialize(&src).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(ds.features.len(), 5000, "{relation}");
         }
-        // The walk's session, which its client holds from the read before.
-        let spid =
-            || conn.query("SELECT CAST(@@SPID AS BIGINT)", &[]).ok().and_then(|r| r.first().and_then(|r| int_of(at(r, 0)))).unwrap_or(0);
-        // Whether the server ended what session `spid` was running within ten seconds.
-        let ended = |writer: &mut Writer, spid: i64| {
+        // Whether the server ended the walk's statement within ten seconds.
+        let ended = |writer: &mut Writer| {
             let until = std::time::Instant::now() + Duration::from_secs(10);
-            while writer.requests(spid) > 0 && std::time::Instant::now() < until {
+            while writer.requests() > 0 && std::time::Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100)); // test-wait: the server notices a closed connection on its own time
             }
-            writer.requests(spid) == 0
+            writer.requests() == 0
         };
         // The large table walked whole, then cancelled after its first rows, which stops the walk
         // there and the statement on the server.
@@ -2236,8 +2311,6 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let whole = started.elapsed();
         assert_eq!(rows, 500_000);
-        let walker = spid();
-        assert!(walker > 0);
         let probe = Arc::new(crate::progress::tests::Counted { after: Some(1000), ..Default::default() });
         let (started, mut handed) = (std::time::Instant::now(), 0);
         let cancelled = {
@@ -2253,15 +2326,14 @@ mod tests {
         let read = probe.done.load(std::sync::atomic::Ordering::Relaxed);
         assert!(read <= 1001 && handed <= 1001, "read {read} rows, handed on {handed}");
         assert!(handed > 0, "no chunk was handed on before Cancel");
-        assert!(ended(&mut writer, walker), "session {walker} still runs the cancelled walk");
+        assert!(ended(&mut writer), "the cancelled walk still runs");
         // How soon the walk stopped: timed, which a busy machine varies.
         eprintln!("cancelled in {stopped:?}, whole in {whole:?}");
-        // The connection reads on, on a new client.
+        // The connection reads on.
         assert_eq!(open(&name).read(&Request { extent: None, limit: 250_000, own: None }).map(|b| b.features.len()).ok(), Some(5000));
 
         // A walk waiting on a lock another session holds: Cancel ends it, and its statement.
         let src = open(&name);
-        let walker = spid();
         writer.run(&format!("BEGIN TRANSACTION; SELECT TOP (1) id FROM dbo.{name} WITH (TABLOCKX, HOLDLOCK)"));
         let probe = Arc::new(crate::progress::tests::Counted::default());
         let started = std::time::Instant::now();
@@ -2276,14 +2348,13 @@ mod tests {
         });
         assert!(matches!(cancelled, Err(DataError::Cancelled)), "{cancelled:?}");
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
-        assert!(ended(&mut writer, walker), "session {walker} still waits on the lock");
+        assert!(ended(&mut writer), "the cancelled walk still waits on the lock");
         // With nothing to cancel it, a walk fails once the server has sent nothing for its bound.
-        let walker = spid();
         let mut discard = |_| Ok(());
         let chunks = super::super::chunk_memory::Chunker::new(64 * 1024, &mut discard).unwrap();
         let idle = src.walk_rows(None, super::super::chunk_memory::ReadRows::Chunks(chunks), Duration::from_secs(2));
         assert!(matches!(&idle, Err(DataError::Format(m)) if m.contains("sent nothing for 2 seconds")), "{idle:?}");
-        assert!(ended(&mut writer, walker), "session {walker} still waits on the lock");
+        assert!(ended(&mut writer), "the walk still waits on the lock");
         writer.run("ROLLBACK");
     }
 

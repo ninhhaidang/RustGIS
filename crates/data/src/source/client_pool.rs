@@ -57,6 +57,17 @@ impl<C: Client> Pool<C> {
         crate::threads::max().clamp(1, MOST_CLIENTS)
     }
 
+    /// The most clients it holds.
+    pub(super) fn most(&self) -> usize {
+        self.most
+    }
+
+    /// How many clients are currently leased or being connected.
+    #[cfg(test)]
+    pub(super) fn out(&self) -> usize {
+        self.lock().out
+    }
+
     /// The pool's own lock (a test holds it to show it isn't waited for).
     pub(super) fn lock(&self) -> MutexGuard<'_, Slots<C>> {
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
@@ -150,6 +161,27 @@ impl<C: Client> Drop for Lease<'_, C> {
         drop(slots);
         self.pool.freed.notify_one();
     }
+}
+
+/// The next connection to a fake server's `listener`, if one comes within `timeout`.
+#[cfg(test)]
+pub(super) fn accepted_within(listener: &std::net::TcpListener, timeout: Duration) -> Option<std::net::TcpStream> {
+    listener.set_nonblocking(true).ok()?;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).ok()?;
+                stream.set_read_timeout(Some(timeout)).ok()?;
+                return Some(stream);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5)); // test-wait: poll nonblocking accept until deadline
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 #[cfg(test)]
