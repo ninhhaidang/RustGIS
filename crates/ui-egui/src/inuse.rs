@@ -534,6 +534,66 @@ mod tests {
         assert_eq!(take_keys(h.state(), Some(Pane::Layout), &mut window_keys, |_| true).first().map(|k| k.pane), Some(Pane::Layout));
     }
 
+    /// The dialogs with no box to type in open with their button focused, so Backspace and Delete
+    /// aren't the layer list's behind them (#6053). Enter runs the dialog, and a refused run
+    /// leaves the button the focus.
+    #[test]
+    fn export_features_takes_the_keys_from_the_layer_list() {
+        let mut app = RustGisApp::with_sample();
+        app.session.project.add_table(rustgis_data::Dataset::new("T", rustgis_data::GeometryType::None, vec![]));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.gpkg");
+        app.run("share.exportLayer", json!({"layer": "Lakes", "path": path})).unwrap();
+        app.run("gpkg.addLayer", json!({"path": path})).unwrap();
+        let mut h = window(app);
+        let before = layer_names(&h);
+        let dialogs = [
+            ("ui.exportLayer", json!({})),
+            ("ui.exportTable", json!({})),
+            ("ui.dialog", json!({"name": "gpkgSave"})),
+            ("ui.dialog", json!({"name": "gpkgDiscard"})),
+        ];
+        for (dialog, params) in dialogs {
+            for delete in [Key::Delete, Key::Backspace] {
+                h.get_by_label("Cities").click();
+                h.run_steps(2);
+                assert_eq!(pane(h.state()), Pane::Layers);
+                h.state_mut().run(dialog, params.clone()).unwrap();
+                h.run_steps(3);
+                assert!(h.state().dialogs.open.is_some(), "{dialog} {params}");
+                key(&mut h, delete);
+                assert_eq!(layer_names(&h), before, "{dialog} {params}, {delete:?}");
+                key(&mut h, Key::Escape);
+                assert_eq!(h.state().dialogs.open, None, "{dialog} {params}: Escape still cancels");
+            }
+        }
+        // Export Features refused, its layer gone: Enter pressed the button, which keeps the focus.
+        h.get_by_label("Cities").click();
+        h.run_steps(2);
+        h.state_mut().run("ui.exportLayer", json!({})).unwrap();
+        h.run_steps(3);
+        h.state_mut().run("layer.remove", json!({"layer": "Cities"})).unwrap();
+        h.run_steps(2);
+        let left = layer_names(&h);
+        key(&mut h, Key::Enter);
+        assert!(h.state().dialogs.error.is_some(), "Enter ran the export");
+        key(&mut h, Key::Delete);
+        assert_eq!((h.state().dialogs.open, layer_names(&h)), (Some("exportLayer"), left));
+        // Into a table of an existing GeoPackage there is a box: a refused export leaves it the
+        // focus, to correct the name in.
+        h.state_mut().dialogs.mode = "gpkg";
+        h.state_mut().dialogs.gpkg_mode = "addTable";
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Table").click();
+        h.run_steps(2);
+        key(&mut h, Key::Enter);
+        assert!(h.state().dialogs.error.is_some());
+        let typed = h.state().dialogs.text.clone();
+        h.event(Event::Text("x".into()));
+        h.run_steps(2);
+        assert_ne!(h.state().dialogs.text, typed, "typing goes on in the table name");
+    }
+
     /// Features selected, then a layer clicked in the list: Delete (and Backspace) removes that
     /// layer in one Undo step and leaves the features. Once the map is scrolled, Delete is for the
     /// features again (#2945).
