@@ -1318,11 +1318,15 @@ pub struct Session {
     /// older overlapping publish's completion can't overwrite newer `shown` state.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) geolens_map_published: std::collections::HashMap<String, u64>,
-    /// The same for each dataset a map publish sent, by the map's key and the dataset's (empty for
-    /// the publish itself): one that stopped before writing the map still keeps what it sent, and
-    /// its publisher, from an older one.
+    /// The same for each map publish that landed, by the map's key, whether or not it wrote the map:
+    /// one that stopped before that still keeps its publisher from an older one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) geolens_datasets_published: std::collections::HashMap<(String, String), u64>,
+    pub(crate) geolens_map_sent: std::collections::HashMap<String, u64>,
+    /// The newest publish that landed of each dataset, by its server and key, alone or with any
+    /// map. An older one landing later keeps what it sent, and its publisher. Only a map publish
+    /// that lands drops the ones no item uses any more.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) geolens_datasets_published: std::collections::HashMap<(String, String), cmd::geolens::DatasetPublished>,
     /// The last Similar request that applied selection here, independently of external intent.
     pub(crate) similar_selected: (u64, u64),
     /// Bumped each time another project replaces this one (new, open, sample, template), however
@@ -2414,6 +2418,8 @@ impl Session {
             selection_admission: None,
             #[cfg(not(target_arch = "wasm32"))]
             geolens_map_published: std::collections::HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            geolens_map_sent: std::collections::HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             geolens_datasets_published: std::collections::HashMap::new(),
             similar_selected: (0, 0),

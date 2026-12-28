@@ -117,6 +117,14 @@ fn publish_work(_: &Session, _: &Value) -> Result<Work, String> {
     Err(DESKTOP.into())
 }
 
+/// The newest publish of a dataset that landed: its place among those begun, and the project it was
+/// from.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct DatasetPublished {
+    seq: u64,
+    project: String,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use std::path::{Path, PathBuf};
@@ -424,6 +432,14 @@ mod desktop {
     /// Whether two `/api` addresses are the same server's.
     pub fn same_server(a: &str, b: &str) -> bool {
         logins::origin(a).is_some() && logins::origin(a) == logins::origin(b) && server_path(a).eq_ignore_ascii_case(server_path(b))
+    }
+
+    /// Canonical identity of a GeoLens `/api` address, matching [`same_server`].
+    pub(super) fn server_key(server: &str) -> String {
+        match logins::origin(server) {
+            Some(origin) => format!("{origin}{}", server_path(server).to_ascii_lowercase()),
+            None => server.to_string(),
+        }
     }
 
     /// The id of the dataset `url` reads features of on the server at `api`
@@ -1077,6 +1093,77 @@ mod desktop {
         s.project.shared.get_mut(at)
     }
 
+    /// Monotonic sequence assigned when a publish starts, of a layer or a map, so an earlier
+    /// overlapping one landing out of order cannot overwrite what a newer one wrote.
+    static NEXT_PUBLISH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+    pub(super) fn next_publish() -> u64 {
+        NEXT_PUBLISH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Records that publish `seq`, from `project`, of the dataset `key` on `server` landed, unless
+    /// a newer one already has: then the project that one was from.
+    pub(super) fn dataset_landed(s: &mut Session, server: &str, key: &str, seq: u64, project: &str) -> Option<String> {
+        let id = (server_key(server), key.to_string());
+        if let Some(newer) = s.geolens_datasets_published.get(&id).filter(|d| d.seq > seq) {
+            return Some(newer.project.clone());
+        }
+        s.geolens_datasets_published.insert(id, super::DatasetPublished { seq, project: project.to_string() });
+        None
+    }
+
+    /// Keeps the newer publisher on items that still hold an older project (for instance after
+    /// reopening a saved project), and fills a missing dataset id or link from an older confirmed
+    /// publish without replacing existing metadata or timestamps.
+    pub(super) fn reconcile_newer_dataset(
+        s: &mut Session,
+        server: &str,
+        key: &str,
+        newer_project: &str,
+        dataset: Option<&str>,
+        link: Option<&str>,
+    ) {
+        let mut changed = false;
+        for i in s.project.shared.iter_mut().chain(&mut s.project.removed_shared) {
+            let Some(r) = i.remote.as_mut().filter(|r| same_server(&r.server, server)) else { continue };
+            if i.kind == KIND && r.dataset_key == key {
+                if r.project != newer_project {
+                    r.project = newer_project.to_string();
+                    changed = true;
+                }
+                if r.dataset_id.is_none()
+                    && let Some(id) = dataset
+                {
+                    r.dataset_id = Some(id.to_string());
+                    changed = true;
+                }
+                if i.path.is_empty()
+                    && let Some(link) = link
+                {
+                    i.path = link.to_string();
+                    changed = true;
+                }
+            } else if i.kind == super::MAP_KIND {
+                for d in r.datasets.iter_mut().filter(|d| d.sent && d.key == key) {
+                    let want = if r.project == newer_project { "" } else { newer_project };
+                    if d.project != want {
+                        d.project = want.to_string();
+                        changed = true;
+                    }
+                    if d.id.is_none()
+                        && let Some(id) = dataset
+                    {
+                        d.id = Some(id.to_string());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            s.mark_unsaved();
+        }
+    }
+
     /// Undo can restore several items for one dataset. All of them need its last publisher,
     /// even when another item sent it or the map sent it without a layer item.
     pub(super) fn mark_dataset_sent(
@@ -1548,6 +1635,7 @@ mod desktop {
             ));
         }
         let file_name = Path::new(&project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let seq = next_publish();
         Ok(Box::new(move || {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             if !saved_with(Path::new(&project), item.id, &remote.dataset_key, "")? {
@@ -1660,7 +1748,10 @@ mod desktop {
                 let (server, key, project, connection) =
                     (server.clone(), remote.dataset_key.clone(), project.clone(), plan.connection.clone());
                 let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
-                    mark_dataset_sent(s, &server, &key, &project, &connection, |_| {});
+                    match dataset_landed(s, &server, &key, seq, &project) {
+                        None => mark_dataset_sent(s, &server, &key, &project, &connection, |_| {}),
+                        Some(newer) => reconcile_newer_dataset(s, &server, &key, &newer, None, None),
+                    }
                     Err(super::unconfirmed(why))
                 });
                 wrote(Value::Null, Notes::new(), Some(then))
@@ -1761,21 +1852,31 @@ mod desktop {
                 }
                 let replaced = s.opened != opened;
                 // A failed job can still be retried on the server with this key.
-                mark_dataset_sent(s, &server, &key, &project, &connection, |i| {
-                    if let Some(r) = i.remote.as_mut() {
-                        r.dataset_id = if created { dataset.clone() } else { dataset.clone().or(r.dataset_id.take()) };
+                let newest = match dataset_landed(s, &server, &key, seq, &project) {
+                    None => {
+                        mark_dataset_sent(s, &server, &key, &project, &connection, |i| {
+                            if let Some(r) = i.remote.as_mut() {
+                                r.dataset_id = if created { dataset.clone() } else { dataset.clone().or(r.dataset_id.take()) };
+                            }
+                            if created {
+                                i.path = link.clone().unwrap_or_default();
+                            } else if failed.is_none()
+                                && let Some(link) = &link
+                            {
+                                i.path.clone_from(link);
+                            }
+                        });
+                        true
                     }
-                    if created {
-                        i.path = link.clone().unwrap_or_default();
-                    } else if failed.is_none()
-                        && let Some(link) = &link
-                    {
-                        i.path.clone_from(link);
+                    Some(newer) => {
+                        let fill_link = link.as_deref().filter(|_| created || failed.is_none());
+                        reconcile_newer_dataset(s, &server, &key, &newer, dataset.as_deref(), fill_link);
+                        false
                     }
-                });
+                };
                 match sent_item(s, id, KIND, &server, &key) {
                     Some(i) => {
-                        if failed.is_none() {
+                        if failed.is_none() && newest {
                             (i.updated, i.bytes, i.this_session) = (crate::cmd::sharing::now(), bytes, true);
                         }
                     }
@@ -1897,6 +1998,8 @@ mod desktop {
             assert!(same_server("https://GIS.example.org/api", "https://gis.example.org/api"));
             assert!(!same_server("https://gis.example.org/api", "https://gis.example.org:8443/api"));
             assert!(!same_server("https://gis.example.org/api", "https://gis.example.org/other/api"));
+            assert_eq!(server_key("https://GIS.example.org/API"), server_key("https://gis.example.org/api"));
+            assert_ne!(server_key("https://a.example.org/api"), server_key("https://b.example.org/api"));
             assert_eq!(
                 dataset_on("https://gis.example.org/api/collections/3f6c-2a/items?limit=1000", "https://gis.example.org/api").as_deref(),
                 Some("3f6c-2a")

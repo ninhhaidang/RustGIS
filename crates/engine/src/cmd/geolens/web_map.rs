@@ -20,8 +20,9 @@ use sha2::Digest;
 
 use super::desktop::{
     Capabilities, Ended, Exported, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, accepted, at_most, capabilities, catalog_title, connect,
-    dataset_id, date_fields, dates_note, export, flag, follow, mark_dataset_sent, new_key, on_server_dataset, one_line, page, refusal,
-    refused_request, refused_status, refused_why, same_server, saved_with, sent_item, to_go_ahead, unique_map, valid_key, wrote,
+    dataset_id, dataset_landed, date_fields, dates_note, export, flag, follow, mark_dataset_sent, new_key, next_publish, on_server_dataset,
+    one_line, page, reconcile_newer_dataset, refusal, refused_request, refused_status, refused_why, same_server, saved_with, sent_item,
+    server_key, to_go_ahead, unique_map, valid_key, wrote,
 };
 use super::map::{self, Shows};
 use super::style::{Loss, LossKind};
@@ -1129,10 +1130,6 @@ struct Taken {
     created: bool,
 }
 
-/// Monotonic sequence assigned when a whole-map publish starts, so an earlier overlapping publish
-/// landing out of order cannot overwrite `shown` or map metadata written by a newer publish.
-static NEXT_PUBLISH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 /// What a publish leaves on the map's item, and on the items of its layers whose datasets it
 /// sends, once the server may have taken it.
 struct Record {
@@ -1144,7 +1141,7 @@ struct Record {
     map: String,
     /// The session's project when the publish began.
     opened: u64,
-    /// Monotonic sequence assigned when this publish began.
+    /// Its place among the publishes begun ([`next_publish`]).
     seq: u64,
     /// The map's dataset records when this publish began.
     listed: Vec<MapDataset>,
@@ -1178,22 +1175,21 @@ impl Record {
     /// Marks the items as sent, whichever project they are in: their keys say they are the ones.
     /// None when the map's item is gone. When a newer map publish has already landed (`stale`),
     /// sent dataset keys are still preserved without overwriting newer map metadata or `shown`.
-    /// What a newer publish sent keeps its record too, whether or not that one wrote the map. Its
-    /// publisher stays as well, unless this one `wrote` the map from another project: the map's
-    /// publisher is who an update is confirmed against.
+    /// What a newer publish sent, of a map or of the layer alone, keeps its record too, whether or
+    /// not that one wrote the map. Its publisher stays as well, unless this one `wrote` the map from
+    /// another project: the map's publisher is who an update is confirmed against.
     fn mark<'a>(&self, s: &'a mut Session, stale: bool, wrote: bool) -> Option<&'a mut SharedItem> {
-        // The empty dataset key is the publish itself, which may have sent no dataset at all.
-        let newest = s.geolens_datasets_published.entry((self.key.clone(), String::new())).or_insert(self.seq);
+        // The map's own record, kept apart from its datasets, since a publish may send none at all.
+        let newest = s.geolens_map_sent.entry(self.key.clone()).or_insert(self.seq);
         let publisher_stale = stale || *newest > self.seq;
         *newest = self.seq.max(*newest);
         let mut newer = Vec::new();
         for d in &self.datasets {
-            let at = (self.key.clone(), d.key.clone());
-            if s.geolens_datasets_published.get(&at).is_some_and(|&n| n > self.seq) {
-                newer.push(d.key.as_str());
+            if let Some(project) = dataset_landed(s, &self.server, &d.key, self.seq, &self.project) {
+                reconcile_newer_dataset(s, &self.server, &d.key, &project, d.dataset.as_deref(), d.link.as_deref());
+                newer.push((d.key.as_str(), project));
                 continue;
             }
-            s.geolens_datasets_published.insert(at, self.seq);
             mark_dataset_sent(s, &self.server, &d.key, &self.project, &self.connection, |i| d.mark_layer(i));
         }
         let item = sent_item(s, self.id, MAP_KIND, &self.server, &self.key)?;
@@ -1218,7 +1214,12 @@ impl Record {
             }
             if let Some(d) = r.datasets.get_mut(at) {
                 d.sent = true;
-                if stale || newer.contains(&taken.key.as_str()) {
+                let newer = newer.iter().find(|(key, _)| *key == taken.key).map(|(_, project)| project);
+                if stale || newer.is_some() {
+                    // The newer one may have landed before the map listed the dataset as sent.
+                    if let Some(project) = newer {
+                        d.project = if r.project == *project { String::new() } else { project.clone() };
+                    }
                     if d.id.is_none() {
                         d.id.clone_from(&taken.dataset);
                     }
@@ -1450,6 +1451,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
     let (catalog, catalog_cut) = catalog_title(&s.title());
     let opened = s.opened;
     let file_name = Path::new(&project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let seq = next_publish();
     Ok(Box::new(move || {
         let Target { m, api: server, bound, connection, .. } = t;
         let key = remote.dataset_key.clone();
@@ -1471,7 +1473,6 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         if sends_features(&m, &shows) {
             caps.vector_ext()?;
         }
-        let seq = NEXT_PUBLISH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut record = Record {
             id: item.id,
             key: key.clone(),
@@ -1964,7 +1965,17 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 };
                 s.geolens_map_published.retain(|k, _| kept(k));
                 // By the items, not the maps written: a map only stopped publishes reached has none.
-                s.geolens_datasets_published.retain(|(map, _), _| kept(map));
+                s.geolens_map_sent.retain(|k, _| kept(k));
+                let items = s.project.shared.iter().chain(&s.project.removed_shared);
+                let used: std::collections::HashSet<(String, String)> = items
+                    .filter_map(|i| i.remote.as_ref())
+                    .flat_map(|r| {
+                        let server = server_key(&r.server);
+                        std::iter::once((server.clone(), r.dataset_key.clone()))
+                            .chain(r.datasets.iter().map(move |d| (server.clone(), d.key.clone())))
+                    })
+                    .collect();
+                s.geolens_datasets_published.retain(|k, _| used.contains(k));
             }
             match record.mark(s, stale, true) {
                 Some(i) if !stale => {
