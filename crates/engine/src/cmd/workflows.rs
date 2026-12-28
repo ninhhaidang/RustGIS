@@ -2633,19 +2633,7 @@ fn run_step_list(s: &mut Session, model: &Model, ignored: &mut Vec<String>) -> C
     let mut ran = Vec::new();
     for (i, st) in model.steps.iter().enumerate() {
         let mut params = st.params.clone();
-        // Older steps can supply a single output reference as text. Its
-        // substituted layer name must stay one element even if it contains ';'.
-        if let Some(tool) = rustgis_analysis::resolve_published(&st.tool) {
-            for port in tool.spec().params {
-                if crate::model::port_kind(port.kind).is_some_and(|(_, many)| many)
-                    && let Some(value) = params.get_mut(port.name)
-                    && value.as_str().and_then(crate::model::step_reference).is_some()
-                {
-                    *value = Value::Array(vec![value.take()]);
-                }
-            }
-        }
-        wire(&mut params, &outputs, i, 0)?;
+        crate::model::resolve_step_inputs(&st.tool, &mut params, &outputs, i)?;
         let before = s.project.gp_history.len();
         let r =
             super::gp::run_step(s, &st.tool, &params).map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.tool)))?;
@@ -2660,22 +2648,6 @@ fn run_step_list(s: &mut Session, model: &Model, ignored: &mut Vec<String>) -> C
         ran.push(json!({"step": i + 1, "tool": st.tool, "result": r}));
     }
     Ok(json!({"model": model.name, "ran": ran}))
-}
-
-/// Replaces `%n` (step n's output layer) anywhere in a step's parameters, nested values too.
-fn wire(v: &mut Value, outputs: &[String], step: usize, depth: usize) -> Result<(), String> {
-    match v {
-        Value::String(t) => {
-            if let Some(n) = crate::model::step_reference(t) {
-                let out = outputs.get(n.wrapping_sub(1)).filter(|o| !o.is_empty());
-                *v = json!(out.ok_or_else(|| format!("step {} uses %{n}, but step {n} made no output layer", step + 1))?);
-            }
-        }
-        Value::Array(a) if depth < 8 => a.iter_mut().try_for_each(|x| wire(x, outputs, step, depth + 1))?,
-        Value::Object(o) if depth < 8 => o.values_mut().try_for_each(|x| wire(x, outputs, step, depth + 1))?,
-        _ => {}
-    }
-    Ok(())
 }
 
 /// Runs a script of commands, one per line (`id {json}`), stopping at the first error. Scripts

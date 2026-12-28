@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use super::{FORMAT, ModelGraph, ModelNodeKind, ModelStep, Project};
 use crate::cmd::exports::Output;
+use crate::model::step_needs_layer_lists;
 
 impl Serialize for Project {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -3588,16 +3589,6 @@ fn imported_layout_text<'a>(id: &str, params: &'a Value) -> Option<(Option<Strin
 
 const MODEL_LAYER_LISTS: &str = "model-layer-lists";
 
-/// Older graph runners join wired names with semicolons. An unavailable tool
-/// may also take a list, so keep the boundary until its ports can be checked.
-fn layer_port(tool: &str, port: &str, require_many: bool) -> bool {
-    let Some(resolved) = rustgis_analysis::resolve_published(tool) else {
-        // Command payloads such as a legend's layer order are not tool inputs.
-        return crate::cmd::spec(tool).is_none();
-    };
-    resolved.spec().params.iter().any(|p| p.name == port && crate::model::port_kind(p.kind).is_some_and(|(_, many)| !require_many || many))
-}
-
 fn wired_lists<'a>(
     inputs: impl Iterator<Item = (&'a str, &'a str)>,
     tools: impl Iterator<Item = (&'a str, &'a str)>,
@@ -3613,7 +3604,7 @@ fn wired_lists<'a>(
     }
     edges
         .filter(|(from, _, _)| names.contains(from) || by_id.contains_key(from))
-        .any(|(_, to, port)| by_id.get(to).is_some_and(|tool| layer_port(tool, port, true)))
+        .any(|(_, to, port)| by_id.get(to).is_some_and(|tool| crate::model::is_list_port(tool, port)))
 }
 
 fn graph_needs_layer_lists(graph: &ModelGraph) -> bool {
@@ -3637,21 +3628,6 @@ fn command_needs_layer_lists(id: &str, params: &Value) -> bool {
         return crate::model::graph_from_json(graph).is_ok_and(|g| graph_needs_layer_lists(&g));
     }
     false
-}
-
-fn step_needs_layer_lists(id: &str, params: &Value) -> bool {
-    params.as_object().is_some_and(|p| {
-        p.iter().any(|(key, value)| {
-            // Single references, padded references and semicolon lists containing
-            // a reference all differ from older readers on multi-layer ports.
-            let text_ref = value.as_str().is_some_and(|s| s.split(';').any(|part| crate::model::step_reference(part.trim()).is_some()));
-            let list = value.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string));
-            // A single-layer port also used to trim before recognizing a
-            // reference. Only a padded literal changes meaning there.
-            let padded = value.as_str().is_some_and(|s| s != s.trim() && crate::model::step_reference(s.trim()).is_some());
-            (text_ref || list) && layer_port(id, key, !padded)
-        })
-    })
 }
 
 fn model_needs_layer_lists(steps: &[ModelStep], graph: Option<&ModelGraph>) -> bool {

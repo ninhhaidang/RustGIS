@@ -14,6 +14,10 @@ use rustgis_data::error::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod inputs;
+use inputs::{Input, port_parts, step_reference};
+pub(crate) use inputs::{is_list_port, resolve_step_inputs, step_needs_layer_lists};
+
 use crate::Session;
 use crate::project::{ModelEdge, ModelGraph, ModelNode, ModelNodeKind, ModelStep};
 
@@ -430,12 +434,6 @@ pub fn new_id(g: &ModelGraph, prefix: &str) -> String {
     (1..).map(|i| format!("{prefix}{i}")).find(|id| !g.nodes.iter().any(|n| &n.id == id)).unwrap_or_else(|| prefix.to_string())
 }
 
-/// The parts of a step's input-port value: for a port that takes many layers, each name between
-/// `;`s, trimmed, blanks left out; for one that takes one, the whole value, trimmed.
-fn port_parts(value: &str, many: bool) -> impl Iterator<Item = &str> {
-    value.split(move |c| many && c == ';').map(str::trim).filter(move |part| !many || !part.is_empty())
-}
-
 /// Names to keep and flag when a rename could hide or expose a table.
 /// The old input cannot safely follow either collision. An input already
 /// using the destination is affected only if the layer now hides its table.
@@ -585,163 +583,17 @@ fn inspect_parameter_inputs(
             let aliases = rustgis_analysis::param_aliases(tool.spec(), param.name);
             let keys = if aliases.is_empty() { std::slice::from_ref(&param.name) } else { aliases };
             let Some(value) = keys.iter().filter_map(|key| step.params.get(*key)).find(|v| is_set(Some(v))) else { continue };
-            let mut count = |name: &str| {
-                if !name.is_empty() && matches(name, kind) {
+            for input in inputs::step_inputs(value, many) {
+                if let Input::Layer(name) = input
+                    && !name.is_empty()
+                    && matches(name, kind)
+                {
                     inputs.insert(name.to_ascii_lowercase());
                 }
-            };
-            // wire substitutes whole strings before the tool splits a list. Each
-            // array element is a separate string, but "%1;Countries" is literal.
-            match value {
-                Value::String(text) if step_reference(text).is_none() => port_parts(text, many).for_each(count),
-                Value::Array(values) if many => {
-                    for text in values.iter().filter_map(Value::as_str) {
-                        if step_reference(text).is_none() {
-                            count(text.trim());
-                        }
-                    }
-                }
-                _ => {}
             }
         }
     }
     inputs.len()
-}
-
-pub(crate) fn step_reference(part: &str) -> Option<usize> {
-    part.strip_prefix('%').and_then(|n| n.parse().ok())
-}
-
-/// Step substitution sees each whole string before layer lookup trims it
-/// or splits a text list. Keep literals that look like references after
-/// parsing in the tool parameters, where graph execution leaves them alone.
-fn literal_reference(value: &Value, many: bool) -> bool {
-    let literal = |text: &str, split| step_reference(text).is_none() && port_parts(text, split).any(|part| step_reference(part).is_some());
-    match value {
-        Value::String(text) => literal(text, many),
-        Value::Array(items) if many => items.iter().filter_map(Value::as_str).any(|text| literal(text, false)),
-        _ => false,
-    }
-}
-
-/// Whether `port` on `node`'s tool accepts file paths when the named layer is not on the map.
-fn port_accepts_files(node: &ModelNode, port: &Port) -> bool {
-    let Some(spec) = tool_of(node) else { return false };
-    if spec.id.starts_with("geolibre:") {
-        return true;
-    }
-    rustgis_analysis::TOOLS.iter().any(|t| std::ptr::eq(t, spec))
-        && spec.params.iter().any(|p| p.name == port.id && p.kind == ParamKind::VectorLayers)
-}
-
-/// Whether `name` already resolves to a project layer or table for `port`,
-/// matching tool execution precedence so project layers named like files stay wired.
-fn project_has_input(session: &Session, node: &ModelNode, port: &Port, name: &str) -> bool {
-    let name = name.trim();
-    if name.is_empty() {
-        return false;
-    }
-    let Some(spec) = tool_of(node) else { return false };
-    let builtin_vector_layers = rustgis_analysis::TOOLS.iter().any(|t| std::ptr::eq(t, spec))
-        && spec.params.iter().any(|p| p.name == port.id && p.kind == ParamKind::VectorLayers);
-    if builtin_vector_layers {
-        // Built-in VectorLayers reads absent map layers as files before table fallback.
-        session.map().layer_by_name(name).is_some()
-    } else {
-        crate::cmd::gp::project_input(session.map(), &session.project.tables, name, port.kind == PortKind::Raster).is_some()
-    }
-}
-
-/// Conversion must not probe the filesystem. Leave possible file paths with
-/// the tool, since an input node requires a layer or table.
-fn possible_file_path(name: &str) -> bool {
-    let name = name.trim();
-    name.contains(['/', '\\'])
-        || rustgis_data::raster::is_raster_name(name)
-        || rustgis_data::raster::is_gdal_raster_name(name)
-        || name.rsplit_once('.').is_some_and(|(_, ext)| rustgis_data::formats::by_extension(&ext.to_ascii_lowercase()).is_some())
-}
-
-fn has_file_input(session: Option<&Session>, node: &ModelNode, port: &Port, value: &Value) -> bool {
-    if !port_accepts_files(node, port) {
-        return false;
-    }
-    let is_file = |name: &str| {
-        step_reference(name).is_none() && possible_file_path(name) && !session.is_some_and(|s| project_has_input(s, node, port, name))
-    };
-    match value {
-        Value::String(text) => port_parts(text, port.many).any(is_file),
-        Value::Array(items) if port.many => items.iter().filter_map(Value::as_str).any(is_file),
-        _ => false,
-    }
-}
-
-/// Text lists use semicolons. Array elements are already separate names.
-/// Leave values of other shapes in the tool parameters for normal validation.
-fn step_parts<'a>(session: Option<&Session>, node: &ModelNode, port: &Port, value: &'a Value) -> Option<impl Iterator<Item = &'a str>> {
-    let many = port.many;
-    if literal_reference(value, many) || has_file_input(session, node, port, value) {
-        return None;
-    }
-    let text = value.as_str();
-    let list = value
-        .as_array()
-        .filter(|items| many && !items.is_empty() && items.iter().all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())));
-    if text.is_none() && list.is_none() {
-        return None;
-    }
-    Some(text.into_iter().flat_map(move |v| port_parts(v, many)).chain(list.into_iter().flatten().filter_map(Value::as_str).map(str::trim)))
-}
-
-/// A graph from steps run in order (`%n` for step n's output): an input node for each layer
-/// the steps read, a tool node per step, laid out. Only [`checked_steps_to_graph`] calls it, which
-/// refuses steps past the graph's limits first.
-#[cfg(test)]
-pub(crate) fn steps_to_graph(steps: &[ModelStep]) -> ModelGraph {
-    steps_to_graph_in(None, steps)
-}
-
-fn steps_to_graph_in(session: Option<&Session>, steps: &[ModelStep]) -> ModelGraph {
-    let mut g = ModelGraph::default();
-    let mut inputs: HashMap<String, String> = HashMap::new();
-    for (i, st) in steps.iter().enumerate() {
-        let id = format!("t{}", i + 1);
-        let mut params = match &st.params {
-            Value::Object(o) => o.clone(),
-            _ => serde_json::Map::new(),
-        };
-        let node = ModelNode { id: id.clone(), kind: ModelNodeKind::Tool, tool: Some(st.tool.clone()), ..Default::default() };
-        for port in input_ports(&node) {
-            let Some(value) = st.params.get(port.id) else { continue };
-            let Some(parts) = step_parts(session, &node, &port, value) else { continue };
-            for part in parts {
-                let from = match step_reference(part) {
-                    Some(n) if (1..=i).contains(&n) => format!("t{n}"),
-                    Some(_) => continue,
-                    None => {
-                        let next = format!("i{}", inputs.len() + 1);
-                        let iid = inputs.entry(part.to_ascii_lowercase()).or_insert_with(|| next.clone()).clone();
-                        if iid == next {
-                            g.nodes.push(ModelNode {
-                                id: iid.clone(),
-                                kind: ModelNodeKind::Input,
-                                layer: Some(part.to_string()),
-                                ..Default::default()
-                            });
-                        }
-                        iid
-                    }
-                };
-                g.edges.push(ModelEdge { from, from_port: OUT.into(), to: id.clone(), to_port: port.id.into() });
-            }
-            params.remove(port.id);
-        }
-        g.nodes.push(ModelNode { params: Value::Object(params), ..node });
-    }
-    // Every edge created above goes strictly forward in `g.nodes`, so node order is step order.
-    let order: Vec<usize> = (0..g.nodes.len()).collect();
-    layout_in_order(&mut g, &order);
-    g
 }
 
 /// Converts steps within the graph's supported limits, returning an error instead of truncating.
@@ -764,37 +616,27 @@ fn checked_steps_to_graph_for(session: Option<&Session>, steps: &[ModelStep]) ->
             steps.len()
         ));
     }
-    let mut inputs = HashSet::new();
-    let mut edges = 0;
-    for (index, step) in steps.iter().enumerate() {
-        if !step.params.is_null() && !step.params.is_object() {
+    let mut g = ModelGraph::default();
+    let mut input_ids = HashMap::new();
+    for (index, st) in steps.iter().enumerate() {
+        if !st.params.is_null() && !st.params.is_object() {
             return Err(format!("model step {} needs an object for its parameters", index + 1));
         }
-        let node = ModelNode { tool: Some(step.tool.clone()), kind: ModelNodeKind::Tool, ..Default::default() };
+        let id = format!("t{}", index + 1);
+        let mut wired = Vec::new();
+        let node = ModelNode { id: id.clone(), kind: ModelNodeKind::Tool, tool: Some(st.tool.clone()), ..Default::default() };
         for port in input_ports(&node) {
-            let Some(value) = step.params.get(port.id) else { continue };
-            let Some(parts) = step_parts(session, &node, &port, value) else {
-                // A port cannot be partly wired. Leaving a real reference in
-                // the parameters would turn it into a literal during graph Run.
-                if port.many
-                    && value.as_array().is_some_and(|items| items.iter().filter_map(Value::as_str).any(|s| step_reference(s).is_some()))
-                {
-                    return Err(format!(
-                        "model step {} mixes a step reference with inputs that cannot be wired. Run the original steps or use project layers with unambiguous names before conversion.",
-                        index + 1
-                    ));
-                }
-                continue;
-            };
+            let Some(value) = st.params.get(port.id) else { continue };
+            let Some(parts) = inputs::connections(session, &node, &port, value, index + 1)? else { continue };
             for part in parts {
-                match step_reference(part) {
-                    Some(n) if !(1..=index).contains(&n) => {
+                let from = match part {
+                    Input::Output(n) if !(1..=index).contains(&n) => {
                         return Err(format!(
                             "model step {} uses %{n}, which is not an earlier step. The original steps have not been changed.",
                             index + 1
                         ));
                     }
-                    Some(n) => {
+                    Input::Output(n) => {
                         let has_no_output = steps.get(n.saturating_sub(1)).is_some_and(|previous| {
                             let node = ModelNode { tool: Some(previous.tool.clone()), kind: ModelNodeKind::Tool, ..Default::default() };
                             output_ports(&node).is_empty()
@@ -805,21 +647,49 @@ fn checked_steps_to_graph_for(session: Option<&Session>, steps: &[ModelStep]) ->
                                 index + 1
                             ));
                         }
+                        format!("t{n}")
                     }
-                    None => {
-                        inputs.insert(part.to_ascii_lowercase());
+                    Input::Layer(part) => {
+                        let next = input_ids.len() + 1;
+                        input_ids
+                            .entry(part.to_ascii_lowercase())
+                            .or_insert_with(|| {
+                                let id = format!("i{next}");
+                                g.nodes.push(ModelNode {
+                                    id: id.clone(),
+                                    kind: ModelNodeKind::Input,
+                                    layer: Some(part.to_string()),
+                                    ..Default::default()
+                                });
+                                id
+                            })
+                            .clone()
                     }
-                }
-                edges += 1;
-                if steps.len() + inputs.len() > MAX_NODES || edges > MAX_EDGES {
+                };
+                if steps.len() + input_ids.len() > MAX_NODES || g.edges.len() >= MAX_EDGES {
                     return Err(format!(
                         "this model exceeds the graph limits of {MAX_NODES} nodes and {MAX_EDGES} connections. The original steps have not been changed."
                     ));
                 }
+                g.edges.push(ModelEdge { from, from_port: OUT.into(), to: id.clone(), to_port: port.id.into() });
             }
+            wired.push(port.id);
         }
+        // Copy only retained parameters, never an entire list just to discard it.
+        let params = st
+            .params
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| !wired.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        g.nodes.push(ModelNode { params: Value::Object(params), ..node });
     }
-    Ok(steps_to_graph_in(session, steps))
+    // All edges point forward, so declaration order preserves the step sequence.
+    let order: Vec<usize> = (0..g.nodes.len()).collect();
+    layout_in_order(&mut g, &order);
+    Ok(g)
 }
 
 /// The graph's tools as steps in run order, edges as layer names (from inputs) and `%n` (from
@@ -1640,18 +1510,8 @@ pub(crate) fn check_web_tool_inputs(graph: &ModelGraph) -> Result<(), String> {
             }
             ModelNodeKind::Tool => {
                 let Some(obj) = node.params.as_object() else { continue };
-                let check_val = |value: &Value, many: bool| -> Result<(), String> {
-                    match value {
-                        Value::String(name) if step_reference(name).is_some() => err(name),
-                        Value::Array(items) if many => {
-                            if let Some(name) = items.iter().filter_map(Value::as_str).find(|s| step_reference(s).is_some()) {
-                                return err(name);
-                            }
-                            Ok(())
-                        }
-                        _ => Ok(()),
-                    }
-                };
+                let check_val =
+                    |value: &Value, many: bool| -> Result<(), String> { inputs::first_reference(value, many).map_or(Ok(()), err) };
                 if let Some(spec) = tool_of(node) {
                     for p in spec.params {
                         let Some((_, many)) = port_kind(p.kind) else { continue };

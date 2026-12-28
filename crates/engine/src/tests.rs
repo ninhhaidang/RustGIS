@@ -38093,7 +38093,7 @@ fn model_graphs(s: &mut Session) {
         crate::project::ModelStep { tool: "buffer".into(), params: json!({"input": "Cities", "distance": 5}) },
         crate::project::ModelStep { tool: "dissolve".into(), params: json!({"input": "%1"}) },
     ];
-    let g = crate::model::steps_to_graph(&steps);
+    let g = crate::model::checked_steps_to_graph(&steps).unwrap();
     assert_eq!(g.nodes.len(), 3);
     assert_eq!(g.edges.len(), 2);
     assert_eq!(crate::model::graph_to_steps(&g), steps);
