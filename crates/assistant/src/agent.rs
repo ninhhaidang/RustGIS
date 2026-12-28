@@ -1033,7 +1033,7 @@ impl Agent {
             })
         {
             self.transcript.push(Entry::Note(Note::new(
-                "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant settings or your OpenRouter privacy settings.",
+                "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant's OpenRouter settings (under Advanced on the desktop) or your OpenRouter privacy settings.",
             )));
         }
         // A model that doesn't read images refuses them every time (some servers with a 500):

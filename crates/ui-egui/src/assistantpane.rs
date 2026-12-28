@@ -35,6 +35,8 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         return;
     }
     assistant::open(app, ui.ctx());
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::assistantstart::drop_held(app, ui);
     let ctx = ui.ctx().clone();
     let busy = app.assistant.busy();
     #[cfg(not(target_arch = "wasm32"))]
@@ -3985,7 +3987,11 @@ pub(crate) mod tests {
                     _ => crate::connectui::open_view(app),
                 }
                 h.run_steps(4);
-                h.state_mut().connect.detailed = page == "connect_detailed";
+                if page == "connect_detailed" {
+                    // Only a running relay has instructions to show.
+                    h.state_mut().relay = Some(rustgis_assistant::relay::Relay::start(0).unwrap());
+                    h.state_mut().connect.detailed = true;
+                }
                 h.run_steps(4);
                 assert_eq!(h.state().assistant.start.drawn, page, "{case}");
                 let app = h.state_mut();
@@ -4078,6 +4084,49 @@ pub(crate) mod tests {
                     assert_eq!(h.state().assistant.config().unwrap().missing(), None, "{case}");
                 }
             }
+        }
+    }
+
+    /// The settings say who is signed in with ChatGPT, with **Sign out** beside it; without a
+    /// sign-in there is no such row.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_settings_sign_out_of_chatgpt() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::the_settings_sign_out_of_chatgpt") {
+            return;
+        }
+        let mut h = chat(Vec::new(), "m");
+        h.get_by_label("Assistant settings").click();
+        h.run_steps(4);
+        assert_eq!(h.state().assistant.start.drawn, "settings");
+        assert!(h.query_by_label("Account").is_none() && h.query_by_label("Sign out").is_none(), "nobody is signed in");
+        for email in ["me@example.com", ""] {
+            let mut h = chat(Vec::new(), "m");
+            let app = h.state_mut();
+            let account = chatgpt::Credentials { scopes: vec![chatgpt::PLAN_SCOPE.into()], ..Default::default() };
+            let mut cfg = Config { model: "m".into(), ..Config::from_env("chatgpt") };
+            cfg.sign_in(&account);
+            cfg.key = "k".into();
+            app.assistant.agent = Some(Agent::new(cfg, &app.session));
+            app.assistant.account = Some(chatgpt::Account { email: email.into(), ..Default::default() });
+            // Its list of models stays on its way: this account is only the test's.
+            app.assistant.models_slot = Some(Slot::default());
+            h.run_steps(4);
+            h.get_by_label("Assistant settings").click();
+            h.run_steps(4);
+            h.get_by_label("Account");
+            h.get_by_label(if email.is_empty() { "signed in" } else { email });
+            h.get_by_label("Sign out").click();
+            h.run_steps(4);
+            // Its page, which says what went wrong, if anything did, and signs in again.
+            assert_eq!(h.state().assistant.start.drawn, "provider");
+            assert!(h.state().assistant.config().unwrap().key.is_empty(), "signed out");
+            h.get_by_label("Continue with ChatGPT");
+            h.get_by_label("Back to settings").click();
+            h.run_steps(4);
+            assert_eq!(h.state().assistant.start.drawn, "settings");
+            assert!(h.query_by_label("Account").is_none() && h.query_by_label("Sign out").is_none(), "signed out already");
         }
     }
 
@@ -4584,6 +4633,218 @@ pub(crate) mod tests {
         h.run_steps(4);
         let config = h.state().assistant.config().unwrap();
         assert_eq!((config.provider.as_str(), config.model.as_str()), ("custom", "mine"));
+    }
+
+    /// With no AI chosen the choices have no way back: left by the keyboard, a page puts it on the
+    /// first choice, and a click takes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn back_to_the_choices_keeps_the_keyboard_with_none_chosen() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        if !in_isolated_settings("assistantpane::tests::back_to_the_choices_keeps_the_keyboard_with_none_chosen") {
+            return;
+        }
+        for keyboard in [true, false] {
+            for (open, back) in [("Use Ollama", "Back to choices"), ("Assistant settings", "Back to choices")] {
+                let (mut h, _) = window_with_settings(&[]);
+                for control in [open, back] {
+                    if keyboard {
+                        h.get_by_label(control).focus();
+                        h.run_steps(2);
+                        h.key_press(egui::Key::Enter);
+                    } else {
+                        h.get_by_label(control).click();
+                    }
+                    h.run_steps(6);
+                }
+                assert_eq!(h.get_by_label("Connect my agent").accesskit_node().is_focused(), keyboard, "{open}");
+                assert_eq!(h.ctx.memory(|m| m.focused()).is_some(), keyboard, "{open}");
+            }
+        }
+    }
+
+    /// **Start chatting** puts the cursor in the message box; going back to the conversation with a
+    /// click takes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_conversation_opens_ready_to_type() {
+        use egui_kittest::kittest::Queryable;
+        let input = egui::Id::unique("assistant_input");
+        for (last, keyboard, typing) in [("Start chatting", false, true), ("Start chatting", true, true), ("Back", false, false)] {
+            let mut h = chat(Vec::new(), "m");
+            h.get_by_label("Assistant settings").click();
+            h.run_steps(4);
+            let last = if last == "Back" {
+                "Back to the conversation"
+            } else {
+                h.get_by_label("Change the AI").click();
+                h.run_steps(4);
+                h.get_by_label("Use Ollama").click();
+                h.run_steps(4);
+                last
+            };
+            if keyboard {
+                h.get_by_label(last).focus();
+                h.run_steps(2);
+                h.key_press(egui::Key::Enter);
+            } else {
+                h.get_by_label(last).click();
+            }
+            h.run_steps(6);
+            assert_eq!(h.ctx.memory(|m| m.has_focus(input)), typing, "{last}, by the keyboard: {keyboard}");
+            if typing {
+                h.event(egui::Event::Text("Zoom to Tokyo".into()));
+                h.run_steps(2);
+                assert_eq!(h.state().assistant.input, "Zoom to Tokyo", "{last}");
+            }
+        }
+    }
+
+    /// Holds `key` for a while, as the keyboard repeats it, and lets it go.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hold_key(h: &mut egui_kittest::Harness<'static, RustGisApp>, key: egui::Key) {
+        for _ in 0..8 {
+            h.key_down(key);
+            if key == egui::Key::Space {
+                h.event(egui::Event::Text(" ".into()));
+            }
+            h.run_steps(1);
+        }
+        h.key_up(key);
+        h.run_steps(2);
+    }
+
+    /// A key still held from **Start chatting** neither sends the message that waits in the box nor
+    /// adds to it, during a reply too; pressed again, it is the message's.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_key_held_from_start_chatting_leaves_the_message() {
+        use egui_kittest::kittest::Queryable;
+        for (key, busy) in [(egui::Key::Enter, false), (egui::Key::Enter, true), (egui::Key::Space, false)] {
+            let mut h = chat(Vec::new(), "m");
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.services.http = Some(Box::new(|_, _| {}));
+            app.assistant.agent.as_mut().unwrap().config = Config { model: "m".into(), ..Config::from_env("custom") };
+            if busy {
+                assistant::send(app, "Zoom to Tokyo".into(), &ctx);
+            }
+            app.assistant.input = "Zoom to".into();
+            let sent = app.assistant.messages().len();
+            h.run_steps(4);
+            for control in ["Assistant settings", "Change the model"] {
+                h.get_by_label(control).click();
+                h.run_steps(4);
+            }
+            h.get_by_label("Start chatting").focus();
+            h.run_steps(2);
+            hold_key(&mut h, key);
+            let case = format!("{key:?}, busy: {busy}");
+            assert!(h.ctx.memory(|m| m.has_focus(egui::Id::unique("assistant_input"))), "{case}");
+            assert_eq!(h.state().assistant.input, "Zoom to", "still being written, {case}");
+            assert_eq!((h.state().assistant.messages().len(), h.state().assistant.busy()), (sent, busy), "nothing was sent, {case}");
+            if busy {
+                // Held in the box itself, it adds lines as before.
+                hold_key(&mut h, key);
+                assert_eq!(h.state().assistant.input.matches('\n').count(), 8, "{case}");
+            } else if key == egui::Key::Enter {
+                h.key_press(key);
+                h.run_steps(2);
+                assert!(h.state().assistant.busy() && h.state().assistant.input.is_empty(), "sent, {case}");
+            }
+        }
+    }
+
+    /// Enter and Space pressed together on **Start chatting** both leave the message that waits, each
+    /// until it is pressed again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn both_keys_held_from_start_chatting_leave_the_message() {
+        use egui::{Event, Key};
+        use egui_kittest::kittest::Queryable;
+        let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        for (released, kept) in [(Key::Enter, Key::Space), (Key::Space, Key::Enter)] {
+            let mut h = chat(Vec::new(), "m");
+            let app = h.state_mut();
+            app.services.http = Some(Box::new(|_, _| {}));
+            app.assistant.agent.as_mut().unwrap().config = Config { model: "m".into(), ..Config::from_env("custom") };
+            app.assistant.input = "Zoom to".into();
+            h.run_steps(4);
+            for control in ["Assistant settings", "Change the model"] {
+                h.get_by_label(control).click();
+                h.run_steps(4);
+            }
+            h.get_by_label("Start chatting").focus();
+            h.run_steps(2);
+            // Both go down in one frame, which the harness's own key events don't.
+            h.input_mut().events.extend([press(Key::Enter), press(Key::Space), Event::Text(" ".into())]);
+            h.run_steps(2);
+            let waits = |h: &egui_kittest::Harness<'static, RustGisApp>, case: &str| {
+                assert_eq!((h.state().assistant.input.as_str(), h.state().assistant.busy()), ("Zoom to", false), "{case}, {kept:?} kept");
+            };
+            assert!(h.ctx.memory(|m| m.has_focus(egui::Id::unique("assistant_input"))));
+            hold_key(&mut h, released);
+            waits(&h, "both held");
+            // The other is held on after that, and still left out.
+            hold_key(&mut h, kept);
+            waits(&h, "one let go");
+            h.key_press(kept);
+            if kept == Key::Space {
+                h.event(Event::Text(" ".into()));
+            }
+            h.run_steps(2);
+            let (text, busy) = if kept == Key::Space { ("Zoom to ", false) } else { ("", true) };
+            assert_eq!((h.state().assistant.input.as_str(), h.state().assistant.busy()), (text, busy), "pressed again, {kept:?}");
+        }
+    }
+
+    /// A key held on a button that opens another page doesn't press the one that takes the focus there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_key_held_from_one_page_presses_nothing_on_the_next() {
+        use egui_kittest::kittest::Queryable;
+        if !in_isolated_settings("assistantpane::tests::a_key_held_from_one_page_presses_nothing_on_the_next") {
+            return;
+        }
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let (mut h, _) = window_with_settings(&[]);
+            h.get_by_label("Assistant settings").click();
+            h.run_steps(4);
+            for (control, page) in [("Back to choices", "choices"), ("Connect my agent", "connect")] {
+                h.get_by_label(control).focus();
+                h.run_steps(2);
+                hold_key(&mut h, key);
+                assert_eq!(h.state().assistant.start.drawn, page, "{control}, {key:?}");
+            }
+        }
+    }
+
+    /// A sign-out OpenAI didn't confirm is said once wherever the user is by then: also after another
+    /// sign-out, and with the extension turned off.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unconfirmed_sign_out_is_said_away_from_its_page() {
+        let failed = || Some(Err(rustgis_assistant::Error::from("synthetic")));
+        for (answers, on, times) in [
+            (vec![failed()], true, 1),
+            (vec![Some(Ok(()))], true, 0),
+            (vec![failed(), None], true, 1),
+            (vec![None, failed()], true, 1),
+            (vec![failed(), Some(Ok(()))], true, 1),
+            (vec![failed()], false, 1),
+        ] {
+            let mut h = chat(Vec::new(), "m");
+            if !on {
+                h.state_mut().run("extension.enable", serde_json::json!({"id": "assistant", "enabled": false})).unwrap();
+                h.run_steps(2);
+            }
+            let (mark, waiting) = (h.state().session.notice_mark(), answers.iter().filter(|a| a.is_none()).count());
+            let case = format!("{answers:?}, on: {on}");
+            h.state_mut().assistant.signouts = answers.into_iter().map(|a| std::sync::Arc::new(std::sync::Mutex::new(a))).collect();
+            h.run_steps(6);
+            let said = h.state().session.notices_since(mark).iter().filter(|n| n.error && n.text.contains("didn't confirm it")).count();
+            assert_eq!((said, h.state().assistant.signouts.len()), (times, waiting), "{case}");
+        }
     }
 
     /// **Connect my agent** opens on its steps, also after its detailed instructions were left.
@@ -5291,7 +5552,10 @@ pub(crate) mod tests {
                 match page {
                     "connect" | "detailed" => {
                         crate::connectui::open_view(app);
-                        app.connect.detailed = page == "detailed";
+                        if page == "detailed" {
+                            app.relay = Some(rustgis_assistant::relay::Relay::start(0).unwrap());
+                            app.connect.detailed = true;
+                        }
                     }
                     "choices" => crate::assistantstart::show_choices(app),
                     _ => {}

@@ -29,6 +29,10 @@ pub(crate) struct Start {
     pub(crate) drawn: &'static str,
     /// A page has just opened from a control that had the keyboard focus.
     focused: bool,
+    /// The first choice takes the keyboard focus.
+    focus_first: bool,
+    /// The keys that press a control and were down when another page opened, each while it is held.
+    held: Vec<egui::Key>,
 }
 
 /// What the open settings show.
@@ -307,6 +311,8 @@ pub(crate) fn may_send(app: &mut RustGisApp) -> bool {
 
 /// Whether a page takes the pane: the choices, the settings or the connect view.
 pub(crate) fn covers(app: &mut RustGisApp) -> bool {
+    // With the connection ended there is nothing to set up: its page, not an empty one.
+    app.connect.detailed &= !app.connect.view || app.relay.is_some() || app.file_bridge.is_some();
     if !desktop(app) {
         // The phone's desktop interface has the connect view, and its own settings.
         return app.connect.view;
@@ -367,6 +373,32 @@ fn way_back(app: &RustGisApp) -> Option<Way> {
     })
 }
 
+/// Another page has the keyboard: what is held down since before isn't for it.
+fn hold(app: &mut RustGisApp, ui: &Ui) {
+    app.assistant.start.held = ui.input(|i| [egui::Key::Enter, egui::Key::Space].into_iter().filter(|key| i.key_down(*key)).collect());
+}
+
+/// Drops the repeats of each key held since before its page opened, until it is released or pressed
+/// again: they would press the page's own button, or go into the message.
+pub(crate) fn drop_held(app: &mut RustGisApp, ui: &Ui) {
+    use egui::{Event, Key};
+    if app.assistant.start.held.is_empty() {
+        return;
+    }
+    let still = |i: &mut egui::InputState, held: Key| {
+        if i.events.iter().any(|e| matches!(e, Event::Key { key, pressed: true, repeat: false, .. } if *key == held)) {
+            return false;
+        }
+        i.events.retain(|e| match e {
+            Event::Key { key, pressed: true, .. } => *key != held,
+            Event::Text(text) => held != Key::Space || text != " ",
+            _ => true,
+        });
+        i.key_down(held)
+    };
+    ui.input_mut(|i| app.assistant.start.held.retain(|held| still(i, *held)));
+}
+
 /// The way back, over the page and always in view.
 pub(crate) fn bar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     // The control that opened the page may be gone with the focus, and Tab would start over at the
@@ -376,9 +408,14 @@ pub(crate) fn bar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let page = shown(app);
     if std::mem::replace(&mut app.assistant.start.drawn, page) != page {
         app.assistant.start.focused = focus;
+        hold(app, ui);
         ui.ctx().request_repaint();
     }
-    let Some(way) = way_back(app) else { return };
+    let Some(way) = way_back(app) else {
+        // Only the choices have none: their first takes the focus.
+        app.assistant.start.focus_first = lost;
+        return;
+    };
     let label = match way {
         Way::Connect => tl!("Back to Connect my agent"),
         Way::SetUp => tl!("Back to AI setup"),
@@ -569,6 +606,9 @@ fn provider_page(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if chat {
         app.assistant.unsaved = true;
         to_conversation(app);
+        // The button is gone, and what comes next is a message.
+        hold(app, ui);
+        ui.memory_mut(|m| m.request_focus(egui::Id::unique("assistant_input")));
     }
 }
 
@@ -686,6 +726,18 @@ fn settings_page(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if setting(ui, t, tl!("AI"), said, tl!("Change"), tl!("Change the AI")) {
         show_choices(app);
         return;
+    }
+    if cfg.login() && !cfg.key.is_empty() {
+        let email = app.assistant.account.as_ref().map(|a| a.email.clone()).filter(|e| !e.is_empty());
+        let who = email.unwrap_or_else(|| tl!("signed in").to_owned());
+        if setting(ui, t, tl!("Account"), &who, tl!("Sign out"), tl!("Sign out")) {
+            let (mut out, before) = (cfg.clone(), (cfg, app.assistant.remember_key));
+            assistant::sign_out(app, &mut out, ui.ctx());
+            apply_settings(app, out, before, ui.ctx());
+            // It says what went wrong, if anything did, and signs in again.
+            app.assistant.start.page = Some(Page::Provider);
+            return;
+        }
     }
     if !unchosen {
         let missing = cfg.missing().filter(|_| !assistant::key_loading(app));
@@ -825,7 +877,7 @@ fn arrow(ui: &Ui, t: &Tokens, r: egui::Rect) {
 }
 
 /// One choice: a button as wide as the pane, with a line under its name when that needs one.
-fn choice(ui: &mut Ui, t: &Tokens, name: &str, line: Option<&str>) -> bool {
+fn choice(ui: &mut Ui, t: &Tokens, name: &str, line: Option<&str>) -> egui::Response {
     let mut text = egui::text::LayoutJob::default();
     text.append(name, 0.0, egui::TextFormat::simple(semibold(13.0), t.text));
     if let Some(line) = line {
@@ -845,7 +897,7 @@ fn choice(ui: &mut Ui, t: &Tokens, name: &str, line: Option<&str>) -> bool {
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(line));
     }
     arrow(ui, t, response.rect);
-    response.clicked()
+    response
 }
 
 /// A reply is under way or waits to be sent: another AI put in use would stop it.
@@ -876,7 +928,11 @@ fn choices(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.add(egui::Label::new(RichText::new(tl!("How do you want to use AI with your map?")).font(semibold(15.0))).wrap());
     ui.add_space(10.0);
     ui.label(RichText::new(tl!("Chat in my AI app")).font(semibold(13.0)).color(t.text_dim));
-    if choice(ui, t, tl!("Connect my agent"), Some(tl!("Use Claude Code, Codex or another agent you already have on this map"))) {
+    let first = choice(ui, t, tl!("Connect my agent"), Some(tl!("Use Claude Code, Codex or another agent you already have on this map")));
+    if std::mem::take(&mut app.assistant.start.focus_first) {
+        first.request_focus();
+    }
+    if first.clicked() {
         crate::connectui::open_view(app);
     }
     ui.add_space(12.0);
@@ -887,21 +943,21 @@ fn choices(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.label(RichText::new(tl!("Wait for the Assistant to finish.")).small());
     }
     ui.add_enabled_ui(!busy, |ui| {
-        if choice(ui, t, tl!("Sign in with ChatGPT"), Some(tl!("With a plan you have"))) {
+        if choice(ui, t, tl!("Sign in with ChatGPT"), Some(tl!("With a plan you have"))).clicked() {
             open_provider(app, "chatgpt", &ctx);
         }
         if let Some(spec) = crate::agentthreads::ready_to_chat(app)
-            && choice(ui, t, spec.brand, Some(spec.label))
+            && choice(ui, t, spec.brand, Some(spec.label)).clicked()
         {
             crate::agentthreads::chat_with(app, spec);
         }
-        if choice(ui, t, tl!("Use Ollama"), None) {
+        if choice(ui, t, tl!("Use Ollama"), None).clicked() {
             open_provider(app, "ollama", &ctx);
         }
-        if choice(ui, t, tl!("Use LM Studio or another OpenAI-compatible server"), None) {
+        if choice(ui, t, tl!("Use LM Studio or another OpenAI-compatible server"), None).clicked() {
             open_provider(app, "custom", &ctx);
         }
-        if choice(ui, t, tl!("Use an API key"), None) {
+        if choice(ui, t, tl!("Use an API key"), None).clicked() {
             let id = key_provider(app);
             open_provider(app, id, &ctx);
         }

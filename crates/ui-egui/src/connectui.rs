@@ -1392,6 +1392,34 @@ mod tests {
         h
     }
 
+    /// With the connection ended there is nothing to set up: the detailed instructions give way to
+    /// the page that lets agents in, not to an empty one.
+    #[test]
+    fn detailed_instructions_close_when_the_connection_ends() {
+        use egui_kittest::kittest::Queryable;
+        for ours in [false, true] {
+            let mut app = RustGisApp::with_sample();
+            app.connect.detected = Some(Vec::new());
+            app.run("ui.mcpRelay", json!({"port": 0})).unwrap();
+            app.connect.on = Some(!ours);
+            app.run("ui.pane.assistant", json!({"connect": true})).unwrap();
+            let mut h = window(app);
+            h.get_by_label("Detailed instructions").click();
+            h.run_steps(4);
+            h.get_by_label("Copy Claude Code command");
+            let app = h.state_mut();
+            if ours {
+                // As when the chat of the agent it was started for ends.
+                app.relay.take().unwrap().stop();
+            } else {
+                app.run("ui.mcpRelay", json!({"stop": true})).unwrap();
+            }
+            h.run_steps(4);
+            h.get_by_label("Let your Agents Control RustGIS");
+            assert!(h.query_by_label("Back to Connect my agent").is_none(), "ours: {ours}");
+        }
+    }
+
     /// Under the AI menu, which has **Connect my agent**, the pane has no row of its own for it,
     /// with an agent connected or without.
     #[test]

@@ -441,9 +441,10 @@ sign-in page, where you approve RustGIS using your plan (the first time, OpenAI 
 as an app of your account; you can rename it there). Afterwards the Assistant's ChatGPT page shows the account's
 email, **Using ChatGPT plan**, and a **Weekly usage** link to
 [your ChatGPT usage settings](https://chatgpt.com/settings/usage?tab=overview), where you can see and limit
-what RustGIS uses or disconnect it. **Sign out** clears local tokens and attempts to revoke the
-remote session. If OpenAI does not confirm revocation, RustGIS says so; disconnect RustGIS in
-ChatGPT settings to ensure that remote access ends. The registration remains for signing in again.
+what RustGIS uses or disconnect it. **Sign out**, there and on the desktop in **Assistant settings**,
+clears local tokens and attempts to revoke the remote session. If OpenAI does not confirm revocation,
+RustGIS says so; disconnect RustGIS in ChatGPT settings to ensure that remote access ends. The
+registration remains for signing in again.
 The account picker (on the desktop, under **Advanced** on the ChatGPT page) retains separate
 registrations, even when their emails match. **Use another
 account** adds a registration; choose an existing one to reuse its issued client ID. **Remove

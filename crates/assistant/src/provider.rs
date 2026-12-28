@@ -883,7 +883,7 @@ impl Note {
 pub const NOTE_TEMPLATES: &[&str] = &[
     "The reply contains {count} content parts of type {kind} that aren't displayed.",
     "The reply contains {count} content parts of {types} further type(s) that aren't displayed.",
-    "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant settings or your OpenRouter privacy settings.",
+    "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant's OpenRouter settings (under Advanced on the desktop) or your OpenRouter privacy settings.",
     "The reply reached its length limit.",
     "The provider's content filter stopped the reply.",
     "The reply stopped early ({reason}).",
