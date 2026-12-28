@@ -2869,9 +2869,9 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
     let definition = wkt2.or(wkt1);
     // The vertical system of the definition read. One that can't be recorded is said, and recorded as
     // unknown, not as the one a compound code beside it has.
-    let vertical = |definition: Option<&str>, notes: &mut crate::loss::Notes| {
+    let vertical = |definition: Option<&str>, crs: Crs, notes: &mut crate::loss::Notes| {
         let mut said: crate::loss::Notes = definition.and_then(crate::raster::wkt::vertical_note).into_iter().collect();
-        let vertical = definition.and_then(|d| crate::raster::wkt::vertical_recorded(d, &mut said));
+        let vertical = definition.and_then(|d| crate::raster::wkt::vertical_recorded(d, Some(crs), &mut said));
         notes.extend(said.into_iter().map(|n| n.prefixed(what)));
         vertical
     };
@@ -2899,7 +2899,7 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
                     notes.extend(passed_over("its WKT1 definition"));
                 }
                 notes.extend(note.map(|n| n.prefixed(what)));
-                let vertical = vertical(named, notes);
+                let vertical = vertical(named, crs, notes);
                 return Some(Ok(Reproject::from_crs(crs, notes).with_vertical(vertical, notes)));
             }
             // Another body's system that can't be read: not returned here, as the definition path
@@ -2915,7 +2915,7 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
                     notes.push(note.prefixed(what));
                 }
                 // A vertical system is the definition's, whichever gives the horizontal one.
-                let vertical = vertical(named, notes);
+                let vertical = vertical(named, crs, notes);
                 return Some(Ok(Reproject::from_crs(crs, notes).with_vertical(vertical, notes)));
             }
         }
@@ -2952,7 +2952,7 @@ pub(crate) fn declared_reproject(declared: DeclaredCrs, notes: &mut crate::loss:
         let crs = match read {
             Ok((crs, said)) => {
                 let mut said = crate::loss::Notes::from(said);
-                vertical = crate::raster::wkt::vertical_recorded(definition, &mut said);
+                vertical = crate::raster::wkt::vertical_recorded(definition, Some(crs), &mut said);
                 notes.extend(said.into_iter().map(|n| n.prefixed(what)));
                 // An IAU code names another body's system, so an Earth definition read in its
                 // place is said.

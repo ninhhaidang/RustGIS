@@ -1166,6 +1166,9 @@ parameter with the same two members in `plugin.json`:
 - `"ellipsoidal"` heights are above the ellipsoid of the datum the coordinates are in: that of the
   collection's `crs`, or WGS 84 without one. Asking for another `crs` can change them by tens of
   metres, as it does the coordinates.
+- Without asking, you are given `verticalCrs` only when the collection's `crs` says something else
+  than what its heights are in, as `EPSG:7415` does of heights that aren't in NAP. Keep it when you
+  return the heights as they were.
 
 `host.addLayer` and the layers a tool returns take the same two members:
 
@@ -1181,7 +1184,8 @@ parameter with the same two members in `plugin.json`:
   `verticalCrs`, or give `"unknown"`.
 - `"ellipsoidal"` says the heights are above the ellipsoid of the datum of the `crs` you return.
   In a datum that RustGIS can't convert to WGS 84, such as CGCS2000's `EPSG:4490`, they are recorded
-  as in an unknown system, with a notice.
+  as in an unknown system, with a notice. In a 3D system on such a datum, such as `EPSG:4480`, there is
+  no notice: nothing is recorded, as the `crs` itself says that they are above its ellipsoid.
 
 Without these requests a layer's measures are left out of what a plugin is given. RustGIS versions
 before them ignore all four, so set `minRustgisVersion` to the first version with them.

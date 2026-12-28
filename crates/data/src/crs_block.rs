@@ -147,17 +147,6 @@ impl CrsBlock {
     /// it can't be recorded. A bound system is read as its source, and a system given only by its
     /// EPSG code as the registry has it.
     pub(crate) fn of_projjson(crs: &serde_json::Value) -> Option<Result<Self, String>> {
-        /// Bound systems around a system, at most: a file's text can nest them without end.
-        const DEPTH: usize = 8;
-        fn unbound(mut crs: &serde_json::Value) -> &serde_json::Value {
-            for _ in 0..DEPTH {
-                match crs.get("source_crs").filter(|_| crs.get("type").and_then(|t| t.as_str()) == Some("BoundCRS")) {
-                    Some(source) => crs = source,
-                    None => break,
-                }
-            }
-            crs
-        }
         let crs = unbound(crs);
         let Some(parts) = crs.get("components").and_then(|c| c.as_array()) else {
             if let Some(height) = own_height_axis(crs) {
@@ -258,6 +247,19 @@ impl CrsBlock {
             std::sync::Arc::make_mut(&mut self.0).unread = false;
         }
     }
+}
+
+/// The system a PROJJSON `BoundCRS` gives the source of, or `crs` itself when it isn't one.
+pub(crate) fn unbound(mut crs: &serde_json::Value) -> &serde_json::Value {
+    /// Bound systems around a system, at most: a file's text can nest them without end.
+    const DEPTH: usize = 8;
+    for _ in 0..DEPTH {
+        match crs.get("source_crs").filter(|_| crs.get("type").and_then(|t| t.as_str()) == Some("BoundCRS")) {
+            Some(source) => crs = source,
+            None => break,
+        }
+    }
+    crs
 }
 
 /// Whether a PROJJSON system that isn't a compound one has a height of its own, the third axis of a

@@ -8,7 +8,7 @@ use super::{DataError, ParquetMetaData, Physical, Reproject, Result, crs_code, c
 use crate::loss::{LossCode, Note, Notes};
 use crate::raster::Crs;
 use crate::raster::planetary::{self, Declared};
-use crate::raster::wkt::clip;
+use crate::raster::wkt::{self, clip};
 use parquet::basic::LogicalType;
 use serde_json::{Value, json};
 
@@ -422,11 +422,22 @@ impl Column {
             Said::System(crs) => crs_code(Some(crs)).map_or_else(|| is_crs84(crs), |code| Crs::from_epsg(code).is_some()),
             Said::Default | Said::Unknown | Said::Unresolved(_) => true,
         };
+        let definition = match (&vertical, &said) {
+            (Some(vertical), Said::System(system)) if vertical.is_ellipsoidal() => Some(system.clone()),
+            _ => None,
+        };
         let crs = match self.system(said)? {
             ResolvedSystem::System(crs) => crs,
             ResolvedSystem::PlanetaryFallback => Crs::LonLat,
         };
         let assumed = crs == Crs::LonLat && !given;
+        // Its `id` can name another system than it defines, and is the one read.
+        let vertical = if !assumed && definition.is_some_and(|system| !wkt::projjson_on_datum_of(&system, crs)) {
+            self.notes.push(wkt::vertical_dropped(wkt::ANOTHER_DATUM));
+            Some(crate::crs_block::CrsBlock::unknown())
+        } else {
+            vertical
+        };
         Ok(Reproject::from_crs(crs, &mut self.notes).assumed(assumed).with_vertical(vertical, &mut self.notes))
     }
 
@@ -1114,11 +1125,21 @@ mod tests {
         uncoded.as_object_mut().unwrap().remove("id");
         let mut crs84 = system(4979);
         crs84["id"] = json!({"authority": "OGC", "code": "CRS84"});
+        // ED50's definition, by the code of Monte Mario, on the same ellipsoid.
+        let mut contradicted = system(4937);
+        contradicted["datum"] = system(4230)["datum"].clone();
+        contradicted.as_object_mut().unwrap().remove("datum_ensemble");
+        let mut by_own_code = contradicted.clone();
+        contradicted["id"]["code"] = json!(4265);
+        by_own_code["id"]["code"] = json!(4230);
         let mars = json!({"type": "GeographicCRS", "name": "Mars 2000", "datum": {"ellipsoid": {"semi_major_axis": 3_396_190.0}},
             "coordinate_system": system(4979)["coordinate_system"]});
         for (crs, block, dropped) in [
             (uncoded, Some(CrsBlock::unknown()), 1),
             (mars, Some(CrsBlock::unknown()), 1),
+            (contradicted, Some(CrsBlock::unknown()), 1),
+            (by_own_code, Some(CrsBlock::ellipsoidal()), 0),
+            (system(4937), Some(CrsBlock::ellipsoidal()), 0),
             (system(4480), None, 0),
             (system(4979), Some(CrsBlock::ellipsoidal()), 0),
             (crs84, Some(CrsBlock::ellipsoidal()), 0),

@@ -61,7 +61,7 @@ impl FileCrs {
         let wkt = [catalog, wkt::to_wkt(crs)].into_iter().flatten().find_map(|horizontal| {
             let text = format!("COMPD_CS[\"{}\",{horizontal},{vertical}]", name.replace('"', "\"\""));
             let placed = wkt::read_wkt(&text).is_ok_and(|(read, _)| code == 0 || read == crs);
-            let raised = wkt::vertical_recorded(&text, &mut Default::default()).is_some_and(|read| read.same_system(block));
+            let raised = wkt::vertical_recorded(&text, Some(crs), &mut Default::default()).is_some_and(|read| read.same_system(block));
             (placed && raised).then_some(text)
         })?;
         // GeoParquet takes a system by its EPSG code only.

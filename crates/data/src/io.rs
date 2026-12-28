@@ -10811,8 +10811,8 @@ where
         }),
     };
     let vertical = prj.filter(|_| crs.is_none()).and_then(|prj| {
-        let vertical = crate::raster::wkt::vertical_recorded(prj, &mut report.messages)?;
         let own = crate::raster::wkt::read_wkt_noted(prj).ok().map(|(crs, _)| crs);
+        let vertical = crate::raster::wkt::vertical_recorded(prj, own, &mut report.messages)?;
         crate::raster::heights::recordable(Some(vertical), own, &mut report.messages)
     });
     let (mut not_numbers, mut infinite_zm) = (0usize, 0u64);

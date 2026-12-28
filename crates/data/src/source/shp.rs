@@ -1664,7 +1664,7 @@ fn shp_reproject(prj: Option<&str>, notes: &mut crate::loss::Notes) -> Result<Re
         None => crate::raster::Crs::LonLat,
         Some((p, Ok((c, said)))) => {
             let mut said = crate::loss::Notes::from(said);
-            vertical = crate::raster::wkt::vertical_recorded(p, &mut said);
+            vertical = crate::raster::wkt::vertical_recorded(p, Some(c), &mut said);
             for n in said {
                 notes.push(n.prefixed("the .prj file"));
             }
@@ -1680,7 +1680,7 @@ fn shp_reproject(prj: Option<&str>, notes: &mut crate::loss::Notes) -> Result<Re
             ));
             // Its vertical system may still be read.
             let mut said: crate::loss::Notes = crate::raster::wkt::vertical_note(p).into_iter().collect();
-            vertical = crate::raster::wkt::vertical_recorded(p, &mut said);
+            vertical = crate::raster::wkt::vertical_recorded(p, None, &mut said);
             vertical = crate::raster::heights::recordable(vertical, None, &mut said);
             for n in said {
                 notes.push(n.prefixed("the .prj file"));
