@@ -151,4 +151,41 @@ mod tests {
         assert!(file.says(&nap));
         assert!(!file.says(&navd88));
     }
+
+    /// Heights in feet, given with the code of a system in metres, aren't written in EPSG's compound
+    /// system of that code: a reader would take the feet as metres.
+    #[test]
+    fn heights_in_feet_are_not_written_in_a_system_in_metres() {
+        let nap = CrsBlock::of_epsg(5709).unwrap();
+        let mut projjson: serde_json::Value = serde_json::from_str(&nap.projjson().unwrap()).unwrap();
+        projjson["coordinate_system"]["axis"][0]["unit"] =
+            serde_json::json!({"type": "LinearUnit", "name": "foot", "conversion_factor": 0.3048});
+        let feet = CrsBlock::vertical(&projjson.to_string()).unwrap();
+        let (rd, rd_nap) = (Crs::from_epsg(28992).unwrap(), 7415);
+        let written = |block: &CrsBlock| {
+            let mut ds = Dataset::new("t", crate::GeometryType::Point, vec![]);
+            ds.crs_block = Some(block.clone());
+            let left_out = crate::vertical_left_out_of(&ds, 1, "a.gpkg", rd, crate::ZmHeld::Both);
+            (FileCrs::of(&ds, rd), left_out.and_then(|note| note.loss))
+        };
+        let (file, left_out) = written(&nap);
+        assert_eq!((file.epsg(), left_out), (rd_nap, None));
+        // Without a code it can't be written beside another system, which the export says.
+        let (file, left_out) = written(&feet);
+        assert_eq!((file.epsg(), left_out), (rd.epsg(), Some(crate::loss::LossCode::DroppedVerticalCrs)));
+        assert!(!file.says(&nap) && !file.says(&feet));
+        let axis = feet.vertical_axis().expect("feet are kept as a readable vertical system");
+        assert!((axis.to_meter - 0.3048).abs() < 1e-9);
+        // Nor are they read as in metres from a WKT that gives the code: terrio-crs rejects a
+        // vertical WKT's EPSG code when its unit disagrees and writes no PROJJSON without a
+        // matching code, so the reader records unknown and keeps the notice.
+        let coded = wkt::to_wkt(rd).unwrap();
+        let coded = format!(
+            r#"COMPD_CS["RD + NAP in feet",{coded},VERT_CS["NAP height",VERT_DATUM["Normaal Amsterdams Peil",2005],UNIT["foot",0.3048],AXIS["Gravity-related height",UP],AUTHORITY["EPSG","5709"]]]"#
+        );
+        let mut notes = wkt::vertical_note(&coded).into_iter().collect();
+        let read = wkt::vertical_recorded(&coded, Some(rd), &mut notes).unwrap();
+        assert_eq!(read, CrsBlock::unknown());
+        assert!(notes.iter().any(|note| note.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)), "{notes:?}");
+    }
 }

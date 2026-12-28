@@ -112,7 +112,8 @@ impl CrsBlock {
     }
 
     /// Heights in the vertical system `projjson` gives: a PROJJSON `VerticalCRS` terrio-crs reads,
-    /// with a readable unit. Refused, saying why, otherwise.
+    /// with a readable unit. Refused, saying why, otherwise. An EPSG code beside a unit or direction
+    /// that EPSG's system of that code hasn't is left out: heights in feet aren't in one in metres.
     pub fn vertical(projjson: &str) -> Result<Self, String> {
         if projjson.len() > MAX_PROJJSON_BYTES {
             return Err(too_long());
@@ -121,8 +122,8 @@ impl CrsBlock {
         let serde_json::Value::Object(mut map) = value else { return Err("not a PROJJSON object".into()) };
         // Of a document of its own: here it is part of a project, as it is part of a compound system.
         map.remove("$schema");
-        check(&map, projjson)?;
-        Ok(Self::of(Vertical::System(map), false))
+        let axis = check(&map, projjson)?;
+        Ok(Self::of(Vertical::System(with_its_code(map, &axis)), false))
     }
 
     /// Heights in the vertical system EPSG's `code` is, or, for a compound system (`EPSG:7415`),
@@ -200,14 +201,15 @@ impl CrsBlock {
 
     /// Whether the two give the same vertical system: both unknown, both above the ellipsoid (of one
     /// datum only when the two datasets are held in one: compare `held_in` too), one this version
-    /// can't use saved alike in both, or known by one code (`EPSG:5703`) however each file's program
-    /// wrote it out, or, when one gives no code, by one definition.
+    /// can't use saved alike in both, or known by one code (`EPSG:5703`) with the same unit and
+    /// direction however each file's program wrote it out, or, when one gives no code, by one
+    /// definition.
     pub fn same_system(&self, other: &Self) -> bool {
         let (Vertical::System(a), Vertical::System(b)) = (&self.0.vertical, &other.0.vertical) else {
             return self == other;
         };
         match (code(a), code(b)) {
-            (Some(a), Some(b)) => a == b,
+            (Some(a), Some(b)) => a == b && self.vertical_axis().zip(other.vertical_axis()).is_none_or(|(x, y)| same_axis(&x, &y)),
             // `$schema` names the version of PROJJSON it is written in, for a document of its own,
             // and a code one of them gives is of the same definition, as is one inside it.
             _ => {
@@ -293,20 +295,37 @@ fn code(map: &serde_json::Map<String, serde_json::Value>) -> Option<(String, Str
     Some((id.get("authority")?.as_str()?.to_ascii_uppercase(), code))
 }
 
+/// Whether two vertical axes share unit and direction, within PROJJSON's unit tolerance.
+fn same_axis(a: &terrio_crs::VerticalAxis, b: &terrio_crs::VerticalAxis) -> bool {
+    a.down == b.down && (a.to_meter - b.to_meter).abs() <= a.to_meter.abs().max(b.to_meter.abs()) * 1e-9
+}
+
+/// The vertical system `map` (with `own`, its vertical axis), without an EPSG code whose system is
+/// in another unit or direction than it gives.
+fn with_its_code(
+    mut map: serde_json::Map<String, serde_json::Value>,
+    own: &terrio_crs::VerticalAxis,
+) -> serde_json::Map<String, serde_json::Value> {
+    let named = code(&map).filter(|(authority, _)| authority == "EPSG").and_then(|(_, code)| code.parse().ok());
+    let theirs = named.and_then(|code| terrio_crs::SpatialRef::from_epsg(code).ok()?.vertical_axis());
+    if theirs.is_some_and(|theirs| !same_axis(&theirs, own)) {
+        map.remove("id");
+    }
+    map
+}
+
 fn too_long() -> String {
     format!("its definition is longer than {} KiB", MAX_PROJJSON_BYTES >> 10)
 }
 
-/// Whether `map` (with `text`, its JSON) is a vertical system this version can use.
-fn check(map: &serde_json::Map<String, serde_json::Value>, text: &str) -> Result<(), String> {
+/// Whether `map` (with `text`, its JSON) is a vertical system this version can use, returning its
+/// vertical axis.
+fn check(map: &serde_json::Map<String, serde_json::Value>, text: &str) -> Result<terrio_crs::VerticalAxis, String> {
     if map.get("type").and_then(serde_json::Value::as_str) != Some("VerticalCRS") {
         return Err("not a PROJJSON VerticalCRS".into());
     }
     let sr = terrio_crs::SpatialRef::from_projjson(text).map_err(|e| e.to_string())?;
-    if sr.vertical_axis().is_none() {
-        return Err("its height unit can't be read".into());
-    }
-    Ok(())
+    sr.vertical_axis().ok_or_else(|| "its height unit can't be read".into())
 }
 
 /// What a dataset records of its heights' vertical coordinate system: its PROJJSON, or that the
@@ -347,11 +366,13 @@ impl From<SavedCrsBlock> for CrsBlock {
             SavedVertical::Known(VerticalWord::Unknown) => Self::unknown(),
             SavedVertical::Known(VerticalWord::Ellipsoidal) => Self::ellipsoidal(),
             SavedVertical::System(map) => {
-                let text = serde_json::to_string(&map).ok().filter(|text| text.len() <= MAX_PROJJSON_BYTES);
-                if text.is_some_and(|text| check(&map, &text).is_ok()) {
-                    Self::of(Vertical::System(map), false)
-                } else {
-                    Self::of(Vertical::Unusable(SavedVertical::System(map)), true)
+                let axis = serde_json::to_string(&map)
+                    .ok()
+                    .filter(|text| text.len() <= MAX_PROJJSON_BYTES)
+                    .and_then(|text| check(&map, &text).ok());
+                match axis {
+                    Some(axis) => Self::of(Vertical::System(with_its_code(map, &axis)), false),
+                    None => Self::of(Vertical::Unusable(SavedVertical::System(map)), true),
                 }
             }
             word @ SavedVertical::Word(_) => Self::of(Vertical::Unusable(word), true),
@@ -540,6 +561,51 @@ mod tests {
         assert_eq!((back.name(), back.projjson(), back.vertical_axis()), (None, None, None));
         assert!(back.same_system(&block) && !back.same_system(&CrsBlock::unknown()));
         assert!(!CrsBlock::unknown().is_ellipsoidal() && !CrsBlock::of_epsg(5709).unwrap().is_ellipsoidal());
+    }
+
+    /// A file can give EPSG's code of a system in metres with a definition in feet: heights in feet
+    /// aren't in the system the code is of.
+    #[test]
+    fn a_code_beside_another_unit_is_not_that_system() {
+        let nap = CrsBlock::of_epsg(5709).unwrap();
+        let mut projjson: serde_json::Value = serde_json::from_str(&nap.projjson().unwrap()).unwrap();
+        projjson["name"] = "Dutch heights".into();
+        let renamed = CrsBlock::vertical(&projjson.to_string()).unwrap();
+        assert!(renamed.same_system(&nap) && renamed.epsg() == Some(5709));
+        let mut depths = projjson.clone();
+        depths["coordinate_system"]["axis"][0]["direction"] = "down".into();
+        projjson["coordinate_system"]["axis"][0]["unit"] =
+            serde_json::json!({"type": "LinearUnit", "name": "foot", "conversion_factor": 0.3048});
+        for other in [projjson, depths] {
+            let block = CrsBlock::vertical(&other.to_string()).unwrap();
+            assert!(!block.same_system(&nap) && !nap.same_system(&block), "{other}");
+            assert_eq!((block.epsg(), block.name()), (None, Some("Dutch heights")));
+            // Nor is one saved in a project with that code.
+            let saved: CrsBlock = serde_json::from_value(serde_json::json!({"vertical": other})).unwrap();
+            assert_eq!(saved, block);
+        }
+
+        // For an EPSG code the bundled registry doesn't know, the id stays, so `same_system` still
+        // requires unit and direction to match when comparing two definitions carrying that code.
+        assert!(CrsBlock::of_epsg(999_999).is_none());
+        let mut unreg: serde_json::Value = serde_json::from_str(&nap.projjson().unwrap()).unwrap();
+        unreg["id"] = serde_json::json!({"authority": "EPSG", "code": 999_999});
+        let unreg_m = CrsBlock::vertical(&unreg.to_string()).unwrap();
+        let mut unreg_renamed = unreg.clone();
+        unreg_renamed["name"] = "Future heights".into();
+        let unreg_renamed = CrsBlock::vertical(&unreg_renamed.to_string()).unwrap();
+        assert!(unreg_m.same_system(&unreg_renamed) && unreg_renamed.same_system(&unreg_m));
+        assert_eq!((unreg_m.epsg(), unreg_renamed.epsg()), (Some(999_999), Some(999_999)));
+        let mut unreg_depths = unreg.clone();
+        unreg_depths["coordinate_system"]["axis"][0]["direction"] = "down".into();
+        let mut unreg_feet = unreg;
+        unreg_feet["coordinate_system"]["axis"][0]["unit"] =
+            serde_json::json!({"type": "LinearUnit", "name": "foot", "conversion_factor": 0.3048});
+        for other in [unreg_feet, unreg_depths] {
+            let block = CrsBlock::vertical(&other.to_string()).unwrap();
+            assert_eq!(block.epsg(), Some(999_999));
+            assert!(!block.same_system(&unreg_m) && !unreg_m.same_system(&block), "{other}");
+        }
     }
 
     #[test]
