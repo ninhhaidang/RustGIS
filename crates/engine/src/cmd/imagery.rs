@@ -56,6 +56,8 @@ pub fn commands() -> Vec<C> {
             }
         }).null_path_in_memory()
             .read_ahead("Georeference", true, |s, p, _| georeference_ahead(s, p).map(Into::into))
+            // The Assistant and MCP ask for a warp on a thread too, as the pane does; a file it writes needs their approval first (#4735).
+            .scoped_read(crate::ScopedRead::Native)
             .params(
             r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (column and row in the file's pixels, also for a raster read reduced; two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster; on a fitted scan, with transform and no keepSource or path, the new layer is made from its file and the scan stays as it is), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF), "keepSource"?: true (a scan with no coordinates, with transform: the layer keeps its file and the fit and is warped from them again, so a second fit starts from the file and the project saves the fit, not the warped pixels; not with name or path); resampling, cellSize, name, path and keepSource with transform only; with keepSource, or a name on a fitted scan, the answer carries rmse and residuals as raster.gcpFit gives them}"#,
         ),
@@ -549,7 +551,7 @@ fn move_scan(s: &mut Session, p: &Value) -> CmdResult {
             }
             Some((_, done)) => done,
             // No read-ahead was taken: the window's own panes send a turn to the read queue, but the Assistant, MCP, a script line and
-            // the file bridge reach this on their caller's thread, as `raster.georeference` does (a scoped read is a reviewed list).
+            // the file bridge reach this on their caller's thread (a scoped read is a reviewed list, and this command isn't on it).
             None => turned_scan(&layer, bbox, turn),
         };
         Some(made.map_err(|e| format!("{name}: {e}"))?)

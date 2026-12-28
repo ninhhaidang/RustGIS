@@ -4602,6 +4602,99 @@ fn a_scoped_control_point_fit_lands_the_session_answer() {
     assert!(s.start_scoped_archive_read(scope, &call, None).unwrap().run(&cancelled).is_err());
 }
 
+/// The warp the tests below ask for: a scan on a grid in UTM, fitted by an affine through six points.
+#[cfg(not(target_arch = "wasm32"))]
+fn scoped_warp(name: &str) -> Value {
+    let map = |c: f64, r: f64| (500_000.0 + 10.0 * c + 2.0 * r, 4_000_000.0 - 10.0 * r + c);
+    json!({"layer": "scan", "transform": "affine", "pointsCrs": 32613, "crs": 32613, "points": super::points_of(map), "name": name})
+}
+
+/// #4735: a warp asked by the Assistant or MCP is made ahead on a thread and lands what the command makes in the session: the same
+/// pixels, the layer added as one Undo step; a Cancel stops it before a layer is added.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_warp_is_made_ahead_and_lands_the_layer_the_session_makes() {
+    use rustgis_analysis::control::Control;
+    let mut s = super::world();
+    super::scan_layer(&mut s, "scan");
+    let here = s.run("raster.georeference", &scoped_warp("here")).unwrap();
+    let call = Call::command("raster.georeference", scoped_warp("ahead"));
+    let (scope, _) = assistant(4736);
+    assert!(matches!(s.review(&scope, &call), Outcome::Allowed), "a warp into a new layer asks for nothing");
+    let depth = s.undo_depth();
+    let made = crate::cmd::imagery::made::count();
+    let read = s.start_scoped_archive_read(scope.clone(), &call, None).unwrap().run(&Control::new()).unwrap();
+    assert_eq!(crate::cmd::imagery::made::count() - made, 1, "the warp is made ahead, once");
+    assert!(s.map().layer_by_name("ahead").is_none(), "nothing is added before it lands");
+    let landed = crate::cmd::imagery::made::count();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(crate::cmd::imagery::made::count(), landed, "the landing took the warp made ahead");
+    assert_eq!(s.undo_depth(), depth + 1, "one Undo step");
+    let bits = |s: &Session, v: &Value| -> Vec<u32> {
+        super::out_raster(s, v).bands.iter().flat_map(|b| b.data.iter().map(|x| x.to_bits())).collect()
+    };
+    assert_eq!(bits(&s, &here), bits(&s, &there));
+    let cancelled = Control::new();
+    cancelled.cancel();
+    let call = Call::command("raster.georeference", scoped_warp("cancelled"));
+    assert!(s.start_scoped_archive_read(scope, &call, None).unwrap().run(&cancelled).is_err());
+    assert!(s.map().layer_by_name("cancelled").is_none());
+}
+
+/// #4735: a warp that writes a file waits for the user's approval before it starts, as it does when it runs in the session; once
+/// approved the file is staged on the thread and goes in place as the layer lands; the pixels changing meanwhile refuse the landing
+/// and leave the file and the folder as they were.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_warp_that_writes_a_file_is_approved_first_and_staged_ahead() {
+    use rustgis_analysis::control::Control;
+    let folder = TempFolder::new("scoped-warp");
+    let file = folder.0.join("warped.tif");
+    let mut s = super::world();
+    super::scan_layer(&mut s, "scan");
+    let mut params = scoped_warp("written");
+    params["path"] = json!(file.display().to_string());
+    let call = Call::command("raster.georeference", params.clone());
+    let (scope, _) = assistant(4737);
+    let listing = || {
+        let mut names: Vec<String> =
+            std::fs::read_dir(&folder.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    // Asked without approval it doesn't start.
+    let refused = s.start_scoped_archive_read(scope.clone(), &call, None).err().expect("a file write needs approval");
+    assert!(refused.contains("approval-required"), "{refused}");
+    // So does what reads the scan's own file: a fit that keeps the source.
+    let mut keep = params.clone();
+    keep["keepSource"] = json!(true);
+    keep["path"] = Value::Null;
+    keep.as_object_mut().unwrap().remove("name");
+    let keep = Call::command("raster.georeference", keep);
+    assert!(matches!(s.review(&scope, &keep), Outcome::NeedsApproval(_)), "keepSource reads the file");
+    let refused = s.start_scoped_archive_read(scope.clone(), &keep, None).err().expect("keepSource needs approval");
+    assert!(refused.contains("approval-required"), "{refused}");
+    // Approved, the pixels change before it lands: refused, nothing written, nothing left.
+    let read =
+        s.start_scoped_archive_read(scope.clone(), &call, Some(pending(&s, &scope, &call).allow())).unwrap().run(&Control::new()).unwrap();
+    assert!(!file.exists() && listing().iter().any(|n| n.ends_with(".tmp")), "staged beside its place: {:?}", listing());
+    let before = crate::cmd::imagery::raster(&s, &json!({"layer": "scan"}), "test fixture").unwrap();
+    let mut raised = (*before).clone();
+    raised.bands.iter_mut().for_each(|b| b.data.iter_mut().for_each(|v| *v += 1000.0));
+    let id = s.map().layer_by_name("scan").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data = Some(rustgis_data::raster::LayerPixels::new(Arc::new(raised)));
+    let said = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    assert!(said.contains("the layer changed while the warp ran"), "{said}");
+    assert!(listing().is_empty() && s.map().layer_by_name("written").is_none(), "{:?}", listing());
+    // Approved and unchanged: the file and the layer land together.
+    let read =
+        s.start_scoped_archive_read(scope.clone(), &call, Some(pending(&s, &scope, &call).allow())).unwrap().run(&Control::new()).unwrap();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(there["path"], json!(file.display().to_string()));
+    assert_eq!(listing(), ["warped.tif"]);
+    assert!(s.map().layer_by_name("written").is_some());
+}
+
 /// A declaration can opt an additional command into scoped preparation only deliberately.
 #[test]
 fn scoped_background_read_declarations_have_the_reviewed_ids() {
@@ -4638,6 +4731,7 @@ fn scoped_background_read_declarations_have_the_reviewed_ids() {
             "map.reloadTiles",
             "map.repairTiles",
             "raster.gcpFit",
+            "raster.georeference",
             "raster.imageGrid",
             "raster.scaled",
             "raster.spectral",
@@ -4678,6 +4772,12 @@ fn scoped_background_read_keeps_each_callers_routing_rules() {
         ("style.apply", json!({"layer": "Countries", "name": "Area labels"}), (true, true), (false, false)),
         ("analysis.route", json!({}), (true, true), (false, true)),
         ("raster.gcpFit", json!({"points": [[0, 0, 10.0, 45.0], [1, 0, 11.0, 45.0], [0, 1, 10.0, 44.0]]}), (true, true), (false, true)),
+        (
+            "raster.georeference",
+            json!({"layer": "Scale", "transform": "affine", "points": [[0, 0, 10.0, 45.0], [1, 0, 11.0, 45.0], [0, 1, 10.0, 44.0]]}),
+            (true, true),
+            (false, true),
+        ),
     ];
     for (id, params, native, browser) in cases {
         for (target_is_native, expected) in [(true, native), (false, browser)] {

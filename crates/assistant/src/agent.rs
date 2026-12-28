@@ -2073,6 +2073,74 @@ mod tests {
         assert!(!answers[0].1 && answers[0].0.contains("rmse"), "{:?}", answers[0]);
     }
 
+    /// A scan held in memory, to warp.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scan_session() -> Session {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        let mut s = Session::new(Project::default());
+        let (w, h) = (20u32, 16u32);
+        let z: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 * 2.0 + (i / w) as f32).collect();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: f64::from(h), pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("scan", w, h, vec![z], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let bytes = geotiff::write(&r, 0).unwrap();
+        s.map_mut().add_raster("scan", rustgis_engine::map::raster::RasterLayer::from_bytes(r, "scan.tif", bytes));
+        s
+    }
+
+    /// A warp into a new layer asks for nothing and still waits for its read, made off the window's thread (#4735); one that writes a
+    /// file is asked about first, and its file and layer land together once the read has.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_warp_waits_for_its_read_and_a_file_one_is_asked_about_first() {
+        let tool = |id: &str, name: &str, args: serde_json::Value| json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+        let points = json!([[0, 0, 10.0, 45.0], [20, 0, 10.2, 45.0], [0, 16, 10.0, 44.84], [20, 16, 10.2, 44.84], [10, 8, 10.1, 44.92]]);
+        let dir = tempfile::tempdir().unwrap();
+        for file in [false, true] {
+            let mut s = scan_session();
+            let mut a = Agent::new(test_cfg(), &s);
+            assert!(matches!(a.ask("warp the scan", &s), Step::Send(_)));
+            let mut params = json!({"layer": "scan", "transform": "affine", "points": points, "name": "warped"});
+            let out = dir.path().join("warped.tif");
+            if file {
+                params["path"] = json!(out.display().to_string());
+            }
+            let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                tool("warp","run_command",json!({"command":"raster.georeference","params":params})),
+                tool("suffix","list_layers",json!({}))
+            ]}}]});
+            let step = a.receive(
+                a.generation(),
+                Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] }),
+                &mut s,
+            );
+            if file {
+                assert_eq!(step, Step::Confirm, "a file written is asked about first");
+                assert!(!out.exists());
+                let asked = a.asking().unwrap();
+                assert_eq!(a.decide(&asked, true, false, &mut s), Some(Step::Read));
+            } else {
+                assert_eq!(step, Step::Read, "the warp is made on a thread, not where the reply is read");
+            }
+            assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Tool { .. })), "nothing is answered before the read lands");
+            assert!(s.map().layer_by_name("warped").is_none(), "no layer before it lands");
+            let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+            assert!(matches!(a.finish_read(a.generation(), read, &mut s), Step::Send(_)));
+            let answers: Vec<_> = a
+                .transcript
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Tool { result, error, .. } => Some((result, *error)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answers.len(), 2);
+            assert!(!answers[0].1, "{:?}", answers[0]);
+            assert!(s.map().layer_by_name("warped").is_some());
+            assert_eq!(out.exists(), file, "the file is written when asked, and only then");
+            let _ = std::fs::remove_file(&out);
+        }
+    }
+
     /// `raster.scaled` reads the whole raster again (#3954): the call waits for that read, made off
     /// the window's thread.
     #[cfg(not(target_arch = "wasm32"))]
