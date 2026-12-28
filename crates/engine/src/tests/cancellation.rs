@@ -931,6 +931,14 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("unsplitLine", json!({"input": "Rivers"})),
         ("bendLines", json!({"input": "Rivers"})),
         ("exportFeatures", json!({"input": "Cities", "where": "pop_max > 0"})),
+        ("pivotTable", json!({"input": "Cities", "fields": ["name"], "pivot": "featurecla", "value": "pop_max", "statistic": "SUM"})),
+        ("xyTableToPoint", json!({"input": "Cities", "x": "worldcity", "y": "megacity"})),
+        ("featureVerticesToPoints", json!({"input": "Rivers"})),
+        ("featureToPoint", json!({"input": "Countries"})),
+        ("pointsAlongLines", json!({"input": "Rivers", "distance": 500})),
+        ("near", json!({"input": "Cities", "near": "Rivers"})),
+        ("selectByAttributes", json!({"input": "Cities", "where": "pop_max > 0"})),
+        ("selectByLocation", json!({"input": "Cities", "select": "Countries"})),
         ("checkGeometry", json!({"input": "Countries"})),
         ("repairGeometry", json!({"input": "Countries"})),
         ("compareRepairs", json!({"input": "Countries"})),
@@ -1755,4 +1763,39 @@ fn duckdb_add_sql_cancelling_at_each_check_leaves_nothing_behind() {
         .unwrap();
     exercise(&sql_task, "task.run", &json!({"task": "SqlCancelTask"}), Kind::Read, &dir.0, true);
     exercise(&s, "script.run", &json!({"script": format!("layer.addSql {sql_p}")}), Kind::Read, &dir.0, true);
+}
+
+/// The tools that make a tile archive stop at each of their checks and hand over no file. (Not in
+/// the sweep above: a file tool's cancelled run is kept in the history as one that failed.)
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn tile_archive_tools_stop_when_cancelled() {
+    let mut fixture = world();
+    fixture.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    let dem = fixture.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-cancel-archives-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("out.pmtiles");
+    for (tool, input) in [("vectorToPmtiles", "Rivers"), ("rasterToPmtiles", dem.as_str())] {
+        let p = json!({"input": input, "minZoom": 6, "maxZoom": 8, "output": path.display().to_string()});
+        let count = Control::cancelled_at_look(u64::MAX);
+        Kind::Tool.run(&mut session(&fixture), tool, &p, &count).unwrap();
+        assert!(path.exists(), "{tool}: no archive");
+        std::fs::remove_file(&path).unwrap();
+        assert!(count.looked() > 3, "{tool}: looked {} times", count.looked());
+        for n in [1, count.looked() / 2, count.looked()] {
+            let mut s = session(&fixture);
+            let error = Kind::Tool.run(&mut s, tool, &p, &Control::cancelled_at_look(n)).unwrap_err();
+            assert!(error.contains("was cancelled"), "{tool}, check {n}: {error}");
+            assert!(s.file_outputs.is_empty(), "{tool}, check {n}: a file was handed over");
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0, "{tool}, check {n}: a file was left");
+        }
+    }
 }

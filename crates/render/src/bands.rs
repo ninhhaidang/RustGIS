@@ -57,7 +57,7 @@ const PER_OP_PIXELS: u64 = 256;
 const SCRATCH_GROWTH: usize = 20;
 
 /// How many kept things a band draws between looks at Cancel ([`crate::cancel`]).
-const LOOK_EVERY: usize = 256;
+pub(crate) const LOOK_EVERY: usize = 256;
 
 /// Whether a frame `width` × `height` pixels is drawn in bands: a large one, not in the browser.
 pub(crate) fn applies(width: u32, height: u32) -> bool {

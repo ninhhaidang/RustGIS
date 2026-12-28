@@ -43,7 +43,7 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
             })
             .collect::<Vec<_>>()
     } else {
-        crate::stats::group_rows(zones, &selected, &keys)
+        crate::stats::group_rows(zones, &selected, &keys)?
     };
     crate::control::begin(r.height as usize + groups.len());
     let classes = classes(r, *band)?;

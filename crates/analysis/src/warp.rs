@@ -610,6 +610,27 @@ pub fn aggregated_threads(src_w: usize, src_h: usize, dst_w: usize, dst_h: usize
     crate::parallel::threads_for_rows(dst_h, work, dst_w.saturating_add(1).saturating_mul(56))
 }
 
+/// Samples (of 4 bytes) that `mode` keeps for each pixel of a cell of `bands` bands: values and
+/// weights by band and one band's opaque ones, in lists that grow by doubling, and the table that
+/// counts them.
+pub fn mode_samples_per_pixel(bands: usize) -> usize {
+    bands.saturating_mul(4).saturating_add(2 + MODE_TABLE_SAMPLES_PER_VALUE)
+}
+
+/// Per-distinct-value sample equivalent (in 4-byte `f32` samples) for [`mode_of`]'s
+/// `HashMap<u32, usize>` frequency table during growth: `(u32, usize)` is 16 bytes plus 1 control
+/// byte per bucket, and while doubling at 7/8 load both the old and new tables exist (~3.43×
+/// buckets/entry, ~58.3 bytes/entry <= 15 `f32` samples).
+const MODE_TABLE_SAMPLES_PER_VALUE: usize = 15;
+
+/// The most threads whose scratch for `mode` — `ow` output columns of corner edges plus `cell`
+/// pixels in the largest cell — fits the budget.
+fn mode_threads(cell: usize, bands: usize, ow: usize) -> usize {
+    let edges = ow.saturating_add(1).saturating_mul(56);
+    let mode = cell.saturating_mul(mode_samples_per_pixel(bands)).saturating_mul(4);
+    crate::parallel::threads_for_scratch(usize::MAX, 1, edges.saturating_add(mode))
+}
+
 /// Source pixels inside the bounding box of one output cell's corners `quad` (matching
 /// [`Aggregate::row`]'s wrap and `first`/`past` box), expanded by `pad` pixels on each side.
 fn quad_covered_pixels(mut quad: [(f64, f64); 4], w: usize, h: usize, wrap: Option<f64>, eastward: bool, pad: f64) -> usize {
@@ -1329,8 +1350,15 @@ fn aggregated(
     let each = Aggregate { r, canvas: &canvas, nearest, mode, round, wrap, eastward: g.cell_x > 0.0 };
     // A cell's work in `MIN_ROW_WORK`'s units (some 30 ns): its corners, and the pixels it takes
     // per band (the source's pixels, shared among the cells that cover them).
-    // A thread's scratch: two edges of corners.
-    let threads = threads.unwrap_or_else(|| aggregated_threads(w, h, ow, oh, canvas.nb));
+    // A thread's scratch: two edges of corners and, for Mode, the pixels of its largest cell.
+    let threads = threads.unwrap_or_else(|| {
+        let threads = aggregated_threads(w, h, ow, oh, canvas.nb);
+        if !mode || threads <= 1 {
+            return threads;
+        }
+        let cell = mode_max_covered_pixels(r.width, r.height, r.transform, r.crs, g).unwrap_or(w.saturating_mul(h));
+        threads.min(mode_threads(cell, canvas.nb, ow))
+    });
     crate::control::begin(oh);
     crate::parallel::for_each_row(
         Rows::of(&mut bands, ow),
@@ -2621,6 +2649,17 @@ mod tests {
         let at_eight = |x: f64, y: f64| if x == 180.0 { Some((8.25, (90.0 - y) / 90.0)) } else { folded(x, y) };
         // Columns 0 to 3: (1 + 100 + 100 + 100) / 4.
         assert_eq!(one_cell(&r, 180.0, 360.0, false, &at_eight), Some(75.25));
+    }
+
+    /// Each thread of a Mode run holds its largest cell's pixels: more of them, fewer threads (#2008).
+    #[test]
+    fn mode_threads_follow_the_largest_cell() {
+        let all = rustgis_data::threads::max();
+        assert_eq!(mode_threads(4, 1, 0), all, "small cells keep every thread");
+        let cell = rustgis_data::memory::thread_scratch() / (4 * mode_samples_per_pixel(3));
+        assert_eq!(mode_threads(cell / 2 + 9, 3, 0), 2.min(all), "one beside the first");
+        assert_eq!(mode_threads(cell * 4, 3, 0), 1, "one thread always runs");
+        assert_eq!(mode_threads(usize::MAX, usize::MAX, usize::MAX), 1);
     }
 
     #[test]

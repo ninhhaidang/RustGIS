@@ -5920,6 +5920,10 @@ fn vertex_count(g: &Geometry) -> usize {
     k
 }
 
+/// The work toward Cancel ([`crate::control::Pace`]) of making a point of a vertex, its attributes
+/// copied: about a microsecond.
+const VERTEX_POINT_WORK: usize = 256;
+
 /// How many points a tool writes for `feats`, `count` of them for a feature's geometry, and, when
 /// `estimate`, the memory they take (see [`point_bytes`]), each point copying `kept` of its
 /// feature's attributes into `width`. The memory is `None` when it isn't estimated. Counting stops
@@ -6160,7 +6164,10 @@ fn feature_vertices_to_points(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, 
     // Rings whose closing point, no vertex of its own, has another height or measure than the first.
     let mut closed_apart = 0usize;
     let int = |k: usize| Value::Int(i64::try_from(k).unwrap_or(i64::MAX));
+    // Looked at between features, and within one of many vertices.
+    let (mut pace, mut cancelled) = (crate::control::Pace::default(), false);
     for f in feats() {
+        crate::control::check()?;
         if list.stopped() {
             break;
         }
@@ -6173,6 +6180,10 @@ fn feature_vertices_to_points(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, 
         let mut starts = zm.as_deref().map(|zm| VertexPlaces::of(&g, zm));
         closed_apart = closed_apart.saturating_add(starts.as_ref().map_or(0, |s| s.closed_apart));
         g.for_each_vertex(|v, c| {
+            cancelled = cancelled || pace.stop(VERTEX_POINT_WORK);
+            if cancelled {
+                return;
+            }
             let (part, index) = if multipoint { (v.index, 0) } else { (v.part, v.index) };
             let own = match zm.as_deref().zip(starts.as_mut()) {
                 None => None,
@@ -6187,6 +6198,9 @@ fn feature_vertices_to_points(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, 
             };
             let _ = list.push((c, own), f.values(), kept, [fid.clone(), int(part), int(v.ring), int(index)]);
         });
+        if cancelled {
+            return Err(crate::control::Cancelled.into());
+        }
     }
     out.features = list.finish().map_err(|e| e.message("Feature Vertices To Points", n))?;
     let written = out.features.len();
@@ -6858,7 +6872,10 @@ fn xy_table_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut out = copy_schema(ds, out_name(p, format!("{}_Points", ds.name)), GeometryType::Point);
     // Rows with numbers in both fields, and those of them that land on the globe.
     let (mut read, mut placed, mut total) = (0usize, 0usize, 0usize);
-    for r in rows(inp, p, "input", ds) {
+    for (n, r) in rows(inp, p, "input", ds).into_iter().enumerate() {
+        if n % 4096 == 0 {
+            crate::control::check()?;
+        }
         let Some(f) = ds.features.row(r) else { continue };
         total += 1;
         let xy = coordinate(ds.value(r, xi)).zip(coordinate(ds.value(r, yi)));
@@ -8098,7 +8115,7 @@ fn select_by_location_on(
 
 fn select_by_attributes(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
-    let hits = rustgis_data::query::select_with_diagnostics(s(p, "where"), ds)?;
+    let hits = rustgis_data::query::select_with_diagnostics_checked(s(p, "where"), ds)?;
     let n = hits.len();
     Ok(ToolResult {
         findings: None,
@@ -9853,7 +9870,7 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
 
     // Group index lookup when `groupField` is requested.
     let group_list: Vec<crate::stats::Group> =
-        if group_keys.is_empty() { Vec::new() } else { crate::stats::group_rows(pts, &feature_rows, &group_keys) };
+        if group_keys.is_empty() { Vec::new() } else { crate::stats::group_rows(pts, &feature_rows, &group_keys)? };
     let mut row_to_group: HashMap<usize, usize> = HashMap::new();
     if !group_list.is_empty() {
         charge(&mut held_bytes, feature_rows.len().saturating_mul(std::mem::size_of::<(usize, usize)>()))?;
@@ -11250,7 +11267,7 @@ fn summary_statistics(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
     rs.dedup();
     let mut rounded = Rounded::new(requests.len());
     rounded.count_texts(ds, &rs, &requests, as_numbers)?;
-    for group in stats::group_rows(ds, &rs, &cases) {
+    for group in stats::group_rows(ds, &rs, &cases)? {
         // A count by case fields alone has no statistic to check Cancel between groups.
         crate::control::check()?;
         let mut row = group.key;
@@ -11610,7 +11627,7 @@ fn pivot_table(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut rs = rows(inp, p, "input", ds);
     rs.sort_unstable();
     rs.dedup();
-    let columns = stats::group_rows(ds, &rs, &[pivot]);
+    let columns = stats::group_rows(ds, &rs, &[pivot])?;
     let missing: usize = columns.iter().filter(|c| c.key.first().is_none_or(no_pivot_value)).map(|c| c.rows.len()).sum();
     if missing > 0 {
         let records = if missing == 1 { "1 record".to_string() } else { format!("{missing} records") };
@@ -11623,7 +11640,7 @@ fn pivot_table(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             columns.len()
         ));
     }
-    let groups = stats::group_rows(ds, &rs, &keys);
+    let groups = stats::group_rows(ds, &rs, &keys)?;
     let width = keys.len() + columns.len();
     if groups.len().saturating_mul(width) > MAX_PIVOT_CELLS {
         return Err(format!("{} rows by {width} fields would make more than {MAX_PIVOT_CELLS} values; select fewer records", groups.len()));
@@ -11647,6 +11664,7 @@ fn pivot_table(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     }
     let mut out = Dataset::new(out_name(p, format!("{}_Pivot", ds.name)), GeometryType::None, fields);
     for group in groups {
+        crate::control::check()?;
         // The group's records by column; the sort is stable, so each cell keeps record order.
         let mut cells: Vec<(usize, usize)> = group.rows.iter().filter_map(|&r| column_of.get(&r).map(|&c| (c, r))).collect();
         cells.sort_by_key(|&(c, _)| c);
@@ -11668,8 +11686,8 @@ fn pivot_table(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
                 None => ds.value(r, value).to_value(),
                 Some(st) => {
                     let records: Vec<usize> = cell.iter().map(|&(_, r)| r).collect();
-                    let column = stats::column(ds, &records, value, false);
-                    let v = stats::compute(st, &column, separator);
+                    let column = stats::checked_column(ds, &records, value, false)?;
+                    let v = stats::checked_compute(st, &column, separator)?;
                     if stats::rounded(st, &column, &v)
                         && let Some(n) = rounded.results.get_mut(c)
                     {
@@ -11955,7 +11973,7 @@ fn tabulate_intersection_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, 
     let zone_groups = if zone_keys.is_empty() {
         zone_rows.iter().map(|&row| crate::stats::Group { key: vec![Value::Int(row as i64)], rows: vec![row] }).collect()
     } else {
-        crate::stats::group_rows(zones, &zone_rows, &zone_keys)
+        crate::stats::group_rows(zones, &zone_rows, &zone_keys)?
     };
     // For each zone, how many of its features are unsplit and polar.
     let zone_flags: Vec<(usize, usize)> = zone_groups
@@ -11980,7 +11998,7 @@ fn tabulate_intersection_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, 
             Ok(TabulateZone { key: group.key, ext, mask, merc_ext, map_area_m2: map_area })
         })
         .collect::<Result<_, crate::control::Cancelled>>()?;
-    let class_groups = crate::stats::group_rows(classes, &class_rows, &class_keys);
+    let class_groups = crate::stats::group_rows(classes, &class_rows, &class_keys)?;
     let index = ExtentIndex::with_checks(zone_list.iter().map(|z| z.ext), crate::control::check)?;
     // One item per class feature, in the order the groups and their rows come: a worker makes
     // each feature's cuts against the zones near it, and the merge below lands the cells and

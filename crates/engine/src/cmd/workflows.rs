@@ -3850,12 +3850,6 @@ impl GridMeta {
     }
 }
 
-/// Per-distinct-value sample equivalent (in 4-byte `f32` samples) for `warp::mode_of`'s
-/// `HashMap<u32, usize>` frequency table during growth: `(u32, usize)` is 16 bytes plus 1 control
-/// byte per bucket, and while doubling at 7/8 load both the old and new tables exist (~3.43×
-/// buckets/entry, ~58.3 bytes/entry <= 15 `f32` samples).
-const MODE_TABLE_SAMPLES_PER_VALUE: usize = 15;
-
 /// Estimates the scratch samples (`values` and `weights` across all bands, plus one band's `shown`
 /// list and `mode_of`'s frequency table of up to the covered cell's values) that `mode` resampling
 /// (including `average` on a palette source) keeps across worker threads while projecting `src`
@@ -3892,7 +3886,7 @@ fn mode_scratch_samples_for_workers(
     }
     // Charge 2× capacity per growable `Vec<f32>` (`values` and `weights` per band, plus `shown`)
     // alongside the frequency table's growth peak.
-    let per_pixel = src.bands.checked_mul(4)?.checked_add(2)?.checked_add(MODE_TABLE_SAMPLES_PER_VALUE)?;
+    let per_pixel = rustgis_analysis::warp::mode_samples_per_pixel(src.bands);
     let per_worker = covered_pixels.checked_mul(per_pixel)?;
     let workers = (available_for_scratch / per_worker).clamp(1, default_workers.max(1));
     let total = per_worker.checked_mul(workers)?;
