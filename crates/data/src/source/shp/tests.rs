@@ -2523,6 +2523,64 @@ fn unpicked_shapefiles_hide_no_picked_layer_past_the_limit() {
     });
 }
 
+/// A layer picked of a zip read whole leaves the other Shapefiles unparsed: one that can't be
+/// parsed is only named, a damaged one still refuses the zip, and a pick matching nothing is the
+/// same error as before.
+#[test]
+fn a_layer_picked_of_a_zip_read_whole_parses_no_other_shapefile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut pts = Dataset::new("p", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    pts.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![crate::Value::Int(1)]);
+    let shp = tmp.path().join("p.shp");
+    crate::io::write_path(&pts, &shp).unwrap();
+    let part = |ext: &str| std::fs::read(shp.with_extension(ext)).unwrap();
+    let junk = vec![0x5a_u8; 300];
+    let owned = |junk: &[u8]| -> Vec<(String, Vec<u8>)> {
+        vec![
+            ("junk.shp".into(), junk.to_vec()),
+            ("junk.dbf".into(), part("dbf")),
+            ("z.shp".into(), part("shp")),
+            ("z.shx".into(), part("shx")),
+            ("z.dbf".into(), part("dbf")),
+        ]
+    };
+    let zip = crate::zip::write(&owned(&junk)).unwrap();
+    let opts = crate::io::CsvOptions::default();
+    let picked = |zip: &[u8], want: &str| crate::io::read_zip_layers_picked("t.zip", zip, &opts, None, want);
+
+    // Unpicked, `junk.shp` would be parsed and fail.
+    let whole = crate::io::read_zip_layers_with_encoding("t.zip", &zip, &opts, None);
+    assert!(whole.as_ref().map_or(true, |reads| reads.len() != 2), "junk parsed clean?");
+
+    let mut reads = picked(&zip, "Z").unwrap();
+    let names: Vec<(String, bool)> = reads
+        .iter()
+        .map(|r| match r {
+            crate::io::ZipLayerRead::Whole(l) => (l.dataset.name.clone(), true),
+            crate::io::ZipLayerRead::Unpicked { name, .. } => (name.clone(), false),
+            crate::io::ZipLayerRead::Streamed(l) => (crate::source::FeatureSource::info(&l.source).name.clone(), true),
+        })
+        .collect();
+    assert_eq!(names, [("junk".to_string(), false), ("z".to_string(), true)], "{names:?}");
+    let said: String = reads.iter_mut().map(|r| format!("{:?}", r.messages_mut())).collect();
+    assert!(!said.contains("junk"), "{said}");
+
+    // Picking nothing: every Shapefile only named, for the caller's "no layer" error to list.
+    let nothing = picked(&zip, "nope").unwrap();
+    assert!(nothing.iter().all(|r| matches!(r, crate::io::ZipLayerRead::Unpicked { .. })) && nothing.len() == 2);
+
+    // `junk.shp`'s stored checksum wrong: refused, though it is never parsed.
+    let crc = crate::zip::crc32(&junk).to_le_bytes();
+    let mut damaged = zip.clone();
+    let at: Vec<usize> = (0..damaged.len() - 4).filter(|&i| damaged[i..i + 4] == crc).collect();
+    assert!(!at.is_empty());
+    for i in at {
+        damaged[i] ^= 0xff;
+    }
+    let refused = picked(&damaged, "z").map(|_| ()).expect_err("damaged").to_string();
+    assert!(refused.contains("checksum"), "{refused}");
+}
+
 /// A saved zip layer reopened unpacks its Shapefile's parts only: another file of the same name
 /// beside it is left alone, even a damaged one (#6016).
 #[test]

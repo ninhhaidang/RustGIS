@@ -8532,13 +8532,14 @@ fn read_zip_budget(file_name: &str, bytes: &[u8], crs: Option<Crs>, budget: &mut
         .collect())
 }
 
-/// A layer of a zip on this computer ([`read_zip_layers_file_in_place`]): read whole, or a
-/// Shapefile unpacked into a private folder to be read in place.
-#[cfg(not(target_arch = "wasm32"))]
+/// A layer of a zip: read whole, a Shapefile unpacked into a private folder to be read in place
+/// ([`read_zip_layers_file_in_place`], desktop builds), or one only named.
 pub enum ZipLayerRead {
     Whole(Box<LayerRead>),
+    #[cfg(not(target_arch = "wasm32"))]
     Streamed(Box<ZipStreamedLayer>),
-    /// A Shapefile that isn't the layer picked ([`ZipStreamOptions::pick`]): its members checked,
+    /// A Shapefile that isn't the layer picked ([`ZipStreamOptions::pick`],
+    /// [`read_zip_layers_picked`]): its members checked,
     /// never unpacked or read. Its name, and what the zip says of itself when this is its first
     /// layer.
     Unpicked {
@@ -8590,11 +8591,6 @@ impl ZipStreamOptions<'_> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-enum ZipLayerRead {
-    Whole(Box<LayerRead>),
-}
-
 impl ZipLayerRead {
     fn whole(layer: LayerRead) -> Self {
         Self::Whole(Box::new(layer))
@@ -8604,7 +8600,8 @@ impl ZipLayerRead {
         match self {
             Self::Whole(layer) => Some(*layer),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Streamed(_) | Self::Unpicked { .. } => None,
+            Self::Streamed(_) => None,
+            Self::Unpicked { .. } => None,
         }
     }
 
@@ -8612,16 +8609,18 @@ impl ZipLayerRead {
         match self {
             Self::Whole(layer) => layer.dataset.dbf_encoding.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Streamed(_) | Self::Unpicked { .. } => true,
+            Self::Streamed(_) => true,
+            Self::Unpicked { .. } => true,
         }
     }
 
-    fn messages_mut(&mut self) -> &mut crate::loss::Notes {
+    /// What it says: the layer's notes, or what the zip says of itself on an unpacked or unpicked
+    /// first layer.
+    pub fn messages_mut(&mut self) -> &mut crate::loss::Notes {
         match self {
             Self::Whole(layer) => &mut layer.report.messages,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streamed(streamed) => &mut streamed.extra_notes,
-            #[cfg(not(target_arch = "wasm32"))]
             Self::Unpicked { notes, .. } => notes,
         }
     }
@@ -8658,6 +8657,23 @@ fn read_zip_layers_budget(
         return Err(DataError::Format(file_too_large(file_name, bytes.len() as u64, max)));
     }
     read_zip_source(file_name, bytes, opts, budget, encoding, &mut ZipRows::reserve())
+}
+
+/// [`read_zip_layers_with_encoding`] with the layer `pick` wanted ([`picks_layer`]): a Shapefile
+/// that isn't it is never read, only named ([`ZipLayerRead::Unpicked`]), its members checked.
+pub fn read_zip_layers_picked(
+    file_name: &str,
+    bytes: &[u8],
+    opts: &CsvOptions,
+    encoding: Option<&str>,
+    pick: &str,
+) -> Result<Vec<ZipLayerRead>> {
+    let max = max_bytes();
+    if bytes.len() as u64 > max {
+        return Err(DataError::Format(file_too_large(file_name, bytes.len() as u64, max)));
+    }
+    let shapefiles = ZipShapefiles { in_place: None, pick: Some(pick) };
+    read_zip_source_with(file_name, bytes, opts, &mut csv_memory_budget(), encoding, &mut ZipRows::reserve(), shapefiles)
 }
 
 /// [`read_zip_layers_with_encoding`] of the zip `file` on this computer, read from the file a member
@@ -8723,7 +8739,8 @@ fn read_zip_in_place(
     let zip_stamp = crate::source::shp::Stamp::of_metadata(&start);
     let (_, zip_fingerprints) = crate::provenance::snapshot(|| crate::provenance::opened(zip_path, file));
     let in_place = ZipInPlace { zip_path, zip_stamp: zip_stamp.clone(), zip_fingerprints, stream_opts, reopening, only };
-    let reads = read_zip_source_with(&file_name, file, opts, &mut csv_memory_budget(), encoding, &mut ZipRows::reserve(), Some(&in_place))?;
+    let shapefiles = ZipShapefiles { in_place: Some(&in_place), pick: in_place.stream_opts.pick };
+    let reads = read_zip_source_with(&file_name, file, opts, &mut csv_memory_budget(), encoding, &mut ZipRows::reserve(), shapefiles)?;
     // Dropped (their unpacked copies with them) when the archive changed meanwhile.
     if stamp() != before || crate::source::shp::Stamp::of(zip_path) != zip_stamp {
         return Err(DataError::Format(format!(
@@ -8795,7 +8812,7 @@ fn read_zip_source<S: crate::zip::Source + ?Sized>(
     encoding: Option<&str>,
     rows: &mut ZipRows,
 ) -> Result<Vec<LayerRead>> {
-    Ok(read_zip_source_with(file_name, archive, opts, budget, encoding, rows, None)?
+    Ok(read_zip_source_with(file_name, archive, opts, budget, encoding, rows, ZipShapefiles::default())?
         .into_iter()
         .filter_map(ZipLayerRead::into_whole)
         .collect())
@@ -8819,9 +8836,17 @@ fn zip_budget() -> usize {
     }
 }
 
+/// How [`read_zip_source_with`] reads a zip's Shapefiles: unpacked to be read in place (desktop
+/// builds), and only the one layer picked ([`picks_layer`]), the others named.
+#[derive(Clone, Copy, Default)]
+struct ZipShapefiles<'a, 'b> {
+    in_place: Option<&'a ZipInPlace<'b>>,
+    pick: Option<&'a str>,
+}
+
 /// The layers of the zip `archive` ([`read_zip_layers_budget`]). A Shapefile's `.shp` and `.dbf`
 /// are read as they inflate ([`read_zip_shapefile`]), never whole, and its rows are held to
-/// `rows`, with what it holds to read them. When `in_place` is supplied on desktop builds,
+/// `rows`, with what it holds to read them. When `shapefiles` reads in place on desktop builds,
 /// qualifying Shapefiles are unpacked once into a private cache workspace and opened through
 /// [`crate::source::shp::ShpSource`]. The other members are inflated whole. What every member
 /// expands to stays within [`crate::zip::MAX_TOTAL`] together, as when they were all inflated
@@ -8833,8 +8858,9 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     budget: &mut usize,
     encoding: Option<&str>,
     rows: &mut ZipRows,
-    in_place: Option<&ZipInPlace<'_>>,
+    shapefiles: ZipShapefiles<'_, '_>,
 ) -> Result<Vec<ZipLayerRead>> {
+    let ZipShapefiles { in_place, pick } = shapefiles;
     #[cfg(target_arch = "wasm32")]
     let _ = in_place;
     let crs = opts.crs;
@@ -8991,10 +9017,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
     let mut out = Vec::new();
     // The layers that count toward [`MAX_ZIP_LAYERS`]: a Shapefile another layer is picked over is
     // only named, so it hides no picked layer behind it.
-    #[cfg(not(target_arch = "wasm32"))]
     let held = |out: &[ZipLayerRead]| out.iter().filter(|r| !matches!(r, ZipLayerRead::Unpicked { .. })).count();
-    #[cfg(target_arch = "wasm32")]
-    let held = |out: &[ZipLayerRead]| out.len();
     // Members that couldn't be read are skipped, and said in the first layer's report.
     let mut skipped: Vec<String> = left_inside.into_inner();
     // Shapefiles picked to be read in place but read from the archive, each with why.
@@ -9067,10 +9090,7 @@ fn read_zip_source_with<S: crate::zip::Source + ?Sized>(
         // One that isn't the layer picked is never unpacked or read, only named, for the error a
         // pick that matches none gives. Its members are checked after the layers are read, so they
         // take none of the archive's allowance from the layer picked.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(ctx) = in_place
-            && ctx.stream_opts.pick.is_some_and(|want| !picks_layer(&name, want))
-        {
+        if pick.is_some_and(|want| !picks_layer(&name, want)) {
             deferred_checks.extend([Some(shp), Some(dbf), shx, prj_entry, cpg_entry].into_iter().flatten());
             out.push(ZipLayerRead::Unpicked { name, notes: crate::loss::Notes::new() });
             continue;
