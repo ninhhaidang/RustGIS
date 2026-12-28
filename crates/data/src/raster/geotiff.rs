@@ -3534,7 +3534,7 @@ fn put_cells<T: Sync, const N: usize>(
 /// prepare the strips in parallel: interleaving every band of a strip is one step, which for a
 /// row wider than 1,048,576 pixels (a strip holds at least one row) runs that row with no look.
 fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write + std::io::Seek)) -> Result<()> {
-    use super::cogwrite::{Sample, Strips, compressed_as_classes, geo_entries};
+    use super::cogwrite::{Sample, Strips, color_map, compressed_as_classes, geo_entries};
     // A scan's place is only where it was laid on the view: not coordinates to write into a file.
     r.require_coordinates().map_err(missing_georeferencing)?;
     let gt = r.transform;
@@ -3565,15 +3565,28 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
     let nodata_tag = || if nan_tag.get() { Some("nan".to_string()) } else { r.nodata.map(|d| d.to_string()) };
     let image = |written: &[usize], sample: Sample, extra: Vec<u16>| -> Result<Strips> {
         let colour = if rgb { 3 } else { 1 };
+        // The first band's bytes are the colour table's indexes ([`keeps_color_table`]).
+        let palette = match &r.color {
+            ColorHint::Palette(colors) if written == [0] && sample == Sample::UInt8 => Some(colors),
+            _ => None,
+        };
+        let mut tags = geo_entries(r, &geo, written, nodata_tag());
+        tags.extend(palette.map(|colors| color_map(colors)));
         Ok(Strips {
             w,
             h,
             spp: u16::try_from(colour + extra.len()).map_err(|_| err("a TIFF holds at most 65,535 bands"))?,
             sample,
-            photometric: if rgb { 2 } else { u16::from(!r.white_is_zero) },
+            photometric: if rgb {
+                2
+            } else if palette.is_some() {
+                3
+            } else {
+                u16::from(!r.white_is_zero)
+            },
             extra,
             classes: matches!(written, [b] if r.bands.get(*b).is_some_and(|b| compressed_as_classes(r, b, w as usize, sample == Sample::UInt8, r.nodata))),
-            tags: geo_entries(r, &geo, written, nodata_tag()),
+            tags,
         })
     };
     // The fourth sample of a colour file says what it is: alpha, or data (as RGB and near-infrared).
@@ -3679,20 +3692,7 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         }
     } else {
         let b = r.bands.get(band).ok_or_else(|| err(format!("the raster has no band {}", band + 1)))?;
-        // An 8-bit band is written as bytes when every value is a whole byte and an empty cell is
-        // only where no-data can mark it (as the multiband samples above); otherwise as floats.
-        // A whole number from 0 to 255 is the one value a byte holds that converts back to itself.
-        let byte = |v: &f32| if r.is_valid(*v) { f32::from(*v as u8) == *v } else { r.nodata.is_some() };
-        let all_bytes = || {
-            if r.nodata.is_none() {
-                super::on_runs(&b.data, super::threads_for(b.data.len()), |_, run| run.iter().all(|&v| f32::from(v as u8) == v))
-                    .iter()
-                    .all(|&fits| fits)
-            } else {
-                super::on_runs(&b.data, super::threads_for(b.data.len()), |_, run| run.iter().all(byte)).iter().all(|&fits| fits)
-            }
-        };
-        if r.data_type == "UInt8" && fits_bytes(r, band) && all_bytes() {
+        if band_in_bytes(r, band) {
             crate::progress::check()?;
             if let Some(nd) = r.nodata {
                 let nodata = nd as u8;
@@ -3706,6 +3706,27 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         }
     }
     Ok(())
+}
+
+/// Whether [`encode`] writes `r`'s one band `band` as bytes: an 8-bit band whose every value is a
+/// whole byte, an empty cell only where no-data can mark it (as its multiband samples); otherwise
+/// it is written as floats. One look over the band, on several threads.
+fn band_in_bytes(r: &Raster, band: usize) -> bool {
+    let Some(b) = r.bands.get(band).filter(|_| r.data_type == "UInt8" && fits_bytes(r, band)) else { return false };
+    // A whole number from 0 to 255 is the one value a byte holds that converts back to itself.
+    let byte = |v: &f32| if r.is_valid(*v) { f32::from(*v as u8) == *v } else { r.nodata.is_some() };
+    let threads = super::threads_for(b.data.len());
+    if r.nodata.is_none() {
+        super::on_runs(&b.data, threads, |_, run| run.iter().all(|&v| f32::from(v as u8) == v)).iter().all(|&fits| fits)
+    } else {
+        super::on_runs(&b.data, threads, |_, run| run.iter().all(byte)).iter().all(|&fits| fits)
+    }
+}
+
+/// Whether [`write`] (or with `every`, [`write_all`]) keeps `r`'s colour table: written with the
+/// first band alone, as bytes, which are its indexes. True of a raster without one.
+pub fn keeps_color_table(r: &Raster, band: usize, every: bool) -> bool {
+    !matches!(r.color, ColorHint::Palette(_)) || (band == 0 && !(every && r.bands.len() > 1) && band_in_bytes(r, 0))
 }
 
 /// Whether [`encode`] keeps `r`'s colour bands (with `band` asked for) as floats for holes nothing
@@ -3781,9 +3802,11 @@ fn encode_as(
 ) -> Result<super::ExportSummary> {
     use super::cogwrite::{Strips, compressed_as_classes, geo_entries, plan_export, rescale_alpha};
     r.require_coordinates().map_err(missing_georeferencing)?;
-    // This writer has no colour table to write: a palette's colours would be lost without a word.
+    // This writer writes no colour table: a palette's colours would be lost without a word.
     if matches!(r.color, ColorHint::Palette(_)) {
-        return Err(err("a palette raster keeps its colour table only in a cloud-optimised GeoTIFF (add cog), as UInt8"));
+        return Err(err(
+            "a palette raster given dataType or noData keeps its colour table only in a cloud-optimised GeoTIFF (add cog), as UInt8",
+        ));
     }
     let gt = r.transform;
     if gt.pixel_height > 0.0 || gt.pixel_width < 0.0 {
@@ -6034,6 +6057,32 @@ mod tests {
         let mut r = near_end.reader();
         assert!(std::io::Seek::seek(&mut r, std::io::SeekFrom::End(0)).is_ok());
         let _ = super::super::read_bytes("x.tif", &container(u64::MAX, u64::MAX - 8, b"II*\0"));
+    }
+
+    /// A plain GeoTIFF keeps the colour table of a palette's indexes, by either writer; one whose
+    /// cells need floats, or that holds further bands, can't, and says so (#2008).
+    #[test]
+    fn a_written_palette_keeps_its_colour_table() {
+        let colors: Vec<[u8; 4]> = (0..256u32).map(|i| [i as u8, 255 - i as u8, 7, 255]).collect();
+        let gt = GeoTransform { origin_x: 10.0, origin_y: 45.0, pixel_width: 0.1, pixel_height: -0.1 };
+        let raster = |bands: Vec<Vec<f32>>, nodata| {
+            Raster::new("classes", 2, 2, bands, gt, Crs::LonLat, nodata, ColorHint::Palette(colors.clone()), "UInt8").unwrap()
+        };
+        for r in [raster(vec![vec![0.0, 1.0, 2.0, 255.0]], None), raster(vec![vec![0.0, f32::NAN, 2.0, 3.0]], Some(255.0))] {
+            assert!(keeps_color_table(&r, 0, false) && keeps_color_table(&r, 0, true));
+            for bytes in [write(&r, 0).unwrap(), write_all(&r).unwrap()] {
+                let back = read(std::io::Cursor::new(&bytes), "back").unwrap();
+                assert!(matches!(&back.color, ColorHint::Palette(t) if *t == colors), "{:?}", back.color);
+                assert_eq!((back.data_type.as_str(), back.value(0, 0, 1)), ("UInt8", Some(2.0)));
+            }
+        }
+        let hole = raster(vec![vec![0.0, f32::NAN, 2.0, 3.0]], None);
+        let two = raster(vec![vec![0.0; 4], vec![1.0; 4]], None);
+        assert!(!keeps_color_table(&hole, 0, false) && !keeps_color_table(&two, 0, true) && !keeps_color_table(&two, 1, false));
+        assert!(keeps_color_table(&two, 0, false));
+        for bytes in [write(&hole, 0).unwrap(), write_all(&two).unwrap()] {
+            assert!(!matches!(read(std::io::Cursor::new(&bytes), "back").unwrap().color, ColorHint::Palette(_)));
+        }
     }
 
     #[test]

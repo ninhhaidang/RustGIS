@@ -4627,14 +4627,16 @@ fn edit_pixels(s: &mut Session, p: &Value) -> CmdResult {
             r.width, r.height
         ));
     }
-    let ring: Vec<Coord> = p
-        .get("polygon")
-        .and_then(Value::as_array)
-        .ok_or("polygon is required")?
-        .iter()
-        .take(10_000)
-        .map(point)
-        .collect::<Result<_, _>>()?;
+    /// Most points the polygon has: each pixel under its box is tested against every one.
+    const MOST: usize = 10_000;
+    let polygon = p.get("polygon").and_then(Value::as_array).ok_or("polygon is required")?;
+    if polygon.len() > MOST {
+        return Err(format!(
+            "the polygon has {} points and pixel editing takes at most {MOST}: simplify it, or edit it in parts",
+            polygon.len()
+        ));
+    }
+    let ring: Vec<Coord> = polygon.iter().map(point).collect::<Result<_, _>>()?;
     if ring.len() < 3 {
         return Err("the polygon needs at least three points".into());
     }

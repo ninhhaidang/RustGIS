@@ -1327,9 +1327,7 @@ fn entries(r: &Raster, plan: &Plan, lv: &Level, first: bool, geo: &GeoKeys, big:
     e.push(shorts(284, &[1]));
     e.push(shorts(317, &[predictor(plan)]));
     if let Some(colors) = &plan.palette {
-        // Reds, then greens, then blues, 256 of each, as 16-bit intensities.
-        let map: Vec<u16> = (0..3).flat_map(|c| (0..256).map(move |i| colors.get(i).map_or(0, |rgba| u16::from(rgba[c]) * 257))).collect();
-        e.push(shorts(320, &map));
+        e.push(color_map(colors));
     }
     e.push(long(322, TILE));
     e.push(long(323, TILE));
@@ -1615,13 +1613,21 @@ pub(super) struct Strips {
     /// Samples to a pixel, interleaved.
     pub spp: u16,
     pub sample: Sample,
-    /// PhotometricInterpretation: 1 for grey (0 when 0 is white), 2 for RGB.
+    /// PhotometricInterpretation: 1 for grey (0 when 0 is white), 2 for RGB, 3 for a palette, whose
+    /// colours are among the `tags` ([`color_map`]).
     pub photometric: u16,
     /// The ExtraSamples values of the samples past the grey or colour ones (none to leave it out).
     pub extra: Vec<u16>,
     /// Classes: no predictor, and the default Deflate effort (see the module's notes).
     pub classes: bool,
     pub tags: Vec<Entry>,
+}
+
+/// The ColorMap of a palette image of bytes: reds, then greens, then blues, 256 of each, as 16-bit
+/// intensities.
+pub(super) fn color_map(colors: &[[u8; 4]]) -> Entry {
+    let map: Vec<u16> = (0..3).flat_map(|c| (0..256).map(move |i| colors.get(i).map_or(0, |rgba| u16::from(rgba[c]) * 257))).collect();
+    shorts(320, &map)
 }
 
 /// Uncompressed bytes a strip holds at most, as whole rows (one row when a row is longer): enough

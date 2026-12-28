@@ -484,10 +484,7 @@ impl GpkgSource {
             zm_dropped: false,
             crs_block: reproject.vertical(),
         };
-        info.note_columns(
-            &left_out,
-            ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
-        );
+        info.note_columns(&left_out, super::NO_FIELD_FOR);
         let file = Some((path.to_path_buf(), id));
         let mut src = GpkgSource {
             info,

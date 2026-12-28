@@ -59,9 +59,6 @@ const PEEK_BYTES: usize = 1 << 20;
 /// The most paths [`ParquetSource::with_columns`] takes; it says the ones past them left out.
 pub const MAX_COLUMNS: usize = 64;
 
-/// What the notice of top-level columns not read as fields says of one, then of several.
-const LEFT_OUT: [&str; 2] = ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"];
-
 /// The least [`max_decoded_bytes`] allows, and its limit in the browser.
 const DECODED_FLOOR: usize = if cfg!(target_arch = "wasm32") { 128 << 20 } else { 512 << 20 };
 /// The most [`max_decoded_bytes`] allows, however much the computer has.
@@ -310,7 +307,7 @@ impl ParquetSource {
         let md = reader.metadata();
         let schema = md.file_metadata().schema_descr();
         let said = rounded_decimals_note(md, &self.info.fields, &self.field_cols);
-        let left_said = super::columns_note(&self.left_out, LEFT_OUT);
+        let left_said = super::columns_note(&self.left_out, super::NO_FIELD_FOR);
         let (mut missing, mut refused) = (Vec::new(), Vec::new());
         // A path asked for twice is read, or said, once.
         let mut seen = std::collections::HashSet::new();
@@ -376,7 +373,7 @@ impl ParquetSource {
                 .push(crate::loss::Note::plain(format!("{n} column{s} asked for {are} in the file: {}{more}", named.join(", "))));
         }
         // A list, map or struct read whole is no longer left out.
-        let left_now = super::columns_note(&self.left_out, LEFT_OUT);
+        let left_now = super::columns_note(&self.left_out, super::NO_FIELD_FOR);
         if left_now != left_said {
             self.info.notes.retain(|n| Some(n) != left_said.as_ref());
             self.info.notes.extend(left_now);
@@ -722,7 +719,7 @@ impl ParquetSource {
             zm_dropped: false,
             crs_block: reproject.vertical(),
         };
-        info.note_columns(&left_out, LEFT_OUT);
+        info.note_columns(&left_out, super::NO_FIELD_FOR);
         if let Some(note) = rounded_decimals_note(md, &info.fields, &field_cols) {
             info.notes.push(note);
         }

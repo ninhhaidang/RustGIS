@@ -2774,3 +2774,106 @@ fn unpacked_copies_an_ended_process_left_are_removed_and_live_ones_kept() {
         assert_eq!(unpacked(&idx), 0);
     });
 }
+
+/// Visual FoxPro's binary columns have the same values read in place and whole: a double, a
+/// currency (ten-thousandths) and a date-time, blank ones empty. A column read in place without its
+/// values is said (#2008).
+#[test]
+fn binary_columns_are_read_alike_or_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("fox.shp");
+    let mut ds = Dataset::new("fox", GeometryType::Point, vec![]);
+    for x in [10.0, 11.0, 12.0] {
+        ds.push(Some(Geometry::Point(Coord::new(x, 20.0))), vec![]);
+    }
+    write_shapefile(&ds, &path);
+    let table = |columns: &[(&str, u8)], rows: &[Vec<[u8; 8]>]| {
+        let (header, row) = (32 + 32 * columns.len() + 1, 1 + 8 * columns.len());
+        let mut dbf = vec![0u8; 32];
+        dbf[..4].copy_from_slice(&[0x03, 126, 1, 1]);
+        dbf[4..8].copy_from_slice(&(rows.len() as u32).to_le_bytes());
+        dbf[8..10].copy_from_slice(&(header as u16).to_le_bytes());
+        dbf[10..12].copy_from_slice(&(row as u16).to_le_bytes());
+        for (name, ty) in columns {
+            let mut d = [0u8; 32];
+            d[..name.len()].copy_from_slice(name.as_bytes());
+            (d[11], d[16]) = (*ty, 8);
+            dbf.extend(d);
+        }
+        dbf.push(0x0D);
+        for values in rows {
+            dbf.push(b' ');
+            dbf.extend(values.concat());
+        }
+        std::fs::write(path.with_extension("dbf"), dbf).unwrap();
+    };
+    let at = |day: i32, ms: i32| -> [u8; 8] { [day.to_le_bytes(), ms.to_le_bytes()].concat().try_into().unwrap() };
+    let columns = [("HEIGHT", b'B'), ("PRICE", b'Y'), ("SEEN", b'T')];
+    // 2026-03-05 is Julian day 2461105.
+    let rows = [
+        vec![2.5f64.to_le_bytes(), 1_234_567i64.to_le_bytes(), at(2_461_105, 52_200_500)],
+        vec![0f64.to_le_bytes(), (-1i64).to_le_bytes(), [0; 8]],
+        vec![(-1f64).to_le_bytes(), [b' '; 8], [b' '; 8]],
+    ];
+    table(&columns, &rows);
+    let when = Value::parse("2026-03-05T14:30:00.5", FieldType::DateTime);
+    assert!(matches!(when, Value::DateTime(_)));
+    let expected = [
+        vec![Value::Float(2.5), Value::Float(123.4567), when],
+        vec![Value::Float(0.0), Value::Float(-0.0001), Value::Null],
+        vec![Value::Float(-1.0), Value::Null, Value::Null],
+    ];
+    let source = ShpSource::open_path(&path, "fox").unwrap();
+    let (whole, report) = crate::io::read_path(&path).unwrap();
+    let in_place = source.read(&Request::all()).unwrap().features;
+    let types = |fields: &[Field]| fields.iter().map(|f| f.ty).collect::<Vec<_>>();
+    assert_eq!(types(&source.info().fields), [FieldType::Double, FieldType::Double, FieldType::DateTime]);
+    assert_eq!(types(&whole.fields), types(&source.info().fields));
+    for (k, row) in expected.iter().enumerate() {
+        assert_eq!(&in_place[k].attrs, row, "in place, row {k}");
+        assert_eq!(&whole.features[k].attrs, row, "whole, row {k}");
+    }
+    let dropped = |notes: &[crate::loss::Note]| {
+        notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedColumn)).map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    assert!(dropped(&source.info().notes).is_empty() && dropped(&report.messages).is_empty());
+
+    // Both readers leave a memo or picture empty and say so, and still read the rest.
+    let memo = [*b"       1", *b"        "];
+    let price = 15_000i64.to_le_bytes();
+    table(
+        &[("NOTE", b'M'), ("PHOTO", b'G'), ("PRICE", b'Y')],
+        &[vec![memo[0], [1; 8], price], vec![memo[1], [1; 8], price], vec![memo[0], [1; 8], price]],
+    );
+    let source = ShpSource::open_path(&path, "fox").unwrap();
+    let (whole, report) = crate::io::read_path(&path).unwrap();
+    let in_place = source.read(&Request::all()).unwrap().features;
+    assert_eq!((in_place.len(), whole.features.len()), (3, 3));
+    let row = vec![Value::Null, Value::Null, Value::Float(1.5)];
+    for k in 0..3 {
+        assert_eq!((&in_place[k].attrs, &whole.features[k].attrs), (&row, &row), "row {k}");
+        assert!(whole.features[k].geometry.is_some());
+    }
+    for said in [dropped(&source.info().notes), dropped(&report.messages)] {
+        assert!(
+            matches!(said.as_slice(), [one] if one.contains("2 columns aren't read") && one.contains("NOTE (memo), PHOTO (binary)")),
+            "{said:?}"
+        );
+    }
+
+    // Both readers turn a non-finite Visual FoxPro double into Null and report it.
+    table(&[("HEIGHT", b'B')], &[vec![1.5f64.to_le_bytes()], vec![f64::NAN.to_le_bytes()], vec![f64::INFINITY.to_le_bytes()]]);
+    let source = ShpSource::open_path(&path, "fox").unwrap();
+    let (whole, report) = crate::io::read_path(&path).unwrap();
+    let batch = source.read(&Request::all()).unwrap();
+    let expected = [vec![Value::Float(1.5)], vec![Value::Null], vec![Value::Null]];
+    for (k, row) in expected.iter().enumerate() {
+        assert_eq!((&batch.features[k].attrs, &whole.features[k].attrs), (row, row), "non-finite row {k}");
+    }
+    let nonfinite = |notes: &[crate::loss::Note]| {
+        notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedValue)).map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    for said in [nonfinite(&batch.notes), nonfinite(&report.messages)] {
+        assert!(matches!(said.as_slice(), [one] if one.contains("2 numbers aren't finite") && one.contains("HEIGHT")), "{said:?}");
+    }
+}

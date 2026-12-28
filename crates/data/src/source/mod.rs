@@ -213,6 +213,10 @@ impl SourceInfo {
     }
 }
 
+/// What [`columns_note`] says of columns left out for their type.
+pub(crate) const NO_FIELD_FOR: [&str; 2] =
+    ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"];
+
 /// The note of some columns a reader left out, counting them and naming the first 12 with their
 /// kind ("photo (binary)"): `what` says it for one column, then for several. `None` when there
 /// are none.

@@ -963,6 +963,8 @@ struct Projection {
     /// How each field is compared on the server by a definition query, `None` for one that isn't:
     /// as the layer reads it ([`field_cast`]), but from the table's own column.
     columns: Vec<Option<pg_where::Column>>,
+    /// The columns of a type RustGIS has no field for, with it.
+    left_out: Vec<(String, String)>,
 }
 
 /// Gives every source column a positional name before adding row-number and count columns.
@@ -972,6 +974,7 @@ fn projection(geometry: &str, columns: impl IntoIterator<Item = (String, String)
     let mut fields = Vec::new();
     let mut casts = Vec::new();
     let mut compared = Vec::new();
+    let mut left_out = Vec::new();
     let mut raw = vec![format!("t.{} AS i0", ident(geometry))];
     for (name, ty) in columns {
         if name == geometry {
@@ -994,6 +997,8 @@ fn projection(geometry: &str, columns: impl IntoIterator<Item = (String, String)
             }));
             raw.push(format!("t.{} AS {alias}", ident(&name)));
             fields.push(Field::new(name, ft));
+        } else {
+            left_out.push((name, ty));
         }
     }
     let numbered = pk.is_none();
@@ -1001,7 +1006,7 @@ fn projection(geometry: &str, columns: impl IntoIterator<Item = (String, String)
     let id = pk.map(|(_, alias)| format!("CAST({alias} AS BIGINT)")).unwrap_or_else(|| "[rustgis rn]".into());
     let mut select = vec![id, "i0.STCurveToLine().STAsBinary()".into()];
     select.extend(casts);
-    (fields, Projection { select, numbered, order, raw: raw.join(", "), columns: compared })
+    (fields, Projection { select, numbered, order, raw: raw.join(", "), columns: compared, left_out })
 }
 
 /// How many rows [`fine_times_note`] looks at.
@@ -1163,6 +1168,7 @@ impl SqlServerSource {
             }
         }
         let (mut fields, projection) = projection(&table.column, columns, key.as_deref());
+        notes.extend(super::columns_note(&projection.left_out, super::NO_FIELD_FOR));
         let mut name = table.label();
         if let Some(r) = reading {
             for f in &mut fields {
@@ -1831,6 +1837,18 @@ mod tests {
         assert_eq!(to_micros("2026-03-05T14:30:00.1234567"), "2026-03-05T14:30:00.123456");
         assert_eq!(to_micros("2026-03-05T14:30:00.997"), "2026-03-05T14:30:00.997");
         assert_eq!(to_micros("2026-03-05"), "2026-03-05");
+    }
+
+    #[test]
+    fn columns_without_a_field_are_said() {
+        let col = |n: &str, t: &str| (n.to_string(), t.to_string());
+        let (fields, p) = projection("g", [col("g", "geometry"), col("n", "int"), col("photo", "varbinary")], None);
+        assert_eq!(fields.len(), 1);
+        let note = super::super::columns_note(&p.left_out, super::super::NO_FIELD_FOR).unwrap();
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedColumn));
+        assert!(note.contains("1 column of a type RustGIS has no field for was left out: photo (varbinary)"), "{note:?}");
+        let (_, p) = projection("g", [col("g", "geometry"), col("n", "int")], None);
+        assert!(super::super::columns_note(&p.left_out, super::super::NO_FIELD_FOR).is_none());
     }
 
     #[test]

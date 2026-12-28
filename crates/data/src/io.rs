@@ -10287,13 +10287,24 @@ fn dbf_encoding_of(head: &[u8], cpg: Option<&[u8]>, override_name: Option<&str>)
 struct TextColumns {
     dates: Vec<usize>,
     numbers: Vec<usize>,
+    /// Date-times, given as currency ([`crate::dbf::moments_as_currency`]).
+    moments: Vec<usize>,
+    /// Those never read, given as logical ([`crate::dbf::unread_as_logical`]), with their kind.
+    unread: Vec<(usize, &'static str)>,
 }
 
 /// Patches a `.dbf`'s header (`head`, the file's start) as the reader reads it: a readable date, and
 /// date and number columns read as text; those columns and each column's decimals.
 fn patch_dbf_header(head: &mut [u8]) -> (TextColumns, Vec<u8>) {
     crate::dbf::readable_header_date(head);
-    let columns = TextColumns { dates: crate::dbf::dates_as_text(head), numbers: crate::dbf::numbers_as_text(head) };
+    // (Before the date-times, which are currency afterwards.)
+    let unread = crate::dbf::unread_as_logical(head);
+    let columns = TextColumns {
+        dates: crate::dbf::dates_as_text(head),
+        numbers: crate::dbf::numbers_as_text(head),
+        moments: crate::dbf::moments_as_currency(head),
+        unread,
+    };
     (columns, crate::dbf::field_decimals(head))
 }
 
@@ -10304,7 +10315,7 @@ fn patch_dbf_header(head: &mut [u8]) -> (TextColumns, Vec<u8>) {
 fn dbf_open<R: std::io::Read + std::io::Seek>(
     source: R,
     encoding: crate::dbf::DbfEncoding,
-    notes: crate::loss::Notes,
+    mut notes: crate::loss::Notes,
     not_utf8: Vec<usize>,
     deleted: Vec<usize>,
     text_columns: &TextColumns,
@@ -10328,6 +10339,8 @@ fn dbf_open<R: std::io::Read + std::io::Seek>(
             let ty = match f.field_type() {
                 _ if text_columns.dates.contains(&k) => FieldType::Date,
                 _ if text_columns.numbers.contains(&k) => FieldType::Double,
+                _ if text_columns.moments.contains(&k) => FieldType::DateTime,
+                _ if text_columns.unread.iter().any(|(u, _)| *u == k) => FieldType::Text,
                 D::Numeric | D::Float | D::Double | D::Currency => FieldType::Double,
                 D::Integer => FieldType::Integer,
                 D::Logical => FieldType::Boolean,
@@ -10336,6 +10349,9 @@ fn dbf_open<R: std::io::Read + std::io::Seek>(
             (f.name().to_string(), ty)
         })
         .collect();
+    let unread: Vec<(String, String)> =
+        text_columns.unread.iter().filter_map(|(k, kind)| Some((order.get(*k)?.0.clone(), kind.to_string()))).collect();
+    notes.extend(crate::dbf::unread_columns_note(&unread));
     let fields = order.into_iter().map(|(n, t)| Field::new(n, t)).collect();
     // Named by the layer they are about, a Shapefile's or a table's alone.
     let report = ReadReport { messages: notes.prefixed(name), ..Default::default() };
@@ -10522,9 +10538,22 @@ fn dbf_attrs(record: &mut shapefile::dbase::Record, fields: &[Field], counts: &m
                 }
             },
             Some(FieldValue::Integer(i)) => Value::Int(i64::from(*i)),
-            Some(FieldValue::Double(d)) => Value::Float(*d),
-            Some(FieldValue::Currency(d)) => Value::Float(*d),
-            Some(FieldValue::Logical(Some(b))) => Value::Bool(*b),
+            Some(FieldValue::Double(d)) if d.is_finite() => Value::Float(*d),
+            Some(FieldValue::Double(_)) => {
+                *nonfinite += 1;
+                Value::Null
+            }
+            // (The reader gives these 8 bytes as they are.)
+            Some(FieldValue::Currency(d)) if f.ty == FieldType::DateTime => match crate::dbf::moment(d.to_le_bytes()) {
+                Ok(moment) => moment.map_or(Value::Null, Value::DateTime),
+                Err(()) => {
+                    *unread += 1;
+                    Value::Null
+                }
+            },
+            Some(FieldValue::Currency(d)) => crate::dbf::currency(d.to_le_bytes()).map_or(Value::Null, Value::Float),
+            // (A column never read is given as logical, and its field is text.)
+            Some(FieldValue::Logical(Some(b))) if f.ty == FieldType::Boolean => Value::Bool(*b),
             Some(FieldValue::Character(Some(s)) | FieldValue::Memo(s)) => {
                 if take_text.get(k).copied().unwrap_or(false) {
                     Value::Text(std::mem::take(s))

@@ -416,6 +416,9 @@ impl ShpSource {
         }
         let (names, not_utf8) = read_names(&dbf, table.columns.len(), &encoding)?;
         notes.extend(crate::dbf::not_utf8_names_note(&not_utf8, encoding.name()));
+        let unread = table.columns.iter().zip(&names);
+        let unread = unread.filter_map(|(c, name)| Some((name.clone(), crate::dbf::unread_kind(c.ty, c.len)?.to_string())));
+        notes.extend(crate::dbf::unread_columns_note(&unread.collect::<Vec<_>>()));
         let fields = table.columns.iter().zip(names).map(|(c, n)| Field::new(n, c.out)).collect();
         let info = SourceInfo {
             name: name.to_string(),
@@ -1468,6 +1471,8 @@ fn read_table(path: &Path) -> Result<Table> {
             b'N' if decimals == 0 && len <= 18 => FieldType::Integer,
             b'I' => FieldType::Integer,
             b'N' | b'F' | b'O' | b'Y' => FieldType::Double,
+            b'B' if len == 8 => FieldType::Double,
+            b'T' | b'@' if len == 8 => FieldType::DateTime,
             b'L' => FieldType::Boolean,
             b'D' => FieldType::Date,
             _ => FieldType::Text,
@@ -1638,14 +1643,20 @@ fn value(c: &Column, b: &[u8], encoding: &dyn shapefile::dbase::Encoding, nonfin
             })
         }
         b'I' => b.get(..4).and_then(|v| v.try_into().ok()).map_or(Value::Null, |v| Value::Int(i64::from(i32::from_le_bytes(v)))),
-        // Currency as the `dbase` crate reads it (a Shapefile read whole): a little-endian f64.
-        b'O' | b'Y' => finite_value(b.get(..8).and_then(|v| v.try_into().ok()).map(f64::from_le_bytes), nonfinite, Value::Float),
+        b'Y' => b.get(..8).and_then(|v| v.try_into().ok()).and_then(crate::dbf::currency).map_or(Value::Null, Value::Float),
+        b'T' | b'@' if c.out == FieldType::DateTime => {
+            let moment = b.try_into().map_err(|_| ()).and_then(crate::dbf::moment);
+            *unread = moment.is_err();
+            moment.ok().flatten().map_or(Value::Null, Value::DateTime)
+        }
+        b'O' => finite_value(b.get(..8).and_then(|v| v.try_into().ok()).map(f64::from_le_bytes), nonfinite, Value::Float),
         b'L' => match trimmed(b).first() {
             Some(b'1' | b'T' | b't' | b'Y' | b'y') => Value::Bool(true),
             Some(b'0' | b'F' | b'f' | b'N' | b'n') => Value::Bool(false),
             _ => Value::Null,
         },
-        // Memos (in a `.dbt` beside the file), date-times and binary fields aren't read.
+        b'B' if c.out == FieldType::Double => finite_value(b.try_into().ok().map(f64::from_le_bytes), nonfinite, Value::Float),
+        // Memos (in a `.dbt` beside the file) and binary fields aren't read ([`crate::dbf::unread_kind`]).
         b'M' | b'T' | b'@' | b'B' | b'G' | b'P' => Value::Null,
         _ => {
             let b = trimmed(b);

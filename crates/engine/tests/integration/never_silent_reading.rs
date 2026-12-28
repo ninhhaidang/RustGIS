@@ -189,6 +189,16 @@ fn landxml(content: &str) -> String {
 /// A zipped Shapefile of one point whose text field `NAME` holds these bytes. It names no
 /// encoding: it has no `.cpg`, and its `.dbf` no language driver.
 fn shapefile_zip(name: &[u8]) -> Vec<u8> {
+    shapefile_zip_of(name, b'C')
+}
+
+/// [`shapefile_zip`], with `NAME` a memo: its bytes are the memo's place in a `.dbt`.
+fn shapefile_memo_zip(name: &[u8]) -> Vec<u8> {
+    shapefile_zip_of(name, b'M')
+}
+
+/// [`shapefile_zip`], with `NAME` of this dBASE type.
+fn shapefile_zip_of(name: &[u8], ty: u8) -> Vec<u8> {
     use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value, io};
     // Written as a placeholder of the same length, which the bytes then replace in the `.dbf`.
     let holder = "A".repeat(name.len());
@@ -201,6 +211,8 @@ fn shapefile_zip(name: &[u8]) -> Vec<u8> {
         }
         if ext == "dbf" {
             bytes[29] = 0;
+            // The first column's type, after the header's 32 bytes and the name's 11.
+            bytes[43] = ty;
             let at = bytes.windows(holder.len()).position(|w| w == holder.as_bytes()).unwrap();
             bytes[at..at + name.len()].copy_from_slice(name);
         }
@@ -767,6 +779,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             shapefile_zip("臺北101".as_bytes()),
             shapefile_zip(b"\xbb\x4f\xa5\x5f101"),
             Imported("text value isn't valid UTF-8"),
+        ),
+        case(
+            "Shapefile: a memo column",
+            "a.zip",
+            shapefile_zip(b"0000000001"),
+            shapefile_memo_zip(b"0000000001"),
+            Expect::Classified(LossCode::DroppedColumn, "1 column isn't read: its values are empty: NAME (memo)"),
         ),
     ];
 

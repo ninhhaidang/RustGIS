@@ -2006,6 +2006,7 @@ impl PostgisSource {
         let mut fields = Vec::new();
         let mut casts = Vec::new();
         let mut columns = Vec::new();
+        let mut left_out = Vec::new();
         let mut raw = vec![format!("t.{}", ident(&table.column))];
         let mut pk = None;
         let mut relkind = String::new();
@@ -2029,8 +2030,11 @@ impl PostgisSource {
                 raw.push(format!("t.{}", ident(&name)));
                 columns.push(compared(&name, &ty, ft, utf8));
                 fields.push(Field::new(name, ft));
+            } else {
+                left_out.push((name, ty));
             }
         }
+        notes.extend(super::columns_note(&left_out, super::NO_FIELD_FOR));
         // Ids stable between reads: the key, else the row's place in the table (`ctid`, which an
         // `UPDATE`, `VACUUM FULL` or `CLUSTER` changes); a view has neither, and a partitioned table's `ctid`s repeat across its partitions, so their
         // rows are numbered as read.

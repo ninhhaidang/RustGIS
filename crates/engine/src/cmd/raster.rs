@@ -4756,6 +4756,9 @@ pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), St
         if !note.is_empty() {
             s.notify(format!("Exported {file_name}{note}"), false);
         }
+        if let Some(note) = (!cog).then(|| color_table_note(&r, bi, every)).flatten() {
+            s.say(note);
+        }
         if let Some(note) = r.copyright.as_deref().and_then(raster::tag_text_loss) {
             s.say(note.prefixed(&file_name));
         }
@@ -5134,6 +5137,22 @@ fn export_notes(path: &str, r: &Raster, note: &str, summary: Option<&raster::Exp
     notes
 }
 
+/// Says that a plain GeoTIFF of `r` leaves out its colour table.
+fn color_table_note(r: &Raster, bi: usize, every: bool) -> Option<rustgis_data::loss::Note> {
+    use rustgis_data::loss::{LossCode, Note};
+    let why = if every && r.bands.len() > 1 {
+        "it holds several bands"
+    } else if bi != 0 {
+        "the table is kept only for band 1"
+    } else if r.data_type != "UInt8" {
+        "RustGIS writes one only for 8-bit rasters"
+    } else {
+        "its values, or its no-data value, aren't all whole numbers from 0 to 255"
+    };
+    (!raster::geotiff::keeps_color_table(r, bi, every))
+        .then(|| Note::loss(LossCode::DroppedColorTable, format!("{}: the file has no colour table, as {why}", r.name)))
+}
+
 /// What writing `r`'s band `bi` to `path` says.
 fn wrote_geotiff(
     r: &Raster,
@@ -5145,7 +5164,10 @@ fn wrote_geotiff(
     summary: Option<&raster::ExportSummary>,
 ) -> Result<super::exports::Wrote, String> {
     let note = geotiff_note(r, bi, every, cog.is_some(), band_hint, summary)?;
-    Ok(wrote_with_note(r, path, cog, &note, summary))
+    let colors = (cog.is_none() && summary.is_none()).then(|| color_table_note(r, bi, every)).flatten();
+    let mut wrote = wrote_with_note(r, path, cog, &note, summary);
+    wrote.notes.extend(colors);
+    Ok(wrote)
 }
 
 /// What writing `r` to `path` answers, `note` said of what the file holds.

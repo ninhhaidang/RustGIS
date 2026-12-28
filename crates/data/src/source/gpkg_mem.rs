@@ -268,10 +268,7 @@ impl GpkgMemSource {
             zm_dropped: false,
             crs_block: reproject.vertical(),
         };
-        info.note_columns(
-            &left_out,
-            ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
-        );
+        info.note_columns(&left_out, super::NO_FIELD_FOR);
         let mut src = GpkgMemSource { info, db, table, geom_col, field_cols, reproject };
         // The extent the file declares, else the envelopes in the geometry headers.
         let native = match declared.filter(|e| !e.is_empty()) {

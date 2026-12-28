@@ -8386,7 +8386,12 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
     // Refused, it says what was left out too, as the error for too few points does.
     points_held_in_degrees(crs, &raw_pts, &ds.name).map_err(|e| with_note(with_note(e, beyond_note.as_deref()), why.as_deref()))?;
     // Points at the same place as one, so the kriging matrix isn't singular.
+    let given_points = raw_pts.len();
     let pts = merge_coincident(raw_pts)?;
+    let merged = (pts.len() < given_points).then(|| rustgis_data::loss::LossMessage {
+        code: rustgis_data::loss::LossCode::ApproximatedCoincidentPoints,
+        text: format!("Ordinary Kriging: {given_points} points lie at {} places: those at one place were averaged into one", pts.len()),
+    });
     if pts.len() < 2 {
         return Err(with_note(with_note("kriging needs at least two points with values".into(), beyond_note.as_deref()), why.as_deref()));
     }
@@ -8639,6 +8644,7 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
             .chain(note_loss(&crs_note))
             .chain(raster_lost)
             .chain(cut_loss(extent_note))
+            .chain(merged)
             .collect(),
         output: Output::Layers(layers),
         messages: [msg, model_message]
@@ -19232,7 +19238,7 @@ mod tests {
     /// rest, and the ones its extent skipped are counted as coordinates left out.
     #[test]
     fn kriging_counts_skipped_coordinates_of_a_partly_finite_line_and_polygon() {
-        use rustgis_data::loss::LossCode::DroppedGeometry;
+        use rustgis_data::loss::LossCode::{ApproximatedCoincidentPoints, DroppedGeometry};
         let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("v", FieldType::Double)]);
         for (x, y, v) in [(0.5, 0.5, 1.0), (1.5, 0.5, 2.0)] {
             ds.push(Some(Geometry::Point(Coord::new(x, y))), vec![Value::Float(v)]);
@@ -19247,7 +19253,13 @@ mod tests {
         let r = crate::run("kriging", &m, &p).unwrap_or_else(|e| panic!("{e}"));
         let got: Vec<(rustgis_data::loss::LossCode, String)> = r.losses.iter().map(|l| (l.code, l.text.clone())).collect();
         let place = "a coordinate (or, for a line or polygon, its centre) is not a finite number";
-        assert_eq!(got, vec![(DroppedGeometry, format!("Ordinary Kriging: 3 coordinate(s) left out: {place}"))]);
+        // (The polygon's centre is the first point's place.)
+        let merged = "Ordinary Kriging: 4 points lie at 3 places: those at one place were averaged into one";
+        let expected = [
+            (DroppedGeometry, format!("Ordinary Kriging: 3 coordinate(s) left out: {place}")),
+            (ApproximatedCoincidentPoints, merged.to_string()),
+        ];
+        assert_eq!(got, expected);
     }
 
     /// With too few points left, the error says what was left out.
@@ -20267,6 +20279,24 @@ mod tests {
         let e = crate::run_with("kriging", &m, &params, &cancelled).unwrap_err();
         assert!(e.contains("cancelled"), "{e}");
         assert_eq!(cancelled.looked(), 15);
+    }
+
+    /// Points at one place are averaged into one, and that is said; points apart say nothing (#2008).
+    #[test]
+    fn kriging_says_the_points_it_averages() {
+        for (xs, said) in [([0.0, 1.0, 2.0, 2.0], true), ([0.0, 1.0, 2.0, 3.0], false)] {
+            let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("v", FieldType::Double)]);
+            for (i, x) in xs.into_iter().enumerate() {
+                ds.push(Some(Geometry::Point(Coord::new(x, x))), vec![Value::Float(i as f64)]);
+            }
+            let inputs = Map(HashMap::from([("pts".to_string(), ds)]));
+            let p = serde_json::json!({"input": "pts", "field": "v", "extent": "0,0,2,2", "pixelSize": 0.5});
+            let losses = crate::run("kriging", &inputs, &p).unwrap().losses;
+            let note = "Ordinary Kriging: 4 points lie at 3 places: those at one place were averaged into one";
+            let coded = |l: &rustgis_data::loss::LossMessage| l.code == rustgis_data::loss::LossCode::ApproximatedCoincidentPoints;
+            assert_eq!(losses.iter().filter(|l| coded(l) && l.text == note).count(), usize::from(said), "{losses:?}");
+            assert_eq!(losses.iter().any(coded), said, "{losses:?}");
+        }
     }
 
     /// #4523: every run says the variogram it used and how it was found; `crossValidation` adds a

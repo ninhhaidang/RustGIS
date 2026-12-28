@@ -233,6 +233,16 @@ fn picture_box(w: u32, h: u32, content_w: f64, content_h: f64) -> (f64, f64) {
     (w * s, h * s)
 }
 
+/// How many of a chart's `n` bars a page of `doc` draws: the rest are left off.
+pub fn bars_drawn(doc: &Doc, n: usize) -> usize {
+    chart_bars(n, content_height(doc)).min(n)
+}
+
+/// The height between a flowing page's margins, in millimetres.
+fn content_height(doc: &Doc) -> f64 {
+    ((flow_size(doc).1 - MARGIN - FOOTER).max(MARGIN + 20.0)) - MARGIN
+}
+
 /// How many bars of a chart fit on a page (the rest are left off).
 fn chart_bars(n: usize, content_h: f64) -> usize {
     n.clamp(1, MAX_BARS).min((((content_h - 11.0) / 5.0).floor().max(1.0)) as usize)
