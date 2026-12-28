@@ -41788,6 +41788,7 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
         stamp: None,
         total: 66,
         skipped: vec!["late1".into(), "late2".into()],
+        non_spatial: 2,
         converted: vec![
             (table("cities"), Ok(out)),
             (table("blank"), Err(rustgis_data::DataError::Format(duckdb::NO_ROWS.into()))),
@@ -41805,9 +41806,14 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
     assert!(said.iter().any(|t| t.contains(&format!("{path}: broken")) && t.contains("bad geometry")), "{said:?}");
     assert!(said.iter().any(|t| t == &format!("{path}: 1 empty tables were left out")), "{said:?}");
     assert!(said.iter().any(|t| t.contains("added the first 64 of 66 tables")), "{said:?}");
+    let others = format!("{path}: 2 table(s) or view(s) not added: no geometry column");
+    assert!(
+        s.notices[notices..].iter().any(|n| n.text == others && n.loss() == Some(rustgis_data::loss::LossCode::DroppedTable)),
+        "{said:?}"
+    );
     assert!(!said.iter().any(|t| t.contains("blank")), "an empty table isn't named: {said:?}");
     // A file changed between converting its tables and adding them: refused, nothing added.
-    let changed = ConvertedFile { stamp: Some([None, None]), total: 1, skipped: Vec::new(), converted: Vec::new() };
+    let changed = ConvertedFile { stamp: Some([None, None]), total: 1, skipped: Vec::new(), non_spatial: 0, converted: Vec::new() };
     let layers = s.map().layers.len();
     let e = land_file_tables(&mut s, &json!({"database": database}), &db, changed).unwrap_err();
     assert_eq!(e, format!("{path} changed while its tables were converted: add it again"));
@@ -41844,7 +41850,7 @@ fn add_data_lands_a_duckdb_files_tables_converted_ahead() {
     };
     let table = duckdb::Table { schema: "main".into(), name: "cities".into() };
     let converted: Result<ConvertedFile, String> =
-        Ok(ConvertedFile { stamp: None, total: 1, skipped: Vec::new(), converted: vec![(table, Ok(out))] });
+        Ok(ConvertedFile { stamp: None, total: 1, skipped: Vec::new(), non_spatial: 0, converted: vec![(table, Ok(out))] });
     let before = s.map().layers.len();
     let r = crate::cmd::reads::taking(&mut s, &duckdb_data_key(&path, &p), converted, |s| s.run("layer.addData", &p)).unwrap();
     assert_eq!(s.map().layers.len(), before + 1, "{r}");

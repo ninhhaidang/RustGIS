@@ -533,6 +533,12 @@ loss_codes! {
         "A layer or a basemap was left out of a map published to a server, because the server can't show it, doesn't host its tiles or has no matching basemap.",
         "Publish the layer's data on its own, add the tiles to the map on the server, or pick a basemap the server offers there.",
     ),
+    DroppedTable => (
+        "dropped.table",
+        Dropped,
+        "Tables or views of a database file were left out because they have no geometry column.",
+        "Join the table to one with a geometry column in an SQL query (`layer.addSql`), or export it to CSV and add that as a table.",
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,

@@ -1329,27 +1329,40 @@ pub fn tables(database: &Path) -> Result<Vec<Table>> {
 
 /// The tables (and views) of a database, file or connection, that have a geometry column.
 pub fn tables_of(database: &Database) -> Result<Vec<Table>> {
+    Ok(tables_and_others(database)?.0)
+}
+
+/// As [`tables_of`], with how many of the database's tables (and views) have no geometry column;
+/// 0 when none has one.
+pub fn tables_and_others(database: &Database) -> Result<(Vec<Table>, usize)> {
     let dir = cache_dir().ok_or_else(|| DataError::Format("no cache folder for DuckDB results".into()))?;
     tables_in(&dir, database)
 }
 
-fn tables_in(dir: &Path, database: &Database) -> Result<Vec<Table>> {
+fn tables_in(dir: &Path, database: &Database) -> Result<(Vec<Table>, usize)> {
     if !available() {
         return Err(missing());
     }
     std::fs::create_dir_all(dir)?;
     let select = format!(
-        "SELECT DISTINCT schema_name, table_name FROM duckdb_columns() WHERE database_name = 'src' AND starts_with(data_type, 'GEOMETRY') ORDER BY ALL LIMIT {LIST_LIMIT}"
+        "WITH t AS (SELECT schema_name, table_name, bool_or(starts_with(data_type, 'GEOMETRY')) AS spatial FROM duckdb_columns() \
+         WHERE database_name = 'src' GROUP BY schema_name, table_name) \
+         SELECT schema_name, table_name, (SELECT count(*) FROM t WHERE NOT spatial) AS others FROM t WHERE spatial ORDER BY ALL LIMIT {LIST_LIMIT}"
     );
     let rows = fetch(dir, &prelude(dir, Some(database), true)?, Some(database), &select, LIST_TIMEOUT)?;
-    Ok(rows
+    let others = match rows.get(0) {
+        Some(r) => r.get("others").and_then(|n| n.as_u64()).ok_or_else(|| DataError::Format("DuckDB gave no count of tables".into()))?,
+        None => 0,
+    };
+    let tables = rows
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|r| {
             Some(Table { schema: r.get("schema_name")?.as_str()?.to_string(), name: r.get("table_name")?.as_str()?.to_string() })
         })
-        .collect())
+        .collect();
+    Ok((tables, others as usize))
 }
 
 /// The table of a database named `name` (`table` or `schema.table`, any case).
@@ -2098,8 +2111,9 @@ mod tests {
             .status()
             .unwrap();
         assert!(st.success());
-        let tables = tables_in(&cache, &Database::File(db.clone())).unwrap();
+        let (tables, others) = tables_in(&cache, &Database::File(db.clone())).unwrap();
         assert_eq!(tables.iter().map(Table::label).collect::<Vec<_>>(), vec!["leak", "pts", "s2.polys"]);
+        assert_eq!(others, 1);
         // A view reaching outside the database is refused: tables are read confined to the cache.
         assert!(convert_table_in(&cache, &db, &tables[0], None).is_err());
         let tables = &tables[1..];
