@@ -37,23 +37,24 @@ impl ProfileSide {
     }
 
     /// Whether a profile of `line` can lie on this side: one that runs the same way as the line.
-    pub fn suits(self, line: SectionLine) -> bool {
-        self.is_horizontal() == matches!(line, SectionLine::Horizontal(_))
+    pub fn suits(self, line: &SectionLine) -> bool {
+        self.is_horizontal() != matches!(line, SectionLine::Vertical(_))
     }
 
     /// The side a profile of `line` takes unless given one: under a horizontal line's frame, right
     /// of a vertical one's.
-    pub fn default_for(line: SectionLine) -> ProfileSide {
+    pub fn default_for(line: &SectionLine) -> ProfileSide {
         match line {
-            SectionLine::Horizontal(_) => ProfileSide::Bottom,
             SectionLine::Vertical(_) => ProfileSide::Right,
+            _ => ProfileSide::Bottom,
         }
     }
 }
 
 /// A profile element: the values of a raster's band along a section line of its map frame, drawn
-/// beside the frame as a line, filled under it or not, with a value axis, a distance axis and the
-/// section's names at its ends. Its box isn't its own: it takes the frame's side along its length
+/// beside the frame (or, for a section over the ground (#5194), anywhere on the page) as a line,
+/// filled under it or not, with a value axis, a distance axis and the section's names at its ends.
+/// Beside its frame its box isn't its own: it takes the frame's side along its length
 /// ([`Profile::rect`]), so it follows the frame when the frame is moved or resized.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -90,6 +91,10 @@ pub struct Profile {
     pub min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+    /// The vertical scale against the horizontal one, the values taken as metres; none, the values
+    /// fill the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exaggeration: Option<f64>,
     /// What the distance axis counts in, as a scale bar does.
     #[serde(default, skip_serializing_if = "is_default")]
     pub units: ScaleUnits,
@@ -110,6 +115,7 @@ pub const PROFILE_THICKNESSES: (f64, f64) = (10.0, 300.0);
 pub const PROFILE_LINE: Rgba = Rgba::rgb(0x3C, 0x32, 0x28);
 pub const PROFILE_LINE_WIDTH: f64 = 1.0;
 pub const PROFILE_LINE_WIDTHS: (f64, f64) = (0.1, 10.0);
+pub const PROFILE_EXAGGERATIONS: (f64, f64) = (0.01, 10_000.0);
 pub const PROFILE_FILL: Rgba = Rgba::rgb(0xD8, 0xC8, 0xA8);
 /// The longest title and unit (characters), and the highest band a profile names.
 pub const MAX_PROFILE_TEXT: usize = 100;
@@ -164,6 +170,7 @@ impl Profile {
             fill: Some(PROFILE_FILL),
             min: None,
             max: None,
+            exaggeration: None,
             units: ScaleUnits::default(),
             guides: true,
             color: None,
@@ -209,8 +216,11 @@ impl Profile {
         self.band = self.band.clamp(1, MAX_PROFILE_BAND);
         self.min = self.min.filter(|v| v.is_finite());
         self.max = self.max.filter(|v| v.is_finite());
+        self.exaggeration = self.exaggeration.filter(|v| v.is_finite()).map(|v| v.clamp(PROFILE_EXAGGERATIONS.0, PROFILE_EXAGGERATIONS.1));
         // Ends that cross can't be an axis: the samples' own range, counted as a repair.
-        (self.min, self.max) = self.given_range();
+        if self.exaggeration.is_none() {
+            (self.min, self.max) = self.given_range();
+        }
         let mut cut = false;
         for (text, most) in [(&mut self.title, MAX_PROFILE_TEXT), (&mut self.unit, MAX_PROFILE_TEXT), (&mut self.section, MAX_SECTION_NAME)]
         {
@@ -222,8 +232,12 @@ impl Profile {
         cut
     }
 
-    /// The value axis' ends given, when they make one (the least below the most).
+    /// The value axis' ends given, when they make one (the least below the most). An exaggeration
+    /// sets the most, so a `max` kept beside it is none.
     pub fn given_range(&self) -> (Option<f64>, Option<f64>) {
+        if self.exaggeration.is_some() {
+            return (self.min, None);
+        }
         match (self.min, self.max) {
             (Some(lo), Some(hi)) if lo >= hi => (None, None),
             given => given,

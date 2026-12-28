@@ -2,7 +2,8 @@
 //! `layout.update` read for one, and what they say of it.
 
 use rustgis_map::layout::{
-    MAX_PROFILE_BAND, MAX_PROFILE_TEXT, PROFILE_GAPS, PROFILE_LINE_WIDTHS, PROFILE_THICKNESSES, Profile, ProfileSide,
+    MAX_PROFILE_BAND, MAX_PROFILE_TEXT, MIN_ELEMENT_MM, PROFILE_EXAGGERATIONS, PROFILE_GAP, PROFILE_GAPS, PROFILE_LINE_WIDTHS,
+    PROFILE_THICKNESS, PROFILE_THICKNESSES, Profile, ProfileSide,
 };
 
 use super::*;
@@ -25,7 +26,10 @@ const PROFILE_KEYS: &[&str] = &[
     "units",
     "guides",
     "color",
+    "exaggeration",
 ];
+/// What places a profile beside its frame, which one along a section over the ground has not.
+const ATTACHED_KEYS: [&str; 3] = ["side", "gap", "thickness"];
 /// What `layout.addElement` reads for a profile, besides [`PROFILE_KEYS`].
 const ADD_PROFILE_KEYS: &[&str] = &["layout", "kind", "frame", "background", "rotation"];
 /// What `layout.update` reads for a profile, besides [`PROFILE_KEYS`]: `x`, `y`, `w` and `h` as its
@@ -103,11 +107,17 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
         let found = Section::find(sections, n).and_then(|i| sections.get(i));
         base.section = found.map(|s| s.name.clone()).ok_or_else(|| format!("the frame has no section line '{}'", n.trim()))?;
     }
-    let line = Section::find(sections, &base.section).and_then(|i| sections.get(i)).map(|s| s.line);
+    let line = Section::find(sections, &base.section).and_then(|i| sections.get(i)).map(|s| &s.line);
+    if line.is_some_and(|line| line.path().is_some()) {
+        if let Some(k) = ATTACHED_KEYS.iter().find(|k| gives(p, k)) {
+            return Err(format!("a profile of a section over the ground takes no \"{k}\": place it with x, y, w and h (mm)"));
+        }
+        base.side = ProfileSide::Bottom;
+    }
     match given_name(p, "side", "bottom, top, left or right")? {
         Some(v) => {
             let side = ProfileSide::from_name(v).ok_or_else(|| format!("unknown side '{v}' (bottom, top, left or right)"))?;
-            if let Some(line) = line.filter(|line| !side.suits(*line)) {
+            if let Some(line) = line.filter(|line| !side.suits(line)) {
                 let sides = if side.is_horizontal() { "left or right" } else { "bottom or top" };
                 return Err(format!("a profile of a {} section line goes {sides} of its frame", line.code()));
             }
@@ -115,7 +125,7 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
         }
         // Moved to a line running the other way, it goes to that line's side.
         None => {
-            if let Some(line) = line.filter(|line| !base.side.suits(*line)) {
+            if let Some(line) = line.filter(|line| !base.side.suits(line)) {
                 base.side = ProfileSide::default_for(line);
             }
         }
@@ -173,7 +183,21 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
     if let Some(v) = number_or_null(p, "max")? {
         base.max = v;
     }
+    if let Some(v) = number_or_null(p, "exaggeration")? {
+        let kept = v.map(|v| v.clamp(PROFILE_EXAGGERATIONS.0, PROFILE_EXAGGERATIONS.1));
+        if kept != v
+            && let (Some(v), Some(kept)) = (v, kept)
+        {
+            held.push(format!("exaggeration {v} held to {kept} ({} to {})", PROFILE_EXAGGERATIONS.0, PROFILE_EXAGGERATIONS.1));
+        }
+        base.exaggeration = kept;
+    }
+    if base.exaggeration.is_some() && base.max.is_some() && (gives(p, "max") || gives(p, "exaggeration")) {
+        held.push("max not read: an exaggeration sets how high the value axis runs".to_string());
+    }
+    // (A `max` kept beside an exaggeration isn't read, so it holds no `min` back.)
     if let (Some(lo), Some(hi)) = (base.min, base.max)
+        && base.exaggeration.is_none()
         && lo >= hi
     {
         return Err(format!("min ({lo}) isn't below max ({hi}): the value axis runs from min at its base up to max"));
@@ -197,10 +221,7 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
 /// line runs along, its box the frame's side ([`Profile::rect`]).
 pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResult {
     let keys: Vec<&str> = ADD_PROFILE_KEYS.iter().chain(PROFILE_KEYS).copied().collect();
-    if ["x", "y", "w", "h"].iter().any(|k| gives(p, k)) {
-        return Err("a profile's box is its frame's side: give it a gap and a thickness (mm), not x, y, w or h".into());
-    }
-    only_add_keys(p, "a profile", &keys, &["name"])?;
+    only_add_keys(p, "a profile", &keys, &["name", "x", "y", "w", "h"])?;
     let turn = given_rotation(p)?;
     let background = match element_background(p, None)? {
         BackgroundParam::Set(b) => Some(b),
@@ -212,7 +233,7 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
     let (map, sections, frame_box) = frame_parts(s, l, frame)?;
     let first = sections.first().ok_or("the frame has no section line: add one first (layout.addElement with kind section)")?;
     let layer = if gives(p, "layer") { String::new() } else { first_profile_layer(map)? };
-    let base = Profile::new(frame, first.name.clone(), layer, ProfileSide::default_for(first.line));
+    let base = Profile::new(frame, first.name.clone(), layer, ProfileSide::default_for(&first.line));
     let (mut new, mut held) = profile_params(s, l, p, base)?;
     // Titled with its layer's name unless given one ("" for none), as a colorbar is; a name
     // longer than a title holds is cut, and said.
@@ -222,7 +243,16 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
             held.push(format!("title cut to the first {MAX_PROFILE_TEXT} characters of the layer's name"));
         }
     }
-    let rect = new.rect(frame_box);
+    let boxed = ["x", "y", "w", "h"].iter().any(|k| gives(p, k));
+    let rect = if l.is_free_profile(&new) {
+        // Under its frame, as wide, unless placed.
+        let (fx, fy, fw, fh) = frame_box;
+        own_box(p, (fx, fy + fh + PROFILE_GAP, fw, PROFILE_THICKNESS), &mut held)?
+    } else if boxed {
+        return Err("a profile's box is its frame's side: give it a gap and a thickness (mm), not x, y, w or h".into());
+    } else {
+        new.rect(frame_box)
+    };
     let l = s.project.layouts.get_mut(li).ok_or("no layout")?;
     let id = l.add("Profile", rect, ElementKind::Profile(new));
     if let Some(e) = l.element_mut(id) {
@@ -237,6 +267,21 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
     // Along a frame near the page's edge, it can lie past it (#3389).
     say_off_page(s, li, id);
     Ok(json!({"element": id}))
+}
+
+/// The box of a profile placed by its own `x`, `y`, `w` and `h` (mm), over `now`, held to an
+/// element's limits.
+fn own_box(p: &Value, now: (f64, f64, f64, f64), held: &mut Vec<String>) -> Result<(f64, f64, f64, f64), String> {
+    let mut at = |k: &str, now: f64, (lo, hi): (f64, f64)| -> Result<f64, String> {
+        let v = given_num(p, k, "a number of mm")?.unwrap_or(now);
+        let kept = v.clamp(lo, hi);
+        if kept != v && gives(p, k) {
+            held.push(format!("{k} {v} held to {kept} ({lo} to {hi} mm)"));
+        }
+        Ok(kept)
+    };
+    let (place, size) = ((-5000.0, 5000.0), (MIN_ELEMENT_MM, 5000.0));
+    Ok((at("x", now.0, place)?, at("y", now.1, place)?, at("w", now.2, size)?, at("h", now.3, size)?))
 }
 
 /// Refuses a `layout.update` that gives `what`, a kind of element, a key not among `keys`.
@@ -280,7 +325,10 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
     }
     let (mut new, mut held) = profile_params(s, l, p, current.clone())?;
     let (_, _, frame_box) = frame_parts(s, l, new.frame)?;
-    if boxed {
+    let mut placed = None;
+    if boxed && l.is_free_profile(&new) {
+        placed = Some(own_box(p, (e.x, e.y, e.w, e.h), &mut held)?);
+    } else if boxed {
         // What isn't given is where it would sit now, on its side after this change.
         let (x, y, w, h) = new.rect(frame_box);
         let at = |k: &str, now: f64| given_num(p, k, "a number of mm").map(|v| v.unwrap_or(now));
@@ -297,11 +345,19 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
             }
         }
     }
-    let reread = ["section", "layer", "band", "side"].iter().any(|k| gives(p, k));
+    // A change of its box or its base can cut a profile at its exaggeration's top.
+    let reread = ["section", "layer", "band", "side"].iter().any(|k| gives(p, k))
+        // (Null too, which gives a `max` kept beside it back its reading.)
+        || p.get("exaggeration").is_some()
+        || (new.exaggeration.is_some() && (boxed || gives(p, "thickness") || p.get("min").is_some()))
+        || (placed.is_some() && (gives(p, "w") || gives(p, "h")));
     let off_before = off_page(s, li, id);
     let l = s.project.layouts.get_mut(li).ok_or("no layout")?;
     let e = l.element_mut(id).ok_or_else(|| format!("no element {id}"))?;
     e.kind = ElementKind::Profile(new);
+    if let Some(rect) = placed {
+        (e.x, e.y, e.w, e.h) = rect;
+    }
     if let Some(n) = new_name {
         e.name = n;
     }
@@ -343,14 +399,25 @@ pub(in crate::cmd::layout) fn say_profile_drawn(s: &mut Session, li: usize, id: 
 }
 
 /// The profiles of section line `old` of frame `frame` named `new` instead, after the line was
-/// renamed: they follow it.
+/// renamed: they follow it. One on a side the line, turned the other way, has no profile on goes to
+/// that line's own side, as one moved to such a line does; over the ground, to the bottom, as it
+/// is drawn.
 pub(in crate::cmd::layout) fn profiles_follow_section(l: &mut Layout, frame: u32, old: &str, new: &str) {
+    let turned = match l.element(frame).map(|e| &e.kind) {
+        Some(ElementKind::MapFrame { sections, .. }) => Section::find(sections, new)
+            .and_then(|i| sections.get(i))
+            .map(|s| (ProfileSide::default_for(&s.line), matches!(s.line, SectionLine::Vertical(_)))),
+        _ => None,
+    };
     for e in &mut l.elements {
         if let ElementKind::Profile(p) = &mut e.kind
             && p.frame == frame
             && p.section.eq_ignore_ascii_case(old)
         {
             p.section = new.to_string();
+            if let Some((side, _)) = turned.filter(|(_, vertical)| p.side.is_horizontal() == *vertical) {
+                p.side = side;
+            }
         }
     }
 }

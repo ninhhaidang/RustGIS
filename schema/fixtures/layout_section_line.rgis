@@ -1,0 +1,28 @@
+{
+  "format": 2,
+  "name": "Sections over the ground",
+  "requires": ["layout-section", "layout-profile", "layout-section-line"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Sections",
+      "width": 200,
+      "height": 150,
+      "elements": [
+        {"id": 1, "name": "Frame", "x": 5, "y": 5, "w": 100, "h": 90, "kind": {"MapFrame": {"map": "Map", "center": {"x": 0, "y": 0}, "scale": 1000000, "sections": [
+          {"name": "A", "line": {"Line": [{"x": -0.1, "y": -0.05}, {"x": 0.1, "y": 0.06}]}, "color": [168, 67, 31, 255], "width": 1.5},
+          {"name": "B", "line": {"Path": [{"x": -0.1, "y": 0.1}, {"x": 0, "y": 0}, {"x": 0.1, "y": 0.02}]}, "color": [31, 92, 132, 255], "width": 1}
+        ]}}},
+        {"id": 2, "name": "Profile", "x": 110, "y": 20, "w": 80, "h": 40, "kind": {"Profile": {"frame": 1, "section": "B", "layer": "DEM", "exaggeration": 5}}}
+      ]
+    }
+  ]
+}

@@ -1137,7 +1137,7 @@ impl ElementKind {
             || (matches!(self, ElementKind::Table { .. }) && key == "sort")
             || (self.line_curves() && key == "points")
             || (matches!(self, ElementKind::NorthArrow { .. }) && key == "svg")
-            || (self.is_profile() && matches!(key, "fill" | "min" | "max"))
+            || (self.is_profile() && matches!(key, "fill" | "min" | "max" | "exaggeration"))
             || (matches!(self, ElementKind::Bivariate(_)) && matches!(key, "xClasses" | "yClasses"))
             || (matches!(self, ElementKind::Legend { .. })
                 && matches!(

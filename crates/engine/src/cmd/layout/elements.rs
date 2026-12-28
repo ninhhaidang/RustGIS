@@ -14,7 +14,8 @@ pub(in crate::cmd::layout) fn duplicate_element(s: &mut Session, p: &Value) -> C
     let l = active(s, p)?;
     let e = l.element(id).cloned().ok_or_else(|| format!("no element {id}"))?;
     let name = numbered(&e.name, |n| l.named(n).next().is_some());
-    let profile = e.kind.is_profile();
+    // One along a section over the ground has a box of its own, as any element's (#5194).
+    let attached = matches!(&e.kind, ElementKind::Profile(p) if !l.is_free_profile(p));
     let copy = l.add(name.clone(), (e.x + dx, e.y + dy, e.w, e.h), e.kind);
     if let Some(c) = l.element_mut(copy) {
         c.visible = e.visible;
@@ -25,7 +26,7 @@ pub(in crate::cmd::layout) fn duplicate_element(s: &mut Session, p: &Value) -> C
     }
     // A profile's copy keeps beside the same frame: its box is the frame's side.
     l.fit_profiles();
-    if profile {
+    if attached {
         let why = "Duplicate Element: a profile's copy is put beside its frame, over the original";
         s.notify(format!("{why}: its box is the frame's side, so it takes no offset"), false);
     }
@@ -1188,9 +1189,10 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             }
             let frame = frame_of(l, p)?;
             unlocked(l, frame)?;
-            let Some(ElementKind::MapFrame { sections, center, .. }) = l.element(frame).map(|e| &e.kind) else {
+            let Some(ElementKind::MapFrame { sections, center, map, scale, .. }) = l.element(frame).map(|e| &e.kind) else {
                 return Err(format!("element {frame} isn't a map frame"));
             };
+            let on = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)).map(|m| (m, *scale));
             if sections.len() >= MAX_SECTIONS {
                 return Err(format!("a map frame holds at most {MAX_SECTIONS} section lines"));
             }
@@ -1198,7 +1200,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let name = if gives(p, "name") { section_name(p, "name")? } else { Section::free_name(sections).unwrap_or_default() };
             let turn = if center.x.abs() > 180.0 { 360.0 * (center.x / 360.0).round() } else { 0.0 };
             let middle = Coord::new(center.x - turn, center.y);
-            let new = section_params(p, Section::new(name.clone(), SectionLine::Horizontal(middle)), sections, None)?;
+            let new = section_params(p, Section::new(name.clone(), SectionLine::Horizontal(middle)), sections, None, on)?;
             let l = active(s, p)?;
             if let Some(ElementKind::MapFrame { sections, .. }) = l.element_mut(frame).map(|e| &mut e.kind) {
                 sections.push(new);
@@ -1398,9 +1400,10 @@ fn say_frame_ignored(s: &mut Session, p: &Value, kind: &str) {
 /// What a `direction` or an `at` given for an element that isn't a section is told.
 const ONLY_SECTION: &str = "only sections take a direction and a place (at)";
 /// What `layout.addElement` takes for a section.
-const ADDED_SECTION_KEYS: [&str; 9] = ["layout", "kind", "frame", "name", "direction", "at", "color", "width", "dash"];
+const ADDED_SECTION_KEYS: [&str; 13] =
+    ["layout", "kind", "frame", "name", "direction", "at", "from", "to", "layer", "where", "color", "width", "dash"];
 /// What a map frame's `"section"` object takes in `layout.update`.
-const SECTION_KEYS: [&str; 8] = ["name", "newName", "direction", "at", "color", "width", "dash", "remove"];
+const SECTION_KEYS: [&str; 12] = ["name", "newName", "direction", "at", "from", "to", "layer", "where", "color", "width", "dash", "remove"];
 
 /// The section name `p` gives as `key`, trimmed: refused blank or too long.
 fn section_name(p: &Value, key: &str) -> Result<String, String> {
@@ -1408,23 +1411,137 @@ fn section_name(p: &Value, key: &str) -> Result<String, String> {
     crate::cmd::within(key, "a section line's name", name, rustgis_map::layout::MAX_SECTION_NAME)
 }
 
+/// The place `p` gives as `key`, when it gives one.
+fn place_given(p: &Value, key: &str) -> Result<Option<Coord>, String> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    let place = v.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+    let (x, y) = place
+        .filter(|(x, y)| (-180.0..=180.0).contains(x) && (-90.0..=90.0).contains(y))
+        .ok_or_else(|| format!("{key} is [longitude, latitude], within ±180 and ±90"))?;
+    Ok(Some(Coord::new(x, y)))
+}
+
+/// Whether two longitude/latitude places are one, ±180° being the same meridian.
+fn same_place(a: &Coord, b: &Coord) -> bool {
+    rustgis_geom::fold_lon(b.x - a.x).abs() <= 1e-9 && (b.y - a.y).abs() <= 1e-9
+}
+
+/// The vertices, in longitude/latitude, of the one feature of a line layer of the frame's map
+/// that `where` matches among those drawn (#5194): its parts in order, each starting where the
+/// last ended.
+///
+/// Runs on the UI thread with the command, as a frame shaped by a layer's polygons reads them
+/// (`say_frame_shape`): one pass of the filter over the layer's rows, which looks at Cancel, and
+/// one feature copied, of at most [`MAX_SECTION_VERTICES`](rustgis_map::layout::MAX_SECTION_VERTICES).
+fn feature_path(p: &Value, frame: Option<(&Map, f64)>) -> Result<Vec<Coord>, String> {
+    use rustgis_data::{Geometry, GeometryType};
+    use rustgis_map::layout::MAX_SECTION_VERTICES;
+    let (map, scale) = frame.ok_or("its frame's map is missing")?;
+    let (Some(name), Some(clause)) = (given_layer_in(map, p, "a line layer's name")?, ps(p, "where")) else {
+        return Err("a section of direction path needs layer (a line layer) and where (matching one feature)".into());
+    };
+    let l = map
+        .layer_by_name(name)
+        .filter(|l| l.geometry_type() == GeometryType::Polyline)
+        .ok_or_else(|| format!("no line layer '{}' in {}", name.trim(), map.name))?;
+    let mut rows = rustgis_data::query::select_with_diagnostics_checked(clause, &l.dataset)?;
+    if l.has_drawn_filter(scale) {
+        let drawn = l.drawn_rows_checked(scale).map_err(|e| e.to_string())?;
+        rows.retain(|r| drawn.get(*r).is_none_or(|d| *d));
+    }
+    let [row] = rows.as_slice() else {
+        return Err(format!("where must match one feature of {}: it matches {}", l.name, rows.len()));
+    };
+    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
+    let feature = l.dataset.features.row(*row);
+    let geometry = feature.as_ref().and_then(|f| f.geometry()).ok_or("that feature has no geometry")?;
+    // (Counted before the vertices are converted and copied.)
+    let Geometry::Line(parts) = geometry else { return Err("that feature isn't a line".into()) };
+    let vertices: usize = parts.iter().map(|part| part.len()).sum();
+    if vertices > MAX_SECTION_VERTICES {
+        return Err(format!(
+            "that feature has {vertices} vertices, more than the {MAX_SECTION_VERTICES} a path section holds: simplify it first (tool simplify)"
+        ));
+    }
+    let lonlat = rustgis_data::Dataset::converted_to_lonlat(&to, geometry).ok_or("that feature can't be given in longitude/latitude")?;
+    let Geometry::Line(parts) = &*lonlat else { return Err("that feature isn't a line".into()) };
+    // (Before parts are joined, which leaves out a vertex given twice.)
+    if parts.iter().flatten().any(|c| !c.is_finite() || c.x.abs() > 540.0 || c.y.abs() > 90.0) {
+        return Err(format!("that feature's vertices aren't all longitude/latitude: check the coordinate system of {}", l.name));
+    }
+    let mut path: Vec<Coord> = Vec::with_capacity(vertices);
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        let joins = match (path.last(), part.first()) {
+            (Some(a), Some(b)) if !same_place(a, b) => {
+                return Err("that feature's parts don't join end to end in order, so it isn't one line: split it first".into());
+            }
+            (Some(_), Some(_)) => 1,
+            _ => 0,
+        };
+        path.extend(part.iter().skip(joins).copied());
+    }
+    if path.windows(2).all(|w| matches!(w, [a, b] if same_place(a, b))) {
+        return Err("that feature has no length".into());
+    }
+    // As a reopened project has them: a longitude past ±180° a turn nearer.
+    path.iter_mut().for_each(|c| *c = rustgis_map::layout::section_place(*c));
+    Ok(path)
+}
+
 /// A section line with the options in `p` over `base`'s, its name one no other of its frame's
 /// `sections` has (`own` is its own index there); a bad value is an error, leaving nothing changed.
-fn section_params(p: &Value, base: Section, sections: &[Section], own: Option<usize>) -> Result<Section, String> {
+/// `frame` is the frame's map and scale, which a path's feature is read from.
+fn section_params(
+    p: &Value,
+    base: Section,
+    sections: &[Section],
+    own: Option<usize>,
+    frame: Option<(&Map, f64)>,
+) -> Result<Section, String> {
     let mut new = base;
     if let Some(other) = Section::find(sections, &new.name).filter(|i| Some(*i) != own).and_then(|i| sections.get(i)) {
         return Err(format!("the frame already has a section line '{}'", other.name));
     }
-    if let Some(v) = p.get("at").filter(|v| !v.is_null()) {
-        let place = v.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
-        let (x, y) = place
-            .filter(|(x, y)| (-180.0..=180.0).contains(x) && (-90.0..=90.0).contains(y))
-            .ok_or("at is [longitude, latitude], within ±180 and ±90")?;
-        new.line = new.line.through(Coord::new(x, y));
-    }
-    if gives(p, "direction") {
-        new.line =
-            ps(p, "direction").and_then(|d| SectionLine::from_name(d, new.line.at())).ok_or("direction is horizontal or vertical")?;
+    let direction = match gives(p, "direction") {
+        false => new.line.code().to_string(),
+        true => ps(p, "direction").unwrap_or_default().trim().to_ascii_lowercase(),
+    };
+    let only = |keys: &[&str], of: &str| match keys.iter().find(|k| gives(p, k)) {
+        Some(k) => Err(format!("\"{k}\" is for a section of direction {of}")),
+        None => Ok(()),
+    };
+    match direction.as_str() {
+        "horizontal" | "vertical" => {
+            only(&["from", "to"], "line")?;
+            only(&["layer", "where"], "path")?;
+            let at = place_given(p, "at")?.unwrap_or_else(|| new.line.at());
+            new.line = SectionLine::from_name(&direction, at).ok_or("direction is horizontal, vertical, line or path")?;
+        }
+        "line" => {
+            only(&["at"], "horizontal or vertical")?;
+            only(&["layer", "where"], "path")?;
+            let kept = match new.line {
+                SectionLine::Line(ends) => Some(ends),
+                _ => None,
+            };
+            let from = place_given(p, "from")?.or(kept.map(|[a, _]| a));
+            let to = place_given(p, "to")?.or(kept.map(|[_, b]| b));
+            let (Some(from), Some(to)) = (from, to) else {
+                return Err("a section of direction line needs from and to, each [longitude, latitude]".into());
+            };
+            if same_place(&from, &to) {
+                return Err("from and to are the same place".into());
+            }
+            new.line = SectionLine::Line([from, to]);
+        }
+        "path" => {
+            only(&["at"], "horizontal or vertical")?;
+            only(&["from", "to"], "line")?;
+            if !matches!(new.line, SectionLine::Path(_)) || gives(p, "layer") || gives(p, "where") {
+                new.line = SectionLine::Path(feature_path(p, frame)?);
+            }
+        }
+        _ => return Err("direction is horizontal, vertical, line or path".into()),
     }
     (new.color, new.width) = outline_style(p, (new.color, new.width), rustgis_map::layout::SECTION_WIDTHS)?;
     new.dash = element_dash(p)?.unwrap_or(new.dash);
@@ -1433,7 +1550,11 @@ fn section_params(p: &Value, base: Section, sections: &[Section], own: Option<us
 
 /// A map frame's section lines with the `"section"` object `v` of a `layout.update` applied, and
 /// the one changed (`None` when it is removed).
-pub(in crate::cmd::layout) fn sections_updated(v: &Value, sections: &[Section]) -> Result<(Vec<Section>, Option<String>), String> {
+pub(in crate::cmd::layout) fn sections_updated(
+    v: &Value,
+    sections: &[Section],
+    frame: Option<(&Map, f64)>,
+) -> Result<(Vec<Section>, Option<String>), String> {
     let o = v.as_object().ok_or("section is an object: the \"name\" of a section line and what changes of it")?;
     if let Some(k) = o.keys().find(|k| !SECTION_KEYS.contains(&k.as_str())) {
         return Err(format!("section takes no \"{k}\" (it reads {})", SECTION_KEYS.join(", ")));
@@ -1454,7 +1575,7 @@ pub(in crate::cmd::layout) fn sections_updated(v: &Value, sections: &[Section]) 
     if gives(v, "newName") {
         base.name = section_name(v, "newName")?;
     }
-    let new = section_params(v, base, sections, Some(i))?;
+    let new = section_params(v, base, sections, Some(i), frame)?;
     let name = new.name.clone();
     if let Some(slot) = out.get_mut(i) {
         *slot = new;

@@ -47,18 +47,22 @@ fn section_rows(
                 }
                 ui.end_row();
                 let label = ui.label(tl!("Direction"));
-                let shown = |line: SectionLine| match line {
+                let shown = |line: &SectionLine| match line {
                     SectionLine::Horizontal(_) => tl!("Horizontal"),
                     SectionLine::Vertical(_) => tl!("Vertical"),
+                    SectionLine::Line(_) => tl!("Line"),
+                    SectionLine::Path(_) => tl!("Path"),
                 };
                 let at = s.line.at();
                 let items = [SectionLine::Horizontal(at), SectionLine::Vertical(at)]
-                    .map(|l| (shown(l).to_string(), l == s.line, json!({"section": {"direction": l.code()}})));
-                if let Some(p) = choice(ui, ("section_direction", id), label.id, shown(s.line), &items) {
+                    .map(|l| (shown(&l).to_string(), l == s.line, json!({"section": {"direction": l.code()}})));
+                if let Some(p) = choice(ui, ("section_direction", id), label.id, shown(&s.line), &items) {
                     set(app, p);
                 }
                 ui.end_row();
-                for (text, axis, current, most) in [("Longitude", 0, at.x, 180.0), ("Latitude", 1, at.y, 90.0)] {
+                // A line over the ground keeps its own places: no one place to edit.
+                let places = [("Longitude", 0, at.x, 180.0), ("Latitude", 1, at.y, 90.0)];
+                for (text, axis, current, most) in places.into_iter().filter(|_| s.line.path().is_none()) {
                     let label = ui.label(tl!(text));
                     let mut v = current;
                     let drag = Dragged::lend(ui, egui::Id::unique(("section_drag", id, s.instance.id(), text)), &mut v);

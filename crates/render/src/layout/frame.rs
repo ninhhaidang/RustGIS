@@ -65,8 +65,8 @@ pub(super) struct FrameOver<'a> {
     /// The grids, in drawing order, and whether the layout writes a decimal comma.
     pub(super) grids: &'a [Grid],
     pub(super) comma: bool,
-    /// The section lines drawn, each with its ends ([`section_ends`]).
-    pub(super) sections: &'a [(&'a Section, SectionEnds)],
+    /// The section lines drawn, each with its points ([`section_trace`]).
+    pub(super) sections: &'a [(&'a Section, Vec<(f64, f64)>)],
     /// Its extent indicators' fills, over the grid and sections.
     pub(super) fills: &'a [ExtentFill<'a>],
     /// The frame's shape, which the attribution stays inside; none for its whole box.
@@ -283,6 +283,13 @@ pub fn frame_shape_lost(map: &Map, e: &rustgis_map::layout::Element) -> Option<R
 /// The view the map frame `e` draws with `camera`, as far as its shape goes.
 fn shape_view(e: &rustgis_map::layout::Element, camera: rustgis_map::Camera) -> View {
     View { width: e.w * PT_PER_MM, height: e.h * PT_PER_MM, pixels_per_point: 1.0, camera, sky: false }
+}
+
+/// The rings a layer's polygons shape the map frame `e` by, seen by `camera`, as [`layer_rings`] but
+/// saying nothing; `None` for any other shape, and where it is drawn as its rectangle.
+pub(super) fn shape_rings(map: &Map, e: &rustgis_map::layout::Element, camera: rustgis_map::Camera) -> Option<Vec<Vec<(f64, f64)>>> {
+    let ElementKind::MapFrame { shape: FrameShape::Layer { layer, filter, buffer }, .. } = &e.kind else { return None };
+    placed_rings(map, &shape_view(e, camera), layer, filter.as_deref(), *buffer, (e.w, e.h)).ok().map(|(rings, _)| rings)
 }
 
 /// Why a frame on a globe is drawn as its rectangle.
@@ -707,7 +714,7 @@ pub(super) fn finish_frame(
     map: &Map,
     ppp: f64,
     grids: Option<(&Map, &View, &[Grid], bool)>,
-    sections: &[(&Section, SectionEnds)],
+    sections: &[(&Section, Vec<(f64, f64)>)],
     fills: Option<(&View, &[ExtentFill])>,
     shape: Option<Drawn>,
 ) -> (Canvas, bool) {

@@ -2683,6 +2683,7 @@ fn expression_keys_are_marked_by_their_type() {
         "layer.symbolBy stroke",
         "layer.symbolBy strokeWidth",
         "layer.symbology expression",
+        "layout.addElement where",
         "report.new where",
         "report.update where",
         "select.byAttributes where",

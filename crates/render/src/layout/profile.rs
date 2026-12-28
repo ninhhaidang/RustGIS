@@ -9,6 +9,9 @@ use super::*;
 /// What a profile reads along its section line ([`profile_samples`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileSamples {
+    /// Its section runs over the ground (#5194): it lies along its own box, and `along` is set
+    /// from that box ([`ProfileSamples::fitted`]).
+    pub free: bool,
     /// Each sample's place along the frame's side, in the frame's points from its left (or top).
     pub along: Vec<f64>,
     /// Each sample's metres along the ground from the section line's start (its A end), on the
@@ -22,6 +25,17 @@ pub struct ProfileSamples {
 }
 
 impl ProfileSamples {
+    /// The samples laid along `length` points: a section over the ground's by their distance from
+    /// A; the others are already where the map has them.
+    pub(super) fn fitted(&self, length: f64) -> std::borrow::Cow<'_, ProfileSamples> {
+        if !self.free {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let total = self.metres.last().copied().filter(|t| *t > 0.0).unwrap_or(1.0);
+        let along = self.metres.iter().map(|m| m / total * length).collect();
+        std::borrow::Cow::Owned(ProfileSamples { along, ..self.clone() })
+    }
+
     /// The least and most of the values read, if any.
     pub fn range(&self) -> Option<(f64, f64)> {
         let mut it = self.values.iter().flatten().copied();
@@ -48,7 +62,8 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
     let section = Section::find(sections, &p.section)
         .and_then(|i| sections.get(i))
         .ok_or_else(|| format!("its frame has no section line '{}'", p.section))?;
-    if !p.side.suits(section.line) {
+    let path = section.line.path();
+    if !(path.is_some() || p.side.suits(&section.line)) {
         return Err(format!(
             "a {} section line's profile goes {}, not {}",
             section.line.code(),
@@ -57,7 +72,7 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
         ));
     }
     let cam = frame_camera(map, *center, *scale, *bearing, *pitch);
-    if map.projection.is_globe() || cam.pitch.abs() > 1e-9 {
+    if path.is_none() && (map.projection.is_globe() || cam.pitch.abs() > 1e-9) {
         return Err("its frame is tilted or on the globe, where a line straight on the page isn't a section of the ground".into());
     }
     let layer = map
@@ -77,8 +92,15 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
     if band >= r.bands.len() {
         return Err(format!("its layer '{}' has no band {} (it has {})", layer.name, p.band, r.bands.len()));
     }
+    if let Some(path) = path {
+        let out = path_samples(r, band, path);
+        if out.values.iter().all(Option::is_none) {
+            return Err(format!("its layer '{}' has no data along section line '{}'", layer.name, section.name));
+        }
+        return Ok((out, section.clone()));
+    }
     let (fw, fh) = (frame.w * PT_PER_MM, frame.h * PT_PER_MM);
-    let [start, end] = section_ends(map, &cam, (fw, fh), shape, section.line)
+    let [start, end] = section_ends(map, &cam, (fw, fh), shape, &section.line)
         .map_err(|why| format!("its section line '{}' isn't drawn: {why}", section.name))?;
     // Along the line and across it: a vertical line is worked out with the axes swapped.
     let vertical = matches!(section.line, SectionLine::Vertical(_));
@@ -89,15 +111,8 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
         cam.try_to_map(x, y, fw, fh).and_then(|m| map.to_lonlat(m)).filter(|c| c.x.is_finite() && c.y.is_finite())
     };
     // About the line's length in the raster's cells, measured along it in the raster's own grid.
-    let cell = |c: Coord| r.transformer().from_lonlat(c).map(|w| r.transform.to_pixel(w));
-    let probes: Vec<(f64, f64)> =
-        (0..=CELL_PROBES).filter_map(|i| lonlat(a + (b - a) * i as f64 / CELL_PROBES as f64).and_then(cell)).collect();
-    // A geographic grid's columns either side of 180° are a turn apart: a step between them is
-    // the short way round.
-    let turn = r.transformer().is_geographic().then(|| 360.0 / r.transform.pixel_width.abs());
-    let step = |d: f64| turn.map_or(d, |t| (d + t / 2.0).rem_euclid(t) - t / 2.0);
-    let crossed: f64 = probes.windows(2).map(|w| if let [p, q] = w { step(q.0 - p.0).hypot(q.1 - p.1) } else { 0.0 }).sum();
-    let cells = if crossed.is_finite() { crossed.ceil() as usize } else { 0 };
+    let probes = (0..=CELL_PROBES).filter_map(|i| lonlat(a + (b - a) * i as f64 / CELL_PROBES as f64));
+    let cells = cells_crossed(r, probes);
     let n = cells.saturating_add(1).clamp(2, MAX_PROFILE_SAMPLES);
     let mut out = ProfileSamples { cells: (cells.saturating_add(1) > MAX_PROFILE_SAMPLES).then_some(cells), ..ProfileSamples::default() };
     let (mut metres, mut last) = (0.0, None);
@@ -120,6 +135,49 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
     Ok((out, section.clone()))
 }
 
+/// About the length of the line through `points` in the cells of `r`, on its own grid.
+fn cells_crossed(r: &rustgis_data::raster::Raster, points: impl Iterator<Item = Coord>) -> usize {
+    let cell = |c: Coord| r.transformer().from_lonlat(c).map(|w| r.transform.to_pixel(w));
+    let cells: Vec<(f64, f64)> = points.filter_map(cell).collect();
+    // A geographic grid's columns either side of 180° are a turn apart: a step between them is
+    // the short way round.
+    let turn = r.transformer().is_geographic().then(|| 360.0 / r.transform.pixel_width.abs());
+    let step = |d: f64| turn.map_or(d, |t| (d + t / 2.0).rem_euclid(t) - t / 2.0);
+    let crossed: f64 = cells.windows(2).map(|w| if let [p, q] = w { step(q.0 - p.0).hypot(q.1 - p.1) } else { 0.0 }).sum();
+    if crossed.is_finite() { crossed.ceil() as usize } else { 0 }
+}
+
+/// What a profile reads along a section over the ground (#5194): samples evenly spaced in metres
+/// from A, on the WGS 84 ellipsoid, each leg straight in longitude/latitude, as `profile.create`
+/// runs it.
+fn path_samples(r: &rustgis_data::raster::Raster, band: usize, path: &[Coord]) -> ProfileSamples {
+    let points = path_points(path);
+    let mut reach = Vec::with_capacity(points.len());
+    let mut total = 0.0;
+    for (i, p) in points.iter().enumerate() {
+        if let Some(before) = i.checked_sub(1).and_then(|j| points.get(j)) {
+            total += rustgis_geom::wgs84_distance_m(*before, *p);
+        }
+        reach.push(total);
+    }
+    let cells = cells_crossed(r, points.iter().copied());
+    let n = cells.saturating_add(1).clamp(2, MAX_PROFILE_SAMPLES);
+    let mut out =
+        ProfileSamples { free: true, cells: (cells.saturating_add(1) > MAX_PROFILE_SAMPLES).then_some(cells), ..ProfileSamples::default() };
+    for i in 0..n {
+        let d = total * i as f64 / (n - 1) as f64;
+        // The piece `d` is on: the first whose end reaches it.
+        let j = reach.partition_point(|m| *m < d).clamp(1, points.len().saturating_sub(1).max(1));
+        let (Some(a), Some(b), Some(from), Some(to)) = (points.get(j - 1), points.get(j), reach.get(j - 1), reach.get(j)) else { break };
+        let t = if to > from { ((d - from) / (to - from)).clamp(0.0, 1.0) } else { 0.0 };
+        let at = Coord::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+        out.metres.push(d);
+        out.values.push(r.bilinear(band, at));
+    }
+    out.along = out.metres.clone();
+    out
+}
+
 /// A profile its layout doesn't draw, or draws from fewer samples than its raster's cells along
 /// its section line, with gaps where the line has no data or runs off its raster, or cut at its
 /// axis' given ends ([`profile_samples`]).
@@ -137,6 +195,8 @@ pub struct ProfileNote {
     pub blank: (usize, usize),
     /// Drawn, its samples past the ends given to its value axis, drawn flat at its edge.
     pub cut: usize,
+    /// Drawn, its samples over the top its `exaggeration` leaves room for, drawn flat there.
+    pub over: usize,
 }
 
 /// What `layout`'s visible profiles say as the page is now: those not drawn, and why, those read
@@ -156,13 +216,22 @@ pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(Prof
         ElementKind::Profile(p) => p.given_range(),
         _ => (None, None),
     };
-    let (why, cells, blank, cut) = match read {
-        Err(why) => (Some(why.clone()), 0, (0, 0), 0),
+    let (why, cells, blank, cut, over) = match read {
+        Err(why) => (Some(why.clone()), 0, (0, 0), 0, 0),
         Ok((s, section)) => {
             // Drawn as the placeholder when its box can't hold its axes and names.
+            let mut over = 0;
             if let ElementKind::Profile(p) = &e.kind {
-                let thick = if p.side.is_horizontal() { e.h } else { e.w } * PT_PER_MM;
-                if profile_strips(p, (s, section), thick as f32, 1.0, false).2.2 < 2.0 {
+                // A section over the ground runs along the box's width.
+                let horizontal = s.free || p.side.is_horizontal();
+                let (length, thick) = if horizontal { (e.w, e.h) } else { (e.h, e.w) };
+                let (_, _, (_, _, plot)) =
+                    profile_strips(p, (&s.fitted(length * PT_PER_MM), section), (thick * PT_PER_MM) as f32, 1.0, false);
+                if let (Some(range), Some(exaggeration)) = (s.range(), p.exaggeration) {
+                    let (_, top, _) = scaled_axis(p, range, exaggeration, s, (length * PT_PER_MM) as f32, plot);
+                    over = s.values.iter().flatten().filter(|v| **v > top + top.abs() * 1e-9).count();
+                }
+                if plot < 2.0 {
                     let why = "its box is too thin to hold its axes and names".to_string();
                     return Some(ProfileNote {
                         layout: String::new(),
@@ -172,18 +241,19 @@ pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(Prof
                         cells: 0,
                         blank: (0, 0),
                         cut: 0,
+                        over: 0,
                     });
                 }
             }
             let blank = (s.values.iter().filter(|v| v.is_none()).count(), s.values.len());
             let cut = s.values.iter().flatten().filter(|v| min.is_some_and(|m| **v < m) || max.is_some_and(|m| **v > m)).count();
-            if s.cells.is_none() && blank.0 == 0 && cut == 0 {
+            if s.cells.is_none() && blank.0 == 0 && cut == 0 && over == 0 {
                 return None;
             }
-            (None, s.cells.unwrap_or(0), blank, cut)
+            (None, s.cells.unwrap_or(0), blank, cut, over)
         }
     };
-    Some(ProfileNote { layout: String::new(), element: e.id, name: e.name.clone(), why, cells, blank, cut })
+    Some(ProfileNote { layout: String::new(), element: e.id, name: e.name.clone(), why, cells, blank, cut, over })
 }
 
 /// What an export of `pages` pages says of its profiles ([`profiles_not_drawn`]), each with the
@@ -207,6 +277,7 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
     let mut thinned: BTreeMap<(&str, u32, &str), (usize, usize)> = BTreeMap::new();
     let mut gaps: BTreeMap<(&str, u32, &str), ((usize, usize), usize)> = BTreeMap::new();
     let mut cut: BTreeMap<(&str, u32, &str), ((usize, usize), usize)> = BTreeMap::new();
+    let mut over: BTreeMap<(&str, u32, &str), ((usize, usize), usize)> = BTreeMap::new();
     for (n, count) in notes {
         let key = (n.layout.as_str(), n.element, n.name.as_str());
         match &n.why {
@@ -223,6 +294,10 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
                 if n.cut > 0 {
                     let (most, on) = cut.entry(key).or_default();
                     (*most, *on) = ((*most).max((n.cut, n.blank.1)), *on + count);
+                }
+                if n.over > 0 {
+                    let (most, on) = over.entry(key).or_default();
+                    (*most, *on) = ((*most).max((n.over, n.blank.1)), *on + count);
                 }
             }
         }
@@ -254,6 +329,12 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
         let items =
             cut.into_iter().map(|(key, ((past, all), n))| format!("{}, {past} of {all} samples past them{}", named(key), on(n))).collect();
         out.push(format!("{count} profile(s) drawn cut at their axis' given ends: {}", list(items)));
+    }
+    if !over.is_empty() {
+        let count = over.len();
+        let items =
+            over.into_iter().map(|(key, ((past, all), n))| format!("{}, {past} of {all} samples over it{}", named(key), on(n))).collect();
+        out.push(format!("{count} profile(s) drawn cut at the top, their box too low for their exaggeration: {}", list(items)));
     }
     out
 }
@@ -306,6 +387,21 @@ pub(super) fn value_axis(p: &Profile, (lo, hi): (f64, f64)) -> (f64, f64, f64) {
     (lo, hi.max(lo + step * 1e-6), step)
 }
 
+/// The value axis of a profile whose `exaggeration` sets its vertical scale (#5194): over `plot`
+/// pixels, as much as the ground distance along `length` pixels holds, over the exaggeration,
+/// from a round number under the samples, or the `min` given.
+fn scaled_axis(p: &Profile, (data, _): (f64, f64), exaggeration: f64, s: &ProfileSamples, length: f32, plot: f32) -> (f64, f64, f64) {
+    let total = s.metres.last().copied().unwrap_or(0.0);
+    // A side profile's samples run only from its section's end to end; the box holds the same
+    // metres a pixel throughout.
+    let run = if s.free { f64::from(length) } else { s.along.last().zip(s.along.first()).map_or(0.0, |(b, a)| b - a) };
+    let span = (f64::from(plot.max(0.0)) * total / (run.abs().max(1e-9) * exaggeration)).max(1e-9);
+    let step = round_step(span, 4.0);
+    let lo = p.given_range().0.unwrap_or_else(|| (data / step).floor() * step);
+    // (Values so large that the span is lost beside them still have an axis.)
+    (lo, (lo + span).max(lo.next_up()), step)
+}
+
 /// Across a profile `thick` pixels deep at `k` pixels a point: its distance axis' ticks (pixels
 /// along, number) and unit, and the depths of the strips its distance axis, its names and its
 /// curve take; the curve's, under 2 points, too thin to draw ([`draw_profile`]).
@@ -316,6 +412,8 @@ fn profile_strips(
     k: f32,
     comma: bool,
 ) -> (Vec<(f32, String)>, &'static str, (f32, f32, f32)) {
+    // A section over the ground runs along its own box, as it is drawn, whatever side is saved.
+    let horizontal = samples.free || p.side.is_horizontal();
     let (label_px, name_px, title_px) = (PROFILE_LABEL_PT * 1.33 * k, PROFILE_NAME_PT * 1.33 * k, PROFILE_TITLE_PT * 1.33 * k);
     let width = |s: &str, px: f32, bold: bool| text::measure(s, px / 1.33, bold);
     // The distance axis' numbers, in the unit that reads best over the whole line.
@@ -328,12 +426,11 @@ fn profile_strips(
         .filter_map(|d| along_at(samples, d * unit_m).map(|a| (a as f32 * k, number(d, step_d, comma))))
         .collect();
     let widest = ticks.iter().map(|(_, s)| width(&format!("{s} {abbr}"), label_px, false)).fold(0.0, f32::max);
-    let axis = if p.side.is_horizontal() { 3.0 * k + label_px * 1.3 } else { 3.0 * k + widest + 2.0 * k };
+    let axis = if horizontal { 3.0 * k + label_px * 1.3 } else { 3.0 * k + widest + 2.0 * k };
     // Across a vertical one the names and the title share a strip, the title taking at most half.
     let title = if p.title.trim().is_empty() { 0.0 } else { width(p.title.trim(), title_px, true).min((thick - axis) / 2.0) };
     let names = [section.name.clone(), format!("{}'", section.name)];
-    let head =
-        if p.side.is_horizontal() { name_px * 1.5 } else { names.iter().map(|n| width(n, name_px, true)).fold(title, f32::max) + 3.0 * k };
+    let head = if horizontal { name_px * 1.5 } else { names.iter().map(|n| width(n, name_px, true)).fold(title, f32::max) + 3.0 * k };
     (ticks, abbr, (axis, head, thick - axis - head))
 }
 
@@ -350,8 +447,12 @@ pub(super) fn draw_profile(pm: &mut Canvas, r: Rect, p: &Profile, (samples, sect
     let name_px = PROFILE_NAME_PT * 1.33 * k;
     let title_px = PROFILE_TITLE_PT * 1.33 * k;
     let width = |s: &str, px: f32, bold: bool| text::measure(s, px / 1.33, bold);
+    // A section over the ground runs along its own box, as under a frame.
+    let side = if samples.free { ProfileSide::Bottom } else { p.side };
+    let p = &Profile { side, ..p.clone() };
     let horizontal = p.side.is_horizontal();
     let (start, length, thick) = if horizontal { (r.x(), r.width(), r.height()) } else { (r.y(), r.height(), r.width()) };
+    let samples = &*samples.fitted(f64::from(length) / ppp);
     let (ticks, abbr, (axis, head, plot)) = profile_strips(p, (samples, section), thick, k, comma);
     let tick = 3.0 * k;
     let names = [section.name.clone(), format!("{}'", section.name)];
@@ -366,7 +467,11 @@ pub(super) fn draw_profile(pm: &mut Canvas, r: Rect, p: &Profile, (samples, sect
         ProfileSide::Left => (r.x() + r.width() - axis - v, r.y() + u),
     };
     let Some((lo_v, hi_v)) = samples.range() else { return };
-    let (lo, hi, step) = value_axis(p, (lo_v, hi_v));
+    // (`along` is in points: its run in pixels against the plot's.)
+    let (lo, hi, step) = match p.exaggeration {
+        Some(e) => scaled_axis(p, (lo_v, hi_v), e, samples, length / k, plot / k),
+        None => value_axis(p, (lo_v, hi_v)),
+    };
     let v_of = |val: f64| (((val - lo) / (hi - lo)) as f32 * plot).clamp(0.0, plot);
     let line = |pts: &[(f32, f32)]| {
         let mut pb = PathBuilder::new();
@@ -528,10 +633,12 @@ pub(super) fn profile_title_fit(title: &str, [first, second]: [&str; 2], start: 
 pub(super) fn profile_title_cut(layout: &Layout, maps: &[Map], p: &Profile, r: Rect, ppp: f32) -> bool {
     let title = p.title.trim();
     // A title in a transparent ink draws nothing to cut, as a text without ink.
-    if title.is_empty() || !p.side.is_horizontal() || p.color.unwrap_or(INK).a() == 0 {
+    if title.is_empty() || !(p.side.is_horizontal() || layout.is_free_profile(p)) || p.color.unwrap_or(INK).a() == 0 {
         return false;
     }
     let Ok((samples, section)) = profile_samples(layout, maps, p) else { return false };
+    // (A section over the ground runs along the box's width whatever side is saved.)
+    let samples = samples.fitted(f64::from(r.width() / ppp));
     let (_, _, (_, _, plot)) = profile_strips(p, (&samples, &section), r.height(), ppp, false);
     if plot < 2.0 * ppp || samples.range().is_none() {
         return false;

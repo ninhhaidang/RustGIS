@@ -971,13 +971,32 @@ impl Layout {
         frames.map(|e| (e.id, (e.x, e.y, e.w, e.h))).collect()
     }
 
+    /// The sections over the ground (#5194), by frame and lowercased name: their profiles are
+    /// placed anywhere on the page.
+    fn free_sections(&self) -> std::collections::HashSet<(u32, String)> {
+        let frames = self.elements.iter().filter_map(|e| match &e.kind {
+            ElementKind::MapFrame { sections, .. } => Some((e.id, sections)),
+            _ => None,
+        });
+        let free = frames.flat_map(|(id, sections)| sections.iter().filter(|s| s.line.path().is_some()).map(move |s| (id, s)));
+        free.map(|(id, s)| (id, s.name.trim().to_lowercase())).collect()
+    }
+
+    /// Whether `p`'s section runs over the ground, so that its box is its own (#5194).
+    pub fn is_free_profile(&self, p: &Profile) -> bool {
+        let Some(ElementKind::MapFrame { sections, .. }) = self.element(p.frame).map(|e| &e.kind) else { return false };
+        Section::find(sections, &p.section).and_then(|i| sections.get(i)).is_some_and(|s| s.line.path().is_some())
+    }
+
     /// Puts each profile beside its frame (#2863), as [`Profile::rect`] lays it, after the frame
     /// was moved or resized, or the profile's side, gap or thickness changed. How many moved.
     pub fn fit_profiles(&mut self) -> usize {
         let boxes = self.frame_boxes();
+        let free = self.free_sections();
         let mut moved = 0;
         for e in &mut self.elements {
             if let ElementKind::Profile(p) = &e.kind
+                && !free.contains(&(p.frame, p.section.trim().to_lowercase()))
                 && let Some(frame) = boxes.get(&p.frame)
             {
                 let (x, y, w, h) = p.rect(*frame);
@@ -1441,6 +1460,7 @@ impl Layout {
         // A profile's box is its frame's side (#2863): one saved elsewhere (a hand-edited file) is
         // put back beside it.
         let boxes = self.frame_boxes();
+        let free = self.free_sections();
         let (mut adjusted, mut cut_count) = (0usize, 0usize);
         let mut fonts_unread = 0usize;
         let elements = std::mem::take(&mut self.elements);
@@ -1473,12 +1493,22 @@ impl Layout {
                     changed = true;
                 }
             }
-            if let ElementKind::Profile(p) = &e.kind
-                && let Some(frame) = boxes.get(&p.frame)
-            {
-                let (x, y, w, h) = p.rect(*frame);
-                changed |= (e.x, e.y, e.w, e.h) != (x, y, w, h);
-                (e.x, e.y, e.w, e.h) = (x, y, w, h);
+            if let ElementKind::Profile(p) = &e.kind {
+                if free.contains(&(p.frame, p.section.trim().to_lowercase())) {
+                    // Its own box, held as any element's.
+                    let held = (
+                        finite_or(e.x, 0.0).clamp(-5000.0, 5000.0),
+                        finite_or(e.y, 0.0).clamp(-5000.0, 5000.0),
+                        finite_or(e.w, 20.0).clamp(MIN_ELEMENT_MM, 5000.0),
+                        finite_or(e.h, 20.0).clamp(MIN_ELEMENT_MM, 5000.0),
+                    );
+                    changed |= (e.x, e.y, e.w, e.h) != held;
+                    (e.x, e.y, e.w, e.h) = held;
+                } else if let Some(frame) = boxes.get(&p.frame) {
+                    let (x, y, w, h) = p.rect(*frame);
+                    changed |= (e.x, e.y, e.w, e.h) != (x, y, w, h);
+                    (e.x, e.y, e.w, e.h) = (x, y, w, h);
+                }
             }
             adjusted = adjusted.saturating_add(usize::from(changed));
             cut_count = cut_count.saturating_add(usize::from(cut));

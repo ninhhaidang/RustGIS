@@ -539,7 +539,14 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             _ => None,
         };
         let sections = match (kind, p.get("section").filter(|v| !v.is_null())) {
-            (ElementKind::MapFrame { sections, .. }, Some(v)) => Some(sections_updated(v, sections)?),
+            (ElementKind::MapFrame { sections, map, scale, .. }, Some(v)) => {
+                // A path is read from the map, and at the scale, this same update gives the frame.
+                let map = ps(p, "map").unwrap_or(map);
+                let scale =
+                    f(p, "scale").map_or(*scale, |v| v.clamp(rustgis_map::layout::MIN_FRAME_SCALE, rustgis_map::layout::MAX_FRAME_SCALE));
+                let map = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map));
+                Some(sections_updated(v, sections, map.map(|m| (m, scale)))?)
+            }
             (_, Some(_)) => return Err("only map frames have section lines".into()),
             _ => None,
         };

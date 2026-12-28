@@ -10685,8 +10685,8 @@ fn a_section_line_runs_across_its_frame_through_its_place() {
     use rustgis_map::Projection;
     let (w, h) = (400.0, 200.0);
     let at = Coord::new(-44.66, -22.38);
-    let ends = |map: &Map, (c, scale, bearing, pitch): (Coord, f64, f64, f64), shape: &FrameShape, line| {
-        section_ends(map, &frame_camera(map, c, scale, bearing, pitch), (w, h), shape, line)
+    let ends = |map: &Map, (c, scale, bearing, pitch): (Coord, f64, f64, f64), shape: &FrameShape, line: SectionLine| {
+        section_ends(map, &frame_camera(map, c, scale, bearing, pitch), (w, h), shape, &line)
     };
     let near = |a: f64, b: f64| (a - b).abs() < 0.6;
     let rect = FrameShape::Rectangle;
@@ -10753,7 +10753,7 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
     ];
     for (s, ends) in &near_edges {
         let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-        for (_, b) in draw_sections(&mut pm, &[(s, *ends)], 1.0) {
+        for (_, b) in draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0) {
             assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[2] <= w && b[3] <= h, "{ends:?}: {b:?}");
         }
     }
@@ -10763,7 +10763,7 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
     // goes left of both its names, not above them out of the frame.
     let credit_clear = |(w, h): (f32, f32), s: &Section, ends: SectionEnds, tw: f32| {
         let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-        let names = draw_sections(&mut pm, &[(s, ends)], 1.0);
+        let names = draw_sections(&mut pm, &[(s, ends.to_vec())], 1.0);
         let (bottom, right) = attribution_inset((w, h), tw, &names);
         let size = crate::ATTRIBUTION_SIZE;
         let (cx, cy) = (crate::attribution_center(w, tw, right), h - bottom - size * 0.9);
@@ -10786,7 +10786,7 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
                 (SectionLine::Horizontal(at), [(0.0, 50.0), (length, 50.0)])
             };
             let mut pm = Canvas::new(w as u32, h as u32).unwrap();
-            let names = draw_sections(&mut pm, &[(&section(line), ends)], 1.0);
+            let names = draw_sections(&mut pm, &[(&section(line), ends.to_vec())], 1.0);
             let [(_, a), (_, b)] = names[..] else { panic!("two names") };
             assert!(a[2] <= b[0] + 1e-3 || a[3] <= b[1] + 1e-3, "{length} {vertical}: {a:?} {b:?}");
             let tall = a[3] - a[1];
@@ -10795,13 +10795,89 @@ fn section_names_stay_in_the_frame_and_clear_of_the_credit() {
     }
 }
 
+/// A section over the ground is drawn through its places, not straight between its ends, with a
+/// name at each end inside the frame; one that leaves the frame's shape isn't drawn (#5194).
+#[test]
+fn a_section_over_the_ground_is_drawn_through_its_places() {
+    let (w, h) = (400.0, 200.0);
+    let map = Map::new("m");
+    let at = Coord::new(-44.66, -22.38);
+    let cam = frame_camera(&map, at, 1e6, 0.0, 0.0);
+    let ll = |x: f64, y: f64| map.to_lonlat(cam.to_map(x, y, w, h)).unwrap();
+    let line = SectionLine::Path(vec![ll(40.0, 160.0), ll(200.0, 40.0), ll(360.0, 160.0)]);
+    let trace = section_trace(&map, &cam, (w, h), Drawn::Shape(&FrameShape::Rectangle), &line).unwrap();
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1.0;
+    assert!(trace.iter().any(|&p| near(p, (200.0, 40.0))), "through its middle place");
+    assert!(near(trace[0], (40.0, 160.0)) && near(*trace.last().unwrap(), (360.0, 160.0)));
+    let section = Section::new("A".into(), line.clone());
+    let mut pm = Canvas::new(400, 200).unwrap();
+    let names = draw_sections(&mut pm, &[(&section, trace)], 1.0);
+    let at_vertex = pm.pixmap().pixel(200, 40).unwrap();
+    assert!(at_vertex.alpha() > 0, "the line turns there");
+    assert_eq!(pm.pixmap().pixel(200, 160).unwrap().alpha(), 0, "not straight from end to end");
+    let [first, second] = [names[0].1, names[1].1];
+    for b in [first, second] {
+        assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[2] <= 400.0 && b[3] <= 200.0, "{b:?}");
+    }
+    assert!(first[2] < second[0], "one at each end");
+    let out = SectionLine::Line([ll(40.0, 160.0), ll(460.0, 40.0)]);
+    let why = section_trace(&map, &cam, (w, h), Drawn::Shape(&FrameShape::Rectangle), &out).unwrap_err();
+    assert_eq!(why, "it runs outside the frame");
+    let why = section_trace(&map, &cam, (w, h), Drawn::Shape(&FrameShape::Circle), &line).unwrap_err();
+    assert_eq!(why, "it runs outside the frame");
+}
+
+/// One isn't drawn, and why is said, where its frame's shape, its projection's reach or the edge of a
+/// world projection would leave part of it out or draw it elsewhere (#5194).
+#[test]
+fn a_section_over_the_ground_is_drawn_whole_or_not_at_all() {
+    use rustgis_map::Projection;
+    let (w, h) = (400.0, 200.0);
+    let map = Map::new("m");
+    let cam = frame_camera(&map, Coord::new(-44.66, -22.38), 1e6, 0.0, 0.0);
+    let ll = |x: f64, y: f64| map.to_lonlat(cam.to_map(x, y, w, h)).unwrap();
+    let across = SectionLine::Line([ll(40.0, 100.0), ll(360.0, 100.0)]);
+    let outside = Err("it runs outside the frame");
+    // A slot narrower than the pieces the line is cut into, down to its middle and short of it.
+    let slot = |deep: f64| {
+        let x = 0.5007;
+        FrameShape::Polygon(vec![(0.0, 0.0), (x, 0.0), (x, deep), (x + 1e-4, deep), (x + 1e-4, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    };
+    assert_eq!(section_trace(&map, &cam, (w, h), Drawn::Shape(&slot(0.6)), &across), outside);
+    assert!(section_trace(&map, &cam, (w, h), Drawn::Shape(&slot(0.4)), &across).is_ok());
+    // A layer's polygons, as drawn: two apart, and one of many sides round it all.
+    let square = |a: f64, b: f64| vec![(a, 0.1), (b, 0.1), (b, 0.9), (a, 0.9)];
+    let apart = [square(0.05, 0.4), square(0.6, 0.95)];
+    assert_eq!(section_trace(&map, &cam, (w, h), Drawn::Rings(&apart), &across), outside);
+    let round: Vec<(f64, f64)> =
+        (0..5000).map(|i| f64::from(i) / 5000.0 * std::f64::consts::TAU).map(|t| (0.5 + 0.49 * t.cos(), 0.5 + 0.49 * t.sin())).collect();
+    assert!(section_trace(&map, &cam, (w, h), Drawn::Rings(&[round]), &across).is_ok());
+    let rect = Drawn::Shape(&FrameShape::Rectangle);
+    // Past Web Mercator's reach, which would hold it to 85.05°.
+    let north = frame_camera(&map, Coord::new(0.0, 84.9), 1e7, 0.0, 0.0);
+    let polar = |lat: f64| SectionLine::Line([Coord::new(-1.0, lat), Coord::new(1.0, lat)]);
+    assert_eq!(section_trace(&map, &north, (w, h), rect, &polar(89.0)), Err("its place isn't one the frame's map shows"));
+    assert!(section_trace(&map, &north, (w, h), rect, &polar(85.0)).is_ok());
+    // Over 180°: whole on a world that repeats, refused where the map is cut there.
+    let pacific = SectionLine::Path(vec![Coord::new(170.0, 0.0), Coord::new(180.0, 0.0), Coord::new(-170.0, 0.0)]);
+    let mid = frame_camera(&map, Coord::new(180.0, 0.0), 4e8, 0.0, 0.0);
+    let trace = section_trace(&map, &mid, (w, h), rect, &pacific).unwrap();
+    assert!(trace.windows(2).all(|p| p[1].0 > p[0].0 && p[1].0 - p[0].0 < 5.0), "never torn");
+    let mut world = Map::new("world");
+    world.set_projection(Projection::Custom("EPSG:8857".into()));
+    let all = frame_camera(&world, Coord::new(0.0, 0.0), 4e8, 0.0, 0.0);
+    assert_eq!(section_trace(&world, &all, (w, h), rect, &pacific), Err("it crosses the edge where the frame's map is cut"));
+    let africa = SectionLine::Line([Coord::new(-20.0, 10.0), Coord::new(50.0, -10.0)]);
+    assert!(section_trace(&world, &all, (w, h), rect, &africa).is_ok());
+}
+
 /// A place a flat Web Mercator frame can't show, nearer a pole than its 85.05°, isn't drawn at the
 /// latitude it is held to, but said; one just inside is drawn.
 #[test]
 fn a_section_line_past_mercators_reach_is_not_drawn() {
     let map = Map::new("m");
     let cam = frame_camera(&map, Coord::new(0.0, 84.9), 1e7, 0.0, 0.0);
-    let end = |lat: f64| section_ends(&map, &cam, (400.0, 200.0), &FrameShape::Rectangle, SectionLine::Horizontal(Coord::new(0.0, lat)));
+    let end = |lat: f64| section_ends(&map, &cam, (400.0, 200.0), &FrameShape::Rectangle, &SectionLine::Horizontal(Coord::new(0.0, lat)));
     assert_eq!(end(89.0), Err("its place isn't one the frame's map shows"));
     assert!(end(85.0).is_ok(), "{:?}", end(85.0));
 }
@@ -10814,8 +10890,8 @@ fn a_section_line_moves_across_its_frame() {
     use rustgis_map::Projection;
     let (w, h) = (400.0, 200.0);
     let at = Coord::new(-44.66, -22.38);
-    let moved = |map: &Map, (c, scale, bearing, pitch): (Coord, f64, f64, f64), shape: &FrameShape, line, by, along| {
-        section_moved(map, &frame_camera(map, c, scale, bearing, pitch), (w, h), shape, line, by, along)
+    let moved = |map: &Map, (c, scale, bearing, pitch): (Coord, f64, f64, f64), shape: &FrameShape, line: SectionLine, by, along| {
+        section_moved(map, &frame_camera(map, c, scale, bearing, pitch), (w, h), shape, &line, by, along)
     };
     let rect = FrameShape::Rectangle;
     let mut albers = Map::new("albers");
@@ -10841,7 +10917,7 @@ fn a_section_line_moves_across_its_frame() {
     let here = (at, 1e6, 0.0, 0.0);
     let cam = frame_camera(&map, at, 1e6, 0.0, 0.0);
     let edge = SectionLine::Horizontal(map.to_lonlat(cam.to_map(110.0, h / 2.0, w, h)).unwrap());
-    let (line, _) = moved(&map, here, &FrameShape::Circle, edge, -80.0, 210.0).unwrap();
+    let (line, _) = moved(&map, here, &FrameShape::Circle, edge.clone(), -80.0, 210.0).unwrap();
     let (x, y) = cam.try_to_screen(map.to_map(line.at()).unwrap(), w, h).unwrap();
     assert!((x - 210.0).abs() < 0.01 && (y - 20.0).abs() < 0.01, "{x} {y}");
     assert_eq!(moved(&map, here, &FrameShape::Circle, edge, -80.0, 110.0), None);

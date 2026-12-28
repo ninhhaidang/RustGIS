@@ -694,6 +694,10 @@ saved `layout.addElement` of a section requires it too, and so does a `layout.up
 `section` object, which an older reader warns that it ignores. A saved `layout.import` whose `text`
 has such a frame requires it as well.
 
+Projects with a section over the ground (`direction` line or path), or a profile with an
+`exaggeration`, require `layout-section-line` (#5194), and so do the saved commands and layout
+files that add one.
+
 Projects with a profile beside a map frame (an element of kind `Profile`) require `layout-profile`,
 so an older reader refuses them instead of dropping the element (#2863 part 2). A saved
 `layout.addElement` of a profile requires it too, and so does a `layout.update` with a key only a

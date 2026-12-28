@@ -2493,9 +2493,9 @@ fn a_profile_keeps_to_its_frames_side() {
             assert!(!p.take_rect(odd, p.rect(odd)), "{side:?} at gap {gap}");
         }
     }
-    assert!(ProfileSide::Bottom.suits(SectionLine::Horizontal(Coord::new(0.0, 0.0))));
-    assert!(!ProfileSide::Left.suits(SectionLine::Horizontal(Coord::new(0.0, 0.0))));
-    assert_eq!(ProfileSide::default_for(SectionLine::Vertical(Coord::new(0.0, 0.0))), ProfileSide::Right);
+    assert!(ProfileSide::Bottom.suits(&SectionLine::Horizontal(Coord::new(0.0, 0.0))));
+    assert!(!ProfileSide::Left.suits(&SectionLine::Horizontal(Coord::new(0.0, 0.0))));
+    assert_eq!(ProfileSide::default_for(&SectionLine::Vertical(Coord::new(0.0, 0.0))), ProfileSide::Right);
     // On the page, it follows its frame.
     let mut l = Layout::new("L", 297.0, 210.0);
     let f = l.add(

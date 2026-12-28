@@ -73,7 +73,7 @@ fn a_profile_is_read_along_the_line_on_the_page() {
         (SectionLine::Vertical(PEDRA_DA_MINA), |e, _| e - 500_000.0, ProfileSide::Right),
     ] {
         let maps = vec![utm_map(mantiqueira(z).unwrap())];
-        let (l, id) = page(line, side, (0.0, 0.0));
+        let (l, id) = page(line.clone(), side, (0.0, 0.0));
         let (s, section) = profile_samples(&l, &maps, profile_of(&l, id)).unwrap();
         assert_eq!(section.name, "A");
         let (lo, hi) = s.range().unwrap();
@@ -328,7 +328,8 @@ fn a_profile_with_gaps_says_how_many_samples_have_no_value() {
 /// drawn does; on one page it says nothing of pages (#2863).
 #[test]
 fn a_thinned_or_gapped_profile_says_on_how_many_pages() {
-    let note = |cells, blank| ProfileNote { layout: String::new(), element: 2, name: "Profile".into(), why: None, cells, blank, cut: 0 };
+    let note =
+        |cells, blank| ProfileNote { layout: String::new(), element: 2, name: "Profile".into(), why: None, cells, blank, cut: 0, over: 0 };
     let notes: BTreeMap<ProfileNote, usize> = [(note(12_000, (0, 10_000)), 2), (note(0, (133, 1242)), 1)].into_iter().collect();
     assert_eq!(
         profiles_notice(&notes, 3),
@@ -429,6 +430,7 @@ fn a_lone_sample_between_gaps_is_drawn() {
         _ => None,
     });
     let samples = ProfileSamples {
+        free: false,
         along: (0..n).map(|i| f64::from(i) * 10.0).collect(),
         metres: (0..n).map(|i| f64::from(i) * 100.0).collect(),
         values: values.collect(),
@@ -475,6 +477,7 @@ fn a_horizontal_profiles_long_title_stops_short_of_its_second_name() {
     let title = "Perfil topográfico da Serra da Mantiqueira, do Pico das Agulhas Negras à Pedra da Mina";
     let n = 41;
     let samples = ProfileSamples {
+        free: false,
         along: (0..n).map(|i| f64::from(i) * 3.0).collect(),
         metres: (0..n).map(|i| f64::from(i) * 100.0).collect(),
         values: (0..n).map(|i| Some(f64::from(i))).collect(),
@@ -527,4 +530,42 @@ fn a_horizontal_profiles_long_title_stops_short_of_its_second_name() {
         p.color = Some(Rgba::new(0, 0, 0, 0));
     }
     assert!(text_losses(&l, &maps, 96.0, &info).is_empty(), "{:?}", text_losses(&l, &maps, 96.0, &info));
+}
+
+/// An exaggeration sets the axis' top, so a `max` kept beside it cuts nothing and isn't said to; and
+/// an axis whose span is lost beside its values still runs up (#5194).
+#[test]
+fn an_exaggerated_profile_is_not_said_cut_at_its_max() {
+    let maps = vec![utm_map(mantiqueira(|e, _| e - 500_000.0).unwrap())];
+    let (mut l, id) = page(SectionLine::Line([AGULHAS_NEGRAS, PEDRA_DA_MINA]), ProfileSide::Bottom, (0.0, 0.0));
+    let set = |l: &mut Layout, exaggeration| {
+        let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) else { panic!("a profile") };
+        (p.max, p.exaggeration) = (Some(1.0), exaggeration);
+    };
+    set(&mut l, None);
+    assert!(profiles_not_drawn(&l, &maps).iter().any(|n| n.cut > 0));
+    set(&mut l, Some(0.01));
+    assert_eq!(profiles_not_drawn(&l, &maps), []);
+    let samples = ProfileSamples { free: true, metres: vec![0.0, 1e-3], values: vec![Some(1e15); 2], ..ProfileSamples::default() };
+    let (lo, hi, _) = scaled_axis(profile_of(&l, id), (1e15, 1e15), 1e4, &samples, 100.0, 50.0);
+    assert!(hi > lo, "{lo} {hi}");
+}
+
+/// A profile of a section over the ground is measured as it is drawn, along its box, whatever side
+/// is saved for it (#5194).
+#[test]
+fn a_ground_sections_profile_is_measured_as_drawn_whatever_side_is_saved() {
+    let section = Section::new("A".into(), SectionLine::Line([AGULHAS_NEGRAS, PEDRA_DA_MINA]));
+    let samples = ProfileSamples {
+        free: true,
+        along: vec![0.0, 100.0],
+        metres: vec![0.0, 20_000.0],
+        values: vec![Some(1.0), Some(2.0)],
+        ..ProfileSamples::default()
+    };
+    let strips = |side| {
+        let p = Profile { title: "A long title".into(), ..Profile::new(1, "A".into(), "DEM".into(), side) };
+        profile_strips(&p, (&samples, &section), 60.0, 1.0, false).2
+    };
+    assert_eq!(strips(ProfileSide::Right), strips(ProfileSide::Bottom));
 }

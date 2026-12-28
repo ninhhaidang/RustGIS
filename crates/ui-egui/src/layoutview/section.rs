@@ -33,7 +33,11 @@ pub(super) fn section_at(app: &RustGisApp, layout: &Layout, page: Rect, s: f32, 
     let (map, cam) = frame_map(app, e)?;
     let size = (e.w * PT_PER_MM, e.h * PT_PER_MM);
     let under = |(i, l): (usize, &Section)| {
-        let ends = section_ends(map, &cam, size, shape, l.line).ok()?;
+        // One over the ground keeps its places: not dragged.
+        if l.line.path().is_some() {
+            return None;
+        }
+        let ends = section_ends(map, &cam, size, shape, &l.line).ok()?;
         let [a, b] = section_on_screen(e, page, s, ends);
         let reach = GUIDE_PICK.max((l.width / PT_PER_MM) as f32 * s / 2.0);
         let d = Rect::from_two_pos(a, b).distance_to_pos(pos);
@@ -47,7 +51,8 @@ pub(super) fn section_at(app: &RustGisApp, layout: &Layout, page: Rect, s: f32, 
 /// name), so that one put at the same place meanwhile isn't taken for it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Taken {
-    line: SectionLine,
+    vertical: bool,
+    at: Coord,
     name: u64,
 }
 
@@ -56,7 +61,7 @@ impl Taken {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         l.name.trim().to_lowercase().hash(&mut h);
-        Taken { line: l.line, name: h.finish() }
+        Taken { vertical: matches!(l.line, SectionLine::Vertical(_)), at: l.line.at(), name: h.finish() }
     }
 }
 
@@ -115,10 +120,10 @@ pub(super) fn section_landing<'a>(
     let (map, cam) = frame_map(app, e)?;
     let size = (e.w * PT_PER_MM, e.h * PT_PER_MM);
     let (by, along) = match l.line {
-        SectionLine::Horizontal(_) => (at.1 - start.1, at.0 - e.x),
         SectionLine::Vertical(_) => (at.0 - start.0, at.1 - e.y),
+        _ => (at.1 - start.1, at.0 - e.x),
     };
     let (by, along) = (by * PT_PER_MM, along * PT_PER_MM);
-    let (line, ends) = section_moved(map, &cam, size, shape, l.line, by, along)?;
+    let (line, ends) = section_moved(map, &cam, size, shape, &l.line, by, along)?;
     Some((e, &l.name, line.at(), ends))
 }

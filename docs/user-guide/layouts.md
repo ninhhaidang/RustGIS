@@ -538,6 +538,15 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   (the name defaults to the first free letter, the place to the frame's centre), then
   `layout.update={"element":1,"section":{"name":"A","at":[-44.7,-22.4],"color":"#1F5C84"}}`
   (`"newName"` renames it, and `"remove": true` removes it).
+  Commands also add a section over the ground (#5194): `"direction":"line"` with `"from"` and
+  `"to"` (`[longitude, latitude]`), or `"direction":"path"` with `"layer"` (a line layer of the
+  frame's map) and `"where"` (matching one feature):
+  `layout.addElement={"kind":"section","direction":"path","layer":"Ridges","where":"name = 'A'"}`.
+  It runs straight in longitude/latitude between its places, and a path keeps a copy of the
+  feature's vertices (up to 10,000), which editing the layer doesn't change. It is drawn only
+  when all of it is inside the frame, and isn't dragged. Its profile takes `"x"`, `"y"`, `"w"` and
+  `"h"` (mm) instead of a side, its distance axis counting from A along the ground, and it is read
+  even on a tilted frame or the globe.
 - **Profiles**: **Profile** in *Publish › Map Surrounds* draws, beside a frame, the profile of a
   raster along one of its section lines (#2863): under or over the frame for a horizontal line,
   right or left of it for a vertical one. It is lined up with the map: each sample is read at its
@@ -564,7 +573,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   (the section defaults to the frame's first, the layer to the top raster shown that it can read,
   passing over one read in place, the title to the layer's name; `"band"`, `"gap"`, `"thickness"`,
   `"lineColor"`, `"lineWidth"`, `"fill"` (null for none), `"min"`, `"max"`, `"units"`, `"guides"`
-  and `"color"`, its ink, are its options). `layout.update` changes them, the frame aside:
+  and `"color"`, its ink, are its options). `"exaggeration"` (0.01 to 10000) sets the vertical
+  scale against the horizontal one, the raster's values taken as metres: the value axis then runs
+  as high as the box holds, `"max"` isn't read, and samples over the top are drawn flat there,
+  which a notice and exports say. `layout.update` changes them, the frame aside:
   `layout.update={"element":7,"section":"B","thickness":40,"min":null}`.
 - **Measured grids**: a grid's **Type** is a **Graticule** (latitudes and longitudes, as above)
   or a **Measured grid**, as ArcGIS Pro has them: eastings and northings in a projected coordinate
