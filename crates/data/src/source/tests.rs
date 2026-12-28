@@ -5102,6 +5102,172 @@ fn a_sampled_geoparquet_says_only_what_its_features_lose() {
     }
 }
 
+/// What a view's features lost counts against the budget of what a read keeps, as the features do.
+#[test]
+fn what_a_geoparquet_views_features_lost_is_held_to_the_budget() {
+    use arrow_schema::{DataType, Field as AField, Schema, TimeUnit};
+    let point = wkb::encode(&Geometry::Point(Coord::new(2.0, 2.0)));
+    let schema = Arc::new(Schema::new(vec![
+        AField::new("seen", DataType::Timestamp(TimeUnit::Nanosecond, None), true),
+        AField::new("geometry", DataType::Binary, false),
+    ]));
+    let geo = r#"{"version":"1.1.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":[]}}}"#;
+    // 200 rows, two to a group, whose date-times have digits past the microsecond or not.
+    let open = |nanos: i64| {
+        let props = ::parquet::file::properties::WriterProperties::builder()
+            .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+            .build();
+        let mut file = Vec::new();
+        let mut writer = ::parquet::arrow::ArrowWriter::try_new(&mut file, schema.clone(), Some(props)).unwrap();
+        for _ in 0..100 {
+            let places = arrow_array::BinaryArray::from(vec![point.as_slice(); 2]);
+            let seen = arrow_array::TimestampNanosecondArray::from(vec![nanos; 2]);
+            writer.write(&arrow_array::RecordBatch::try_new(schema.clone(), vec![Arc::new(seen), Arc::new(places)]).unwrap()).unwrap();
+            writer.flush().unwrap();
+        }
+        writer.close().unwrap();
+        parquet::ParquetSource::open_bytes(file, "d").unwrap()
+    };
+    let view = Request { extent: Some(Extent::new(-5.0, -5.0, 5.0, 5.0)), limit: 1000, own: None };
+    let held = 200 * std::mem::size_of::<Value>() as u64;
+    // Room for the values and half as much again.
+    let budget = held * 3 / 4;
+    assert_eq!(open(1_000).with_decoded_bytes(budget).read(&view).unwrap().features.len(), 200);
+    let error = open(1_001).with_decoded_bytes(budget).read(&view).unwrap_err().to_string();
+    assert!(error.contains("choose a smaller view or a lower limit"), "{error}");
+    // Room for both.
+    let read = open(1_001).with_decoded_bytes(held * 2).read(&view).unwrap();
+    assert_eq!((read.features.len(), read.rounded_dates), (200, vec![200]));
+}
+
+/// A sample of a GeoParquet counts the date-times it rounded in the features it gives, not in one of
+/// an earlier row group that it left out again.
+#[test]
+fn a_sampled_geoparquet_counts_only_the_dates_of_its_features() {
+    use arrow_schema::{DataType, Field as AField, Schema, TimeUnit};
+    let point = wkb::encode(&Geometry::Point(Coord::new(2.0, 2.0)));
+    let schema = Arc::new(Schema::new(vec![
+        AField::new("seen", DataType::Timestamp(TimeUnit::Nanosecond, None), true),
+        AField::new("geometry", DataType::Binary, false),
+    ]));
+    let geo = r#"{"version":"1.1.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":[]}}}"#;
+    let props = ::parquet::file::properties::WriterProperties::builder()
+        .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+        .build();
+    let mut file = Vec::new();
+    let mut writer = ::parquet::arrow::ArrowWriter::try_new(&mut file, schema.clone(), Some(props)).unwrap();
+    // Row 2 has digits past the microsecond.
+    for group in [vec![1_000, 1_001], vec![2_000]] {
+        let places = arrow_array::BinaryArray::from(vec![point.as_slice(); group.len()]);
+        let seen = arrow_array::TimestampNanosecondArray::from(group);
+        writer.write(&arrow_array::RecordBatch::try_new(schema.clone(), vec![Arc::new(seen), Arc::new(places)]).unwrap()).unwrap();
+        writer.flush().unwrap();
+    }
+    writer.close().unwrap();
+    let source = open_bytes("d.parquet", file, None).unwrap();
+    for (limit, ids, rounded) in [(2, vec![1, 3], 0), (3, vec![1, 2, 3], 1)] {
+        let read = source.read(&Request { extent: Some(Extent::new(-5.0, -5.0, 5.0, 5.0)), limit, own: None }).unwrap();
+        assert_eq!(read.features.iter().map(|f| f.id).collect::<Vec<_>>(), ids);
+        assert_eq!(read.rounded_dates.iter().sum::<usize>(), rounded, "{limit}");
+    }
+}
+
+/// A view that each feature is tested against, as its box can't be given in the layer's system, is
+/// sampled as it is read. What it says of dates that can't be read and of infinite heights is of
+/// the features it gives, not of one it kept and left out again (#5938).
+#[test]
+fn a_view_sampled_as_it_is_read_counts_only_its_features_losses() {
+    let d = tempfile::tempdir().unwrap();
+    let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("day", FieldType::Date)]);
+    let place = Geometry::Point(Coord::new(-81.0, 1.0));
+    for (day, height) in [("2026-03-05", 5.0), ("2026-03-07", 1234.5), ("2026-03-07", 1234.5)] {
+        ds.push(Some(place.clone()), vec![Value::Date(crate::Date::parse(day).unwrap())]);
+        let shape = crate::Shape::with_zm(place.clone(), crate::Zm::new(Some(vec![height]), None).unwrap()).unwrap();
+        ds.features.set_shape(ds.features.len() - 1, Some(shape), &mut crate::ZmDrops::default());
+    }
+    let replace = |path: &Path, pairs: [(&[u8], &[u8]); 2]| {
+        let mut bytes = std::fs::read(path).unwrap();
+        for (from, to) in pairs {
+            let places: Vec<usize> = (0..=bytes.len() - from.len()).filter(|&i| bytes[i..].starts_with(from)).collect();
+            for at in places {
+                bytes[at..at + to.len()].copy_from_slice(to);
+            }
+        }
+        std::fs::write(path, bytes).unwrap();
+    };
+    let heights: [(&[u8], &[u8]); 2] =
+        [(&1234.5f64.to_le_bytes(), &f64::INFINITY.to_le_bytes()), (&1234.5f64.to_be_bytes(), &f64::INFINITY.to_be_bytes())];
+    let view = Extent::new(-120.0, -30.0, 10.0, 30.0);
+    for ext in ["shp", "fgb", "gpkg"] {
+        let path = d.path().join(format!("pts.{ext}"));
+        write_unbounded_view_fixture(&ds, &path);
+        replace(&path, heights);
+        let dates = if ext == "shp" { path.with_extension("dbf") } else { path.clone() };
+        replace(&dates, [(b"20260307", b"2026xx07"), (b"2026-03-07", b"2026-xx-07")]);
+        let mut sources = vec![open_path(&path, None).unwrap()];
+        let bytes = std::fs::read(&path).unwrap();
+        if ext == "gpkg" {
+            sources.push(Box::new(gpkg_mem::GpkgMemSource::open_shared(Shared(Arc::new(bytes)), None).unwrap()));
+        } else if ext == "fgb" {
+            let url = "https://test.example/sampled-losses.fgb";
+            remote::testing::serve(url, bytes);
+            sources.push(Box::new(open_driven(url)));
+        }
+        for (i, source) in sources.iter().enumerate() {
+            for (limit, lost) in [(1, 0), (3, 2)] {
+                let read = source.read(&Request { extent: Some(view), limit, own: None }).unwrap();
+                assert_eq!((read.features.len(), read.matched), (limit, 3), "{ext} {i}");
+                // A remote FlatGeobuf's dates stay text, so none is lost.
+                let dates = if ext == "fgb" && i == 1 { 0 } else { lost };
+                assert_eq!(read.unread_dates.iter().sum::<usize>(), dates, "{ext} {i}: dates of {limit}");
+                let heights: Vec<_> = read.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedZm)).collect();
+                assert_eq!(heights.len(), usize::from(lost > 0), "{ext} {i}: {heights:?}");
+                assert!(heights.iter().all(|n| n.starts_with("2 features had infinite Z or M values")), "{ext} {i}: {heights:?}");
+            }
+        }
+    }
+}
+
+/// Rows of a GeoPackage that share the key its index names can be more than a view's limit: what
+/// those past it lost isn't said (#5938).
+#[test]
+fn a_geopackage_view_says_nothing_of_the_rows_past_its_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("pts.gpkg");
+    let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("day", FieldType::Date)]);
+    let place = Geometry::Point(Coord::new(1.0, 1.0));
+    for _ in 0..3 {
+        ds.push(Some(place.clone()), vec![Value::Date(crate::Date::parse("2026-03-05").unwrap())]);
+        let shape = crate::Shape::with_zm(place.clone(), crate::Zm::new(Some(vec![1234.5]), None).unwrap()).unwrap();
+        ds.features.set_shape(ds.features.len() - 1, Some(shape), &mut crate::ZmDrops::default());
+    }
+    crate::io::write_path(&ds, &path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE rows AS SELECT * FROM pts;
+         DROP TABLE pts;
+         CREATE TABLE pts (fid INTEGER, n INTEGER, geom POINT, day DATE, PRIMARY KEY (fid, n));
+         INSERT INTO pts SELECT 1, fid, geom, day FROM rows ORDER BY fid;
+         DELETE FROM rtree_pts_geom WHERE id > 1;
+         UPDATE pts SET day = '2026-xx-05' WHERE n > 1;",
+    )
+    .unwrap();
+    let mut blob: Vec<u8> = db.query_row("SELECT geom FROM pts WHERE n = 2", [], |r| r.get(0)).unwrap();
+    let at = blob.windows(8).rposition(|w| w == 1234.5f64.to_le_bytes()).unwrap();
+    blob[at..at + 8].copy_from_slice(&f64::INFINITY.to_le_bytes());
+    db.execute("UPDATE pts SET geom = ?1 WHERE n > 1", [blob]).unwrap();
+    drop(db);
+    let source = open_path(&path, None).unwrap();
+    for (limit, lost) in [(1, 0), (3, 2)] {
+        let read = source.read(&Request { extent: Some(Extent::new(0.0, 0.0, 2.0, 2.0)), limit, own: None }).unwrap();
+        assert_eq!((read.features.len(), read.complete), (limit, false));
+        assert_eq!(read.unread_dates.iter().sum::<usize>(), lost, "{limit}");
+        let heights: Vec<_> = read.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedZm)).collect();
+        assert_eq!(heights.len(), usize::from(lost > 0), "{limit}: {heights:?}");
+        assert!(heights.iter().all(|n| n.starts_with("2 features had infinite Z or M values")), "{heights:?}");
+    }
+}
+
 /// A GeoParquet whose columns RustGIS has no field type for (binary, a list, a struct, a leaf
 /// beside the bbox covering's box) are said and left out, while dates and timestamps become native
 /// values and a decimal stored as bytes a number; the box's

@@ -4,7 +4,7 @@
 //! and otherwise scan, testing the envelope in each geometry's header before decoding it.
 
 use super::gpkg_blob::{field_type, is_empty_blob, is_whole_empty_blob, split_blob};
-use super::{Batch, FeatureSource, Reproject, Request, Sampler, SourceInfo, clamp_limit, stride};
+use super::{Batch, FeatureSource, GeometryLost, Lost, Reproject, Request, Sampler, SourceInfo, clamp_limit, stride};
 use crate::file_crs::FileCrs;
 use crate::raster::Crs;
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
@@ -768,7 +768,7 @@ impl GpkgSource {
                     return Err(area_too_large());
                 }
                 match self.feature(r, fields, true, true, Some(&e), req, &mut out)? {
-                    Row::Feature(f, part) => {
+                    Row::Feature(f, GeometryLost { part, infinite }) => {
                         if out.features.len() == limit {
                             return Err(too_many(limit));
                         }
@@ -784,6 +784,7 @@ impl GpkgSource {
                         out.features.push(f);
                         kept += 1;
                         part_kept += usize::from(part);
+                        out.notes.count_infinite_zm(infinite.into());
                     }
                     Row::Skip => {}
                     Row::Bad => out.skipped += 1,
@@ -879,7 +880,8 @@ impl GpkgSource {
     /// Without `keep_geometry` the geometry is still read, so the same rows are unreadable, but
     /// the feature is given without it.
     /// Complete extent reads keep unlocated rows for Clip's diagnostics. The counts in `out`
-    /// report unreadable dates, rounding and replacement of invalid UTF-8.
+    /// report unreadable dates, rounding and replacement of invalid UTF-8; the caller counts what
+    /// the geometry lost.
     fn feature(
         &self,
         r: &rusqlite::Row<'_>,
@@ -913,7 +915,7 @@ impl GpkgSource {
             ValueRef::Blob(b) if !is_whole_empty_blob(b) => b,
             // An unlocated row (NULL, or an empty geometry) matches no view extent.
             ValueRef::Null | ValueRef::Blob(_) if keep_unlocated || req.extent.is_none() => {
-                return Ok(Row::Feature(Feature::new(id, None, attrs()?), false));
+                return Ok(Row::Feature(Feature::new(id, None, attrs()?), GeometryLost::default()));
             }
             ValueRef::Null | ValueRef::Blob(_) => return Ok(Row::Skip),
             _ => return Ok(Row::Bad),
@@ -929,21 +931,20 @@ impl GpkgSource {
             return Ok(Row::Skip);
         }
         let part = keep_geometry && wkb::drops_members(body, &placed.geometry);
-        let shape = if keep_geometry {
+        let (shape, infinite) = if keep_geometry {
             // Its places are kept as the file has them, so each vertex keeps its height and measure.
             let (shape, infinite) = wkb::shape(placed.geometry, body)?;
-            out.notes.count_infinite_zm(infinite.into());
-            Some(shape)
+            (Some(shape), infinite)
         } else {
-            None
+            (None, false)
         };
-        Ok(Row::Feature(Feature::with_shape(id, shape, attrs()?), part))
+        Ok(Row::Feature(Feature::with_shape(id, shape, attrs()?), GeometryLost { part, infinite }))
     }
 }
 
 enum Row {
-    /// The feature, and whether its geometry kept only some of its parts ([`super::part_kept_note`]).
-    Feature(Feature, bool),
+    /// The feature, and what its geometry lost.
+    Feature(Feature, GeometryLost),
     /// Outside the request (a row without geometry is, when an extent is asked for).
     Skip,
     /// Unreadable.
@@ -1076,11 +1077,15 @@ impl FeatureSource for GpkgSource {
                     let sql = format!("SELECT {} FROM {table} WHERE {by} IN ({marks}) ORDER BY {by}", self.select_list());
                     let mut st = conn.prepare(&sql).map_err(err)?;
                     let mut rows = st.query(params_from_iter(chunk.iter())).map_err(err)?;
-                    while let Some(r) = rows.next().map_err(err)? {
+                    // Rows that share a key can be more than the limit. The rest aren't read, so what
+                    // they lose isn't counted.
+                    while out.features.len() < limit
+                        && let Some(r) = rows.next().map_err(err)?
+                    {
                         match self.feature(r, &self.info.fields, true, false, native.as_ref(), req, &mut out)? {
-                            // Past the limit, the features are cut off below.
-                            Row::Feature(f, part) => {
-                                part_kept += usize::from(part && out.features.len() < limit);
+                            Row::Feature(f, GeometryLost { part, infinite }) => {
+                                part_kept += usize::from(part);
+                                out.notes.count_infinite_zm(infinite.into());
                                 out.features.push(f);
                             }
                             Row::Skip => {}
@@ -1088,7 +1093,6 @@ impl FeatureSource for GpkgSource {
                         }
                     }
                     if out.features.len() >= limit {
-                        out.features.truncate(limit);
                         out.complete = false;
                         break;
                     }
@@ -1125,17 +1129,24 @@ impl FeatureSource for GpkgSource {
                     if known && !sample.wants() {
                         continue;
                     }
-                    match self.feature(r, &self.info.fields, true, false, native.as_ref(), req, &mut out)? {
-                        Row::Feature(f, part) if known || sample.wants() => sample.keep((f, part)),
+                    // Counted apart, as the sample may leave the feature out again.
+                    let mut own = Batch::default();
+                    match self.feature(r, &self.info.fields, true, false, native.as_ref(), req, &mut own)? {
+                        Row::Feature(f, geometry) if known || sample.wants() => {
+                            let Batch { unread_dates, rounded_dates, not_utf8, .. } = own;
+                            let mut lost = Lost { unread_dates, rounded_dates, not_utf8, ..Lost::default() };
+                            lost.geometry(geometry);
+                            sample.keep((f, lost.of_feature()));
+                        }
                         Row::Feature(..) | Row::Skip => {}
                         Row::Bad => out.skipped += 1,
                     }
                 }
                 out.matched = sample.seen();
                 out.complete = sample.complete();
-                let (features, parts) = sample.features();
+                let (features, lost) = sample.features();
                 out.features = features;
-                out.notes.extend(parts);
+                lost.say(&mut out);
             }
         }
         out.notes.extend(super::part_kept_note(part_kept));
@@ -1490,8 +1501,9 @@ impl GpkgSource {
                 0
             };
             match self.feature(r, fields, keep_geometry, false, native.as_ref(), &req, &mut out)? {
-                Row::Feature(f, part) => {
+                Row::Feature(f, GeometryLost { part, infinite }) => {
                     out.matched += 1;
+                    out.notes.count_infinite_zm(infinite.into());
                     let body = match r.get_ref(1) {
                         Ok(ValueRef::Blob(blob)) if part => split_blob(blob).map(|(_, body)| body),
                         _ => None,

@@ -3,7 +3,7 @@
 //! SQLite (`gpkg`), which uses the R-tree index; here a read scans the table, testing the envelope
 //! in each geometry's header before decoding it.
 
-use super::{Batch, FeatureSource, Reproject, Request, Sampler, Shared, SourceInfo, clamp_limit};
+use super::{Batch, FeatureSource, GeometryLost, Lost, Reproject, Request, Sampler, Shared, SourceInfo, clamp_limit};
 use crate::sqlite::{Db, Table, Val};
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
 use rustgis_geom::Extent;
@@ -389,8 +389,7 @@ impl FeatureSource for GpkgMemSource {
         }
         // A whole read knows its count; an extent, bounded natively or not, is matched as it goes.
         let mut sample = if req.extent.is_none() { Sampler::with_total(limit, self.info.count.unwrap_or(0)) } else { Sampler::new(limit) };
-        let (mut skipped, mut unread_dates, mut rounded_dates, mut not_utf8) = (0, Vec::new(), Vec::new(), Vec::new());
-        let mut infinite_zm = 0u64;
+        let mut skipped = 0;
         let mut failed = None;
         crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
         self.db
@@ -405,8 +404,9 @@ impl FeatureSource for GpkgMemSource {
                     // has no place to match an extent.
                     Some(Val::Null | Val::Blob(_)) | None => {
                         if req.extent.is_none() && sample.wants() {
-                            let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
-                            sample.keep((Feature::new(rowid as u64, None, attrs), false));
+                            let mut lost = Lost::default();
+                            let attrs = self.attrs(r, &mut lost.unread_dates, &mut lost.rounded_dates, &mut lost.not_utf8);
+                            sample.keep((Feature::new(rowid as u64, None, attrs), lost.of_feature()));
                         }
                         return ControlFlow::Continue(());
                     }
@@ -445,10 +445,11 @@ impl FeatureSource for GpkgMemSource {
                         return ControlFlow::Break(());
                     }
                 };
-                infinite_zm += u64::from(infinite);
+                let mut lost = Lost::default();
+                lost.geometry(GeometryLost { part, infinite });
                 // Integer keys, negative ones too, map to distinct ids.
-                let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
-                sample.keep((Feature::with_shape(rowid as u64, Some(shape), attrs), part));
+                let attrs = self.attrs(r, &mut lost.unread_dates, &mut lost.rounded_dates, &mut lost.not_utf8);
+                sample.keep((Feature::with_shape(rowid as u64, Some(shape), attrs), lost.of_feature()));
                 ControlFlow::Continue(())
             })
             .map_err(err)?;
@@ -456,21 +457,10 @@ impl FeatureSource for GpkgMemSource {
             return Err(e);
         }
         let (matched, complete) = (sample.seen(), sample.complete());
-        let (features, parts) = sample.features();
-        let mut notes: crate::loss::Notes = parts.into_iter().collect();
-        notes.count_infinite_zm(infinite_zm);
-        Ok(Batch {
-            matched,
-            complete,
-            features,
-            skipped,
-            unread_dates,
-            rounded_dates,
-            null_text: Vec::new(),
-            notes,
-            not_utf8,
-            every_row: None,
-        })
+        let (features, lost) = sample.features();
+        let mut out = Batch { matched, complete, features, skipped, ..Batch::default() };
+        lost.say(&mut out);
+        Ok(out)
     }
 
     /// The upload is held in memory already, so every table can be visited.

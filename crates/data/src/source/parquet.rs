@@ -25,7 +25,7 @@ mod zm_tests;
 pub use table::{OVER_BUDGET, ParquetTable, TABLE_FORMAT};
 
 use super::remote::{self, Remote};
-use super::{Batch, FeatureSource, READ_AT_ONCE, Reproject, Request, Sampler, SourceInfo, clamp_limit};
+use super::{Batch, FeatureSource, GeometryLost, Lost, READ_AT_ONCE, Reproject, Request, Sampler, SourceInfo, clamp_limit};
 use crate::file_crs::FileCrs;
 use crate::raster::Crs;
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Shape, Value, ValueRef, Zm, wkb};
@@ -1389,7 +1389,6 @@ impl ParquetSource {
                 return Err(remote::need());
             }
         }
-        let (mut unread_dates, mut rounded_dates) = (Vec::new(), Vec::new());
         let mut skipped = 0;
         // The null geometries of the groups a complete read passed over by their statistics.
         let passed_over: Vec<usize> = match native {
@@ -1406,13 +1405,13 @@ impl ParquetSource {
             .try_into()
             .unwrap_or(usize::MAX);
         let mut notes = crate::loss::Notes::default();
-        // Features that kept only some of their parts: counted in a complete read, which keeps every
-        // one, and by id for a sample, which may leave some out again.
-        let mut part_kept = 0usize;
-        let mut in_part = std::collections::HashSet::new();
-        // Features read with an infinite height or measure, likewise.
-        let mut infinite_kept = 0u64;
-        let mut had_infinite = std::collections::HashSet::new();
+        // What the features lost: by id for those a late sample holds, as it may leave some out
+        // again. Summed otherwise: a complete read keeps every one, and a sample whose matches were
+        // counted first (`takes`) has a step that fits them, so it never thins.
+        let by_id = late && !complete_extent;
+        let mut lost = Lost::default();
+        let mut lost_by: Vec<(u64, super::OneLoss)> = Vec::new();
+        let lost_held = std::cell::Cell::new(0u64);
         let mut starts = Vec::with_capacity(md.num_row_groups());
         let mut first_row = 0u64;
         // From the declared row counts, not the capped ones, so ids stay put whatever is read.
@@ -1430,7 +1429,8 @@ impl ParquetSource {
         // group's decode, this the rows the sample keeps until the read returns. Charged as rows
         // are kept, and counted again over what the sample still holds when it has thinned (a
         // pass over its rows that thinning has just made anyway). Within twice the budget: a row
-        // kept holds its slots and string capacity besides the values the budget counts.
+        // kept holds its slots and string capacity besides the values the budget counts. What a
+        // sample's features lost counts too (`lost_held`).
         let held = std::cell::Cell::new(0u64);
         let held_limit = if complete_extent { (*feature_budget / 2).min(decoded.saturating_mul(2)) } else { decoded.saturating_mul(2) };
         let charge = |items: &Vec<Feature>, added: u64, thinned: bool, g: usize| -> Result<()> {
@@ -1440,7 +1440,7 @@ impl ParquetSource {
             let bytes = if complete_extent {
                 bytes.saturating_add(items.capacity().saturating_mul(std::mem::size_of::<Feature>()) as u64)
             } else {
-                bytes
+                bytes.saturating_add(lost_held.get())
             };
             if bytes > held_limit {
                 if complete_extent {
@@ -1451,6 +1451,21 @@ impl ParquetSource {
                 )));
             }
             Ok(())
+        };
+        // `items` is what the sample holds now, in id order: once it has thinned, the losses of
+        // those it left out go with them, so no more are held than features.
+        let mut note_lost = |own: Lost, id: u64, items: &[Feature], thinned: bool| {
+            if own != Lost::default() {
+                if by_id {
+                    lost_by.extend(own.each().map(|loss| (id, loss)));
+                } else {
+                    lost.add(&own);
+                }
+            }
+            if thinned {
+                lost_by.retain(|(id, _)| items.binary_search_by_key(id, |f| f.id).is_ok());
+            }
+            lost_held.set(std::mem::size_of_val(lost_by.as_slice()) as u64);
         };
         for (&g, take) in groups.iter().zip(&takes) {
             if checked {
@@ -1585,8 +1600,6 @@ impl ParquetSource {
                             super::FEATURE_READ_LIMIT
                         )));
                     }
-                    super::add_unread_dates(&mut unread_dates, &unread);
-                    super::add_unread_dates(&mut rounded_dates, &rounded);
                     if complete_extent {
                         geometry_bytes = geometry_bytes.saturating_add(super::memory::feature_bytes(&feature) as u64);
                         let slots = (sample.items.len() + 1).saturating_mul(2 * std::mem::size_of::<Feature>()) as u64;
@@ -1595,22 +1608,12 @@ impl ParquetSource {
                         }
                     }
                     let before = sample.items.len();
-                    if drops(k, &feature) {
-                        if complete_extent {
-                            part_kept += 1;
-                        } else {
-                            in_part.insert(feature.id);
-                        }
-                    }
-                    if infinite {
-                        if complete_extent {
-                            infinite_kept += 1;
-                        } else {
-                            had_infinite.insert(feature.id);
-                        }
-                    }
+                    let mut own = Lost { unread_dates: unread, rounded_dates: rounded, ..Lost::default() };
+                    own.geometry(GeometryLost { part: drops(k, &feature), infinite });
                     sample.keep(feature);
-                    thinned |= sample.items.len() <= before;
+                    let thins = sample.items.len() <= before;
+                    note_lost(own, id, &sample.items, thins);
+                    thinned |= thins;
                 }
                 if query_attrs.is_some() {
                     charge(&sample.items, geometry_bytes, thinned, g)?;
@@ -1658,11 +1661,13 @@ impl ParquetSource {
                 let mut added = 0u64;
                 for (n, &i) in mine.iter().enumerate() {
                     if let Some(f) = sample.items.get_mut(i) {
+                        let mut own = Lost::default();
                         f.attrs = attrs
                             .iter()
                             .enumerate()
-                            .map(|(field, col)| col.value(n, field, &mut unread_dates, &mut rounded_dates))
+                            .map(|(field, col)| col.value(n, field, &mut own.unread_dates, &mut own.rounded_dates))
                             .collect();
+                        note_lost(own, f.id, &[], false);
                         added = added.saturating_add(super::memory::feature_bytes(f) as u64);
                     }
                 }
@@ -1697,16 +1702,16 @@ impl ParquetSource {
                     continue;
                 }
                 let (geometry, infinite) = shape(geometry.map(|p| p.geometry), stored)?;
-                let values =
-                    attrs.iter().enumerate().map(|(field, col)| col.value(k, field, &mut unread_dates, &mut rounded_dates)).collect();
+                let mut own = Lost::default();
+                let values = attrs
+                    .iter()
+                    .enumerate()
+                    .map(|(field, col)| col.value(k, field, &mut own.unread_dates, &mut own.rounded_dates))
+                    .collect();
                 let feature = Feature::with_shape(base.saturating_add(r as u64 + 1), geometry, values);
                 let (added, before) = (super::memory::feature_bytes(&feature) as u64, sample.items.len());
-                if drops(k, &feature) {
-                    in_part.insert(feature.id);
-                }
-                if infinite {
-                    had_infinite.insert(feature.id);
-                }
+                own.geometry(GeometryLost { part: drops(k, &feature), infinite });
+                note_lost(own, feature.id, &[], false);
                 sample.keep(feature);
                 charge(&sample.items, added, sample.items.len() <= before, g)?;
             }
@@ -1722,9 +1727,9 @@ impl ParquetSource {
                 "{groups} passed over by their statistics, which don't say whether they hold empty geometries: any there aren't counted among the features left out"
             )));
         }
-        part_kept += sample.items.iter().filter(|f| in_part.contains(&f.id)).count();
-        notes.extend(super::part_kept_note(part_kept));
-        notes.count_infinite_zm(infinite_kept + sample.items.iter().filter(|f| had_infinite.contains(&f.id)).count() as u64);
+        // Only the losses of features the sample still holds are left.
+        debug_assert!(lost_by.iter().all(|(id, _)| sample.items.binary_search_by_key(id, |f| f.id).is_ok()));
+        lost_by.into_iter().for_each(|(_, loss)| lost.add_one(loss));
         let complete = sample.complete() && thinned == 1;
         let features = match pieces {
             Some((_, visit)) if complete_extent => {
@@ -1738,18 +1743,9 @@ impl ParquetSource {
             }
             _ => sample.items,
         };
-        Ok(Batch {
-            matched,
-            complete,
-            skipped,
-            features,
-            unread_dates,
-            rounded_dates,
-            null_text: Vec::new(),
-            notes,
-            not_utf8: Vec::new(),
-            every_row: None,
-        })
+        let mut out = Batch { matched, complete, skipped, features, notes, ..Batch::default() };
+        lost.say(&mut out);
+        Ok(out)
     }
 
     /// A row group at a time, in file order: the features, ids and skipped rows of a complete

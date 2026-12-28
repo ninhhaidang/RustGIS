@@ -8,7 +8,7 @@
 //! sample are passed over without being fetched.
 
 use super::remote::{self, Remote};
-use super::{Batch, FeatureSource, Reproject, Request, Sampler, SourceInfo, clamp_limit, stride};
+use super::{Batch, FeatureSource, GeometryLost, Lost, Reproject, Request, Sampler, SourceInfo, clamp_limit, stride};
 use crate::file_crs::FileCrs;
 use crate::raster::Crs;
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Shape, Value, Zm, wkb};
@@ -441,8 +441,7 @@ impl FgbSource {
             if !late && !sample.wants() {
                 continue;
             }
-            let Some((geometry, zm, Lost { part, infinite })) = geometry_of(f, kind, self.dims)?.and_then(|shape| self.placed(shape, req))
-            else {
+            let Some((geometry, zm, geometry_lost)) = geometry_of(f, kind, self.dims)?.and_then(|shape| self.placed(shape, req)) else {
                 out.skipped += 1;
                 continue;
             };
@@ -461,9 +460,9 @@ impl FgbSource {
                 out.skipped += 1;
                 continue;
             }
-            super::add_unread_dates(&mut out.unread_dates, &props.unread_dates);
-            super::add_unread_dates(&mut out.rounded_dates, &props.rounded_dates);
-            sample.keep((Feature::with_shape(id, Some(shape(geometry, zm)?), props.values), Lost { part, infinite }));
+            let mut lost = Lost { unread_dates: props.unread_dates, rounded_dates: props.rounded_dates, ..Lost::default() };
+            lost.geometry(geometry_lost);
+            sample.keep((Feature::with_shape(id, Some(shape(geometry, zm)?), props.values), lost.of_feature()));
         }
         out.matched = if late || matched == 0 { sample.seen() } else { matched };
         out.complete = sample.complete();
@@ -511,7 +510,8 @@ impl FgbSource {
             crate::progress::step(1)?;
             n += 1;
             let id = numbers.as_ref().and_then(|v| v.get(usize::try_from(n - 1).unwrap_or(usize::MAX)).copied()).unwrap_or(n);
-            let Some((geometry, zm, Lost { part, infinite })) = self.place_feature(f, kind, req, area, &mut out.skipped, &mut unlocated)?
+            let Some((geometry, zm, GeometryLost { part, infinite })) =
+                self.place_feature(f, kind, req, area, &mut out.skipped, &mut unlocated)?
             else {
                 continue;
             };
@@ -569,7 +569,7 @@ impl FgbSource {
         area: bool,
         skipped: &mut usize,
         unlocated: &mut usize,
-    ) -> Result<Option<(super::Fitted, Option<Zm>, Lost)>> {
+    ) -> Result<Option<(super::Fitted, Option<Zm>, GeometryLost)>> {
         let decoded = if area { area_geometry(feature, kind, self.dims)? } else { geometry_of(feature, kind, self.dims)?.map(Some) };
         if matches!(decoded, Some(None)) {
             *unlocated += 1;
@@ -582,7 +582,7 @@ impl FgbSource {
 
     /// A geometry [`geometry_of`] gives where `req` places it, with the heights and measures of its
     /// vertices ([`shape`] puts them together), and what it lost.
-    fn placed(&self, (shape, lost): (Shape, Lost), req: &Request) -> Option<(super::Fitted, Option<Zm>, Lost)> {
+    fn placed(&self, (shape, lost): (Shape, GeometryLost), req: &Request) -> Option<(super::Fitted, Option<Zm>, GeometryLost)> {
         let (geometry, zm) = shape.into_parts();
         Some((self.reproject.place(geometry, req)?, zm, lost))
     }
@@ -893,9 +893,7 @@ impl FgbSource {
                 continue;
             }
             let id = hits.items.get(this).map(|(_, i)| i + 1).unwrap_or(this as u64 + 1);
-            let Some((geometry, zm, Lost { part, infinite })) =
-                self.place_feature(feat, kind, req, area, &mut out.skipped, &mut unlocated)?
-            else {
+            let Some((geometry, zm, geometry_lost)) = self.place_feature(feat, kind, req, area, &mut out.skipped, &mut unlocated)? else {
                 continue;
             };
             if !geometry.inside || (sample_after_geometry && !sample.wants()) {
@@ -923,8 +921,6 @@ impl FgbSource {
                     super::FEATURE_READ_LIMIT
                 )));
             }
-            super::add_unread_dates(&mut out.unread_dates, &props.unread_dates);
-            super::add_unread_dates(&mut out.rounded_dates, &props.rounded_dates);
             if let Some(budget) = budget {
                 held_bytes = held_bytes.saturating_add(super::memory::feature_bytes(&feature) as u64);
                 let slots = (out.features.len() + 1).saturating_mul(2 * std::mem::size_of::<Feature>()) as u64;
@@ -933,10 +929,14 @@ impl FgbSource {
                 }
             }
             if sample_after_geometry {
-                sample.keep((feature, Lost { part, infinite }));
+                let mut lost = Lost { unread_dates: props.unread_dates, rounded_dates: props.rounded_dates, ..Lost::default() };
+                lost.geometry(geometry_lost);
+                sample.keep((feature, lost.of_feature()));
             } else {
-                part_kept += usize::from(part);
-                out.notes.count_infinite_zm(infinite.into());
+                super::add_unread_dates(&mut out.unread_dates, &props.unread_dates);
+                super::add_unread_dates(&mut out.rounded_dates, &props.rounded_dates);
+                part_kept += usize::from(geometry_lost.part);
+                out.notes.count_infinite_zm(geometry_lost.infinite.into());
                 out.features.push(feature);
                 if !complete && out.features.len() >= limit {
                     break;
@@ -1235,26 +1235,11 @@ fn shape(geometry: crate::Geometry, zm: Option<Zm>) -> Result<Shape> {
     Shape::try_of(geometry, zm).map_err(|_| DataError::Format("not enough memory for a FlatGeobuf geometry".into()))
 }
 
-/// What a feature's geometry lost as it was read.
-#[derive(Clone, Copy)]
-struct Lost {
-    /// Whether it kept only some of its parts ([`wkb::drops_members`]).
-    part: bool,
-    /// Whether it had an infinite height or measure, read as missing.
-    infinite: bool,
-}
-
-/// Gives `out` the features a sample kept, and says what those lost: none it left out again.
-fn take_sample(sample: Sampler<(Feature, Lost)>, out: &mut Batch) {
-    let (mut part_kept, mut infinite) = (0usize, 0u64);
-    let kept = sample.items.into_iter().map(|(feature, lost)| {
-        part_kept += usize::from(lost.part);
-        infinite += u64::from(lost.infinite);
-        feature
-    });
-    out.features = kept.collect();
-    out.notes.extend(super::part_kept_note(part_kept));
-    out.notes.count_infinite_zm(infinite);
+/// Gives `out` the features a sample kept, and says what those lost.
+fn take_sample(sample: Sampler<(Feature, Option<Box<Lost>>)>, out: &mut Batch) {
+    let (features, lost) = sample.features();
+    out.features = features;
+    lost.say(out);
 }
 
 /// A feature's geometry as a read takes it, with its heights and measures, and what it lost, or
@@ -1262,18 +1247,18 @@ fn take_sample(sample: Sampler<(Feature, Lost)>, out: &mut Batch) {
 /// ([`geometry_fits`]). `kind` is the file's geometry type and `dims` what its geometries have, from
 /// its header. Reads and the date pass all convert through this, so they skip the same features.
 /// No memory for the heights is an error, not a feature to skip.
-fn geometry_of(feature: &flatgeobuf::FgbFeature, kind: GeometryKind, dims: Dims) -> Result<Option<(Shape, Lost)>> {
+fn geometry_of(feature: &flatgeobuf::FgbFeature, kind: GeometryKind, dims: Dims) -> Result<Option<(Shape, GeometryLost)>> {
     if !geometry_fits(feature, kind) {
         return Ok(None);
     }
     let Some(bytes) = encoded(feature, dims) else { return Ok(None) };
     let Some((geometry, part)) = wkb::decode_parts(&bytes) else { return Ok(None) };
     let (shape, infinite) = wkb::shape(geometry, &bytes)?;
-    Ok(Some((shape, Lost { part, infinite })))
+    Ok(Some((shape, GeometryLost { part, infinite })))
 }
 
 /// Decodes area geometry as [`geometry_of`], distinguishing null and empty shapes from malformed geometry.
-fn area_geometry(feature: &flatgeobuf::FgbFeature, kind: GeometryKind, dims: Dims) -> Result<Option<Option<(Shape, Lost)>>> {
+fn area_geometry(feature: &flatgeobuf::FgbFeature, kind: GeometryKind, dims: Dims) -> Result<Option<Option<(Shape, GeometryLost)>>> {
     use GeometryKind as K;
     let Some(g) = feature.fbs_feature().geometry() else { return Ok(Some(None)) };
     let kind = if kind == K::Unknown { g.type_() } else { kind };
@@ -1284,7 +1269,7 @@ fn area_geometry(feature: &flatgeobuf::FgbFeature, kind: GeometryKind, dims: Dim
         let Some(geometry) = decoded else { return Ok(Some(None)) };
         let part = wkb::drops_members(&bytes, &geometry);
         let (shape, infinite) = wkb::shape(geometry, &bytes)?;
-        return Ok(Some(Some((shape, Lost { part, infinite }))));
+        return Ok(Some(Some((shape, GeometryLost { part, infinite }))));
     }
     // The geometry converter requires coordinate or part vectors even for these empty shapes.
     let empty = match kind {
