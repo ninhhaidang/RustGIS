@@ -43,6 +43,11 @@ const RECIPES: &[Recipe] = &[
         let lossy = changed(&clean, "a.dbf", |dbf| replace(dbf, b"1.500000000000000", b"nan              "))?;
         Ok(Files("a.shp", shp.clone(), shp, [clean, lossy]))
     }),
+    ("Shapefile: text in a number field that isn't a number", DroppedValue, "isn't a number", |dir| {
+        let (shp, clean) = shapefile(dir, "clean", "id,x,WKT\n1,1.5,\"POINT(1 2)\"\n", &[])?;
+        let lossy = changed(&clean, "a.dbf", |dbf| replace(dbf, b"1.500000000000000", b"            12,50"))?;
+        Ok(Files("a.shp", shp.clone(), shp, [clean, lossy]))
+    }),
     ("Shapefile: text written as Null", AssumedNullMarker, "written as Null", |dir| {
         let (shp, clean) = shapefile(dir, "clean", "id,name,WKT\n1,Main,\"POINT(1 2)\"\n", &[])?;
         let (_, lossy) = shapefile(dir, "lossy", "id,name,WKT\n1,<Null>,\"POINT(1 2)\"\n", &[])?;

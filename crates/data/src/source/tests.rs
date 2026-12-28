@@ -3466,12 +3466,12 @@ fn shapefile_in_place_says_numbers_that_arent_finite() {
     assert!(!whole_report.messages.iter().chain(&report.messages).any(lost), "{:?}", report.messages);
 }
 
-/// Text in a `.dbf` number column that isn't a number is read as empty in place, counted and said
-/// as `dropped.value`. A blank value and one filled with asterisks, as a number that doesn't fit
+/// Text in a `.dbf` number column that isn't a number is read as empty, in place and whole, counted
+/// and said as `dropped.value`, and its feature kept. A blank value and one filled with asterisks, as a number that doesn't fit
 /// its column is often written, are empty and say nothing; `<Null>` is counted and said as a
 /// missing value's marker.
 #[test]
-fn shapefile_in_place_says_numbers_it_cannot_read() {
+fn shapefile_says_numbers_it_cannot_read() {
     let texts: [&[u8]; 5] = [b"12,50", b"12a", b"1\xff", b"*****", b"<Null>"];
     let mut ds = Dataset::new("areas", GeometryType::Point, vec![Field::new("ha", FieldType::Double)]);
     let numbers = (0..texts.len()).map(|i| Value::Float(1_234_560.0 + i as f64));
@@ -3506,13 +3506,18 @@ fn shapefile_in_place_says_numbers_it_cannot_read() {
     assert_eq!(values, expected);
     assert_eq!(batch.unread_dates, [3], "12,50, 12a and the bytes that aren't text");
     assert_eq!(batch.null_text, [1]);
-    let (_, report) = materialize(source.as_ref()).unwrap();
-    let notes: Vec<_> = report.messages.iter().filter(|m| m.loss == Some(dropped)).collect();
-    assert_eq!(notes.len(), 1, "{:?}", report.messages);
-    assert!(notes[0].as_str().ends_with("3 values aren't numbers and were read as empty, in 'ha'"), "{notes:?}");
-    let notes: Vec<_> = report.messages.iter().filter(|m| m.loss == Some(marker)).collect();
-    assert_eq!(notes.len(), 1, "{:?}", report.messages);
-    assert!(notes[0].as_str().ends_with("1 value written as Null was read as empty, in 'ha'"), "{notes:?}");
+    let (inplace, report) = materialize(source.as_ref()).unwrap();
+    let (whole, whole_report) = crate::io::read_path(&p).unwrap();
+    assert_eq!(whole.features, inplace.features);
+    for report in [report, whole_report] {
+        let notes: Vec<_> = report.messages.iter().filter(|m| m.loss == Some(dropped)).collect();
+        assert_eq!(notes.len(), 1, "{:?}", report.messages);
+        assert!(notes[0].as_str().ends_with("3 values aren't numbers and were read as empty, in 'ha'"), "{notes:?}");
+        let notes: Vec<_> = report.messages.iter().filter(|m| m.loss == Some(marker)).collect();
+        assert_eq!(notes.len(), 1, "{:?}", report.messages);
+        assert!(notes[0].as_str().ends_with("1 value written as Null was read as empty, in 'ha'"), "{notes:?}");
+        assert!(report.messages.iter().all(|m| m.loss != Some(crate::loss::LossCode::DroppedFeature)), "{:?}", report.messages);
+    }
 }
 
 #[test]

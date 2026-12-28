@@ -378,11 +378,25 @@ pub(crate) fn dates_as_text(dbf: &mut [u8]) -> Vec<usize> {
     retype_columns(dbf, b'D', b'C')
 }
 
-/// Marks a `.dbf`'s floating point (`F`) columns as numeric (`N`) in its header: `dbase` reads the
-/// same text of both, but an `F` column only as an `f32`, which rounds `1809878594` to
-/// `1809878656` and a latitude after its seventh digit. As `N` it is read as an `f64`, as GDAL does.
-pub(crate) fn floats_as_numeric(dbf: &mut [u8]) {
-    retype_columns(dbf, b'F', b'N');
+/// Marks a `.dbf`'s number columns (`N` and `F`) as character columns in its header, so `dbase`
+/// hands their text over for [`number`] to read. It would fail the whole record, and the shape with
+/// it, on one that isn't a number (`12,50`), and read an `F` column only as an `f32`, which rounds
+/// `1809878594` to `1809878656` and a latitude after its seventh digit. Returns the positions of
+/// those columns.
+pub(crate) fn numbers_as_text(dbf: &mut [u8]) -> Vec<usize> {
+    let mut columns = retype_columns(dbf, b'N', b'C');
+    columns.extend(retype_columns(dbf, b'F', b'C'));
+    columns
+}
+
+/// The number a `.dbf`'s number column holds as `text`: `Ok(None)` when it is blank, or filled with
+/// asterisks, as a number that doesn't fit its column is often written; `Err` when it isn't one.
+pub(crate) fn number(text: &str) -> Result<Option<f64>, ()> {
+    let text = text.trim_matches(' ');
+    if text.bytes().all(|b| b == b'*') {
+        return Ok(None);
+    }
+    text.parse().map(Some).map_err(|_| ())
 }
 
 /// The number of decimal places declared for each field in the `.dbf` header.
@@ -1035,19 +1049,36 @@ mod tests {
         assert!(dates_as_text(&mut [0u8; 10]).is_empty());
     }
 
-    /// Float columns are marked as numeric columns; others, and what follows the header, are kept.
+    /// Number columns are marked as character columns, and their positions given; others, and what
+    /// follows the header, are kept.
     #[test]
-    fn float_columns_read_as_numeric() {
+    fn number_columns_read_as_text() {
         let mut dbf = vec![0u8; 32 + 3 * 32 + 2];
         dbf[8] = (32 + 3 * 32 + 1) as u8;
-        for (k, ty) in b"FfC".iter().copied().enumerate() {
+        for (k, ty) in b"fNL".iter().copied().enumerate() {
             dbf[32 + k * 32 + 11] = ty;
         }
         dbf[32 + 3 * 32] = 0x0D;
         dbf[32 + 3 * 32 + 1] = b'F';
-        floats_as_numeric(&mut dbf);
-        assert_eq!([dbf[43], dbf[75], dbf[107], dbf[129]], [b'N', b'N', b'C', b'F']);
-        floats_as_numeric(&mut [0u8; 10]);
+        assert_eq!(numbers_as_text(&mut dbf), [1, 0]);
+        assert_eq!([dbf[43], dbf[75], dbf[107], dbf[129]], [b'C', b'C', b'L', b'F']);
+        assert!(numbers_as_text(&mut [0u8; 10]).is_empty());
+    }
+
+    #[test]
+    fn a_number_column_holds_a_number_or_nothing() {
+        for (text, read) in [
+            ("  12.5", Ok(Some(12.5))),
+            ("-1.5E+003", Ok(Some(-1500.0))),
+            ("1809878594", Ok(Some(1_809_878_594.0))),
+            ("", Ok(None)),
+            ("****", Ok(None)),
+            ("12,50", Err(())),
+            ("12 50", Err(())),
+            ("n/a", Err(())),
+        ] {
+            assert_eq!(number(text), read, "{text:?}");
+        }
     }
 
     /// A header date that isn't one gets a placeholder; a real one, and a header cut too short

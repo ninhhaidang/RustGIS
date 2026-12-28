@@ -10072,7 +10072,7 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
     // read. A header the member cut short comes here too; `dbase` then says the `.dbf` is cut short.
     if header_len >= head.len() && record_len == count.row_len as u64 && record_len > 0 {
         notes.extend(crate::dbf::not_utf8_names_note(count.names(), encoding.name()));
-        let (date_columns, decimals) = patch_dbf_header(&mut head);
+        let (text_columns, decimals) = patch_dbf_header(&mut head);
         let whole = dbf.size().saturating_sub(header_len as u64).checked_div(record_len).unwrap_or(0);
         let whole_records = records.min(whole);
         let rows = Records::new(count.row_len, count.rows);
@@ -10094,7 +10094,7 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
             (|| {
                 let source =
                     PatchedDbf { inner: &dbf_cell, scan: &scan, head, records: (header_len as u64, record_len, whole_records), at: 0 };
-                let dbf_read = dbf_open(source, encoding, notes, Vec::new(), Vec::new(), &date_columns, decimals, name)?;
+                let dbf_read = dbf_open(source, encoding, notes, Vec::new(), Vec::new(), &text_columns, decimals, name)?;
                 let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
                 let mut shp_head = read_upto(shp, 100)?;
                 let orig_header: Option<[u8; 100]> = shp_head.get(..100).and_then(|h| h.try_into().ok());
@@ -10172,7 +10172,7 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
     }
     let (names, not_utf8) = count.finish();
     notes.extend(crate::dbf::not_utf8_names_note(&names, encoding.name()));
-    let (date_columns, decimals) = patch_dbf_header(&mut head);
+    let (text_columns, decimals) = patch_dbf_header(&mut head);
     // The second pass, from the start.
     let read = (|| {
         dbf.start_again();
@@ -10182,7 +10182,7 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
         // The positions of the records marked deleted are held while the rows are read.
         let left = left.saturating_sub(deleted.capacity().saturating_mul(size_of::<usize>()));
         let source = Patched { inner: &mut *dbf, head, records, at: 0 };
-        let dbf_read = dbf_open(source, encoding, notes, not_utf8, deleted, &date_columns, decimals, name)?;
+        let dbf_read = dbf_open(source, encoding, notes, not_utf8, deleted, &text_columns, decimals, name)?;
         let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
         let mut shp_head = read_upto(shp, 100)?;
         let orig_header: Option<[u8; 100]> = shp_head.get(..100).and_then(|h| h.try_into().ok());
@@ -10243,8 +10243,8 @@ fn dbf_reader_slice<'a>(bytes: &'a [u8], cpg: Option<&[u8]>, name: &str, overrid
         usize::from(u16::from_le_bytes([bytes.get(8).copied().unwrap_or(0), bytes.get(9).copied().unwrap_or(0)])).min(bytes.len());
     let mut prefix = bytes.get(..header_len).unwrap_or(bytes).to_vec();
     let tail = bytes.get(header_len..).unwrap_or(&[]);
-    let (date_columns, decimals) = patch_dbf_header(&mut prefix);
-    dbf_open(PatchedSlice::new(prefix, tail), encoding, notes, not_utf8, Vec::new(), &date_columns, decimals, name)
+    let (text_columns, decimals) = patch_dbf_header(&mut prefix);
+    dbf_open(PatchedSlice::new(prefix, tail), encoding, notes, not_utf8, Vec::new(), &text_columns, decimals, name)
 }
 
 /// Opens dBASE attributes with the Shapefile reader's code-page and date/number handling.
@@ -10263,8 +10263,8 @@ fn dbf_reader(
     notes.extend(crate::dbf::not_utf8_names_note(&names, encoding.name()));
     let remaining = deleted_allowance.saturating_sub(allocation_block(not_utf8.capacity().saturating_mul(size_of::<usize>())));
     let deleted = crate::dbf::take_deleted(&mut bytes, remaining, too_large)?;
-    let (date_columns, decimals) = patch_dbf_header(&mut bytes);
-    dbf_open(std::io::Cursor::new(bytes), encoding, notes, not_utf8, deleted, &date_columns, decimals, name)
+    let (text_columns, decimals) = patch_dbf_header(&mut bytes);
+    dbf_open(std::io::Cursor::new(bytes), encoding, notes, not_utf8, deleted, &text_columns, decimals, name)
 }
 
 /// The encoding a `.dbf` is read in: the one named (`override_name`), else its `.cpg`'s, else its
@@ -10278,14 +10278,19 @@ fn dbf_encoding_of(head: &[u8], cpg: Option<&[u8]>, override_name: Option<&str>)
     Ok((encoding, declared))
 }
 
-/// Patches a `.dbf`'s header (`head`, the file's start) as the reader reads it: a readable date,
-/// date columns read as text and floating point ones as numbers; the positions of the date columns
-/// and each column's decimals.
-fn patch_dbf_header(head: &mut [u8]) -> (Vec<usize>, Vec<u8>) {
+/// The columns of a `.dbf` the reader is given as text ([`patch_dbf_header`]), by position:
+/// [`dbf_attrs`] reads their values.
+struct TextColumns {
+    dates: Vec<usize>,
+    numbers: Vec<usize>,
+}
+
+/// Patches a `.dbf`'s header (`head`, the file's start) as the reader reads it: a readable date, and
+/// date and number columns read as text; those columns and each column's decimals.
+fn patch_dbf_header(head: &mut [u8]) -> (TextColumns, Vec<u8>) {
     crate::dbf::readable_header_date(head);
-    let date_columns = crate::dbf::dates_as_text(head);
-    crate::dbf::floats_as_numeric(head);
-    (date_columns, crate::dbf::field_decimals(head))
+    let columns = TextColumns { dates: crate::dbf::dates_as_text(head), numbers: crate::dbf::numbers_as_text(head) };
+    (columns, crate::dbf::field_decimals(head))
 }
 
 /// Opens the dBASE reader on `source`, its header patched ([`patch_dbf_header`]), with what was
@@ -10298,7 +10303,7 @@ fn dbf_open<R: std::io::Read + std::io::Seek>(
     notes: crate::loss::Notes,
     not_utf8: Vec<usize>,
     deleted: Vec<usize>,
-    date_columns: &[usize],
+    text_columns: &TextColumns,
     decimals: Vec<u8>,
     name: &str,
 ) -> Result<DbfRead<R>> {
@@ -10317,7 +10322,8 @@ fn dbf_open<R: std::io::Read + std::io::Seek>(
         .map(|(k, f)| {
             use shapefile::dbase::FieldType as D;
             let ty = match f.field_type() {
-                _ if date_columns.contains(&k) => FieldType::Date,
+                _ if text_columns.dates.contains(&k) => FieldType::Date,
+                _ if text_columns.numbers.contains(&k) => FieldType::Double,
                 D::Numeric | D::Float | D::Double | D::Currency => FieldType::Double,
                 D::Integer => FieldType::Integer,
                 D::Logical => FieldType::Boolean,
@@ -10469,7 +10475,7 @@ fn dbf_attr_bytes(record: &shapefile::dbase::Record, fields: &[Field]) -> usize 
     use shapefile::dbase::FieldValue;
     fields.iter().fold(allocation_block(fields.len().saturating_mul(size_of::<Value>())), |n, field| {
         let text = match record.get(&field.name) {
-            Some(FieldValue::Character(Some(s))) if field.ty != FieldType::Date && !Value::is_null_marker(s) => allocation_block(s.len()),
+            Some(FieldValue::Character(Some(s))) if field.ty == FieldType::Text && !Value::is_null_marker(s) => allocation_block(s.len()),
             Some(FieldValue::Memo(s)) => allocation_block(s.len()),
             _ => 0,
         };
@@ -10486,7 +10492,7 @@ fn dbf_attrs(record: &mut shapefile::dbase::Record, fields: &[Field], counts: &m
     attrs.try_reserve_exact(fields.len()).map_err(no_memory)?;
     for ((k, f), (unread, nonfinite)) in fields.iter().enumerate().zip(unread_dates.iter_mut().zip(nonfinite.iter_mut())) {
         let value = match record.get_mut(&f.name) {
-            // `<Null>` is a missing value's marker, in a date column too; other text keeps its
+            // `<Null>` is a missing value's marker, in a date or number column too; other text keeps its
             // leading spaces (the reader drops only the padding after it).
             Some(FieldValue::Character(Some(s))) if Value::is_null_marker(s) => {
                 crate::source::null_text_at(null_text, k);
@@ -10499,11 +10505,18 @@ fn dbf_attrs(record: &mut shapefile::dbase::Record, fields: &[Field], counts: &m
                     Value::Null
                 }
             },
-            Some(FieldValue::Numeric(Some(n))) if n.is_finite() => Value::Float(*n),
-            Some(FieldValue::Numeric(Some(_))) => {
-                *nonfinite += 1;
-                Value::Null
-            }
+            Some(FieldValue::Character(Some(s))) if f.ty == FieldType::Double => match crate::dbf::number(s) {
+                Ok(Some(n)) if n.is_finite() => Value::Float(n),
+                Ok(Some(_)) => {
+                    *nonfinite += 1;
+                    Value::Null
+                }
+                Ok(None) => Value::Null,
+                Err(()) => {
+                    *unread += 1;
+                    Value::Null
+                }
+            },
             Some(FieldValue::Integer(i)) => Value::Int(i64::from(*i)),
             Some(FieldValue::Double(d)) => Value::Float(*d),
             Some(FieldValue::Currency(d)) => Value::Float(*d),
@@ -10522,9 +10535,10 @@ fn dbf_attrs(record: &mut shapefile::dbase::Record, fields: &[Field], counts: &m
     Ok(attrs)
 }
 
-/// Values a `.dbf` read changed, counted for each field by its position: dates that weren't
-/// ones, numbers that weren't finite, and text `<Null>`, all read as null; and text that wasn't
-/// valid in the table's encoding, counted before the read ([`crate::dbf::not_utf8`]).
+/// Values a `.dbf` read changed, counted for each field by its position: dates and numbers that
+/// weren't ones (`unread_dates`), numbers that weren't finite, and text `<Null>`, all read as null;
+/// and text that wasn't valid in the table's encoding, counted before the read
+/// ([`crate::dbf::not_utf8`]).
 struct DbfCounts {
     unread_dates: Vec<usize>,
     nonfinite: Vec<usize>,
@@ -20338,18 +20352,17 @@ mod tests {
         }
     }
 
-    /// A standalone table: a record marked deleted is left out and counted, and one dBASE can't
-    /// read (a number that isn't one) is left out and said, with the rows on both sides kept.
-    /// Clean input says neither.
+    /// A standalone table: a record marked deleted is left out and counted, and one with a number
+    /// that isn't one is kept without it, said. Clean input says neither.
     #[test]
-    fn a_dbf_table_counts_deleted_and_unreadable_records() {
+    fn a_dbf_table_counts_deleted_records_and_unread_numbers() {
         let dir = tempfile::tempdir().unwrap();
         let path = three_named_points(dir.path());
         let clean = std::fs::read(path.with_extension("dbf")).unwrap();
         let notes = |r: &ReadReport| {
             r.messages
                 .iter()
-                .filter(|m| m.contains("marked deleted") || m.contains("unreadable"))
+                .filter(|m| m.contains("marked deleted") || m.contains("unreadable") || m.contains("isn't a number"))
                 .map(|m| m.as_str().to_string())
                 .collect::<Vec<_>>()
         };
@@ -20368,9 +20381,14 @@ mod tests {
         let at = dbf_record_at(&unreadable, 1) + 1 + name_len;
         let n_len = usize::from(unreadable[64 + 16]);
         unreadable[at..at + n_len].fill(b'x');
+        let (was, _) = read_bytes("t.dbf", &clean).unwrap();
         let (ds, report) = read_bytes("t.dbf", &unreadable).unwrap();
-        assert_eq!(ds.features.iter().map(|f| f.attrs[0].clone()).collect::<Vec<_>>(), [Value::Text("a".into()), Value::Text("c".into())]);
-        assert_eq!(notes(&report), ["t: 1 dBASE record was unreadable and left out"]);
+        let rows = |ds: &Dataset| ds.features.iter().map(|f| f.attrs.to_vec()).collect::<Vec<_>>();
+        let mut want = rows(&was);
+        assert_ne!(want[1][1], Value::Null);
+        want[1][1] = Value::Null;
+        assert_eq!(rows(&ds), want);
+        assert_eq!(notes(&report), ["t: 1 value isn't a number and was read as empty, in 'n'"]);
     }
 
     /// Builds a 5-point Shapefile whose `.shp` header declares `header_words` 16-bit words
