@@ -765,6 +765,37 @@ fn an_export_names_no_vertical_system_it_does_not_know() {
     }
 }
 
+/// The horizontal system named by the default export notice isn't necessarily the file's whole
+/// system: a layer's own vertical system can be written beside it (#6095).
+#[test]
+fn a_default_export_keeps_the_layers_height_reference_beside_the_projects_horizontal_system() {
+    use crate::crs_block::CrsBlock;
+    let dir = tempfile::tempdir().unwrap();
+    let mut gps = raised(None);
+    gps.crs_block = Some(CrsBlock::ellipsoidal());
+    for (ds, project, horizontal) in [
+        (raised(Some(5703)), 7415, Crs::Epsg(28992)),
+        (raised(Some(5709)), 4979, Crs::LonLat),
+        (raised(None), 4979, Crs::LonLat),
+        (gps, 4979, Crs::Epsg(4979)),
+    ] {
+        for ext in ["gpkg", "fgb", "parquet"] {
+            let (crs, note) = crate::io::default_export_in(&ds, &format!("point.{ext}"), Some(Crs::Epsg(project)));
+            if crs != Crs::Epsg(project) {
+                assert!(note.unwrap().contains(&format!("x and y written in {}", horizontal.label())));
+            }
+            for file in export(&ds, ext, crs, dir.path()) {
+                let src = crate::source::open_path(&file, None).unwrap();
+                let (read, _) = crate::source::materialize(src.as_ref()).unwrap();
+                assert_eq!(read.crs.unwrap_or(Crs::LonLat), horizontal, "{}", file.display());
+                let expected = ds.crs_block.clone().unwrap_or_else(CrsBlock::unknown);
+                assert!(read.crs_block.as_ref().unwrap().same_system(&expected), "{}: {:?}", file.display(), read.crs_block);
+                assert_eq!(read.features.zm(0).unwrap().z(), Some([7.5].as_slice()), "{}", file.display());
+            }
+        }
+    }
+}
+
 /// GDAL finds the vertical system of our exports' heights beside the horizontal one, and what it
 /// writes of them we read in it.
 #[test]

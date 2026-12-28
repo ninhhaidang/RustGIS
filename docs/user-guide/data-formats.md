@@ -977,7 +977,12 @@ FlatGeobuf carry too. A system WKT can't describe goes into a Shapefile in its o
 without a `.prj`, and into a GeoPackage or FlatGeobuf in WGS 84; a notice says which. GeoParquet
 takes a system by its EPSG code only, which older RustGIS releases read too; a system without one
 is written in WGS 84, with a notice. A reader that ignores the file's `crs` takes projected
-coordinates for degrees. A layer made in RustGIS defaults to WGS 84.
+coordinates for degrees. For a layer without a system of its own, the default is the
+[project's coordinate system](maps.md#the-projects-coordinate-system) where usable, otherwise
+WGS 84. If the project's vertical system doesn't match the layer's heights or their reference is
+unknown, the notice names the system used for x and y. GeoPackage, FlatGeobuf and GeoParquet can
+still record the layer's own named vertical system alongside it. If a known height reference can't
+be written, the export says so ([`dropped.vertical-crs`](loss-codes.md#dropped.vertical-crs)).
 `share.exportLayer` takes `"crs"` to choose
 another, such as `{"layer": "Parcels", "path": "parcels.gpkg", "crs": "EPSG:4647"}`. GeoJSON, KML
 and GPX are always written in WGS 84. CSV is written in WGS 84 (`longitude` and `latitude`) unless

@@ -734,13 +734,45 @@ fn an_export_does_not_give_unknown_heights_the_projects_vertical_system() {
         };
         let (crs, heights, out) = export(None);
         assert_eq!((crs, heights), (Crs::from_epsg(28992), Some(CrsBlock::unknown())), "stream {stream}: {out}");
-        assert!(out.contains("written in EPSG:28992, the project's coordinate system (EPSG:7415) without its vertical part"), "{out}");
+        assert!(out.contains("x and y written in EPSG:28992") && out.contains("EPSG:7415"), "{out}");
         assert!(!out.contains("not converted"), "{out}");
         let (crs, heights, out) = export(Some("EPSG:7415"));
         assert_eq!((crs, heights), (Crs::from_epsg(7415), CrsBlock::of_epsg(5709)), "stream {stream}: {out}");
         assert!(out.contains("written as they are, not converted"), "{out}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The x and y notice applies whether a file can also name the heights or has to leave their
+/// reference out. Only the latter gets a loss notice.
+#[test]
+fn the_default_horizontal_system_does_not_decide_whether_a_height_reference_is_kept() {
+    use rustgis_data::crs_block::CrsBlock;
+    use rustgis_data::loss::LossCode;
+    let dir = std::env::temp_dir().join(format!("rustgis-project-crs-{}-vertical", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("project.coordinateSystem", &json!({"crs": "EPSG:7415"})).unwrap();
+    let point = r#"{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[5.387,52.155,7.5]}}"#;
+    s.run("layer.addDataText", &json!({"fileName": "point.geojson", "text": point})).unwrap();
+    let navd = CrsBlock::of_epsg(5703).unwrap();
+    for (name, block, lost) in
+        [("named.gpkg", navd.clone(), false), ("named.shp", navd.clone(), true), ("ellipsoid.gpkg", CrsBlock::ellipsoidal(), true)]
+    {
+        s.map_mut().layers[0].dataset.crs_block = Some(block);
+        let path = dir.join(name);
+        let mark = s.notice_mark();
+        s.run("share.exportLayer", &json!({"path": path})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(notices.iter().any(|n| n.text.contains("x and y written in EPSG:28992")), "{name}: {notices:?}");
+        let losses = notices.iter().filter(|n| n.loss == Some(LossCode::DroppedVerticalCrs)).count();
+        assert_eq!(losses, usize::from(lost), "{name}: {notices:?}");
+        let (back, _) = rustgis_data::io::read_path(&path).unwrap();
+        let expected = if lost { CrsBlock::unknown() } else { navd.clone() };
+        assert!(back.crs_block.as_ref().unwrap().same_system(&expected), "{name}: {:?}", back.crs_block);
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A Cancel while a tool's output is converted into the project's system stops the run, which

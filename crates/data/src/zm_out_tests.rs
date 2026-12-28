@@ -349,7 +349,7 @@ fn a_default_export_names_no_vertical_system_the_heights_are_not_known_to_be_in(
             let (crs, note) = crate::io::default_export_in(&ds, &format!("a.{ext}"), Crs::from_epsg(project));
             assert_eq!(Some(crs), Crs::from_epsg(written), "{case}, {ext}");
             let note = note.unwrap();
-            let part = note.contains(&format!("written in EPSG:{written}, the project's coordinate system (EPSG:{project}) without"));
+            let part = note.contains(&format!("x and y written in EPSG:{written}")) && note.contains(&format!("(EPSG:{project})"));
             assert_eq!(part, written != project, "{case}, {ext}: {note}");
         }
         assert_eq!(crate::io::default_export_in(&ds, "a.geojson", Crs::from_epsg(project)), (Crs::LonLat, None), "{case}");
