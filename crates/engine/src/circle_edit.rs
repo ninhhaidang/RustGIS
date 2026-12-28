@@ -6,6 +6,7 @@ use crate::{CmdResult, Session};
 use rustgis_data::Geometry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 fn default_tolerance() -> f64 {
     0.25
@@ -83,7 +84,7 @@ impl Session {
     /// Imported or independently edited polygons never acquire circle constraints automatically.
     pub fn circle_spec(&self, layer: u32, row: usize) -> Option<CircleSpec> {
         let g = self.map().layer(layer)?.dataset.features.geometry(row)?;
-        self.constructions.get(Cache::key(self, layer, row)?, g)?.spec.circle_spec().cloned()
+        self.constructions.get(Cache::key(self, layer, row)?, &g)?.spec.circle_spec().cloned()
     }
 }
 // Shared feature intake also supports standalone tables; a circle always targets a layer.
@@ -157,7 +158,7 @@ pub(crate) fn remember(s: &mut Session, id: u32, row: usize, spec: CircleSpec) -
     if key.3 == u64::MAX {
         return Err("feature IDs have reached their limit; create a fresh layer for circles".into());
     }
-    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).cloned().ok_or("circle geometry is missing")?;
+    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).map(Cow::into_owned).ok_or("circle geometry is missing")?;
     if !spec.built()?.as_stored(s, id, &g)? {
         return Err("an edit rule changed the circle geometry".into());
     }
@@ -175,7 +176,7 @@ pub(crate) fn update(s: &mut Session, p: &Value) -> CmdResult {
     let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).ok_or("missing circle geometry")?;
     let before = s
         .constructions
-        .get(key, g)
+        .get(key, &g)
         .and_then(|r| r.spec.circle_spec().cloned())
         .ok_or("this feature has no unchanged circle construction; use Edit Vertices")?;
     if p.get("featureId").is_some_and(|v| v.as_u64() != Some(key.3)) {

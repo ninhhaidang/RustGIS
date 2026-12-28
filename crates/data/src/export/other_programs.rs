@@ -535,7 +535,11 @@ fn duckdb_reads_and_writes_the_heights_of_our_geoparquet() {
         assert_eq!(read[1], json!({"name": "raised", "x": 1.0, "z": -7.5, "m": m}), "{version:?}");
         run(format!("COPY (SELECT name, geometry FROM read_parquet('{from}')) TO '{to}' (FORMAT parquet)"));
         let (back, _) = crate::io::read_path(&theirs).unwrap();
-        assert_eq!(back.features.rows().map(|r| r.zm().cloned()).collect::<Vec<_>>(), [None, Some(holds)], "{version:?}");
+        assert_eq!(
+            back.features.rows().map(|r| r.zm().map(std::borrow::Cow::into_owned)).collect::<Vec<_>>(),
+            [None, Some(holds)],
+            "{version:?}"
+        );
         std::fs::remove_file(theirs).unwrap();
     }
 }
@@ -586,7 +590,7 @@ fn gdal_reads_and_writes_the_heights_and_measures_of_our_exports() {
                 ogr2ogr(&[&[theirs.display().to_string().as_str(), &path], how, all].concat());
                 let (read, _) = crate::io::read_path(&theirs).unwrap();
                 let found = read.features.rows().find(|r| r.value(0).to_value() == Value::Text("raised".into())).unwrap();
-                assert_eq!(found.zm(), Some(&zm), "{}", theirs.display());
+                assert_eq!(found.zm().as_deref(), Some(&zm), "{}", theirs.display());
             }
         }
     }
@@ -626,7 +630,7 @@ fn an_export_is_read_back_in_the_vertical_system_of_its_heights() {
         // A datum shift is taken at the height: 0.1 mm at 7.5 m from WGS 84 to RD New (PROJ 9.9.1).
         let mut there = ds.clone();
         there.hold_in(crs).unwrap();
-        let Some(&Geometry::Point(at)) = there.features.geometry(0) else { panic!("{crs:?}") };
+        let Some(&Geometry::Point(at)) = there.features.geometry(0).as_deref() else { panic!("{crs:?}") };
         let mut files: Vec<_> = ["gpkg", "fgb", "parquet"].into_iter().flat_map(|ext| export(&ds, ext, crs, dir.path())).collect();
         let native = dir.path().join(format!("native-{vertical}-{}.parquet", crs.epsg()));
         let layout = ParquetLayout { version: GeoParquetVersion::V2_0, ..Default::default() };
@@ -662,9 +666,10 @@ fn an_export_is_read_back_in_the_vertical_system_of_its_heights() {
             assert!(block.same_system(ds.crs_block.as_ref().unwrap()), "{what}: {block:?}");
             assert_eq!(read.crs.map_or(4326, |c| c.epsg()), code.unwrap_or(crs.epsg()), "{what}");
             let row = read.features.rows().next().unwrap();
-            assert_eq!(row.zm().and_then(|zm| zm.z()), Some([7.5].as_slice()), "{what}");
+            assert_eq!(row.zm().as_deref().and_then(|zm| zm.z()), Some([7.5].as_slice()), "{what}");
             // As it is held: in the file's system or in degrees.
-            let Some(Geometry::Point(p)) = row.geometry() else { panic!("{what}") };
+            let Some(shape) = row.geometry() else { panic!("{what}") };
+            let Geometry::Point(p) = &*shape else { panic!("{what}") };
             let (want, by) = if read.held_in == Crs::LonLat { (Coord::new(5.387, 52.155), 1e-9) } else { (at, 1e-6) };
             assert!((p.x - want.x).abs() < by && (p.y - want.y).abs() < by, "{what}: {p:?}, not {want:?} (held in {:?})", read.held_in);
         }
@@ -695,7 +700,7 @@ fn an_export_writes_heights_above_the_files_own_ellipsoid() {
     for file in files {
         let src = crate::source::open_path(&file, None).unwrap();
         let (read, _) = crate::source::materialize(src.as_ref()).unwrap();
-        let z = read.features.zm(0).and_then(crate::Zm::z).unwrap()[0];
+        let z = read.features.zm(0).as_deref().and_then(crate::Zm::z).unwrap()[0];
         assert!((z - 550.377863).abs() < 1e-5, "{}: {z}", file.display());
         // And as another program reads it.
         let path = file.display().to_string();
@@ -735,7 +740,7 @@ fn a_file_in_a_3d_system_is_read_with_heights_above_the_ellipsoid() {
             assert!(report.messages.iter().all(|n| n.loss.is_none()), "{ext}: {:?}", report.messages);
             assert_eq!(read.crs_block, ellipsoidal, "{ext}");
             read.hold_in(Crs::Epsg(2056)).unwrap();
-            let z = read.features.zm(0).and_then(crate::Zm::z).unwrap()[0];
+            let z = read.features.zm(0).as_deref().and_then(crate::Zm::z).unwrap()[0];
             assert!((z - 550.377863).abs() < 1e-5, "{ext}: {z}");
         }
     }

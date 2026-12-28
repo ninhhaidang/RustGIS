@@ -1,5 +1,6 @@
 #![expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use crate::{Project, RunResult, Session, sample};
 
@@ -676,13 +677,13 @@ fn a_failed_step_counts_unless_its_savepoint_undid_it() {
 fn set_geometry_step_that_keeps_its_shape_says_the_numbers_left_out() {
     let mut s = world();
     s.run("data.attributeRule", &json!({"layer": "Rivers", "name": "short", "kind": "constraint", "expression": "$length < 1"})).unwrap();
-    let before = s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).cloned();
+    let before = s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).map(Cow::into_owned);
     let mut step = |geometry: Value| {
         let mark = s.notice_mark();
         let p = json!({"layer": "Rivers", "row": 0, "geometry": geometry});
         let op = s.authorize("edit.setGeometry", &p).unwrap();
         let err = s.invoke(op, crate::policy::Txn::Shared).unwrap_err();
-        let shape = s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).cloned();
+        let shape = s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).map(Cow::into_owned);
         let dropped = Some(rustgis_data::loss::LossCode::DroppedZm);
         (err, shape, s.notices_since(mark).iter().filter(|n| n.loss() == dropped).count())
     };
@@ -703,7 +704,7 @@ fn set_geometry_step_that_keeps_its_shape_says_the_numbers_left_out() {
     let line = json!({"type": "LineString", "coordinates": [[1, 2, 3, 4], [5, 6, 7, 8]]});
     let err = s.run("edit.setGeometry", &json!({"layer": "Rivers", "row": 0, "geometry": line})).unwrap_err();
     assert!(err.contains("short"), "{err}");
-    assert_eq!(s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).cloned(), after);
+    assert_eq!(s.map().layer_by_name("Rivers").unwrap().dataset.features.geometry(0).map(Cow::into_owned), after);
     assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::DroppedZm)));
 }
 
@@ -729,13 +730,13 @@ fn sketch_edit_step_that_keeps_its_shape_says_the_line_heights_dropped() {
         s.run("edit.setGeometry", &json!({"layer": layer, "row": 0, "geometry": shape})).unwrap();
         s.run("data.attributeRule", &json!({"layer": layer, "name": "small", "kind": "constraint", "expression": rule})).unwrap();
         let l = s.map().layer_by_name(layer).unwrap();
-        let (id, before) = (l.id, l.dataset.features.geometry(0).cloned());
+        let (id, before) = (l.id, l.dataset.features.geometry(0).map(Cow::into_owned));
         s.map_mut().layer_mut(id).unwrap().selection = vec![0];
         let mark = s.notice_mark();
         let op = s.authorize(command, &json!({"line": {"type": "LineString", "coordinates": line}})).unwrap();
         let err = s.invoke(op, crate::policy::Txn::Shared).unwrap_err();
         assert!(err.contains("small"), "{command}: {err}");
-        assert_ne!(s.map().layer_by_name(layer).unwrap().dataset.features.geometry(0).cloned(), before, "{command}");
+        assert_ne!(s.map().layer_by_name(layer).unwrap().dataset.features.geometry(0).map(Cow::into_owned), before, "{command}");
         let dropped = Some(rustgis_data::loss::LossCode::DroppedZm);
         assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == dropped).count(), usize::from(heights), "{command}");
     }
@@ -7703,7 +7704,7 @@ fn geolibre_is_given_layers_held_in_one_projected_system_as_held() {
     }
     let points = |ds: &Dataset| -> Vec<Coord> {
         (0..ds.features.len())
-            .filter_map(|i| match ds.features.geometry(i) {
+            .filter_map(|i| match ds.features.geometry(i).as_deref() {
                 Some(Geometry::Point(c)) => Some(*c),
                 _ => None,
             })
@@ -19814,7 +19815,7 @@ fn cut_and_move_are_judged_by_the_layers_they_edit() {
     s.map_mut().layer_mut(other).unwrap().selection = vec![0];
     s.map_mut().layer_mut(streamed).unwrap().selection = vec![0];
     s.active_layer = Some(other);
-    let before = s.map().layer(other).unwrap().dataset.features.geometry(0).cloned();
+    let before = s.map().layer(other).unwrap().dataset.features.geometry(0).map(std::borrow::Cow::into_owned);
     let line = json!({"line": {"type": "LineString", "coordinates": [[0, -1], [0, 1]]}});
     for (id, p) in [
         ("edit.move", json!({"dx": 10, "dy": 0})),
@@ -19827,7 +19828,7 @@ fn cut_and_move_are_judged_by_the_layers_they_edit() {
         let e = s.run(id, &p).unwrap_err();
         assert!(e.contains("read in place"), "{id}: {e}");
     }
-    assert_eq!(s.map().layer(other).unwrap().dataset.features.geometry(0).cloned(), before);
+    assert_eq!(s.map().layer(other).unwrap().dataset.features.geometry(0).map(std::borrow::Cow::into_owned), before);
 
     // A script's Cut that names the layer is judged by it, as its step runs on it.
     s.active_layer = Some(streamed);
@@ -39785,7 +39786,7 @@ fn json_collection_imports_keep_each_geometry_type() {
                     assert_eq!(row.id(), 1);
                     assert_eq!(row.value(0), &Value::Text("one".into()));
                     if layer.dataset.geometry_type == GeometryType::Point {
-                        assert_eq!(row.geometry(), Some(&point));
+                        assert_eq!(row.geometry().as_deref(), Some(&point));
                     }
                 }
                 assert_eq!(s.notices.iter().any(|n| n.text.contains("1 feature has more than one geometry type")), split);

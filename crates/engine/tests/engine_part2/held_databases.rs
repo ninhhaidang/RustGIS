@@ -412,7 +412,8 @@ fn a_geopackage_layer_held_in_a_third_system_saves_twice_in_place() {
         if let Some(g) = l.gpkg.as_mut() {
             g.versions = rustgis_map::source::versions_of(l.dataset.features.rows(), &g.versions, &Default::default());
         }
-        let Some(Geometry::Point(c)) = l.dataset.features.geometry(0) else { panic!() };
+        let Some(shape) = l.dataset.features.geometry(0) else { panic!() };
+        let Geometry::Point(c) = &*shape else { panic!() };
         *c
     };
     let blob = || -> Vec<u8> {
@@ -644,7 +645,8 @@ fn postgis_add_layer_says_what_opening_lost_live() {
             // The table's SRID gives no vertical system.
             let block = (name == "Heights").then(rustgis_data::crs_block::CrsBlock::unknown);
             assert_eq!(layer.dataset.crs_block, block, "{command} {name}");
-            let heights: Vec<_> = layer.dataset.features.rows().map(|row| row.zm().and_then(|zm| zm.z()).map(<[f64]>::to_vec)).collect();
+            let heights: Vec<_> =
+                layer.dataset.features.rows().map(|row| row.zm().as_deref().and_then(|zm| zm.z()).map(<[f64]>::to_vec)).collect();
             assert!(heights.iter().skip(1).all(Option::is_none), "{command} {name}: {heights:?}");
             assert_eq!(heights.first().cloned().flatten(), (name == "Heights").then(|| vec![7.0]), "{command} {name}");
         }
@@ -781,7 +783,7 @@ fn check_postgis_readback(case: &str, trigger: Option<&str>, expected: (f64, f64
         let l = s.map().layers.iter().find(|l| l.name == "T").unwrap();
         let ds = &l.dataset;
         assert_eq!(ds.coord_crs().epsg(), 3826);
-        let rustgis_data::Geometry::Point(p) = ds.features.geometry(0).unwrap() else { panic!() };
+        let rustgis_data::Geometry::Point(p) = *ds.features.geometry(0).unwrap() else { panic!() };
         let name = ds.value(0, ds.field_index("name").unwrap()).as_str().unwrap();
         assert_eq!((p.x, p.y, name), actual);
         assert_eq!(l.postgis.as_ref().unwrap().versions.get(1).unwrap().version, stored.get::<_, i64>(3));
@@ -947,7 +949,7 @@ fn postgis_readback_edge_cases_live() {
     //    (zm_kept notice), and neither NaN nor table Z produces a false changed.database notice.
     {
         let l = s.map_mut().layer_mut(id).unwrap();
-        let geom = l.dataset.features.geometry(0).unwrap().clone();
+        let geom = l.dataset.features.geometry(0).unwrap().into_owned();
         l.dataset.features.set_shape(0, Some(rustgis_data::Shape::flat(geom)), &mut rustgis_data::ZmDrops::default());
     }
     s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "name", "value": "oak"})).unwrap();
@@ -984,9 +986,9 @@ fn postgis_readback_edge_cases_live() {
     let stored: String = live.db.query_one(format!("SELECT ST_AsText(geom) FROM {table} WHERE id = 2").as_str(), &[]).unwrap().get(0);
     assert_eq!(stored, "POINT Z (305995 2769995 10)");
     let ds = &s.map().layer(id).unwrap().dataset;
-    let rustgis_data::Geometry::Point(p2) = ds.features.geometry(row2).unwrap() else { panic!() };
+    let rustgis_data::Geometry::Point(p2) = *ds.features.geometry(row2).unwrap() else { panic!() };
     assert_eq!((p2.x, p2.y), (305995.0, 2769995.0));
-    assert_eq!(ds.features.row(row2).unwrap().zm().and_then(|z| z.z()), Some([10.0].as_slice()));
+    assert_eq!(ds.features.row(row2).unwrap().zm().as_deref().and_then(|z| z.z()), Some([10.0].as_slice()));
     assert_eq!(s.run("pg.pendingEdits", &layer).unwrap()["updates"], 0);
 }
 
@@ -1043,7 +1045,7 @@ fn postgis_readback_deferred_trigger_live() {
         let l = s.map().layer(id).unwrap();
         let ds = &l.dataset;
         let row = ds.features.iter().position(|f| f.id == key).unwrap();
-        let rustgis_data::Geometry::Point(p) = ds.features.geometry(row).unwrap() else { panic!() };
+        let rustgis_data::Geometry::Point(p) = *ds.features.geometry(row).unwrap() else { panic!() };
         let name = ds.value(row, ds.field_index("name").unwrap()).as_str().unwrap().to_string();
         let n = ds.value(row, ds.field_index("n").unwrap()).as_f64().unwrap() as i32;
         (name, n, p.y, l.postgis.as_ref().unwrap().versions.get(key).unwrap().version)
@@ -1461,7 +1463,7 @@ fn postgis_export_layer_filters_and_guards_mid_flight_loads_live() {
     dataset.crs_block = rustgis_data::crs_block::CrsBlock::of_epsg(5709);
     let features = &mut dataset.features;
     for row in 0..features.len() {
-        let geometry = features.geometry(row).unwrap().clone();
+        let geometry = features.geometry(row).unwrap().into_owned();
         let zm = rustgis_data::Zm::new(Some(vec![5.0; geometry.coord_count()]), None).unwrap();
         let shape = rustgis_data::Shape::with_zm(geometry, zm).unwrap();
         features.set_shape(row, Some(shape), &mut rustgis_data::ZmDrops::default());

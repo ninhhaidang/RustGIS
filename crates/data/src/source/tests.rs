@@ -4607,7 +4607,7 @@ fn vectors_and_index_rows_by_address_keep_to_the_files_system() {
     let refused = vectors_url_blocking(height, far, "embedding".into(), (100, 10_000)).err().unwrap().to_string();
     assert!(refused.contains("1 of its points have Z or M values"), "{refused}");
     let (_, rows) = query_url_blocking(height, vec![], Request { extent: None, limit: 1000, own: None }).unwrap();
-    assert_eq!(rows.features[0].as_row().zm().and_then(|zm| zm.z()), Some(&[5.0][..]));
+    assert_eq!(rows.features[0].zm().and_then(|zm| zm.z()), Some(&[5.0][..]));
     // Points of a geography have no edges to say anything of; a line has.
     assert_eq!(
         query_url_blocking(geography, vec![], Request { extent: Some(far), limit: 1000, own: None }).unwrap().1.features.len(),
@@ -4998,8 +4998,8 @@ fn undeclared_z_in_a_geoparquet_is_kept() {
         let src = open_bytes("z.parquet", file, None).unwrap();
         assert!(!src.info().zm_dropped && !src.info().notes.iter().any(|n| n.contains("Z or M")), "{:?}", src.info().notes);
         let batch = src.read(&Request::all()).unwrap();
-        assert_eq!(batch.features[0].as_row().zm().and_then(|zm| zm.z()), heights);
-        assert!(batch.features[1].as_row().zm().is_none());
+        assert_eq!(batch.features[0].zm().and_then(|zm| zm.z()), heights);
+        assert!(batch.features[1].zm().is_none());
     }
 }
 

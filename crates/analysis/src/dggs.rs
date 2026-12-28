@@ -1067,7 +1067,7 @@ fn tessellate(inp: &dyn Inputs, p: &Json, system: System) -> Result<ToolResult, 
                 if pace.stop(16) {
                     return Err(control::Cancelled.into());
                 }
-                match ds.features.geometry(r) {
+                match ds.features.geometry(r).as_deref() {
                     // A polygon with no vertex in any part is an empty one, not a part left out.
                     Some(Geometry::Polygon(polys)) if polys.iter().flatten().flatten().next().is_some() => {
                         // A polygon whose outline isn't a ring is left out; so is a hole that isn't one.
@@ -1251,7 +1251,7 @@ fn aggregate_in(inp: &dyn Inputs, p: &Json, system: System) -> Result<ToolResult
         if pace.stop(1) {
             return Err(control::Cancelled.into());
         }
-        let pts: Vec<Coord> = match ds.features.geometry(r) {
+        let pts: Vec<Coord> = match ds.features.geometry(r).as_deref() {
             Some(Geometry::Point(c)) => vec![*c],
             Some(Geometry::MultiPoint(cs)) if !cs.is_empty() => cs.clone(),
             _ => {

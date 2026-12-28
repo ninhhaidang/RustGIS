@@ -1602,10 +1602,8 @@ fn write_run(
     #[cfg(target_arch = "wasm32")]
     let mut staging = 0usize;
     let fed = feed(&mut |features| {
-        let found = features
-            .iter()
-            .filter_map(|f| f.as_row().zm())
-            .fold(dims, |d, zm| Dims { z: d.z || zm.z().is_some(), m: d.m || zm.m().is_some() });
+        let found =
+            features.iter().filter_map(|f| f.zm()).fold(dims, |d, zm| Dims { z: d.z || zm.z().is_some(), m: d.m || zm.m().is_some() });
         if found != dims {
             again = Some(Holds { dims: found, ..holds });
             // Stops the traversal; the export starts again.
@@ -1641,7 +1639,7 @@ fn write_run(
             #[cfg(target_arch = "wasm32")]
             {
                 let row_bytes = crate::Features::held_bytes_for_rows(std::slice::from_ref(feat));
-                let filled = filled_bytes(feat.as_row().zm(), dims, g.coord_count());
+                let filled = filled_bytes(feat.zm(), dims, g.coord_count());
                 staging = stage_row(staging, row_bytes.saturating_add(filled))?;
             }
             // Refuse an invalid date before writing its native column: otherwise another reader
@@ -1658,7 +1656,7 @@ fn write_run(
                 }
             }
             let mut failed = None;
-            w.add_feature_geom(Wkb(wkb::encode_with(g, filled(feat.as_row().zm(), dims, g.coord_count()).as_ref())), |out| {
+            w.add_feature_geom(Wkb(wkb::encode_with(g, filled(feat.zm(), dims, g.coord_count()).as_ref())), |out| {
                 use flatgeobuf::geozero::PropertyProcessor;
                 for (i, (f, v)) in fields.iter().zip(&feat.attrs).enumerate() {
                     let r = match v {

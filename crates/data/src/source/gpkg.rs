@@ -2125,7 +2125,7 @@ fn page_size(fields: &[Field], first: &[crate::RowRef<'_>]) -> Option<usize> {
         .take(PAGE_SAMPLE)
         .map(|f| {
             // The geometry with its blob header, and about what each value takes.
-            let geometry = f.geometry().map_or(0, |g| 40 + wkb::wkb_size(g, f.zm()));
+            let geometry = f.geometry().map_or(0, |g| 40 + wkb::wkb_size(&g, f.zm().as_deref()));
             let values = f.values().take(fields.len()).map(|v| match v {
                 crate::ValueRef::Null => 1,
                 crate::ValueRef::Text(s) => 2 + s.len(),
@@ -2344,13 +2344,14 @@ fn insert<'a>(
         let mut row: Vec<Sql> = Vec::with_capacity(names.len());
         row.push(id);
         // The geometry's box, for its blob, the table's extent and the index.
-        let e = f.extent();
+        let (geometry, e) = (f.geometry(), f.extent());
         // A list with no value in it isn't written: read back as none, it would leave the table
         // needing what the row lacks.
-        let zm = f.zm().map(crate::Zm::valued).transpose().map_err(|_| wkb::no_memory_for_zm())?.flatten();
+        let zm = f.zm();
+        let zm = zm.as_deref().map(crate::Zm::valued).transpose().map_err(|_| wkb::no_memory_for_zm())?.flatten();
         held.add(f, zm.as_deref(), &e);
         if has_geom {
-            row.push(f.geometry().map(|x| Sql::Blob(blob(x, zm.as_deref(), &e, multi_points, srs_id))).unwrap_or(Sql::Null));
+            row.push(geometry.as_deref().map(|x| Sql::Blob(blob(x, zm.as_deref(), &e, multi_points, srs_id))).unwrap_or(Sql::Null));
         }
         for (k, fd) in fields.iter().enumerate() {
             row.push(sql_value(f.value(k), fd.ty));

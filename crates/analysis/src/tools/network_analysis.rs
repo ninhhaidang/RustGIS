@@ -92,7 +92,7 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
     rows.dedup();
     let mut notes = Vec::new();
     // A line joins the network through its segments: one with no part of two vertices has none.
-    let has_segment = |r: usize| match ds.features.geometry(r) {
+    let has_segment = |r: usize| match ds.features.geometry(r).as_deref() {
         Some(Geometry::Line(parts)) => parts.iter().any(|part| part.len() >= 2),
         _ => false,
     };
@@ -274,7 +274,7 @@ fn place(
         || (),
         |_, _, &r| {
             let Some(f) = ds.features.row(r) else { return Ok(Got::NoPoint) };
-            let at = match f.geometry() {
+            let at = match f.geometry().as_deref() {
                 Some(Geometry::Point(c)) => *c,
                 Some(Geometry::MultiPoint(v)) => match v.as_slice() {
                     [] => return Ok(Got::NoPoint),
@@ -1485,7 +1485,7 @@ mod tests {
         .unwrap();
         let ext_ds = dataset(&ext_res);
         assert_eq!(ext_ds.features.len(), 1);
-        let max_x = match ext_ds.features.geometry(0) {
+        let max_x = match ext_ds.features.geometry(0).as_deref() {
             Some(Geometry::Polygon(parts)) => parts.iter().flatten().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
             _ => f64::NEG_INFINITY,
         };
@@ -1506,7 +1506,7 @@ mod tests {
         );
         // Two arms from the corner, 100 m wide with round ends.
         let areas: Vec<f64> = (0..ds.features.len())
-            .map(|r| match ds.features.geometry(r) {
+            .map(|r| match ds.features.geometry(r).as_deref() {
                 Some(Geometry::Polygon(parts)) => {
                     parts.iter().flatten().map(|r| rustgis_geom::wgs84_ring_perimeter_area_m2(r).1).sum::<f64>().abs()
                 }

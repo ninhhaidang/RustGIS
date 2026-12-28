@@ -42,7 +42,7 @@ fn read(path: &Path) -> Vec<Feature> {
             Ok(())
         })
         .unwrap();
-        let shapes = |rows: &[Feature]| rows.iter().map(|f| (f.geometry.clone(), f.as_row().zm().cloned())).collect::<Vec<_>>();
+        let shapes = |rows: &[Feature]| rows.iter().map(|f| (f.geometry.clone(), f.zm().cloned())).collect::<Vec<_>>();
         assert_eq!(shapes(&batch.features), shapes(&chunks));
         batch.features
     });
@@ -76,7 +76,7 @@ fn every_shape_comes_back_with_its_heights_and_measures() {
             assert_eq!(declared(&path), (i64::from(z), i64::from(m)));
             let rows = read(&path);
             assert_eq!(rows.len(), 1);
-            assert_eq!((rows[0].geometry.as_ref(), rows[0].as_row().zm()), (Some(&g), Some(&zm)), "{g:?}");
+            assert_eq!((rows[0].geometry.as_ref(), rows[0].zm()), (Some(&g), Some(&zm)), "{g:?}");
         }
     }
 }
@@ -93,7 +93,7 @@ fn a_table_says_whether_none_some_or_all_have_them() {
         let had: Vec<_> = rows.iter().map(|s| s.as_ref().and_then(|s| s.zm().cloned())).collect();
         let (_dir, path) = write(rows, GeometryType::Point);
         assert_eq!(declared(&path), wanted);
-        assert_eq!(read(&path).iter().map(|f| f.as_row().zm().cloned()).collect::<Vec<_>>(), had);
+        assert_eq!(read(&path).iter().map(|f| f.zm().cloned()).collect::<Vec<_>>(), had);
     }
 }
 
@@ -112,7 +112,7 @@ fn heights_that_are_all_missing_are_none() {
     ] {
         let (_dir, path) = write(vec![row], GeometryType::Point);
         assert_eq!(declared(&path), wanted);
-        assert_eq!(read(&path)[0].as_row().zm(), kept.as_ref());
+        assert_eq!(read(&path)[0].zm(), kept.as_ref());
     }
 }
 
@@ -185,7 +185,7 @@ fn infinite_heights_and_measures_are_said() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     triggers.iter().for_each(|t| conn.execute_batch(&format!("DROP TRIGGER \"{t}\"")).unwrap());
-    let heights = |path: &Path| read(path).iter().map(|f| f.as_row().zm().cloned()).collect::<Vec<_>>();
+    let heights = |path: &Path| read(path).iter().map(|f| f.zm().cloned()).collect::<Vec<_>>();
     assert_eq!(heights(&path), vec![Zm::new(Some(vec![3.0]), Some(vec![4.0])).ok(); 3]);
     for (id, body) in [(1, point(f64::INFINITY, 4.0)), (2, point(f64::NEG_INFINITY, f64::INFINITY))] {
         let g = Geometry::Point(c(1.0, 2.0));
@@ -204,7 +204,7 @@ fn infinite_heights_and_measures_are_said() {
     let mem = GpkgMemSource::open_shared(Shared(std::sync::Arc::new(std::fs::read(&path).unwrap())), None).unwrap();
     for src in [&own as &dyn FeatureSource, &mem] {
         let batch = src.read(&all).unwrap();
-        assert_eq!(batch.features.iter().map(|f| f.as_row().zm().cloned()).collect::<Vec<_>>(), wanted);
+        assert_eq!(batch.features.iter().map(|f| f.zm().cloned()).collect::<Vec<_>>(), wanted);
         said(&batch.notes);
         said(&src.visit_chunks(None, 1 << 20, &mut |_| Ok(())).unwrap().notes);
     }

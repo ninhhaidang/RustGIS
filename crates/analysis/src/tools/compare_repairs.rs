@@ -202,23 +202,23 @@ fn compare(
 ) -> Result<Option<Row>, String> {
     let Some(f) = ds.features.row(row) else { return Ok(None) };
     let g = f.geometry();
-    let first = repair::repair_by(g, Rule::ShellsMinusHoles, &web_has_room);
+    let first = repair::repair_by(g.as_deref(), Rule::ShellsMinusHoles, &web_has_room);
     if first == Outcome::Valid {
         return Ok(None);
     }
     let no_memory = |e: TryReserveError| format!("{TOOL}: not enough memory for the comparison: {e}");
     let smh_names = joined(&repairs_names(&first, Rule::ShellsMinusHoles), ", ").map_err(no_memory)?;
     // The rule decides only what is inside a polygon: a line or point is repaired the same way.
-    let rings = matches!(g, Some(Geometry::Polygon(_)));
+    let rings = matches!(g.as_deref(), Some(Geometry::Polygon(_)));
     // Measured as areas: polygons, and features of a polygon layer without geometry (none).
     let polygon = rings || (g.is_none() && ds.geometry_type == GeometryType::Polygon);
-    let second = if rings { Some(repair::repair_by(g, Rule::EvenOdd, &web_has_room)) } else { None };
+    let second = if rings { Some(repair::repair_by(g.as_deref(), Rule::EvenOdd, &web_has_room)) } else { None };
     let eo_names = match &second {
         Some(o) => joined(&repairs_names(o, Rule::EvenOdd), ", ").map_err(no_memory)?,
         None => smh_names.clone(),
     };
-    let smh = Made::of(first, g);
-    let eo = second.map(|o| Made::of(o, g));
+    let smh = Made::of(first, g.as_deref());
+    let eo = second.map(|o| Made::of(o, g.as_deref()));
     let eo_shape = match &eo {
         Some(m) => m.shape(),
         None => smh.shape(),

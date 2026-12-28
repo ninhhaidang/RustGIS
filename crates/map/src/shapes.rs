@@ -3,6 +3,7 @@
 //! #2032 C2f), or the copies made for another projection, or thinned for display.
 
 use rustgis_data::{Features, Geometry};
+use std::borrow::Cow;
 
 /// A layer's geometry as drawn, row for row ([`crate::Layer::projected_in`]): each row's
 /// geometry, `None` for a row without one.
@@ -35,11 +36,11 @@ impl<'a> Shapes<'a> {
     }
 
     /// Row `row`'s geometry: `None` past the last row, or for a row without one.
-    pub fn get(self, row: usize) -> Option<&'a Geometry> {
+    pub fn get(self, row: usize) -> Option<Cow<'a, Geometry>> {
         match self {
             Shapes::Rows(f) => f.geometry(row),
-            Shapes::Copies(c) => c.get(row)?.as_ref(),
-            Shapes::Refs(r) => r.get(row).copied().flatten(),
+            Shapes::Copies(c) => c.get(row)?.as_ref().map(Cow::Borrowed),
+            Shapes::Refs(r) => r.get(row).copied().flatten().map(Cow::Borrowed),
         }
     }
 
@@ -83,7 +84,17 @@ impl<'a> Shapes<'a> {
 
     /// Each row's geometry, copied.
     pub fn to_vec(self) -> Vec<Option<Geometry>> {
-        self.iter().map(|g| g.cloned()).collect()
+        self.iter().map(|g| g.map(Cow::into_owned)).collect()
+    }
+
+    /// An identity of the geometry these read, for a cache made from it: the layer's geometry
+    /// ([`Features::geometry_key`]) or the copies.
+    pub fn key(self) -> usize {
+        match self {
+            Shapes::Rows(f) => f.geometry_key().as_ptr() as usize,
+            Shapes::Copies(c) => c.as_ptr() as usize,
+            Shapes::Refs(r) => r.as_ptr() as usize,
+        }
     }
 
     /// Whether both are the same geometry, not a copy of it: the same rows or the same copies.
@@ -120,7 +131,7 @@ impl PartialEq for Shapes<'_> {
 
 impl PartialEq<[Option<Geometry>]> for Shapes<'_> {
     fn eq(&self, other: &[Option<Geometry>]) -> bool {
-        self.len() == other.len() && self.iter().eq(other.iter().map(Option::as_ref))
+        self.len() == other.len() && self.iter().eq(other.iter().map(|g| g.as_ref().map(Cow::Borrowed)))
     }
 }
 
@@ -131,7 +142,7 @@ impl<const N: usize> PartialEq<[Option<Geometry>; N]> for Shapes<'_> {
 }
 
 impl<'a> IntoIterator for Shapes<'a> {
-    type Item = Option<&'a Geometry>;
+    type Item = Option<Cow<'a, Geometry>>;
     type IntoIter = Iter<'a>;
 
     fn into_iter(self) -> Iter<'a> {
@@ -148,13 +159,13 @@ pub enum Iter<'a> {
 }
 
 impl<'a> Iterator for Iter<'a> {
-    type Item = Option<&'a Geometry>;
+    type Item = Option<Cow<'a, Geometry>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Iter::Rows(f, rows) => rows.next().map(|row| f.geometry(row)),
-            Iter::Copies(c) => c.next().map(Option::as_ref),
-            Iter::Refs(r) => r.next().copied(),
+            Iter::Copies(c) => c.next().map(|g| g.as_ref().map(Cow::Borrowed)),
+            Iter::Refs(r) => r.next().map(|g| g.map(Cow::Borrowed)),
         }
     }
 
@@ -173,8 +184,8 @@ impl DoubleEndedIterator for Iter<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
             Iter::Rows(f, rows) => rows.next_back().map(|row| f.geometry(row)),
-            Iter::Copies(c) => c.next_back().map(Option::as_ref),
-            Iter::Refs(r) => r.next_back().copied(),
+            Iter::Copies(c) => c.next_back().map(|g| g.as_ref().map(Cow::Borrowed)),
+            Iter::Refs(r) => r.next_back().map(|g| g.map(Cow::Borrowed)),
         }
     }
 }
@@ -204,9 +215,12 @@ mod tests {
         for s in [Shapes::Rows(&ds.features), Shapes::Copies(&shapes), Shapes::Refs(&refs)] {
             assert_eq!(s.len(), shapes.len());
             assert_eq!(s, shapes[..]);
-            assert_eq!(s.iter().rev().collect::<Vec<_>>(), refs.iter().rev().copied().collect::<Vec<_>>());
+            assert_eq!(
+                s.iter().rev().map(|g| g.map(Cow::into_owned)).collect::<Vec<_>>(),
+                shapes.iter().rev().cloned().collect::<Vec<_>>()
+            );
             for (row, g) in shapes.iter().enumerate() {
-                assert_eq!(s.get(row), g.as_ref());
+                assert_eq!(s.get(row).as_deref(), g.as_ref());
                 assert_eq!(s.extent(row), g.as_ref().map_or(Extent::EMPTY, Geometry::extent), "row {row}");
             }
             assert_eq!((s.get(shapes.len()), s.extent(shapes.len())), (None, Extent::EMPTY), "past the end");

@@ -18,6 +18,7 @@
 use rustgis_engine::data::loss::LossCode;
 use rustgis_engine::{Project, Session};
 use serde_json::json;
+use std::borrow::Cow;
 
 /// What reading a case's lossy file does.
 #[derive(Clone, Copy, PartialEq)]
@@ -1107,8 +1108,9 @@ fn the_flatgeobuf_case_keeps_its_height() {
     let case = all.iter().find(|c| c.name == "FlatGeobuf: a height").unwrap();
     let mut kept = None;
     read_keeping(&root.join("case"), case.file, &case.lossy, &case.beside[1], &mut kept).unwrap().unwrap();
-    let held =
-        |ds: &rustgis_engine::data::Dataset| ds.features.rows().map(|r| (r.geometry().cloned(), r.zm().cloned())).collect::<Vec<_>>();
+    let held = |ds: &rustgis_engine::data::Dataset| {
+        ds.features.rows().map(|r| (r.geometry().map(Cow::into_owned), r.zm().map(Cow::into_owned))).collect::<Vec<_>>()
+    };
     assert_eq!(held(&kept.unwrap()), held(&raised()));
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1343,7 +1345,7 @@ fn check_feature_pbf(ds: &rustgis_engine::data::Dataset, content: &[u8]) -> std:
     if ds.geometry_type != GeometryType::Point
         || ds.fields != [Field::new("id", FieldType::Integer), Field::new("name", FieldType::Text)]
         || ds.features.len() != 1
-        || ds.features.zm(0) != zm.as_ref()
+        || ds.features.zm(0).as_deref() != zm.as_ref()
         || ds.features[0].id != 1
         || ds.features[0].geometry != Some(Geometry::Point(Coord::new(11.5, 17.5)))
         || ds.features[0].attrs != [Value::Int(7), Value::Text("Place".into())]

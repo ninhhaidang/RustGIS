@@ -59,7 +59,7 @@ impl Proposal {
                     && l.dataset
                         .features
                         .row(self.row)
-                        .is_some_and(|f| f.id() == self.feature_id && f.geometry() == Some(&self.source_geometry))
+                        .is_some_and(|f| f.id() == self.feature_id && f.geometry().as_deref() == Some(&self.source_geometry))
             })
     }
 }
@@ -203,7 +203,7 @@ fn target(s: &Session, p: &Value) -> Result<Proposal, String> {
         return Err("feature changed; preview again".into());
     }
     let geometry = feature.geometry().ok_or("missing polygon geometry")?;
-    polygon(geometry)?;
+    polygon(&geometry)?;
     Ok(Proposal {
         request: p.get("request").and_then(Value::as_u64).unwrap_or(0),
         layer,
@@ -213,7 +213,7 @@ fn target(s: &Session, p: &Value) -> Result<Proposal, String> {
         layer_instance: l.instance_id(),
         replacement: l.replacement_revision(),
         revision: l.geometry_rev,
-        source_geometry: geometry.clone(),
+        source_geometry: geometry.into_owned(),
         shape: Shape::Circle(CircleSpec { frame: Frame::default(), center: [0., 0.], radius: 1., tolerance: 0.25 }),
     })
 }
@@ -242,7 +242,7 @@ fn gather(dataset: &Dataset, mut t: Proposal, raster: Option<&rustgis_map::raste
     // given (`replace_geometry` writes it back in them).
     let feature = dataset.features.row(t.row).ok_or("missing polygon")?;
     let polygon = feature.geometry().ok_or("missing polygon")?;
-    let polygon = dataset.feature_to_lonlat(feature.id(), polygon)?;
+    let polygon = dataset.feature_to_lonlat(feature.id(), &polygon)?;
     t.shape = fit(&polygon, f, p.get("kind").and_then(Value::as_str).ok_or("kind is required")?)?;
     Ok(t)
 }
@@ -314,7 +314,8 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> CmdResult {
         return Err("source changed; preview the conversion again".into());
     }
     let l = s.map().layer(proposal.layer).ok_or("no layer")?;
-    polygon(l.dataset.features.geometry(proposal.row).ok_or("missing polygon")?)?;
+    let source = l.dataset.features.geometry(proposal.row).ok_or("missing polygon")?;
+    polygon(&source)?;
     s.constructions.room()?;
     let attributes: Vec<_> = l.dataset.features.row(proposal.row).ok_or("no feature")?.values().map(|v| v.to_value()).collect();
     proposal.shape.built()?.replace(s, proposal.layer, proposal.row)?;

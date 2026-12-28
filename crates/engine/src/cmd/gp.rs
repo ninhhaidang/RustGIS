@@ -3819,7 +3819,7 @@ fn clip_extent_request(
         if i.is_multiple_of(256) {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
-        if geographic && let Some(rustgis_data::Geometry::Polygon(polys)) = row.geometry() {
+        if geographic && let Some(rustgis_data::Geometry::Polygon(polys)) = row.geometry().as_deref() {
             for outer in polys.iter().filter_map(|rings| rings.first()) {
                 ring.clear();
                 ring.extend(outer.iter().map(|&p| to.point(p).unwrap_or(Coord::new(f64::NAN, f64::NAN))));
@@ -4398,7 +4398,7 @@ pub(crate) fn bent_edges(original: &Dataset, converted: &Dataset, work: Crs) -> 
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
         let (Some(g), Some(h)) = (f.geometry(), c.geometry()) else { continue };
-        for ((part, ring), (held, _)) in parts(g).into_iter().zip(parts(h)) {
+        for ((part, ring), (held, _)) in parts(&g).into_iter().zip(parts(&h)) {
             // Each vertex converted once, not once for each edge it ends, keeping only the last
             // one converted and the first (for a ring's closing edge): the edges come in order.
             let first = part.first().and_then(|c| to_lonlat.point(*c));
@@ -4565,7 +4565,7 @@ fn extent_rows_of(
             rustgis_data::progress::check().map_err(|e| format!("{name}: {e}"))?;
         }
         match r.geometry() {
-            Some(g) if meets(g) => rows.push(i),
+            Some(g) if meets(&g) => rows.push(i),
             Some(_) => {}
             None if query.as_ref().is_none_or(|q| q.matches(ds, i, &query_env)) => no_geometry += 1,
             None => {}
@@ -4908,7 +4908,7 @@ impl Inputs for MapInputs<'_> {
                     if i.is_multiple_of(256) {
                         rustgis_data::progress::check().map_err(|err| format!("{}: {err}", l.name)).inspect_err(|_| failed = true)?;
                     }
-                    if r.geometry().is_some_and(&meets) {
+                    if r.geometry().is_some_and(|g| meets(&g)) {
                         inside = true;
                         break;
                     }
@@ -12968,8 +12968,8 @@ mod env_extent_tests {
         s.run("gp.run", &json!({"tool": "merge", "params": {"inputs": ["A", "B"], "output": "MergedZM"}})).unwrap();
         let kept = &s.map().layer_by_name("MergedZM").unwrap().dataset;
         assert_eq!(kept.features.len(), 1);
-        assert_eq!(kept.features.zm(0).and_then(rustgis_data::Zm::z), Some(&[12.5][..]));
-        assert_eq!(kept.features.zm(0).and_then(rustgis_data::Zm::m), Some(&[3.25][..]));
+        assert_eq!(kept.features.zm(0).as_deref().and_then(rustgis_data::Zm::z), Some(&[12.5][..]));
+        assert_eq!(kept.features.zm(0).as_deref().and_then(rustgis_data::Zm::m), Some(&[3.25][..]));
         assert!(!s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedZm)));
 
         // Without an extent, both contribute so the agreement rule drops Z and M with a notice.
@@ -13475,7 +13475,7 @@ mod large_select_tests {
             let l = s.map().layer_by_name("Grid").unwrap();
             let within =
                 |g: Option<&Geometry>| matches!(g, Some(Geometry::Point(c)) if (0.0..=40.0).contains(&c.x) && (0.0..=40.0).contains(&c.y));
-            sorted_ids(s, &mut (0..l.dataset.features.len()).filter(|&r| within(l.dataset.features.geometry(r))))
+            sorted_ids(s, &mut (0..l.dataset.features.len()).filter(|&r| within(l.dataset.features.geometry(r).as_deref())))
         };
         let params = json!({"input": "Grid", "select": "Area", "relationship": "Intersects", "mode": "new"});
         let run_until_finish = |s: &mut Session, then: Extent| {

@@ -382,7 +382,7 @@ impl Engine {
                                 }
                                 heights.moved_by(shape, place, &mut drops).ok()
                             }
-                            None => place(g.clone()).ok().map(rustgis_engine::data::Shape::flat),
+                            None => place(g.into_owned()).ok().map(rustgis_engine::data::Shape::flat),
                         };
                         unplaced += usize::from(shape.is_none());
                         shape

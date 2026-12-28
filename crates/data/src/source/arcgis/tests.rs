@@ -397,7 +397,7 @@ fn heights_are_asked_for_and_kept_by_views_and_visits() {
     let (query, _) = service_with("live-z.test", Opts { z: true, ..Opts::default() });
     let src = open_blocking(&query).unwrap();
     assert!(src.info.notes.is_empty() && !src.info.zm_dropped, "{:?}", src.info.notes);
-    let high = |f: &Feature| f.as_row().zm().and_then(|zm| zm.z()).is_some_and(|z| z.len() == 1);
+    let high = |f: &Feature| f.zm().and_then(|zm| zm.z()).is_some_and(|z| z.len() == 1);
     let b = read(&src, Request { extent: Some(small_view()), limit: 1000, own: None }).unwrap();
     assert!(b.notes.is_empty() && b.features.len() == 16 && b.features.iter().all(high), "{:?}", b.notes);
     let mut kept = 0;
@@ -654,7 +654,7 @@ fn a_materialized_layer_says_each_loss_once() {
     let (query, _) = service_with("live-once-z.test", Opts { z: true, ..Opts::default() });
     let (ds, report) = crate::source::materialize(&open_blocking(&query).unwrap()).unwrap();
     assert!(report.messages.is_empty(), "{:?}", report.messages);
-    assert!(ds.features.rows().all(|r| r.zm().and_then(crate::Zm::z).is_some()));
+    assert!(ds.features.rows().all(|r| r.zm().as_deref().and_then(crate::Zm::z).is_some()));
     let (query, _) = service("live-once-clean.test", 30, true, None);
     let (_, report) = crate::source::materialize(&open_blocking(&query).unwrap()).unwrap();
     assert!(report.messages.is_empty(), "{:?}", report.messages);

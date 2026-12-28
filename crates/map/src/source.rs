@@ -143,8 +143,8 @@ impl AmbiguousAreas {
             }
             let Some(g) = row.geometry() else { continue };
             let rings = match &to {
-                Some(to) => rustgis_data::Dataset::converted_for_measure(to, g)
-                    .map_or_else(|| to.geometry(g).ambiguous_area_rings(), |g| g.ambiguous_area_rings()),
+                Some(to) => rustgis_data::Dataset::converted_for_measure(to, &g)
+                    .map_or_else(|| to.geometry(&g).ambiguous_area_rings(), |g| g.ambiguous_area_rings()),
                 None => g.ambiguous_area_rings(),
             };
             if rings > 0 {
@@ -155,10 +155,10 @@ impl AmbiguousAreas {
         Ok(counts)
     }
 
-    fn from_geometries<'a>(geometries: impl Iterator<Item = &'a rustgis_data::Geometry>) -> Self {
+    fn from_geometries(geometries: impl Iterator<Item = impl std::borrow::Borrow<rustgis_data::Geometry>>) -> Self {
         let mut counts = Self::default();
         for geometry in geometries {
-            let rings = geometry.ambiguous_area_rings();
+            let rings = geometry.borrow().ambiguous_area_rings();
             if rings > 0 {
                 counts.rings = counts.rings.saturating_add(rings);
                 counts.features = counts.features.saturating_add(1);

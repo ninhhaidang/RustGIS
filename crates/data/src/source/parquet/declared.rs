@@ -1432,7 +1432,7 @@ mod tests {
         .unwrap();
         let (planar_ds, _) = crate::source::materialize(&planar_src).unwrap();
         assert!(!planar_ds.polygon_on_left);
-        let planar_area = planar_ds.wgs84_measure(planar_ds.features.geometry(0).unwrap(), crate::Measure::Area).unwrap().unwrap();
+        let planar_area = planar_ds.wgs84_measure(&planar_ds.features.geometry(0).unwrap(), crate::Measure::Area).unwrap().unwrap();
         assert!(planar_area < half_earth_m2, "planar pole loop area should be the smaller polar cap, got {planar_area}");
 
         let spherical_src = ParquetSource::open_bytes(
@@ -1442,7 +1442,8 @@ mod tests {
         .unwrap();
         let (spherical_ds, _) = crate::source::materialize(&spherical_src).unwrap();
         assert!(spherical_ds.polygon_on_left);
-        let spherical_area = spherical_ds.wgs84_measure(spherical_ds.features.geometry(0).unwrap(), crate::Measure::Area).unwrap().unwrap();
+        let spherical_area =
+            spherical_ds.wgs84_measure(&spherical_ds.features.geometry(0).unwrap(), crate::Measure::Area).unwrap().unwrap();
         assert!(spherical_area > half_earth_m2, "spherical pole loop area should be its left/southern side, got {spherical_area}");
     }
 

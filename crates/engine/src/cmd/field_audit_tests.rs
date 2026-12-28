@@ -5,6 +5,7 @@
 //! Field capture round-trips as a crew would run them: packages sent to phones, edited offline,
 //! and brought back to the home project, sometimes by more than one phone, sometimes more than once.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -1015,7 +1016,7 @@ fn raise(s: &mut Session, layer: u32, id: u64, z: f64, m: Option<f64>) {
     let ds = &mut s.map_mut().layer_mut(layer).unwrap().dataset;
     let r = ds.features.iter().position(|f| f.id == id).unwrap();
     let zm = rustgis_data::Zm::new(Some(vec![z]), m.map(|m| vec![m])).unwrap();
-    let shape = rustgis_data::Shape::with_zm(ds.features.geometry(r).unwrap().clone(), zm).unwrap();
+    let shape = rustgis_data::Shape::with_zm(ds.features.geometry(r).unwrap().into_owned(), zm).unwrap();
     ds.features.set_shape(r, Some(shape), &mut rustgis_data::ZmDrops::default());
 }
 
@@ -1024,6 +1025,7 @@ fn height(s: &Session, id: u64) -> (Option<f64>, Option<f64>) {
     let ds = &s.map().layer(layer(s, "Cities")).unwrap().dataset;
     let r = ds.features.iter().position(|f| f.id == id).unwrap();
     let zm = ds.features.zm(r);
+    let zm = zm.as_deref();
     (zm.and_then(|zm| zm.z()).map(|z| z[0]), zm.and_then(|zm| zm.m()).map(|m| m[0]))
 }
 
@@ -1142,7 +1144,7 @@ fn a_sync_compares_heights_and_keeps_those_that_lost() {
     assert_eq!(height(&home, corrected), (Some(0.0), Some(1.5)));
     assert_eq!((value_of(&home, hc, valued, &name).as_deref(), height(&home, valued)), (Some("Crew"), (Some(30.0), None)));
     let features = &home.map().layer(hc).unwrap().dataset.features;
-    let place = features.rows().find(|f| f.id() == valued).and_then(|f| f.geometry().cloned());
+    let place = features.rows().find(|f| f.id() == valued).and_then(|f| f.geometry().map(Cow::into_owned));
     assert_eq!(place, Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))));
     let listed = home.run("offline.conflicts", &json!({"name": "Day"})).unwrap();
     let mut lost: Vec<_> = listed["conflicts"]
@@ -1287,7 +1289,7 @@ fn a_failed_sync_is_undone_whole_and_one_that_writes_nothing_counts_nothing() {
     edited.layers.swap(0, cities);
     for id in [raised, gone] {
         let r = edited.layers[0].dataset.features.iter().position(|f| f.id == id).unwrap();
-        let place = edited.layers[0].dataset.features.geometry(r).unwrap().clone();
+        let place = edited.layers[0].dataset.features.geometry(r).unwrap().into_owned();
         let zm = rustgis_data::Zm::new(Some(vec![20.0]), None).unwrap();
         let shape = rustgis_data::Shape::with_zm(place, zm).unwrap();
         edited.layers[0].dataset.features.set_shape(r, Some(shape), &mut rustgis_data::ZmDrops::default());

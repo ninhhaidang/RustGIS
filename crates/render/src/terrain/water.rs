@@ -535,7 +535,9 @@ fn polygons(layer: &rustgis_map::Layer, level: Option<&str>, drawn: Option<&[boo
             let Some(ft) = features.row(row) else { continue };
             // In longitude/latitude, whatever system the layer holds its coordinates in; a polygon
             // that can't be given there holds no water, as the map draws none of it.
-            let Some(lonlat) = ft.geometry().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g)) else {
+            let geometry = ft.geometry();
+            let Some(lonlat) = geometry.as_deref().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g))
+            else {
                 continue;
             };
             let Geometry::Polygon(parts) = &*lonlat else { continue };

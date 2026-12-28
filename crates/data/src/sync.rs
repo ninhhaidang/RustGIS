@@ -271,8 +271,8 @@ pub(crate) fn same_to_the_bit(a: &crate::Dataset, b: &crate::Dataset) -> crate::
     let mut pace = Pace::default();
     for (f, g) in a.features.rows().zip(b.features.rows()) {
         pace.row(f)?;
-        if !geometry(f.geometry(), g.geometry())
-            || !zm(f.zm(), g.zm())
+        if !geometry(f.geometry().as_deref(), g.geometry().as_deref())
+            || !zm(f.zm().as_deref(), g.zm().as_deref())
             || f.values().len() != g.values().len()
             || !f.values().zip(g.values()).all(|(v, w)| value(v, w))
         {
@@ -299,7 +299,7 @@ impl Pace {
             crate::progress::check()?;
         }
         let places = f.coord_count();
-        let zm = f.zm().map_or(0, crate::Zm::vertices);
+        let zm = f.zm().map_or(0, |zm| zm.vertices());
         let work = places.saturating_add(zm).saturating_add(f.values().len()).saturating_add(1);
         self.0 = self.0.saturating_add(work);
         if self.0 >= Self::WORK {
@@ -530,7 +530,7 @@ fn row_bytes(f: crate::RowRef<'_>, order: Option<&[usize]>) -> usize {
         crate::Geometry::Line(parts) => parts.len(),
         crate::Geometry::Polygon(polygons) => polygons.iter().map(|rings| rings.len() + 1).fold(0usize, usize::saturating_add),
     };
-    let geometry = f.geometry().map_or(0, |g| g.coord_count().saturating_mul(64).saturating_add(nests(g).saturating_mul(8)));
+    let geometry = f.geometry().map_or(0, |g| g.coord_count().saturating_mul(64).saturating_add(nests(&g).saturating_mul(8)));
     geometry.saturating_add(zm).saturating_add(values).saturating_add(64)
 }
 
@@ -564,9 +564,10 @@ impl Pass<'_> {
         // Only a row whose geometry is rewritten is copied, and only for its own hash.
         let rewritten = self.rewrite.and_then(|r| r(f));
         let (geometry, zm) = match &rewritten {
-            Some(shape) => (Some(shape.geometry()), shape.zm()),
+            Some(shape) => (Some(std::borrow::Cow::Borrowed(shape.geometry())), shape.zm().map(std::borrow::Cow::Borrowed)),
             None => (f.geometry(), f.zm()),
         };
+        let (geometry, zm) = (geometry.as_deref(), zm.as_deref());
         if self.lonlat {
             match self.converts {
                 Some(to) => put(a, &(&geometry.map(|g| to.geometry(g)), Saved(f, self.order))),
@@ -594,7 +595,7 @@ impl Pass<'_> {
                 crate::progress::check()?;
             }
             let rewritten = self.rewrite.and_then(|r| r(f));
-            let Some(g) = rewritten.as_ref().map(crate::Shape::geometry).or(f.geometry()) else { continue };
+            let Some(g) = rewritten.as_ref().map(|s| std::borrow::Cow::Borrowed(s.geometry())).or_else(|| f.geometry()) else { continue };
             let mut met = false;
             g.for_each_coord(|c| met = met || to.point(c).is_some());
             if met {

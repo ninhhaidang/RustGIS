@@ -277,12 +277,12 @@ fn a_vertex_given_in_the_layers_own_coordinates_is_written_as_it_is() {
     assert!(s.map().layers[0].dataset.feature_to_lonlat(1, &far).is_err());
     s.run("edit.vertex", &json!({"layer": id, "row": 1, "action": "move", "index": 0, "x": 500_000.5, "y": 5_200_000.5})).unwrap();
     s.run("edit.vertex", &json!({"layer": id, "row": 1, "action": "delete", "index": 1})).unwrap();
-    let g = s.map().layers[0].dataset.features.geometry(1).unwrap().clone();
+    let g = s.map().layers[0].dataset.features.geometry(1).unwrap().into_owned();
     let want = far.move_vertex(rustgis_data::VertexId::new(0, 0, 0), Coord::new(500_000.5, 5_200_000.5)).unwrap();
     assert_eq!(g, want.delete_vertex(rustgis_data::VertexId::new(0, 0, 1)).unwrap());
     // Undo goes back step by step.
     s.run("edit.undo", &json!(null)).unwrap();
-    assert_eq!(s.map().layers[0].dataset.features.geometry(1), Some(&want));
+    assert_eq!(s.map().layers[0].dataset.features.geometry(1).as_deref(), Some(&want));
     // Both kinds of place, or half of one, are refused.
     let both = json!({"layer": id, "row": 0, "action": "move", "index": 1, "x": 1.0, "y": 2.0, "lon": 9.0, "lat": 45.0});
     assert!(s.run("edit.vertex", &both).unwrap_err().contains("not both"));
@@ -317,6 +317,6 @@ fn a_lonlat_place_on_a_feature_with_no_lonlat_is_written_in_its_own_coordinates(
     assert!(s.map().layers[0].dataset.feature_to_lonlat(1, &far).is_err());
     let [lon, lat] = lonlat(corner);
     s.run("edit.vertex", &json!({"layer": id, "row": 1, "action": "move", "index": 1, "lon": lon, "lat": lat})).unwrap();
-    let g = s.map().layers[0].dataset.features.geometry(1).unwrap().clone();
+    let g = s.map().layers[0].dataset.features.geometry(1).unwrap().into_owned();
     assert_eq!(g, far.move_vertex(rustgis_data::VertexId::new(0, 0, 1), corner).unwrap());
 }

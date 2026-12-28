@@ -1389,7 +1389,7 @@ mod tests {
             ]]])
         };
         ds.push(Some(sq(0.0)), vec![]);
-        let g0 = ds.features.geometry(0).unwrap().clone();
+        let g0 = ds.features.geometry(0).unwrap().into_owned();
         let a1 = LayerAnchors::open(&ds, 1, 0, 0, false, "merc", 0).get_or_compute(0, &g0).unwrap();
         let a2 = LayerAnchors::open(&ds, 1, 0, 0, false, "merc", 0).get_or_compute(0, &g0).unwrap();
         assert_eq!(a1, a2);
@@ -1405,7 +1405,7 @@ mod tests {
         assert!((a_rev.x - 5.0).abs() < 1e-9 && (a_rev.y - 1.0).abs() < 1e-9);
         // Editing the table replaces its allocation key, so the next lookup computes the new anchor.
         ds.features.edit_rows(|rows| rows[0].geometry = Some(sq(10.0)));
-        let g1 = ds.features.geometry(0).unwrap().clone();
+        let g1 = ds.features.geometry(0).unwrap().into_owned();
         let a3 = LayerAnchors::open(&ds, 2, 0, 0, false, "merc", 0).get_or_compute(0, &g1).unwrap();
         assert!((a3.x - 11.0).abs() < 1e-9 && (a3.y - 1.0).abs() < 1e-9);
     }

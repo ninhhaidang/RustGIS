@@ -5512,7 +5512,7 @@ mod point_tests {
         let l = s.map().layer(id).unwrap();
         assert_eq!(l.dataset.features.len(), 1);
         assert_eq!(l.dataset.value(0, 0), &Value::Text("Survey".into()));
-        assert_eq!(l.dataset.features.geometry(0), Some(&Geometry::Point(rustgis_geom::Coord::new(14.3, -41.2))));
+        assert_eq!(l.dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(rustgis_geom::Coord::new(14.3, -41.2))));
         assert!(s.map().editing.settings.enabled);
         assert_eq!(
             s.notices_since(mark).iter().filter(|n| n.text == "Created a Points layer because no loaded point layer was selected").count(),
@@ -5550,7 +5550,8 @@ mod point_tests {
         let at = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(7.44, 46.95));
         s.run("edit.addPoint", &json!({"x":at.x,"y":at.y,"crs":"EPSG:3857"})).unwrap();
         let l = s.map().layers.first().unwrap();
-        let Some(Geometry::Point(at)) = l.dataset.features.geometry(0) else { panic!("point expected") };
+        let Some(shape) = l.dataset.features.geometry(0) else { panic!("point expected") };
+        let Geometry::Point(at) = &*shape else { panic!("point expected") };
         assert!((at.x - 7.44).abs() < 1e-8);
         assert!((at.y - 46.95).abs() < 1e-8);
     }
@@ -5607,12 +5608,12 @@ mod point_tests {
         let expected = Geometry::Point(rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(14.3, -41.2)));
         let layer = s.map().layers.first().unwrap();
         assert_eq!(layer.dataset.coord_crs(), Crs::WebMercator);
-        assert_eq!(layer.dataset.features.geometry(0), Some(&expected));
+        assert_eq!(layer.dataset.features.geometry(0).as_deref(), Some(&expected));
         let (text, _) = s.project.saved_text(None).unwrap();
         let reopened = crate::Project::from_json(&text).unwrap();
         let layer = reopened.maps.first().unwrap().layers.first().unwrap();
         assert_eq!(layer.dataset.coord_crs(), Crs::WebMercator);
-        assert_eq!(layer.dataset.features.geometry(0), Some(&expected));
+        assert_eq!(layer.dataset.features.geometry(0).as_deref(), Some(&expected));
         assert_eq!(layer.dataset.value(0, 0), &Value::Text("Survey".into()));
     }
 

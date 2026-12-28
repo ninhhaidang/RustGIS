@@ -64,17 +64,17 @@ pub(crate) fn draw(layer: &mut Layer, frame: &Frame, mut paint: impl FnMut(&Geom
         let g = if !frame.globe {
             shapes.get(row)
         } else if crs != rustgis_data::raster::Crs::LonLat {
-            layer.lonlat_cache().get(row).and_then(Option::as_ref)
+            layer.lonlat_cache().get(row).and_then(Option::as_ref).map(std::borrow::Cow::Borrowed)
         } else {
             layer.dataset.features.geometry(row)
         };
         let Some(g) = g else { continue };
-        if frame.upright && matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) {
+        if frame.upright && matches!(&*g, Geometry::Point(_) | Geometry::MultiPoint(_)) {
             continue;
         }
         // Not culled by its box: an offset mark or stroke can reach the view from a shape far
         // beyond it, and drawing clips what doesn't.
         let (symbol, strokes) = styler.style(row);
-        paint(g, &symbol, &styler.marks(row, strokes), styler.marker_turn(row));
+        paint(&g, &symbol, &styler.marks(row, strokes), styler.marker_turn(row));
     }
 }

@@ -314,7 +314,7 @@ pub(super) fn split(map: &Map, fills: &ProfileFills, line: &[(Coord, f64)], (sca
             continue;
         }
         let Some(geom) = feature.geometry() else { continue };
-        let Some(shape) = rustgis_data::Dataset::converted_to_lonlat(&to, geom) else {
+        let Some(shape) = rustgis_data::Dataset::converted_to_lonlat(&to, &geom) else {
             unprojected += 1;
             continue;
         };

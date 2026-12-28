@@ -121,7 +121,7 @@ fn copied_text(data: &Dataset) -> Result<(String, usize, usize), String> {
     }
     let (lonlat, unplaced) = data.in_lonlat_leaving_out()?;
     let changing = if data.polygon_on_left {
-        (0..lonlat.features.len()).filter_map(|i| lonlat.features.geometry(i)).map(side_changing_rings).sum()
+        (0..lonlat.features.len()).filter_map(|i| lonlat.features.geometry(i)).map(|g| side_changing_rings(&g)).sum()
     } else {
         0
     };

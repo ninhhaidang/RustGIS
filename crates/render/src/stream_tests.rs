@@ -2874,13 +2874,13 @@ fn a_selection_keeps_the_sample_and_draws_its_own_pass() {
     let background = plain.pixmap.pixel(2, 2).unwrap();
     let held = &linked.layers[0].dataset.features;
     let (row, c) = (0..held.len())
-        .filter_map(|r| match held.geometry(r) {
+        .filter_map(|r| match held.geometry(r).as_deref() {
             Some(Geometry::Point(c)) => Some((r, *c)),
             _ => None,
         })
         .find(|(_, c)| plain.pixmap.pixel(px(*c).0, px(*c).1) == Some(background))
         .expect("a held point the sample left out");
-    let same = resident.layers[0].dataset.features.rows().position(|f| f.geometry() == Some(&Geometry::Point(c))).unwrap();
+    let same = resident.layers[0].dataset.features.rows().position(|f| f.geometry().as_deref() == Some(&Geometry::Point(c))).unwrap();
     let (x, y) = px(c);
     linked.layers[0].selection = vec![row];
     resident.layers[0].selection = vec![same];

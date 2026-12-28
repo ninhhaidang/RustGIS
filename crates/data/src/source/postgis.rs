@@ -3025,8 +3025,8 @@ impl PostgisSource {
                     let ((mut f, lost), wkb) = read?;
                     // In the edits' system; one that can't be converted there differs, and the
                     // edit's is written.
-                    let has = has_zm(f.as_row().zm());
-                    let at_heights = f.geometry.as_ref().and_then(|g| heights.as_ref()?.to_held(g, f.as_row().zm()));
+                    let has = has_zm(f.zm());
+                    let at_heights = f.geometry.as_ref().and_then(|g| heights.as_ref()?.to_held(g, f.zm()));
                     let mut as_flat = false;
                     if let Some(both) = at_heights {
                         // What it holds can't be told from the edit's, so nothing is written over it.
@@ -3044,7 +3044,7 @@ impl PostgisSource {
                         if heights.as_ref().is_some_and(|heights| !heights.moves_heights())
                             && let Some(edit) = edited.get(&f.id)
                         {
-                            let given = edit.as_row().zm();
+                            let given = edit.zm();
                             let edit_zm =
                                 storable(given, holds.of(has, given).unwrap_or((true, true))).map_err(DataError::Format)?;
                             let differs = edit.geometry.as_ref().is_some_and(|eg| eg != &g)
@@ -3056,7 +3056,7 @@ impl PostgisSource {
                                 })
                             {
                                 as_flat = edit.geometry.as_ref() == Some(&placed)
-                                    && (edit_zm.is_none() || f.as_row().zm() == edit_zm.as_deref());
+                                    && (edit_zm.is_none() || f.zm() == edit_zm.as_deref());
                             }
                         }
                         (f.geometry, f.zm) = (Some(g), Some(Box::new(zm)));
@@ -3079,8 +3079,8 @@ impl PostgisSource {
                     }
                     let Some(g) = &f.geometry else { continue };
                     let stored = if update { current.get(&f.id).map_or((false, false), |w| w.has) } else { (false, false) };
-                    let dims = holds.of(stored, f.as_row().zm());
-                    let zm = match storable(f.as_row().zm(), dims.unwrap_or((true, true))) {
+                    let dims = holds.of(stored, f.zm());
+                    let zm = match storable(f.zm(), dims.unwrap_or((true, true))) {
                         Ok(zm) => zm,
                         Err(e) => return Ok(Err(e)),
                     };
@@ -3102,7 +3102,7 @@ impl PostgisSource {
                 |zm: Option<&Zm>| self.converted_on_server(own) && zm.and_then(Zm::z).is_some_and(|z| z.iter().any(|z| z.is_nan()));
             for (f, _) in &edits.updates {
                 let was = current.get(&f.id);
-                let given = f.as_row().zm();
+                let given = f.zm();
                 let stored = was.map_or((false, false), |w| w.has);
                 let dims = holds.of(stored, given);
                 let storable_dims = dims.unwrap_or((true, true));
@@ -3114,7 +3114,7 @@ impl PostgisSource {
                 let as_flat = was.is_some_and(|w| w.as_flat);
                 let reshaped = !as_flat
                     && (f.geometry.as_ref().is_some_and(|g| was.and_then(|w| w.row.geometry.as_ref()) != Some(g))
-                        || zm.is_some() && was.and_then(|w| w.row.as_row().zm()) != zm.as_deref());
+                        || zm.is_some() && was.and_then(|w| w.row.zm()) != zm.as_deref());
                 let mut sets = Vec::new();
                 // The columns whose moments are taken back, as text, and their fields.
                 let (mut back, mut asked): (Vec<String>, Vec<usize>) = Default::default();
@@ -3243,7 +3243,7 @@ impl PostgisSource {
                 let mut storable_dims = (true, true);
                 let mut wrote_geom = false;
                 if let Some(g) = &f.geometry {
-                    let given = f.as_row().zm();
+                    let given = f.zm();
                     let dims = holds.of((false, false), given);
                     storable_dims = dims.unwrap_or((true, true));
                     let zm = match storable(given, storable_dims) {
@@ -3355,13 +3355,13 @@ impl PostgisSource {
                 // `held`, avoiding false `changed.database` notices from projection round trips
                 // or unchanged stored Z/M on attribute-only updates.
                 let moved = if unchanged_geom {
-                    kept = w.sent.geometry.is_some() && w.sent.as_row().zm().is_none() && w.prior_zm != (false, false);
+                    kept = w.sent.geometry.is_some() && w.sent.zm().is_none() && w.prior_zm != (false, false);
                     left_out = w.left_out.is_some();
                     false
                 } else if !w.wrote_geom {
                     if w.prior_wkb.is_some() { true } else { row.geometry.is_some() }
                 } else {
-                    let storable_zm = storable(w.sent.as_row().zm(), w.storable_dims)?;
+                    let storable_zm = storable(w.sent.zm(), w.storable_dims)?;
                     let same = if own {
                         w.sent
                             .geometry
@@ -3380,7 +3380,7 @@ impl PostgisSource {
                 if moved {
                     // Convert changed geometries into the layer's coordinate and height
                     // systems; a failed conversion rolls the save back.
-                    let at_heights = row.geometry.as_ref().and_then(|g| heights.as_ref()?.to_held(g, row.as_row().zm()));
+                    let at_heights = row.geometry.as_ref().and_then(|g| heights.as_ref()?.to_held(g, row.zm()));
                     if let Some(both) = at_heights {
                         let Ok((g, zm)) = both else {
                             return Err(format!(
@@ -5317,7 +5317,7 @@ mod tests {
         let mut rows = any.read_editable(None, 10).unwrap().features;
         rows.extend(any.read(&Request::all()).unwrap().features);
         rows.extend(super::super::materialize(&any).unwrap().0.features.iter().cloned());
-        assert_eq!(rows.iter().map(|f| f.as_row().zm()).collect::<Vec<_>>(), [Some(&both), None].repeat(3));
+        assert_eq!(rows.iter().map(|f| f.zm()).collect::<Vec<_>>(), [Some(&both), None].repeat(3));
 
         // An infinite height is read as missing, and each read says how many rows had one.
         let infinite = open("infinite");
@@ -5443,7 +5443,7 @@ mod tests {
                 layer.hold_in(held).unwrap()
             }
             let row = layer.features.iter().next().unwrap().clone();
-            let height = |f: &Feature| f.as_row().zm().unwrap().z().unwrap()[0];
+            let height = |f: &Feature| f.zm().unwrap().z().unwrap()[0];
             assert!((height(&row) - held_z).abs() < 1e-5, "{}", height(&row));
             let save = |f: Feature| {
                 let edits = Edits { updates: vec![(f, version())], ..Edits::default() };
@@ -5545,9 +5545,14 @@ mod tests {
                 PostgisSource::open(writer.clone(), find_table(&writer, &name).unwrap(), None, None).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(src.srid(), 3857);
             let read = src.read_editable(None, 10).unwrap().features;
-            let found: Vec<_> = read.iter().map(|f| (f.geometry.clone(), f.as_row().zm().cloned())).collect();
-            let expected: Vec<_> =
-                ds.features.rows().map(|r| (r.geometry().cloned(), r.zm().filter(|zm| **zm != empty).cloned())).collect();
+            let found: Vec<_> = read.iter().map(|f| (f.geometry.clone(), f.zm().cloned())).collect();
+            let expected: Vec<_> = ds
+                .features
+                .rows()
+                .map(|r| {
+                    (r.geometry().map(std::borrow::Cow::into_owned), r.zm().filter(|zm| **zm != empty).map(std::borrow::Cow::into_owned))
+                })
+                .collect();
             assert_eq!(found, expected, "{column}");
         }
     }

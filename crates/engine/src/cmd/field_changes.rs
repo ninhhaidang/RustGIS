@@ -279,7 +279,8 @@ impl Serialize for Print<'_> {
             }
         }
         use serde::ser::SerializeStruct;
-        let (z, m) = PerVertex::lists(self.row.zm());
+        let zm = self.row.zm();
+        let (z, m) = PerVertex::lists(zm.as_deref());
         let mut out = s.serialize_struct("BaseRow", 2 + usize::from(z.is_some()) + usize::from(m.is_some()))?;
         out.serialize_field("geometry", &self.geometry)?;
         out.serialize_field("values", &Values(self))?;
@@ -632,7 +633,7 @@ fn in_system<'a>(
 ) -> Result<Option<std::borrow::Cow<'a, Geometry>>, String> {
     row.geometry()
         .map(|g| {
-            rustgis_data::Dataset::converted_to_lonlat(to, g)
+            rustgis_data::Dataset::converted_row_to_lonlat(to, g)
                 .ok_or_else(|| format!("{layer}: feature {} has a place that can't be given in {}", row.id(), system_name(to.target())))
         })
         .transpose()
@@ -750,7 +751,8 @@ pub(crate) fn list(map: &rustgis_map::Map, package: &str) -> Result<Option<Chang
                 }
             }
             let now = in_system(&to, row, &layer.name)?;
-            let same = now.as_deref() == was_shape.as_ref().map(Shape::geometry) && row.zm() == was_shape.as_ref().and_then(Shape::zm);
+            let same =
+                now.as_deref() == was_shape.as_ref().map(Shape::geometry) && row.zm().as_deref() == was_shape.as_ref().and_then(Shape::zm);
             let shape = (!same).then_some(was_shape);
             if !values.is_empty() || shape.is_some() {
                 edited.push(Given::new(e.id, values, shape));
@@ -1034,7 +1036,7 @@ fn apply_counting(
         for g in &lc.deleted {
             let Some(row) = at.get(&g.id).and_then(|r| sl.dataset.features.row(*r)) else { continue };
             let same_place = g.shape()?.is_none_or(|was| match was {
-                Some(was) => row.geometry() == Some(was.geometry()) && row.zm() == was.zm(),
+                Some(was) => row.geometry().as_deref() == Some(was.geometry()) && row.zm().as_deref() == was.zm(),
                 None => !row.has_geometry(),
             });
             let same_values =

@@ -1831,7 +1831,7 @@ fn every_shapefile_reader_takes_a_shx_alike() {
     // in file order 0 to 4.
     let xs = |ds: &Dataset| -> Vec<f64> {
         (0..ds.features.len())
-            .map(|r| match ds.features.row(r).and_then(|f| f.geometry()) {
+            .map(|r| match ds.features.row(r).and_then(|f| f.geometry()).as_deref() {
                 Some(Geometry::Point(c)) => c.x,
                 other => panic!("{other:?}"),
             })

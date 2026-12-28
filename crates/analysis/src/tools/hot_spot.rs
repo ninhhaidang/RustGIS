@@ -130,7 +130,7 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
         if n % LOOK_EVERY == 0 {
             crate::control::check()?;
         }
-        match single_point(ds.features.geometry(row)) {
+        match single_point(ds.features.geometry(row).as_deref()) {
             Err(kind) => left.add(kind),
             Ok(c) => match ds.value(row, fi).as_f64().filter(|v| v.is_finite()) {
                 Some(v) => {
@@ -509,8 +509,8 @@ fn output_bytes(ds: &Dataset, picked: &[usize]) -> Result<usize, String> {
         }
         let Some(f) = ds.features.row(row) else { continue };
         if let Some(g) = f.geometry() {
-            total = total.saturating_add(rustgis_data::source::chunk_memory::geometry_bytes(g));
-            let heights = crate::heights::bytes(f.zm(), g.coord_count());
+            total = total.saturating_add(rustgis_data::source::chunk_memory::geometry_bytes(&g));
+            let heights = crate::heights::bytes(f.zm().as_deref(), g.coord_count());
             total = total.saturating_add(usize::try_from(heights).unwrap_or(usize::MAX));
         }
         for i in 0..ds.fields.len() {

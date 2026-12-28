@@ -593,7 +593,7 @@ pub(crate) fn collect_layer(
         // Culled on the extent the CPU path culls on (the full geometry's, cached), so both
         // backends keep the same features; the globe has none cached.
         let e = extents.get(row).copied().unwrap_or_else(|| g.extent());
-        let marker = matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_));
+        let marker = matches!(*g, Geometry::Point(_) | Geometry::MultiPoint(_));
         if rows.get(row) != Some(&true) {
             continue;
         }
@@ -615,7 +615,7 @@ pub(crate) fn collect_layer(
                 && tiling.as_ref().is_some_and(|t| {
                     t.band.is_some() && band_reach.is_some_and(|(near, most)| e.padded(0.0, most).intersects(&near)) && {
                         let s = layer.symbol(row);
-                        let reach = t.widened(stroke_reach(g, &s, wireframe, ppp, map_per_px));
+                        let reach = t.widened(stroke_reach(&g, &s, wireframe, ppp, map_per_px));
                         symbol = Some(s);
                         reach > 0.0 && e.padded(0.0, band_reach.map_or(0.0, |(_, most)| reach.min(most))).intersects(t.area)
                     }
@@ -641,7 +641,7 @@ pub(crate) fn collect_layer(
             markers.push((g, s));
             continue;
         }
-        let n = estimate_vertices(g, &s, wireframe);
+        let n = estimate_vertices(&g, &s, wireframe);
         // One mesh takes every feature whole, so a layer estimated past the limit isn't started;
         // tiles take only each feature's part in them, and keep to the limit as they're made.
         if tiling.is_none() {
@@ -652,7 +652,7 @@ pub(crate) fn collect_layer(
         }
         // In a tilted view's band the shader widens a stroke by its depth, past `grow` times from
         // past the far edge.
-        let reach = stroke_reach(g, &s, wireframe, ppp, map_per_px);
+        let reach = stroke_reach(&g, &s, wireframe, ppp, map_per_px);
         let reach = tiling.as_ref().map_or(reach, |t| t.widened(reach));
         farthest = farthest.max(reach);
         features.push(crate::mesh_tiles::Feature { geometry: g, symbol: s, estimate: n, extent: e, reach });
@@ -710,7 +710,7 @@ pub(crate) fn collect_layer(
                 if v.len().saturating_add(f.estimate) > one {
                     return Err(TessError::TooDense);
                 }
-                append_geometry(&mut v, &mut i, &mut Vec::new(), f.geometry, &f.symbol, origin, wireframe, ppp, map_per_px, one)?;
+                append_geometry(&mut v, &mut i, &mut Vec::new(), &f.geometry, &f.symbol, origin, wireframe, ppp, map_per_px, one)?;
             }
             let used = v.len();
             let mesh = (!i.is_empty()).then(|| DrawCmd::Mesh { origin, vertices: Arc::new(v), indices: Arc::new(i), square: None });
@@ -724,7 +724,7 @@ pub(crate) fn collect_layer(
         let origin = origin_for(&marked, map_per_px)?;
         let mut pts = Vec::new();
         for (g, s) in &markers {
-            match g {
+            match &**g {
                 Geometry::Point(c) => pts.extend(marker_instances(*c, origin, s, ppp, None)),
                 Geometry::MultiPoint(cs) => cs.iter().for_each(|c| pts.extend(marker_instances(*c, origin, s, ppp, None))),
                 _ => {}

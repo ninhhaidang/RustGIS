@@ -821,7 +821,7 @@ mod tests {
     type Read = (Vec<Option<Vec<f64>>>, bool, Vec<String>);
     fn heights(text: &str) -> Read {
         let (ds, rep) = read("z.topojson", text).unwrap().remove(0);
-        let z = ds.features.rows().map(|r| r.zm().and_then(crate::Zm::z).map(<[f64]>::to_vec)).collect();
+        let z = ds.features.rows().map(|r| r.zm().as_deref().and_then(crate::Zm::z).map(<[f64]>::to_vec)).collect();
         (z, ds.zm_dropped, rep.messages.texts().map(str::to_string).collect())
     }
 

@@ -1589,7 +1589,7 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
                     hidden += 1;
                     continue;
                 }
-                let parts = match feature.geometry() {
+                let parts = match feature.geometry().as_deref() {
                     Some(Geometry::Polygon(polys)) => rasterops::validated_polygon_parts(polys).ok(),
                     _ => None,
                 };
@@ -2957,7 +2957,7 @@ fn zone_rings(s: &Session, z: &str) -> Result<(Crs, Vec<Vec<Vec<Coord>>>), Strin
     let Some(g) = l.dataset.features.geometry(row) else {
         return Err("the zone has no polygon".into());
     };
-    let Geometry::Polygon(polys) = g else {
+    let Geometry::Polygon(polys) = &*g else {
         return Err("the zone has no polygon".into());
     };
     if polys.is_empty() {
@@ -3390,7 +3390,7 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
                         hidden = true;
                         continue;
                     }
-                    match f.geometry() {
+                    match f.geometry().as_deref() {
                         Some(Geometry::Polygon(polys)) => match rasterops::validated_polygon_parts(polys) {
                             Ok(transformed) => {
                                 polygons.extend(transformed);
@@ -4577,7 +4577,8 @@ fn training_polygons(ds: &rustgis_data::Dataset, fi: usize) -> Result<Vec<(Strin
         if row % 4096 == 0 {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
-        let Some(Geometry::Polygon(polys)) = ft.geometry() else { continue };
+        let Some(g) = ft.geometry() else { continue };
+        let Geometry::Polygon(polys) = &*g else { continue };
         let key = ds.value(row, fi).to_string();
         polygons.extend(polys.iter().map(|rings| (key.clone(), rings.clone())));
     }

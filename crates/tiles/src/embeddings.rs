@@ -296,7 +296,7 @@ fn aef_year(v: ValueRef<'_>) -> Option<i32> {
 
 /// What a search takes of a row of the index (its `datetime` in column `date`, its address in
 /// `href`): its year, its file's web address and its footprint. `None` when one can't be read.
-fn row_parts(f: RowRef<'_>, date: Option<usize>, href: Option<usize>) -> Option<(i32, String, &Geometry)> {
+fn row_parts(f: RowRef<'_>, date: Option<usize>, href: Option<usize>) -> Option<(i32, String, std::borrow::Cow<'_, Geometry>)> {
     let at = |c: Option<usize>| f.get(c?);
     let url = https(&at(href)?.to_string());
     Some((aef_year(at(date)?)?, url.starts_with("https://").then_some(url)?, f.geometry()?))
@@ -349,7 +349,7 @@ fn aef_rows(fields: &[Field], batch: &Batch, bbox: [f64; 4], keep: impl Fn(i32) 
         .filter_map(|f| {
             let (year, url, g) = row_parts(f, date, href).filter(|(year, ..)| keep(*year))?;
             let e = g.extent();
-            let footprint = match g {
+            let footprint = match &*g {
                 Geometry::Polygon(p) => {
                     p.first().and_then(|poly| poly.first()).map(|r| r.iter().map(|c| (c.x, c.y)).collect()).unwrap_or_default()
                 }

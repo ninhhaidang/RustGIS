@@ -31,7 +31,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
         }
     };
     let source = layer.dataset.features.row(row).ok_or("no such row")?.geometry().ok_or("the feature has no shape")?;
-    if !matches!(source, Geometry::Polygon(_)) {
+    if !matches!(&*source, Geometry::Polygon(_)) {
         return Err("shared vertices can only be moved in polygons".into());
     }
     let original = source.vertex(vertex).ok_or("no such vertex")?;
@@ -41,7 +41,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
     let mut replacements = Vec::new();
     for (row, feature) in before.rows().enumerate() {
         let Some(geometry) = feature.geometry() else { continue };
-        let Some(moved) = move_matching(geometry, original, at) else { continue };
+        let Some(moved) = move_matching(&geometry, original, at) else { continue };
         super::super::edit::validate(&moved)?;
         replacements.push((row, moved));
     }

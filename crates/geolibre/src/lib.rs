@@ -530,8 +530,10 @@ fn convert_features(ds: &mut Dataset, f: impl Fn(Coord) -> Option<Coord>) -> usi
     // counts.
     let mut moved = rustgis_data::ZmDrops::default();
     for row in 0..ds.features.len() {
-        if let Some(g) = ds.features.geometry(row) {
-            match convert(g, &f) {
+        // Converted before the row is written: the geometry read may borrow the layer.
+        let converted = ds.features.geometry(row).map(|g| convert(&g, &f));
+        if let Some(converted) = converted {
+            match converted {
                 Some(geometry) => {
                     ds.features.move_geometry(row, geometry, &mut moved);
                 }
@@ -2276,7 +2278,8 @@ fn unshifted_note(ds: &Dataset, layer_name: &str, job: &Job) -> Option<LossMessa
     /// Metres.
     const SURE: f64 = 10.0;
     let there = job.first.filter(|_| ds.coord_crs() == Crs::LonLat)?;
-    let here = lonlat_box(ds.features.rows().find_map(|f| f.geometry())?, Crs::LonLat)?;
+    let first = ds.features.rows().find_map(|f| f.geometry())?;
+    let here = lonlat_box(&first, Crs::LonLat)?;
     let corner = |e: Extent| Coord::new(e.min_x, e.min_y);
     let off = wgs84_distance_m(corner(there), corner(here));
     (off >= SURE).then(|| LossMessage {
@@ -2569,7 +2572,7 @@ fn hold_in_lonlat_in_place(ds: &mut Dataset) -> rustgis_data::Result<()> {
                 counted = row;
             }
             let Some(converted) =
-                ds.features.geometry(row).and_then(|g| Dataset::converted_to_lonlat(&to, g).map(std::borrow::Cow::into_owned))
+                ds.features.geometry(row).and_then(|g| Dataset::converted_to_lonlat(&to, &g).map(std::borrow::Cow::into_owned))
             else {
                 continue;
             };

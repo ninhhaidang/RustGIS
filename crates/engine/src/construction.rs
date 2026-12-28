@@ -194,7 +194,7 @@ impl Cache {
         Ok(())
     }
     pub(crate) fn count_feature(&self, map: u64, layer: &rustgis_map::Layer, feature: rustgis_data::RowRef<'_>, counts: &mut Counts) {
-        self.count_geometry(map, layer, feature.id(), feature.geometry(), counts);
+        self.count_geometry(map, layer, feature.id(), feature.geometry().as_deref(), counts);
     }
     fn count_geometry(&self, map: u64, layer: &rustgis_map::Layer, id: u64, geometry: Option<&Geometry>, counts: &mut Counts) {
         let key = (map, layer.instance_id(), layer.replacement_revision(), id);
@@ -225,7 +225,7 @@ impl Cache {
                 if row.is_multiple_of(256) {
                     rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 }
-                self.count_geometry(map, layer, feature.id(), feature.geometry(), &mut counts);
+                self.count_geometry(map, layer, feature.id(), feature.geometry().as_deref(), &mut counts);
             }
         }
         Ok(counts.notes())

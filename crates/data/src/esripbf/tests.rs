@@ -173,7 +173,7 @@ fn zm_transform(m: [f64; 2], z: [f64; 2]) -> Vec<u8> {
 fn zm_of(ds: &Dataset, row: usize) -> (Option<Vec<f64>>, Option<Vec<f64>>) {
     let row = ds.features.row(row).unwrap();
     let zm = row.zm();
-    (zm.and_then(|zm| zm.z()).map(<[f64]>::to_vec), zm.and_then(|zm| zm.m()).map(<[f64]>::to_vec))
+    (zm.as_deref().and_then(crate::Zm::z).map(<[f64]>::to_vec), zm.as_deref().and_then(crate::Zm::m).map(<[f64]>::to_vec))
 }
 
 #[test]

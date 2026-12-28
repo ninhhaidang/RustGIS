@@ -73,7 +73,10 @@ pub(crate) fn shape(app: &RustGisApp, id: u32, row: usize) -> Option<Geometry> {
 /// [`unplaced`] says why).
 pub(crate) fn shape_ref(app: &RustGisApp, id: u32, row: usize) -> Option<std::borrow::Cow<'_, Geometry>> {
     let l = app.session.map().layer(id)?;
-    l.dataset.geometry_to_lonlat(l.dataset.features.geometry(row)?).ok()
+    match l.dataset.features.geometry(row)? {
+        std::borrow::Cow::Borrowed(g) => l.dataset.geometry_to_lonlat(g).ok(),
+        std::borrow::Cow::Owned(g) => l.dataset.geometry_to_lonlat(&g).ok().map(|g| std::borrow::Cow::Owned(g.into_owned())),
+    }
 }
 
 /// Why the shape of the feature in row `row` of layer `id` can't be edited here ([`shape_ref`] is
@@ -82,7 +85,8 @@ pub(crate) fn shape_ref(app: &RustGisApp, id: u32, row: usize) -> Option<std::bo
 pub(crate) fn unplaced(app: &RustGisApp, id: u32, row: usize) -> Option<String> {
     let l = app.session.map().layer(id)?;
     let f = l.dataset.features.row(row)?;
-    l.dataset.feature_to_lonlat(f.id(), f.geometry()?).err()?;
+    let g = f.geometry()?;
+    l.dataset.feature_to_lonlat(f.id(), &g).err()?;
     Some(rustgis_ui_egui::unplaced_feature_notice(&l.name, f.id(), &l.dataset.coord_crs().label()))
 }
 

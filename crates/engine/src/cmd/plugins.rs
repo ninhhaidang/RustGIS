@@ -1542,7 +1542,9 @@ mod tests {
         let plugin = rustgis_plugins::get("eng-heights").unwrap();
         let mut s = Session::new(crate::Project::default());
         let fc = |ring: Value| json!({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[ring]}}]});
-        let z = |s: &Session, layer: usize| s.map().layers[layer].dataset.features.zm(0).and_then(rustgis_data::Zm::z).map(<[f64]>::to_vec);
+        let z = |s: &Session, layer: usize| {
+            s.map().layers[layer].dataset.features.zm(0).as_deref().and_then(rustgis_data::Zm::z).map(<[f64]>::to_vec)
+        };
         let lost = |s: &Session, mark| {
             let coded = |n: &&crate::Notice| n.loss() == Some(rustgis_data::loss::LossCode::DroppedZm);
             s.notices_since(mark).iter().filter(coded).map(|n| n.text.clone()).collect::<Vec<_>>()
@@ -1595,7 +1597,7 @@ mod tests {
             opened.run("share.exportLayer", &json!({"layer": through, "path": out})).unwrap();
             assert_eq!(lost(&opened, 0), Vec::<String>::new());
             let back = rustgis_data::io::read_path(&out).unwrap().0;
-            assert_eq!(back.features.zm(0).and_then(rustgis_data::Zm::z), Some(heights.as_slice()), "{name}");
+            assert_eq!(back.features.zm(0).as_deref().and_then(rustgis_data::Zm::z), Some(heights.as_slice()), "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(lost(&s, mark), Vec::<String>::new());

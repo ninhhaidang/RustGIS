@@ -521,13 +521,13 @@ mod tests {
         for i in 0..3 {
             ds.push(Some(Geometry::Point(Coord::new(10.0 + f64::from(i), 45.0))), vec![Value::Int(-99_997)]);
         }
-        let geometry = ds.features.geometry(2).unwrap().clone();
+        let geometry = ds.features.geometry(2).unwrap().into_owned();
         let zm = Zm::new(Some(vec![100.0]), None).unwrap();
         ds.features.set_shape(2, Some(Shape::with_zm(geometry, zm).unwrap()), &mut ZmDrops::default());
         let r = crate::run("setValuesToNull", &One(ds, vec![2]), &json!({"input": "d", "values": -99997})).unwrap();
         assert!(r.losses.is_empty(), "{:?}", r.losses);
         let Output::Layer(out) = r.output else { panic!("a layer gives a layer") };
         assert_eq!(column(&out, 0), [Value::Null]);
-        assert_eq!(out.features.row(0).unwrap().zm().and_then(Zm::z), Some([100.0].as_slice()));
+        assert_eq!(out.features.row(0).unwrap().zm().as_deref().and_then(Zm::z), Some([100.0].as_slice()));
     }
 }

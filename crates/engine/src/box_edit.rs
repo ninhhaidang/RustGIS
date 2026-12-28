@@ -8,6 +8,7 @@ use rustgis_data::{Geometry, GeometryType};
 use rustgis_geom::Coord;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use crate::construction::{Cache, Construction, Record};
 use crate::{CmdResult, Session};
@@ -164,7 +165,7 @@ impl Session {
     /// polygons and boxes whose vertices were independently edited are never silently refitted.
     pub fn box_spec(&self, layer: u32, row: usize) -> Option<BoxSpec> {
         let g = self.map().layer(layer)?.dataset.features.geometry(row)?;
-        self.constructions.get(Cache::key(self, layer, row)?, g).and_then(|r| r.spec.box_spec().cloned())
+        self.constructions.get(Cache::key(self, layer, row)?, &g).and_then(|r| r.spec.box_spec().cloned())
     }
 }
 
@@ -249,7 +250,7 @@ pub(crate) fn remember(s: &mut Session, id: u32, row: usize, spec: BoxSpec) -> R
     if key.3 == u64::MAX {
         return Err("feature IDs have reached their limit; create a fresh layer for boxes".into());
     }
-    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).cloned().ok_or("box geometry is missing")?;
+    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).map(Cow::into_owned).ok_or("box geometry is missing")?;
     if !spec.built()?.as_stored(s, id, &g)? {
         return Err("an edit rule changed the box geometry".into());
     }
@@ -266,7 +267,7 @@ pub(crate) fn update(s: &mut Session, p: &Value) -> CmdResult {
     let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).ok_or("missing box geometry")?;
     let before = s
         .constructions
-        .get(key, g)
+        .get(key, &g)
         .and_then(|r| r.spec.box_spec().cloned())
         .ok_or("this feature has no unchanged box construction; use Edit Vertices")?;
     if p.get("featureId").is_some_and(|v| v.as_u64() != Some(key.3)) {

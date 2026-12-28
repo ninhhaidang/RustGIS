@@ -93,7 +93,8 @@ pub fn add(gj: &mut Json, sent: &Dataset, layer: &Dataset, given: Crs, asked: As
         && let Some(features) = gj.get_mut("features").and_then(Json::as_array_mut)
     {
         for (feature, row) in features.iter_mut().zip(sent.features.rows()) {
-            if let (Some(object), Some(m)) = (feature.as_object_mut(), row.zm().and_then(Zm::m)) {
+            let zm = row.zm();
+            if let (Some(object), Some(m)) = (feature.as_object_mut(), zm.as_deref().and_then(Zm::m)) {
                 // JSON has no NaN: a vertex without a measure has null.
                 object.insert("measures".into(), Json::from(m));
             }
@@ -331,7 +332,7 @@ mod tests {
         }
         // A single feature takes them too.
         let one = json!({"type": "Feature", "properties": {}, "geometry": line, "measures": [5, 6]});
-        assert_eq!(read(&one, "x").unwrap().0.features.zm(0).and_then(Zm::m), Some([5.0, 6.0].as_slice()));
+        assert_eq!(read(&one, "x").unwrap().0.features.zm(0).as_deref().and_then(Zm::m), Some([5.0, 6.0].as_slice()));
     }
 
     /// Schemas that change along the way are read a second time: the measures come with them.
@@ -343,7 +344,7 @@ mod tests {
         };
         let gj = json!({"type": "FeatureCollection", "features": [feature(json!(1), 5.0), feature(json!("x"), 6.0)]});
         let (ds, _) = read(&gj, "x").unwrap();
-        let m: Vec<_> = ds.features.rows().map(|r| r.zm().and_then(Zm::m).map(<[f64]>::to_vec)).collect();
+        let m: Vec<_> = ds.features.rows().map(|r| r.zm().as_deref().and_then(Zm::m).map(<[f64]>::to_vec)).collect();
         assert_eq!(m, [Some(vec![5.0]), Some(vec![6.0])]);
     }
 
@@ -403,7 +404,7 @@ mod tests {
         ds.features.set_shape(0, Some(Shape::with_zm(bern, zm).unwrap()), &mut ZmDrops::default());
         ds.record_vertical(Some(CrsBlock::ellipsoidal()));
         ds.hold_in(lv95).unwrap();
-        let z = |ds: &Dataset| ds.features.zm(0).and_then(Zm::z).unwrap()[0];
+        let z = |ds: &Dataset| ds.features.zm(0).as_deref().and_then(Zm::z).unwrap()[0];
         for (target, height) in [(None, 600.0), (Some(lv95), 550.377863)] {
             let (sent, member) = crate::asked_crs::features_in(&ds, &[0], target).unwrap();
             let mut gj = crate::io::to_geojson(&sent);
@@ -416,7 +417,7 @@ mod tests {
             assert!((z(&back) - height).abs() < 1e-5, "{target:?}: {}", z(&back));
             back.hold_in(lv95).unwrap();
             assert!((z(&back) - 550.377863).abs() < 1e-5, "{target:?}: {}", z(&back));
-            assert_eq!(back.features.zm(0).and_then(Zm::m), Some([4.0].as_slice()));
+            assert_eq!(back.features.zm(0).as_deref().and_then(Zm::m), Some([4.0].as_slice()));
         }
 
         let mut by_code = layer(Zm::new(Some(vec![0.0, 1.0]), None).unwrap(), None);

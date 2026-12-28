@@ -94,7 +94,9 @@ fn picked_polygons(
         if keep.as_ref().is_some_and(|k| !k.get(row).copied().unwrap_or(false)) || !pick.matches(&l.dataset, row, &env) {
             continue;
         }
-        let Some(lonlat) = ft.geometry().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g)) else {
+        let geometry = ft.geometry();
+        let Some(lonlat) = geometry.as_deref().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g))
+        else {
             continue;
         };
         let Geometry::Polygon(parts) = &*lonlat else { continue };

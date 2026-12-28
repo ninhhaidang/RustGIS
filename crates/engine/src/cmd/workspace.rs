@@ -838,8 +838,8 @@ fn count_remaining_lines(
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
             }
             let Some(f) = features.row(*r) else { continue };
-            let Some(g) = f.geometry().filter(|g| matches!(g, Geometry::Line(_))) else { continue };
-            let Some(g) = rustgis_data::Dataset::converted_to_lonlat(to, g) else {
+            let Some(g) = f.geometry().filter(|g| matches!(**g, Geometry::Line(_))) else { continue };
+            let Some(g) = rustgis_data::Dataset::converted_to_lonlat(to, &g) else {
                 unplaced += 1;
                 continue;
             };
@@ -895,8 +895,8 @@ fn selected_lines(s: &Session, p: &Value, all: bool, cap: usize, stop_at_cap: bo
         #[cfg(target_arch = "wasm32")]
         let _ = idx;
         let Some(f) = l.dataset.features.row(*r) else { continue };
-        let Some(g) = f.geometry().filter(|g| matches!(g, Geometry::Line(_))) else { continue };
-        let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, g) else {
+        let Some(g) = f.geometry().filter(|g| matches!(**g, Geometry::Line(_))) else { continue };
+        let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, &g) else {
             unplaced += 1;
             continue;
         };

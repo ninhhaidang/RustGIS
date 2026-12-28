@@ -4912,7 +4912,7 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             let Some(ft) = dataset.features.row(r) else {
                 continue;
             };
-            let Some(c) = ft.geometry().and_then(place).filter(|c| c.is_finite()) else {
+            let Some(c) = ft.geometry().and_then(|g| place(&g)).filter(|c| c.is_finite()) else {
                 no_point += 1;
                 continue;
             };
@@ -5656,7 +5656,7 @@ fn simulate_here(input: &SimulateInput) -> Result<Simulated, String> {
         if made >= wanted {
             return;
         }
-        match polygons.features.geometry(r) {
+        match polygons.features.geometry(r).as_deref() {
             Some(Geometry::Polygon(_)) if takes_points(r) => {
                 tried_out = (tried_out.0 + 1, tried_out.1 + made as u64, tried_out.2 + wanted as u64);
             }

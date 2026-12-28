@@ -175,7 +175,7 @@ fn geometry_column(ds: &Dataset, mask: Option<&RowMask>) -> (&'static str, bool)
         if mask.is_some_and(|m| !m.is_kept(i)) {
             continue;
         }
-        match row.geometry() {
+        match row.geometry().as_deref() {
             Some(Geometry::Point(_)) => points = true,
             Some(Geometry::MultiPoint(_)) => multipoints = true,
             Some(Geometry::Line(_)) => lines = true,
@@ -215,7 +215,7 @@ fn column_declared(ds: &Dataset, mask: Option<&RowMask>, geometry: &str, srid: i
         if row.geometry().is_none() || mask.is_some_and(|m| !m.is_kept(i)) {
             continue;
         }
-        let has = super::has_values(row.zm());
+        let has = super::has_values(row.zm().as_deref());
         if held.is_some_and(|held| held != has) {
             return Ok(format!("geom geometry CHECK (ST_SRID(geom) = {srid})"));
         }
@@ -463,12 +463,13 @@ pub fn export_new_table_filtered(
             }
             heights = heights || crate::has_height(row);
             // As the column is declared: a list with no value in it isn't written.
-            let (z, m) = super::has_values(row.zm());
-            let zm = match row.zm().map_or(Ok(None), |zm| zm.only(z, m)) {
+            let held = row.zm();
+            let (z, m) = super::has_values(held.as_deref());
+            let zm = match held.as_deref().map_or(Ok(None), |zm| zm.only(z, m)) {
                 Ok(zm) => zm,
                 Err(_) => return Ok(Err(wkb::no_memory_for_zm())),
             };
-            let wkb = row.geometry().map(|g| wkb::encode_with(g, zm.as_deref()));
+            let wkb = row.geometry().map(|g| wkb::encode_with(&g, zm.as_deref()));
             bytes += wkb.as_ref().map_or(0, Vec::len);
             params.push(Box::new(wkb));
             rows += 1;

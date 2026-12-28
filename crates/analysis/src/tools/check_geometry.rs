@@ -97,7 +97,7 @@ fn run_with_room(
         crate::control::check()?;
         crate::control::reached(i);
         let Some(f) = ds.features.row(*row) else { continue };
-        let checked = check(f.geometry());
+        let checked = check(f.geometry().as_deref());
         tally.unrelated += usize::from(checked.unrelated);
         let codes = checked.codes();
         if codes.is_empty() {
@@ -121,7 +121,7 @@ fn run_with_room(
         let detail = details(&checked.problems).map_err(no_memory)?;
         found.try_reserve(1).map_err(no_memory)?;
         flagged.try_reserve(1).map_err(no_memory)?;
-        let fingerprint = Fingerprint::of_geometry(f.geometry());
+        let fingerprint = Fingerprint::of_geometry(f.geometry().as_deref());
         flagged.push(crate::findings::Flagged {
             fingerprint,
             id: f.id(),
@@ -141,8 +141,8 @@ fn run_with_room(
             .filter_map(|item| {
                 let f = ds.features.row(item.row)?;
                 let geometry = f.geometry().filter(|_| !item.non_finite);
-                let zm = crate::heights::bytes(f.zm(), geometry.map_or(0, Geometry::coord_count));
-                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.problem, &item.detail], geometry).saturating_add(zm))
+                let zm = crate::heights::bytes(f.zm().as_deref(), geometry.as_ref().map_or(0, |g| g.coord_count()));
+                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.problem, &item.detail], geometry.as_deref()).saturating_add(zm))
             })
             .fold(0u64, u64::saturating_add);
         if !has_room(need) {

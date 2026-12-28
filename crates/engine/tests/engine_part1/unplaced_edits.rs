@@ -9,6 +9,7 @@ use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value, ras
 use rustgis_engine::Session;
 use rustgis_geom::Coord;
 use serde_json::json;
+use std::borrow::Cow;
 
 fn robinson() -> Crs {
     Crs::parse("+proj=robin +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs").unwrap()
@@ -72,7 +73,7 @@ fn select(s: &mut Session, layer: &str, rows: &[usize]) {
 }
 
 fn geometry_of(s: &Session, layer: &str, row: usize) -> Option<Geometry> {
-    s.map().layer_by_name(layer).unwrap().dataset.features.row(row).and_then(|r| r.geometry().cloned())
+    s.map().layer_by_name(layer).unwrap().dataset.features.row(row).and_then(|r| r.geometry().map(Cow::into_owned))
 }
 
 /// What `cmd` with `p` answers, and its notices that speak of a place that can't be given in
@@ -178,9 +179,9 @@ fn an_edit_of_a_feature_it_cant_place_names_it() {
     let mut s = session(true);
     let id = s.map().layer_by_name("lines").unwrap().dataset.features.row(1).unwrap().id();
     let named = format!("lines: feature {id} has a place in");
-    let before = s.map().layer_by_name("lines").unwrap().dataset.features.geometry(1).unwrap().clone();
+    let before = s.map().layer_by_name("lines").unwrap().dataset.features.geometry(1).unwrap().into_owned();
     s.run("edit.vertex", &json!({"layer": "lines", "row": 1, "action": "move", "index": 0, "lon": 10.0, "lat": 45.0})).unwrap();
-    let after = s.map().layer_by_name("lines").unwrap().dataset.features.geometry(1).unwrap().clone();
+    let after = s.map().layer_by_name("lines").unwrap().dataset.features.geometry(1).unwrap().into_owned();
     let v = rustgis_data::VertexId::new(0, 0, 0);
     assert_ne!(after.vertex(v), before.vertex(v));
     assert_eq!(after.move_vertex(v, before.vertex(v).unwrap()), Some(before), "only the moved vertex changes");

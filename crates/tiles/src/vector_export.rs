@@ -111,12 +111,12 @@ pub fn export_within(
         budget.add(property_reserve)?;
         let props = properties(dataset, feature.values())?;
         let mut local: BTreeMap<TileKey, Parts> = BTreeMap::new();
-        let kind = match geometry {
+        let kind = match &*geometry {
             Geometry::Point(_) | Geometry::MultiPoint(_) => mvt::GeomKind::Point,
             Geometry::Line(_) => mvt::GeomKind::LineString,
             Geometry::Polygon(_) => mvt::GeomKind::Polygon,
         };
-        match geometry {
+        match &*geometry {
             Geometry::Point(c) => {
                 let p = project(*c, &mut notices, &mut bounds)?;
                 emit(&[vec![p]], kind, min_zoom, max_zoom, &mut local, &mut budget, &mut notices)?;

@@ -405,7 +405,7 @@ pub(super) fn check_size(ds: &Dataset, sel: &[usize], points: usize, snaps: usiz
         }
         let mut count = 0usize;
         let mut scratch = 0usize;
-        if let Some(Geometry::Line(parts)) = ds.features.geometry(row) {
+        if let Some(Geometry::Line(parts)) = ds.features.geometry(row).as_deref() {
             for part in parts {
                 if pace.stop(4096) {
                     return Err(Cancelled.into());
@@ -633,7 +633,7 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
                         let mut by_place = HashMap::new();
-                        if let Some(Geometry::Line(parts)) = ds.features.geometry(edge.row) {
+                        if let Some(Geometry::Line(parts)) = ds.features.geometry(edge.row).as_deref() {
                             for part in parts {
                                 if pace.stop(4096) {
                                     return Err(Cancelled.into());
@@ -650,7 +650,7 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
                                             ErrorCode::MemoryBudgetExceeded
                                                 .message("Trace Network: too many projected vertices. Combine starts or use selection")
                                         })?;
-                                        slot.insert(at);
+                                        slot.insert(*at);
                                     }
                                 }
                             }
@@ -659,7 +659,7 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
                     }
                 };
                 let own = |c: Coord| {
-                    if let Some(&&at) = held.get(&key(c)) {
+                    if let Some(&at) = held.get(&key(c)) {
                         return Ok(at);
                     }
                     if out.held_in == Crs::WebMercator && c.y.abs() > rustgis_geom::MAX_LAT {

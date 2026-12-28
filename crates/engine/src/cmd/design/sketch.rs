@@ -76,7 +76,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
             // The plane is the layer's only while the cut is worked out.
             let cut = {
                 let _plane = rustgis_analysis::convert::install(rustgis_analysis::convert::run_plane_for(grid.crs));
-                l.dataset.features.geometry(r).map(|g| sketch_edit::cut_polygon(g, line, &mut work)).transpose()?.flatten()
+                l.dataset.features.geometry(r).map(|g| sketch_edit::cut_polygon(&g, line, &mut work)).transpose()?.flatten()
             };
             match cut {
                 Some(pieces) => {
@@ -92,7 +92,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
         // Cut in longitude/latitude, from the layer's own coordinates; the pieces go back in them.
         // A polygon with a place that can't be given there isn't cut; it is counted and said.
         let lonlat = match f.geometry() {
-            Some(g) => match to.as_ref().and_then(|to| rustgis_data::Dataset::converted_to_lonlat(to, g)) {
+            Some(g) => match to.as_ref().and_then(|to| rustgis_data::Dataset::converted_row_to_lonlat(to, g)) {
                 Some(g) => Some(g),
                 None => {
                     unplaced += 1;
@@ -118,7 +118,8 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     if own.is_some() {
         cuts = cut_up.into_iter().map(|(r, f, pieces)| (r, f.to_feature(), pieces)).collect();
     } else {
-        let originals: Vec<&Geometry> = cut_up.iter().filter_map(|(_, f, _)| f.geometry()).collect();
+        let originals: Vec<std::borrow::Cow<'_, Geometry>> = cut_up.iter().filter_map(|(_, f, _)| f.geometry()).collect();
+        let originals: Vec<&Geometry> = originals.iter().map(|g| &**g).collect();
         let held = super::held_places(s, id, &originals, &cut_up.iter().flat_map(|(_, _, pieces)| pieces).collect::<Vec<_>>());
         for (r, f, pieces) in cut_up {
             let pieces = pieces.into_iter().map(|g| l.dataset.edit_from_lonlat(g, &held)).collect::<Result<Vec<_>, _>>()?;
@@ -186,17 +187,17 @@ pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
         Some(grid) => {
             let line = super::line_in_own(s, id, &line)?;
             let _plane = rustgis_analysis::convert::install(rustgis_analysis::convert::run_plane_for(grid.crs));
-            let done = sketch_edit::reshape(own, &line)?;
+            let done = sketch_edit::reshape(&own, &line)?;
             super::super::edit::validate(&done.geometry)?;
             (done.geometry, done.holes_removed)
         }
         // Reshaped in longitude/latitude, from the layer's own coordinates, and written back in
         // them, what the line left (or snapped to) as stored.
         None => {
-            let lonlat = l.dataset.feature_to_lonlat(f.id(), own)?;
+            let lonlat = l.dataset.feature_to_lonlat(f.id(), &own)?;
             let done = sketch_edit::reshape(&lonlat, &line)?;
             super::super::edit::validate(&done.geometry)?;
-            let held = super::held_places(s, id, &[own], &[&done.geometry]);
+            let held = super::held_places(s, id, &[&own], &[&done.geometry]);
             (l.dataset.edit_from_lonlat(done.geometry, &held)?, done.holes_removed)
         }
     };
@@ -236,7 +237,7 @@ pub(super) fn trace(s: &mut Session, p: &Value) -> CmdResult {
             // The part chosen on the map, so the path follows the same one. When the projection
             // split the feature, that part can't be named in the source: with more than one to
             // choose from, ask for the row (the map's Trace doesn't follow it either).
-            let parts = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).map_or(0, |g| match g {
+            let parts = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).map_or(0, |g| match &*g {
                 Geometry::Line(p) => p.len(),
                 Geometry::Polygon(p) => p.iter().map(Vec::len).sum(),
                 _ => 0,
@@ -274,7 +275,7 @@ fn traced(s: &Session, id: u32, row: usize, from: Coord, to: Coord, part: Option
     let feature = l.dataset.features.row(row).ok_or("no such row")?;
     let own = feature.geometry().ok_or("the feature has no shape")?;
     let Some(grid) = super::OwnGrid::of(l) else {
-        let g = l.dataset.feature_to_lonlat(feature.id(), own)?;
+        let g = l.dataset.feature_to_lonlat(feature.id(), &own)?;
         return sketch_edit::trace(&g, from, to, part);
     };
     // Through the map's system when the layer is shown through it, as the path goes back.
@@ -283,7 +284,7 @@ fn traced(s: &Session, id: u32, row: usize, from: Coord, to: Coord, part: Option
     let (f, t) = (place(from)?, place(to)?);
     let traced = {
         let _plane = rustgis_analysis::convert::install(rustgis_analysis::convert::run_plane_for(grid.crs));
-        sketch_edit::trace(own, f, t, part)?
+        sketch_edit::trace(&own, f, t, part)?
     };
     let back = Geometry::Line(vec![traced.path]);
     let Geometry::Line(mut parts) = l.dataset.feature_to_lonlat(feature.id(), &back)?.into_owned() else {
@@ -325,7 +326,7 @@ fn nearest_edge(s: &mut Session, from: Coord, to: Coord, px: f64, only: Option<u
             if !e.contains(a) || !e.contains(b) {
                 continue;
             }
-            let paths: Vec<&Vec<Coord>> = match g {
+            let paths: Vec<&Vec<Coord>> = match &*g {
                 Geometry::Line(parts) => parts.iter().collect(),
                 Geometry::Polygon(polys) => polys.iter().flatten().collect(),
                 _ => continue,
@@ -341,7 +342,8 @@ fn nearest_edge(s: &mut Session, from: Coord, to: Coord, px: f64, only: Option<u
             // the source part of that number, projected (same length, same first, middle and
             // last points); otherwise the trace picks the part itself.
             // The source in longitude/latitude, from the layer's own coordinates, as it is projected.
-            let lonlat = l.dataset.features.geometry(row).and_then(|g| l.dataset.geometry_to_lonlat(g).ok());
+            let own = l.dataset.features.geometry(row);
+            let lonlat = own.as_deref().and_then(|g| l.dataset.geometry_to_lonlat(g).ok());
             let source: Vec<&Vec<Coord>> = match lonlat.as_deref() {
                 Some(Geometry::Line(parts)) => parts.iter().collect(),
                 Some(Geometry::Polygon(polys)) => polys.iter().flatten().collect(),

@@ -83,7 +83,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
         crate::control::check()?;
         crate::control::reached(done);
         let valid = match ds.features.geometry(r) {
-            Some(g) => valid_line_paced(g, &mut pace)?,
+            Some(g) => valid_line_paced(&g, &mut pace)?,
             None => false,
         };
         if !valid {
@@ -527,7 +527,8 @@ fn dissolve_group(
 
     // Pass 1: extract non-degenerate segments, dropping exact and reversed duplicates immediately.
     for &r in records {
-        let Some(Geometry::Line(parts)) = ds.features.geometry(r) else { continue };
+        let Some(shape) = ds.features.geometry(r) else { continue };
+        let Geometry::Line(parts) = &*shape else { continue };
         for part in parts {
             if part.len() < 2 {
                 continue;
@@ -891,7 +892,11 @@ mod tests {
             vec![vec![(1.0, 1.0), (1.0, 0.0), (1.0, -1.0)]],
         ]);
         let (out, _) = dissolved(&m, serde_json::json!({"input": "l", "field": "grp", "unsplit": true}));
-        assert!(matches!(out.features.geometry(0), Some(Geometry::Line(parts)) if parts.len() == 3), "{:?}", out.features.geometry(0));
+        assert!(
+            matches!(out.features.geometry(0).as_deref(), Some(Geometry::Line(parts)) if parts.len() == 3),
+            "{:?}",
+            out.features.geometry(0)
+        );
     }
 
     #[test]

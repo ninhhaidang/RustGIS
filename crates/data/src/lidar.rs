@@ -1140,7 +1140,7 @@ pub(crate) mod tests {
         let again = filtered(&bytes, &PointFilter::classes([2]), 20).unwrap();
         assert_eq!(first.ds.features, again.ds.features);
         let xs: Vec<f64> =
-            first.ds.features.rows().map(|f| if let Some(Geometry::Point(c)) = f.geometry() { c.x } else { f64::NAN }).collect();
+            first.ds.features.rows().map(|f| if let Some(Geometry::Point(c)) = f.geometry().as_deref() { c.x } else { f64::NAN }).collect();
         // 250 points kept, 20 allowed: between 10 and 20 shown, every one of class 2, the first
         // kept point among them, at an even step.
         assert!((10..=20).contains(&xs.len()), "{}", xs.len());

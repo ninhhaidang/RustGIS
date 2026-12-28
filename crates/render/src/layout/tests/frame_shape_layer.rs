@@ -5,6 +5,7 @@ use super::*;
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, Value};
 use rustgis_map::layout::{FRAME_BORDER_COLOR, INDICATOR_COLOR, INDICATOR_WIDTH};
+use std::borrow::Cow;
 
 /// The page under the frame: red everywhere.
 const RED: Rgba = Rgba::rgb(0xFF, 0x00, 0x00);
@@ -257,7 +258,7 @@ fn a_frames_own_outline_follows_the_layers_system() {
     assert!(before.data() != redefined.data(), "some 5 mm further north");
     // The same places in rows of their own, read for the first time.
     let area = map.layers.iter_mut().find(|l| l.name == "Area").unwrap();
-    let own = area.dataset.features.row(0).and_then(|r| r.geometry().cloned());
+    let own = area.dataset.features.row(0).and_then(|r| r.geometry().map(Cow::into_owned));
     area.dataset.features.set_geometry(0, own, &mut rustgis_data::ZmDrops::default()).expect("a row");
     area.touch_geometry();
     assert!(redefined.data() == drawn(&map).data(), "cut to where they are now");

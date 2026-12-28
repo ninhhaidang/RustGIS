@@ -77,7 +77,7 @@ fn nearest_of_every_shape(s: &mut Session, m: Coord, skip: Option<(u32, usize)>)
     for l in &mut s.map_mut().layers {
         let id = l.id;
         for (_, g) in l.projected().iter().enumerate().filter(|(row, _)| skip != Some((id, *row))) {
-            let (points, paths): (&[Coord], Vec<&Vec<Coord>>) = match g {
+            let (points, paths): (&[Coord], Vec<&Vec<Coord>>) = match g.as_deref() {
                 Some(Geometry::Point(p)) => (std::slice::from_ref(p), vec![]),
                 Some(Geometry::MultiPoint(p)) => (p, vec![]),
                 Some(Geometry::Line(parts)) => (&[], parts.iter().collect()),
@@ -86,7 +86,7 @@ fn nearest_of_every_shape(s: &mut Session, m: Coord, skip: Option<(u32, usize)>)
             };
             points.iter().for_each(|p| consider(*p, "vertex"));
             for path in paths {
-                if matches!(g, Some(Geometry::Line(_))) {
+                if matches!(g.as_deref(), Some(Geometry::Line(_))) {
                     [path.first(), path.last()].into_iter().flatten().for_each(|p| consider(*p, "end"));
                 }
                 path.iter().for_each(|p| consider(*p, "vertex"));

@@ -11174,7 +11174,7 @@ mod tests {
         assert!(note.contains("first 3 features"), "{note:?}");
         // The heights are kept across the pages joined.
         assert!(report.messages.is_empty(), "{:?}", report.messages);
-        assert!(ds.features.rows().all(|r| r.zm().and_then(crate::Zm::z).is_some_and(|z| z.len() == 1)));
+        assert!(ds.features.rows().all(|r| r.zm().as_deref().and_then(crate::Zm::z).is_some_and(|z| z.len() == 1)));
 
         let fresh = || Pages {
             url: query.into(),

@@ -3602,7 +3602,7 @@ fn tool_layer_crs_gives_features_in_the_system_asked_for() {
     let got = utm(&request_text(&layer, &inputs, &params).unwrap());
     assert_eq!(got["crs"], json!({"type": "name", "properties": {"name": "EPSG:32637"}}));
     // The layer's own coordinates, as held, with no conversion there and back.
-    let own = inputs.own.features.geometry(0).unwrap().clone();
+    let own = inputs.own.features.geometry(0).unwrap().into_owned();
     let rustgis_data::Geometry::Point(p) = own else { panic!("{own:?}") };
     assert_eq!(got["features"][0]["geometry"]["coordinates"], json!([p.x, p.y]));
     assert!((p.x - 500_000.0).abs() < 1e-3, "{p:?}");

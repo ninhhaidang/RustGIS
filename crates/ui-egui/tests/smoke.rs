@@ -6640,7 +6640,7 @@ fn selected_rectangle(h: &mut egui_kittest::Harness<'_, RustGisApp>, select: boo
 /// The west edge of the rectangle graphic, in the layer's own coordinates.
 fn rectangle_west(h: &egui_kittest::Harness<'_, RustGisApp>, (layer, row): (u32, usize)) -> f64 {
     use rustgis_ui_egui::rustgis_engine::data::Geometry;
-    match h.state().session.map().layer(layer).unwrap().dataset.features.geometry(row) {
+    match h.state().session.map().layer(layer).unwrap().dataset.features.geometry(row).as_deref() {
         Some(Geometry::Polygon(p)) => p.iter().flatten().flatten().map(|c| c.x).fold(f64::MAX, f64::min),
         other => panic!("{other:?}"),
     }
@@ -7187,7 +7187,7 @@ fn a_selected_point_is_grabbed_within_ten_pixels_and_not_beyond() {
 /// The longitude of the point graphic.
 fn point_x(h: &egui_kittest::Harness<'_, RustGisApp>, (layer, row): (u32, usize)) -> f64 {
     use rustgis_ui_egui::rustgis_engine::data::Geometry;
-    match h.state().session.map().layer(layer).unwrap().dataset.features.geometry(row) {
+    match h.state().session.map().layer(layer).unwrap().dataset.features.geometry(row).as_deref() {
         Some(Geometry::Point(c)) => c.x,
         other => panic!("{other:?}"),
     }
@@ -7206,6 +7206,7 @@ fn a_selected_line_is_grabbed_on_itself_and_not_between_its_arms() {
         .dataset
         .features
         .geometry(row)
+        .as_deref()
     {
         Some(Geometry::Line(p)) => p[0][0].x,
         other => panic!("{other:?}"),

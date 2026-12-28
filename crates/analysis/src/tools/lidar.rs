@@ -116,7 +116,10 @@ pub(super) fn grid(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let rows = || selected_rows(sel, ds.features.len());
     let count = if sel.is_empty() { ds.features.len() } else { sel.len() };
     let point = |i: usize| -> Result<Coord, String> {
-        let Some(Geometry::Point(c)) = ds.features.geometry(i) else {
+        let Some(shape) = ds.features.geometry(i) else {
+            return Err(format!("Expected a single point at row {}", i + 1));
+        };
+        let Geometry::Point(c) = &*shape else {
             return Err(format!("Expected a single point at row {}", i + 1));
         };
         project.point(*c).filter(|q| q.x.is_finite() && q.y.is_finite()).ok_or_else(|| format!("Cannot project point at row {}", i + 1))

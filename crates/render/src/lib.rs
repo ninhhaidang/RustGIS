@@ -361,7 +361,7 @@ pub mod sample_data {
         if built_in.is_empty() || sorted(names(&ds)) != sorted(built_in.clone()) {
             return Err("its fields aren't the built-in countries'".into());
         }
-        if !ds.features.rows().all(|f| matches!(f.geometry(), Some(Geometry::Polygon(_)))) {
+        if !ds.features.rows().all(|f| matches!(f.geometry().as_deref(), Some(Geometry::Polygon(_)))) {
             return Err("not every country is a polygon".into());
         }
         Ok(ds)
@@ -422,6 +422,7 @@ pub mod sample_data {
     }
 }
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub use block::{FlatWalls, flat_walls};
@@ -4797,7 +4798,7 @@ fn extruded_shapes_with(map: &mut Map, view: &View, standing: &Standing, env: &E
         let extents = layer.projected_extents();
         let columns = x.columns(&layer.dataset);
         for (row, g) in layer.thinned_cache(tol).iter().enumerate() {
-            let Some(Geometry::Polygon(polys)) = g else { continue };
+            let Some(Geometry::Polygon(polys)) = g.as_deref() else { continue };
             if rows.get(row) != Some(&true) {
                 continue;
             }
@@ -5070,9 +5071,13 @@ fn upright_obstacles(map: &Map, view: &View, markers: &[UprightMarker], held: us
     out
 }
 
+/// A feature waiting to be drawn in symbol levels: its geometry, its marker's turn, its row, and
+/// whether one of its levels left marks out.
+type LevelEntry<'g> = (Cow<'g, Geometry>, f32, usize, bool);
+
 /// What a feature waiting to be drawn in symbol levels holds at most: its entry, and a turn for
 /// each of up to [`rustgis_map::symbology::MAX_STROKES`] levels, twice over for the lists' growth.
-const LEVEL_FEATURE_BYTES: u64 = 2 * (24 + 16 * rustgis_map::symbology::MAX_STROKES as u64);
+const LEVEL_FEATURE_BYTES: u64 = 2 * (std::mem::size_of::<LevelEntry<'static>>() as u64 + 16 * rustgis_map::symbology::MAX_STROKES as u64);
 
 /// A polygon's levels as it waits to be drawn in them: each of its stacked fills' (level 0 for
 /// its single fill, with none) and its outline's, the layer's outline level or else its top
@@ -5164,7 +5169,7 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
             if rows.get(row) != Some(&true) {
                 continue;
             }
-            let pts: &[Coord] = match g {
+            let pts: &[Coord] = match g.as_deref() {
                 Some(Geometry::Point(c)) => std::slice::from_ref(c),
                 Some(Geometry::MultiPoint(v)) => v,
                 _ => continue,
@@ -5529,7 +5534,7 @@ fn standing(
             if i % cancel::EVERY == 0 && cancel::requested() {
                 return None;
             }
-            at.push(g.and_then(footprint_middle).map_or(u8::MAX, band_of));
+            at.push(g.as_deref().and_then(footprint_middle).map_or(u8::MAX, band_of));
         }
         shown.resize(n, false);
         reads.push((*id, at, shown));
@@ -5573,7 +5578,7 @@ fn standing(
                 if *a != bi {
                     continue;
                 }
-                let Some(p) = g.and_then(footprint_middle) else { continue };
+                let Some(p) = g.as_deref().and_then(footprint_middle) else { continue };
                 let (sx, sy) = v.camera.to_screen(p, v.width, v.height);
                 let (px, py) = (sx * f64::from(w) / v.width.max(1e-9), sy * f64::from(h) / v.height.max(1e-9));
                 if !(px.is_finite() && py.is_finite()) {
@@ -7953,9 +7958,9 @@ fn draw_frame_attempt(
                 // Projected and thinned at once from longitude/latitude rows; from any other
                 // system, the projected geometry is thinned.
                 if matches!(flat, rustgis_map::projection::Flat::Mercator) && ds_ptr.coord_crs() == rustgis_data::raster::Crs::LonLat {
-                    ds_ptr.features.rows().map(|f| f.geometry().map(|g| rustgis_map::lod::project_thinned(g, &flat, tolerance))).collect()
+                    ds_ptr.features.rows().map(|f| f.geometry().map(|g| rustgis_map::lod::project_thinned(&g, &flat, tolerance))).collect()
                 } else {
-                    geoms.iter().map(|g| g.map(|g| rustgis_map::lod::thin(g, tolerance))).collect()
+                    geoms.iter().map(|g| g.map(|g| rustgis_map::lod::thin(&g, tolerance))).collect()
                 }
             } else {
                 Vec::new()
@@ -8056,11 +8061,16 @@ fn draw_frame_attempt(
                     // Merged from the projected shapes at full detail (`geoms`), then thinned for the
                     // level drawn when the drawing is thinned: thinned each on its own, neighbours
                     // would no longer share their edges.
-                    let at =
-                        |g: rustgis_map::Shapes<'_>| g.iter().flatten().next().map_or(0, |g| std::ptr::from_ref::<Geometry>(g) as usize);
-                    let level = (at(unmerged) != at(geoms)).then(|| rustgis_map::lod::level(thin_tol)).flatten();
-                    let made =
-                        layer.merged_shapes(&kept, |r| geoms.get(r), (at(geoms), geoms.len()), key.to_string(), level, &class_env, &styler);
+                    let level = (!unmerged.same(geoms)).then(|| rustgis_map::lod::level(thin_tol)).flatten();
+                    let made = layer.merged_shapes(
+                        &kept,
+                        |r| geoms.get(r),
+                        (geoms.key(), geoms.len()),
+                        key.to_string(),
+                        level,
+                        &class_env,
+                        &styler,
+                    );
                     if made.is_none() {
                         approximations::merged_past_memory(&layer.name);
                     }
@@ -8072,10 +8082,14 @@ fn draw_frame_attempt(
                 // layer apart, unsaid, once there is room.
                 shadow_left_out = true;
             }
+            // The layer's points beside the merged polygons, borrowed where they are kept.
+            let merged_points: Vec<Option<Cow<'_, Geometry>>> = match &merged {
+                Some(_) => unmerged.iter().map(|g| g.filter(|g| matches!(**g, Geometry::Point(_) | Geometry::MultiPoint(_)))).collect(),
+                None => Vec::new(),
+            };
             let (merged_drawn, merged_extents): (Vec<Option<&Geometry>>, Vec<Extent>) = match &merged {
                 Some(shapes) => {
-                    let point = |g: &&Geometry| matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_));
-                    let mut d: Vec<Option<&Geometry>> = unmerged.iter().map(|g| g.filter(point)).collect();
+                    let mut d: Vec<Option<&Geometry>> = merged_points.iter().map(Option::as_deref).collect();
                     let mut e: Vec<Extent> = (0..unmerged.len())
                         .map(|r| extents.get(r).copied().unwrap_or_else(|| d[r].map_or(Extent::EMPTY, Geometry::extent)))
                         .collect();
@@ -8133,16 +8147,18 @@ fn draw_frame_attempt(
                 .flatten();
             // A row of another kind (a point or line in a layer of polygons) draws as it is, after
             // the fills: drawn in `in_order` after the hosts.
+            // Those rows, borrowed where they are kept.
+            let inverted_others: Vec<Option<Cow<'_, Geometry>>> = match &inverted {
+                Some(_) => drawn.iter().map(|g| g.filter(|g| !matches!(**g, Geometry::Polygon(_)))).collect(),
+                None => Vec::new(),
+            };
             let (inverted_drawn, inverted_extents, others): (Vec<Option<&Geometry>>, Vec<Extent>, Vec<usize>) = match &inverted {
                 Some(inv) => {
-                    let polygon = |g: &Option<&Geometry>| matches!(g, Some(Geometry::Polygon(_)));
-                    let others: Vec<usize> = (0..drawn.len()).filter(|&r| drawn.get(r).is_some() && !polygon(&drawn.get(r))).collect();
-                    let mut d = vec![None; drawn.len()];
+                    let others: Vec<usize> = inverted_others.iter().enumerate().filter_map(|(r, g)| g.as_ref().map(|_| r)).collect();
+                    let mut d: Vec<Option<&Geometry>> = inverted_others.iter().map(Option::as_deref).collect();
                     let mut e = vec![Extent::EMPTY; drawn.len()];
                     for &r in &others {
-                        let g = drawn.get(r);
-                        d[r] = g;
-                        e[r] = drawn_extents.get(r).copied().unwrap_or_else(|| g.map_or(Extent::EMPTY, Geometry::extent));
+                        e[r] = drawn_extents.get(r).copied().unwrap_or_else(|| d[r].map_or(Extent::EMPTY, Geometry::extent));
                     }
                     for (shape, &host) in inv.shapes.iter().zip(&inv.hosts) {
                         if let (Some(g), Some(x)) = (d.get_mut(host), e.get_mut(host)) {
@@ -8320,8 +8336,8 @@ fn draw_frame_attempt(
                     return None;
                 }
                 let anchor = match layer_anchors.as_ref() {
-                    Some(anchors) => anchors.get_or_compute(row, g)?,
-                    None => diagrams::anchor(g)?,
+                    Some(anchors) => anchors.get_or_compute(row, &g)?,
+                    None => diagrams::anchor(&g)?,
                 };
                 let (x, y) = ctx.px(anchor);
                 let total = d.values_into(ds_ptr, row, fields, values)?;
@@ -8378,7 +8394,9 @@ fn draw_frame_attempt(
                     // Stood up in perspective over the tilted view (`render_tilted`); its labels still
                     // come from here.
                     drawn_here = false;
-                } else if upright_layer && drawn.iter().all(|g| matches!(g, None | Some(Geometry::Point(_) | Geometry::MultiPoint(_)))) {
+                } else if upright_layer
+                    && drawn.iter().all(|g| matches!(g.as_deref(), None | Some(Geometry::Point(_) | Geometry::MultiPoint(_))))
+                {
                     // Stood up facing the viewer over the tilted view (`upright_markers`); its labels
                     // still come from here. Non-point features in a mixed Point layer fall through so
                     // they still draw on the ground.
@@ -8428,8 +8446,8 @@ fn draw_frame_attempt(
                     let has_fills = layer.has_fills();
                     // Each with its marker's turn (a point's), its row, and whether it left marks out
                     // at any of its levels: its style is looked up again as each of its levels goes
-                    // down, so a feature waiting holds 24 bytes, not its symbol and marks.
-                    let mut stacked: Vec<(&Geometry, f32, usize, bool)> = Vec::new();
+                    // down, so a feature waiting holds its entry (`LevelEntry`), not its symbol and marks.
+                    let mut stacked: Vec<LevelEntry<'_>> = Vec::new();
                     // A turn per waiting feature and level it has strokes at (one however many of its
                     // strokes share it; a point with no marks has its marker at level 0), taken as it
                     // is styled for the wait.
@@ -8440,7 +8458,7 @@ fn draw_frame_attempt(
                     // Vertices drawn since the stop was last looked at (see `cancel`).
                     let mut since_look = 0usize;
                     // A layer filled outside its polygons draws its classes in their order.
-                    let in_order: Box<dyn Iterator<Item = (usize, Option<&Geometry>)>> = match &inverted {
+                    let in_order: Box<dyn Iterator<Item = (usize, Option<Cow<'_, Geometry>>)>> = match &inverted {
                         Some(inv) => Box::new(inv.hosts.iter().chain(&others).filter(|&&r| r < drawn.len()).map(|&r| (r, drawn.get(r)))),
                         None => Box::new(drawn.iter().enumerate()),
                     };
@@ -8454,7 +8472,8 @@ fn draw_frame_attempt(
                         }
                         #[cfg(test)]
                         cancel::DRAWN.set(cancel::DRAWN.get() + 1);
-                        let Some(g) = g else { continue };
+                        let Some(shape) = g else { continue };
+                        let g: &Geometry = &shape;
                         if upright_layer && matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) {
                             continue;
                         }
@@ -8584,12 +8603,12 @@ fn draw_frame_attempt(
                             turns.extend(its.iter().map(|l| (*l, f)));
                         }
                         match g {
-                            Geometry::Point(_) | Geometry::MultiPoint(_) if waits && room => stacked.push((g, turn, row, false)),
+                            Geometry::Point(_) | Geometry::MultiPoint(_) if waits && room => stacked.push((shape, turn, row, false)),
                             Geometry::Point(c) if !point_marks::plain(&marks, turn) => ctx.marks(dest, *c, &sym, &marks, turn, None),
                             Geometry::MultiPoint(v) if !point_marks::plain(&marks, turn) => {
                                 v.iter().for_each(|c| ctx.marks(dest, *c, &sym, &marks, turn, None))
                             }
-                            Geometry::Line(_) | Geometry::Polygon(_) if waits && room => stacked.push((g, 0.0, row, false)),
+                            Geometry::Line(_) | Geometry::Polygon(_) if waits && room => stacked.push((shape, 0.0, row, false)),
                             Geometry::Line(parts) if !strokes.is_empty() => {
                                 if stroke_paths.draw(ctx, dest, parts, &sym, strokes) && marks_show(row) {
                                     approximations::marks_capped();
@@ -8634,6 +8653,7 @@ fn draw_frame_attempt(
                             since_look = 0;
                         }
                         let Some((g, turn, row, capped)) = stacked.get_mut(f) else { continue };
+                        let g: &Geometry = g;
                         since_look += rustgis_map::lod::vertices(g);
                         let e = drawn_extents.get(*row).copied().unwrap_or_else(|| g.extent());
                         let splat =
@@ -8826,6 +8846,7 @@ fn draw_frame_attempt(
                 if let Some(g) = geoms.get(*row)
                     && rows.get(*row) == Some(&true)
                 {
+                    let g: &Geometry = &g;
                     if upright.contains(&layer.id) && matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) {
                         continue;
                     }
@@ -8949,6 +8970,7 @@ fn draw_frame_attempt(
                         break;
                     }
                     let Some(g) = g else { continue };
+                    let g: &Geometry = &g;
                     if upright_layer && matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_)) {
                         continue;
                     }
@@ -8978,6 +9000,7 @@ fn draw_frame_attempt(
                         // (An extrusion is drawn from the whole copy.)
                         let raised = roofs.as_ref().filter(|_| matches!(g, Geometry::Polygon(_)));
                         let Some(shape) = (if raised.is_some() { geoms.get(row) } else { unmerged.get(row) }) else { continue };
+                        let shape: &Geometry = &shape;
                         // Its stretches near the view, as far as its stroke reaches. Once the frame is
                         // full, it is only checked for a stretch near the view, to count it.
                         let (sym, strokes, fills) = if has_fills && matches!(shape, Geometry::Polygon(_)) {
@@ -9381,6 +9404,7 @@ fn draw_frame_attempt(
                         return Ok(());
                     }
                     let Some(g) = g else { continue };
+                    let g: &Geometry = &g;
                     if rows.get(row) != Some(&true) && displaced_rows.binary_search(&row).is_err() {
                         continue;
                     }
@@ -9410,7 +9434,7 @@ fn draw_frame_attempt(
                             Some(raw) => {
                                 // A large layer's projection looks for a stop every few thousand features
                                 // or vertices, as the drawing does.
-                                since_look += rustgis_map::lod::vertices(raw);
+                                since_look += rustgis_map::lod::vertices(&raw);
                                 if since_look >= cancel::EVERY_VERTICES || (row % cancel::EVERY == 0 && row > 0) {
                                     since_look = 0;
                                     if cancel::requested() {
@@ -9428,7 +9452,7 @@ fn draw_frame_attempt(
                                         }
                                     });
                                 }
-                                exact = flat.project(raw);
+                                exact = flat.project(&raw);
                                 // (Kept only when a later frame may read it.)
                                 let point = exact.label_point();
                                 if let Some(kept) = (!shape_needed && matches!(exact, Geometry::Polygon(_)))
@@ -10031,7 +10055,8 @@ fn draw_frame_attempt(
                             // The box round it is the whole one's, which the search inside thins first.
                             let rings: [std::cell::OnceCell<_>; 2] = Default::default();
                             // (As it is drawn, also while a selection has the exact shapes at hand.)
-                            let shape = if shape_needed { g } else { unmerged.get(row).unwrap_or(drawn) };
+                            let kept = (!shape_needed).then(|| unmerged.get(row)).flatten();
+                            let shape = kept.as_deref().unwrap_or(if shape_needed { g } else { drawn });
                             let ringed = |clip: bool| {
                                 rings[usize::from(clip)].get_or_init(|| area_labels::shown_rings(ctx, shape, shown, clip)).as_ref()
                             };
@@ -11347,12 +11372,12 @@ fn polygon_mask(
             if ctx.globe.is_some() {
                 // In longitude/latitude: its copy there when it is held in another system.
                 if ml.lonlat_in().is_empty() {
-                    ml.dataset.features.rows().filter_map(|f| f.geometry()).for_each(&mut add);
+                    ml.dataset.features.rows().filter_map(|f| f.geometry()).for_each(|g| add(&g));
                 } else {
                     ml.lonlat_cache().iter().flatten().for_each(&mut add);
                 }
             } else {
-                ml.projected_in(flat, key).iter().flatten().for_each(&mut add);
+                ml.projected_in(flat, key).iter().flatten().for_each(|g| add(&g));
             }
         }
         entry.insert(pb.finish());
@@ -12170,7 +12195,7 @@ fn guides_of(
             if !extents.get(row).is_some_and(|e| e.intersects(&ctx.cull)) {
                 continue;
             }
-            let Some(Geometry::Line(parts)) = g else { continue };
+            let Some(Geometry::Line(parts)) = g.as_deref() else { continue };
             let pieces = parts
                 .iter()
                 .flat_map(|part| {
@@ -12191,7 +12216,7 @@ fn guides_of(
             continue;
         }
         let Some(g) = r.geometry() else { continue };
-        let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, g) else { continue };
+        let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, &g) else { continue };
         let Geometry::Line(parts) = &*g else { continue };
         add(row, parts.iter().flat_map(|part| screen_pieces(ctx, flat, part)).collect());
     }
@@ -12296,7 +12321,7 @@ fn square_lines(
                 // counts ([`note_held_read`]); one the map doesn't show breaks the line here, as
                 // the map's own drawing leaves it out, uncounted there too.
                 let drawn =
-                    if drawing.is_identity() { std::borrow::Cow::Borrowed(g) } else { std::borrow::Cow::Owned(drawing.geometry(g).0) };
+                    if drawing.is_identity() { std::borrow::Cow::Borrowed(&*g) } else { std::borrow::Cow::Owned(drawing.geometry(&g).0) };
                 for part in outline_parts(&drawn) {
                     let points: Vec<Option<(f32, f32)>> =
                         part.iter().map(|m| m.is_finite().then(|| ctx.view.to_screen(*m)).map(|(x, y)| (x as f32, y as f32))).collect();
@@ -12311,7 +12336,8 @@ fn square_lines(
         // Else read in longitude/latitude; a feature that can't be given there squares nothing
         // (nor any, in a system that can't be converted), as the map draws none of it.
         let Ok(to) = layer.dataset.shown_conversion() else { continue };
-        for g in layer.dataset.features.rows().filter_map(|f| rustgis_data::Dataset::converted_to_lonlat(&to, f.geometry()?)) {
+        for row in layer.dataset.features.rows().filter_map(|f| f.geometry()) {
+            let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, &row) else { continue };
             let (parts, rings): (Vec<&Vec<Coord>>, bool) = match &*g {
                 Geometry::Line(parts) => (parts.iter().collect(), false),
                 Geometry::Polygon(polys) => (polys.iter().flatten().collect(), true),
@@ -22706,7 +22732,7 @@ mod tests {
         let (mut none, _) = build(None, false);
         let (mut out, id) = build(Some(0.0), false);
         let (flat, key) = (out.flat(), out.projection.code());
-        let middle = out.layer_mut(id).and_then(|l| l.projected_in(&flat, &key).iter().next().flatten().and_then(footprint_middle));
+        let middle = out.layer_mut(id).and_then(|l| l.projected_in(&flat, &key).iter().next().flatten().and_then(|g| footprint_middle(&g)));
         let sy = view.camera.to_screen(middle.unwrap(), view.width, view.height).1;
         assert!((300.0..330.0).contains(&sy), "just below the view's edge: {sy}");
         assert!(bytes(&mut out) == bytes(&mut none), "the masked-out block stands up");
@@ -22758,7 +22784,8 @@ mod tests {
         }
         let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &mut None).unwrap().remove(&id).unwrap();
         // The middles on the map's projection, as `standing` reads them.
-        let middles: Vec<Coord> = m.layer(id).unwrap().projected_cache().iter().map(|g| g.and_then(footprint_middle).unwrap()).collect();
+        let middles: Vec<Coord> =
+            m.layer(id).unwrap().projected_cache().iter().map(|g| g.and_then(|g| footprint_middle(&g)).unwrap()).collect();
         assert_eq!(middles.len(), 900);
         let (w, h) = (flat.width() as i64, flat.height() as i64);
         let (mut checked, mut wrong) = (0, Vec::new());

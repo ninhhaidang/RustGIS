@@ -154,7 +154,7 @@ fn merged_heights_are_in_the_vertical_system_the_layers_agree_on() {
         let r = rustgis_analysis::run("merge", &layers, &json!({"inputs": ["A", "B"]})).unwrap();
         let said: Vec<_> = r.losses.iter().map(|l| l.code).collect();
         let Output::Layer(ds) = r.output else { panic!("expected a layer") };
-        assert!(ds.features.rows().all(|row| row.zm().and_then(Zm::z) == Some(&[5.0][..])));
+        assert!(ds.features.rows().all(|row| row.zm().as_deref().and_then(Zm::z) == Some(&[5.0][..])));
         (ds.crs_block, said)
     };
     let lost = vec![LossCode::DroppedVerticalCrs];

@@ -13,7 +13,7 @@ fn section() -> crate::Dataset {
 }
 
 fn line_of(ds: &crate::Dataset) -> Vec<rustgis_geom::Coord> {
-    match ds.features.geometry(0) {
+    match ds.features.geometry(0).as_deref() {
         Some(Geometry::Line(parts)) => parts.concat(),
         other => panic!("not a line: {other:?}"),
     }
@@ -162,9 +162,9 @@ fn engineering_shapes_measure_in_local_metres_away_from_the_origin() {
     let square = r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,5000000],[100,5000000],[100,5000100],[0,5000100],[0,5000000]]]}}]}"#;
     let (ds, _) = crate::io::read_geojson(square, "Square").unwrap();
     let g = ds.features.geometry(0).unwrap();
-    let area = ds.wgs84_measure(g, Measure::Area).unwrap().unwrap();
+    let area = ds.wgs84_measure(&g, Measure::Area).unwrap().unwrap();
     assert!((area - 10_000.0).abs() < 1e-6, "{area}");
-    let perimeter = ds.wgs84_measure(g, Measure::Perimeter).unwrap().unwrap();
+    let perimeter = ds.wgs84_measure(&g, Measure::Perimeter).unwrap().unwrap();
     assert!((perimeter - 400.0).abs() < 1e-9, "{perimeter}");
     // Drawing conversions stay reversible outside Web Mercator's ±85.05° latitude clamp.
     let t = Crs::Engineering.transformer().unwrap();

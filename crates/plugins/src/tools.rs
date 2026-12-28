@@ -886,7 +886,7 @@ mod tests {
                 let Output::Layers(layers) = result.output else { panic!("a layer") };
                 let [OutputLayer::Vector(out)] = layers.as_slice() else { panic!("one layer") };
                 assert_eq!(out.crs_block, ds.crs_block);
-                assert_eq!(out.features.zm(0).and_then(Zm::m), Some([first].as_slice()));
+                assert_eq!(out.features.zm(0).as_deref().and_then(Zm::m), Some([first].as_slice()));
             }
             let plain = layer_geojson(&wells, "input", "Wells", Default::default(), &mut Default::default()).unwrap();
             assert!(plain.get("verticalCrs").is_none() && plain["features"][0].get("measures").is_none());

@@ -1680,7 +1680,7 @@ fn styled_features(
             continue;
         }
         let Some(g) = ft.geometry() else { continue };
-        let Ok(g) = rustgis_data::Dataset::geometry_to_lonlat_by(&to, g) else {
+        let Ok(g) = rustgis_data::Dataset::geometry_to_lonlat_by(&to, &g) else {
             unplaced.add(&l.name, 1);
             continue;
         };
@@ -2316,7 +2316,7 @@ fn locator(
                 if i > row {
                     rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
                 }
-                let kept = ft.geometry().is_some_and(|g| match place(g) {
+                let kept = ft.geometry().is_some_and(|g| match place(&g) {
                     Place::At(_) => true,
                     // Counted as unplaced, as it is before the limit.
                     Place::Unconverted => {
@@ -2340,7 +2340,7 @@ fn locator(
             break;
         }
         let Some(g) = ft.geometry() else { continue };
-        let c = match place(g) {
+        let c = match place(&g) {
             Place::None => continue,
             Place::Unconverted => {
                 unplaced.add(&l.name, 1);
@@ -2539,7 +2539,7 @@ fn gltf(m: &Map, view: (f64, f64), out: Output<'_>) -> Result<SceneBytes, String
             }
             // Placed from longitude/latitude, whatever system the layer holds its coordinates in; a
             // feature with a place that can't be given there is left out, and said, as one too far.
-            let Some(lonlat) = to_lonlat.as_ref().and_then(|to| rustgis_data::Dataset::converted_to_lonlat(to, g)) else {
+            let Some(lonlat) = to_lonlat.as_ref().and_then(|to| rustgis_data::Dataset::converted_to_lonlat(to, &g)) else {
                 scene.unplaced += 1;
                 continue;
             };

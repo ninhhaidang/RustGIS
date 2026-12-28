@@ -2093,7 +2093,7 @@ fn reconcile_layer_source_ids(
             id
         };
         if let Some(old) = la.dataset.features.row(i).map(rustgis_data::RowRef::id) {
-            constructions.rekey((scope.0, scope.1, scope.2, old), fresh, la.dataset.features.geometry(i))?;
+            constructions.rekey((scope.0, scope.1, scope.2, old), fresh, la.dataset.features.geometry(i).as_deref())?;
             la.dataset.features.set_id(i, fresh);
             // Pop the newest matching insertion record so an earlier insert/delete of the
             // same key within the archive window stays untouched.
@@ -3658,7 +3658,7 @@ impl Session {
     fn selection_edited<'a>(map: &'a rustgis_map::Map, id: &'a str) -> impl Iterator<Item = &'a rustgis_map::Layer> {
         map.layers.iter().filter(move |l| {
             !l.is_raster()
-                && l.selection.iter().any(|r| match (id, l.dataset.features.geometry(*r)) {
+                && l.selection.iter().any(|r| match (id, l.dataset.features.geometry(*r).as_deref()) {
                     ("edit.rotate" | "edit.scale", g) => !matches!(g, None | Some(rustgis_data::Geometry::Point(_))),
                     ("edit.flip", g) => matches!(g, Some(rustgis_data::Geometry::Line(_))),
                     // A row without a geometry has nowhere to move from.

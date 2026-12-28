@@ -32,7 +32,7 @@ fn refuse_measures(ds: &Dataset, path: &Path) -> Result<()> {
     let (mut n, mut pace) = (0usize, crate::sync::Pace::default());
     for row in ds.features.rows() {
         pace.row(row)?;
-        n += usize::from(row.zm().is_some_and(|zm| crate::ZmHeld::Heights.leaves_out(zm)));
+        n += usize::from(row.zm().is_some_and(|zm| crate::ZmHeld::Heights.leaves_out(&zm)));
     }
     if n == 0 {
         return Ok(());
@@ -48,7 +48,7 @@ fn heights_in_part(ds: &Dataset) -> Result<usize> {
     let (mut n, mut pace) = (0usize, crate::sync::Pace::default());
     for row in ds.features.rows() {
         pace.row(row)?;
-        n += usize::from(row.zm().is_some_and(|zm| crate::ZmHeld::Heights.is_height_in_part(zm)));
+        n += usize::from(row.zm().is_some_and(|zm| crate::ZmHeld::Heights.is_height_in_part(&zm)));
     }
     Ok(n)
 }
@@ -509,7 +509,8 @@ impl SourceDoc {
                             let Some(g) = f.geometry() else { continue };
                             let e = g.extent();
                             if !e.is_empty() {
-                                let heights = f.zm().and_then(|zm| zm.z()).unwrap_or_default();
+                                let zm = f.zm();
+                                let heights = zm.as_deref().and_then(crate::Zm::z).unwrap_or_default();
                                 let z = heights
                                     .iter()
                                     .copied()
@@ -599,7 +600,7 @@ fn build_feature(
             return Err(format!("field name '{}' occurs more than once", field.name));
         }
     }
-    let mut feature = json!({"type": "Feature", "properties": properties, "geometry": f.geometry().map(|g| crate::io::geometry_to_geojson_with(g, f.zm()))});
+    let mut feature = json!({"type": "Feature", "properties": properties, "geometry": f.geometry().map(|g| crate::io::geometry_to_geojson_with(&g, f.zm().as_deref()))});
     if let Some(id) = template.and_then(|f| f.get("id")) {
         feature["id"] = id.clone();
     }
@@ -816,7 +817,7 @@ fn document(ds: &Dataset, original: &Json) -> Result<Json> {
                 return Err(fmt_err(format!("field name '{}' occurs more than once", field.name)));
             }
         }
-        let mut feature = json!({"type": "Feature", "properties": properties, "geometry": f.geometry().map(|g| crate::io::geometry_to_geojson_with(g, f.zm()))});
+        let mut feature = json!({"type": "Feature", "properties": properties, "geometry": f.geometry().map(|g| crate::io::geometry_to_geojson_with(&g, f.zm().as_deref()))});
         if let Some(id) = originals.get(i).and_then(|f| f.get("id")) {
             feature["id"] = id.clone();
         }
@@ -1448,7 +1449,7 @@ mod tests {
         use crate::{Shape, Zm, ZmDrops};
         let text = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"owner":"Smith"},"geometry":{"type":"Point","coordinates":[1,2,30]}},{"type":"Feature","properties":{"owner":"Jones"},"geometry":{"type":"LineString","coordinates":[[3,4,0],[5,6]]}}]}"#;
         let (_dir, path, mut ds, sync) = loaded(text);
-        let line = ds.features.geometry(1).unwrap().clone();
+        let line = ds.features.geometry(1).unwrap().into_owned();
         let zm = Zm::new(Some(vec![7.5, f64::NAN]), None).unwrap();
         ds.features.set_shape(1, Some(Shape::with_zm(line, zm).unwrap()), &mut ZmDrops::default());
         let notes = geojson(&ds, &path, &sync).unwrap().notes;
@@ -1468,7 +1469,7 @@ mod tests {
         use crate::{Shape, Zm, ZmDrops};
         for (m, refused) in [(4.0, true), (f64::NAN, false)] {
             let (_dir, path, mut ds, sync) = loaded(SOURCE);
-            let g = ds.features.geometry(0).unwrap().clone();
+            let g = ds.features.geometry(0).unwrap().into_owned();
             let n = g.coord_count();
             let zm = Zm::new(Some(vec![5.0; n]), Some(vec![m; n])).unwrap();
             ds.features.set_shape(0, Some(Shape::with_zm(g, zm).unwrap()), &mut ZmDrops::default());

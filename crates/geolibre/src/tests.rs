@@ -4269,7 +4269,7 @@ fn a_layer_held_in_a_projected_system_is_staged_from_where_it_is_held() {
         let text = String::from_utf8(bytes).unwrap();
         let (back, _) = rustgis_data::io::read_geojson(&text, "back").unwrap();
         (0..back.features.len())
-            .filter_map(|i| match back.features.geometry(i) {
+            .filter_map(|i| match back.features.geometry(i).as_deref() {
                 Some(Geometry::Point(c)) => Some(*c),
                 _ => None,
             })
@@ -4288,7 +4288,7 @@ fn a_layer_held_in_a_projected_system_is_staged_from_where_it_is_held() {
     assert_eq!(lost, 0);
     assert!(own.starts_with(br#"{"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::5070"}}"#));
     let kept: Vec<Coord> = (0..held.features.len())
-        .filter_map(|i| match held.features.geometry(i) {
+        .filter_map(|i| match held.features.geometry(i).as_deref() {
             Some(Geometry::Point(c)) => Some(*c),
             _ => None,
         })

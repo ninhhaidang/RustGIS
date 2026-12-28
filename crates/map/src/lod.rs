@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rustgis_data::{Coord, Geometry};
+use std::borrow::Cow;
 
 /// The tolerance, in device pixels, a thinned copy keeps within.
 pub const THIN_PX: f64 = 1.0;
@@ -236,20 +237,20 @@ fn map_budgeted<T: Sync>(
     geometry: impl Fn(&T) -> Option<&Geometry> + Sync,
     build: impl Fn(&Geometry) -> Geometry + Sync,
 ) -> Option<Vec<Option<Geometry>>> {
-    map_budgeted_at(items.len(), budget, |i| geometry(&items[i]), build)
+    map_budgeted_at(items.len(), budget, |i| geometry(&items[i]).map(Cow::Borrowed), build)
 }
 
 /// [`map_budgeted`] of rows `0..len`, each row's geometry read by `geometry` where it is.
 fn map_budgeted_at<'g>(
     len: usize,
     budget: usize,
-    geometry: impl Fn(usize) -> Option<&'g Geometry> + Sync,
+    geometry: impl Fn(usize) -> Option<Cow<'g, Geometry>> + Sync,
     build: impl Fn(&Geometry) -> Geometry + Sync,
 ) -> Option<Vec<Option<Geometry>>> {
     let (total, biggest) =
-        (0..len).filter_map(&geometry).fold((0usize, 0usize), |(t, b), g| (t.saturating_add(vertices(g)), b.max(row_scratch(g))));
+        (0..len).filter_map(&geometry).fold((0usize, 0usize), |(t, b), g| (t.saturating_add(vertices(&g)), b.max(row_scratch(&g))));
     let threads = threads_for(total, biggest, rustgis_data::threads::for_items(len), rustgis_data::memory::thread_scratch());
-    map_budgeted_rows(len, budget, threads, |row| geometry(row).map(&build))
+    map_budgeted_rows(len, budget, threads, |row| geometry(row).map(|g| build(&g)))
 }
 
 /// The threads to do work of `total` vertices on (a level, or the map view's meshes), the biggest
@@ -573,12 +574,7 @@ pub fn thinnable(g: &Geometry) -> usize {
 
 /// The number of vertices in a geometry.
 pub fn vertices(g: &Geometry) -> usize {
-    match g {
-        Geometry::Point(_) => 1,
-        Geometry::MultiPoint(p) => p.len(),
-        Geometry::Line(parts) => parts.iter().map(Vec::len).sum(),
-        Geometry::Polygon(polys) => polys.iter().flatten().map(Vec::len).sum(),
-    }
+    g.coord_count()
 }
 
 #[cfg(test)]
@@ -785,7 +781,7 @@ mod tests {
             ds.push(Some(square.clone()), vec![]);
         }
         ds.push(None, vec![]);
-        let copies: Vec<_> = (0..ds.features.len()).map(|row| ds.features.geometry(row).cloned()).collect();
+        let copies: Vec<_> = (0..ds.features.len()).map(|row| ds.features.geometry(row).map(Cow::into_owned)).collect();
         let takes = cache_bytes(&thin_budgeted(crate::Shapes::Copies(&copies), 0.1, usize::MAX).unwrap());
         let rows = crate::Shapes::Rows(&ds.features);
         assert_eq!(thin_budgeted(rows, 0.1, takes).unwrap(), thin_budgeted(crate::Shapes::Copies(&copies), 0.1, takes).unwrap());

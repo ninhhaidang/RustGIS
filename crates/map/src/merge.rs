@@ -7,6 +7,7 @@
 //! merging, and zooming thins the merge kept ([`Kept::thinned`]) rather than merging again.
 //! Selection, identify, labels and editing keep the features themselves.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
@@ -238,7 +239,7 @@ thread_local! {
 /// ([`Kept`]).
 pub fn merge<'a>(
     rows: &[usize],
-    geometry: impl Fn(usize) -> Option<&'a Geometry> + Sync,
+    geometry: impl Fn(usize) -> Option<Cow<'a, Geometry>> + Sync,
     class: impl Fn(usize) -> Option<usize>,
     directed: bool,
 ) -> Option<Vec<Shape>> {
@@ -253,8 +254,10 @@ pub fn merge<'a>(
             list.push(row);
         }
     }
-    let class_vertices: Vec<usize> =
-        classes.iter().map(|rows| rows.iter().filter_map(|&r| geometry(r)).map(vertex_count).fold(0usize, usize::saturating_add)).collect();
+    let class_vertices: Vec<usize> = classes
+        .iter()
+        .map(|rows| rows.iter().filter_map(|&r| geometry(r)).map(|g| vertex_count(&g)).fold(0usize, usize::saturating_add))
+        .collect();
     let vertices = class_vertices.iter().copied().fold(0usize, usize::saturating_add);
     let limit =
         AT_MOST.with(std::cell::Cell::get).unwrap_or_else(|| rustgis_data::memory::planned(MIN_VERTICES, usize::MAX, BYTES_PER_VERTEX));
@@ -306,36 +309,37 @@ fn vertex_count(g: &Geometry) -> usize {
 /// can't draw, or a part with no area, as it is at its row (a part joining the union's shape where
 /// that is placed at its row); the polygons as they are when their union comes out empty. Its
 /// points aren't merged.
-fn merge_class<'a>(rows: &[usize], geometry: &impl Fn(usize) -> Option<&'a Geometry>, directed: bool) -> Vec<Shape> {
+fn merge_class<'a>(rows: &[usize], geometry: &impl Fn(usize) -> Option<Cow<'a, Geometry>>, directed: bool) -> Vec<Shape> {
     // A polygon the union would leave out is drawn as unmerged instead: one with a place that
     // isn't finite whole, and any part with no area (rings collapsed to a line, still outlined
     // unmerged) on its own, while the row's other parts merge.
     let flat_ring = |r: &Vec<Coord>| has_no_area(r);
     let finite = |p: &Vec<Vec<Vec<Coord>>>| p.iter().flatten().flatten().all(|c| c.x.is_finite() && c.y.is_finite());
     let mut shapes = Vec::new();
-    let mut whole: Vec<(usize, std::borrow::Cow<'a, Geometry>)> = Vec::new();
+    let mut whole: Vec<(usize, Cow<'a, Geometry>)> = Vec::new();
     let own = |r: usize, g: Geometry| Shape { row: r, extent: g.extent(), geometry: g };
     for &r in rows {
-        let Some(g @ Geometry::Polygon(p)) = geometry(r) else { continue };
+        let Some(g) = geometry(r) else { continue };
+        let Geometry::Polygon(p) = &*g else { continue };
         if !finite(p) {
-            shapes.push(own(r, g.clone()));
+            shapes.push(own(r, g.into_owned()));
             continue;
         }
         let (flat, area): (Vec<_>, Vec<_>) = p.iter().partition(|rings| rings.first().is_none_or(flat_ring));
         if flat.is_empty() {
-            whole.push((r, std::borrow::Cow::Borrowed(g)));
+            whole.push((r, g));
             continue;
         }
         shapes.push(own(r, Geometry::Polygon(flat.into_iter().cloned().collect())));
         if !area.is_empty() {
-            whole.push((r, std::borrow::Cow::Owned(Geometry::Polygon(area.into_iter().cloned().collect()))));
+            whole.push((r, Cow::Owned(Geometry::Polygon(area.into_iter().cloned().collect()))));
         }
     }
     // A line with a place that isn't finite (beyond a bounded projection's edge) is drawn as
     // unmerged too: its ends there would meet those of unrelated lines.
     let mut line_rows = Vec::new();
     for &r in rows {
-        match geometry(r) {
+        match geometry(r).as_deref() {
             Some(g @ Geometry::Line(p)) if !p.iter().flatten().all(|c| c.x.is_finite() && c.y.is_finite()) => {
                 shapes.push(own(r, g.clone()))
             }
@@ -349,7 +353,8 @@ fn merge_class<'a>(rows: &[usize], geometry: &impl Fn(usize) -> Option<&'a Geome
         // Nothing came of the union (all snapped away on its grid): each stays as it is.
         shapes.extend(whole.iter().map(|(r, g)| own(*r, g.clone().into_owned())));
     }
-    let merged = [(whole.first().map(|(r, _)| *r), union), (first_line, lines(line_rows.iter().filter_map(|&r| geometry(r)), directed))];
+    let line_geoms: Vec<Cow<'_, Geometry>> = line_rows.iter().filter_map(|&r| geometry(r)).collect();
+    let merged = [(whole.first().map(|(r, _)| *r), union), (first_line, lines(line_geoms.iter().map(|g| &**g), directed))];
     for (row, merged) in merged {
         if let (Some(row), Some(geometry)) = (row, merged) {
             let extent = geometry.extent();
@@ -566,7 +571,7 @@ mod tests {
     #[test]
     fn a_class_with_polygons_and_lines_merges_them_apart_and_its_points_not_at_all() {
         let g = [square(0.0, 0.0), line(&[(0.0, 5.0), (1.0, 5.0)]), Geometry::Point(Coord::new(9.0, 9.0)), square(1.0, 0.0)];
-        let shapes = merge(&[0, 1, 2, 3], |r| g.get(r), |_| None, false).unwrap();
+        let shapes = merge(&[0, 1, 2, 3], |r| g.get(r).map(Cow::Borrowed), |_| None, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [0, 1], "{shapes:?}");
         assert!(matches!(&shapes[0].geometry, Geometry::Polygon(p) if p.len() == 1));
         assert!(matches!(&shapes[1].geometry, Geometry::Line(p) if p.len() == 1));
@@ -576,7 +581,7 @@ mod tests {
     fn classes_merge_apart_in_the_order_of_their_first_rows() {
         let g = [square(0.0, 0.0), square(1.0, 0.0), square(0.0, 1.0), square(1.0, 1.0)];
         let class = |r: usize| Some(usize::from(r.is_multiple_of(2)));
-        let shapes = merge(&[3, 0, 1, 2], |r| g.get(r), class, false).unwrap();
+        let shapes = merge(&[3, 0, 1, 2], |r| g.get(r).map(Cow::Borrowed), class, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [3, 0]);
         assert!(shapes.iter().all(|s| matches!(&s.geometry, Geometry::Polygon(p) if p.len() == 1)));
     }
@@ -588,7 +593,7 @@ mod tests {
         let c = |a: f64, b: f64| Coord::new(a, b);
         let beyond = Geometry::Polygon(vec![vec![vec![c(5.0, 0.0), c(6.0, 0.0), c(f64::NAN, f64::NAN), c(5.0, 1.0), c(5.0, 0.0)]]]);
         let g = [beyond, square(0.0, 0.0), square(1.0, 0.0)];
-        let shapes = merge(&[0, 1, 2], |r| g.get(r), |_| None, false).unwrap();
+        let shapes = merge(&[0, 1, 2], |r| g.get(r).map(Cow::Borrowed), |_| None, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [0, 1], "{shapes:?}");
         assert!(matches!(&shapes[0].geometry, Geometry::Polygon(p) if p[0][0].len() == 5), "kept as it is");
         assert!(matches!(&shapes[1].geometry, Geometry::Polygon(p) if p.len() == 1), "the two squares as one");
@@ -608,11 +613,11 @@ mod tests {
         let g: Vec<Geometry> = (0..30_000).map(|i| square(f64::from(i % 300), f64::from(i / 300))).collect();
         let rows: Vec<usize> = (0..g.len()).collect();
         let class = |r: usize| Some(r % 7);
-        let shapes = merge(&rows, |r| g.get(r), class, false).unwrap();
+        let shapes = merge(&rows, |r| g.get(r).map(Cow::Borrowed), class, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>());
         for s in &shapes {
             let alone: Vec<usize> = rows.iter().copied().filter(|&r| r % 7 == s.row).collect();
-            let want = merge_class(&alone, &|r| g.get(r), false);
+            let want = merge_class(&alone, &|r| g.get(r).map(Cow::Borrowed), false);
             assert_eq!(format!("{:?}", want[0].geometry), format!("{:?}", s.geometry));
         }
     }
@@ -709,7 +714,7 @@ mod tests {
         let (shapes, values) = (Arc::new(()), Arc::new(rustgis_data::Table::default()));
         let renderer = Renderer::Single(crate::Symbol::default_for(rustgis_data::GeometryType::Polygon, 0));
         let mut kept = Kept::default();
-        kept.get_or_make(key(&shapes, &values), &renderer, || 0, || merge(&rows, |r| g.get(r), |_| None, false));
+        kept.get_or_make(key(&shapes, &values), &renderer, || 0, || merge(&rows, |r| g.get(r).map(Cow::Borrowed), |_| None, false));
         for level in [-4, -2, 0, 1] {
             let tol = crate::lod::tolerance(level);
             let thin = kept.thinned(level).expect("merged");
@@ -746,7 +751,7 @@ mod tests {
         let c = |a: f64, b: f64| Coord::new(a, b);
         let flat = Geometry::Polygon(vec![vec![vec![c(5.0, 0.0), c(6.0, 0.0), c(7.0, 0.0), c(5.0, 0.0)]]]);
         let g = [square(0.0, 0.0), flat, square(1.0, 0.0)];
-        let shapes = merge(&[0, 1, 2], |r| g.get(r), |_| None, false).unwrap();
+        let shapes = merge(&[0, 1, 2], |r| g.get(r).map(Cow::Borrowed), |_| None, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [0, 1], "{shapes:?}");
     }
 
@@ -758,11 +763,11 @@ mod tests {
         let g = [square(0.0, 0.0), Geometry::Polygon(both.clone())];
         // First among its class, its part with no area joins the union at its row: one shape a row.
         let first = [Geometry::Polygon(both.clone()), square(0.0, 0.0)];
-        let shapes = merge(&[0, 1], |r| first.get(r), |_| None, false).unwrap();
+        let shapes = merge(&[0, 1], |r| first.get(r).map(Cow::Borrowed), |_| None, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [0], "{shapes:?}");
         let Some(Geometry::Polygon(parts)) = shapes.first().map(|s| &s.geometry) else { panic!() };
         assert_eq!(parts.len(), 2, "the union and the flat part");
-        let shapes = merge(&[0, 1], |r| g.get(r), |_| None, false).unwrap();
+        let shapes = merge(&[0, 1], |r| g.get(r).map(Cow::Borrowed), |_| None, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [0, 1], "{shapes:?}");
         let Some(Geometry::Polygon(flat)) = shapes.get(1).map(|s| &s.geometry) else { panic!() };
         assert_eq!(flat.len(), 1, "only the flat part on its own");
@@ -785,9 +790,9 @@ mod tests {
             .collect();
         let rows: Vec<usize> = (0..g.len()).collect();
         AT_MOST.with(|a| a.set(Some(100)));
-        let refused = merge(&rows, |r| g.get(r), |_| None, false);
+        let refused = merge(&rows, |r| g.get(r).map(Cow::Borrowed), |_| None, false);
         AT_MOST.with(|a| a.set(Some(1000)));
-        let made = merge(&rows, |r| g.get(r), |_| None, false);
+        let made = merge(&rows, |r| g.get(r).map(Cow::Borrowed), |_| None, false);
         AT_MOST.with(|a| a.set(None));
         assert!(refused.is_none(), "60 vertices in, more out");
         let Some(Geometry::Polygon(p)) = made.as_ref().and_then(|s| s.first()).map(|s| &s.geometry) else { panic!("{made:?}") };
@@ -811,7 +816,7 @@ mod tests {
     #[test]
     fn a_line_with_a_place_the_map_cant_draw_stays_its_own() {
         let g = [line(&[(f64::NAN, f64::NAN), (0.0, 0.0)]), line(&[(0.0, 0.0), (1.0, 0.0)]), line(&[(1.0, 0.0), (f64::NAN, f64::NAN)])];
-        let shapes = merge(&[0, 1, 2], |r| g.get(r), |_| None, false).unwrap();
+        let shapes = merge(&[0, 1, 2], |r| g.get(r).map(Cow::Borrowed), |_| None, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [0, 1, 2], "{shapes:?}");
         assert_eq!(shapes[1].geometry, g[1], "the finite line alone, not joined through NaN ends");
     }
@@ -833,7 +838,7 @@ mod tests {
         };
         let renderer = Renderer::Single(crate::Symbol::default_for(rustgis_data::GeometryType::Polygon, 0));
         let mut kept = Kept::default();
-        kept.get_or_make(key, &renderer, || 0, || merge(&[0, 1], |r| g.get(r), |_| None, false));
+        kept.get_or_make(key, &renderer, || 0, || merge(&[0, 1], |r| g.get(r).map(Cow::Borrowed), |_| None, false));
         assert!(kept.thinned(0).is_some());
         ROOM_AT_MOST.with(|a| a.set(Some(1)));
         let none = kept.thinned(1);
@@ -851,7 +856,7 @@ mod tests {
         let flat = Geometry::Polygon(vec![vec![vec![p(0.0), p(0.37), p(8.3), p(0.0)]]]);
         let square = Geometry::Polygon(vec![vec![vec![c(10.0, 0.0), c(11.0, 0.0), c(11.0, 1.0), c(10.0, 1.0), c(10.0, 0.0)]]]);
         let g = [square, flat];
-        let shapes = merge(&[0, 1], |r| g.get(r), |_| None, false).unwrap();
+        let shapes = merge(&[0, 1], |r| g.get(r).map(Cow::Borrowed), |_| None, false).unwrap();
         assert_eq!(shapes.iter().map(|s| s.row).collect::<Vec<_>>(), [0, 1], "the flat ring on its own: {shapes:?}");
     }
 

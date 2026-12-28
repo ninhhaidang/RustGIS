@@ -669,7 +669,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         .map()
         .layer_by_name("Rivers")
         .and_then(|l| l.dataset.features.geometry(0))
-        .and_then(|g| match g {
+        .and_then(|g| match &*g {
             rustgis_data::Geometry::Line(parts) => parts.first().and_then(|pts| Some((*pts.first()?, *pts.last()?))),
             _ => None,
         })

@@ -2049,7 +2049,7 @@ fn placed_sites(
             let along_line = label.collide.callout.is_some()
                 && mine.is_some_and(|&(_, row)| {
                     l.labels.in_order().nth(k.2).is_some_and(|c| c.placement.along_line())
-                        && matches!(l.dataset.features.row(row).and_then(|f| f.geometry()), Some(Geometry::Line(_)))
+                        && matches!(l.dataset.features.row(row).and_then(|f| f.geometry()).as_deref(), Some(Geometry::Line(_)))
                 });
             let from = label.collide.callout.and(label.collide.callout_anchor).and_then(|[ax, ay]| {
                 let at = (f64::from(label.x + ax), f64::from(label.y + ay));
@@ -2371,8 +2371,8 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         // One with a place that can't be given in longitude/latitude, which the map doesn't
         // draw either, becomes no annotation, and is said.
         let g = if own {
-            std::borrow::Cow::Borrowed(g)
-        } else if let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, g) {
+            g
+        } else if let Some(g) = rustgis_data::Dataset::converted_row_to_lonlat(&to, g) {
             g
         } else {
             // Counted only when it has a label to convert: a visible class giving it text.
@@ -2383,7 +2383,7 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         for (i, class) in matcher.classes_of(&l.dataset, row).filter(|(_, c)| c.visible) {
             let Some((text, was_cut)) = text_of(i, row) else { continue };
             cut += usize::from(was_cut);
-            let along_line = along(class, ft.geometry());
+            let along_line = along(class, ft.geometry().as_deref());
             let site = sites.get(&(ft.id(), i)).filter(|_| !along_line);
             // Drawn on more lines to fit (#3779, #4528), it keeps those breaks; a wrapped one is the
             // class's to wrap.

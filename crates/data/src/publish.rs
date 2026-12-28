@@ -712,7 +712,7 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
     let mut at: std::collections::HashMap<u64, RowBucket> = std::collections::HashMap::with_capacity(read.len());
     for (i, f) in read.iter().enumerate() {
         crate::progress::check()?;
-        let hash = number_geometry_key(f.geometry());
+        let hash = number_geometry_key(f.geometry().as_deref());
         match at.entry(hash) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(RowBucket::One { first: i, ambiguous: false });
@@ -742,7 +742,7 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
     for f in ds.features.rows() {
         // A shape taken as the file holds it is quick, but a layer of many is not.
         crate::progress::check()?;
-        let hash = number_geometry_key(f.geometry());
+        let hash = number_geometry_key(f.geometry().as_deref());
         let matched = at.get(&hash).and_then(|bucket| match bucket {
             RowBucket::One { first, ambiguous } => {
                 read.get(*first).is_some_and(|r| r.geometry() == f.geometry()).then_some((*first, *ambiguous))
@@ -762,11 +762,11 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
                 // are above one.
                 if let Some(g) = f.geometry() {
                     let refused = |e| DataError::Format(format!("feature {}: {e}", f.id()));
-                    if let Some(zm) = heights.of(g, f.zm()).map_err(refused)? {
+                    if let Some(zm) = heights.of(&g, f.zm().as_deref()).map_err(refused)? {
                         row.zm = Some(Box::new(zm));
                     }
                 }
-                row.geometry = h.geometry().cloned();
+                row.geometry = h.geometry().map(std::borrow::Cow::into_owned);
             }
             // Looks at Cancel without counting: the write that follows counts the features.
             None => crate::io::project_each(std::slice::from_mut(&mut row), &t, false)?,
@@ -837,7 +837,7 @@ impl<'d> SourceShapes<'d> {
             by_shape.reserve(source.features.len());
             for (i, row) in source.features.rows().enumerate() {
                 crate::progress::check()?;
-                by_shape.entry(number_geometry_key(row.geometry())).and_modify(|entry| *entry = None).or_insert(Some(i));
+                by_shape.entry(number_geometry_key(row.geometry().as_deref())).and_modify(|entry| *entry = None).or_insert(Some(i));
             }
         }
         Ok(SourceShapes { source, by_shape })
@@ -877,7 +877,7 @@ fn retain_source_numbers(
     for (row_index, row) in written.features.rows().enumerate() {
         crate::progress::check()?;
         // A shape several records hold (stacked parcels) is matched to the record at the same place.
-        let index = match by_shape.get(&number_geometry_key(row.geometry())) {
+        let index = match by_shape.get(&number_geometry_key(row.geometry().as_deref())) {
             Some(Some(index)) => *index,
             Some(None) => row_index,
             None => continue,
@@ -1151,7 +1151,7 @@ fn no_values(was: &str) -> &'static str {
 fn kinds_refusal(kinds: &[&str], as_read: &Dataset) -> Result<Option<String>> {
     let gt = as_read.geometry_type;
     let written = written_kind(as_read)?;
-    let count = as_read.features.rows().filter(|f| crate::io::shapefile_keeps(f.geometry(), gt)).count();
+    let count = as_read.features.rows().filter(|f| crate::io::shapefile_keeps(f.geometry().as_deref(), gt)).count();
     if count == 0 {
         return Ok(None);
     }
@@ -1167,7 +1167,7 @@ fn kinds_refusal(kinds: &[&str], as_read: &Dataset) -> Result<Option<String>> {
 /// The refusal of a layer with features a Shapefile of its kind can't hold (none, or one of
 /// another kind), `None` when it has none or has nothing a Shapefile holds, which writing it says.
 fn left_out_refusal(ds: &Dataset) -> Option<String> {
-    let left_out = ds.features.rows().filter(|f| !crate::io::shapefile_keeps(f.geometry(), ds.geometry_type)).count();
+    let left_out = ds.features.rows().filter(|f| !crate::io::shapefile_keeps(f.geometry().as_deref(), ds.geometry_type)).count();
     (left_out > 0 && left_out < ds.features.len()).then(|| left_out_text(left_out))
 }
 
@@ -1445,7 +1445,8 @@ fn same_value(ty: FieldType, a: ValueRef<'_>, b: ValueRef<'_>) -> bool {
 /// and turned to run the same way whichever way it was drawn (a Shapefile orders a ring's
 /// vertices by whether it is a hole). Each vertex with its height and measure.
 fn geometry_parts(row: crate::RowRef<'_>) -> Vec<Vec<Vertex>> {
-    let (z, m) = row.zm().map_or((None, None), |zm| (zm.z(), zm.m()));
+    let zm = row.zm();
+    let (z, m) = zm.as_deref().map_or((None, None), |zm| (zm.z(), zm.m()));
     let mut at = 0usize;
     let mut vertex = |c: &crate::Coord| {
         let of = |values: Option<&[f64]>| values.and_then(|v| v.get(at)).copied().unwrap_or(f64::NAN);
@@ -1454,7 +1455,7 @@ fn geometry_parts(row: crate::RowRef<'_>) -> Vec<Vec<Vertex>> {
         v
     };
     let mut xy = |cs: &[crate::Coord]| cs.iter().map(&mut vertex).collect::<Vec<_>>();
-    match row.geometry() {
+    match row.geometry().as_deref() {
         None => Vec::new(),
         Some(Geometry::Point(c)) => vec![xy(std::slice::from_ref(c))],
         Some(Geometry::MultiPoint(cs)) => cs.iter().map(|c| xy(std::slice::from_ref(c))).collect(),
@@ -1528,7 +1529,7 @@ fn same_rows(ds: &Dataset, back: &Dataset, tolerance: f64) -> Option<String> {
             Some(Geometry::Polygon(polys)) => Some(polys.iter().map(Vec::len).collect::<Vec<_>>()),
             _ => None,
         };
-        if grouping(f.geometry()) != grouping(g.geometry()) || !same_coords(&p, &q, tolerance) {
+        if grouping(f.geometry().as_deref()) != grouping(g.geometry().as_deref()) || !same_coords(&p, &q, tolerance) {
             shapes += 1;
             first_shape.get_or_insert(k);
         }
@@ -2945,7 +2946,7 @@ mod tests {
         std::fs::write(&shx, [&bytes[..100], &entries.concat()].concat()).unwrap();
         let before = ["shp", "shx", "dbf"].map(|e| std::fs::read(path.with_extension(e)).unwrap());
         let (mut ds, sync) = read(&path);
-        let shapes = |ds: &Dataset| ds.features.rows().map(|f| f.geometry().cloned()).collect::<Vec<_>>();
+        let shapes = |ds: &Dataset| ds.features.rows().map(|f| f.geometry().map(std::borrow::Cow::into_owned)).collect::<Vec<_>>();
         assert_eq!(shapes(&ds).first(), shapes(&parcels()).get(1), "read as the .shx lists them");
         edited(&mut ds);
         let e = shapefile(&ds, &path, &sync).err().expect("refused").to_string();

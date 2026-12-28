@@ -373,7 +373,7 @@ pub(crate) fn stamp(findings: &mut GeometryFindings, layer: Option<&Layer>, conv
         for flagged in &mut findings.flagged {
             let held = usize::try_from(flagged.row).ok().and_then(|row| features.row(row)).filter(|f| f.id() == flagged.id);
             if let Some(feature) = held {
-                flagged.fingerprint = Fingerprint::of_geometry(feature.geometry());
+                flagged.fingerprint = Fingerprint::of_geometry(feature.geometry().as_deref());
             }
         }
     }
@@ -679,12 +679,12 @@ impl<'a> GeometryAttention<'a> {
             .into_iter()
             .map(|(flagged, row, now)| {
                 let geometry = row.and_then(|row| self.layer.dataset.features.geometry(row));
-                let cost = geometry.map_or(0, findings::describing_cost);
-                let describe = now == Now::AsChecked && findings::describable(geometry, flagged.problems) && cost <= budget;
+                let cost = geometry.as_ref().map_or(0, |g| findings::describing_cost(g));
+                let describe = now == Now::AsChecked && findings::describable(geometry.as_deref(), flagged.problems) && cost <= budget;
                 if describe {
                     budget -= cost;
                 }
-                let detail = describe.then(|| findings::describe(geometry)).filter(|d| !d.is_empty());
+                let detail = describe.then(|| findings::describe(geometry.as_deref())).filter(|d| !d.is_empty());
                 FeatureRow { flagged: *flagged, row, now, detail }
             })
             .collect();
@@ -1642,7 +1642,7 @@ mod tests {
         assert!(!fixed(&s), "a geometry edit clears it");
         let first = |s: &Session| {
             let layer = s.map().layer_by_name("Parcels").unwrap();
-            rustgis_data::subject::Fingerprint::of_geometry(layer.dataset.features.geometry(0))
+            rustgis_data::subject::Fingerprint::of_geometry(layer.dataset.features.geometry(0).as_deref())
         };
         let bowtie_print = rustgis_data::subject::Fingerprint::of_geometry(Some(&bowtie(0.0)));
         for _ in 0..8 {

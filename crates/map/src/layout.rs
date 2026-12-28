@@ -643,7 +643,7 @@ pub fn series_plane(layer: &Layer, flat: &crate::projection::Flat, row: usize, m
     // Its places in longitude/latitude, converted one by one while there are few; past that, the
     // box round them in its own system converted as a box.
     let lonlat = || {
-        if few { layer.dataset.lonlat_extent_of(std::iter::once(g)) } else { layer.dataset.extent_to_lonlat(&own) }
+        if few { layer.dataset.lonlat_extent_of(std::iter::once(&*g)) } else { layer.dataset.extent_to_lonlat(&own) }
     };
     // A lone place (all of a feature's places at one point) converts exactly as a box, where the
     // map shows the place itself: its pad alone, past the map's edge, isn't it.
@@ -655,7 +655,7 @@ pub fn series_plane(layer: &Layer, flat: &crate::projection::Flat, row: usize, m
     // As the map draws it, every place converted: the places it shows. None shown is nothing to
     // fit (the frame stays, said by the caller), not the box round places it doesn't show.
     if let Some(held) = held.filter(|_| few) {
-        let (drawn, lost) = held.geometry(g);
+        let (drawn, lost) = held.geometry(&g);
         if !lost {
             let e = drawn.extent();
             return exact(if finite(&e) { e.padded(margin, 0.0) } else { rustgis_geom::Extent::EMPTY });

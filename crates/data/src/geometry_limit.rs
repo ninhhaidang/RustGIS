@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(within(geometry, || read(&flat).is_ok()), Ok(true));
         assert!(matches!(within(geometry + lists - 1, || read(&tall).is_err()), Err(TooMuch)));
         let features = within(geometry + lists, || read(&tall).unwrap()).unwrap();
-        assert_eq!(features.zm(0).and_then(crate::Zm::z).map(<[f64]>::len), Some(64));
+        assert_eq!(features.zm(0).as_deref().and_then(crate::Zm::z).map(<[f64]>::len), Some(64));
         assert!(within(geometry + lists, || serde_json::to_string(&features).unwrap()).is_ok());
         assert!(matches!(within(geometry + lists - 1, || serde_json::to_string(&features).is_err()), Err(TooMuch)));
     }

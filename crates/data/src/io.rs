@@ -724,7 +724,7 @@ impl<'a> Placing<'a> {
         };
         let (text, width) = (text_columns(&ds.fields), ds.fields.len());
         let size = |i: usize, g: Option<&Geometry>| row(i).map_or(0, |r| group_row_bytes(r, g, &text, width));
-        let held = |i: usize| size(i, row(i).and_then(|r| r.geometry()));
+        let held = |i: usize| size(i, row(i).and_then(|r| r.geometry()).as_deref());
         let mut group = Vec::with_capacity(WRITE_GROUP_ROWS.min(len));
         // The converted geometry of the rows from `start` on, with their heights and measures when
         // they change with it, ahead of the cut.
@@ -747,8 +747,8 @@ impl<'a> Placing<'a> {
                             row(i).map_or_else(
                                 || crate::Feature::new(0, None, Vec::new()),
                                 |r| {
-                                    let mut f = crate::Feature::new(r.id(), r.geometry().cloned(), Vec::new());
-                                    f.zm = r.zm().filter(|_| to.heights().is_some()).cloned().map(Box::new);
+                                    let mut f = crate::Feature::new(r.id(), r.geometry().map(Cow::into_owned), Vec::new());
+                                    f.zm = r.zm().filter(|_| to.heights().is_some()).map(|zm| Box::new(zm.into_owned()));
                                     f
                                 },
                             )
@@ -782,22 +782,23 @@ impl<'a> Placing<'a> {
     pub(crate) fn place<'g>(
         &self,
         id: u64,
-        g: Option<&'g Geometry>,
+        g: Option<std::borrow::Cow<'g, Geometry>>,
         zm: Option<&Zm>,
         placed: &mut rustgis_geom::Extent,
     ) -> Result<(Option<std::borrow::Cow<'g, Geometry>>, bool, Option<Zm>)> {
         use std::borrow::Cow;
-        let (Some(g), Some(to)) = (g, self.to) else { return Ok((g.map(Cow::Borrowed), false, None)) };
+        let Some(to) = self.to else { return Ok((g, false, None)) };
+        let Some(g) = g else { return Ok((None, false, None)) };
         if !self.leaving_out {
-            let Some((p, moved)) = place_whole(g, zm, to) else {
+            let Some((p, moved)) = place_whole(&g, zm, to) else {
                 return Err(DataError::Format(format!("feature {id} can't be placed in {}", to.target().label())));
             };
             return Ok((Some(Cow::Owned(p)), false, moved));
         }
         if to.is_identity() {
-            return Ok((Some(Cow::Borrowed(g)), false, None));
+            return Ok((Some(g), false, None));
         }
-        let mut g = g.clone();
+        let mut g = g.into_owned();
         let (lost, moved) = project_shape(&mut g, zm, to, placed);
         if lost { Ok((None, true, None)) } else { Ok((Some(Cow::Owned(g)), false, moved)) }
     }
@@ -830,7 +831,7 @@ impl<'a> Placing<'a> {
             went += 1;
             let Some(g) = row.geometry() else { continue };
             let mut placed = rustgis_geom::Extent::EMPTY;
-            project_shape(&mut g.clone(), row.zm(), to, &mut placed);
+            project_shape(&mut g.into_owned(), row.zm().as_deref(), to, &mut placed);
             if !placed.is_empty() {
                 break;
             }
@@ -877,16 +878,16 @@ impl crate::source::parquet::GroupRows for LayerRows<'_> {
         self.rows.get(i).copied()
     }
 
-    fn geometry(&self, i: usize) -> Option<&Geometry> {
+    fn geometry(&self, i: usize) -> Option<Cow<'_, Geometry>> {
         match &self.placed {
-            Some(converted) => converted.get(i).and_then(|(g, _)| g.as_ref()),
+            Some(converted) => converted.get(i).and_then(|(g, _)| g.as_ref()).map(Cow::Borrowed),
             None => self.rows.get(i).and_then(|row| row.geometry()),
         }
     }
 
-    fn held_zm(&self, i: usize) -> Option<&Zm> {
+    fn held_zm(&self, i: usize) -> Option<Cow<'_, Zm>> {
         let moved = self.placed.as_ref().and_then(|placed| placed.get(i)?.1.as_ref());
-        moved.or_else(|| self.rows.get(i)?.zm())
+        moved.map(Cow::Borrowed).or_else(|| self.rows.get(i)?.zm())
     }
 }
 
@@ -1170,7 +1171,7 @@ pub fn define_projection(ds: &Dataset, crs: Crs) -> Result<Dataset> {
         (e, valid)
     };
     if crate::ReadPlaces::by(&out.features, fits)?.unplaced > 0
-        && let Some(f) = out.features.rows().find(|f| f.geometry().is_some_and(|g| !fits(g).1))
+        && let Some(f) = out.features.rows().find(|f| f.geometry().is_some_and(|g| !fits(&g).1))
     {
         return Err(DataError::Format(format!(
             "feature {} can't be interpreted in {}; import the original file with a crs override",
@@ -1392,12 +1393,12 @@ pub(crate) struct Row<'a> {
 
 impl<'a> Row<'a> {
     pub(crate) fn held(f: crate::RowRef<'a>) -> Self {
-        Row { id: f.id(), geometry: f.geometry().map(Cow::Borrowed), row: f, moved: None }
+        Row { id: f.id(), geometry: f.geometry(), row: f, moved: None }
     }
 
     /// The heights and measures of its vertices.
-    pub(crate) fn zm(&self) -> Option<&Zm> {
-        self.moved.as_ref().or(self.row.zm())
+    pub(crate) fn zm(&self) -> Option<Cow<'_, Zm>> {
+        self.moved.as_ref().map(Cow::Borrowed).or_else(|| self.row.zm())
     }
 
     /// Its value in field `field`, or Null where it has none.
@@ -1473,21 +1474,23 @@ impl<'a> Walk<'a> {
             let mut moved = None;
             let geometry = match (f.geometry(), self.convert) {
                 (None, _) => None,
-                (Some(g), None) => Some(Cow::Borrowed(g)),
+                (Some(g), None) => Some(g),
                 (Some(g), Some((to, Convert::Export))) => {
-                    let mut g = g.clone();
-                    let (lost, zm) = project_shape(&mut g, f.zm(), to, &mut placed);
+                    let mut g = g.into_owned();
+                    let (lost, zm) = project_shape(&mut g, f.zm().as_deref(), to, &mut placed);
                     moved = zm;
                     (!lost).then_some(Cow::Owned(g))
                 }
-                (Some(g), Some((to, Convert::LonLat))) => match self.heights.map_or(Ok(None), |heights| heights.of(g, f.zm())) {
-                    Ok(zm) => {
-                        moved = zm;
-                        crate::lonlat_or_left_out(g, to).map(Cow::Owned)
+                (Some(g), Some((to, Convert::LonLat))) => {
+                    match self.heights.map_or(Ok(None), |heights| heights.of(&g, f.zm().as_deref())) {
+                        Ok(zm) => {
+                            moved = zm;
+                            crate::lonlat_or_left_out(&g, to).map(Cow::Owned)
+                        }
+                        // Left out as a place that can't be converted is.
+                        Err(_) => None,
                     }
-                    // Left out as a place that can't be converted is.
-                    Err(_) => None,
-                },
+                }
             };
             if let Some(tally) = tally {
                 let mut t = tally.get();
@@ -5238,7 +5241,7 @@ fn settle_geojson(
         let mut swapped = 0;
         for geometry in ds.features.rows().filter_map(|row| row.geometry()) {
             crate::progress::check()?;
-            swapped += usize::from(latitude_past_poles(geometry));
+            swapped += usize::from(latitude_past_poles(&geometry));
         }
         report.messages.extend(swapped_latitude_note(swapped));
     }
@@ -5506,7 +5509,8 @@ impl Serialize for GeoJsonFeature<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         let f = self.row;
         let mut object = s.serialize_map(Some(4))?;
-        object.serialize_entry("geometry", &f.geometry.as_deref().map(|g| GeoJsonGeometry(g, f.zm().and_then(Zm::z))))?;
+        let zm = f.zm();
+        object.serialize_entry("geometry", &f.geometry.as_deref().map(|g| GeoJsonGeometry(g, zm.as_deref().and_then(Zm::z))))?;
         object.serialize_entry("id", &f.id)?;
         object.serialize_entry("properties", &Properties { names: self.names, row: f })?;
         object.serialize_entry("type", "Feature")?;
@@ -7072,8 +7076,8 @@ where
     for f in &ds.features {
         crate::progress::check()?;
         if let Some(g) = f.geometry() {
-            outside += usize::from(read_as_degrees && out_of_lonlat(g));
-            zero += usize::from(matches!(g, Geometry::Point(p) if p.x == 0.0 && p.y == 0.0));
+            outside += usize::from(read_as_degrees && out_of_lonlat(&g));
+            zero += usize::from(matches!(*g, Geometry::Point(p) if p.x == 0.0 && p.y == 0.0));
         }
     }
     if outside > 0 {
@@ -11564,7 +11568,7 @@ fn shapefile_values_notes_checked(ds: &Dataset, target: &str, check: fn() -> Res
     let mut counts = vec![DbfLosses::default(); ds.fields.len()];
     for row in &ds.features {
         check()?;
-        if shapefile_keeps(row.geometry(), ds.geometry_type) {
+        if shapefile_keeps(row.geometry().as_deref(), ds.geometry_type) {
             count_dbf_losses(row, &ds.fields, &decimals, &mut counts);
         }
     }
@@ -11689,7 +11693,7 @@ fn shapefile_decimals(ds: &Dataset, check: fn() -> Result<()>) -> Result<Vec<usi
     }
     for row in &ds.features {
         check()?;
-        if !shapefile_keeps(row.geometry(), ds.geometry_type) {
+        if !shapefile_keeps(row.geometry().as_deref(), ds.geometry_type) {
             continue;
         }
         for (k, max) in &mut maxima {
@@ -12457,11 +12461,12 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
                 break;
             }
         }
-        let mut placed: Vec<crate::Feature> = run.iter().map(|f| crate::Feature::new(f.id(), f.geometry().cloned(), Vec::new())).collect();
+        let mut placed: Vec<crate::Feature> =
+            run.iter().map(|f| crate::Feature::new(f.id(), f.geometry().map(Cow::into_owned), Vec::new())).collect();
         project_each_leaving_out(&mut placed, &to, false)?;
         let rows = run.iter().zip(placed).map(|(f, p)| {
             // Written without its geometry too where a height of it can't be given there.
-            let geometry = p.geometry.filter(|_| f.geometry().is_some_and(|g| heights.of(g, f.zm()).is_ok()));
+            let geometry = p.geometry.filter(|_| f.geometry().is_some_and(|g| heights.of(&g, f.zm().as_deref()).is_ok()));
             Row { id: f.id(), geometry: geometry.map(Cow::Owned), row: *f, moved: None }
         });
         losses += TextLosses::of_rows(rows, &ds.fields, ds.geometry_type, ext, name_field);
@@ -12490,7 +12495,7 @@ impl XmlLosses {
             for (count, value) in self.values.iter_mut().zip(row.values()) {
                 *count += usize::from(!value.is_null());
             }
-            match geometry {
+            match &*geometry {
                 Geometry::Polygon(polys) => {
                     self.polygons += 1;
                     self.holes += polys.iter().map(|rings| rings.len().saturating_sub(1)).sum::<usize>();
@@ -12627,7 +12632,7 @@ fn written_with_geometry(ds: &Dataset) -> Result<Vec<bool>> {
         .rows()
         .map(|f| {
             crate::progress::check()?;
-            Ok(f.geometry().is_some_and(|g| to.as_ref().is_none_or(|to| Dataset::converted_to_lonlat(to, g).is_some())))
+            Ok(f.geometry().is_some_and(|g| to.as_ref().is_none_or(|to| Dataset::converted_to_lonlat(to, &g).is_some())))
         })
         .collect()
 }
@@ -12635,7 +12640,7 @@ fn written_with_geometry(ds: &Dataset) -> Result<Vec<bool>> {
 /// Features a GPX file of `ds` leaves out: those without geometry, and multipoints without a
 /// point, which give no waypoint.
 pub fn gpx_left_out(ds: &Dataset) -> usize {
-    ds.features.rows().filter(|f| gpx_leaves_out(f.geometry())).count()
+    ds.features.rows().filter(|f| gpx_leaves_out(f.geometry().as_deref())).count()
 }
 
 /// Whether a GPX file leaves out a feature with geometry `g` ([`gpx_left_out`]).
@@ -12768,7 +12773,7 @@ pub fn shapefile_geometry_notes(ds: &Dataset, target: &str, crs: Crs) -> Vec<cra
     let drawable: fn(&Coord) -> bool = if crs == ds.coord_crs() { |c| c.x.is_finite() && c.y.is_finite() } else { |_| true };
     let (mut vertices, mut parts) = (0usize, 0usize);
     for f in &ds.features {
-        let Some((v, p)) = shapefile_geometry_losses(f.geometry(), ds.geometry_type, drawable) else { continue };
+        let Some((v, p)) = shapefile_geometry_losses(f.geometry().as_deref(), ds.geometry_type, drawable) else { continue };
         vertices += v;
         parts += p;
     }
@@ -12789,8 +12794,8 @@ fn shapefile_has_zm(ds: &Dataset) -> Result<shapefile_encode::HasZm> {
         if i.is_multiple_of(64) {
             crate::progress::check()?;
         }
-        if f.zm().is_some() && shapefile_keeps(f.geometry(), ds.geometry_type) {
-            has = has.and(f.zm());
+        if f.zm().is_some() && shapefile_keeps(f.geometry().as_deref(), ds.geometry_type) {
+            has = has.and(f.zm().as_deref());
         }
     }
     Ok(has)
@@ -13042,7 +13047,7 @@ fn shapefile_parts_within(
         // files hold is refused first.
         if limit.bounded()
             && let Some(g) = f.geometry()
-            && let Some(bytes) = shapefile_record_bytes(g, ds.geometry_type, multi_points, has)
+            && let Some(bytes) = shapefile_record_bytes(&g, ds.geometry_type, multi_points, has)
         {
             // Only what passes the room the `.shp` and `.shx` already hold is more to hold.
             let more = |bytes: usize, room: &AtomicUsize| bytes.saturating_sub(room.load(std::sync::atomic::Ordering::Relaxed));
@@ -13050,7 +13055,9 @@ fn shapefile_parts_within(
             limit.fits_more(more(shp_after, &shp_room).saturating_add(more(shx_after, &shx_room)))?;
         }
         shape.clear();
-        let Some(encoded) = encode::encode_shape(&mut shape, (f.geometry(), f.zm()), ds.geometry_type, multi_points, has)? else {
+        let Some(encoded) =
+            encode::encode_shape(&mut shape, (f.geometry().as_deref(), f.zm().as_deref()), ds.geometry_type, multi_points, has)?
+        else {
             left_out += 1;
             continue;
         };
@@ -15411,7 +15418,7 @@ mod tests {
         }
         // Written out again, the same positions.
         let (ds, _) = read_geojson(&file("", ring), "face").unwrap();
-        let back = geometry_to_geojson_with(ds.features.geometry(0).unwrap(), ds.features.zm(0));
+        let back = geometry_to_geojson_with(&ds.features.geometry(0).unwrap(), ds.features.zm(0).as_deref());
         assert_eq!(back["coordinates"][0][3], json!([4.0, 4.0, 10.0]));
         assert_eq!(back["coordinates"][0][0], json!([0.0, 0.0, 0.0]));
         // Parts and holes in order, a missing height none, not 0.
@@ -15493,7 +15500,7 @@ mod tests {
         let (ds, rep) = read_path(&wells).unwrap();
         assert!(!ds.zm_dropped && !said(&rep), "{:?}", rep.messages);
         assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(1.0, 2.0))));
-        assert_eq!(ds.features.zm(0).map(|zm| (zm.z(), zm.m())), Some((Some(&[30.0][..]), Some(&[0.0][..]))));
+        assert_eq!(ds.features.zm(0).as_deref().map(|zm| (zm.z(), zm.m())), Some((Some(&[30.0][..]), Some(&[0.0][..]))));
         let (ds, rep) = read_path(&flat).unwrap();
         assert!(!ds.zm_dropped && !said(&rep));
         let src = crate::source::shp::ShpSource::open_path(&wells, "wells").unwrap();
@@ -17001,7 +17008,7 @@ mod tests {
         // Reading the file back keeps the other 5 of the 10 vertices written.
         let (bytes, _) = write_bytes(&ds, "kml").unwrap();
         let read = crate::kml::read("t.kml", &bytes).unwrap();
-        let kept: usize = read.iter().flat_map(|l| &l.dataset.features).filter_map(|f| f.geometry()).map(Geometry::coord_count).sum();
+        let kept: usize = read.iter().flat_map(|l| &l.dataset.features).filter_map(|f| f.geometry()).map(|g| g.coord_count()).sum();
         assert_eq!(kept, 10 - 5);
         // A polygon: an outer ring of four in range keeps them; a hole left with two is dropped
         // (4 vertices), and a part whose outer ring is left with two is dropped with its hole.
@@ -17983,7 +17990,7 @@ mod tests {
             // The line fits without materializing a buffer of all its tokens.
             let (ds, report) = read(512 << 10).unwrap();
             assert_eq!(ds.features.len(), 1);
-            assert_eq!(ds.features.row(0).and_then(|row| row.geometry()).map(Geometry::coord_count), Some(8193));
+            assert_eq!(ds.features.row(0).and_then(|row| row.geometry()).map(|g| g.coord_count()), Some(8193));
             assert!(report.messages.is_empty());
         }
     }
@@ -18027,7 +18034,7 @@ mod tests {
         assert_eq!(last.id(), (crate::columns::PART + 1) as u64);
         assert_eq!(last.get(0), Some(crate::ValueRef::Text("008")));
         assert_eq!(last.get(2), Some(crate::ValueRef::Null));
-        assert_eq!(last.geometry(), Some(&Geometry::Point(Coord::new(2.0, 3.0))));
+        assert_eq!(last.geometry().as_deref(), Some(&Geometry::Point(Coord::new(2.0, 3.0))));
         assert!(report.messages.iter().any(|note| {
             note.loss == Some(crate::loss::LossCode::DroppedExtraAttributes)
                 && note.text == "1 cell past the header's 4 columns was omitted in 1 row"
@@ -19167,7 +19174,7 @@ mod tests {
         // Read out of order, the `.shp` is held whole, and counted.
         let shp_size = crate::zip::entries(&mut std::io::Cursor::new(&zip), |n| n == "p.shp").unwrap()[0].size;
         let backwards = read(&edited(true, &[]), old_count / 2).unwrap();
-        assert_eq!(backwards[0].features.geometry(0), Some(&Geometry::Point(Coord::new((rows - 1) as f64, 1.0))));
+        assert_eq!(backwards[0].features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new((rows - 1) as f64, 1.0))));
         assert!(read(&edited(true, &[]), kept + shp_size).is_err());
         // A `.shp` claiming 768 MiB, within what the archive may expand to: refused for the budget
         // when it would be held whole, and as damaged when read in order.
@@ -19249,7 +19256,7 @@ mod tests {
         backwards.extend(shx[100..].as_chunks::<8>().0.iter().rev().flatten());
         std::fs::write(shp.with_extension("shx"), &backwards).unwrap();
         let (plain, _) = read_shapefile_in(&shp, "p", None).unwrap();
-        assert_eq!(plain.features.geometry(0), Some(&Geometry::Point(Coord::new(4999.0, 1.0))));
+        assert_eq!(plain.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(4999.0, 1.0))));
         let zip = crate::zip::write(&members(&[])).unwrap();
         for read in [from_file(&zip).unwrap(), read_zip_layers("p.zip", &zip, &CsvOptions::default()).unwrap()] {
             let [LayerRead { mut dataset, .. }] = <[LayerRead; 1]>::try_from(read).ok().unwrap();

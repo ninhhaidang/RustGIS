@@ -288,7 +288,7 @@ fn measure(plan: &Plan, ds: &rustgis_data::Dataset) -> Result<Measured, String> 
             }
         });
         let message = rustgis_data::ambiguous_area_message(
-            rows.filter_map(|r| rustgis_data::Dataset::converted_for_measure(to, ds.features.geometry(r)?)),
+            rows.filter_map(|r| rustgis_data::Dataset::converted_row_for_measure(to, ds.features.geometry(r)?)),
         );
         if let Some(e) = stopped {
             return Err(e);
@@ -309,7 +309,7 @@ fn measure(plan: &Plan, ds: &rustgis_data::Dataset) -> Result<Measured, String> 
             // A local engineering drawing is measured and placed in its own coordinates, its
             // metres, never through longitude/latitude.
             if engineering {
-                let v = match (measure, g) {
+                let v = match (measure, &*g) {
                     (Some(m), g) if g.coord_count() > 0 => Some(g.planar_measure(m).ok_or("invalid geometry measurement")? / divisor),
                     (Some(_), _) => None,
                     (None, Geometry::Point(c)) => Some(if property == "x" { c.x } else { c.y }),
@@ -330,9 +330,9 @@ fn measure(plan: &Plan, ds: &rustgis_data::Dataset) -> Result<Measured, String> 
                 None => return Err("no way into longitude/latitude".into()),
             };
             // On a plane, the vertices as they are; what the ellipsoid measures may need more.
-            let on_ground = || rustgis_data::Dataset::converted_for_measure(to, g);
+            let on_ground = || rustgis_data::Dataset::converted_for_measure(to, &g);
             let converted =
-                if planar.is_some() || measure.is_none() { rustgis_data::Dataset::converted_to_lonlat(to, g) } else { on_ground() };
+                if planar.is_some() || measure.is_none() { rustgis_data::Dataset::converted_to_lonlat(to, &g) } else { on_ground() };
             let Some(g) = converted else {
                 unplaced += 1;
                 nulls += 1;

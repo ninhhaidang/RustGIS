@@ -201,6 +201,7 @@ pub(super) fn rows_in_frame(
         || flag.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) || probe.as_ref().is_some_and(|p| p.cancelled());
     let shows = |row: usize| {
         ds.features.geometry(row).is_some_and(|g| {
+            let g: &Geometry = &g;
             let holds_middle = |p| matches!(g, Geometry::Polygon(polys) if polys.iter().any(|r| polygon_contains(r, p)));
             middle.is_some_and(holds_middle)
                 || match &globe {
@@ -220,7 +221,7 @@ pub(super) fn rows_in_frame(
     };
     let drawn = rows.iter().enumerate().filter(|(_, keep)| **keep).filter_map(|(row, _)| ds.features.geometry(row));
     let (total, biggest) = drawn
-        .fold((0usize, 0usize), |(t, b), g| (t.saturating_add(rustgis_map::lod::vertices(g)), b.max(rustgis_map::lod::row_scratch(g))));
+        .fold((0usize, 0usize), |(t, b), g| (t.saturating_add(rustgis_map::lod::vertices(&g)), b.max(rustgis_map::lod::row_scratch(&g))));
     let seen = crate::tile_mesh::parallel_on(&numbered, threads_for(total, biggest, blocks.len(), globe.is_some()), |&n| block(n));
     // A block whose thread caught a panic is read again here, where it is not swallowed: its rows
     // never leave the table without a word.

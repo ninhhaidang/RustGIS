@@ -82,7 +82,7 @@ impl Sizing {
         self.rows += 1;
         self.multipoints |= matches!(geometry, Some(Geometry::MultiPoint(_)));
         if written {
-            self.has = self.has.and(row.zm());
+            self.has = self.has.and(row.zm().as_deref());
         }
         // Match the resident writer: text widths see every row, decimal places only written ones.
         for &k in &measured.text {
@@ -123,6 +123,7 @@ impl Sizing {
                     crate::progress::check()?;
                 }
                 let geometry = row.geometry();
+                let geometry = geometry.as_deref();
                 // Only a double's size and whether there are heights or measures depend on whether the
                 // row is written.
                 let matters = !measured.doubles.is_empty() || row.zm().is_some();
@@ -202,10 +203,16 @@ impl Plan<'_> {
                 crate::progress::check()?;
             }
             let start = piece.shp.len();
-            let (geometry, unplaced, moved) = self.placing.place(row.id(), row.geometry(), row.zm(), &mut piece.placed)?;
+            let held_zm = row.zm();
+            let (geometry, unplaced, moved) = self.placing.place(row.id(), row.geometry(), held_zm.as_deref(), &mut piece.placed)?;
             piece.unplaced += usize::from(unplaced);
-            let shape =
-                encode_shape(&mut piece.shp, (geometry.as_deref(), moved.as_ref().or(row.zm())), self.gt, self.multi_points, self.has)?;
+            let shape = encode_shape(
+                &mut piece.shp,
+                (geometry.as_deref(), moved.as_ref().or(held_zm.as_deref())),
+                self.gt,
+                self.multi_points,
+                self.has,
+            )?;
             if let Some(measured) = &self.measured {
                 piece.sized.count(row, geometry.as_deref(), measured, shape.is_some());
             }
@@ -230,7 +237,7 @@ impl Plan<'_> {
     fn bytes(&self, row: RowRef<'_>) -> usize {
         // A height and a measure take the room x and y do.
         let times = if self.has == HasZm::default() { 1 } else { 2 };
-        row.geometry().map_or(0, geometry_bytes).saturating_mul(times).saturating_add(self.layout.record).saturating_add(64)
+        row.geometry().map_or(0, |g| geometry_bytes(&g)).saturating_mul(times).saturating_add(self.layout.record).saturating_add(64)
     }
 }
 
@@ -779,12 +786,12 @@ mod tests {
         use shapefile::{Multipoint, Point, Polygon, PolygonRing, Polyline};
         let points = |part: &[Coord]| part.iter().filter(|c| c.is_finite()).map(|c| Point::new(c.x, c.y)).collect::<Vec<_>>();
         let names = dbf_names(&ds.fields);
-        let multi_points = ds.features.rows().any(|f| matches!(f.geometry(), Some(Geometry::MultiPoint(_))));
+        let multi_points = ds.features.rows().any(|f| matches!(f.geometry().as_deref(), Some(Geometry::MultiPoint(_))));
         let [mut shp, mut shx, mut dbf] = [(); 3].map(|()| std::io::Cursor::new(Vec::new()));
         let mut shapes = shapefile::ShapeWriter::with_shx(&mut shp, &mut shx);
         let mut table = super::super::shapefile_table(&names, columns, None).unwrap().build_with_dest(&mut dbf);
-        for row in ds.features.rows().filter(|row| shapefile_keeps(row.geometry(), ds.geometry_type)) {
-            match row.geometry().unwrap() {
+        for row in ds.features.rows().filter(|row| shapefile_keeps(row.geometry().as_deref(), ds.geometry_type)) {
+            match &*row.geometry().unwrap() {
                 Geometry::Point(c) if !multi_points => shapes.write_shape(&Point::new(c.x, c.y)),
                 Geometry::Point(c) => shapes.write_shape(&Multipoint::new(vec![Point::new(c.x, c.y)])),
                 Geometry::MultiPoint(all) => shapes.write_shape(&Multipoint::new(points(all))),

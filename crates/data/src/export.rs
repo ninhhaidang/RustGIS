@@ -539,7 +539,7 @@ fn write_chunks_as(
                     if (count_read_places || (kept && (count_extent || count_mercator)))
                         && let Some(g) = ds.features.geometry(row)
                     {
-                        stats(g, kept, &mut lonlat_extent);
+                        stats(&g, kept, &mut lonlat_extent);
                     }
                 })?;
                 chunk = std::mem::take(&mut input.to_mut().features).into_vec();

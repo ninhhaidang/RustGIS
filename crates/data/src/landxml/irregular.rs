@@ -454,8 +454,9 @@ mod tests {
         let river = format!("<IrregularLine><Start>0 100</Start><End>80 0</End><PntList2D>{list}</PntList2D></IrregularLine>");
         let layers = river_layers(&river);
         // The shapes as they are stored: `features[0]` is a copy, which never has room to spare.
-        let Some(Geometry::Polygon(lot)) = layers[0].0.features.geometry(0) else { panic!("{:?}", layers[0].0) };
-        let Some(Geometry::Line(bank)) = layers[1].0.features.geometry(0) else { panic!("{:?}", layers[1].0) };
+        let (lot, bank) = (layers[0].0.features.geometry(0), layers[1].0.features.geometry(0));
+        let Some(Geometry::Polygon(lot)) = lot.as_deref() else { panic!("{:?}", layers[0].0) };
+        let Some(Geometry::Line(bank)) = bank.as_deref() else { panic!("{:?}", layers[1].0) };
         for (shape, len) in [(&lot[0][0], 5), (&bank[0], 4)] {
             assert_eq!(shape.len(), len);
             // An allocator may round the room up, so the test is of the thousand, not of one.
@@ -464,8 +465,9 @@ mod tests {
         // Lines end to end share their ends: 100 of them are 102 points with the Line before them.
         let lines: String = (0..100).map(|k| format!("<Line><Start>{k} 100</Start><End>{} 100</End></Line>", k + 1)).collect();
         let layers = river_layers(&lines);
-        let Some(Geometry::Polygon(lot)) = layers[0].0.features.geometry(0) else { panic!("{:?}", layers[0].0) };
-        let Some(Geometry::Line(bank)) = layers[1].0.features.geometry(0) else { panic!("{:?}", layers[1].0) };
+        let (lot, bank) = (layers[0].0.features.geometry(0), layers[1].0.features.geometry(0));
+        let Some(Geometry::Polygon(lot)) = lot.as_deref() else { panic!("{:?}", layers[0].0) };
+        let Some(Geometry::Line(bank)) = bank.as_deref() else { panic!("{:?}", layers[1].0) };
         for (shape, len) in [(&lot[0][0], 103), (&bank[0], 102)] {
             assert_eq!(shape.len(), len);
             assert!(shape.capacity() < 120, "room for {} points, {len} kept", shape.capacity());

@@ -1605,7 +1605,7 @@ fn publication_inner(
                     // Sized once: the layer keeps these rows, so no spare capacity is left behind.
                     let mut features = rustgis_data::Features::from(Vec::with_capacity(lonlat.features.len()));
                     for f in lonlat.features.rows() {
-                        features.push_parts(f.id(), f.geometry().map(sketch), f.values().map(|v| v.to_value()).collect());
+                        features.push_parts(f.id(), f.geometry().map(|g| sketch(&g)), f.values().map(|v| v.to_value()).collect());
                     }
                     layer.dataset.features = features;
                     layer.touch_geometry();

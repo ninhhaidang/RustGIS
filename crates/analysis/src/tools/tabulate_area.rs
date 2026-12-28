@@ -64,7 +64,7 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
                 .rows
                 .iter()
                 .filter_map(|&row| zones.features.geometry(row))
-                .map(|g| coord_bytes(g).saturating_mul(4))
+                .map(|g| coord_bytes(&g).saturating_mul(4))
                 .fold(0usize, usize::saturating_add)
         })
         .max()
@@ -192,13 +192,13 @@ fn summarize(
     for &row in rows {
         crate::control::check()?;
         let shape = zones.features.geometry(row);
-        let valid = match shape {
+        let valid = match shape.as_deref() {
             Some(Geometry::Polygon(p)) => crate::rasterops::validated_polygon_parts(p).ok(),
             _ => None,
         };
         // A polygon that can't be read is lost to its zone; a feature with no polygon, or none
         // with an area, has no area to lose.
-        match (valid, shape) {
+        match (valid, shape.as_deref()) {
             (Some(p), _) => polygons.extend(p),
             (None, Some(Geometry::Polygon(p))) if crate::rasterops::has_a_ring(p) => total.unreadable += 1,
             (None, _) => total.invalid += 1,

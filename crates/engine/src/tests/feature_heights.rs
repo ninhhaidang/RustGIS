@@ -4,6 +4,7 @@
 //! opening it in x and y alone and saving it again without them.
 
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use crate::Project;
 use crate::project::ALL_PARTS;
@@ -19,6 +20,7 @@ type PerVertex = Option<Vec<Option<f64>>>;
 fn zm(p: &Project, row: usize) -> (PerVertex, PerVertex) {
     let list = |v: &[f64]| v.iter().map(|v| v.is_finite().then_some(*v)).collect::<Vec<_>>();
     let zm = p.maps[0].layers[0].dataset.features.zm(row);
+    let zm = zm.as_deref();
     (zm.and_then(|zm| zm.z()).map(list), zm.and_then(|zm| zm.m()).map(list))
 }
 
@@ -103,7 +105,7 @@ fn feature_heights_is_required_where_heights_are_saved() {
     let flat = |p: &mut Project| {
         let ds = &mut p.maps[0].layers[0].dataset;
         for row in 0..ds.features.len() {
-            let geometry = ds.features.geometry(row).cloned();
+            let geometry = ds.features.geometry(row).map(Cow::into_owned);
             ds.features.set_geometry(row, geometry, &mut rustgis_data::ZmDrops::default());
         }
     };

@@ -73,18 +73,16 @@ pub(crate) fn invert(
             if stopped(r) {
                 return none();
             }
-            let Some(g @ Geometry::Polygon(_)) = seen.drawn.get(r) else { continue };
+            let Some(g) = seen.drawn.get(r).filter(|g| matches!(**g, Geometry::Polygon(_))) else { continue };
             let e = seen.extents.get(r).copied().unwrap_or_else(|| g.extent());
             if rows.get(r) == Some(&true) && e.intersects(&view) {
                 shown.insert(class(r));
             }
         }
     }
-    let polygons = |r: usize| match drawn.get(r) {
-        Some(Geometry::Polygon(parts)) if rows.get(r) == Some(&true) => Some(parts),
-        _ => None,
-    };
-    let extent = |r: usize| extents.get(r).copied().unwrap_or_else(|| drawn.get(r).map_or(Extent::EMPTY, Geometry::extent));
+    // A row's polygons, borrowed where they are kept and built otherwise.
+    let polygons = |r: usize| drawn.get(r).filter(|g| matches!(**g, Geometry::Polygon(_)) && rows.get(r) == Some(&true));
+    let extent = |r: usize| extents.get(r).copied().unwrap_or_else(|| drawn.extent(r));
     // Classes in their order (a row of no class first, `<all other values>` last).
     let mut by_class = std::collections::BTreeMap::<Option<usize>, Class>::new();
     let mut vertices = 0usize;
@@ -92,7 +90,8 @@ pub(crate) fn invert(
         if stopped(r) {
             return none();
         }
-        let Some(parts) = polygons(r) else { continue };
+        let Some(g) = polygons(r) else { continue };
+        let Geometry::Polygon(parts) = &*g else { continue };
         let key = class(r);
         if classes && !shown.contains(&key) {
             continue;
@@ -123,7 +122,9 @@ pub(crate) fn invert(
             if stopped(copied) {
                 return none();
             }
-            rings.extend(polygons(r).into_iter().flatten().flatten().cloned());
+            if let Some(Geometry::Polygon(parts)) = polygons(r).as_deref() {
+                rings.extend(parts.iter().flatten().cloned());
+            }
         }
         shapes.push(Geometry::Polygon(vec![rings]));
         hosts.push(c.host);

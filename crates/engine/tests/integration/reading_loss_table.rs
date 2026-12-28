@@ -17,6 +17,7 @@ use super::never_silent_reading::{Case, Expect, cases, check, raised, read, read
 use super::read_routes::crash_text;
 use super::reading_loss_gdal;
 use rustgis_engine::data::loss::LossCode::{self, *};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 /// What reading does with something a format holds.
@@ -298,7 +299,7 @@ fn check_row(dir: &std::path::Path, row: &str, does: Does, c: &Case) -> Vec<Stri
                     let held = |ds: &rustgis_engine::data::Dataset| {
                         ds.features
                             .rows()
-                            .map(|r| (r.zm().cloned(), r.to_feature().into_parts()))
+                            .map(|r| (r.zm().map(Cow::into_owned), r.to_feature().into_parts()))
                             .map(|(zm, (_, g, a))| (g, zm, a))
                             .collect::<Vec<_>>()
                     };

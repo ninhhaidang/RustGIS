@@ -419,7 +419,7 @@ fn places(
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         progress::check().map_err(|e| e.to_string())?;
-        out.push((r, ds.features.geometry(r).and_then(place_of).and_then(|c| net.link(c))));
+        out.push((r, ds.features.geometry(r).and_then(|g| place_of(&g)).and_then(|c| net.link(c))));
     }
     let off = out.iter().filter(|(_, l)| l.is_none()).count();
     // An empty layer or selection has nothing far from a street: its result is empty too.

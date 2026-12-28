@@ -66,7 +66,7 @@ impl Basins<'_> {
         self.list
             .iter()
             .filter(|b| b.extent.contains(m))
-            .find(|b| self.ds.features.row(b.row).and_then(|f| f.geometry()).and_then(shape).is_some_and(|s| s.contains(&point)))
+            .find(|b| self.ds.features.row(b.row).and_then(|f| f.geometry()).and_then(|g| shape(&g)).is_some_and(|s| s.contains(&point)))
             .and_then(|b| b.centroid)
     }
 }
@@ -262,7 +262,7 @@ fn basins_of<'a>(inp: &dyn Inputs, p: &Json, ds: &'a Dataset) -> Result<(Basins<
             skipped += 1;
             continue;
         };
-        let Some(shape) = shape(g).filter(|_| !polygon_not_finite(g)) else {
+        let Some(shape) = shape(&g).filter(|_| !polygon_not_finite(&g)) else {
             skipped += 1;
             continue;
         };
@@ -340,7 +340,7 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     // The rows' lines are kept until they are written: plan them before measuring, refuse past it.
     let (vertices, longest) = target
         .iter()
-        .map(|&i| match ds.features.row(i).and_then(|f| f.geometry()) {
+        .map(|&i| match ds.features.row(i).and_then(|f| f.geometry()).as_deref() {
             Some(Geometry::Line(parts)) => parts.iter().map(Vec::len).fold(0usize, usize::saturating_add),
             _ => 0,
         })
@@ -361,7 +361,7 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         || (),
         |_, _, &i| {
             let mut tally = Tally::default();
-            let profile = ds.features.row(i).and_then(|f| f.geometry()).and_then(|g| Profile::new(g, r, *band));
+            let profile = ds.features.row(i).and_then(|f| f.geometry()).and_then(|g| Profile::new(&g, r, *band));
             let rows = match profile {
                 Some(profile) => profile.rows(basins.as_ref(), &mut tally),
                 None => {

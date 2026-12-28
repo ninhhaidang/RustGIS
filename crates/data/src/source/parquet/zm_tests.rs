@@ -31,9 +31,9 @@ fn written(version: GeoParquetVersion, ds: &Dataset) -> Vec<u8> {
 }
 
 fn shape_of(row: crate::RowRef<'_>) -> Option<Shape> {
-    let geometry = row.geometry()?.clone();
+    let geometry = row.geometry()?.into_owned();
     Some(match row.zm() {
-        Some(zm) => Shape::with_zm(geometry, zm.clone()).unwrap(),
+        Some(zm) => Shape::with_zm(geometry, zm.into_owned()).unwrap(),
         None => Shape::flat(geometry),
     })
 }
@@ -43,9 +43,8 @@ fn shape_of(row: crate::RowRef<'_>) -> Option<Shape> {
 fn read(bytes: Vec<u8>) -> Vec<Row> {
     let src = ParquetSource::open_bytes(bytes, "t").unwrap();
     assert!(!src.info().zm_dropped && src.info().notes.is_empty(), "{:?}", src.info().notes);
-    let rows = |features: Vec<Feature>| -> Vec<Row> {
-        features.into_iter().map(|f| (f.geometry.clone().unwrap(), f.as_row().zm().cloned())).collect()
-    };
+    let rows =
+        |features: Vec<Feature>| -> Vec<Row> { features.into_iter().map(|f| (f.geometry.clone().unwrap(), f.zm().cloned())).collect() };
     let world = Extent::new(-180.0, -90.0, 180.0, 90.0);
     let area = Request { extent: Some(world), limit: 1000, own: None };
     let whole = rows(src.read(&Request::all()).unwrap().features);
@@ -141,7 +140,7 @@ fn a_converted_layer_keeps_its_heights() {
     crate::io::write_path_in(&ds, &path, Crs::from_epsg(32631).unwrap()).unwrap();
     let (back, _) = crate::io::read_path(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(back.features.rows().map(|r| r.zm().cloned()).collect::<Vec<_>>(), [heights, None]);
+    assert_eq!(back.features.rows().map(|r| r.zm().map(std::borrow::Cow::into_owned)).collect::<Vec<_>>(), [heights, None]);
     let (column, ..) = says(&written(GeoParquetVersion::V1_1, &layer(GeometryType::Polyline, &[(line, None)])));
     assert_eq!(column["geometry_types"], serde_json::json!(["MultiLineString"]));
     assert_eq!(column["bbox"], serde_json::json!([3.0, 48.0, 3.1, 48.1]));
@@ -161,7 +160,7 @@ fn infinite_heights_are_said() {
     let src = ParquetSource::open_bytes(bytes, "t").unwrap();
     let world = Extent::new(-180.0, -90.0, 180.0, 90.0);
     let whole = src.read(&Request::all()).unwrap();
-    assert_eq!(whole.features.iter().filter(|f| f.as_row().zm().is_none()).count(), 1);
+    assert_eq!(whole.features.iter().filter(|f| f.zm().is_none()).count(), 1);
     let area = src.read_complete_extent(&Request { extent: Some(world), limit: 1000, own: None }).unwrap();
     let chunks = [None, Some(world)].map(|extent| src.visit_chunks(extent, 1 << 20, &mut |_| Ok(())).unwrap().notes);
     // Of three features a sample of one keeps the first: only its infinite height is said.

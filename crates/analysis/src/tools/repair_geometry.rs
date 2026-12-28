@@ -153,7 +153,7 @@ fn run_with_room(
         crate::control::reached(i);
         let Some(f) = ds.features.row(*row) else { continue };
         tally.extra += usize::from(f.values().skip(width).any(|v| !v.is_null()));
-        let (repairs, geometry) = match repair(f.geometry(), rule) {
+        let (repairs, geometry) = match repair(f.geometry().as_deref(), rule) {
             Outcome::Valid => (String::new(), Written::Same),
             Outcome::Repaired(r) => {
                 tally.repaired += 1;
@@ -216,13 +216,13 @@ fn run_with_room(
                 let geometry = match &item.geometry {
                     Written::Same => f.geometry(),
                     Written::Without => None,
-                    Written::Repaired(g) => Some(g),
+                    Written::Repaired(g) => Some(std::borrow::Cow::Borrowed(g)),
                 };
                 let zm = match &item.geometry {
-                    Written::Same => crate::heights::bytes(f.zm(), geometry.map_or(0, Geometry::coord_count)),
+                    Written::Same => crate::heights::bytes(f.zm().as_deref(), geometry.as_ref().map_or(0, |g| g.coord_count())),
                     Written::Without | Written::Repaired(_) => 0,
                 };
-                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.repairs], geometry).saturating_add(zm))
+                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.repairs], geometry.as_deref()).saturating_add(zm))
             })
             .fold(0u64, u64::saturating_add);
         if !has_room(need) {

@@ -1369,7 +1369,7 @@ fn package_map(
             }
             for row in 0..l.dataset.features.len() {
                 if let Some(g) = l.dataset.features.geometry(row) {
-                    let (simple, said) = rustgis_analysis::simplify_geometry(g, tol * 111_320.0);
+                    let (simple, said) = rustgis_analysis::simplify_geometry(&g, tol * 111_320.0);
                     notes.add(&said);
                     l.dataset.features.set_geometry(row, Some(simple), &mut drops);
                 }
@@ -2124,7 +2124,7 @@ fn placed_extent(ds: &Dataset, to: &rustgis_data::raster::Reprojection) -> Resul
         if row.is_multiple_of(256) {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
-        match Dataset::geometry_to_lonlat_by(to, g) {
+        match Dataset::geometry_to_lonlat_by(to, &g) {
             Ok(g) => g.for_each_coord(|c| {
                 if c.is_finite() {
                     kept.expand(c);
@@ -2196,7 +2196,7 @@ fn layer_mesh(s: &Session, p: &Value, keep_lines: bool, out: Output<'_>) -> Resu
         let Some(g) = ft.geometry().filter(|_| rows.get(row) == Some(&true)) else { continue };
         // Placed from longitude/latitude, whatever system the layer holds its coordinates in.
         // One with a place that can't be given there is left out, and counted.
-        let Ok(g) = rustgis_data::Dataset::geometry_to_lonlat_by(&to, g) else {
+        let Ok(g) = rustgis_data::Dataset::geometry_to_lonlat_by(&to, &g) else {
             mesh.unplaced += 1;
             continue;
         };

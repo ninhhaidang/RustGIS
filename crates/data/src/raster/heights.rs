@@ -280,7 +280,8 @@ impl Dataset {
         let mut converted = Vec::new();
         for (i, f) in self.features.rows().enumerate() {
             crate::stop_when_asked(i)?;
-            let Some((g, zm, z)) = f.geometry().zip(f.zm()).and_then(|(g, zm)| Some((g, zm, zm.z()?))) else { continue };
+            let (Some(g), Some(zm)) = (f.geometry(), f.zm()) else { continue };
+            let Some(z) = zm.z() else { continue };
             let refused = |_| {
                 format!(
                     "{}: feature {} has a height that can't be converted from {} to {}: no transformation or geoid model RustGIS has applies there",
@@ -290,7 +291,7 @@ impl Dataset {
                     to.label()
                 )
             };
-            let z = convert.heights(g, z).map_err(refused)?;
+            let z = convert.heights(&g, z).map_err(refused)?;
             converted.push((i, zm.with_heights(z).ok_or_else(|| refused(HeightFault::Height))?));
         }
         if converted.is_empty() {
@@ -748,7 +749,7 @@ mod tests {
         let mut ds = before.clone();
         ds.convert_heights(&vertical(6360)).unwrap();
         assert_eq!(ds.crs_block, Some(vertical(6360)));
-        let zm = ds.features.row(0).unwrap().zm().unwrap().clone();
+        let zm = ds.features.row(0).unwrap().zm().unwrap().into_owned();
         let z = zm.z().unwrap();
         assert!((z[0] - 9842.5).abs() < 1e-9 && z[1].is_nan() && z[2] == 0.0 && z[3] == 5.0 && (z[4] - 328.083_333).abs() < 1e-6, "{z:?}");
         assert_eq!(zm.m(), Some(&[1.0, 2.0, 3.0, 4.0, 5.0][..]));
@@ -776,16 +777,16 @@ mod tests {
     /// at their heights, which keep their numbers; with an unknown one, or none, as without heights.
     #[test]
     fn a_layer_is_held_in_another_system_at_its_heights() {
-        let first = |ds: &Dataset| match ds.features.geometry(0) {
+        let first = |ds: &Dataset| match ds.features.geometry(0).as_deref() {
             Some(Geometry::Line(l)) => l[0][0],
             g => panic!("{g:?}"),
         };
         let mut known = tall_layer(Crs::Epsg(4267), Some(vertical(5703)));
-        let zm = known.features.row(0).unwrap().zm().cloned();
+        let zm = known.features.row(0).unwrap().zm().map(std::borrow::Cow::into_owned);
         known.hold_in(Crs::Epsg(4269)).unwrap();
         let at = first(&known);
         assert!((at.x + 120.000_983_552).abs() < 1e-9 && (at.y - 37.999_905_956).abs() < 1e-9, "{at:?}");
-        assert_eq!(known.features.row(0).unwrap().zm().cloned(), zm);
+        assert_eq!(known.features.row(0).unwrap().zm().map(std::borrow::Cow::into_owned), zm);
         assert_eq!(known.crs_block, Some(vertical(5703)));
         let flat = Crs::Epsg(4267).to(Crs::Epsg(4269)).unwrap().point(Coord::new(-120.0, 38.0)).unwrap();
         assert!((at.x - flat.x).abs() > 1e-7);
@@ -847,7 +848,7 @@ mod tests {
         assert_eq!(held.results_from_lonlat(lonlat.clone()).unwrap().features.row(0).unwrap().zm(), held.features.row(0).unwrap().zm());
         let mut raised = lonlat;
         let zm = Zm::new(Some(vec![z(&raised) + 10.0]), Some(vec![4.0])).unwrap();
-        let shape = Shape::with_zm(raised.features.geometry(0).unwrap().clone(), zm).unwrap();
+        let shape = Shape::with_zm(raised.features.geometry(0).unwrap().into_owned(), zm).unwrap();
         raised.features.set_shape(0, Some(shape), &mut ZmDrops::default());
         for back in [held.results_from_lonlat(raised.clone()).unwrap(), held.merged_from_lonlat(raised, &[1].into()).unwrap()] {
             assert!((z(&back) - want - 10.0).abs() < 1e-3, "{}", z(&back));
@@ -855,26 +856,26 @@ mod tests {
         // A measure edited by less than the heights' rounding is kept, and so is the stored height.
         let mut measured = held.in_lonlat().unwrap().into_owned();
         let zm = Zm::new(Some(vec![z(&measured)]), Some(vec![4.000_001])).unwrap();
-        let shape = Shape::with_zm(measured.features.geometry(0).unwrap().clone(), zm).unwrap();
+        let shape = Shape::with_zm(measured.features.geometry(0).unwrap().into_owned(), zm).unwrap();
         measured.features.set_shape(0, Some(shape), &mut ZmDrops::default());
         let back = held.results_from_lonlat(measured.clone()).unwrap();
         assert_eq!((z(&back), back.features.row(0).unwrap().zm().unwrap().m()), (z(&held), Some(&[4.000_001][..])));
         // Heights given to a layer that has none yet are converted as well.
         let mut flat = held.clone();
-        flat.features.set_shape(0, Some(Shape::flat(held.features.geometry(0).unwrap().clone())), &mut ZmDrops::default());
+        flat.features.set_shape(0, Some(Shape::flat(held.features.geometry(0).unwrap().into_owned())), &mut ZmDrops::default());
         for back in [flat.results_from_lonlat(measured.clone()).unwrap(), flat.merged_from_lonlat(measured, &[1].into()).unwrap()] {
             assert!((z(&back) - want).abs() < 1e-5, "{}", z(&back));
         }
         // A height too large to convert leaves its shape out of the copy, and what comes back without it
         // is left as stored.
         let mut far = held.clone();
-        let place = held.features.geometry(0).unwrap().clone();
+        let place = held.features.geometry(0).unwrap().into_owned();
         let zm = Zm::new(Some(vec![1.0e9]), None).unwrap();
         far.features.set_shape(0, Some(Shape::with_zm(place.clone(), zm).unwrap()), &mut ZmDrops::default());
         let (without, n) = far.in_lonlat_leaving_out().unwrap();
         assert!(n == 1 && without.features.geometry(0).is_none());
         let back = far.results_from_lonlat(without.into_owned()).unwrap();
-        assert_eq!((back.features.geometry(0), z(&back)), (Some(&place), 1.0e9));
+        assert_eq!((back.features.geometry(0).as_deref(), z(&back)), (Some(&place), 1.0e9));
         // On one datum they keep their numbers, to the bit.
         for same in [Crs::WebMercator, Crs::Epsg(32632)] {
             let mut ds = gps.clone();
@@ -932,7 +933,7 @@ mod tests {
             let by = |g: Geometry| Ok(flat.geometry(&g));
             let placed = ds.placed_in(nad83, ellipsoidal).place(shape, by, &mut ZmDrops::default()).unwrap();
             assert_eq!(format!("{:?}", placed.geometry()), format!("{:?}", held.features.geometry(0).unwrap()));
-            assert_eq!(placed.zm(), ds.features.row(0).unwrap().zm());
+            assert_eq!(placed.zm(), ds.features.row(0).unwrap().zm().as_deref());
         }
     }
 
@@ -942,7 +943,7 @@ mod tests {
     fn an_export_takes_a_datum_shift_at_the_heights() {
         let mut ds = tall_layer(Crs::Epsg(4267), Some(vertical(5703)));
         ds.features.set_geometry(1, None, &mut ZmDrops::default());
-        let first = |ds: &Dataset| match ds.features.geometry(0) {
+        let first = |ds: &Dataset| match ds.features.geometry(0).as_deref() {
             Some(Geometry::Line(l)) => l[0][0],
             g => panic!("{g:?}"),
         };

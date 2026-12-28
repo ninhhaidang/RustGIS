@@ -29,7 +29,7 @@ fn read(bytes: Vec<u8>) -> Vec<(Geometry, Option<Zm>)> {
     let src = open_shared("t.fgb", Arc::new(bytes), None).unwrap();
     assert!(!src.info().zm_dropped && src.info().notes.is_empty(), "{:?}", src.info().notes);
     let rows = |features: Vec<Feature>| {
-        let mut rows: Vec<_> = features.into_iter().map(|f| (f.geometry.clone().unwrap(), f.as_row().zm().cloned())).collect();
+        let mut rows: Vec<_> = features.into_iter().map(|f| (f.geometry.clone().unwrap(), f.zm().cloned())).collect();
         rows.sort_by(|(a, _), (b, _)| a.extent().min_x.total_cmp(&b.extent().min_x));
         rows
     };
@@ -130,7 +130,7 @@ fn infinite_heights_are_said() {
     bytes[at..at + 8].copy_from_slice(&f64::INFINITY.to_le_bytes());
     let src = open_shared("t.fgb", Arc::new(bytes), None).unwrap();
     let whole = src.read(&Request { extent: None, limit: usize::MAX, own: None }).unwrap();
-    assert_eq!(whole.features.iter().filter(|f| f.as_row().zm().is_none()).count(), 1);
+    assert_eq!(whole.features.iter().filter(|f| f.zm().is_none()).count(), 1);
     let near = src.read(&Request { extent: Some(Extent::new(0.5, 0.5, 1.5, 1.5)), limit: 10, own: None }).unwrap();
     let chunks = src.visit_chunks(None, 1 << 20, &mut |_| Ok(())).unwrap();
     // Without its index, an extent is sampled as it is read: a feature the sample leaves out again

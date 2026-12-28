@@ -2591,7 +2591,7 @@ fn prepare_mask<'a>(
     let mut report = MaskReport::default();
     for &row in &mask_rows {
         crate::control::check()?;
-        match mask_ds.features.geometry(row) {
+        match mask_ds.features.geometry(row).as_deref() {
             Some(Geometry::Polygon(polys)) if !polys.is_empty() => match crate::rasterops::validated_polygon_parts(polys) {
                 Ok(parts) => {
                     for rings in parts {
@@ -3357,7 +3357,8 @@ mod tests {
         let ds = layer(result);
         (0..ds.features.len())
             .map(|i| {
-                let Some(Geometry::Line(parts)) = ds.features.geometry(i) else { panic!("a line") };
+                let Some(shape) = ds.features.geometry(i) else { panic!("a line") };
+                let Geometry::Line(parts) = &*shape else { panic!("a line") };
                 assert_eq!(parts.len(), 1);
                 (number(ds, i, "ELEV"), parts[0].clone())
             })
@@ -3369,7 +3370,8 @@ mod tests {
         let ds = layer(result);
         (0..ds.features.len())
             .map(|i| {
-                let Some(Geometry::Polygon(polys)) = ds.features.geometry(i) else { panic!("a polygon") };
+                let Some(shape) = ds.features.geometry(i) else { panic!("a polygon") };
+                let Geometry::Polygon(polys) = &*shape else { panic!("a polygon") };
                 (number(ds, i, "ELEV_MIN"), number(ds, i, "ELEV_MAX"), polys.clone())
             })
             .collect()
@@ -3392,9 +3394,9 @@ mod tests {
         let ds = layer(result);
         for i in 0..ds.features.len() {
             let g = ds.features.geometry(i);
-            let checked = crate::validity::check(g, crate::validity::MAX_WORK);
+            let checked = crate::validity::check(g.as_deref(), crate::validity::MAX_WORK);
             assert!(checked.problems.is_empty(), "feature {i}: {:?}", checked.problems.iter().map(|p| p.describe()).collect::<Vec<_>>());
-            if let Some(Geometry::Polygon(polys)) = g {
+            if let Some(Geometry::Polygon(polys)) = g.as_deref() {
                 for rings in polys {
                     for (n, ring) in rings.iter().enumerate() {
                         let a = signed_area(&ring[..ring.len() - 1]);
@@ -4738,7 +4740,7 @@ mod tests {
         let to_ll = Crs::Epsg(2056).transformer().unwrap();
         let mut ll_mask = Dataset::new("valued_ll", GeometryType::Polygon, vec![]);
         for row in 0..poly_mask.features.len() {
-            if let Some(Geometry::Polygon(parts)) = poly_mask.features.geometry(row) {
+            if let Some(Geometry::Polygon(parts)) = poly_mask.features.geometry(row).as_deref() {
                 let ll_parts: Vec<Vec<Vec<Coord>>> = parts
                     .iter()
                     .map(|rings| rings.iter().map(|ring| ring.iter().map(|&c| to_ll.to_lonlat(c).unwrap()).collect()).collect())

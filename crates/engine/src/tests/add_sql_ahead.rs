@@ -309,7 +309,7 @@ fn add_sql_prepared_result_is_used_only_for_matching_sql_and_database() {
     .unwrap();
     assert_eq!(res["features"], 1);
     let layer = s.map().layer_by_name("Matched").expect("layer added from prepared output");
-    assert_eq!(layer.dataset.features.geometry(0), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
+    assert_eq!(layer.dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
 
     // 2. SQL mismatch must be refused rather than reusing stale output or running DuckDB inline.
     let mut s_sql = Session::new(Project::default());
@@ -358,7 +358,7 @@ fn add_sql_prepared_result_is_used_only_for_matching_sql_and_database() {
     assert!(s_script.map().layer_by_name("Seed").is_some());
     assert!(s_script.map().layer_by_name("SqlPts").is_none());
     let renamed = s_script.map().layer_by_name("RenamedSql").expect("step 3 renamed step 2's SQL layer");
-    assert_eq!(renamed.dataset.features.geometry(0), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
+    assert_eq!(renamed.dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
     assert!(s_script.undo());
     assert!(s_script.map().layers.is_empty());
 
@@ -398,7 +398,7 @@ fn add_sql_prepared_result_is_used_only_for_matching_sql_and_database() {
     assert!(s_task.map().layer_by_name("Seed").is_some());
     assert!(s_task.map().layer_by_name("SqlPts").is_none());
     let renamed = s_task.map().layer_by_name("RenamedSql").expect("step 3 renamed step 2's SQL layer");
-    assert_eq!(renamed.dataset.features.geometry(0), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
+    assert_eq!(renamed.dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
     assert!(s_task.undo());
     assert!(s_task.map().layers.is_empty());
 
@@ -575,7 +575,7 @@ fn add_sql_background_materializes_non_streamed_before_landing() {
         "landing must move the worker-materialized dataset without re-reading or cloning rows"
     );
     assert_eq!(layer.dataset.fields, ds_pt.fields);
-    assert_eq!(layer.dataset.features.geometry(0), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
+    assert_eq!(layer.dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
     assert_eq!(layer.dataset.features.value(0, 0).to_owned(), Attr::Int(1));
 
     // 2. Mixed-geometry multi-part output (`[Points, Polygons]`): worker sorts by `bottom_first`
@@ -654,7 +654,7 @@ fn add_sql_background_materializes_non_streamed_before_landing() {
         read_land(&mut s_live, read).unwrap();
         let landed = s_live.map().layer_by_name("SqlPts").unwrap();
         assert!(landed.dataset.features.allocation_key().ptr_eq(&live_key));
-        assert_eq!(landed.dataset.features.geometry(0), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
+        assert_eq!(landed.dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 2.0))));
 
         let mut s_live_task = Session::new(Project::default());
         s_live_task
@@ -765,7 +765,7 @@ fn add_sql_background_materializes_engineering_crs_before_landing() {
             layer.dataset.features.allocation_key().ptr_eq(&key),
             "landing must move the pre-materialized Engineering dataset without re-reading rows"
         );
-        assert_eq!(layer.dataset.features.geometry(0), Some(&Geometry::Point(Coord::new(100.0, 200.0))));
+        assert_eq!(layer.dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(100.0, 200.0))));
         assert_eq!(layer.dataset.features.value(0, 0).to_owned(), Attr::Int(7));
         assert!(
             s.notices_since(mark).iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::AssumedEngineeringCrs)

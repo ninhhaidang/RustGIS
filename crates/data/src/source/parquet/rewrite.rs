@@ -471,7 +471,8 @@ impl Form {
                 let Some(g) = ds.features.geometry(r) else {
                     continue;
                 };
-                let zm = ds.features.zm(r);
+                let (g, zm) = (&*g, ds.features.zm(r));
+                let zm = zm.as_deref();
                 let t = self.type_code(g, zm);
                 if !types.contains(&t) {
                     types.push(t);
@@ -544,7 +545,7 @@ impl Form {
                             for r in start..rows.end.min(start.saturating_add(BATCH_ROWS)) {
                                 match ds.features.geometry(r) {
                                     Some(g) => {
-                                        vals.push(ByteArray::from(self.encode(g, ds.features.zm(r))));
+                                        vals.push(ByteArray::from(self.encode(&g, ds.features.zm(r).as_deref())));
                                         defs.push(max_def);
                                     }
                                     None if max_def > 0 => defs.push(0),
@@ -561,7 +562,10 @@ impl Form {
                     }
                     let (bytes, mut closed) = encoded?;
                     let shapes = rows.clone().filter_map(|r| Some((ds.features.geometry(r)?, ds.features.zm(r))));
-                    let stats = super::geo_statistics(shapes.map(|(g, zm)| (g, zm.map(std::borrow::Cow::Borrowed), self.type_code(g, zm))));
+                    let stats = super::geo_statistics(shapes.map(|(g, zm)| {
+                        let code = self.type_code(&g, zm.as_deref());
+                        (g, zm, code)
+                    }));
                     closed.metadata = closed.metadata.into_builder().set_geo_statistics(Box::new(stats)).build().map_err(err)?;
                     rg.append_column(&bytes, closed).map_err(err)?;
                     after()?;
@@ -609,7 +613,7 @@ impl Form {
                 match leaf {
                     Leaf::Geometry => {
                         let shapes = rows.clone().map(|r| ds.features.geometry(r).map(|g| (g, ds.features.zm(r))));
-                        put!(ByteArrayType, shapes.map(|shape| shape.map(|(g, zm)| ByteArray::from(self.encode(g, zm)))))
+                        put!(ByteArrayType, shapes.map(|shape| shape.map(|(g, zm)| ByteArray::from(self.encode(&g, zm.as_deref())))))
                     }
                     // Appended above, encoded together.
                     Leaf::Corner(..) => return Err(DataError::Format("GeoParquet: a covering column out of place".into())),
@@ -1018,7 +1022,7 @@ mod tests {
         assert_eq!(written.rewound, (1, 1));
         let (back, _) = crate::source::materialize(&ParquetSource::open_bytes(written.bytes, "t.parquet").unwrap()).unwrap();
         let ccw: Vec<Coord> = cw.iter().rev().copied().collect();
-        assert_eq!(back.features.geometry(0), Some(&Geometry::Polygon(vec![vec![ccw]])));
+        assert_eq!(back.features.geometry(0).as_deref(), Some(&Geometry::Polygon(vec![vec![ccw]])));
     }
 
     /// A ring so large its corner's cross product overflows has no way round either way it runs,

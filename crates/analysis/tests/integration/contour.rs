@@ -62,7 +62,8 @@ fn lines_through_the_catalog_carry_their_level_and_the_rasters_system() {
     assert!(levels.windows(2).all(|w| w[0] <= w[1]) && levels.iter().all(|l| (l - 25.0) % 50.0 == 0.0), "{levels:?}");
     // In the raster's own coordinates: inside its extent, which is 600,000 to 600,600 east.
     for i in 0..ds.features.len() {
-        let Some(Geometry::Line(parts)) = ds.features.geometry(i) else { panic!("a line") };
+        let Some(g) = ds.features.geometry(i) else { panic!("a line") };
+        let Geometry::Line(parts) = &*g else { panic!("a line") };
         assert!(parts.iter().flatten().all(|c| (600_000.0..=600_600.0).contains(&c.x) && (7_749_400.0..=7_750_000.0).contains(&c.y)));
     }
     let named = rustgis_analysis::run("contour", &held, &json!({"input": "dem", "levels": [530, 560.5], "output": "Mine"})).unwrap();
@@ -84,7 +85,8 @@ fn polygons_are_the_bands_with_their_lower_and_upper_values() {
         // Each band starts where the one below ended.
         assert!(last_max.is_none_or(|m| m == min), "{last_max:?} then {min}");
         last_max = Some(max);
-        let Some(Geometry::Polygon(polys)) = ds.features.geometry(i) else { panic!("a polygon") };
+        let Some(g) = ds.features.geometry(i) else { panic!("a polygon") };
+        let Geometry::Polygon(polys) = &*g else { panic!("a polygon") };
         for rings in polys {
             covered += ring_area(&rings[0]) + rings[1..].iter().map(|h| ring_area(h)).sum::<f64>();
         }
@@ -105,7 +107,8 @@ fn shells_through_the_catalog_cover_from_each_level_up() {
     // One shell per level in range (no extra shell starting at the lowest value).
     assert_eq!(s_ds.features.len() + 1, b_ds.features.len());
     let poly_area = |ds: &Dataset, row: usize| -> f64 {
-        let Some(Geometry::Polygon(polys)) = ds.features.geometry(row) else { panic!("a polygon") };
+        let Some(g) = ds.features.geometry(row) else { panic!("a polygon") };
+        let Geometry::Polygon(polys) = &*g else { panic!("a polygon") };
         polys.iter().map(|rings| ring_area(&rings[0]) + rings[1..].iter().map(|h| ring_area(h)).sum::<f64>()).sum()
     };
     let highest = float(b_ds, b_ds.features.len() - 1, "ELEV_MAX");

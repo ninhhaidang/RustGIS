@@ -4,6 +4,7 @@
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm, ZmDrops};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use crate::{Project, Session};
 
@@ -125,7 +126,7 @@ fn saving_edits_to_a_table_in_x_and_y_counts_the_heights_it_leaves_out() {
     assert_eq!((saved["updated"].as_u64(), said.as_slice()), (Some(1), &[][..]));
 
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
-    let raised = Shape::with_zm(features.geometry(0).unwrap().clone(), Zm::new(Some(vec![12.0]), None).unwrap()).unwrap();
+    let raised = Shape::with_zm(features.geometry(0).unwrap().into_owned(), Zm::new(Some(vec![12.0]), None).unwrap()).unwrap();
     features.set_shape(0, Some(raised), &mut ZmDrops::default());
     assert_eq!(s.run("gpkg.pendingEdits", &p).unwrap()["updates"], 1);
     let (saved, said) = run(&mut s, "gpkg.saveEdits", &p);
@@ -138,7 +139,7 @@ fn saving_edits_to_a_table_in_x_and_y_counts_the_heights_it_leaves_out() {
         ]
     );
     assert_eq!(s.run("gpkg.pendingEdits", &p).unwrap()["updates"], 0);
-    let height = |s: &Session| s.map().layer(id).unwrap().dataset.features.zm(0).and_then(Zm::z).map(<[f64]>::to_vec);
+    let height = |s: &Session| s.map().layer(id).unwrap().dataset.features.zm(0).as_deref().and_then(Zm::z).map(<[f64]>::to_vec);
     assert_eq!(height(&s), Some(vec![12.0]));
     // Saved with another value of its row, which is written and read back.
     s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "name", "value": "c"})).unwrap();
@@ -147,7 +148,7 @@ fn saving_edits_to_a_table_in_x_and_y_counts_the_heights_it_leaves_out() {
     assert_eq!(s.run("gpkg.pendingEdits", &p).unwrap()["updates"], 0);
     // A height given as missing at its only vertex is none, so none is said left out.
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
-    let missing = Shape::with_zm(features.geometry(1).unwrap().clone(), Zm::new(Some(vec![f64::NAN]), None).unwrap()).unwrap();
+    let missing = Shape::with_zm(features.geometry(1).unwrap().into_owned(), Zm::new(Some(vec![f64::NAN]), None).unwrap()).unwrap();
     features.set_shape(1, Some(missing), &mut ZmDrops::default());
     s.run("edit.setValue", &json!({"layer": "T", "row": 1, "field": "name", "value": "d"})).unwrap();
     let (saved, said) = run(&mut s, "gpkg.saveEdits", &p);
@@ -212,7 +213,7 @@ fn heights_are_never_put_on_vertices_a_trigger_changed() {
     s.map_mut().editing.settings.enabled = true;
     for row in 0..2 {
         let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
-        let raised = Shape::with_zm(features.geometry(row).unwrap().clone(), Zm::new(Some(vec![10.0, 20.0]), None).unwrap()).unwrap();
+        let raised = Shape::with_zm(features.geometry(row).unwrap().into_owned(), Zm::new(Some(vec![10.0, 20.0]), None).unwrap()).unwrap();
         features.set_shape(row, Some(raised), &mut ZmDrops::default());
     }
     s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "name", "value": "turn"})).unwrap();
@@ -222,9 +223,9 @@ fn heights_are_never_put_on_vertices_a_trigger_changed() {
     assert!(said[0].contains("1 feature(s) had Z or M values") && said[0].contains("stay in the project's layer"), "{said:?}");
     assert!(said[1].contains("lost Z or M values"), "{said:?}");
     let features = &s.map().layer(id).unwrap().dataset.features;
-    assert_eq!(features.geometry(0), Some(&line(0.0, true)));
+    assert_eq!(features.geometry(0).as_deref(), Some(&line(0.0, true)));
     assert!(features.zm(0).is_none());
-    assert_eq!(features.zm(1).and_then(Zm::z), Some(&[10.0, 20.0][..]));
+    assert_eq!(features.zm(1).as_deref().and_then(Zm::z), Some(&[10.0, 20.0][..]));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -257,7 +258,7 @@ fn a_trigger_removing_a_row_says_the_heights_it_takes_with_it() {
     s.map_mut().editing.settings.enabled = true;
     // Save row 1's height first so row 1 (id 2) is an untouched resident row on the later save.
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
-    let raised = Shape::with_zm(features.geometry(1).unwrap().clone(), Zm::new(Some(vec![12.0]), None).unwrap()).unwrap();
+    let raised = Shape::with_zm(features.geometry(1).unwrap().into_owned(), Zm::new(Some(vec![12.0]), None).unwrap()).unwrap();
     features.set_shape(1, Some(raised), &mut ZmDrops::default());
     let _ = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
     assert_eq!(s.run("gpkg.pendingEdits", &json!({"layer": "T"})).unwrap()["updates"], 0);
@@ -313,7 +314,7 @@ fn a_trigger_replacing_a_row_under_the_same_key_drops_its_heights() {
     // Rows 1 (id 2) and 2 (id 3) carry heights; save them first so they are untouched residents.
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
     for r in [1usize, 2usize] {
-        let raised = Shape::with_zm(features.geometry(r).unwrap().clone(), Zm::new(Some(vec![15.0]), None).unwrap()).unwrap();
+        let raised = Shape::with_zm(features.geometry(r).unwrap().into_owned(), Zm::new(Some(vec![15.0]), None).unwrap()).unwrap();
         features.set_shape(r, Some(raised), &mut ZmDrops::default());
     }
     let _ = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
@@ -340,7 +341,7 @@ fn a_trigger_replacing_a_row_under_the_same_key_drops_its_heights() {
     assert!(features.zm(2).is_none(), "a row replaced via key-changing UPDATE OR REPLACE keeps none of the evicted row's height");
     // Submitted update row replaced under the same key is reported once, not also as stayed.
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
-    let raised = Shape::with_zm(features.geometry(1).unwrap().clone(), Zm::new(Some(vec![20.0]), None).unwrap()).unwrap();
+    let raised = Shape::with_zm(features.geometry(1).unwrap().into_owned(), Zm::new(Some(vec![20.0]), None).unwrap()).unwrap();
     features.set_shape(1, Some(raised), &mut ZmDrops::default());
     s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "name", "value": "replace"})).unwrap();
     let (_, said) = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
@@ -382,7 +383,7 @@ fn a_trigger_on_a_table_with_heights_loses_none() {
     let (_, said) = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
     assert!(said.is_empty(), "{said:?}");
     let features = &s.map().layer(id).unwrap().dataset.features;
-    let heights: Vec<_> = features.rows().map(|r| r.zm().and_then(Zm::z).map(<[f64]>::to_vec)).collect();
+    let heights: Vec<_> = features.rows().map(|r| r.zm().as_deref().and_then(Zm::z).map(<[f64]>::to_vec)).collect();
     assert_eq!(heights, [Some(vec![0.0]), Some(vec![5.0])]);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -423,7 +424,7 @@ fn a_trigger_stripping_one_vertex_of_its_height_is_said() {
     let (_, said) = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("lost Z or M values") && said[0].contains("1 had their geometry changed"), "{said:?}");
-    let z = s.map().layer(id).unwrap().dataset.features.zm(0).and_then(Zm::z).map(<[f64]>::to_vec).unwrap();
+    let z = s.map().layer(id).unwrap().dataset.features.zm(0).as_deref().and_then(Zm::z).map(<[f64]>::to_vec).unwrap();
     assert!(z[0] == 9.0 && z[1].is_nan() && z[2] == 4.0, "{z:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -480,7 +481,7 @@ fn a_trigger_with_heights_of_its_own_for_a_saved_row_is_said_once() {
         let (_, said) = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
         assert_eq!(said.len(), 1, "{event} {does}: {said:?}");
         assert!(said[0].contains("lost Z or M values") && said[0].contains(said_as), "{event} {does}: {said:?}");
-        let z = s.map().layer(id).unwrap().dataset.features.zm(row).and_then(Zm::z).map(<[f64]>::to_vec);
+        let z = s.map().layer(id).unwrap().dataset.features.zm(row).as_deref().and_then(Zm::z).map(<[f64]>::to_vec);
         assert_eq!(z, stored.map(|z| vec![z]), "{event} {does}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -568,7 +569,7 @@ fn a_trigger_stripping_saved_heights_is_said_beside_measures_left_out() {
     assert!(said[1].contains("lost Z or M values") && said[1].contains("1 had their geometry changed"), "{said:?}");
     let features = &s.map().layer(id).unwrap().dataset.features;
     assert!(features.zm(0).is_none(), "as the table has it");
-    assert_eq!(features.zm(1).and_then(Zm::m), Some(&[7.0][..]));
+    assert_eq!(features.zm(1).as_deref().and_then(Zm::m), Some(&[7.0][..]));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -637,12 +638,12 @@ fn saved_past_triggers(
 }
 
 fn heights_of(s: &Session, id: u32, row: usize) -> Option<Vec<f64>> {
-    s.map().layer(id).unwrap().dataset.features.zm(row).and_then(Zm::z).map(<[f64]>::to_vec)
+    s.map().layer(id).unwrap().dataset.features.zm(row).as_deref().and_then(Zm::z).map(<[f64]>::to_vec)
 }
 
 fn raise(s: &mut Session, id: u32, row: usize, z: &[f64]) {
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
-    let raised = Shape::with_zm(features.geometry(row).unwrap().clone(), Zm::new(Some(z.to_vec()), None).unwrap()).unwrap();
+    let raised = Shape::with_zm(features.geometry(row).unwrap().into_owned(), Zm::new(Some(z.to_vec()), None).unwrap()).unwrap();
     features.set_shape(row, Some(raised), &mut ZmDrops::default());
 }
 
@@ -785,7 +786,7 @@ fn a_triggers_height_written_over_is_said_of_a_row_moved_after() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("1 had the values a trigger gave them"), "{said:?}");
     let features = &s.map().layer(id).unwrap().dataset.features;
-    assert_eq!((features.geometry(1), heights_of(&s, id, 1)), (Some(&Geometry::Point(Coord::new(3.0, 1.0))), Some(vec![8.0])));
+    assert_eq!((features.geometry(1).as_deref(), heights_of(&s, id, 1)), (Some(&Geometry::Point(Coord::new(3.0, 1.0))), Some(vec![8.0])));
 }
 
 /// A save's update a trigger has ignored wrote over no height a trigger gave, so one another
@@ -870,7 +871,7 @@ fn an_undone_write_doesnt_say_the_loads_loss_again() {
         });
         assert!(said.is_empty(), "{name}: {said:?}");
         let features = &s.map().layer(id).unwrap().dataset.features;
-        assert_eq!(features.geometry(0), Some(&Geometry::Point(Coord::new(1.0, 1.0))), "{name}");
+        assert_eq!(features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 1.0))), "{name}");
     }
 }
 
@@ -888,7 +889,7 @@ fn a_trigger_moving_a_point_with_its_height_says_nothing() {
     );
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(heights_of(&s, id, 0), Some(vec![5.0]));
-    assert_eq!(s.map().layer(id).unwrap().dataset.features.geometry(0), Some(&Geometry::Point(Coord::new(2.0, 1.0))));
+    assert_eq!(s.map().layer(id).unwrap().dataset.features.geometry(0).as_deref(), Some(&Geometry::Point(Coord::new(2.0, 1.0))));
 }
 
 /// A trigger gives a later row of the save a height and then has the save's write of it ignored: the
@@ -971,7 +972,7 @@ fn a_trigger_doesnt_lift_the_refusal_of_a_row_read_in_part() {
             shape(s, &whole);
         },
     );
-    assert_eq!(s.map().layer(id).unwrap().dataset.features.geometry(1), Some(&whole));
+    assert_eq!(s.map().layer(id).unwrap().dataset.features.geometry(1).as_deref(), Some(&whole));
 }
 
 /// A shape the save itself writes and can't read back whole (a part of one vertex) is said, with no
@@ -988,7 +989,7 @@ fn a_part_lost_from_the_saves_own_shape_is_said() {
     let lost = s.notices_since(0).iter().filter(|n| n.loss == Some(LossCode::DroppedGeometry)).map(|n| n.text.clone()).collect::<Vec<_>>();
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert!(lost[0].contains("when read back after the save"), "{lost:?}");
-    assert_eq!(s.map().layer(id).unwrap().dataset.features.geometry(0), Some(&Geometry::Line(vec![line])));
+    assert_eq!(s.map().layer(id).unwrap().dataset.features.geometry(0).as_deref(), Some(&Geometry::Line(vec![line])));
 }
 
 /// A trigger that stamps every row's name leaves their geometry alone: heights only the layer has
@@ -1041,7 +1042,7 @@ fn user_deleted_row_with_heights_is_not_counted_as_trigger_removed() {
     // Rows 1 (id 2, deleted by user) and 2 (id 3, removed by trigger) carry saved project heights.
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
     for r in [1usize, 2usize] {
-        let raised = Shape::with_zm(features.geometry(r).unwrap().clone(), Zm::new(Some(vec![12.0]), None).unwrap()).unwrap();
+        let raised = Shape::with_zm(features.geometry(r).unwrap().into_owned(), Zm::new(Some(vec![12.0]), None).unwrap()).unwrap();
         features.set_shape(r, Some(raised), &mut ZmDrops::default());
     }
     let _ = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
@@ -1061,7 +1062,8 @@ fn user_deleted_row_with_heights_is_not_counted_as_trigger_removed() {
 #[test]
 fn a_layer_made_from_a_selection_keeps_heights_and_measures() {
     let mut s = session();
-    let of = |ds: &Dataset| ds.features.rows().map(|r| (r.geometry().cloned(), r.zm().cloned())).collect::<Vec<_>>();
+    let of =
+        |ds: &Dataset| ds.features.rows().map(|r| (r.geometry().map(Cow::into_owned), r.zm().map(Cow::into_owned))).collect::<Vec<_>>();
     let all = of(&s.map().layers[0].dataset);
     // `feature_heights.rgis` holds one feature with Z and M, one with neither, and one with Z alone.
     assert_eq!(all.iter().filter(|(_, zm)| zm.as_ref().is_some_and(|zm| zm.z().is_some() && zm.m().is_some())).count(), 1);
@@ -1103,7 +1105,7 @@ fn a_layer_made_from_a_selection_keeps_heights_and_measures() {
 fn a_geopackage_brings_back_heights_and_measures() {
     let dir = dir("back");
     let mut s = session();
-    let zm = |ds: &Dataset| ds.features.rows().map(|r| r.zm().cloned()).collect::<Vec<_>>();
+    let zm = |ds: &Dataset| ds.features.rows().map(|r| r.zm().map(Cow::into_owned)).collect::<Vec<_>>();
     let wanted = zm(&s.map().layers[0].dataset);
     assert_eq!(wanted.iter().flatten().count(), 2);
     s.active_layer = Some(s.map().layers[0].id);
@@ -1239,7 +1241,7 @@ fn heights_edited_in_a_geopackage_table_are_saved_to_it() {
     let (saved, said) = run(&mut s, "gpkg.saveEdits", &json!({"layer": "T"}));
     assert_eq!((saved["updated"].as_u64(), said.as_slice()), (Some(2), &[][..]));
     assert_eq!(s.run("gpkg.pendingEdits", &json!({"layer": "T"})).unwrap()["updates"], 0);
-    let heights = |ds: &Dataset| ds.features.rows().map(|r| r.zm().and_then(Zm::z).map(<[f64]>::to_vec)).collect::<Vec<_>>();
+    let heights = |ds: &Dataset| ds.features.rows().map(|r| r.zm().as_deref().and_then(Zm::z).map(<[f64]>::to_vec)).collect::<Vec<_>>();
     let wanted = [Some(vec![0.0]), Some(vec![5.0])];
     assert_eq!(heights(&s.map().layer(id).unwrap().dataset), wanted);
     assert_eq!(heights(&rustgis_data::io::read_path(&path).unwrap().0), wanted);

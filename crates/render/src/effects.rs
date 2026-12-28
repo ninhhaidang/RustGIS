@@ -48,7 +48,7 @@ impl AggregationBins {
             if rows.get(row) != Some(&true) {
                 continue;
             }
-            let pts: Vec<rustgis_geom::Coord> = match g {
+            let pts: Vec<rustgis_geom::Coord> = match &*g {
                 Geometry::Point(c) => vec![*c],
                 Geometry::MultiPoint(v) => v.clone(),
                 _ => continue,
@@ -253,7 +253,7 @@ impl ClusterGroups {
         // than by point.)
         let mut alone: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         for (row, g) in geoms.iter().enumerate() {
-            let Some(c) = g.and_then(rustgis_map::effects::cluster_point) else { continue };
+            let Some(c) = g.as_deref().and_then(rustgis_map::effects::cluster_point) else { continue };
             let Some(c) = (match &self.plane {
                 Some(f) => f.forward_checked(c),
                 None => Some(c),
@@ -388,7 +388,7 @@ impl DisplacedGroups {
         let mut alone: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         let mut moved = Vec::new();
         for (row, g) in geoms.iter().enumerate() {
-            let Some(c) = g.and_then(rustgis_map::effects::cluster_point) else { continue };
+            let Some(c) = g.as_deref().and_then(rustgis_map::effects::cluster_point) else { continue };
             let Some(c) = (match &self.plane {
                 Some(f) => f.forward_checked(c),
                 None => Some(c),
@@ -718,7 +718,7 @@ impl HeatGrid {
                 continue;
             }
             let one;
-            let pts: &[rustgis_geom::Coord] = match g {
+            let pts: &[rustgis_geom::Coord] = match &*g {
                 Geometry::Point(c) => {
                     one = [*c];
                     &one
@@ -917,7 +917,7 @@ fn shapes(
     let mut shapes: Vec<Shape> = Vec::new();
     let columns = x.columns(ds);
     for (row, g) in geoms.iter().enumerate() {
-        let Some(Geometry::Polygon(polys)) = g else { continue };
+        let Some(Geometry::Polygon(polys)) = g.as_deref() else { continue };
         if rows.get(row) != Some(&true) {
             continue;
         }
@@ -1335,7 +1335,7 @@ pub(crate) fn extrude_tilted_with_opacity(
     let mut shapes: Vec<(f64, Rings, Rings, f64, f64, f64, usize)> = Vec::new();
     let columns = x.columns(ds);
     for (row, g) in geoms.iter().enumerate() {
-        let Some(Geometry::Polygon(polys)) = g else { continue };
+        let Some(Geometry::Polygon(polys)) = g.as_deref() else { continue };
         if rows.get(row) != Some(&true) {
             continue;
         }

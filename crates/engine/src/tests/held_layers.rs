@@ -4,6 +4,7 @@
 use rustgis_data::raster::Crs;
 use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use crate::{Project, Session};
 
@@ -961,7 +962,7 @@ fn a_sync_leaves_a_source_feature_it_cant_place_as_stored() {
     crate::cmd::workspace::sync_area(&mut s, ai, &returned, "").unwrap();
     let wells = &s.map().layer_by_name("Wells").unwrap().dataset;
     assert_eq!(wells.value(1, wells.field_index("n").unwrap()), &Cell::Int(99));
-    assert_eq!(wells.features.row(far_row).and_then(|r| r.geometry().cloned()), Some(far.clone()), "kept as stored");
+    assert_eq!(wells.features.row(far_row).and_then(|r| r.geometry().map(Cow::into_owned)), Some(far.clone()), "kept as stored");
     assert_eq!(wells.coord_crs(), UTM);
     // A feature of the area moved in the source to such a place can't be compared: refused,
     // naming it.
@@ -1346,7 +1347,7 @@ fn edits_on_a_map_in_another_datums_system_land_on_what_it_draws() {
     assert_eq!(flat.direct_system(), Some(Crs::Epsg(25832)));
     let id = s.map().layer_by_name("Roads").unwrap().id;
     let stored = s.map().layer(id).unwrap().dataset.features[0].geometry.clone().unwrap();
-    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(0).cloned().unwrap();
+    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(0).map(Cow::into_owned).unwrap();
     let (Geometry::Line(stored_parts), Geometry::Line(drawn_parts)) = (&stored, &drawn) else { panic!("a line") };
     let l = s.map().layer(id).unwrap();
     assert_eq!(l.dataset.shown_in, Some(Crs::Epsg(25832)), "the map told its layer its system");
@@ -1384,7 +1385,7 @@ fn a_moved_label_becomes_an_annotation_where_it_was_drawn() {
     let flat = s.map().flat();
     assert_eq!(flat.direct_system(), Some(Crs::Epsg(25832)));
     let id = s.map().layer_by_name("Wells").unwrap().id;
-    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(2).cloned().unwrap();
+    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(2).map(Cow::into_owned).unwrap();
     let Geometry::Point(drawn) = drawn else { panic!("a point") };
     let l = s.map().layer(id).unwrap();
     let (moved, target) = (l.dataset.features[1].id, l.dataset.features[2].geometry.clone().unwrap());
@@ -1798,7 +1799,8 @@ fn a_lonlat_join_only_converts_geometry_it_uses() {
         let ds = &s.map().layer_by_name(output).unwrap().dataset;
         assert_eq!(ds.coord_crs(), Crs::LonLat);
         assert_eq!(ds.features.len(), 2);
-        let Some(Geometry::Line(parts)) = ds.features.geometry(0) else { panic!("first line was lost") };
+        let Some(got) = ds.features.geometry(0) else { panic!("first line was lost") };
+        let Geometry::Line(parts) = &*got else { panic!("first line was lost") };
         let first = parts.first().and_then(|part| part.first()).unwrap();
         assert!((first.x - 11.5).abs() < CLOSE && (first.y - 48.7).abs() < CLOSE, "{first:?}");
         assert!(ds.features.geometry(1).is_none());

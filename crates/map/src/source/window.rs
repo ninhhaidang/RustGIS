@@ -54,7 +54,7 @@ fn drawn_stats(features: &[rustgis_data::Feature], projected: &Drawn) -> (Arc<Ve
     };
     let extents = Arc::new(match projected {
         Some(p) => p.iter().map(|g| extent(g.as_ref())).collect(),
-        None => features.iter().map(|f| extent(geometry(f))).collect(),
+        None => features.iter().map(|f| extent(geometry(f).as_deref())).collect(),
     });
     (extents, vertices, projected.as_ref().map_or(0, crate::lod::cache_bytes))
 }
@@ -344,17 +344,17 @@ fn whole(batch: Batch, projection: &crate::Projection, crs: Crs) -> (Batch, Cach
 /// draws them as they are, with no copy (#2032 C2f).
 fn projected_rows(flat: &crate::projection::Flat, crs: Crs, features: &[rustgis_data::Feature]) -> Drawn {
     if crs == Crs::LonLat {
-        return Some(features.iter().map(|f| geometry(f).map(|g| flat.project(g))).collect());
+        return Some(features.iter().map(|f| geometry(f).map(|g| flat.project(&g))).collect());
     }
     match flat.held(crs) {
         Ok(held) if held.is_identity() => None,
-        Ok(held) => Some(features.iter().map(|f| geometry(f).map(|g| held.geometry(g).0)).collect()),
+        Ok(held) => Some(features.iter().map(|f| geometry(f).map(|g| held.geometry(&g).0)).collect()),
         Err(_) => Some(features.iter().map(|_| None).collect()),
     }
 }
 
 /// A window row's geometry.
-fn geometry(f: &rustgis_data::Feature) -> Option<&Geometry> {
+fn geometry(f: &rustgis_data::Feature) -> Option<std::borrow::Cow<'_, Geometry>> {
     f.as_row().geometry()
 }
 

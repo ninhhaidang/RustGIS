@@ -228,7 +228,7 @@ fn tall(l: &mut Layer, geometry: Geometry, z: &[f64], m: Option<&[f64]>) {
 
 /// The heights of each output feature, `None` for one without.
 fn heights(ds: &Dataset) -> Vec<Option<Vec<f64>>> {
-    ds.features.rows().map(|row| row.zm().and_then(Zm::z).map(<[f64]>::to_vec)).collect()
+    ds.features.rows().map(|row| row.zm().as_deref().and_then(Zm::z).map(<[f64]>::to_vec)).collect()
 }
 
 /// The Z and M losses of a run, with their codes.
@@ -268,7 +268,7 @@ fn unsplit_joins_heights_in_the_line_order_and_says_what_it_drops() {
     let r = run("unsplitLine", &l);
     assert!(zm_losses(&r).is_empty(), "{:?}", r.losses);
     let ds = dataset(r);
-    assert_eq!(ds.features.geometry(0), Some(&Geometry::Line(vec![coords(&[0., 1., 2., 3., 4.])])));
+    assert_eq!(ds.features.geometry(0).as_deref(), Some(&Geometry::Line(vec![coords(&[0., 1., 2., 3., 4.])])));
     assert_eq!(heights(&ds), [Some(vec![10., 11., 12., 13., 14.])]);
 
     // Joined where their heights differ: the first line's is kept, and it is said.
@@ -322,7 +322,7 @@ fn points_at_vertices_have_their_heights() {
     tall(&mut l, Geometry::MultiPoint(coords(&[1., 2.])), &[7., 8.], Some(&[f64::NAN, 9.]));
     let ds = dataset(run("featureVerticesToPoints", &l));
     assert_eq!(heights(&ds), [Some(vec![7.]), Some(vec![8.])]);
-    assert_eq!(ds.features.zm(1).and_then(Zm::m), Some(&[9.][..]));
+    assert_eq!(ds.features.zm(1).as_deref().and_then(Zm::m), Some(&[9.][..]));
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn a_hull_has_the_heights_of_the_vertices_it_is_made_of() {
         for row in ds.features.rows() {
             let mut want = Vec::new();
             row.geometry().unwrap().for_each_coord(|c| want.push(z_at(c)));
-            assert_eq!(row.zm().and_then(Zm::z), Some(want.as_slice()));
+            assert_eq!(row.zm().as_deref().and_then(Zm::z), Some(want.as_slice()));
         }
     };
     let mut l = layer(GeometryType::Point);

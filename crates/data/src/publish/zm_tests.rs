@@ -8,7 +8,7 @@ fn zm(z: Option<&[f64]>, m: Option<&[f64]>) -> Option<Zm> {
 }
 
 fn set(ds: &mut Dataset, row: usize, zm: Option<Zm>) {
-    let geometry = ds.features.geometry(row).unwrap().clone();
+    let geometry = ds.features.geometry(row).unwrap().into_owned();
     let shape = match zm {
         Some(zm) => Shape::with_zm(geometry, zm).unwrap(),
         None => Shape::flat(geometry),
@@ -34,7 +34,10 @@ fn read(path: &Path) -> (Dataset, Synced) {
 }
 
 fn rows(ds: &Dataset) -> Vec<(Option<Geometry>, Option<Zm>, Value)> {
-    ds.features.rows().map(|r| (r.geometry().cloned(), r.zm().cloned(), r.value(0).to_value())).collect()
+    ds.features
+        .rows()
+        .map(|r| (r.geometry().map(std::borrow::Cow::into_owned), r.zm().map(std::borrow::Cow::into_owned), r.value(0).to_value()))
+        .collect()
 }
 
 /// An edited value and edited heights go back to the file, the heights and measures of the other
@@ -87,7 +90,7 @@ fn a_layer_with_fewer_heights_says_what_the_file_becomes() {
     let notes = said(shapefile(&ds, &path, &sync).unwrap());
     assert!(notes.len() == 1 && notes[0].0.is_none() && notes[0].1.contains("1 feature(s) have vertices without a height"), "{notes:?}");
     let (mut ds, sync) = read(&path);
-    assert_eq!(ds.features.rows().map(|r| r.zm().cloned()).collect::<Vec<_>>(), [None, zm(Some(&[3.0]), None)]);
+    assert_eq!(ds.features.rows().map(|r| r.zm().map(std::borrow::Cow::into_owned)).collect::<Vec<_>>(), [None, zm(Some(&[3.0]), None)]);
     set(&mut ds, 1, None);
     let notes = said(shapefile(&ds, &path, &sync).unwrap());
     assert_eq!(notes.len(), 1, "{notes:?}");
@@ -170,7 +173,7 @@ fn all_nan_dimensions_do_not_lock_out_the_next_publish() {
     // Deleting vertex 0 from [1.0, NaN, NaN] keeps an all-NaN Z list via GeometryZ::into_shape.
     let path = dir.path().join("line.shp");
     let (mut ds, sync) = file(&path, GeometryType::Polyline, &[(line.clone(), zm(Some(&[1.0, f64::NAN, f64::NAN]), None))]);
-    let shape = Shape::with_zm(ds.features.geometry(0).unwrap().clone(), ds.features.zm(0).unwrap().clone()).unwrap();
+    let shape = Shape::with_zm(ds.features.geometry(0).unwrap().into_owned(), ds.features.zm(0).unwrap().into_owned()).unwrap();
     let edited = crate::GeometryZ::of(&shape).delete_vertex(crate::VertexId::new(0, 0, 0)).unwrap().into_shape().unwrap();
     assert!(edited.zm().and_then(Zm::z).is_some_and(|z| z.iter().all(|v| v.is_nan())));
     ds.features.set_shape(0, Some(edited), &mut ZmDrops::default());
@@ -191,7 +194,7 @@ fn all_nan_dimensions_do_not_lock_out_the_next_publish() {
     // All-NaN Z alongside finite M downgrades PolylineZ to PolylineM while keeping the measures.
     let path_m = dir.path().join("line_m.shp");
     let (mut ds, sync) = file(&path_m, GeometryType::Polyline, &[(line, zm(Some(&[1.0, f64::NAN, f64::NAN]), Some(&[10.0, 20.0, 30.0])))]);
-    let shape = Shape::with_zm(ds.features.geometry(0).unwrap().clone(), ds.features.zm(0).unwrap().clone()).unwrap();
+    let shape = Shape::with_zm(ds.features.geometry(0).unwrap().into_owned(), ds.features.zm(0).unwrap().into_owned()).unwrap();
     let edited = crate::GeometryZ::of(&shape).delete_vertex(crate::VertexId::new(0, 0, 0)).unwrap().into_shape().unwrap();
     ds.features.set_shape(0, Some(edited), &mut ZmDrops::default());
     let published = shapefile(&ds, &path_m, &sync).unwrap();
@@ -201,9 +204,9 @@ fn all_nan_dimensions_do_not_lock_out_the_next_publish() {
         published.notes
     );
     let (mut ds, sync) = read(&path_m);
-    assert_eq!(ds.features.zm(0), zm(None, Some(&[20.0, 30.0])).as_ref());
+    assert_eq!(ds.features.zm(0).as_deref(), zm(None, Some(&[20.0, 30.0])).as_ref());
     ds.features.set_value(0, 0, Value::Int(42));
     let second = shapefile(&ds, &path_m, &sync).unwrap();
     assert!(second.notes.is_empty(), "{:?}", second.notes);
-    assert_eq!(read(&path_m).0.features.zm(0), zm(None, Some(&[20.0, 30.0])).as_ref());
+    assert_eq!(read(&path_m).0.features.zm(0).as_deref(), zm(None, Some(&[20.0, 30.0])).as_ref());
 }

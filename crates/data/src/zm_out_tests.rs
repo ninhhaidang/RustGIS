@@ -56,7 +56,7 @@ fn geojson_writes_each_vertexs_height_as_its_third_number() {
         g.for_each_coord(|c| expected.push(vec![c.x, c.y, expected.len() as f64 * 0.5]));
         assert_eq!(positions(&written["features"][0]["geometry"]["coordinates"]), expected, "{text}");
         assert_eq!(crate::io::to_geojson(&ds), written);
-        assert_eq!(crate::io::geometry_to_geojson_with(&g, ds.features.zm(0)), written["features"][0]["geometry"]);
+        assert_eq!(crate::io::geometry_to_geojson_with(&g, ds.features.zm(0).as_deref()), written["features"][0]["geometry"]);
         // The kind and the nesting are those of the same geometry in x and y.
         assert_eq!(crate::io::geometry_to_geojson(&g)["type"], written["features"][0]["geometry"]["type"]);
     }

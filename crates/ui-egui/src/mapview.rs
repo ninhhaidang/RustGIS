@@ -3491,7 +3491,8 @@ fn grabbable_shape(app: &RustGisApp, id: u32, row: usize) -> Option<&rustgis_eng
 fn shape_graphic_at(app: &RustGisApp, rect: Rect, p: Pos2) -> Option<(u32, usize)> {
     let (id, row) = only_selected(app.session.map())?;
     let l = grabbable_shape(app, id, row)?;
-    let g = l.dataset.features.geometry(row)?;
+    let shape = l.dataset.features.geometry(row)?;
+    let g: &rustgis_engine::data::Geometry = &shape;
     let parts = shape_on_screen(app, rect, &l.dataset, row, g);
     // A point has the wider reach; a line left with one place on the screen has the reach of a line.
     let (near, point_extra) = (
@@ -4624,7 +4625,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
                 .session
                 .map()
                 .layer(layer)
-                .and_then(|l| l.dataset.features.geometry(row).map(|g| shape_on_screen(app, rect, &l.dataset, row, g)))
+                .and_then(|l| l.dataset.features.geometry(row).map(|g| shape_on_screen(app, rect, &l.dataset, row, &g)))
                 .unwrap_or_default();
             let by = end - grab;
             let painter =
@@ -5254,7 +5255,7 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
             for r in &l.selection {
                 // In longitude/latitude, from the layer's own coordinates, as they are drawn.
                 if let Some(g) = l.dataset.features.geometry(*r)
-                    && let Ok(g) = l.dataset.geometry_to_lonlat(g)
+                    && let Ok(g) = l.dataset.geometry_to_lonlat(&g)
                 {
                     g.for_each_coord(|c| {
                         if verts.len() < 4000 {

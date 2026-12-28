@@ -4,6 +4,7 @@ use rustgis_engine::{
     data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value, io, raster::Crs},
 };
 use serde_json::json;
+use std::borrow::Cow;
 
 /// A small projected point layer with a fractional coordinate. The writer
 /// receives native coordinates, so fixture construction does not use the conversion under test.
@@ -96,7 +97,7 @@ fn zip_override_precedes_wrong_prj_and_define_projection_places_what_it_kept() {
     let id = upload(&mut s, &bytes, None);
     let ds = &s.map().layer(id).unwrap().dataset;
     assert!(!ds.crs_incomplete);
-    let stored = ds.features.row(0).and_then(|r| r.geometry().cloned());
+    let stored = ds.features.row(0).and_then(|r| r.geometry().map(Cow::into_owned));
     assert_eq!(stored, Some(Geometry::Point(Coord::new(451_219.33, 5_411_550.20))), "kept as the file holds it");
     s.run("layer.defineProjection", &json!({"layer": id, "crs": "EPSG:32631"})).unwrap();
     paris(&s.map().layer(id).unwrap().dataset);

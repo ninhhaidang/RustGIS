@@ -9,6 +9,7 @@ use crate::Session;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value, raster::Crs};
 use rustgis_geom::Coord;
 use serde_json::json;
+use std::borrow::Cow;
 
 fn robinson() -> Crs {
     Crs::parse("+proj=robin +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs").unwrap()
@@ -92,7 +93,7 @@ fn tool_said(out: &serde_json::Value, notes: Vec<String>) -> Vec<String> {
 }
 
 fn geometry_of(s: &Session, layer: &str, row: usize) -> Option<Geometry> {
-    s.map().layer_by_name(layer).unwrap().dataset.features.row(row).and_then(|r| r.geometry().cloned())
+    s.map().layer_by_name(layer).unwrap().dataset.features.row(row).and_then(|r| r.geometry().map(Cow::into_owned))
 }
 
 #[test]

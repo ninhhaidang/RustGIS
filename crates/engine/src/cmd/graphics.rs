@@ -693,7 +693,7 @@ fn moved(s: &Session, id: u32, row: usize, m: &Value) -> Result<Option<rustgis_d
     let own = l.dataset.features.geometry(row).ok_or("that graphic has no shape")?;
     let conversion = l.dataset.shown_conversion()?;
     let lonlat =
-        rustgis_data::Dataset::converted_to_lonlat(&conversion, own).ok_or("that graphic's place can't be given in longitude/latitude")?;
+        rustgis_data::Dataset::converted_to_lonlat(&conversion, &own).ok_or("that graphic's place can't be given in longitude/latitude")?;
     map.within_540(map.shifted(&lonlat, by)?).map(Some)
 }
 

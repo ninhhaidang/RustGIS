@@ -82,8 +82,8 @@ fn dissolve_lines_issue_roads_by_name_and_unsplit() {
     let oak_km = out.value(1, f_len).as_f64().unwrap();
     assert!((main_km - 1.2).abs() < 1e-3, "Main St expected ~1.2 km, got {main_km}");
     assert!((oak_km - 1.2).abs() < 1e-3, "Oak Ave expected ~1.2 km, got {oak_km}");
-    assert_eq!(part_count(out.features.geometry(0)), 3);
-    assert_eq!(part_count(out.features.geometry(1)), 3);
+    assert_eq!(part_count(out.features.geometry(0).as_deref()), 3);
+    assert_eq!(part_count(out.features.geometry(1).as_deref()), 3);
 
     // Matches Calculate Geometry Attributes bit-for-bit on the dissolved layer.
     let calc_layers = Layers(HashMap::from([("out".to_string(), out.clone())]));
@@ -96,8 +96,8 @@ fn dissolve_lines_issue_roads_by_name_and_unsplit() {
     let res_unsplit = rustgis_analysis::run("dissolve", &layers, &json!({"input": "roads", "field": "name", "unsplit": true})).unwrap();
     let out_unsplit = layer(res_unsplit);
     assert_eq!(out_unsplit.features.len(), 2);
-    assert_eq!(part_count(out_unsplit.features.geometry(0)), 1, "Main St joins into 1 line");
-    assert_eq!(part_count(out_unsplit.features.geometry(1)), 3, "Oak Ave keeps 3 parts at its branch");
+    assert_eq!(part_count(out_unsplit.features.geometry(0).as_deref()), 1, "Main St joins into 1 line");
+    assert_eq!(part_count(out_unsplit.features.geometry(1).as_deref()), 3, "Oak Ave keeps 3 parts at its branch");
     let main_u_km = out_unsplit.value(0, f_len).as_f64().unwrap();
     let oak_u_km = out_unsplit.value(1, f_len).as_f64().unwrap();
     assert!((main_u_km - 1.2).abs() < 1e-3, "Main St unsplit got {main_u_km}");
@@ -116,13 +116,13 @@ fn dissolve_lines_issue_roads_without_field() {
     assert_eq!(out.value(0, out.field_index("count").unwrap()), &Value::Int(8));
     let total_km = out.value(0, out.field_index("length_km").unwrap()).as_f64().unwrap();
     assert!((total_km - 2.4).abs() < 2e-3, "expected ~2.4 km, got {total_km}");
-    assert_eq!(part_count(out.features.geometry(0)), 6);
+    assert_eq!(part_count(out.features.geometry(0).as_deref()), 6);
 
     // With unsplit = true: Main St seg 2+3 join at degree-2 (680800, 4650000); two degree-3 nodes
     // stay split -> 5 parts, still ~2.4 km.
     let out_u = layer(rustgis_analysis::run("dissolve", &layers, &json!({"input": "roads", "unsplit": true})).unwrap());
     assert_eq!(out_u.features.len(), 1);
-    assert_eq!(part_count(out_u.features.geometry(0)), 5);
+    assert_eq!(part_count(out_u.features.geometry(0).as_deref()), 5);
     let total_u_km = out_u.value(0, out_u.field_index("length_km").unwrap()).as_f64().unwrap();
     assert!((total_u_km - 2.4).abs() < 2e-3, "expected ~2.4 km, got {total_u_km}");
 }
@@ -156,9 +156,9 @@ fn dissolve_lines_partial_overlap_and_touching_segments() {
         (rustgis_geom::wgs84_distance_m(c(0.0, 0.0), c(1.0, 1.0)) + rustgis_geom::wgs84_distance_m(c(1.0, 1.0), c(1.5, 1.5))) / 1000.0;
     assert!((out.value(2, f_len).as_f64().unwrap() - diag_expected).abs() < 1e-3);
     // All three groups unsplit cleanly into a single part each.
-    assert_eq!(part_count(out.features.geometry(0)), 1);
-    assert_eq!(part_count(out.features.geometry(1)), 1);
-    assert_eq!(part_count(out.features.geometry(2)), 1);
+    assert_eq!(part_count(out.features.geometry(0).as_deref()), 1);
+    assert_eq!(part_count(out.features.geometry(1).as_deref()), 1);
+    assert_eq!(part_count(out.features.geometry(2).as_deref()), 1);
 
     // Touching-but-not-overlapping segments: both kept, NO dropped-length notice.
     let mut clean = Dataset::new("clean", GeometryType::Polyline, vec![Field::new("g", FieldType::Text)]);
@@ -171,12 +171,12 @@ fn dissolve_lines_partial_overlap_and_touching_segments() {
     let out_clean = layer(res_clean);
     let len_clean = out_clean.value(0, out_clean.field_index("length_km").unwrap()).as_f64().unwrap();
     assert!((len_clean - deg_km).abs() < 1e-3);
-    assert_eq!(part_count(out_clean.features.geometry(0)), 2);
+    assert_eq!(part_count(out_clean.features.geometry(0).as_deref()), 2);
 
     // Same clean input with unsplit = true joins the touching pair into 1 line, still no dropped notice.
     let res_clean_u = rustgis_analysis::run("dissolve", &clean_layers, &json!({"input": "clean", "field": "g", "unsplit": true})).unwrap();
     assert_eq!(res_clean_u.messages, vec!["Dissolve: 1 features"]);
-    assert_eq!(part_count(layer(res_clean_u).features.geometry(0)), 1);
+    assert_eq!(part_count(layer(res_clean_u).features.geometry(0).as_deref()), 1);
 }
 
 #[test]

@@ -190,7 +190,7 @@ fn geoparquet_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&cr
     // Compared with the layer's rows as they were meant to be written: rings wound as the file
     // says. Rows that are the layer's to the bit, none of its rings turned, are those, and then
     // the layer's digests are theirs.
-    let rewind = |row: crate::RowRef<'_>| form.rewind(row.geometry()?, row.zm());
+    let rewind = |row: crate::RowRef<'_>| form.rewind(&*row.geometry()?, row.zm().as_deref());
     let same = match known {
         Some(known) if none_turned(ds, &rewind)? => known.of_same(&read),
         _ => None,
@@ -1214,7 +1214,7 @@ mod tests {
     /// an exterior counterclockwise, a hole clockwise.
     fn wound_as_declared(path: &Path) -> bool {
         let (ds, _) = read(path);
-        (0..ds.features.len()).filter_map(|r| ds.features.geometry(r)).all(|g| match g {
+        (0..ds.features.len()).filter_map(|r| ds.features.geometry(r)).all(|g| match &*g {
             crate::Geometry::Polygon(polygons) => polygons.iter().all(|rings| {
                 rings.iter().enumerate().all(|(i, ring)| {
                     let area = crate::geometry::ring_area(ring);
@@ -1316,7 +1316,7 @@ mod tests {
         assert!(published.notes.is_empty(), "{:?}", published.notes);
         let (back, _) = read(&path);
         assert_eq!(back.crs_block, nap);
-        assert_eq!(back.features.zm(1).and_then(Zm::z), Some([40.5].as_slice()));
+        assert_eq!(back.features.zm(1).as_deref().and_then(Zm::z), Some([40.5].as_slice()));
         let md = metadata(&path);
         let geo = md.file_metadata().key_value_metadata().unwrap().iter().find(|e| e.key == "geo").unwrap().value.clone().unwrap();
         let geo: serde_json::Value = serde_json::from_str(&geo).unwrap();
@@ -1353,7 +1353,7 @@ mod tests {
         for row in back.features.rows() {
             let mut expected = Vec::new();
             row.geometry().unwrap().for_each_coord(|c| expected.push(height(&c)));
-            assert_eq!(row.zm().and_then(Zm::z), Some(expected.as_slice()));
+            assert_eq!(row.zm().as_deref().and_then(Zm::z), Some(expected.as_slice()));
         }
         assert_eq!(back.features.geometry(1).unwrap().extent(), cw(6.0).geometry().extent());
         let md = metadata(&path);
@@ -1404,7 +1404,7 @@ mod tests {
         let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
         let meant = "2 rings in 2 rows rewound to match the file's declared orientation; 1 ring with no way round left as it was";
         assert!(said.len() == 1 && said[0].ends_with(meant), "{said:?}");
-        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&[(0., 0.), (1., 1.), (2., 2.)]])));
+        assert_eq!(read(&path).0.features.geometry(0).as_deref(), Some(&rings(&[&[(0., 0.), (1., 1.), (2., 2.)]])));
 
         let eight = [(0., 0.), (1., 1.), (1., 0.), (0., 1.), (0., 0.)];
         let dir = tempfile::tempdir().unwrap();
@@ -1414,7 +1414,7 @@ mod tests {
         ds.features.set_value(1, n, Value::Int(9));
         let published = geoparquet(&ds, &path, &sync).unwrap();
         assert!(published.notes.is_empty(), "{:?}", published.notes);
-        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&[(0., 0.), (1., 1.), (1., 0.), (0., 1.)]])));
+        assert_eq!(read(&path).0.features.geometry(0).as_deref(), Some(&rings(&[&[(0., 0.), (1., 1.), (1., 0.), (0., 1.)]])));
     }
 
     /// A ring that touches itself at its lowest, then leftmost, vertex has two corners there, and
@@ -1438,7 +1438,7 @@ mod tests {
         geoparquet(&ds, &path, &sync).unwrap();
         assert!(std::fs::read(&path).unwrap() == once);
         let open: Vec<(f64, f64)> = touching[..6].to_vec();
-        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&open])));
+        assert_eq!(read(&path).0.features.geometry(0).as_deref(), Some(&rings(&[&open])));
     }
 
     /// A clockwise ring whose lowest corner is written twice in a row, as a doubled corner or a
@@ -1475,7 +1475,7 @@ mod tests {
         let published = geoparquet(&ds, &path, &sync).unwrap();
         assert!(published.notes.is_empty(), "{:?}", published.notes);
         let open: Vec<(f64, f64)> = ring[..3].to_vec();
-        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&open])));
+        assert_eq!(read(&path).0.features.geometry(0).as_deref(), Some(&rings(&[&open])));
     }
 
     /// Where a ring's winding says which side is inside, the ring is kept as the layer holds it,
@@ -1511,7 +1511,7 @@ mod tests {
                 Ok(published) if ring == around => {
                     assert!(published.notes.is_empty(), "{:?}", published.notes);
                     let back = read(&path).0;
-                    assert!((0..3).all(|r| back.features.geometry(r) == Some(&rings(&[ring]))));
+                    assert!((0..3).all(|r| back.features.geometry(r).as_deref() == Some(&rings(&[ring]))));
                 }
                 Ok(published) if !spherical => {
                     let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
@@ -1521,7 +1521,7 @@ mod tests {
                     );
                     let back = read(&path).0;
                     let turned = rings(&[&[(0., 0.), (300., 0.), (150., 80.)]]);
-                    assert!((0..3).all(|r| back.features.geometry(r) == Some(&turned)));
+                    assert!((0..3).all(|r| back.features.geometry(r).as_deref() == Some(&turned)));
                 }
                 other => panic!("{declared}: {:?}", other.map(|p| p.notes)),
             }

@@ -56,7 +56,7 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         || (),
         |_, _, &row| {
             crate::control::check()?;
-            bend_geometry(ds.features.geometry(row), arc)
+            bend_geometry(ds.features.geometry(row).as_deref(), arc)
         },
         |&row, (geometry, counts): (Option<Geometry>, Counts)| {
             let Some(f) = ds.features.row(row) else { return Ok(()) };
@@ -165,7 +165,8 @@ fn output_bytes(ds: &Dataset, rows: &[usize], arc: Arc) -> Result<u64, String> {
     let mut pace = crate::control::Pace::default();
     for &row in rows {
         let Some(f) = ds.features.row(row) else { continue };
-        let lines = match f.geometry() {
+        let shape = f.geometry();
+        let lines = match shape.as_deref() {
             Some(Geometry::Line(parts)) => parts.as_slice(),
             _ => &[],
         };
@@ -189,7 +190,7 @@ fn output_bytes(ds: &Dataset, rows: &[usize], arc: Arc) -> Result<u64, String> {
         // Only a feature copied whole keeps its heights and measures.
         if !bent {
             let len = lines.iter().map(Vec::len).fold(0, usize::saturating_add);
-            need = need.saturating_add(crate::heights::bytes(f.zm(), len));
+            need = need.saturating_add(crate::heights::bytes(f.zm().as_deref(), len));
         }
     }
     Ok(need)

@@ -275,9 +275,9 @@ impl Unchanged {
     /// feature whole.
     pub(crate) fn of(&mut self, row: RowRef<'_>, made: &Geometry, tool: &str) -> Result<Option<Zm>, String> {
         let (Some(zm), Some(own)) = (row.zm(), row.geometry()) else { return Ok(None) };
-        let zm = match whole(own, made) {
-            Some(Whole::Same) => Some(zm.clone()),
-            Some(Whole::Rings(at)) => Some(picked(zm, &at, tool)?),
+        let zm = match whole(&own, made) {
+            Some(Whole::Same) => Some(zm.into_owned()),
+            Some(Whole::Rings(at)) => Some(picked(&zm, &at, tool)?),
             None => None,
         };
         self.kept += usize::from(zm.is_some());

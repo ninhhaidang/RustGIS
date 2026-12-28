@@ -1049,7 +1049,9 @@ fn units_checked(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustg
         }
         // In longitude/latitude, whatever system the layer holds its coordinates in; a polygon
         // that can't be given there makes no contact, as the map draws none of it.
-        let Some(lonlat) = ft.geometry().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g)) else {
+        let geometry = ft.geometry();
+        let Some(lonlat) = geometry.as_deref().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g))
+        else {
             continue;
         };
         let Geometry::Polygon(polys) = &*lonlat else { continue };
@@ -1349,12 +1351,8 @@ pub(crate) fn water_runs(map: &Map, b: &Block, ground: &Ground, res: f64, scale:
                 // Tested in longitude and latitude (Web Mercator keeps each axis in order, so an
                 // edge's box meets the box's the same), only those near it put in Web Mercator.
                 let (lo, hi) = (merc_to_lonlat(Coord::new(b.x0 - ramp, b.y0 - ramp)), merc_to_lonlat(Coord::new(b.x1 + ramp, b.y1 + ramp)));
-                let lonlat = layer
-                    .dataset
-                    .features
-                    .geometry(row)
-                    .zip(to.as_ref())
-                    .and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g));
+                let geometry = layer.dataset.features.geometry(row);
+                let lonlat = geometry.as_deref().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g));
                 let Some(Geometry::Polygon(polys)) = lonlat.as_deref() else { return Vec::new() };
                 polys
                     .get(k)
@@ -2958,7 +2956,7 @@ mod tests {
         assert!(rows.ptr_eq(&same), "the same rows");
         // The same places in rows of their own, read for the first time.
         let (own, afresh) = read(&|d| {
-            let first = d.features.row(0).and_then(|r| r.geometry().cloned());
+            let first = d.features.row(0).and_then(|r| r.geometry().map(std::borrow::Cow::into_owned));
             d.features.set_geometry(0, first, &mut rustgis_data::ZmDrops::default()).expect("a row");
         });
         assert!(!same.ptr_eq(&own), "rows of their own");

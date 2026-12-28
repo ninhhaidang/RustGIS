@@ -48,7 +48,7 @@ fn said_since(s: &Session, mark: u64) -> String {
 
 fn ring_of(s: &Session, layer: &str) -> Vec<rustgis_geom::Coord> {
     let l = s.map().layer_by_name(layer).unwrap();
-    match l.dataset.features.geometry(0) {
+    match l.dataset.features.geometry(0).as_deref() {
         Some(Geometry::Polygon(polys)) => polys[0][0].clone(),
         other => panic!("{other:?}"),
     }

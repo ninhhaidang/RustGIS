@@ -2535,13 +2535,13 @@ impl<'a> Eval<'a> {
                     .map(Value::Int)
                     .unwrap_or(Value::Null),
                 Var::Measure(m, size) => match if let Some(feature) = self.feature {
-                    feature.geometry.as_ref()
+                    feature.geometry.as_ref().map(std::borrow::Cow::Borrowed)
                 } else {
                     self.ds.features.row(self.row).and_then(|f| f.geometry())
                 } {
                     None => Value::Null,
                     // Measured in longitude/latitude: a place that can't be converted is an error.
-                    Some(g) => match self.ds.wgs84_measure(g, *m) {
+                    Some(g) => match self.ds.wgs84_measure(&g, *m) {
                         Err(_) => self.fail(Fault::Unmeasurable),
                         // A hole larger than its polygon measures below zero: no sensible area.
                         Ok(v) => v.filter(|v| *v >= 0.0).map(|v| real(v / size)).unwrap_or(Value::Null),

@@ -385,7 +385,7 @@ impl EditTable {
             let (stored, part, infinite) = self.geometry(old, how).map_err(|why| self.unread(f.id, how, why))?;
             let (stored, held) = stored.map(Shape::into_parts).unzip();
             let held = held.flatten();
-            let given = f.as_row().zm();
+            let given = f.zm();
             let zm = self.storable(given, held.as_ref())?;
             // Without any, as a layer saved by a RustGIS that read none has them, the row's own stay
             // as they are while its places do.
@@ -504,7 +504,7 @@ impl EditTable {
             let mut args = vec![Sql::Integer(new_key)];
             let mut geometry = fingerprint(std::iter::once(ValueRef::Null));
             if let Some(g) = &f.geometry {
-                let given = f.as_row().zm();
+                let given = f.zm();
                 let zm = self.storable(given, None)?;
                 if let Some(kinds) = crate::source::edits::left_out(given, zm.as_deref()) {
                     zm_left_out.insert(new_key.cast_unsigned(), kinds);
@@ -2277,7 +2277,10 @@ mod tests {
                 let mut layers = std::mem::take(&mut report.split);
                 layers.insert(0, ds);
                 let rows = |l: &crate::Dataset| {
-                    l.features.rows().map(|r| (r.id(), r.geometry().cloned(), r.value(0).to_string())).collect::<Vec<_>>()
+                    l.features
+                        .rows()
+                        .map(|r| (r.id(), r.geometry().map(std::borrow::Cow::into_owned), r.value(0).to_string()))
+                        .collect::<Vec<_>>()
                 };
                 let layers: Vec<_> = layers.iter().map(|l| (l.name.clone(), l.geometry_type, rows(l))).collect();
                 let lost = report.messages.iter().filter(|n| n.loss == Some(LossCode::DroppedGeometry)).count();
@@ -2487,7 +2490,7 @@ mod tests {
             conn.execute("UPDATE roads SET geom = ?1 WHERE fid = 1", [&blob]).unwrap();
             let table = EditTable::open(&path, "roads").unwrap();
             let held = crate::raster::Crs::LonLat;
-            let heights = |f: &Feature| f.as_row().zm().and_then(Zm::z).map(<[f64]>::to_vec);
+            let heights = |f: &Feature| f.zm().and_then(Zm::z).map(<[f64]>::to_vec);
             let mut revision = REVISION.to_string();
             let mut save = |edits: &Edits| {
                 let saved = table.save(edits, &table.info().fields, std::iter::empty(), &revision, held).unwrap().unwrap();
@@ -2515,7 +2518,7 @@ mod tests {
             let saved = save(&Edits { updates: vec![(moved, saved.changes.versions[0].1)], inserts: vec![new], ..Default::default() });
             assert_eq!(saved.zm_left_out.into_iter().collect::<Vec<_>>(), [(id, (false, true))]);
             let read = table.read_editable(MAX_EDITABLE).unwrap();
-            let zm: Vec<_> = read.features.iter().map(|f| f.as_row().zm().cloned()).collect();
+            let zm: Vec<_> = read.features.iter().map(|f| f.zm().cloned()).collect();
             let wanted = [vec![7.0, f64::NAN], vec![1.0, 2.0]].map(|z| Some(Zm::new(Some(z), None).unwrap()));
             assert_eq!(zm, wanted, "{srs}");
             // No height left at all: refused where the table needs them; where it takes them, saved

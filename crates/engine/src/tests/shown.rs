@@ -5,6 +5,7 @@
 use rustgis_data::source::{Batch, FeatureSource, Narrowed, Request, SourceInfo};
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
 use serde_json::json;
+use std::borrow::Cow;
 
 use crate::{Project, Session};
 
@@ -27,7 +28,7 @@ impl FeatureSource for Database {
         let mut kept = Dataset::new("db", self.0.info().geometry_type, fields.to_vec());
         for r in (0..all.features.len()).filter(|&r| rustgis_data::query::eval(query, &all, r)) {
             let f = all.features.row(r)?;
-            kept.push(f.geometry().cloned(), (0..fields.len()).map(|i| f.value(i).to_value()).collect());
+            kept.push(f.geometry().map(Cow::into_owned), (0..fields.len()).map(|i| f.value(i).to_value()).collect());
         }
         let source = rustgis_data::source::open_bytes("kept.fgb", rustgis_data::source::fgb::write(&kept).ok()?, None).ok()?;
         Some(Narrowed { source: Box::new(Database(source)), applied: rustgis_data::source::Applied::Exactly })

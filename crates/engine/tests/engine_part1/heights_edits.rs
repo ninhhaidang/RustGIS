@@ -30,7 +30,7 @@ fn session_in(held: Option<u32>) -> Session {
         ds.hold_in(Crs::from_epsg(held).unwrap()).unwrap();
     }
     for row in [0, 2] {
-        let geometry = ds.features.geometry(row).unwrap().clone();
+        let geometry = ds.features.geometry(row).unwrap().into_owned();
         let zm = Zm::new(Some(vec![10.0, 20.0, 40.0]), Some(vec![0.0, 5.0, 9.0])).unwrap();
         ds.features.set_shape(row, Some(Shape::with_zm(geometry, zm).unwrap()), &mut ZmDrops::default());
     }
@@ -45,15 +45,15 @@ fn select(s: &mut Session, rows: &[usize]) {
 }
 
 fn z(s: &Session, row: usize) -> Option<Vec<f64>> {
-    s.map().layer_by_name("lines").unwrap().dataset.features.zm(row).and_then(Zm::z).map(<[f64]>::to_vec)
+    s.map().layer_by_name("lines").unwrap().dataset.features.zm(row).as_deref().and_then(Zm::z).map(<[f64]>::to_vec)
 }
 
 fn m(s: &Session, row: usize) -> Option<Vec<f64>> {
-    s.map().layer_by_name("lines").unwrap().dataset.features.zm(row).and_then(Zm::m).map(<[f64]>::to_vec)
+    s.map().layer_by_name("lines").unwrap().dataset.features.zm(row).as_deref().and_then(Zm::m).map(<[f64]>::to_vec)
 }
 
 fn geometry(s: &Session, row: usize) -> Geometry {
-    s.map().layer_by_name("lines").unwrap().dataset.features.geometry(row).unwrap().clone()
+    s.map().layer_by_name("lines").unwrap().dataset.features.geometry(row).unwrap().into_owned()
 }
 
 /// What `cmd` with `p` answers, and the notices it gave about heights and measures: each one's
@@ -309,7 +309,7 @@ fn split_interpolates_with_analysis_plane_parameter_across_latitudes() {
     let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![]);
     ds.push(Some(line(&[(0.0, 0.0), (60.0, 60.0)])), vec![]);
     ds.hold_in(Crs::from_epsg(3857).unwrap()).unwrap();
-    let geometry = ds.features.geometry(0).unwrap().clone();
+    let geometry = ds.features.geometry(0).unwrap().into_owned();
     let zm = Zm::new(Some(vec![0.0, 100.0]), Some(vec![10.0, 110.0])).unwrap();
     ds.features.set_shape(0, Some(Shape::with_zm(geometry, zm).unwrap()), &mut ZmDrops::default());
     rustgis_engine::cmd::layer::add_dataset(&mut s, ds);

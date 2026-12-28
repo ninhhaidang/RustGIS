@@ -24,7 +24,8 @@ fn points(s: &Session, layer: &str) -> Vec<(String, (f32, f32))> {
         .rows()
         .enumerate()
         .map(|(row, f)| {
-            let Some(Geometry::Point(c)) = f.geometry() else { panic!("a point") };
+            let Some(shape) = f.geometry() else { panic!("a point") };
+            let Geometry::Point(c) = &*shape else { panic!("a point") };
             let (x, y) = map.camera.to_screen(map.to_map(*c).expect("on the map"), w, h);
             (ds.value(row, text).to_string(), (x as f32, y as f32))
         })

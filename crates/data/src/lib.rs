@@ -1419,7 +1419,7 @@ impl Dataset {
 
     /// Whether any of its features has a polygon ring with vertices.
     pub fn has_polygon_rings(&self) -> bool {
-        (0..self.features.len()).any(|i| match self.features.geometry(i) {
+        (0..self.features.len()).any(|i| match self.features.geometry(i).as_deref() {
             Some(Geometry::Polygon(polygons)) => polygons.iter().any(|rings| rings.iter().any(|ring| !ring.is_empty())),
             _ => false,
         })
@@ -1481,9 +1481,9 @@ impl Dataset {
 
     /// [`Dataset::ring_side_scan_as`] over each feature's geometry, held as this dataset holds its
     /// own: its rows' or those of features not put in it.
-    fn ring_side_scan_of<'a>(
+    fn ring_side_scan_of<G: std::borrow::Borrow<Geometry>>(
         &self,
-        geometries: impl Iterator<Item = Option<&'a Geometry>>,
+        geometries: impl Iterator<Item = Option<G>>,
         rule: RingSideRule,
         target_omit: Option<&raster::Transformer>,
         buf: &mut Vec<Coord>,
@@ -1501,7 +1501,8 @@ impl Dataset {
                 scan.stop = Some(RingSideStop::Cancelled);
                 return scan;
             }
-            let Some(Geometry::Polygon(polygons)) = geometry else { continue };
+            let Some(geometry) = geometry else { continue };
+            let Geometry::Polygon(polygons) = geometry.borrow() else { continue };
             let (mut changing, mut unchecked, mut omitted) = (0usize, 0usize, false);
             // Once one ring of a feature makes its whole feature omitted, its other rings needn't
             // be read.
@@ -1604,14 +1605,15 @@ impl Dataset {
                 stop_when_asked(i)?;
                 converted.push(match f.geometry() {
                     Some(g) => {
-                        let placed = match at_heights.zip(f.zm()).and_then(|(to, zm)| Some((to, zm, zm.z()?))) {
-                            Some((to, zm, z)) if !past(g) => to.geometry(g, z).ok().and_then(|(g, z)| {
+                        let zm = f.zm();
+                        let placed = match at_heights.zip(zm.as_deref()).and_then(|(to, zm)| Some((to, zm, zm.z()?))) {
+                            Some((to, zm, z)) if !past(&g) => to.geometry(&g, z).ok().and_then(|(g, z)| {
                                 if heights_move {
                                     moved.push((i, zm.with_heights(z)?));
                                 }
                                 Some(g)
                             }),
-                            _ => held(g),
+                            _ => held(&g),
                         };
                         Some(placed.ok_or_else(|| {
                             let what = if heights_move { "place or a height" } else { "place" };
@@ -1740,6 +1742,31 @@ impl Dataset {
             }
         }
         Some(out)
+    }
+
+    /// [`Dataset::converted_for_measure`] of a row's geometry as [`RowRef::geometry`] gives it: one
+    /// borrowed from the layer stays borrowed where that conversion keeps it, and one built for the
+    /// row is kept rather than copied.
+    pub fn converted_row_for_measure<'a>(to: &raster::Reprojection, g: Cow<'a, Geometry>) -> Option<Cow<'a, Geometry>> {
+        match g {
+            Cow::Borrowed(g) => Self::converted_for_measure(to, g),
+            Cow::Owned(g) => {
+                let converted = match Self::converted_for_measure(to, &g)? {
+                    Cow::Owned(converted) => Some(converted),
+                    Cow::Borrowed(_) => None,
+                };
+                Some(Cow::Owned(converted.unwrap_or(g)))
+            }
+        }
+    }
+
+    /// [`Dataset::converted_to_lonlat`] of a row's geometry as [`RowRef::geometry`] gives it: the
+    /// same geometry when `to` is the identity, so one borrowed from the layer stays borrowed.
+    pub fn converted_row_to_lonlat<'a>(to: &raster::Reprojection, g: Cow<'a, Geometry>) -> Option<Cow<'a, Geometry>> {
+        if to.is_identity() {
+            return Some(g);
+        }
+        convert_keeping_missing(to, &g, &HeldPlaces::default()).map(Cow::Owned)
     }
 
     /// An edited geometry in longitude/latitude, written back in its own coordinates
@@ -2035,7 +2062,7 @@ impl ZmHeld {
     /// How many of `rows` have a height or measure that writing them leaves out, a missing one
     /// (NaN) not counted.
     pub fn left_out<'a>(self, rows: impl IntoIterator<Item = RowRef<'a>>) -> usize {
-        rows.into_iter().filter(|row| row.zm().is_some_and(|zm| self.leaves_out(zm))).count()
+        rows.into_iter().filter(|row| row.zm().is_some_and(|zm| self.leaves_out(&zm))).count()
     }
 
     /// Whether writing `zm` leaves out some of it: a value, not the lack of one (NaN).
@@ -2060,13 +2087,13 @@ impl ZmHeld {
         if self != ZmHeld::Heights {
             return 0;
         }
-        rows.into_iter().filter(|row| row.zm().is_some_and(|zm| self.is_height_in_part(zm))).count()
+        rows.into_iter().filter(|row| row.zm().is_some_and(|zm| self.is_height_in_part(&zm))).count()
     }
 }
 
 /// Whether the row has a height at any vertex, 0 included: one of NaN is the lack of one.
 pub fn has_height(row: RowRef<'_>) -> bool {
-    row.zm().and_then(Zm::z).is_some_and(|z| z.iter().any(|z| !z.is_nan()))
+    row.zm().as_deref().and_then(Zm::z).is_some_and(|z| z.iter().any(|z| !z.is_nan()))
 }
 
 /// What a system EPSG has says of the heights in it.
@@ -2750,7 +2777,7 @@ fn web_mercator_note(layers: &[(&Dataset, rustgis_geom::Extent)], target: &str) 
                 if !none_past {
                     for g in ds.features.rows().filter_map(|f| f.geometry()) {
                         if shapefile {
-                            crate::io::shapefile_vertices(g, ds.geometry_type, &mut count);
+                            crate::io::shapefile_vertices(&g, ds.geometry_type, &mut count);
                         } else {
                             g.for_each_coord(&mut count);
                         }
@@ -3006,7 +3033,7 @@ impl ReadPlaces {
                 if i.is_multiple_of(256) {
                     progress::check()?;
                 }
-                count(&mut places, g);
+                count(&mut places, &g);
             }
             // A Cancel since the last look, as the threads look once more after they finish.
             progress::check()?;
@@ -3024,7 +3051,7 @@ impl ReadPlaces {
             }
             start += 1;
             if let Some(g) = features.geometry(start - 1) {
-                let (e, ok) = place(g);
+                let (e, ok) = place(&g);
                 first.record(e, ok);
                 if !e.is_empty() {
                     break;
@@ -3049,7 +3076,7 @@ impl ReadPlaces {
                     return Err(e);
                 }
                 for g in (start..start.saturating_add(piece).min(n)).filter_map(|i| features.geometry(i)) {
-                    count(&mut places, g);
+                    count(&mut places, &g);
                 }
             }
             Ok(places)
@@ -3229,15 +3256,15 @@ impl Dataset {
     /// longitude/latitude, makes larger). Their box itself while they are longitude/latitude;
     /// a place that can't be converted is left out; empty when its system can't be converted.
     /// A measure, not data placed: not a missing grid's loss ([`raster::Reprojection::unnoted`]).
-    pub fn lonlat_extent_of<'a>(&self, geometries: impl Iterator<Item = &'a Geometry>) -> Extent {
+    pub fn lonlat_extent_of<G: std::borrow::Borrow<Geometry>>(&self, geometries: impl Iterator<Item = G>) -> Extent {
         // Where the map draws them: a local engineering drawing's box frames it on its own map.
         let Ok(to) = self.drawn_conversion().map(raster::Reprojection::unnoted) else { return Extent::EMPTY };
         if to.is_identity() {
-            return geometries.fold(Extent::EMPTY, |e, g| e.union(&g.extent()));
+            return geometries.fold(Extent::EMPTY, |e, g| e.union(&g.borrow().extent()));
         }
         let mut out = Extent::EMPTY;
         for g in geometries {
-            g.for_each_coord(|c| {
+            g.borrow().for_each_coord(|c| {
                 if let Some(l) = to.point(c) {
                     out.expand(l);
                 }
@@ -3307,9 +3334,9 @@ impl Dataset {
     /// [`ambiguous_area_message`] for these of its geometries, read in longitude/latitude, where a
     /// ring through both poles is one; it also counts those that can't be given there, whose area
     /// can't be measured either.
-    pub fn ambiguous_area_message<'a>(&self, geometries: impl Iterator<Item = &'a Geometry>) -> Option<String> {
+    pub fn ambiguous_area_message<G: std::borrow::Borrow<Geometry>>(&self, geometries: impl Iterator<Item = G>) -> Option<String> {
         let mut tally = AreaAmbiguity::for_dataset(self);
-        geometries.for_each(|g| tally.add(g));
+        geometries.for_each(|g| tally.add(g.borrow()));
         tally.message()
     }
 
@@ -3323,7 +3350,7 @@ impl Dataset {
                 progress::check()?;
             }
             if let Some(g) = f.geometry() {
-                tally.add(g);
+                tally.add(&g);
             }
         }
         Ok(tally.message())
@@ -3458,12 +3485,19 @@ impl Dataset {
             return Ok(results);
         }
         let mut held = HeldPlaces::default();
-        let edits: Vec<&Geometry> = results.features.rows().filter_map(|r| r.geometry()).collect();
-        if !edits.is_empty() {
-            held.want_only_checking(&edits, stop_when_asked)?;
+        // Each result's geometry read once, not held: the places it wants are kept.
+        let any = {
+            let mut edits = results.features.rows().filter_map(|r| r.geometry()).peekable();
+            let any = edits.peek().is_some();
+            if any {
+                held.want_only_checking(edits, stop_when_asked)?;
+            }
+            any
+        };
+        if any {
             for (i, g) in self.features.rows().filter_map(|r| r.geometry()).enumerate() {
                 stop_when_asked(i)?;
-                Self::hold_places_by(&read, g, None, &mut held);
+                Self::hold_places_by(&read, &g, None, &mut held);
             }
         }
         // The stored features of the results without geometry whose stored geometry has a place or a
@@ -3479,7 +3513,7 @@ impl Dataset {
                 stop_when_asked(i)?;
                 if bare.binary_search(&f.id()).is_ok()
                     && let Some(g) = f.geometry()
-                    && (convert_keeping_missing(&read, g, &HeldPlaces::default()).is_none() || heights.of(g, f.zm()).is_err())
+                    && (convert_keeping_missing(&read, &g, &HeldPlaces::default()).is_none() || heights.of(&g, f.zm().as_deref()).is_err())
                 {
                     unplaced.insert(f.id(), f);
                 }
@@ -3542,17 +3576,23 @@ impl Dataset {
         }
         let own: std::collections::HashMap<u64, RowRef<'_>> = self.features.rows().map(|f| (f.id(), f)).collect();
         let is_changed = |id: u64| changed.contains(&id) || !own.contains_key(&id);
-        let edits: Vec<&Geometry> = merged.features.rows().filter(|f| is_changed(f.id())).filter_map(|f| f.geometry()).collect();
         // Every stored place is read, but only those an edit reads as are kept: what is held is
         // as large as the changes, and a place is found however far its system's inverse is from
         // exact (about a metre and a half in places for Robinson), which no box around the
-        // edits would bound.
+        // edits would bound. Each edit's geometry is read once, not held.
         let mut held = HeldPlaces::default();
-        if !edits.is_empty() {
-            held.want_only_checking(&edits, stop_when_asked)?;
+        let any = {
+            let mut edits = merged.features.rows().filter(|f| is_changed(f.id())).filter_map(|f| f.geometry()).peekable();
+            let any = edits.peek().is_some();
+            if any {
+                held.want_only_checking(edits, stop_when_asked)?;
+            }
+            any
+        };
+        if any {
             for (i, g) in self.features.rows().filter_map(|f| f.geometry()).enumerate() {
                 stop_when_asked(i)?;
-                Self::hold_places_by(&read, g, None, &mut held);
+                Self::hold_places_by(&read, &g, None, &mut held);
             }
         }
         let heights = HeightsBack::of(self, is_changed)?;
@@ -3726,20 +3766,20 @@ impl HeldPlaces {
     /// From now on, holds only places that one of `edited`'s (in longitude/latitude) reads as and
     /// that isn't held yet: a search of many stored places keeps only those an edit asks for.
     pub fn want_only(&mut self, edited: &[&Geometry]) {
-        self.want_only_checking(edited, |_| Ok(())).unwrap_or_default();
+        self.want_only_checking(edited.iter().copied(), |_| Ok(())).unwrap_or_default();
     }
 
     /// [`HeldPlaces::want_only`], stopping when `check` (given each edit's index) says so, the
     /// places wanted left as they were.
-    fn want_only_checking(
+    fn want_only_checking<G: std::borrow::Borrow<Geometry>>(
         &mut self,
-        edited: &[&Geometry],
+        edited: impl IntoIterator<Item = G>,
         mut check: impl FnMut(usize) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
         let mut wanted = std::collections::HashSet::new();
-        for (i, g) in edited.iter().enumerate() {
+        for (i, g) in edited.into_iter().enumerate() {
             check(i)?;
-            g.for_each_coord(|c| {
+            g.borrow().for_each_coord(|c| {
                 if c.is_finite() && self.get(c).is_none() {
                     wanted.insert(Self::key(c));
                 }
@@ -3832,8 +3872,9 @@ impl<'a> HeightsBack<'a> {
             let back = back.z().unwrap_or_default();
             stored.len() == back.len() && stored.iter().zip(back).all(|(a, b)| (a - b).abs() < 1e-5 || (a.is_nan() && b.is_nan()))
         };
-        let row = self.stored.get(&f.id).filter(|s| s.geometry() == f.geometry.as_ref());
-        let stored = row.and_then(|s| s.zm()?.z()).filter(|z| same(z));
+        let row = self.stored.get(&f.id).filter(|s| s.geometry().as_deref() == f.geometry.as_ref());
+        let stored = row.and_then(|s| s.zm());
+        let stored = stored.as_deref().and_then(Zm::z).filter(|z| same(z));
         f.zm = Some(Box::new(stored.and_then(|z| back.with_heights(z.to_vec())).unwrap_or(back)));
     }
 }
@@ -3994,7 +4035,7 @@ mod tests {
         let threaded = ReadPlaces::on(&ds.features, 4, |g| ReadPlaces::place(g, &to)).unwrap();
         let mut alone = ReadPlaces::default();
         for g in ds.features.rows().filter_map(RowRef::geometry) {
-            let (e, ok) = ReadPlaces::place(g, &to);
+            let (e, ok) = ReadPlaces::place(&g, &to);
             alone.record(e, ok);
         }
         assert_eq!((threaded.placed, threaded.unplaced, threaded.beyond), (alone.placed, alone.unplaced, alone.beyond));
@@ -4502,10 +4543,10 @@ mod tests {
         let mut ds = Dataset::new("held", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
         ds.push(Some(Geometry::Point(Coord::new(11.1, 48.7))), vec![Value::Text("stored".into())]);
         ds.hold_in(raster::Crs::Epsg(32632)).unwrap();
-        let stored = ds.features.row(0).unwrap().geometry().cloned().unwrap();
+        let stored = ds.features.row(0).unwrap().geometry().map(Cow::into_owned).unwrap();
         ds.features.set_shape(0, tall(&stored, 7.0), &mut crate::ZmDrops::default());
         let lonlat = ds.in_lonlat().unwrap().into_owned();
-        let there = lonlat.features.row(0).unwrap().geometry().cloned().unwrap();
+        let there = lonlat.features.row(0).unwrap().geometry().map(Cow::into_owned).unwrap();
         assert_eq!(lonlat.features.row(0).unwrap().shape(), tall(&there, 7.0));
         for carried in [Some(Shape::flat(there.clone())), tall(&there, 9.0)] {
             let mut merged = lonlat.clone();

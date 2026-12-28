@@ -189,7 +189,7 @@ impl Preparing {
                         bytes = bytes.saturating_add(t.len());
                     }
                 }
-                bytes = bytes.saturating_add(row.geometry().map_or(0, geometry_bytes));
+                bytes = bytes.saturating_add(row.geometry().map_or(0, |g| geometry_bytes(&g)));
                 if let Some(zm) = row.zm() {
                     let ordinates = zm.z().map_or(0, <[f64]>::len).saturating_add(zm.m().map_or(0, <[f64]>::len));
                     bytes = bytes.saturating_add(ordinates.saturating_mul(std::mem::size_of::<f64>()));

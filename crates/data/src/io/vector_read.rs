@@ -787,7 +787,7 @@ mod tests {
         assert_eq!(layer.dataset.coord_crs(), crs);
         assert_eq!(layer.dataset.features.len(), 1);
         let point = crate::Geometry::Point(crate::Coord::new(500_000.0, 4_500_000.0));
-        assert_eq!(layer.dataset.features.row(0).unwrap().geometry(), Some(&point));
+        assert_eq!(layer.dataset.features.row(0).unwrap().geometry().as_deref(), Some(&point));
         assert!(!layer.report.messages.iter().any(|note| note.loss == Some(crate::loss::LossCode::AssumedCrs)));
 
         let (_, report) = crate::io::read_bytes("sites.dxf", drawing).unwrap();

@@ -106,8 +106,8 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
                 return Err(crate::control::Cancelled.into());
             }
             shaped |= row.has_geometry();
-            has_z |= row.zm().and_then(Zm::z).is_some();
-            has_m |= row.zm().and_then(Zm::m).is_some();
+            has_z |= row.zm().as_deref().and_then(Zm::z).is_some();
+            has_m |= row.zm().as_deref().and_then(Zm::m).is_some();
             if has_z && has_m {
                 break;
             }
@@ -143,7 +143,7 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
                     *value = crate::tools::try_clone_value(ds.value(row, source)).map_err(no_memory)?;
                 }
             }
-            let geometry = match feature.geometry().map(|g| clone_geometry_paced(g, &mut pace)).transpose() {
+            let geometry = match feature.geometry().map(|g| clone_geometry_paced(&g, &mut pace)).transpose() {
                 Ok(geometry) => geometry,
                 Err(CloneGeometryError::Cancelled) => return Err(crate::control::Cancelled.into()),
                 Err(CloneGeometryError::Reserve(e)) => return Err(no_memory(e)),
@@ -153,7 +153,7 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
                     let (has_z, has_m) = (zm.z().is_some(), zm.m().is_some());
                     zm_dropped += usize::from((has_z && !z) || (has_m && !m));
                     let mut taken = Taken::new(has_z && z, has_m && m);
-                    taken.take(Some(zm), 0..zm.vertices(), false, "Merge")?;
+                    taken.take(Some(&zm), 0..zm.vertices(), false, "Merge")?;
                     Some(taken.shape(geometry, "Merge")?)
                 }
                 (geometry, _) => geometry.map(Shape::flat),
@@ -525,8 +525,8 @@ mod tests {
         let res = crate::run("merge", &inputs, &params).unwrap();
         let Output::Layer(out) = res.output else { panic!("expected layer") };
         assert_eq!(out.features.len(), 1);
-        assert_eq!(out.features.zm(0).and_then(Zm::z), Some(&[12.5][..]));
-        assert_eq!(out.features.zm(0).and_then(Zm::m), Some(&[3.25][..]));
+        assert_eq!(out.features.zm(0).as_deref().and_then(Zm::z), Some(&[12.5][..]));
+        assert_eq!(out.features.zm(0).as_deref().and_then(Zm::m), Some(&[3.25][..]));
         assert!(res.losses.iter().all(|l| l.code != rustgis_data::loss::LossCode::DroppedZm));
 
         inputs.empty.clear();

@@ -275,7 +275,7 @@ type Areas = BTreeMap<(String, String), f64>;
 fn by_key(ds: &Dataset, first: &str, second: Option<&str>, into: &mut Areas) {
     for row in 0..ds.features.len() {
         let key = (text(ds, row, first), second.map_or(String::new(), |f| text(ds, row, f)));
-        *into.entry(key).or_default() += area(ds.features.geometry(row));
+        *into.entry(key).or_default() += area(ds.features.geometry(row).as_deref());
     }
 }
 
@@ -290,7 +290,7 @@ fn run(layers: &Layers, tool: &str, params: Json) -> Result<Areas, TestCaseError
                 let OutputLayer::Vector(ds) = l else { return Err(TestCaseError::fail(format!("{tool}: a raster or table"))) };
                 let b = ds.name.rsplit('_').next().unwrap_or_default();
                 for row in 0..ds.features.len() {
-                    *out.entry((text(&ds, row, "key"), b.to_string())).or_default() += area(ds.features.geometry(row));
+                    *out.entry((text(&ds, row, "key"), b.to_string())).or_default() += area(ds.features.geometry(row).as_deref());
                 }
             }
         }
@@ -308,7 +308,8 @@ fn of(areas: &Areas, first: &str, second: impl Fn(&str) -> bool) -> f64 {
 /// feature of A overlaps one of B (so the case compares more than nothing with nothing).
 fn identities(b: &Overlay, a: &[Shape]) -> Result<(Vec<String>, bool), TestCaseError> {
     let (la, lb) = (layer("A", a), layer("B", &b.shapes));
-    let keys = |ds: &Dataset| (0..ds.features.len()).map(|r| (text(ds, r, "key"), area(ds.features.geometry(r)))).collect::<Vec<_>>();
+    let keys =
+        |ds: &Dataset| (0..ds.features.len()).map(|r| (text(ds, r, "key"), area(ds.features.geometry(r).as_deref()))).collect::<Vec<_>>();
     let (ka, kb) = (keys(&la), keys(&lb));
     let total: f64 = ka.iter().chain(&kb).map(|(_, v)| v).sum();
     let tol = AREA_TOLERANCE * total;

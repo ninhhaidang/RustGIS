@@ -1245,7 +1245,8 @@ fn same_ellipsoid(a: rustgis_data::raster::Crs, b: rustgis_data::raster::Crs) ->
 /// (NaN), up to the first that does. Checks Cancel every 4096 rows, and every 65,536 vertices of a row.
 fn any_height(ds: &Dataset, rows: Option<&[usize]>) -> Result<bool, String> {
     let has = |row: usize| -> Result<bool, String> {
-        for (i, z) in ds.features.zm(row).and_then(|zm| zm.z()).unwrap_or_default().chunks(1 << 16).enumerate() {
+        let zm = ds.features.zm(row);
+        for (i, z) in zm.as_deref().and_then(rustgis_data::Zm::z).unwrap_or_default().chunks(1 << 16).enumerate() {
             if i > 0 {
                 control::check()?;
             }

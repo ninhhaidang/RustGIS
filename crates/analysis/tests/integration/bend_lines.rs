@@ -190,7 +190,7 @@ fn bend_lines_keeps_heights_only_of_the_features_it_copies() {
         ["Bend Lines: 1 feature(s) had Z or M values (heights or measures), which were dropped: a bent line is made in x and y"]
     );
     let ds = dataset(r);
-    let heights: Vec<_> = ds.features.rows().map(|row| row.zm().and_then(Zm::z).map(<[f64]>::to_vec)).collect();
+    let heights: Vec<_> = ds.features.rows().map(|row| row.zm().as_deref().and_then(Zm::z).map(<[f64]>::to_vec)).collect();
     assert_eq!(heights, [None, Some(vec![1.0, 2.0])]);
 }
 

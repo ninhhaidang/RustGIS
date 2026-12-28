@@ -27,7 +27,9 @@ fn layer(kind: GeometryType, rows: &[(Geometry, Option<crate::Zm>)]) -> Dataset 
 /// The rows of the Shapefile at `path` read whole, in place and a chunk at a time, which are the
 /// same, with nothing said of heights; and how many shapes each skipped.
 fn read(path: &Path) -> (Rows, usize) {
-    let rows = |features: &[Feature]| features.iter().map(|f| (f.geometry.clone().unwrap(), f.as_row().zm().cloned())).collect::<Rows>();
+    let rows = |features: &[Feature]| {
+        features.iter().map(|f| (f.geometry.clone().unwrap(), f.as_row().zm().map(std::borrow::Cow::into_owned))).collect::<Rows>()
+    };
     let (whole, report) = crate::io::read_path(path).unwrap();
     assert!(!whole.zm_dropped && !report.messages.iter().any(|m| m.contains("Z or M")), "{:?}", report.messages);
     let whole = rows(&whole.features.into_vec());
@@ -94,7 +96,8 @@ fn heights_and_measures_come_back() {
         let zipped = dir.path().join(format!("t{i}.zip"));
         let zip_written = crate::io::write_path_compared(&ds, &zipped, crate::raster::Crs::LonLat, &Default::default()).unwrap();
         let (back, _) = crate::io::read_path(&zipped).unwrap();
-        let back: Rows = back.features.rows().map(|r| (r.geometry().unwrap().clone(), r.zm().cloned())).collect();
+        let back: Rows =
+            back.features.rows().map(|r| (r.geometry().unwrap().into_owned(), r.zm().map(std::borrow::Cow::into_owned))).collect();
         assert_eq!(back, rows);
         let (_, _, bytes_notes, _) = crate::io::write_bytes_noted_within(
             &ds,

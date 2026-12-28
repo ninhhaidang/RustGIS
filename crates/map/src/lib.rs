@@ -1943,7 +1943,7 @@ impl Layer {
     pub fn merged_shapes<'g>(
         &self,
         rows: &[usize],
-        geometry: impl Fn(usize) -> Option<&'g Geometry> + Sync,
+        geometry: impl Fn(usize) -> Option<std::borrow::Cow<'g, Geometry>> + Sync,
         shapes: (usize, usize),
         view: String,
         level: Option<i32>,
@@ -2286,14 +2286,14 @@ impl Layer {
                     .rows()
                     .map(|r| {
                         let g = r.geometry()?;
-                        let lonlat = to.geometry(g);
+                        let lonlat = to.geometry(&g);
                         // A place that is a number but isn't once converted couldn't be.
                         let missing = |g: &Geometry| {
                             let mut n = 0usize;
                             g.for_each_coord(|c| n += usize::from(!c.is_finite()));
                             n
                         };
-                        lost += usize::from(missing(&lonlat) > missing(g));
+                        lost += usize::from(missing(&lonlat) > missing(&g));
                         Some(then(lonlat))
                     })
                     .collect();
@@ -2388,7 +2388,7 @@ impl Layer {
         }
         let mut unplaced = None;
         let projected: Vec<Option<Geometry>> = if crs == Crs::LonLat {
-            self.dataset.features.rows().map(|r| r.geometry().map(|g| flat.project(g))).collect()
+            self.dataset.features.rows().map(|r| r.geometry().map(|g| flat.project(&g))).collect()
         } else {
             match flat.held(crs) {
                 // Every place is drawn as it is, those longitude/latitude can't give too: the
@@ -2406,7 +2406,8 @@ impl Layer {
                         .features
                         .rows()
                         .map(|r| {
-                            let (g, lost_here) = held.geometry(r.geometry()?);
+                            let row = r.geometry()?;
+                            let (g, lost_here) = held.geometry(&row);
                             lost += usize::from(lost_here);
                             Some(g)
                         })
@@ -3139,7 +3140,7 @@ impl Layer {
                 if r % GROUND_CHECK_ROWS == 0 && rustgis_data::progress::check().is_err() {
                     break;
                 }
-                *keep = *keep && self.dataset.features.geometry(r).is_some_and(|g| own.meets(g));
+                *keep = *keep && self.dataset.features.geometry(r).is_some_and(|g| own.meets(&g));
             }
         }
         rows
@@ -6244,7 +6245,7 @@ impl Map {
         let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
         let mut inside = false;
         for row in l.projected_rows_where(|e| e.contains(p)) {
-            if let Some(Geometry::Polygon(polys)) = shapes.get(row)
+            if let Some(Geometry::Polygon(polys)) = shapes.get(row).as_deref()
                 && boxes.get(row).is_none_or(|e| e.contains(p))
             {
                 for ring in polys.iter().flatten() {
@@ -6358,7 +6359,7 @@ impl Map {
                     let near = |g: &Geometry| matches!(g, Geometry::Point(_)) || boxes.get(*row).is_none_or(|e| box_may_hit(e, p, tol));
                     rows.get(*row) == Some(&true)
                         && groups.moved.binary_search(row).is_err()
-                        && shapes.get(*row).is_some_and(|g| near(g) && g.hit(p, tol))
+                        && shapes.get(*row).is_some_and(|g| near(&g) && g.hit(p, tol))
                 })
                 .map(|row| (id, row));
             out.extend(hits.take(limit.saturating_sub(out.len())));
@@ -7042,7 +7043,7 @@ impl ExtentCache {
     fn placeless(&self, ds: &Dataset, rev: u64) -> usize {
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let record = Self::fitted(&mut kept, ds, rev);
-        *record.placeless.get_or_insert_with(|| ds.features.rows().filter(|r| r.geometry().is_none_or(|g| !has_place(g))).count())
+        *record.placeless.get_or_insert_with(|| ds.features.rows().filter(|r| r.geometry().is_none_or(|g| !has_place(&g))).count())
     }
 }
 
@@ -8339,16 +8340,16 @@ mod tests {
         let mut l = Layer::new(1, d);
         let own = projection::Flat::of(&Projection::Custom("EPSG:32632".into()));
         let before = l.view_cache_bytes();
-        let stored = l.dataset.features.geometry(0).cloned();
+        let stored = l.dataset.features.geometry(0).map(std::borrow::Cow::into_owned);
         let drawn = l.projected_in(&own, "utm");
         assert!(matches!(drawn, Shapes::Rows(_)), "its own rows");
-        assert_eq!(drawn.get(0), stored.as_ref());
+        assert_eq!(drawn.get(0).as_deref(), stored.as_ref());
         assert_eq!(l.projected_extents(), &[l.dataset.features.geometry(0).unwrap().extent()]);
         assert!(l.projected.is_empty());
         assert!(l.view_cache_bytes() < before + 64 * 1024, "no copy counted: {} then {}", before, l.view_cache_bytes());
         assert!(l.is_cached("utm"));
         // Thinned from its rows, its ends as held.
-        let thinned = l.thinned_in(&own, "utm", 1_000.0).get(0).cloned().unwrap();
+        let thinned = l.thinned_in(&own, "utm", 1_000.0).get(0).map(std::borrow::Cow::into_owned).unwrap();
         assert!(lod::vertices(&thinned) < n / 40);
         let Geometry::Line(parts) = &thinned else { panic!("a line") };
         assert_eq!((parts[0][0], *parts[0].last().unwrap()), (run[0], *run.last().unwrap()));
@@ -8357,7 +8358,7 @@ mod tests {
         l.touch_geometry();
         assert!(!l.is_cached("utm"));
         assert!(l.projected_cache().is_empty(), "the rows aren't paired with extents made before the edit");
-        assert_eq!(l.projected_in(&own, "utm").get(0), Some(&Geometry::Line(vec![run[..2].to_vec()])));
+        assert_eq!(l.projected_in(&own, "utm").get(0).as_deref(), Some(&Geometry::Line(vec![run[..2].to_vec()])));
         // A copy of the layer (an undo snapshot, a drawing off the UI thread) shares it.
         let copy = l.clone();
         assert!(copy.projected_cache().same(l.projected_cache()));
@@ -8365,7 +8366,7 @@ mod tests {
         let other = projection::Flat::of(&Projection::Custom("EPSG:25832".into()));
         let drawn = l.projected_in(&other, "etrs");
         assert!(matches!(drawn, Shapes::Copies(_)));
-        assert_ne!(drawn.get(0), stored.as_ref());
+        assert_ne!(drawn.get(0).as_deref(), stored.as_ref());
         assert!(!l.projected.is_empty());
     }
 
@@ -8466,7 +8467,7 @@ mod tests {
         // Requesting exact positions remains exact and drops the optional display copy.
         assert_eq!(copy.projected().len(), 1);
         assert!(copy.display_cache().is_none());
-        assert_eq!(lod::vertices(copy.projected_cache().get(0).unwrap()), lod::THIN_ABOVE + 1000);
+        assert_eq!(lod::vertices(&copy.projected_cache().get(0).unwrap()), lod::THIN_ABOVE + 1000);
         l.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(11.5, 48.7))), &mut rustgis_data::ZmDrops::default());
         assert!(l.display_cache().is_none());
         assert!(!l.prepare_display(&flat, 24_000.0, false));
@@ -8662,7 +8663,7 @@ mod tests {
             let mut kept = Dataset::new("weeks", GeometryType::Point, fields.to_vec());
             for r in (0..ds.features.len()).filter(|&r| rustgis_data::query::eval(query, &ds, r)) {
                 let f = ds.features.row(r)?;
-                kept.push(f.geometry().cloned(), vec![f.value(0).to_value()]);
+                kept.push(f.geometry().map(std::borrow::Cow::into_owned), vec![f.value(0).to_value()]);
             }
             let bytes = rustgis_data::source::fgb::write(&kept).ok()?;
             let source = Applies(rustgis_data::source::open_bytes("kept.fgb", bytes, None).ok()?, self.1);
@@ -9387,7 +9388,7 @@ mod tests {
             }
         };
         near(&coords(&stored), &[(3513304.512454, 5404737.597295), (3514768.524742, 5406965.390660)]);
-        let on_own = gk.projected_in(&flat("EPSG:31467"), "gk").get(0).cloned().unwrap();
+        let on_own = gk.projected_in(&flat("EPSG:31467"), "gk").get(0).map(std::borrow::Cow::into_owned).unwrap();
         assert_eq!(coords(&on_own), coords(&stored));
         assert_eq!(gk.unplaced(), Some(&Ok(0)), "drawn as it is: none left out");
         // On ETRS89 UTM 32N, the direct operation's result, not the way through WGS 84.
@@ -9395,7 +9396,7 @@ mod tests {
         assert_eq!(utm.direct_system(), Some(Crs::Epsg(25832)));
         let direct = Crs::Epsg(31467).to(Crs::Epsg(25832)).unwrap();
         let to_lonlat = Crs::Epsg(31467).to(Crs::LonLat).unwrap();
-        let drawn = gk.projected_in(&utm, "utm").get(0).cloned().unwrap();
+        let drawn = gk.projected_in(&utm, "utm").get(0).map(std::borrow::Cow::into_owned).unwrap();
         for (d, s) in coords(&drawn).into_iter().zip(coords(&stored)) {
             let want = direct.point(s).unwrap();
             assert!((d.x - want.x).abs() < 1e-6 && (d.y - want.y).abs() < 1e-6, "{d:?} vs {want:?}");
@@ -9408,7 +9409,7 @@ mod tests {
         for (map, key) in [(projection::Flat::Mercator, "mercator"), (flat("ESRI:54030"), "robinson")] {
             assert_eq!(map.direct_system(), None, "{key}");
             let want = map.project(&to_lonlat.geometry(&stored));
-            assert_eq!(gk.projected_in(&map, key).get(0), Some(&want), "{key}");
+            assert_eq!(gk.projected_in(&map, key).get(0).as_deref(), Some(&want), "{key}");
         }
         // A place longitude/latitude can't give is counted where drawing goes through it (Web
         // Mercator), and not on a map in the layer's own system, which draws it as it is.
@@ -9437,14 +9438,14 @@ mod tests {
         // A layer held in Web Mercator is drawn on the Web Mercator map as it is.
         let mut merc = held(Crs::WebMercator);
         let stored_merc = merc.dataset.features[0].geometry.clone().unwrap();
-        let on_merc = merc.projected_in(&projection::Flat::Mercator, "mercator").get(0).cloned().unwrap();
+        let on_merc = merc.projected_in(&projection::Flat::Mercator, "mercator").get(0).map(std::borrow::Cow::into_owned).unwrap();
         assert_eq!(coords(&on_merc), coords(&stored_merc));
         // A place far outside UTM 32N isn't drawn there, and isn't one longitude/latitude lacks.
         let mut d = Dataset::new("far", GeometryType::Point, vec![]);
         d.push(Some(Geometry::Point(Coord::new(50.0, 48.8))), vec![]);
         d.hold_in(Crs::Epsg(31467)).unwrap();
         let mut far = Layer::new(2, d);
-        let drawn = far.projected_in(&utm, "utm").get(0).cloned().unwrap();
+        let drawn = far.projected_in(&utm, "utm").get(0).map(std::borrow::Cow::into_owned).unwrap();
         assert!(coords(&drawn).iter().all(|c| !c.is_finite()), "{drawn:?}");
         assert_eq!(far.unplaced(), Some(&Ok(0)));
     }
@@ -9479,13 +9480,13 @@ mod tests {
     fn a_detailed_layer_draws_from_a_thinned_copy() {
         let flat = projection::Flat::Mercator;
         let mut l = long_line(lod::THIN_ABOVE + 1000);
-        let full = lod::vertices(l.projected().get(0).unwrap());
+        let full = lod::vertices(&l.projected().get(0).unwrap());
         // Seen whole (about 40 km a pixel), one vertex every 8 km (the level under 12 km) is enough.
-        let thinned = lod::vertices(l.thinned_in(&flat, "mercator", 12_000.0).get(0).unwrap());
+        let thinned = lod::vertices(&l.thinned_in(&flat, "mercator", 12_000.0).get(0).unwrap());
         assert!(thinned < full / 40, "{thinned} of {full} vertices drawn");
-        assert_eq!(lod::vertices(l.thinned_cache(12_000.0).get(0).unwrap()), thinned);
+        assert_eq!(lod::vertices(&l.thinned_cache(12_000.0).get(0).unwrap()), thinned);
         // Zoomed in past its vertex spacing, every vertex draws.
-        assert_eq!(lod::vertices(l.thinned_in(&flat, "mercator", 0.001).get(0).unwrap()), full);
+        assert_eq!(lod::vertices(&l.thinned_in(&flat, "mercator", 0.001).get(0).unwrap()), full);
         // Its extents are cached row for row, and a clone shares the caches.
         assert_eq!(l.projected_extents().len(), 1);
         let copy = l.clone();

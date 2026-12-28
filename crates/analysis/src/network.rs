@@ -647,7 +647,8 @@ struct PreparedRow {
 /// Estimates how many segments `row` can contribute before coordinate conversion, checking Cancel
 /// across multi-part geometries so planning stops promptly on hostile inputs.
 fn row_segment_estimate(ds: &Dataset, row: usize, pace: &mut crate::control::Pace) -> Result<usize, String> {
-    let Some(Geometry::Line(parts)) = ds.features.geometry(row) else { return Ok(0) };
+    let Some(g) = ds.features.geometry(row) else { return Ok(0) };
+    let Geometry::Line(parts) = &*g else { return Ok(0) };
     let mut total = 0usize;
     for part in parts {
         if pace.stop(4096) {
@@ -683,7 +684,8 @@ fn prepare_batch(
         if shared_segs.load(Ordering::Relaxed) > max_segments {
             break;
         }
-        let Some(line @ Geometry::Line(held)) = ds.features.geometry(r) else { continue };
+        let Some(g) = ds.features.geometry(r) else { continue };
+        let line @ Geometry::Line(held) = &*g else { continue };
         let Some(weight) = travel.weight(ds, r) else { continue };
         let Some(line) = Dataset::converted_to_lonlat(to, line) else {
             let skipped = held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
@@ -869,7 +871,8 @@ impl Network {
                                lines: &mut Vec<(usize, f64)>,
                                pace: &mut crate::control::Pace|
          -> Result<(), String> {
-            let Some(line @ Geometry::Line(held)) = ds.features.geometry(r) else { return Ok(()) };
+            let Some(g) = ds.features.geometry(r) else { return Ok(()) };
+            let line @ Geometry::Line(held) = &*g else { return Ok(()) };
             let Some(weight) = travel.weight(ds, r) else { return Ok(()) };
             let Some(line) = Dataset::converted_to_lonlat(&to, line) else {
                 *skipped_segments += held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
@@ -2089,7 +2092,8 @@ fn spread(ds: &Dataset, rows: &[usize], per: usize, seed: u64, reached: impl Fn(
             break;
         }
         reached(i);
-        let Some(Geometry::Polygon(polys)) = ds.features.geometry(*r) else { continue };
+        let Some(shape) = ds.features.geometry(*r) else { continue };
+        let Geometry::Polygon(polys) = &*shape else { continue };
         let e = ds.features.row(*r).map(rustgis_data::RowRef::extent).unwrap_or_default();
         if !usable_polygon_extent(e) {
             continue;
@@ -2496,10 +2500,10 @@ pub fn within_report(ds: &Dataset, rows: &[usize], at: Coord, radius_m: f64) -> 
             crate::control::advance(1);
             let own = ds.features.geometry(*r)?;
             let converted;
-            let g = if lonlat.is_identity() {
-                own
+            let g: &Geometry = if lonlat.is_identity() {
+                &own
             } else {
-                converted = lonlat.geometry(own);
+                converted = lonlat.geometry(&own);
                 &converted
             };
             let (mut invalid, mut missing) = (false, false);
