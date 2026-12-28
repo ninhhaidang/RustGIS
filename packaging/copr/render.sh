@@ -147,6 +147,7 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{appid}.metai
 
 %files
 %license %{_docdir}/rustgis/copyright
+%license %{_docdir}/rustgis/THIRD-PARTY-LICENSES.txt
 %{_bindir}/rustgis
 %{_bindir}/rustgis-cli
 %{_datadir}/applications/rustgis.desktop
