@@ -208,6 +208,20 @@ pub use uicmds::ui_command_ids;
 pub use vertexedit::unplaced_feature_notice;
 pub use widgets::big_split_menu;
 
+/// Takes the Enter that sends a chat message out of the frame's input, before the box sees it.
+/// Only Enter on its own: Shift+Enter stays for the box to start a new line with, which
+/// [`egui::InputState::consume_key`] would take too, as it overlooks an extra Shift.
+pub fn take_send_key(input: &mut egui::InputState) -> bool {
+    let mut send = false;
+    input.events.retain(|e| {
+        let enter = matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+            if modifiers.matches_exact(egui::Modifiers::NONE));
+        send |= enter;
+        !enter
+    });
+    send
+}
+
 /// Reconciles only command-result wrappers, not parameters or other arbitrary JSON.
 /// Script and model results retain their structure while file results become completed.
 fn complete_gp_file(result: Result<Value, String>, id: u64, completed: &Result<Value, String>) -> Result<Value, String> {

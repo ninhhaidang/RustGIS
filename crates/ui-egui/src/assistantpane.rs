@@ -1074,7 +1074,7 @@ fn composer(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, busy: bool, ctx: &egu
     crate::assistantpictures::poll(app, ui, focused);
     let mut submit = false;
     if focused && !busy {
-        submit = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        submit = ui.input_mut(crate::take_send_key);
         // Up and Down step through earlier messages while the box holds one of them (or nothing).
         let shown = app.assistant.history_pos.and_then(|p| app.assistant.history.get(p)).is_some_and(|h| *h == app.assistant.input);
         if app.assistant.input.is_empty() || shown {
@@ -4492,6 +4492,27 @@ pub(crate) mod tests {
         crate::assistantstart::gear(h.state_mut());
         h.run_steps(4);
         h.get_by_label("Manage agents");
+    }
+
+    /// Shift+Enter starts a new line in the message box, as the line under it says, and only Enter
+    /// sends (#6158).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shift_enter_starts_a_new_line_and_enter_sends() {
+        let mut h = chat(Vec::new(), "m");
+        let input = egui::Id::unique("assistant_input");
+        h.ctx.memory_mut(|m| m.request_focus(input));
+        h.run_steps(2);
+        h.state_mut().assistant.input = "one".into();
+        h.run_steps(2);
+        let sent = h.state().assistant.sent();
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().assistant.sent(), sent, "nothing was sent");
+        assert!(h.state().assistant.input.contains('\n'), "{:?}", h.state().assistant.input);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_ne!(h.state().assistant.sent(), sent, "Enter sends");
     }
 
     /// Opened by the keyboard, a page puts it on its way back; opened by the mouse, or with the

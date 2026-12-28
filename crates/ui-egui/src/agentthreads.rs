@@ -1174,7 +1174,7 @@ pub(crate) fn show_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
     egui::Panel::bottom("agent_chat_composer").frame(frame.fill(t.pane)).show(ui, |ui| {
         let id = ui.make_persistent_id("agent_chat_message");
         if !busy && !changing && ui.memory(|m| m.has_focus(id)) {
-            send = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            send = ui.input_mut(crate::take_send_key);
         }
         egui::ScrollArea::vertical().max_height(68.0).show(ui, |ui| {
             ui.add(
@@ -1298,6 +1298,26 @@ mod tests {
         assert!(app.assistant.threads.pane.is_none());
         let kept = &app.assistant.input;
         assert!(kept.starts_with("Which layers are visible?") && kept.ends_with("My draft"), "{kept}");
+    }
+
+    /// An agent's chat box starts a new line with Shift+Enter, and takes Enter for itself (#6158).
+    #[test]
+    fn shift_enter_starts_a_new_line_in_an_agents_chat() {
+        let mut app = RustGisApp::with_sample();
+        app.assistant.agents_found = Some((Vec::new(), Vec::new()));
+        app.assistant.threads.pane = Some(Pane::new(AgentSpec::from_id("goose").unwrap(), app.session.opened));
+        let mut h = assistant_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Message to the agent").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+        h.run_steps(2);
+        let typed = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().assistant.threads.pane.as_ref().map(|p| p.input.clone());
+        assert_eq!(typed(&h).as_deref(), Some("\n"), "a new line, and nothing sent");
+        // Nothing but that line to send: Enter is taken all the same, adding no other.
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(typed(&h).as_deref(), Some("\n"));
     }
 
     #[test]

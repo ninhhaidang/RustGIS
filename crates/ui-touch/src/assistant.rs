@@ -741,7 +741,7 @@ fn typing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat) {
             }
         } else {
             // Enter sends; Shift+Enter starts a new line. Taken before the box sees it.
-            if !busy && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            if !busy && ui.memory(|m| m.has_focus(id)) && ui.input_mut(rustgis_ui_egui::take_send_key) {
                 send = true;
             }
             let input = egui::TextEdit::multiline(&mut app.assistant.input)
@@ -1162,6 +1162,28 @@ mod tests {
         held.app.typed.push(Typed::Closed { id: entry.id, failed: None });
         held.frame(Vec::new());
         assert_eq!(held.app.assistant.input, "");
+    }
+
+    /// Typed in egui's own box with a keyboard, Shift+Enter starts a new line and only Enter sends
+    /// (#6158).
+    #[test]
+    fn shift_enter_starts_a_new_line_and_enter_sends() {
+        let mut held = Held::new();
+        provider(&mut held, "custom", "test");
+        let sent = answering(&mut held, vec![say("Done.")]);
+        raise(&held.ctx, Height::Full);
+        held.frame(Vec::new());
+        let bar = held.find("Ask, or say what to do…").unwrap().center();
+        held.touch(&[bar]);
+        held.app.assistant.input = "one".into();
+        held.frame(Vec::new());
+        let enter = |modifiers| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
+        held.frame(vec![enter(egui::Modifiers::SHIFT)]);
+        assert_eq!(*sent.lock().unwrap(), 0, "nothing was sent");
+        assert!(held.app.assistant.input.contains('\n'), "{:?}", held.app.assistant.input);
+        held.frame(vec![enter(egui::Modifiers::NONE)]);
+        held.frame(Vec::new());
+        assert_eq!(*sent.lock().unwrap(), 1, "Enter sends");
     }
 
     #[test]
