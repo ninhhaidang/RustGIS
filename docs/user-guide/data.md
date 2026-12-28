@@ -1778,7 +1778,9 @@ file (which may be a city model) isn't asked about: it is linked or copied by th
 as before. Files read whole are copied.
 
 On the desktop, **Load All Features** from the layer's menu in Layers reads its features in the
-background, with **Cancel** in the status bar; the layer stays streamed until they are all read.
+background, with **Cancel** in the status bar; the layer stays streamed until they are all read. It
+stays one layer: features that [mix geometry
+types](data-formats.md#features-that-mix-geometry-types) aren't split as in a copied file.
 
 On the desktop, opening a large Shapefile for the first time scans its record headers to build
 a disposable SQLite index outside the dataset directory. Reopening an unchanged file reuses

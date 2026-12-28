@@ -3485,30 +3485,29 @@ pub(crate) struct FeatureMembers {
     dropped: u64,
 }
 
+/// What a read says of `n` GeoJSON features left out for their geometry.
+pub fn unreadable_geometry(n: usize) -> crate::loss::Note {
+    crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, format!("{n} features had unreadable geometry"))
+}
+
 impl FeatureMembers {
     pub(crate) fn record(&mut self, count: u64) {
         self.dropped = self.dropped.saturating_add(std::mem::replace(&mut self.last, count));
     }
 
     pub(crate) fn report(&self, skipped: usize, notes: &mut crate::loss::Notes) {
-        use std::fmt::Write as _;
-
         use crate::loss::{LossCode, Note};
 
         let dropped = self.dropped;
-        if dropped == 0 {
-            if skipped > 0 {
-                notes.push(Note::loss(LossCode::DroppedFeature, format!("{skipped} features had unreadable geometry")));
-            }
-            return;
+        if dropped > 0 {
+            let suffix = if dropped == 1 { "" } else { "s" };
+            let message = format!("Repeated GeoJSON \"features\" member: dropped {dropped} earlier feature{suffix}");
+            notes.push(Note::loss(LossCode::DroppedFeature, message));
         }
-        let suffix = if dropped == 1 { "" } else { "s" };
-        let mut message = format!("Repeated GeoJSON \"features\" member: dropped {dropped} earlier feature{suffix}");
+        // On its own, as a whole read says these another way.
         if skipped > 0 {
-            let suffix = if skipped == 1 { "" } else { "s" };
-            let _ = write!(message, ". {skipped} feature{suffix} had unreadable geometry");
+            notes.push(unreadable_geometry(skipped));
         }
-        notes.push(Note::loss(LossCode::DroppedFeature, message));
     }
 }
 
@@ -14962,7 +14961,7 @@ mod tests {
             let losses = notes.iter().filter(|note| note.loss == Some(crate::loss::LossCode::DroppedFeature));
             assert_eq!(
                 losses.map(|note| note.as_str()).collect::<Vec<_>>(),
-                ["Repeated GeoJSON \"features\" member: dropped 2 earlier features. 1 feature had unreadable geometry"]
+                ["Repeated GeoJSON \"features\" member: dropped 2 earlier features", "1 features had unreadable geometry"]
             );
         }
     }

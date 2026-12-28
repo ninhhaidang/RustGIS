@@ -39854,6 +39854,30 @@ fn postgis_edits_live() {
     assert_eq!(n, 1);
 }
 
+/// Load All fills the layer there is, so it leaves a mixed collection out, and says so once, where
+/// a copy splits it into layers (#4971).
+#[test]
+fn load_all_keeps_a_mixed_collection_out_where_a_copy_splits_it() {
+    let path = std::env::temp_dir().join(format!("rustgis-4971-{}.geojson", std::process::id()));
+    let point = json!({"type": "Point", "coordinates": [1.0, 2.0]});
+    let line = json!({"type": "LineString", "coordinates": [[0.0, 0.0], [1.0, 1.0]]});
+    let feature = |g: Value| json!({"type": "Feature", "properties": {"n": 1}, "geometry": g});
+    let mixed = json!({"type": "GeometryCollection", "geometries": [point.clone(), line]});
+    let file = json!({"type": "FeatureCollection", "features": [feature(point), feature(mixed)]});
+    std::fs::write(&path, file.to_string()).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap();
+    assert!(s.map().layers[0].source.is_some());
+    let mark = s.notice_mark();
+    s.run("layer.loadAll", &json!({"layer": s.map().layers[0].id})).unwrap();
+    assert_eq!((s.map().layers.len(), s.map().layers[0].dataset.features.len()), (1, 1));
+    let left_out = s.notices_since(mark).iter().filter(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedFeature)).count();
+    assert_eq!(left_out, 1, "{:?}", s.notices_since(mark));
+    s.run("layer.addData", &json!({"path": path, "stream": false})).unwrap();
+    assert_eq!(s.map().layers.len(), 3);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// Add Data and its upload command keep mixed collections, and clean files keep one layer.
 #[test]
 fn json_collection_imports_keep_each_geometry_type() {
