@@ -473,8 +473,16 @@ pub(super) fn raster_masked_by<'a>(map: &rustgis_map::Map, l: &'a rustgis_map::L
     shapes.or_else(values)
 }
 
-/// Refuses for web tiles a raster the map masks ([`raster_masked_by`]), as one whose tone is.
-pub(super) fn whole_for_tiles(map: &rustgis_map::Map, l: &rustgis_map::Layer) -> Result<(), String> {
+/// Refuses for web tiles a raster the map masks ([`raster_masked_by`]), as one whose tone is, and a
+/// Shaded Relief with rock hachures (#5195), which the tiles would be written without.
+pub(crate) fn whole_for_tiles(map: &rustgis_map::Map, l: &rustgis_map::Layer) -> Result<(), String> {
+    use rustgis_map::raster::RasterRenderer;
+    if l.raster.as_ref().is_some_and(|r| matches!(r.style.renderer, RasterRenderer::ShadedRelief { rock_hachures: Some(_), .. })) {
+        return Err(format!(
+            "'{}' has rock hachures, which web tiles can't take: take them off (raster.symbology with \"type\": \"shadedRelief\", \"rockHachures\": false, and the relief's ramp, azimuth, altitude and zFactor) before exporting tiles",
+            l.name
+        ));
+    }
     raster_masked_by(map, l).map_or(Ok(()), |by| {
         Err(format!(
             "'{}' is masked by '{by}', which web tiles can't take: take the mask off (layer.mask with \"mask\": null) before exporting tiles",

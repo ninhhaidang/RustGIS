@@ -611,6 +611,18 @@ loss_codes! {
         "A map frame shaped by a layer's polygons was drawn as its rectangle, because the polygons couldn't shape it: its map has no polygon layer of that name (or more than one), the layer is read in place, the filter doesn't read or picks none of its polygons, they lie wholly outside the frame, an inward buffer leaves nothing of them in the frame, a buffer is too much to work out round so many corners, the frame's map can't place all of them (a tilted frame whose polygons reach past its horizon, or a polygon across the edge of a world projection's map), or the frame is on a globe.",
         "Name one polygon layer of the frame's map, held whole, give a filter that picks some of its polygons, move or untilt the frame's map over them, or use a smaller buffer or a filter that takes fewer polygons.",
     ),
+    ApproximatedRockHachures => (
+        "approximated.rock-hachures",
+        Approximated,
+        "A Shaded Relief's rock hachures were drawn otherwise than set: seeded farther apart, as the view would hold more seeds than one drawing tries, or as part of the layer's picture in a PDF or SVG, under its mask or tone curve or when memory ran short.",
+        "For the spacing set, use a smaller map frame or page, or wider spacing; for vector strokes, take the layer's mask and tone curve away.",
+    ),
+    DroppedRockHachures => (
+        "dropped.rock-hachures",
+        Dropped,
+        "A Shaded Relief's rock hachures weren't drawn, as its raster is read in place or memory ran short.",
+        "Add the raster as a file read whole, or draw a smaller map frame or page.",
+    ),
     ApproximatedFrameShape => (
         "approximated.frame-shape",
         Approximated,

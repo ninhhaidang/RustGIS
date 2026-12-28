@@ -3426,6 +3426,77 @@ impl Rock {
     }
 }
 
+/// Shaded Relief's rock hachures (#5195): short strokes run downhill from seeds on a jittered grid,
+/// on ground steeper than `from` degrees (the ground's own slope, see [`slope`]), as the Swiss
+/// draw rock and cliffs. The seeds are `spacing` mm apart on the page at any scale; a stroke ends
+/// after `length` mm, or where the slope falls below `from`; `width` is in points, as a symbol's.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, try_from = "HachuresFile")]
+pub struct RockHachures {
+    /// None follows the rock's `to`, or else [`RockHachures::DEFAULT_FROM`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    pub spacing: f64,
+    pub length: f64,
+    pub width: f64,
+    pub color: Rgba,
+}
+
+/// [`RockHachures`] as a file holds it, before its values are checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HachuresFile {
+    #[serde(default)]
+    from: Option<f64>,
+    spacing: f64,
+    length: f64,
+    width: f64,
+    color: Rgba,
+}
+
+impl TryFrom<HachuresFile> for RockHachures {
+    type Error = String;
+
+    fn try_from(h: HachuresFile) -> Result<Self, String> {
+        let h = RockHachures { from: h.from, spacing: h.spacing, length: h.length, width: h.width, color: h.color };
+        h.check().map(|()| h)
+    }
+}
+
+impl RockHachures {
+    pub const DEFAULT: RockHachures =
+        RockHachures { from: None, spacing: 1.2, length: 3.0, width: 0.25, color: Rgba::rgb(0x4A, 0x44, 0x40) };
+    /// The slope strokes start from without `from` or a rock colour.
+    pub const DEFAULT_FROM: f64 = 40.0;
+    /// The ranges taken, each with its key: degrees, millimetres, millimetres, points.
+    pub const FROM: (f64, f64) = (0.0, 89.0);
+    pub const SPACING: (f64, f64) = (0.5, 50.0);
+    pub const LENGTH: (f64, f64) = (0.2, 50.0);
+    pub const WIDTH: (f64, f64) = (0.05, 10.0);
+
+    /// The slope, in degrees, strokes are drawn from, with the relief's `rock`.
+    pub fn from_degrees(&self, rock: Option<Rock>) -> f64 {
+        self.from.unwrap_or_else(|| rock.map_or(Self::DEFAULT_FROM, |r| r.to.min(Self::FROM.1)))
+    }
+
+    /// Refuses a value out of its range, by its key.
+    pub fn check(&self) -> Result<(), String> {
+        let out = |key: &str, v: f64, (lo, hi): (f64, f64)| {
+            (!(lo..=hi).contains(&v)).then(|| format!("rockHachures' {key} must be from {lo} to {hi}"))
+        };
+        [
+            self.from.and_then(|v| out("from", v, Self::FROM)),
+            out("spacing", self.spacing, Self::SPACING),
+            out("length", self.length, Self::LENGTH),
+            out("width", self.width, Self::WIDTH),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+        .map_or(Ok(()), Err)
+    }
+}
+
 /// Shaded Relief's detail on flat ground (#3143): each cell's height above the mean height within
 /// `size` cells around it (a square `2 × size + 1` cells a side, without its no data, and cut off
 /// at the grid's edges unless a whole turn wraps) moves its direct light by [`Flats::shift`], on
@@ -3996,6 +4067,10 @@ pub enum RasterRenderer {
         /// white as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tones: Option<ReliefTones>,
+        /// Short downhill strokes on rock and cliffs, drawn over the relief (#5195, see
+        /// [`RockHachures`]); none, the default, draws none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rock_hachures: Option<RockHachures>,
     },
 }
 
@@ -6773,6 +6848,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         }
     }
 
@@ -7944,6 +8020,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -8010,6 +8087,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -8107,6 +8185,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         }
     }
 

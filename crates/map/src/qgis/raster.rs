@@ -158,6 +158,7 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
                 adapt: 0.0,
                 z_adjust: None,
                 tones: None,
+                rock_hachures: None,
             };
             (renderer, Stretch::None)
         }

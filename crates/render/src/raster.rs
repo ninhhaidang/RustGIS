@@ -19,6 +19,9 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 use crate::View;
 use crate::terrain::Water;
 
+mod hachures;
+pub(crate) use hachures::{MAX_SEEDS, hachures};
+
 thread_local! {
     /// Only the map's screen render entry points give their tiles eviction priority.
     static SCREEN_TILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3475,6 +3478,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         }
     }
 
@@ -3774,6 +3778,7 @@ mod tests {
                 adapt: 0.0,
                 z_adjust: None,
                 tones: None,
+                rock_hachures: None,
             };
             style.resampling = Resampling::Nearest;
             let mut pm = Pixmap::new(1, 1).unwrap();
@@ -4098,6 +4103,7 @@ mod tests {
                 adapt: 0.0,
                 z_adjust: None,
                 tones: None,
+                rock_hachures: None,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -4165,6 +4171,7 @@ mod tests {
                 adapt: 0.0,
                 z_adjust: None,
                 tones: None,
+                rock_hachures: None,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -4698,6 +4705,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         };
         style.resampling = resampling;
         let view = View {

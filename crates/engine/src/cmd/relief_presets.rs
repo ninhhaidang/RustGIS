@@ -1,12 +1,13 @@
 //! Shaded Relief presets (#3150): a saved set of a relief's lighting settings, applied in one click.
 //! A preset holds only the light (sun, Z factor, cast shadows and their softness, sky, fill light,
 //! ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation,
-//! texture shading, adapted light, coloured light and rock), not the colour ramp, stretch or resampling: the ramp belongs to the
-//! data and the map's purpose, the light to the terrain, so one preset serves many maps. A few come
-//! built in ([`BUILT_IN`]); those the user saves are kept with the app's preferences
-//! (`Session::relief_presets`), not the project, which holds only the values applied. A preset is
-//! `raster.symbology`'s keys for a Shaded Relief, so a setting a later RustGIS adds joins them
-//! without a new format; one this version doesn't know is kept, and said when applied.
+//! texture shading, adapted light, coloured light, rock and rock hachures), not the colour ramp,
+//! stretch or resampling: the ramp belongs to the data and the map's purpose, the light to the
+//! terrain, so one preset serves many maps. A few come built in ([`BUILT_IN`]); those the user saves
+//! are kept with the app's preferences (`Session::relief_presets`), not the project, which holds
+//! only the values applied. A preset is `raster.symbology`'s keys for a Shaded Relief, so a setting
+//! a later RustGIS adds joins them without a new format; one this version doesn't know is kept, and
+//! said when applied.
 
 use serde_json::{Map, Value, json};
 
@@ -39,6 +40,7 @@ const LIGHT_DEFAULTS: &[(&str, fn() -> Value)] = &[
     ("zPixelFactor", || Value::Null),
     ("tones", || Value::Null),
     ("rock", || json!(false)),
+    ("rockHachures", || json!(false)),
 ];
 
 /// The presets that come built in: id, label, and the settings they give (the rest at
@@ -73,7 +75,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("raster.reliefPreset", "Relief Preset", "Style › Rendering", apply).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(super::raster::need_raster)
-            .params(r##"{"layer"?, "preset": "a preset's name: one built in (\"classic\", today's defaults; \"alpine\", low sun, strong shadows, rock; \"plain\", high Z factor, balanced, flat-area detail; \"softPrint\", light shadows, high ambient; \"rollingHills\", for seas of convex hills in the humid tropics; \"coastalEscarpment\", for a coastal plain under a steep range) or one saved with raster.saveReliefPreset (the layer becomes a Shaded Relief lit by the preset's sun, Z factor, cast shadows, sky, fill light, ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms, coloured light and rock, each one the preset leaves out at its default; its band, colour ramp (a qualitative one gives a grey relief) and resampling are kept, and an existing Shaded Relief's stretch; a layer drawn otherwise takes raster.symbology's stretch for a new relief)", "settings"?: "the preset's settings as an object, used in place of the named preset's (a recorded step holds them, so a replay doesn't depend on the presets saved where it runs)"}"##),
+            .params(r##"{"layer"?, "preset": "a preset's name: one built in (\"classic\", today's defaults; \"alpine\", low sun, strong shadows, rock; \"plain\", high Z factor, balanced, flat-area detail; \"softPrint\", light shadows, high ambient; \"rollingHills\", for seas of convex hills in the humid tropics; \"coastalEscarpment\", for a coastal plain under a steep range) or one saved with raster.saveReliefPreset (the layer becomes a Shaded Relief lit by the preset's sun, Z factor, cast shadows, sky, fill light, ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms, coloured light, rock and rock hachures, each one the preset leaves out at its default; its band, colour ramp (a qualitative one gives a grey relief) and resampling are kept, and an existing Shaded Relief's stretch; a layer drawn otherwise takes raster.symbology's stretch for a new relief)", "settings"?: "the preset's settings as an object, used in place of the named preset's (a recorded step holds them, so a replay doesn't depend on the presets saved where it runs)"}"##),
         C::new("raster.saveReliefPreset", "Save Relief Preset", "Style › Rendering", save).roles(&[]).effects(crate::policy::Effects::NONE).param_effects(|p| {
             if ["save", "remove"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
                 crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)
@@ -137,8 +139,9 @@ pub fn read_saved(text: &str) -> Option<(Map<String, Value>, Map<String, Value>)
 }
 
 /// The settings of a saved preset this version doesn't apply (a newer RustGIS saved them), top
-/// level or within `flats` and `rock` (`"flats.mode"`): keys it doesn't know, and keys it knows
-/// holding a value of a kind it can't read (`"balanced": "auto"`, `"rock": {"from": "30deg"}`).
+/// level or within `flats`, `rock` and `rockHachures` (`"flats.mode"`): keys it doesn't know, and
+/// keys it knows holding a value of a kind it can't read (`"balanced": "auto"`, `"rock": {"from":
+/// "30deg"}`).
 fn foreign_keys(settings: Option<&Value>) -> Vec<String> {
     let Some(m) = settings.and_then(Value::as_object) else { return Vec::new() };
     m.iter()
@@ -153,6 +156,8 @@ fn foreign_keys(settings: Option<&Value>) -> Vec<String> {
                     }
                     // A known key holding a value of another kind than its default's (a number,
                     // or a colour's text) is one this version can't read either.
+                    // `from` follows the rock when null, and is a number otherwise.
+                    Some(_) if k == "rockHachures" && ik.as_str() == "from" => !iv.is_null() && !iv.is_number(),
                     Some((_, dv)) => !iv.is_null() && (dv.is_number() != iv.is_number() || dv.is_string() != iv.is_string()),
                     None => true,
                 })
@@ -166,7 +171,7 @@ fn foreign_keys(settings: Option<&Value>) -> Vec<String> {
 
 /// Whether a known setting `key` holds a value of a kind this version can't apply: a number
 /// setting that isn't a finite number (or one in text), `balanced` that isn't true or false, or
-/// `flats` or `rock` that isn't an object or false. Null is each one's default.
+/// `flats`, `rock` or `rockHachures` that isn't an object or false. Null is each one's default.
 fn unreadable_value(key: &str, v: &Value) -> bool {
     if v.is_null() {
         return false;
@@ -236,7 +241,8 @@ pub(crate) const CLAMPED: &[(&str, f64, f64)] = &[
     ("ambient", 0.0, 1.0),
 ];
 
-/// The keys an object setting of a preset holds: `flats` and `rock`, with their defaults.
+/// The keys an object setting of a preset holds: `flats`, `tones`, `rock` and `rockHachures`, with
+/// their defaults.
 fn object_defaults(key: &str) -> Option<Vec<(&'static str, Value)>> {
     match key {
         "flats" => {
@@ -245,6 +251,17 @@ fn object_defaults(key: &str) -> Option<Vec<(&'static str, Value)>> {
         }
         // A tone left out or null is its default colour, so there is nothing to fill in.
         "tones" => Some(vec![("shadow", Value::Null), ("flat", Value::Null), ("highlight", Value::Null)]),
+        "rockHachures" => {
+            let d = rustgis_map::raster::RockHachures::DEFAULT;
+            // `from` is null by default: it follows the rock.
+            Some(vec![
+                ("from", Value::Null),
+                ("spacing", json!(d.spacing)),
+                ("length", json!(d.length)),
+                ("width", json!(d.width)),
+                ("color", json!(d.color.hex())),
+            ])
+        }
         "rock" => {
             let d = rustgis_map::raster::Rock::DEFAULT;
             Some(vec![("from", json!(d.from)), ("to", json!(d.to)), ("color", json!(d.color.hex()))])
@@ -441,6 +458,7 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
         adapt,
         z_adjust,
         tones,
+        rock_hachures,
         // Every field named, so one a later change adds isn't left out of presets unnoticed. The
         // band and ramp belong to the data, not the light.
         band: _,
@@ -476,6 +494,13 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
             let hex = |c: Option<rustgis_map::Rgba>| c.map_or(Value::Null, |c| json!(c.hex()));
             json!({"shadow": hex(t.shadow), "flat": hex(t.flat), "highlight": hex(t.highlight)})
         }),
+    );
+    m.insert(
+        "rockHachures".into(),
+        rock_hachures.map_or(
+            json!(false),
+            |h| json!({"from": h.from, "spacing": h.spacing, "length": h.length, "width": h.width, "color": h.color.hex()}),
+        ),
     );
     m.insert("rock".into(), rock.map_or(json!(false), |r| json!({"from": r.from, "to": r.to, "color": r.color.hex()})));
     Some(m)

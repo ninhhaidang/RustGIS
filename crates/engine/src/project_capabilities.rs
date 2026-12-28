@@ -1020,6 +1020,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("shaded-relief-tones", command_sets_tones),
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
+    ("shaded-relief-rock-hachures", command_sets_rock_hachures),
     ("layout-publication-crs", command_gives_publication_crs),
     ("layout-element-anchor", command_anchors_element),
     ("raster-classify-manual", command_classes_raster_by_hand),
@@ -1337,6 +1338,22 @@ fn command_sets_texture(id: &str, params: &Value) -> bool {
             crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "texture").is_some_and(|v| v > 0.0 && v <= 1.0)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_texture)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.symbology` that sets a Shaded Relief's rock hachures (#5195): an older reader
+/// runs it without the key, saying nothing, so the relief would be drawn without its strokes. Read
+/// as the command reads it, with its parser; a recorded `raster.reliefPreset` step's settings are
+/// read likewise, their object's unknown keys left out as the preset leaves them.
+fn command_sets_rock_hachures(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.symbology" => {
+            crate::cmd::raster::symbology_is_relief(params)
+                && params.get("rockHachures").is_some_and(|v| matches!(crate::cmd::raster::relief_hachures(v, None), Ok(Some(_))))
+        }
+        "raster.reliefPreset" => params.get("settings").and_then(|s| s.get("rockHachures")).is_some_and(Value::is_object),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_rock_hachures)),
         _ => false,
     }
 }
@@ -3987,6 +4004,12 @@ fn sets_texture(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { texture, .. } if *texture != 0.0))
 }
 
+/// Whether a layer gives its Shaded Relief rock hachures (#5195): an older reader would draw it
+/// without and save it away.
+fn sets_rock_hachures(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { rock_hachures: Some(_), .. }))
+}
+
 /// Whether a layer sets its Shaded Relief's terrain type (#3142): an older reader would light it
 /// from its unshaped slopes and save the layer again without the setting.
 fn sets_terrain_type(layer: &Layer) -> bool {
@@ -4375,6 +4398,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_z_adjust(layer), "shaded-relief-z-scaling"),
         (sets_tones(layer), "shaded-relief-tones"),
         (sets_texture(layer), "shaded-relief-texture"),
+        (sets_rock_hachures(layer), "shaded-relief-rock-hachures"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
         (heat_map(layer), super::HEAT_MAP),
@@ -4512,6 +4536,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut inverted = false;
     let mut displacing = false;
     let mut texture = false;
+    let mut hachured = false;
     let mut raster_class_style = false;
     let mut keyframe_turn = false;
     let mut undef_kept = false;
@@ -4598,6 +4623,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         z_scaling |= map.layers.iter().any(sets_z_adjust);
         tones |= map.layers.iter().any(sets_tones);
         texture |= map.layers.iter().any(sets_texture);
+        hachured |= map.layers.iter().any(sets_rock_hachures);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         widths |= map.layers.iter().any(sizes_lines);
         heat |= map.layers.iter().any(heat_map);
@@ -4658,6 +4684,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (z_scaling, "shaded-relief-z-scaling"),
         (tones, "shaded-relief-tones"),
         (texture, "shaded-relief-texture"),
+        (hachured, "shaded-relief-rock-hachures"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
         (widths, super::LINE_WIDTH_BY_CAPABILITY),
@@ -5618,6 +5645,9 @@ mod tests {
             "shaded-relief-generalize" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_generalize.rgis")).unwrap()
             }
+            "shaded-relief-rock-hachures" if wanted => {
+                Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_rock_hachures.rgis")).unwrap()
+            }
             "shaded-relief-texture" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_texture.rgis")).unwrap()
             }
@@ -5738,6 +5768,7 @@ mod tests {
             "label-obstacles",
             "shaded-relief-generalize",
             "shaded-relief-texture",
+            "shaded-relief-rock-hachures",
             "raster-tone-curve",
             "raster-class-style",
             "shaded-relief-adapt",
@@ -6802,6 +6833,7 @@ mod tests {
             (&[], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0"})),
             (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0.5"})),
             // The texture (#3146): null, 0 and a refused value are the none an older reader draws.
+            (&["shaded-relief-rock-hachures"], "raster.symbology", json!({"type": "shadedRelief", "rockHachures": {}})),
             (&["shaded-relief-texture"], "raster.symbology", json!({"type": "shadedRelief", "texture": 0.65})),
             (&["shaded-relief-texture"], "raster.symbology", json!({"type": "hillshade", "texture": "1"})),
             (&[], "raster.symbology", json!({"type": "shadedRelief", "texture": null})),
@@ -10298,12 +10330,14 @@ mod tests {
             "z_adjust",
             "tones",
             "texture",
+            "rock_hachures",
             "sun_color",
             "shadow_color",
         ] {
             let mut value = serde_json::to_value(&clean).unwrap();
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
+                "rock_hachures" => serde_json::to_value(rustgis_map::raster::RockHachures::DEFAULT).unwrap(),
                 "flats" => json!({"amount": 0.0, "size": 6}),
                 "z_adjust" => json!({"power": 0.664, "factor": 0.024}),
                 "tones" => json!({"flat": [1, 2, 3, 255]}),
@@ -10330,6 +10364,7 @@ mod tests {
                     "z_adjust" => "shaded-relief-z-scaling",
                     "tones" => "shaded-relief-tones",
                     "texture" => "shaded-relief-texture",
+                    "rock_hachures" => "shaded-relief-rock-hachures",
                     "sun_color" | "shadow_color" => "shaded-relief-light-color",
                     _ => "shaded-relief-effects",
                 };

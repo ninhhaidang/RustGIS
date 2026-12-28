@@ -82,6 +82,12 @@ pub fn export_within(
         return Err("turn off dynamic range adjustment and raster rotation before exporting tiles".into());
     }
     whole_tone(tone)?;
+    if matches!(layer.style.renderer, rustgis_map::raster::RasterRenderer::ShadedRelief { rock_hachures: Some(_), .. }) {
+        return Err(
+            "the layer has rock hachures, which web tiles can't take: take them off (raster.symbology with \"type\": \"shadedRelief\", \"rockHachures\": false, and the relief's ramp, azimuth, altitude and zFactor) before exporting tiles"
+                .into(),
+        );
+    }
     let e = r.extent();
     if e.is_empty()
         || ![e.min_x, e.min_y, e.max_x, e.max_y].iter().all(|x| x.is_finite())
@@ -345,9 +351,45 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         };
         let e = export(&layer, 2, 2, 1.0).err().unwrap_or_else(|| panic!("an archive without its shadows"));
         assert!(e.contains("cast shadows") && e.contains("read in place"), "{e}");
+    }
+
+    #[test]
+    fn rock_hachures_are_refused_by_tile_export() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let raster = Raster::new("dem", 2, 2, vec![vec![0.0, 1.0, 2.0, 3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut layer = RasterLayer::from_path(raster, "dem.tif");
+        layer.style.renderer = rustgis_map::raster::RasterRenderer::ShadedRelief {
+            band: 0,
+            ramp: None,
+            azimuth: 315.0,
+            altitude: 45.0,
+            z_factor: 1.0,
+            shadow: 0.0,
+            sky: 0.0,
+            texture: 0.0,
+            fill: 0.0,
+            rock: None,
+            ambient: None,
+            balanced: false,
+            shadow_softness: None,
+            aerial: 0.0,
+            terrain_type: 0.0,
+            flats: None,
+            generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
+            adapt: 0.0,
+            z_adjust: None,
+            tones: None,
+            rock_hachures: Some(rustgis_map::raster::RockHachures::DEFAULT),
+        };
+        let e = export(&layer, 0, 0, 1.0).err().unwrap_or_else(|| panic!("hachured layer exported"));
+        assert!(e.contains("rock hachures"), "{e}");
     }
 
     /// An export cancelled while it waits for a layer's cast shadows writes nothing, and says why.
@@ -390,6 +432,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         };
         let _cancelled = rustgis_data::progress::install(Some(std::sync::Arc::new(Cancelled)));
         let e = export(&layer, 0, 0, 1.0).err().unwrap_or_else(|| panic!("an archive without its shadows"));

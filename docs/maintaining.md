@@ -136,6 +136,9 @@ given as `mask` by a saved `layer.tone` step),
 `keep_order` on a layer or in a saved style, or brought by a saved `style.add`, `style.import`,
 `layer.addLayerFile`, `map.import` or `project.openText` step whose inline text has it),
 `shaded-relief-effects` (cast shadows, sky visibility, fill light or rock colour),
+`shaded-relief-rock-hachures` (a Shaded Relief's rock hachures, stored as `rock_hachures`, left out
+when none, or set by a saved step's `"rockHachures"` object on a Shaded Relief or in a recorded
+relief preset's settings, where `false` and `null` are none),
 `shaded-relief-light` (a Shaded Relief's ambient or balanced light),
 `shaded-relief-shadow-softness` (a softness stored for a Shaded Relief's cast shadows, or set by a saved step;
 `raster.symbology` stores the default as none),

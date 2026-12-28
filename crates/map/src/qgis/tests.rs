@@ -1481,6 +1481,7 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         }
     );
     assert!(report.notes.iter().any(|n| n.text.contains("saturation")));

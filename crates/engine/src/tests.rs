@@ -58286,3 +58286,80 @@ fn save_edits_counts_the_rows_a_trigger_removed() {
     assert_eq!(s.map().layer_by_name("streamed").unwrap().feature_count(), Some(3));
     let _ = std::fs::remove_file(&path);
 }
+
+/// Rock hachures (#5195): set with their defaults, keep the keys not given, refuse what can't be
+/// drawn (`shade` is left for later), travel in presets, are saved by name of capability and
+/// refused by web tiles.
+#[test]
+fn rock_hachures_are_set_saved_and_refused_where_they_cant_be_drawn() {
+    use rustgis_map::raster::{RasterRenderer, RockHachures};
+    let mut s = with_raster();
+    let hachures = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| r.style.renderer.clone()) {
+        Some(RasterRenderer::ShadedRelief { rock_hachures, .. }) => rock_hachures,
+        other => panic!("not a relief: {other:?}"),
+    };
+    let set = |s: &mut Session, v: Value| s.run("raster.symbology", &json!({"type": "shadedRelief", "rockHachures": v}));
+    set(&mut s, json!({})).unwrap();
+    assert_eq!(hachures(&s), Some(RockHachures::DEFAULT));
+    set(&mut s, json!({"from": 35, "width": 0.5, "color": "#102030"})).unwrap();
+    set(&mut s, json!({"length": 5})).unwrap();
+    let h = hachures(&s).unwrap();
+    assert_eq!((h.from, h.width, h.length, h.spacing, h.color.hex()), (Some(35.0), 0.5, 5.0, 1.2, "#102030".to_string()));
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 300})).unwrap();
+    assert_eq!(hachures(&s), Some(h), "left out, kept");
+    set(&mut s, json!({"from": null})).unwrap();
+    assert_eq!(hachures(&s).unwrap().from, None, "null follows the rock");
+    for (bad, said) in [
+        (json!({"shade": 0.7}), "rockHachures' shade isn't available yet: the strokes are even on lit and shaded faces"),
+        (json!({"spacng": 2}), "rockHachures has no \"spacng\": its keys are from, spacing, length, width and color"),
+        (json!({"spacing": 0.1}), "rockHachures' spacing must be from 0.5 to 50"),
+        (json!({"length": 1e9}), "rockHachures' length must be from 0.2 to 50"),
+        (json!({"width": 0}), "rockHachures' width must be from 0.05 to 10"),
+        (json!({"from": 90}), "rockHachures' from must be from 0 to 89"),
+        (json!({"spacing": "2"}), "rockHachures' spacing must be a number"),
+        (json!(3), "rockHachures must be an object with from, spacing, length, width and color, or false"),
+    ] {
+        assert_eq!(set(&mut s, bad).unwrap_err(), said);
+    }
+
+    // A preset applied holds them, or none.
+    set(&mut s, json!({"spacing": 2})).unwrap();
+    let kept = hachures(&s);
+    let saved =
+        crate::cmd::relief_presets::preset_of(&s.map().layers.iter().find_map(|l| l.raster.as_ref()).unwrap().style.renderer).unwrap();
+    s.run("raster.reliefPreset", &json!({"preset": "classic"})).unwrap();
+    assert_eq!(hachures(&s), None);
+    s.notices.clear();
+    s.run("raster.reliefPreset", &json!({"preset": "x", "settings": Value::Object(saved)})).unwrap();
+    assert_eq!(hachures(&s), kept);
+    assert!(s.notices.is_empty(), "{:?}", s.notices.iter().map(|n| &n.text).collect::<Vec<_>>());
+
+    let text = serde_json::to_string(&s.project).unwrap();
+    assert!(text.contains("shaded-relief-rock-hachures") && text.contains("\"rock_hachures\""), "{text}");
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_rock_hachures.rgis")).unwrap();
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-rock-hachures"]));
+    assert_eq!(hachures(&Session::new(fixture)), Some(RockHachures::DEFAULT));
+    // A file's value out of range refuses the file.
+    let bad = include_str!("../../../schema/fixtures/shaded_relief_rock_hachures.rgis").replace("\"spacing\":1.2", "\"spacing\":0.001");
+    assert!(Project::from_json(&bad).unwrap_err().contains("spacing must be from"));
+
+    let map = s.map();
+    let layer = map.layers.iter().find(|l| l.raster.is_some()).unwrap();
+    let e = crate::cmd::effects::whole_for_tiles(map, layer).unwrap_err();
+    assert!(e.contains("has rock hachures, which web tiles can't take"), "{e}");
+    set(&mut s, json!(false)).unwrap();
+    assert_eq!(hachures(&s), None);
+    assert!(!serde_json::to_string(&s.project).unwrap().contains("rock_hachures"), "none saves nothing new");
+
+    // On another renderer, rockHachures isn't dropped silently; null and false stay quiet.
+    s.notices.clear();
+    s.run("raster.symbology", &json!({"type": "stretch", "rockHachures": false})).unwrap();
+    s.run("raster.symbology", &json!({"type": "stretch", "rockHachures": null})).unwrap();
+    assert!(s.notices.is_empty(), "{:?}", s.notices.iter().map(|n| &n.text).collect::<Vec<_>>());
+    s.run("raster.symbology", &json!({"type": "stretch", "rockHachures": {}})).unwrap();
+    assert!(
+        s.notices.iter().any(|n| n.text.contains("rockHachures ignored")),
+        "{:?}",
+        s.notices.iter().map(|n| &n.text).collect::<Vec<_>>()
+    );
+}

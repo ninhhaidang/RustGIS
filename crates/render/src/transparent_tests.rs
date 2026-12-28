@@ -155,6 +155,7 @@ fn a_relief_wholly_transparent_starts_no_cast_shadows() {
         adapt: 0.0,
         z_adjust: None,
         tones: None,
+        rock_hachures: None,
     };
     let jobs = |m: &Map| m.layer(raster).and_then(|l| l.raster.as_ref()).map_or(0, rustgis_map::raster::RasterLayer::cast_shadow_jobs);
     for grouped in [false, true] {
@@ -258,6 +259,7 @@ fn a_transparent_relief_in_a_glinting_view_matches_hidden() {
         adapt: 0.0,
         z_adjust: None,
         tones: None,
+        rock_hachures: None,
     };
     m.view.terrain = Some(rustgis_map::view::Terrain {
         source: rustgis_map::view::TerrainSource::Layer("dem".into()),

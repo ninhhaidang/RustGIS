@@ -7358,6 +7358,36 @@ fn draw_frame_attempt(
                     turns: turns.as_deref().map(Vec::as_slice),
                     z_pixel_m: None,
                 };
+                // Its rock hachures (#5195), worked out here to be drawn over the relief. A raster
+                // read in place draws without them, its grid here being coarser than the ground
+                // they are traced on, and said. A raster still being read draws them once it lands.
+                let hachured = matches!(rl.style.renderer, rustgis_map::RasterRenderer::ShadedRelief { rock_hachures: Some(_), .. });
+                let strokes = if hachured && address.is_none() && !preview {
+                    match raster::hachures(
+                        data,
+                        &rl.style,
+                        view,
+                        place,
+                        lake_light.as_deref(),
+                        raster::threads_for(w as usize * h as usize),
+                        raster::MAX_SEEDS,
+                    ) {
+                        Ok(s) => s,
+                        Err(()) => {
+                            approximations::hachures_out_of_memory(&layer.name);
+                            None
+                        }
+                    }
+                } else {
+                    if hachured && address.is_some() {
+                        approximations::hachures_left_out(&layer.name);
+                    }
+                    None
+                };
+                if let Some((asked, drawn)) = strokes.as_ref().and_then(|s| s.widened) {
+                    approximations::hachures_widened(&layer.name, asked, drawn);
+                }
+                let ppp = (f64::from(w) / view.width.max(1e-9)) as f32;
                 let mut draw_it = |pm: &mut Pixmap, opacity: f32| match address.as_deref() {
                     // Drawn from less than the view needs (a coarser level, tiles that couldn't be
                     // read): shown, and said with the tile errors.
@@ -7405,6 +7435,21 @@ fn draw_frame_attempt(
                 if offscreen {
                     let mut target = Pixmap::new(w, h)?;
                     draw_it(&mut target, 1.0);
+                    // A PDF or SVG keeps the strokes as vectors, grouped with the relief so the
+                    // layer composites as on screen; under a mask or a tone curve they are drawn
+                    // into its picture, and said.
+                    let mut group = None;
+                    if let Some(s) = &strokes {
+                        if pm.is_recording() && mask.is_none() && tone.is_none() {
+                            group = pm.sub(w, h);
+                        }
+                        if group.is_none() {
+                            if pm.is_recording() {
+                                approximations::hachures_in_picture(&layer.name);
+                            }
+                            s.draw_pixels(&mut target, ppp);
+                        }
+                    }
                     if let Some(t) = tone {
                         t.pixels(&mut target, tone_share(layer.tone.as_ref()));
                     }
@@ -7412,6 +7457,11 @@ fn draw_frame_attempt(
                     if gpu_own {
                         place_alone(pm.pixels(), &mut cmds, &mut cpu_dirty, &mut runs, std::sync::Arc::clone(&target), opacity)?;
                         gpu_alone += 1;
+                    } else if let (Some(mut child), Some(s)) = (group, &strokes) {
+                        child.draw_pixmap(0, 0, (*target).as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                        s.draw(&mut child, ppp);
+                        pm.place(child, Transform::identity(), opacity, layer_blend, None);
+                        cpu_dirty = true;
                     } else {
                         composite(&mut pm, &target);
                         cpu_dirty = true;
@@ -7424,6 +7474,9 @@ fn draw_frame_attempt(
                     }
                 } else {
                     draw_it(pm.pixels(), opacity);
+                    if let Some(s) = &strokes {
+                        s.draw(&mut pm, ppp);
+                    }
                     cpu_dirty = true;
                 }
             }
@@ -20010,6 +20063,145 @@ mod tests {
         assert!((x - 400.0).abs() < 4.0 && (y - 140.0).abs() < 4.0, "450°: {x},{y}");
     }
 
+    /// Rock hachures (#5195) are paths over the relief in a drawing and in the picture, grouped
+    /// with a see-through relief; under a tone curve they are part of its picture, and said.
+    #[test]
+    fn rock_hachures_are_drawn_over_the_relief_as_vectors() {
+        fn strokes(items: &[vector::Item]) -> usize {
+            items
+                .iter()
+                .map(|i| match i {
+                    vector::Item::Stroke { .. } => 1,
+                    vector::Item::Group(g) => strokes(&g.items),
+                    _ => 0,
+                })
+                .sum()
+        }
+        let camera = Camera { center: Coord::new(0.0, 0.0), res: 800.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 300.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
+        let mut m = hill_map();
+        let id = m.layers.iter().find(|l| l.raster.is_some()).unwrap().id;
+        m.layer_mut(id).unwrap().visible = true;
+        let relief = |m: &mut Map, hachures| {
+            let style = &mut m.layer_mut(id).unwrap().raster.as_mut().unwrap().style;
+            let mut value = serde_json::to_value(&style.renderer).unwrap();
+            if value.get("ShadedRelief").is_none() {
+                value = serde_json::json!({"ShadedRelief": {"band": 0, "ramp": null, "azimuth": 315.0, "altitude": 45.0, "z_factor": 1.0}});
+            }
+            value["ShadedRelief"]["rock_hachures"] = serde_json::to_value(hachures).unwrap();
+            style.renderer = serde_json::from_value(value).unwrap();
+        };
+        let hachures = rustgis_map::raster::RockHachures { from: Some(1.0), ..rustgis_map::raster::RockHachures::DEFAULT };
+        relief(&mut m, None);
+        let bare = render(&mut m, &view).unwrap().pixmap;
+        let others = strokes(&render_drawing(&mut m, &view).unwrap().finish().2);
+        relief(&mut m, Some(hachures));
+        assert_ne!(render(&mut m, &view).unwrap().pixmap.data(), bare.data());
+        let _ = approximations::take();
+        assert!(strokes(&render_drawing(&mut m, &view).unwrap().finish().2) > others);
+        m.layer_mut(id).unwrap().transparency = 50.0;
+        assert!(strokes(&render_drawing(&mut m, &view).unwrap().finish().2) > others, "see-through, still vectors");
+        assert!(approximations::take().is_empty());
+        let curve = serde_json::from_value(serde_json::json!({"contrast": 0.3})).unwrap();
+        m.layer_mut(id).unwrap().tone = Some(curve);
+        assert_eq!(strokes(&render_drawing(&mut m, &view).unwrap().finish().2), others);
+        let said = approximations::take();
+        assert!(
+            said.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::ApproximatedRockHachures)
+                && n.text.contains("rock hachures are part of the layer's picture")),
+            "{said:?}"
+        );
+    }
+
+    /// A raster read in place drops rock hachures with `dropped.rock-hachures`; without them it
+    /// emits no notice (Never silent, both ways).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn rock_hachures_on_an_in_place_raster_are_dropped_with_a_notice() {
+        use rustgis_data::loss::LossCode;
+        use rustgis_data::raster::cog::{Example, example_with};
+        use rustgis_tiles::cog::raster::overview_blocking;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dem.tif");
+        std::fs::write(&path, example_with(&Example { size: 512, bands: 1, photometric: 1, ..Example::default() })).unwrap();
+        let address = path.to_str().unwrap();
+        let overview = overview_blocking(address).unwrap();
+        let mut rl = rustgis_map::RasterLayer::from_path(overview, address);
+        rl.in_place = true;
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let id = m.add_raster("dem", rl);
+        let view = View {
+            width: 64.0,
+            height: 64.0,
+            pixels_per_point: 1.0,
+            camera: Camera::new(lonlat_to_merc(Coord::new(10.15, 45.85)), 50.0),
+            sky: false,
+        };
+        let set = |m: &mut Map, hachures| {
+            let style = &mut m.layer_mut(id).unwrap().raster.as_mut().unwrap().style;
+            let value = serde_json::json!({
+                "ShadedRelief": {
+                    "band": 0, "ramp": null, "azimuth": 315.0, "altitude": 45.0, "z_factor": 1.0,
+                    "rock_hachures": hachures,
+                }
+            });
+            style.renderer = serde_json::from_value(value).unwrap();
+        };
+        set(&mut m, None);
+        let _ = approximations::take();
+        render(&mut m, &view).unwrap();
+        assert!(approximations::take().iter().all(|n| n.loss != Some(LossCode::DroppedRockHachures)));
+
+        set(&mut m, Some(rustgis_map::raster::RockHachures::DEFAULT));
+        render(&mut m, &view).unwrap();
+        let notes = approximations::take();
+        assert!(notes.iter().any(|n| n.loss == Some(LossCode::DroppedRockHachures) && n.text.contains("read in place")), "{notes:?}");
+        rustgis_tiles::cog::forget_local_file(address);
+    }
+
+    /// A frame whose view exceeds the seed cap widens the spacing and emits
+    /// `approximated.rock-hachures`; a sparser spacing emits no notice.
+    #[test]
+    fn rock_hachures_widened_spacing_is_reported_by_the_frame() {
+        use rustgis_data::loss::LossCode;
+
+        let mut m = hill_map();
+        let id = m.layers.iter().find(|l| l.raster.is_some()).unwrap().id;
+        m.layer_mut(id).unwrap().visible = true;
+        let view = View {
+            width: 1100.0,
+            height: 1100.0,
+            pixels_per_point: 0.25,
+            camera: Camera { center: Coord::new(0.0, 0.0), res: 100.0, bearing: 0.0, pitch: 0.0 },
+            sky: false,
+        };
+        let set = |m: &mut Map, spacing| {
+            let h = rustgis_map::raster::RockHachures { spacing, ..rustgis_map::raster::RockHachures::DEFAULT };
+            let style = &mut m.layer_mut(id).unwrap().raster.as_mut().unwrap().style;
+            let value = serde_json::json!({
+                "ShadedRelief": {
+                    "band": 0, "ramp": null, "azimuth": 315.0, "altitude": 45.0, "z_factor": 1.0,
+                    "rock_hachures": h,
+                }
+            });
+            style.renderer = serde_json::from_value(value).unwrap();
+        };
+        set(&mut m, 5.0);
+        let _ = approximations::take();
+        render(&mut m, &view).unwrap();
+        assert!(approximations::take().iter().all(|n| n.loss != Some(LossCode::ApproximatedRockHachures)));
+
+        set(&mut m, 0.5);
+        render(&mut m, &view).unwrap();
+        let notes = approximations::take();
+        assert!(
+            notes.iter().any(|n| n.loss == Some(LossCode::ApproximatedRockHachures) && n.text.contains("seeded 1 mm apart, not 0.5 mm")),
+            "{notes:?}"
+        );
+    }
+
     /// A hill of a DEM 3000 m high in the middle of a 2° square around (0, 0).
     pub(super) fn hill_map() -> Map {
         use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
@@ -20065,6 +20257,7 @@ mod tests {
                 adapt: 0.0,
                 z_adjust: None,
                 tones: None,
+                rock_hachures: None,
             };
         };
         let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1200.0, bearing: 0.0, pitch: 0.0 };
@@ -20113,6 +20306,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         };
         // Drawn only zoomed out past a scale between the centre's and the far band's.
         l.max_scale = Some((centre + farthest) / 2.0);
@@ -20172,6 +20366,7 @@ mod tests {
                 adapt: 0.0,
                 z_adjust: None,
                 tones: None,
+                rock_hachures: None,
             };
             // Drawn only zoomed in past 1:1: or in a group drawn only there.
             if grouped {
@@ -22389,6 +22584,7 @@ mod tests {
             adapt: 0.0,
             z_adjust: None,
             tones: None,
+            rock_hachures: None,
         };
         let dem = map.layer_by_name("dem").unwrap().id;
         map.layer_mut(dem).unwrap().visible = false;
