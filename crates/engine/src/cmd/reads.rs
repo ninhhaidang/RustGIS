@@ -156,6 +156,17 @@ impl ReadWork {
         self
     }
 
+    /// Has `look` see what the read gave, on the read's own thread, before the command takes it.
+    pub(crate) fn looked_through(self, look: fn(&(dyn Any + Send))) -> Self {
+        let ReadWork { name, key, work: Work::Blocking(work) } = self;
+        let work = Box::new(move || {
+            let answer = work();
+            look(&*answer);
+            answer
+        });
+        ReadWork { name, key, work: Work::Blocking(work) }
+    }
+
     /// The key the command takes this read by.
     #[cfg(test)]
     pub(crate) fn key(&self) -> &str {

@@ -45,6 +45,8 @@ use std::process::{Command, Stdio};
 /// Rows in the generated table: enough that the table dominates the process's own memory, few
 /// enough that every scenario takes a few seconds.
 const ROWS: usize = 60_000;
+/// A number some row of each 2000 has in every numeric field, for "set_null" to change.
+const SET_NULL: u64 = 5000;
 /// Rows in the join table, keyed on every other row of the main table.
 const JOIN_ROWS: usize = ROWS / 2;
 /// Tiles of the generated virtual point cloud, and the points in each (#4900): all of them shown,
@@ -176,6 +178,23 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
         Scenario { name: "edits_24", what: "24 one-cell edits: Undo holds as much as its budget", cmds: edits(24), save: false },
         Scenario { name: "edits_32", what: "32 one-cell edits", cmds: edits(32), save: false },
         Scenario { name: "save", what: "1 one-cell edit, then save the project", cmds: edits(1), save: true },
+        // Every field changes: a copy that shares the points and the text columns (#5911).
+        Scenario {
+            name: "set_null",
+            what: "Set Values To Null in the 40 numeric fields, each with values changed in every part",
+            cmds: vec![
+                r#"gp.run={"tool":"setValuesToNull","params":{"input":"rows","values":SET_NULL,"output":"nulled"}}"#
+                    .replace("SET_NULL", &serde_json::Value::from((0..100).map(|i| SET_NULL + i * 10_000).collect::<Vec<u64>>()).to_string()),
+            ],
+            save: false,
+        },
+        // The output copies every attribute of each point (#5504).
+        Scenario {
+            name: "hot_spot",
+            what: "Hot Spot Analysis of every point",
+            cmds: vec![r#"gp.run={"tool":"getisOrdGiStar","params":{"input":"rows","field":"f1","output":"hot"}}"#.into()],
+            save: false,
+        },
         // What a list of tiles holds once read beside the table, as a multiple of the layer (#4900).
         Scenario {
             name: "vpc",
@@ -282,14 +301,16 @@ fn write_tables(dir: &Path) -> Result<(), String> {
     }
     csv.push('\n');
     for row in 0..ROWS {
+        // A row in each part of a column whose numbers are all ones "set_null" looks for.
+        let coded = row % 2000 == 0;
         let x = -93.5 + rng.below(400_000) as f64 / 1e6;
         let y = 44.8 + rng.below(400_000) as f64 / 1e6;
         let _ = write!(csv, "{x:.6},{y:.6},{row}");
         for i in 0..FIELDS {
             let _ = match i % 3 {
                 0 => write!(csv, ",text {}", rng.below(1000)),
-                1 => write!(csv, ",{}", rng.below(1_000_000)),
-                _ => write!(csv, ",{:.3}", rng.below(10_000_000) as f64 / 1000.0),
+                1 => write!(csv, ",{}", if coded { SET_NULL } else { rng.below(1_000_000) }),
+                _ => write!(csv, ",{:.3}", if coded { SET_NULL as f64 } else { rng.below(10_000_000) as f64 / 1000.0 }),
             };
         }
         csv.push('\n');

@@ -50,6 +50,7 @@ pub mod loss;
 pub mod mapinfo;
 pub mod mbtiles;
 pub mod memory;
+pub mod missing_codes;
 pub mod ogc;
 pub mod open_guard;
 pub mod osm;
@@ -910,6 +911,9 @@ pub struct Features {
     /// has found it ([`Features::keep_lonlat_extent`]): dropped by any change to a row's geometry
     /// or to which rows there are, as `shapes` is replaced, so it is never another geometry's.
     lonlat_extent: std::sync::Arc<std::sync::RwLock<Option<(raster::Crs, u64, Extent)>>>,
+    /// The missing-value codes found in the numeric fields looked through
+    /// ([`Dataset::missing_codes`]): dropped by any change to the rows or their values.
+    codes: KeptCodes,
     /// The largest id, kept by [`Dataset::push`] and [`Dataset::push_next`] so that building `n`
     /// rows doesn't search them `n` times; `None` (search once) after any other change to the rows.
     max_id: Option<u64>,
@@ -920,6 +924,9 @@ pub struct Features {
     /// What `@row_number` counts these rows from ([`Features::number_rows`]). Not saved with them.
     numbers: RowNumbers,
 }
+
+/// The fields looked through, by position, and the codes found in them.
+type KeptCodes = std::sync::Arc<std::sync::RwLock<Option<(Vec<usize>, std::sync::Arc<[missing_codes::MissingCode]>)>>>;
 
 /// How rows are numbered for `@row_number`, a row's position in its layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1037,6 +1044,18 @@ impl Features {
         kept.filter(|(kept, g, _)| (*kept, *g) == (crs, generation)).map(|(_, _, e)| e)
     }
 
+    /// Keeps the codes found in the fields `fields` of these rows, for them and their copies until
+    /// one changes, which drops it for that one.
+    fn keep_codes(&self, fields: Vec<usize>, found: &std::sync::Arc<[missing_codes::MissingCode]>) {
+        *self.codes.write().unwrap_or_else(|e| e.into_inner()) = Some((fields, found.clone()));
+    }
+
+    /// What [`Features::keep_codes`] kept for the same fields.
+    fn kept_codes(&self, fields: &[usize]) -> Option<std::sync::Arc<[missing_codes::MissingCode]>> {
+        let kept = self.codes.read().unwrap_or_else(|e| e.into_inner());
+        kept.as_ref().filter(|(looked, _)| looked == fields).map(|(_, found)| found.clone())
+    }
+
     /// Each piece of storage the rows hold, so that memory shared between snapshots is counted
     /// once ([`Piece::measure`]).
     pub fn pieces(&self) -> impl Iterator<Item = Piece> + '_ {
@@ -1070,7 +1089,17 @@ impl Features {
     /// its shape is new, and the largest id may be its.
     fn appended(&mut self, id: u64) {
         self.shapes_changed();
+        self.values_changed();
         self.max_id = self.max_id.map(|m| m.max(id));
+    }
+
+    /// Before or after any change to the rows or their values: the codes kept for them go.
+    fn values_changed(&mut self) {
+        // Rows added one at a time come here for each: a new place only when a copy shares this one.
+        match std::sync::Arc::get_mut(&mut self.codes) {
+            Some(kept) => *kept.get_mut().unwrap_or_else(|e| e.into_inner()) = None,
+            None => self.codes = Default::default(),
+        }
     }
 
     fn table_for_append(&mut self) -> (&mut Table, impl FnMut(usize) + use<>) {
@@ -1081,6 +1110,7 @@ impl Features {
         if shapes {
             self.shapes_changed();
         }
+        self.values_changed();
         let t = std::sync::Arc::make_mut(&mut self.table);
         t.changing();
         (t, rows_copy::fire)
@@ -1157,6 +1187,7 @@ impl From<Vec<Feature>> for Features {
             table: std::sync::Arc::new(Table::from_rows(v)),
             shapes: Default::default(),
             lonlat_extent: Default::default(),
+            codes: Default::default(),
             max_id: None,
             id_floor: 0,
             numbers: RowNumbers::Rows,

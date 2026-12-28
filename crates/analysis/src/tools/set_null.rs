@@ -6,8 +6,11 @@ use rustgis_data::error::ErrorCode;
 
 const TOOL: &str = "Set Values To Null";
 
-/// The most numbers one run makes null: every cell read is compared with each.
+/// The most numbers one run makes null.
 const MAX_VALUES: usize = 100;
+
+/// Rows looked at before those found in them are made null, so the rows found are never all listed.
+const ROWS_AT_ONCE: usize = 4096;
 
 /// The most fields the message names.
 const MAX_NAMED: usize = 5;
@@ -58,11 +61,28 @@ impl Code {
         let whole = format!("{sign}{digits}").parse().ok();
         Some(Code { whole, double: (format!("{:.0}", f.abs()) == digits).then_some(f) })
     }
+}
 
-    fn matches(self, value: ValueRef<'_>) -> bool {
+/// The numbers to make null, in order, so a cell is looked for rather than compared with each.
+struct Codes {
+    whole: Vec<i64>,
+    double: Vec<f64>,
+}
+
+impl Codes {
+    fn new(codes: &[Code]) -> Codes {
+        let mut whole: Vec<i64> = codes.iter().filter_map(|c| c.whole).collect();
+        whole.sort_unstable();
+        // -0.0 is 0.0, as `==` has it, but `total_cmp` tells them apart.
+        let mut double: Vec<f64> = codes.iter().filter_map(|c| c.double).map(|f| f + 0.0).collect();
+        double.sort_unstable_by(f64::total_cmp);
+        Codes { whole, double }
+    }
+
+    fn holds(&self, value: ValueRef<'_>) -> bool {
         match value {
-            ValueRef::Int(n) => self.whole == Some(n),
-            ValueRef::Float(f) => self.double == Some(f),
+            ValueRef::Int(n) => self.whole.binary_search(&n).is_ok(),
+            ValueRef::Float(f) => self.double.binary_search_by(|c| c.total_cmp(&(f + 0.0))).is_ok(),
             _ => false,
         }
     }
@@ -143,7 +163,7 @@ fn codes(v: Option<&Json>) -> Result<Vec<Code>, String> {
 
 pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
-    let codes = codes(p.get("values"))?;
+    let codes = Codes::new(&codes(p.get("values"))?);
     let mut fields = key_fields(ds, p.get("fields"), "Field")?;
     if let Some(f) = fields.iter().filter_map(|&i| ds.fields.get(i)).find(|f| !f.ty.is_numeric()) {
         return Err(invalid(format!("'{}' isn't a numeric field", f.name)));
@@ -159,48 +179,51 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     if ds.geometry_type == GeometryType::None && name == ds.name {
         return Err(invalid("'Output Name' is the input table's: the copy would replace it, so give another name".into()));
     }
-    let rs = rows(inp, p, "input", ds);
+    let selected = selection_of(inp, p, "input");
+    let count = selected_rows(selected, ds.features.len()).count();
     let mut out = copy_schema(ds, name, ds.geometry_type);
     (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     out.polygon_on_left = ds.polygon_on_left;
     // Shares the input's storage where it keeps every row of a part, and changing a column copies
     // only that column's parts.
-    crate::control::begin(rs.len());
-    out.features = ds.features.subset(&rs, counted_step).map_err(copy_stopped(TOOL, rs.len()))?;
+    crate::control::begin(count);
+    out.features = if selected.is_empty() {
+        ds.features.renumbered(counted_step)
+    } else {
+        ds.features.subset(&rows(inp, p, "input", ds), counted_step)
+    }
+    .map_err(copy_stopped(TOOL, count))?;
     crate::control::finish();
     out.features.fit_values(out.fields.len());
 
-    crate::control::begin(rs.len().saturating_mul(fields.len()));
+    let len = out.features.len();
+    crate::control::begin(len.saturating_mul(fields.len()));
     let mut read = 0usize;
     let mut total = 0usize;
     let mut changed = Vec::new();
     let mut more = 0usize;
     let mut hits = Vec::new();
     for fi in fields {
-        hits.clear();
-        for (row, value) in out.features.column(fi).enumerate() {
-            if read.is_multiple_of(4096) {
-                crate::control::reached(read);
-                crate::control::check()?;
+        let mut nulled = 0usize;
+        for start in (0..len).step_by(ROWS_AT_ONCE) {
+            crate::control::reached(read);
+            crate::control::check()?;
+            let end = start.saturating_add(ROWS_AT_ONCE).min(len);
+            hits.clear();
+            hits.extend((start..end).filter(|&r| out.features.row(r).is_some_and(|row| codes.holds(row.value(fi)))));
+            for &row in &hits {
+                out.features.set_value(row, fi, Value::Null);
             }
-            read = read.saturating_add(1);
-            if codes.iter().any(|c| c.matches(value)) {
-                hits.push(row);
-            }
+            nulled = nulled.saturating_add(hits.len());
+            read = read.saturating_add(end.saturating_sub(start));
         }
-        if hits.is_empty() {
+        if nulled == 0 {
             continue;
         }
-        for (i, &row) in hits.iter().enumerate() {
-            if i.is_multiple_of(4096) {
-                crate::control::check()?;
-            }
-            out.features.set_value(row, fi, Value::Null);
-        }
         out.features.pack_column(fi);
-        total = total.saturating_add(hits.len());
+        total = total.saturating_add(nulled);
         match ds.fields.get(fi) {
-            Some(f) if changed.len() < MAX_NAMED => changed.push(format!("'{}' {}", f.name, hits.len())),
+            Some(f) if changed.len() < MAX_NAMED => changed.push(format!("'{}' {nulled}", f.name)),
             _ => more += 1,
         }
     }
@@ -463,6 +486,33 @@ mod tests {
         let text = Dataset::new("d", GeometryType::None, vec![Field::new("t", FieldType::Text)]);
         let e = crate::run("setValuesToNull", &One(text, Vec::new()), &json!({"input": "d", "values": 1})).unwrap_err();
         assert!(e.contains("'d' has no numeric field"), "{e}");
+    }
+
+    /// Past the rows looked at together, at their edges, in a layer whose ids don't start at 1.
+    #[test]
+    fn rows_found_a_piece_at_a_time_are_all_made_null_and_only_they() {
+        let n = ROWS_AT_ONCE * 2 + 5;
+        let code = |i: usize| i % 7 == 0 || [ROWS_AT_ONCE - 1, ROWS_AT_ONCE, n - 1].contains(&i);
+        let mut ds = Dataset::new("d", GeometryType::None, vec![Field::new("n", FieldType::Integer), Field::new("x", FieldType::Double)]);
+        for i in 0..=n {
+            // Every code in turn, so each is looked for from its own place in the order.
+            let v = if i > 0 && code(i - 1) { -1000 - (i as i64 % 100) } else { i as i64 };
+            ds.push(None, vec![Value::Int(v), Value::Float(if v < 0 { -0.0 } else { 1.0 })]);
+        }
+        ds.features.remove_row(0).unwrap();
+        let mut values: Vec<i64> = (0..99).map(|i| -1000 - (i * 37) % 100).collect();
+        values.push(-1000 - (99 * 37) % 100);
+        let r = crate::run("setValuesToNull", &One(ds.clone(), Vec::new()), &json!({"input": "d", "values": values})).unwrap();
+        let Output::Table(out) = r.output else { panic!("a table gives a table") };
+        assert_eq!(out.features.len(), n);
+        for (i, v) in out.features.column(0).enumerate() {
+            assert_eq!(v.is_null(), code(i), "row {i}");
+        }
+        assert!(out.features.iter().map(|f| f.id).eq(1..=n as u64), "ids from 1, as a selection's copy has");
+        // 0 finds the -0.0 cells too.
+        let r = crate::run("setValuesToNull", &One(ds, Vec::new()), &json!({"input": "d", "fields": "x", "values": 0})).unwrap();
+        let Output::Table(out) = r.output else { panic!("a table gives a table") };
+        assert!(out.features.column(1).enumerate().all(|(i, v)| v.is_null() == code(i)));
     }
 
     #[test]

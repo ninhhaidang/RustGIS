@@ -5173,6 +5173,52 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
 /// which [`add_data`] reads as it adds it.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::ReadWork> {
+    file_ahead(p, preview).map(|work| work.looked_through(look_for_missing_codes))
+}
+
+/// Looks for missing-value codes in the layers and tables a read ahead of Add Data gave
+/// ([`super::missing_codes::look_through`]), so that saying them as they land reads no column on
+/// the window thread. A read of anything else holds no rows.
+#[cfg(not(target_arch = "wasm32"))]
+fn look_for_missing_codes(read: &(dyn std::any::Any + Send)) {
+    use super::missing_codes::{look_through, look_through_all};
+    let layers = |read: &LayersRead| {
+        if let Ok((_, layers)) = read {
+            for l in layers {
+                look_through_all(std::iter::once(&l.dataset).chain(&l.report.split));
+            }
+        }
+    };
+    if let Some(Ok(read)) = read.downcast_ref::<WholeRead>() {
+        look_through([read]);
+    } else if let Some(read) = read.downcast_ref::<LayersRead>() {
+        layers(read);
+    } else if let Some(Ok((_, all))) = read.downcast_ref::<ZipLayersRead>() {
+        for l in all {
+            if let rustgis_data::io::ZipLayerRead::Whole(l) = l {
+                look_through_all(std::iter::once(&l.dataset).chain(&l.report.split));
+            }
+        }
+    } else if let Some(Ok((_, all, ..))) = read.downcast_ref::<KmlRead>() {
+        look_through_all(all.iter().map(|l| &l.dataset));
+    } else if let Some(Ok(json)) = read.downcast_ref::<Result<JsonFileRead, String>>() {
+        match json {
+            JsonFileRead::Whole(read) => look_through([&**read]),
+            JsonFileRead::City(read) => layers(read),
+            JsonFileRead::Opened(opened) => look_through(opened.whole.iter().flatten()),
+        }
+    } else if let Some(read) = read.downcast_ref::<Opened>() {
+        look_through(read.whole.iter().flatten());
+    } else if let Some(read) = read.downcast_ref::<GpkgAhead>() {
+        look_through(read.features.iter().filter_map(|(_, read)| read.as_ref().ok()?.1.as_ref()?.as_ref().ok()));
+    } else if let Some(read) = read.downcast_ref::<PreparedSql>() {
+        look_through(read.materialized_parts.iter().filter_map(|(_, read)| read.as_ref()?.as_ref().ok()));
+    }
+}
+
+/// The read [`add_data_ahead`] makes.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_ahead(p: &Value, preview: bool) -> Option<super::reads::ReadWork> {
     use super::reads::ahead;
     const NAME: &str = "Add Data";
     // A GrADS data file with its descriptor given as text (#3888), read as `add_data` reads it.
@@ -5199,7 +5245,7 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         if let Some(work) = in_place_ahead(&q, &shp.display().to_string()) {
             return Some(work);
         }
-        return add_data_ahead(&q, preview).map(|work| work.with_key(dbf_shapefile_key(&path)));
+        return file_ahead(&q, preview).map(|work| work.with_key(dbf_shapefile_key(&path)));
     }
     // As in Add Data, a grid or Zarr directory takes precedence over a vector file suffix.
     let zarr = rustgis_data::raster::zarr::is_store(Path::new(&path));
@@ -9043,7 +9089,7 @@ fn prepare_add_sql(_s: &mut Session, p: &Value, _: super::reads::ReadContext) ->
         rustgis_data::progress::begin(0);
         rustgis_data::source::duckdb::with_local_passwords(|| run_sql_spec(spec))
     });
-    Ok(Some(work).into())
+    Ok(Some(work.looked_through(look_for_missing_codes)).into())
 }
 
 #[cfg(target_arch = "wasm32")]

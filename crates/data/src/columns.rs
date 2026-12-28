@@ -1856,6 +1856,7 @@ impl ReadBuilder {
             table: Arc::new(self.table),
             shapes: Default::default(),
             lonlat_extent: Default::default(),
+            codes: Default::default(),
             max_id: None,
             id_floor: 0,
             numbers: crate::RowNumbers::Rows,
@@ -2592,10 +2593,21 @@ impl Table {
         if !rows.windows(2).all(|w| w.first() < w.get(1)) || rows.last().is_some_and(|&r| r >= self.len()) {
             return None;
         }
-        Some(self.try_subset(rows, keep_ids, step))
+        Some(self.try_subset(Some(rows), keep_ids, step))
     }
 
-    fn try_subset<E>(&self, rows: &[usize], keep_ids: bool, step: &mut dyn FnMut(usize) -> Result<(), E>) -> Result<Table, CopyStop<E>> {
+    /// Every row, with ids numbered from 1: [`Table::subset`] of all of them, without a list.
+    pub(crate) fn renumbered<E>(&self, step: &mut dyn FnMut(usize) -> Result<(), E>) -> Result<Table, CopyStop<E>> {
+        self.try_subset(None, false, step)
+    }
+
+    /// `rows`: `None` for all of them.
+    fn try_subset<E>(
+        &self,
+        rows: Option<&[usize]>,
+        keep_ids: bool,
+        step: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<Table, CopyStop<E>> {
         let mut out = Table { ncols: self.ncols, ..Table::default() };
         let mut copied = Copied::new(self.ncols)?;
         let mut id = 0u64;
@@ -2606,11 +2618,22 @@ impl Table {
         let mut at = 0usize;
         for (part, bounds) in self.parts.iter().zip(self.starts.windows(2)) {
             let (start, end) = (bounds.first().copied().unwrap_or(0), bounds.get(1).copied().unwrap_or(0));
-            let from = at;
-            while rows.get(at).is_some_and(|&r| r < end) {
-                at += 1;
-            }
-            let listed = rows.get(from..at).unwrap_or(&[]);
+            let part_rows: Vec<usize>;
+            let listed = match rows {
+                Some(rows) => {
+                    let from = at;
+                    while rows.get(at).is_some_and(|&r| r < end) {
+                        at += 1;
+                    }
+                    rows.get(from..at).unwrap_or(&[])
+                }
+                None => {
+                    let mut all = reserved(end.saturating_sub(start))?;
+                    all.extend(start..end);
+                    part_rows = all;
+                    &part_rows
+                }
+            };
             if listed.is_empty() {
                 continue;
             }

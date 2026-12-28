@@ -683,7 +683,9 @@ pub(crate) fn ahead(s: &Session, p: &Value, preview: bool) -> Option<super::read
                 // looked at row by row.
                 if let Some(gdb) = ps(&member.params, "path").filter(|path| rustgis_data::filegdb::is_geodatabase(Path::new(path))) {
                     let layer = ps(&member.params, "layer").map(str::trim).filter(|l| !l.is_empty());
-                    member.geodatabase = Some(rustgis_data::filegdb::read_dir(Path::new(gdb), layer));
+                    let read = rustgis_data::filegdb::read_dir(Path::new(gdb), layer);
+                    super::missing_codes::look_through(read.iter().flat_map(|read| &read.layers));
+                    member.geodatabase = Some(read);
                 }
             }
             Ok(opened)

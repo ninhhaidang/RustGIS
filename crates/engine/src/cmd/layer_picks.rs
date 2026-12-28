@@ -136,7 +136,9 @@ pub(crate) fn ahead(p: &Value, preview: bool) -> Option<super::reads::ReadWork> 
                 let gdb = super::layer::gdb_path(&path);
                 // (A Zarr store is one whatever its name ends in, as Add Data reads it.)
                 if !rustgis_data::raster::zarr::is_store(Path::new(&*gdb)) && rustgis_data::filegdb::is_geodatabase(Path::new(&*gdb)) {
-                    member.geodatabase = Some(rustgis_data::filegdb::read_dir(Path::new(&*gdb), Some(member.layer.trim())));
+                    let read = rustgis_data::filegdb::read_dir(Path::new(&*gdb), Some(member.layer.trim()));
+                    super::missing_codes::look_through(read.iter().flat_map(|read| &read.layers));
+                    member.geodatabase = Some(read);
                 }
             }
             Ok(members)

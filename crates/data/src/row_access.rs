@@ -812,6 +812,7 @@ impl Features {
             table: Arc::new(table),
             shapes: Default::default(),
             lonlat_extent: Default::default(),
+            codes: Default::default(),
             max_id: Some(n as u64),
             id_floor: 0,
             numbers: Default::default(),
@@ -835,6 +836,22 @@ impl Features {
         self.subset_with(rows, true, step)
     }
 
+    /// Every row as new rows with ids numbered from 1, as [`Features::subset`] gives them when all
+    /// are listed, without a list of them: each part's geometry and columns are shared.
+    pub fn renumbered<E>(&self, mut step: impl FnMut(usize) -> Result<(), E>) -> Result<Features, CopyStop<E>> {
+        let table = self.table.renumbered(&mut step)?;
+        let n = table.len() as u64;
+        Ok(Features {
+            table: Arc::new(table),
+            shapes: Default::default(),
+            lonlat_extent: Default::default(),
+            codes: Default::default(),
+            max_id: Some(n),
+            id_floor: 0,
+            numbers: Default::default(),
+        })
+    }
+
     fn subset_with<E>(
         &self,
         rows: &[usize],
@@ -848,6 +865,7 @@ impl Features {
                 table: Arc::new(table),
                 shapes: Default::default(),
                 lonlat_extent: Default::default(),
+                codes: Default::default(),
                 max_id: (!keep_ids).then_some(n),
                 id_floor: 0,
                 numbers: Default::default(),

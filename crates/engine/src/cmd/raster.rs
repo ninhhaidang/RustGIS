@@ -2629,6 +2629,10 @@ pub(crate) fn add_bytes_ahead(p: &Value) -> Option<super::reads::ReadWork> {
             super::layer::open_read(&name, bytes.clone(), fields.as_deref(), &asked)
         }
         .map_err(|e| format!("{name}: {e}"));
+        // Here, so that saying its codes as it lands reads no column on the window thread.
+        if let Ok((_, Some(Ok(read)))) = &opened {
+            super::missing_codes::look_through([read]);
+        }
         Ok((bytes, opened))
     }))
 }
