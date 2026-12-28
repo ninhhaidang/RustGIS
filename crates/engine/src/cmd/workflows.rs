@@ -5134,7 +5134,6 @@ impl RouteInput {
             && layer_identity
             && self.source_name == now.source_name
             && self.out_name == now.out_name
-            && self.data.features.shares(&now.data.features)
             && self.data.fields == now.data.fields
             && self.data.coord_crs() == now.data.coord_crs()
             && self.data.crs == now.data.crs
@@ -5148,6 +5147,12 @@ impl RouteInput {
             && self.to.y.to_bits() == now.to.y.to_bits()
             && self.snap_m.to_bits() == now.snap_m.to_bits()
             && self.grid_generation == now.grid_generation
+            // By value, and last: a script's copy and this map each convert an update made in
+            // longitude/latitude to the layer's own system, into rows of their own. There is no
+            // Cancel check: shared rows aren't visited, a changed row ends it, and only a
+            // script's equal copies are walked whole (0.47 s for 500,000 lines of 100 fields in a
+            // release build), once.
+            && self.data.features == now.data.features
     }
 }
 
