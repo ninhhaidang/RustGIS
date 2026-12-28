@@ -6,3 +6,5 @@ publish = false
 
 [dependencies]
 serde_json.workspace = true
+# The map package `cargo xtask memory` writes and opens (#5088).
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }

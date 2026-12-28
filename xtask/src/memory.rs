@@ -5,7 +5,8 @@
 //! temporary directory and has the command line turn the point table into FlatGeobuf, whose reader
 //! peaks little above the table it reads (reading CSV briefly holds about twice the table, which
 //! would hide a later copy under the load's peak), and into a zipped Shapefile for the scenario
-//! that reads one. Then it runs `rustgis-cli run` once per scenario, each in its own process under
+//! that reads one; it packs the FlatGeobuf and the join table into a map package for the scenario
+//! that opens one. Then it runs `rustgis-cli run` once per scenario, each in its own process under
 //! GNU `time` (`/usr/bin/time`, which reports the child's peak resident memory), and subtracts the
 //! peak of the scenario that only loads the table from each scenario's: what the workflow adds over
 //! loading, in MiB. That leaves out what every scenario shares (the program's own pages, the loaded
@@ -30,8 +31,12 @@
 //! a multiple of its size on disk, for the sizing of an ArcGIS package's datasets
 //! (`crates/engine/src/cmd/packages.rs`, `read_tenths`). It writes two generated tables (the wide
 //! one above and a narrow one of 90,000 bare points) in each format the command line writes
-//! without GDAL, reads each file alone in its own process, and divides the peak above an idle
-//! run's by the file's size on disk. It checks and changes no limit.
+//! without GDAL, and as a File Geodatabase it writes itself (the narrow one there with 900,000
+//! points); and two uncompressed GeoTIFFs, also its own, of bytes and of floats. It reads each
+//! alone in its own process and divides the peak above an idle run's by the size on disk. It checks
+//! and changes no limit.
+
+mod inputs;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -75,6 +80,9 @@ const LOAD: &str = "load_mib";
 
 /// The growth from 24 to 32 one-cell edits in MiB, once Undo's memory budget is full (#2431).
 const GROWTH: &str = "edits_growth_mib";
+
+/// The scenario that opens a package, unpacked anew each time it runs.
+const PACKAGE: &str = "package";
 
 /// The name of a scenario's line in [`LIMITS`]: what it adds over loading, in MiB.
 fn key(scenario: &str) -> String {
@@ -233,6 +241,18 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
         cmds: vec![format!(r#"layer.addData={{"path":{},"name":"z"}}"#, path("rows.zip"))],
         save: false,
     });
+    // The same table and the join table from a map package: unpacked, then each read (#5088). A
+    // package is added though one of its datasets fails, so each is then used by name.
+    scenarios.push(Scenario {
+        name: PACKAGE,
+        what: "open a map package of the table and the join table",
+        cmds: vec![
+            format!(r#"layer.addData={{"path":{}}}"#, path(inputs::PACKAGE)),
+            r#"table.statistics={"layer":"rows","field":"f1"}"#.into(),
+            r#"table.remove={"table":"join"}"#.into(),
+        ],
+        save: false,
+    });
     scenarios
 }
 
@@ -366,6 +386,8 @@ fn isolate(cmd: &mut Command, dir: &Path) -> Result<(), String> {
         cmd.env_remove(var);
     }
     cmd.env("RUSTGIS_MEMORY_BYTES", MEMORY.to_string());
+    // Packages unpack here, not into the folder the person named or their documents.
+    cmd.env("RUSTGIS_PACKAGES_DIR", dir.join("packages"));
     Ok(())
 }
 
@@ -386,6 +408,11 @@ fn peak_kib(cli: &Path, dir: &Path, s: &Scenario) -> Result<u64, String> {
     // Measured again, the save finds its own earlier project, which `--save` refuses to replace.
     if s.save && saved.exists() {
         std::fs::remove_file(&saved).map_err(|e| format!("{}: {e}", saved.display()))?;
+    }
+    // A package unpacked before is reused, which would leave the unpack out of the peak.
+    let unpacked = dir.join("packages");
+    if s.name == PACKAGE && unpacked.exists() {
+        std::fs::remove_dir_all(&unpacked).map_err(|e| format!("{}: {e}", unpacked.display()))?;
     }
     peak_of(cli, dir, s.name, &s.cmds, s.save.then_some(saved.as_path()))
 }
@@ -654,21 +681,29 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
 /// Under 100,000, past which a Shapefile, GeoPackage, FlatGeobuf or GeoJSON is read in place a view
 /// at a time instead of into memory (docs/user-guide/data-formats.md), which would measure no read.
 const NARROW_ROWS: usize = 90_000;
+/// Rows in the narrow table's File Geodatabase, which is read whole however large: 90,000 points
+/// take so little disk that the read's fixed cost would be most of their multiple.
+const GEODATABASE_NARROW_ROWS: usize = 900_000;
 /// How many times each read is measured: the highest peak counts, the lowest idle run.
 const REPEATS: usize = 3;
-/// The formats `--formats` writes and reads back, by extension (all written without GDAL).
-const FORMATS: [&str; 7] = ["csv", "geojson", "shp", "gpkg", "fgb", "parquet", "kml"];
+/// The formats `--formats` writes each table in and reads back, by extension: all written without
+/// GDAL, the File Geodatabase (`gdb`) by [`inputs::write_geodatabase`], the rest by the command
+/// line.
+const FORMATS: [&str; 8] = ["csv", "geojson", "shp", "gpkg", "fgb", "parquet", "kml", "gdb"];
+/// The pixels on a side of each GeoTIFF `--formats` reads: enough that the read's fixed cost is a
+/// small part of the multiple.
+const RASTER_SIDE: u32 = 8000;
 
-/// Writes `narrow.csv`: `NARROW_ROWS` points with a `key`.
-fn write_narrow(dir: &Path) -> Result<(), String> {
+/// Writes the narrow table `name` into `dir`: `rows` points with a `key`.
+fn write_narrow(dir: &Path, name: &str, rows: usize) -> Result<(), String> {
     let mut rng = Rng(2);
     let mut csv = String::from("x,y,key\n");
-    for row in 0..NARROW_ROWS {
+    for row in 0..rows {
         let x = -93.5 + rng.below(400_000) as f64 / 1e6;
         let y = 44.8 + rng.below(400_000) as f64 / 1e6;
         let _ = writeln!(csv, "{x:.6},{y:.6},{row}");
     }
-    std::fs::write(dir.join("narrow.csv"), csv).map_err(|e| format!("narrow.csv: {e}"))
+    std::fs::write(dir.join(name), csv).map_err(|e| format!("{name}: {e}"))
 }
 
 /// The bytes of the files in `folder`, which holds one dataset (a Shapefile's parts together).
@@ -706,8 +741,12 @@ fn read_formats(cli: &Path) -> Result<(), String> {
 
 fn read_formats_in(cli: &Path, dir: &Path) -> Result<(), String> {
     write_tables(dir)?;
-    write_narrow(dir)?;
-    // Idle: the process with nothing to do, the baseline each read's peak is over.
+    write_narrow(dir, "narrow.csv", NARROW_ROWS)?;
+    write_narrow(dir, "narrow-gdb.csv", GEODATABASE_NARROW_ROWS)?;
+    // Idle: the process with nothing to do, the baseline each read's peak is over. A first run of
+    // a program not yet in the page cache peaks some 9 MiB lower, which as the lowest would raise
+    // every multiple, so one run comes before those counted.
+    peak_of(cli, dir, "idle", &[], None)?;
     let mut idle = u64::MAX;
     for _ in 0..REPEATS {
         idle = idle.min(peak_of(cli, dir, "idle", &[], None)?);
@@ -715,13 +754,35 @@ fn read_formats_in(cli: &Path, dir: &Path) -> Result<(), String> {
     println!("idle process: {:.0} MiB (lowest of {REPEATS} runs); each read's highest of {REPEATS}", idle as f64 / 1024.0);
     println!("{:<8} {:<7} {:>9} {:>9} {:>8}", "shape", "format", "disk MiB", "peak MiB", "x disk");
     let mut highest: Vec<(&str, f64, usize)> = Vec::new();
+    // Reads `file` (of `disk` bytes) alone, says what it took and keeps its format's highest.
+    let mut read = |shape: &str, ext: &'static str, file: &Path, disk: u64| -> Result<(), String> {
+        let cmds = [format!(r#"layer.addData={{"path":{},"name":"t"}}"#, quoted(file))];
+        let mut peak = 0;
+        for _ in 0..REPEATS {
+            peak = peak.max(peak_of(cli, dir, "read", &cmds, None)?);
+        }
+        let multiple = read_multiple(peak, idle, disk);
+        println!("{shape:<8} {ext:<7} {:>9.1} {:>9.0} {multiple:>8.2}", disk as f64 / (1 << 20) as f64, peak as f64 / 1024.0);
+        match highest.iter_mut().find(|(e, _, _)| *e == ext) {
+            Some((_, h, n)) => {
+                *h = h.max(multiple);
+                *n += 1;
+            }
+            None => highest.push((ext, multiple, 1)),
+        }
+        Ok(())
+    };
     for (shape, stem) in [("wide", "rows"), ("narrow", "narrow")] {
-        let source = quoted(&dir.join(format!("{stem}.csv")));
+        let csv = dir.join(format!("{stem}.csv"));
+        let source = quoted(&csv);
         for ext in FORMATS {
             let folder = dir.join(format!("{stem}-{ext}"));
             std::fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
             let file = folder.join(format!("t.{ext}"));
-            if ext != "csv" {
+            if ext == "gdb" {
+                let table = if shape == "narrow" { dir.join("narrow-gdb.csv") } else { csv.clone() };
+                inputs::write_geodatabase(&table, &file)?;
+            } else if ext != "csv" {
                 let mut write = Command::new(cli);
                 isolate(&mut write, dir)?;
                 let out = write
@@ -739,24 +800,20 @@ fn read_formats_in(cli: &Path, dir: &Path) -> Result<(), String> {
                     continue;
                 }
             } else {
-                std::fs::copy(dir.join(format!("{stem}.csv")), &file).map_err(|e| format!("{}: {e}", file.display()))?;
+                std::fs::copy(&csv, &file).map_err(|e| format!("{}: {e}", file.display()))?;
             }
-            let disk = folder_bytes(&folder)?;
-            let read = [format!(r#"layer.addData={{"path":{},"name":"t"}}"#, quoted(&file))];
-            let mut peak = 0;
-            for _ in 0..REPEATS {
-                peak = peak.max(peak_of(cli, dir, "read", &read, None)?);
-            }
-            let multiple = read_multiple(peak, idle, disk);
-            println!("{shape:<8} {ext:<7} {:>9.1} {:>9.0} {multiple:>8.2}", disk as f64 / (1 << 20) as f64, peak as f64 / 1024.0);
-            match highest.iter_mut().find(|(e, _, _)| *e == ext) {
-                Some((_, h, n)) => {
-                    *h = h.max(multiple);
-                    *n += 1;
-                }
-                None => highest.push((ext, multiple, 1)),
-            }
+            // A geodatabase is the files in its folder; every other dataset, those beside `file`.
+            let disk = folder_bytes(if ext == "gdb" { &file } else { &folder })?;
+            read(shape, ext, &file, disk)?;
         }
+    }
+    // Three bands of bytes, as imagery is, and one of floats, as an elevation grid is.
+    for (shape, bands, float) in [("byte", 3, false), ("float32", 1, true)] {
+        let folder = dir.join(format!("{shape}-tif"));
+        std::fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let file = folder.join("t.tif");
+        inputs::write_geotiff(&file, RASTER_SIDE, bands, float)?;
+        read(shape, "tif", &file, folder_bytes(&folder)?)?;
     }
     println!("highest of the two shapes, rounded up to 0.5 (tenths for read_tenths):");
     for (ext, multiple, shapes) in highest {
@@ -799,6 +856,7 @@ fn measure(cli: &Path, dir: &Path) -> Result<Vec<(Scenario, u64)>, String> {
         ));
     }
     echo_notices("rows.fgb, rows.zip and tall.fgb", &out.stderr);
+    inputs::write_package(dir)?;
     // As before each later round ([`checked`]), so that their readings compare.
     if let Err(e) = evict(cli) {
         println!("memory: measuring with the program in the page cache: {e}");
@@ -972,6 +1030,21 @@ mod tests {
         assert_eq!(resolve_cli(PathBuf::from("missing"), Some(search.as_os_str())), PathBuf::from("missing"));
         assert_eq!(resolve_cli(PathBuf::from("tool"), None), PathBuf::from("tool"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A package is opened by a scenario of its own, so CI sees what unpacking and reading one
+    /// holds (#5088). Each dataset is then used by name, so one that didn't load fails the run
+    /// rather than leaving it to measure less.
+    #[test]
+    fn a_scenario_opens_a_package() {
+        let all = scenarios(Path::new("/x"));
+        let package = all.iter().find(|s| s.name == "package");
+        let cmds = package.map(|s| s.cmds.as_slice()).unwrap_or_default();
+        assert!(cmds.first().is_some_and(|c| c.starts_with("layer.addData=") && c.contains(".mpkx")), "no scenario opens a package");
+        // The join table has no coordinates, so it is a standalone table: named by `"table"`.
+        for used in [r#""layer":"rows""#, r#""table":"join""#] {
+            assert!(cmds.iter().skip(1).any(|c| c.contains(used)), "nothing needs {used} to have loaded: {cmds:?}");
+        }
     }
 
     #[test]
