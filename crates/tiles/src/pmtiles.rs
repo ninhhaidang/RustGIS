@@ -34,6 +34,8 @@ const MAX_ENTRIES: usize = 1 << 20;
 const MAX_DEPTH: usize = 4;
 /// Leaf directories kept.
 const MAX_LEAVES: usize = 256;
+/// The most memory they take together: one of [`MAX_ENTRIES`] is 32 MB.
+const MAX_LEAF_BYTES: usize = 128 << 20;
 /// Fresh validation bounds the entire reachable index, including the root.
 #[cfg(not(target_arch = "wasm32"))]
 const INDEX_BUDGET: IndexBudget =
@@ -992,6 +994,24 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
     );
 }
 
+/// Lets go of ready leaves, but not `kept`, until the rest are at most `most` and `most_bytes`
+/// together. Those on their way stay: tiles wait for them.
+fn make_room(all: &mut HashMap<(String, u64), Leaf>, kept: &(String, u64), most: usize, most_bytes: usize) {
+    let size = |l: &Leaf| match l {
+        Leaf::Ready(leaf) => std::mem::size_of_val(leaf.as_slice()),
+        Leaf::Loading(_) => 0,
+    };
+    let (mut count, mut bytes) = (all.len(), all.values().map(size).sum::<usize>());
+    all.retain(|key, leaf| {
+        if (count <= most && bytes <= most_bytes) || key == kept || matches!(leaf, Leaf::Loading(_)) {
+            return true;
+        }
+        count -= 1;
+        bytes -= size(leaf);
+        false
+    });
+}
+
 fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
     let mut leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
     let waiting = crate::cache::if_archive_current(&key.0, epoch, || {
@@ -1001,7 +1021,11 @@ fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch:
             leaf = Err(crate::cache::DROPPED.into());
         }
         let old = match &leaf {
-            Ok(leaf) => all.insert(key.clone(), Leaf::Ready(leaf.clone())),
+            Ok(leaf) => {
+                let old = all.insert(key.clone(), Leaf::Ready(leaf.clone()));
+                make_room(&mut all, &key, MAX_LEAVES, MAX_LEAF_BYTES);
+                old
+            }
             Err(_) => all.remove(&key),
         };
         match old {
@@ -1671,6 +1695,25 @@ pub(crate) mod tests {
         assert!(rx.try_recv().unwrap());
         assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
         archives().lock().unwrap().remove(source);
+    }
+
+    /// Leaves are kept within a count and a size, the one just read and those on their way always.
+    #[test]
+    fn leaves_are_kept_within_their_count_and_memory() {
+        let key = |i: usize| ("a".to_string(), i as u64);
+        let leaf = |entries: usize| Leaf::Ready(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }; entries]));
+        let bytes = 20 * std::mem::size_of::<Entry>();
+        let mut all: HashMap<_, _> = (0..5).map(|i| (key(i), leaf(10))).collect();
+        all.insert(key(5), Leaf::Loading(Vec::new()));
+        make_room(&mut all, &key(3), 9, bytes);
+        assert_eq!(all.values().filter(|l| matches!(l, Leaf::Ready(_))).count(), 2);
+        assert!(all.contains_key(&key(3)) && all.contains_key(&key(5)));
+        // More than the count, as after many were on their way at once.
+        let mut all: HashMap<_, _> = (0..15).map(|i| (key(i), leaf(1))).collect();
+        make_room(&mut all, &key(0), 9, bytes);
+        assert!(all.len() == 9 && all.contains_key(&key(0)));
+        make_room(&mut all, &key(0), 9, bytes);
+        assert_eq!(all.len(), 9, "within them, all are kept");
     }
 
     #[test]

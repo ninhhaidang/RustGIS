@@ -3719,3 +3719,17 @@ fn tool_layer_crs_hostile_manifests_are_refused() {
         Manifest::parse(&crs_manifest("unit-crs-ok", Some(json!(ok)), None).to_string()).unwrap();
     }
 }
+
+/// A package file is read no further than a package may be large, whatever its size.
+#[test]
+fn a_package_file_that_is_too_large_is_refused() {
+    let dir = std::env::temp_dir().join(format!("rustgis-test-large-package-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("large.rgplugin");
+    std::fs::File::create(&path).unwrap().set_len(crate::package::MAX_PACKAGE as u64 + 1).unwrap();
+    assert!(crate::package::read_file(&path).unwrap_err().ends_with("large.rgplugin is larger than 64 MB"));
+    std::fs::write(&path, b"small").unwrap();
+    assert_eq!(crate::package::read_file(&path).unwrap(), b"small");
+    assert!(crate::package::read_file(&dir.join("none.rgplugin")).unwrap_err().contains("none.rgplugin: "));
+    std::fs::remove_dir_all(&dir).ok();
+}

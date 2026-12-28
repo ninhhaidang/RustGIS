@@ -49,6 +49,14 @@ fn read_limited(r: impl Read, limit: usize, what: &str) -> Result<Vec<u8>, Strin
     Ok(buf)
 }
 
+/// The bytes of the package file at `path`, for [`Package::from_zip`]: no more than a package may
+/// hold is read, whatever the file's size.
+pub fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let shown = path.display().to_string();
+    let f = std::fs::File::open(path).map_err(|e| format!("{shown}: {e}"))?;
+    read_limited(f, MAX_PACKAGE, &shown)
+}
+
 /// Where `plugin.json` is in a package: at its root (`""`), else in exactly one top-level
 /// folder (`"name/"`).
 pub(crate) fn root_of<R: std::io::Read + std::io::Seek>(zip: &zip::ZipArchive<R>) -> Result<String, String> {

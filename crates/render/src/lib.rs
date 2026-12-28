@@ -5189,8 +5189,12 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
                     reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer and the map view test it alike"
                 )]
                 if let (Some((centre, d)), Some(e)) = (clip, lonlat) {
+                    // (Before the clamp, which an extent of no place would crash.)
+                    if e.is_empty() {
+                        continue;
+                    }
                     let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
-                    if e.is_empty() || rustgis_geom::haversine_m(centre, near) > d {
+                    if rustgis_geom::haversine_m(centre, near) > d {
                         continue;
                     }
                 }
@@ -19664,6 +19668,22 @@ mod tests {
         for pitch in [f64::INFINITY, f64::NAN, f64::NEG_INFINITY] {
             assert_eq!(kept(pitch), 0, "{pitch}");
         }
+    }
+
+    /// View Clipping passes over a feature of no place (an empty multipoint, whose extent is none)
+    /// rather than crash on it, and keeps the markers near the centre.
+    #[test]
+    fn an_empty_multipoint_stands_no_marker_under_view_clipping() {
+        let mut data = rustgis_data::Dataset::new("points", GeometryType::Point, vec![]);
+        for g in [Geometry::MultiPoint(Vec::new()), Geometry::MultiPoint(vec![Coord::new(0.0, 0.0)])] {
+            data.push(Some(g), vec![]);
+        }
+        let mut map = Map::new("m");
+        map.add_dataset(data);
+        map.view.clip_distance = Some(1000.0);
+        let camera = Camera { center: Coord::new(0.0, 0.0), res: 1000.0, bearing: 0.0, pitch: 50.0 };
+        let view = View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
+        assert_eq!(upright_markers(&mut map, &view, 0.0).len(), 1);
     }
 
     /// A marker past the view's reach (the sky band, where `place` draws none) isn't kept for its

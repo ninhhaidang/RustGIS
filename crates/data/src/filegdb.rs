@@ -560,7 +560,7 @@ fn named(table: &OwnTable, layer: &str) -> bool {
 /// 1: compressed; 2: none), and how many characters of its name couldn't be read.
 fn catalog(name: &str, t: &[u8], x: &[u8]) -> Result<Vec<(u64, String, Option<f64>, usize)>> {
     let table = Table::parse(t)?;
-    let rows = row_offsets(x)?;
+    let rows = row_offsets(t, x)?;
     let format_at = table.field("FileFormat");
     let Some(name_at) = table.field("Name") else {
         return Err(DataError::Format(format!("{name}: the system catalog has no Name field")));
@@ -795,7 +795,7 @@ fn root_name(def: &str) -> &str {
 /// fields that hold them (#4585). One with no rows defines none, without a why.
 fn items(t: &[u8], x: &[u8]) -> std::result::Result<Vec<Item>, String> {
     let table = Table::parse(t).map_err(|e| format!("its table doesn't parse: {e}"))?;
-    let rows = row_offsets(x).map_err(|e| format!("its row index doesn't parse: {e}"))?;
+    let rows = row_offsets(t, x).map_err(|e| format!("its row index doesn't parse: {e}"))?;
     let (Some(name_at), Some(def_at)) = (table.field("Name"), table.field("Definition")) else {
         return Err("it lacks its Name or Definition field".into());
     };
@@ -996,7 +996,7 @@ fn read_table_sharing(
     // The layer keeps its name as read; the notices show it with its control characters escaped.
     let (layer_name, name) = (name, &crate::loss::shown(name));
     let table = Table::parse(t)?;
-    let rows = row_offsets(x)?;
+    let rows = row_offsets(t, x)?;
     let mut report = ReadReport::default();
     let layer_type = match table.shape {
         _ if table.geometry.is_none() => GeometryType::None,
@@ -1702,9 +1702,18 @@ fn guid(b: &[u8]) -> String {
     format!("{{{}-{}-{}-{}-{}}}", h(&[3, 2, 1, 0]), h(&[5, 4]), h(&[7, 6]), h(&[8, 9]), h(&[10, 11, 12, 13, 14, 15]))
 }
 
+/// The bytes the row at `offset` of table `t` takes, its size first; `None` when it runs past the
+/// table's end, so it isn't read.
+fn row_size(t: &[u8], offset: usize) -> Option<usize> {
+    let mut c = Cur::new(t, offset);
+    let size = usize::try_from(c.i32()?).ok()?;
+    c.bytes(size)?;
+    size.checked_add(4)
+}
+
 /// Where each row starts in its table, from the `.gdbtablx`: `(object ID, offset)` for every row
 /// not deleted.
-fn row_offsets(x: &[u8]) -> Result<Vec<(u64, usize)>> {
+fn row_offsets(t: &[u8], x: &[u8]) -> Result<Vec<(u64, usize)>> {
     let bad = |what: &str| DataError::Format(format!("unreadable row index ({what})"));
     let mut c = Cur::new(x, 0);
     let version = c.i32().ok_or_else(|| bad("header"))?;
@@ -1775,6 +1784,12 @@ fn row_offsets(x: &[u8]) -> Result<Vec<(u64, usize)>> {
     out.sort_unstable_by_key(|&(_, offset)| offset);
     if out.windows(2).any(|w| matches!(w, [(_, a), (_, b)] if a == b)) {
         return Err(bad("duplicate row offset"));
+    }
+    // Nor may rows take more than the file together, as only ones that overlap do: each in the
+    // next, a small file's would take the square of its size once read.
+    let taken = out.iter().fold(0usize, |sum, &(_, offset)| sum.saturating_add(row_size(t, offset).unwrap_or(0)));
+    if taken > t.len() {
+        return Err(bad("rows that overlap, larger together than the file"));
     }
     out.sort_unstable_by_key(|&(row, _)| row);
     Ok(out)

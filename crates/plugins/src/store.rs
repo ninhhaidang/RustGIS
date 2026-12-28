@@ -198,11 +198,7 @@ fn read_package(path: &Path) -> Result<Package, String> {
     if path.is_dir() {
         return Package::from_dir(path);
     }
-    let len = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-    if len > crate::package::MAX_PACKAGE as u64 {
-        return Err(format!("{} is larger than {} MB", path.display(), crate::package::MAX_PACKAGE / (1024 * 1024)));
-    }
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = crate::package::read_file(path)?;
     let mut pkg = Package::from_zip(&bytes)?;
     unpack(&bytes, &mut pkg)?;
     Ok(pkg)
@@ -374,13 +370,7 @@ pub fn install_bytes(bytes: &[u8]) -> Result<Arc<Plugin>, String> {
 pub fn install_path(path: &Path) -> Result<Arc<Plugin>, String> {
     crate::may_install()?;
     if !path.is_dir() {
-        // Size-checked before reading: a huge file isn't read into memory.
-        let len = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-        if len > crate::package::MAX_PACKAGE as u64 {
-            return Err(format!("{} is larger than {} MB", path.display(), crate::package::MAX_PACKAGE / (1024 * 1024)));
-        }
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        return install_bytes(&bytes);
+        return install_bytes(&crate::package::read_file(path)?);
     }
     let pkg = Package::from_dir(path)?;
     let mut st = read_state();

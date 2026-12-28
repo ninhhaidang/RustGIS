@@ -11491,9 +11491,9 @@ impl RustGisApp {
                     continue;
                 }
                 if p.to_ascii_lowercase().ends_with(".rgplugin") {
-                    match std::fs::read(f.path()) {
+                    match rustgis_engine::plugins::package::read_file(f.path()) {
                         Ok(bytes) => pluginsui::received(self, bytes, None),
-                        Err(e) => self.session.notify(format!("{p}: {e}"), true),
+                        Err(e) => self.session.notify(e, true),
                     }
                     continue;
                 }

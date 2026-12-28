@@ -645,7 +645,7 @@ fn row_index_with_left_out_blocks() {
         x.extend(v.to_le_bytes());
     }
     x.extend(0b10u32.to_le_bytes());
-    assert_eq!(row_offsets(&x).unwrap(), vec![(1025, 100), (1027, 200)]);
+    assert_eq!(row_offsets(&[], &x).unwrap(), vec![(1025, 100), (1027, 200)]);
     // A version 4 index with missing blocks isn't read here.
     let mut x = Vec::new();
     for v in [4i32, 0, 0, 4] {
@@ -653,7 +653,7 @@ fn row_index_with_left_out_blocks() {
     }
     x.extend(10i64.to_le_bytes());
     x.extend(30i32.to_le_bytes());
-    assert!(matches!(row_offsets(&x), Err(DataError::Unsupported(_))));
+    assert!(matches!(row_offsets(&[], &x), Err(DataError::Unsupported(_))));
 }
 
 /// A row index claiming billions of rows in blocks its bitmap leaves out is passed over block by
@@ -669,7 +669,7 @@ fn a_huge_row_count_with_absent_blocks_is_quick() {
     }
     x.extend(0u32.to_le_bytes());
     let start = std::time::Instant::now();
-    assert_eq!(row_offsets(&x).unwrap(), Vec::new());
+    assert_eq!(row_offsets(&[], &x).unwrap(), Vec::new());
     assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
 }
 
@@ -1306,9 +1306,32 @@ fn duplicate_row_offsets_are_refused() {
     // Row index entries start at byte 16 with width 4; copy row 0's offset into row 1's slot.
     let first_offset: [u8; 4] = x[16..20].try_into().unwrap();
     x[20..24].copy_from_slice(&first_offset);
-    let err = row_offsets(&x).unwrap_err().to_string();
+    let err = row_offsets(&[], &x).unwrap_err().to_string();
     assert!(err.contains("duplicate row offset"), "{err}");
     assert!(read_table("dup", &t, &x, None, None).is_err());
+}
+
+/// Rows nested in one another, each a text value over the rest, are refused before any is read: a
+/// file of a megabyte would take gigabytes. Rows apart, in any order, aren't.
+#[test]
+fn rows_that_overlap_are_refused() {
+    const LONG: &str = "a text long enough to hold the start of another row and the rest of the table after it, so that a reader that \
+        took each row where the index says would read the end of it once for every row that starts in it, and so on";
+    let (mut t, mut x) = table(0, &[F::Oid, F::Text("name")], &[vec![V::Text(Some(LONG))], vec![V::Text(Some("b"))]]);
+    let at = |x: &[u8], i: usize| u32::from_le_bytes(x[16 + 4 * i..20 + 4 * i].try_into().unwrap());
+    let (first, second) = (at(&x, 0), at(&x, 1));
+    x[16..20].copy_from_slice(&second.to_le_bytes());
+    x[20..24].copy_from_slice(&first.to_le_bytes());
+    assert_eq!(row_offsets(&t, &x).unwrap().len(), 2, "either order");
+    // The second row in the first one's text, as long as the rest of it.
+    let inner = first + 100;
+    let rest = t.len() as u32 - inner - 4;
+    t[inner as usize..inner as usize + 4].copy_from_slice(&rest.to_le_bytes());
+    x[16..20].copy_from_slice(&first.to_le_bytes());
+    x[20..24].copy_from_slice(&inner.to_le_bytes());
+    let err = row_offsets(&t, &x).unwrap_err().to_string();
+    assert!(err.contains("overlap"), "{err}");
+    assert!(read_table("nested", &t, &x, None, None).is_err());
 }
 
 #[test]

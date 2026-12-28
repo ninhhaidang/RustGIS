@@ -3321,12 +3321,17 @@ fn evict(c: &mut Cache) {
 fn payload_bytes(p: &Payload) -> usize {
     match p {
         Payload::Image(pm) => pm.data().len(),
-        Payload::Vector(t) => t
-            .layers
-            .iter()
-            .flat_map(|l| &l.features)
-            .map(|f| 64 + f.geometry.iter().map(|g| g.len() * 8 + 24).sum::<usize>() + f.props.len() * 48)
-            .sum(),
+        // A list of its own takes some 16 bytes more than what is in it: a multipoint has one for
+        // each point.
+        Payload::Vector(t) => {
+            let text = |v: &crate::mvt::Value| if let crate::mvt::Value::String(s) = v { s.len() } else { 0 };
+            let feature = |f: &crate::mvt::Feature| {
+                std::mem::size_of_val(f)
+                    + f.geometry.iter().map(|g| std::mem::size_of_val(g) + std::mem::size_of_val(g.as_slice()) + 16).sum::<usize>()
+                    + f.props.iter().map(|p| std::mem::size_of_val(p) + p.0.len() + text(&p.1)).sum::<usize>()
+            };
+            t.layers.iter().map(|l| std::mem::size_of_val(l) + l.name.len() + l.features.iter().map(feature).sum::<usize>()).sum()
+        }
         Payload::Json(_) => 64 << 10,
         Payload::Empty => 64,
     }

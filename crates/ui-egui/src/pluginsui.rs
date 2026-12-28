@@ -680,9 +680,9 @@ pub fn install_from_file(app: &mut RustGisApp, path: Option<&str>) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = path {
-        match std::fs::read(path) {
+        match rp::package::read_file(std::path::Path::new(path)) {
             Ok(bytes) => received(app, bytes, None),
-            Err(e) => app.plugins.message = Some((false, format!("{path}: {e}"))),
+            Err(e) => app.plugins.message = Some((false, e)),
         }
         return;
     }
@@ -696,9 +696,9 @@ pub fn install_from_file(app: &mut RustGisApp, path: Option<&str>) {
     if let Some(path) =
         crate::filedialog::FileDialog::new().set_title(tl!("Install a plugin")).add_filter(tl!("RustGIS plugin"), &["rgplugin"]).pick_file()
     {
-        match std::fs::read(&path) {
+        match rp::package::read_file(&path) {
             Ok(bytes) => received(app, bytes, None),
-            Err(e) => app.plugins.message = Some((false, format!("{}: {e}", path.display()))),
+            Err(e) => app.plugins.message = Some((false, e)),
         }
     }
 }

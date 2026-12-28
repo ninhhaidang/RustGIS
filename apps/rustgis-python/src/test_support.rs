@@ -107,8 +107,16 @@ fn install_test_store(store: Option<PyRef<'_, TestStore>>) {
     *INSTALLED.lock().unwrap_or_else(|p| p.into_inner()) = store.map(|store| (*store).clone());
 }
 
+/// An operation on `engine` with a bug in it.
+#[pyfunction]
+fn run_with_a_bug(py: Python<'_>, engine: PyRef<'_, crate::Engine>) -> PyResult<()> {
+    let engine: &crate::Engine = &engine;
+    engine.attempt(py, "A test", |_| std::panic::panic_any("a bug made for a test")).map_err(|e| crate::failure(py, e))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TestStore>()?;
     m.add_function(wrap_pyfunction!(install_test_store, m)?)?;
+    m.add_function(wrap_pyfunction!(run_with_a_bug, m)?)?;
     Ok(())
 }

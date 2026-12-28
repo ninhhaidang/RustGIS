@@ -92,3 +92,10 @@ def test_blocked_native_io_releases_the_gil_and_serializes_other_sessions(deskto
     assert not isinstance(outcomes["reset"], BaseException), outcomes
     assert outcomes["reads_at_reset"] == 1
     assert second.run("info.project")["name"] == "After read"
+
+
+def test_a_bug_is_raised_as_an_error_and_the_session_goes_on():
+    session = rustgis.Session()
+    with pytest.raises(rustgis.RustGISError, match="A test failed unexpectedly, a bug in RustGIS"):
+        _rustgis.run_with_a_bug(session._engine)
+    assert session.run("info.project") is not None
