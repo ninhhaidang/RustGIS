@@ -60,6 +60,15 @@ type GeorefTable = (Option<(u64, u64)>, Option<(u64, u64)>, u64);
 /// The Georeference table: whether each point is used, and its column, row, x and y as typed.
 type GeorefRows = Vec<(bool, [String; 4])>;
 
+/// Snapshot of the map state a Georeference answer landed on: once Undo, Redo or another command
+/// changes the source raster's saved fit or removes the layer the answer added, the answer's
+/// residuals and RMSE are no longer the map's (#6053).
+struct GeorefAnswered {
+    map: u64,
+    source: Option<(u64, Option<Value>)>,
+    output: Option<u64>,
+}
+
 /// The Workflows pane's inputs and results.
 #[derive(Default)]
 pub struct Workflow {
@@ -137,6 +146,10 @@ pub struct Workflow {
     /// What the latest Check Fit or Compare All was asked of (layer, transformation, points): its
     /// residuals and CRS note show beside the points while the table still holds them.
     georef_fit: Option<(String, String, GeorefRows)>,
+    /// Snapshot of the map state as the answer shown landed: once Undo or another command changes
+    /// the source's saved fit or removes the layer the answer produced, the answer's residuals and
+    /// RMSE are no longer the map's.
+    georef_answered: Option<GeorefAnswered>,
     /// The fit the active scan keeps, made again to place its file's pixels on the map (#5493): the layer's instance, the
     /// saved fit it was made from, and the placement or why it can't be made. Made once per saved fit, not per frame, as a
     /// fit of many points is not cheap.
@@ -628,11 +641,58 @@ fn georef_points(rows: &[(bool, [String; 4])]) -> Result<Vec<Value>, (usize, usi
         .collect()
 }
 
+/// Snapshot of the active raster's saved fit and any layer named by `answer` when a Georeference
+/// answer lands (#6053).
+fn georef_answered_state(app: &RustGisApp, answer: &Value) -> GeorefAnswered {
+    let map = app.session.map();
+    let source = georef_active_raster(app).and_then(|l| Some((l.instance_id(), l.raster.as_ref()?.georef.clone())));
+    let output = answer
+        .get("layer")
+        .and_then(Value::as_u64)
+        .and_then(|id| u32::try_from(id).ok())
+        .and_then(|id| map.layer(id))
+        .map(rustgis_engine::map::Layer::instance_id);
+    GeorefAnswered { map: map.instance_id(), source, output }
+}
+
+/// Whether the map state recorded for the currently displayed Georeference answer no longer matches
+/// the active map: either the source raster's saved fit changed or the layer the answer produced is
+/// gone (#6053).
+fn georef_answered_changed(app: &RustGisApp) -> bool {
+    if app.workflow.result.is_none() {
+        return false;
+    }
+    let Some(answered) = app.workflow.georef_answered.as_ref() else { return false };
+    let map = app.session.map();
+    if map.instance_id() != answered.map {
+        return false;
+    }
+    let source_changed = answered.source.as_ref().is_some_and(|(instance, saved)| {
+        georef_active_raster(app)
+            .is_some_and(|l| l.instance_id() == *instance && l.raster.as_ref().is_some_and(|r| r.georef.as_ref() != saved.as_ref()))
+    });
+    let output_gone = answered.output.is_some_and(|instance| !map.layers.iter().any(|l| l.instance_id() == instance));
+    source_changed || output_gone
+}
+
+/// Drops the answer shown, and its residuals, once the source's saved fit changed or the layer the
+/// answer produced is gone (#6053).
+fn georef_forget_undone(app: &mut RustGisApp) {
+    if app.workflow.result.is_none() {
+        app.workflow.georef_answered = None;
+        return;
+    }
+    if georef_answered_changed(app) {
+        (app.workflow.result, app.workflow.georef_answered, app.workflow.georef_fit) = (None, None, None);
+    }
+}
+
 /// Whether the latest fit was asked of this layer, transformation and table, so its residuals still belong to it.
 fn georef_fitted(app: &RustGisApp) -> bool {
-    app.workflow.georef_fit.as_ref().is_some_and(|(layer, transform, rows)| {
-        *layer == app.workflow.layer && *transform == app.workflow.transform && *rows == app.workflow.georef
-    })
+    !georef_answered_changed(app)
+        && app.workflow.georef_fit.as_ref().is_some_and(|(layer, transform, rows)| {
+            *layer == app.workflow.layer && *transform == app.workflow.transform && *rows == app.workflow.georef
+        })
 }
 
 /// The table's rows as marks on the map while the Georeference section shows (#5324).
@@ -1229,7 +1289,7 @@ fn raster_of(map: &rustgis_engine::map::Map, key: (u64, u64)) -> Option<&rustgis
 /// any pending image click in GCP pick mode is cleared (keeping pick mode active), and an attempt still
 /// under way doesn't land here.
 fn forget_georef_answer(w: &mut Workflow) {
-    (w.georef_image, w.georef_fit) = (None, None);
+    (w.georef_image, w.georef_fit, w.georef_answered) = (None, None, None);
     georef_end_edit(w);
     if let Some(pick) = w.pick.as_mut().filter(|p| p.purpose == GCP_PURPOSE) {
         pick.points.clear();
@@ -2033,6 +2093,7 @@ fn model_ran(app: &mut RustGisApp, landed: crate::Landed) {
 /// and Fit To Map View: `raster.georeference`). Fits, placements and warps grow with the points or raster, so on the desktop they are
 /// made on a thread of its own, with Cancel, and shown as they land ([`georef_ran`]); the browser makes them here.
 fn start_georef(app: &mut RustGisApp, command: &'static str, p: Value) {
+    app.workflow.georef_answered = None;
     #[cfg(not(target_arch = "wasm32"))]
     {
         (app.workflow.result, app.workflow.error) = (None, None);
@@ -2129,12 +2190,14 @@ fn landed_in(app: &mut RustGisApp, section: &str, landed: crate::Landed) {
 fn show(app: &mut RustGisApp, r: Result<Value, String>) {
     match r {
         Ok(v) => {
+            app.workflow.georef_answered = (app.workflow.section == "georeference").then(|| georef_answered_state(app, &v));
             app.workflow.result = Some(v);
             app.workflow.error = None;
         }
         Err(e) => {
             app.workflow.error = Some(e);
             app.workflow.result = None;
+            app.workflow.georef_answered = None;
         }
     }
     app.map.invalidate();
@@ -2689,6 +2752,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     forget_route(&mut app.workflow);
                     app.workflow.section = id;
                     app.workflow.result = None;
+                    app.workflow.georef_answered = None;
                     app.workflow.error = None;
                     app.workflow.pick = None;
                 }
@@ -3313,6 +3377,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     Err(e) => show(app, Err(e)),
                 }
             }
+            georef_forget_undone(app);
             let fitted = georef_fitted(app);
             let compared = app
                 .workflow
@@ -3501,13 +3566,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     app.workflow.georef_request = app.workflow.georef_request.wrapping_add(1);
                 }
                 if let Some(why) = georef_entry_error(app) {
-                    (app.workflow.result, app.workflow.error) = (None, Some(why));
+                    (app.workflow.result, app.workflow.georef_answered, app.workflow.error) = (None, None, Some(why));
                     return;
                 }
                 match georef_points(&app.workflow.georef) {
                     Err((point, field)) => {
                         // Refused as a start is: the answer before this attempt is not kept under its error.
-                        app.workflow.result = None;
+                        (app.workflow.result, app.workflow.georef_answered) = (None, None);
                         let field = georef_heads(georef_entry_crs(app))[field].clone();
                         app.workflow.error =
                             Some(crate::i18n::fmt("Point {n}: {field} isn't a number", &[("n", &point.to_string()), ("field", &field)]));
@@ -5680,6 +5745,132 @@ mod tests {
             .run("raster.georeference", &json!({"layer": name, "transform": "affine", "points": points, "keepSource": true}))
             .unwrap();
         (app, id, dir)
+    }
+
+    /// #6053: after Undo of a second Apply, the undone fit's residuals and RMSE don't stay shown.
+    #[test]
+    fn undo_drops_the_undone_fits_answer() {
+        let (mut app, id, dir) = fitted_plate("undo-residuals");
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        let points = json!([[0, 0, 11.0, 50.0], [40, 0, 11.4, 50.0], [0, 20, 11.0, 49.8], [40, 20, 11.4, 49.8]]);
+        let name = app.session.map().layer(id).unwrap().name.clone();
+        let p = json!({"layer": name, "transform": "affine", "points": points, "keepSource": true});
+        let answer = app.session.run("raster.georeference", &p).unwrap();
+        show(&mut app, Ok(answer));
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                workflows(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run();
+        assert!(h.state().workflow.result.is_some(), "the fit is the layer's");
+        h.run();
+        assert!(h.state().workflow.result.is_some(), "unchanged fit survives a redraw");
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        h.run();
+        assert!(h.state().workflow.result.is_none(), "{:?}", h.state().workflow.result);
+        assert!(h.state().workflow.georef_fit.is_none());
+        drop(h);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #6053: undoing an Apply (non-scan or Generate Result) that adds a new layer also drops the
+    /// undone fit's answer and residuals.
+    #[test]
+    fn undo_drops_a_new_layer_georeference_answer() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        let points = json!([[0, 0, 10.0, 50.0], [2, 0, 11.0, 50.0], [0, 2, 10.0, 49.0], [2, 2, 11.0, 49.0]]);
+        let p = json!({"layer": a, "transform": "affine", "points": points, "name": "scan A georeferenced"});
+        let answer = app.session.run("raster.georeference", &p).unwrap();
+        show(&mut app, Ok(answer));
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                workflows(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run();
+        assert!(h.state().workflow.result.is_some(), "the new layer exists");
+        h.run();
+        assert!(h.state().workflow.result.is_some(), "unchanged new layer survives a redraw");
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        h.run();
+        assert!(h.state().workflow.result.is_none(), "{:?}", h.state().workflow.result);
+        assert!(h.state().workflow.georef_fit.is_none());
+    }
+
+    /// Undo after starting a new Check Fit while the previous Apply is undone does not erase the
+    /// pending Check Fit's table metadata (`georef_fit`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn undo_while_check_fit_is_pending_keeps_its_table_metadata() {
+        use egui_kittest::kittest::Queryable as _;
+        let (mut app, id, dir) = fitted_plate("undo-pending-check");
+        app.reads_off_frame = true;
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        let points = json!([[0, 0, 11.0, 50.0], [40, 0, 11.4, 50.0], [0, 20, 11.0, 49.8], [40, 20, 11.4, 49.8]]);
+        let name = app.session.map().layer(id).unwrap().name.clone();
+        let p = json!({"layer": name, "transform": "affine", "points": points, "keepSource": true});
+        let answer = app.session.run("raster.georeference", &p).unwrap();
+        show(&mut app, Ok(answer));
+        app.workflow.georef = vec![
+            (true, ["0".into(), "0".into(), "11.0".into(), "50.0".into()]),
+            (true, ["40".into(), "0".into(), "11.4".into(), "50.0".into()]),
+            (true, ["0".into(), "20".into(), "11.0".into(), "49.8".into()]),
+            (true, ["40".into(), "20".into(), "11.4".into(), "49.8".into()]),
+        ];
+        app.workflow.transform = "Affine".into();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                workflows(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run();
+        assert!(h.state().workflow.result.is_some());
+        assert!(h.state().workflow.georef_answered.is_some());
+        // Click Check Fit so the background job starts while the old Apply is still on the layer.
+        h.get_by_label("Check Fit").click();
+        h.run();
+        assert!(h.state().workflow.result.is_none(), "pending Check Fit cleared the old answer");
+        assert!(h.state().workflow.georef_answered.is_none(), "starting Check Fit cleared the old snapshot");
+        assert!(h.state().workflow.georef_fit.is_some(), "pending Check Fit recorded its table metadata");
+        // Undo the earlier Apply while Check Fit is still in flight, then redraw.
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        h.run();
+        assert!(h.state().workflow.georef_fit.is_some(), "pending Check Fit metadata must survive Undo");
+        // Let the pending Check Fit land and verify residuals remain attached to the table.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while crate::readjob::land(h.state_mut()) {
+            assert!(std::time::Instant::now() < end, "Check Fit never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: await the Check Fit worker's real frame delivery
+        }
+        h.run();
+        assert!(h.state().workflow.result.is_some(), "Check Fit answer landed");
+        assert!(georef_fitted(h.state()), "Check Fit residuals must remain attached after landing");
+        drop(h);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// #5493: a click on a fitted scan is a place on the warped pixels, so the row it adds holds the file's pixel under
