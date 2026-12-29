@@ -795,7 +795,21 @@ pub fn big_menu(ui: &mut Ui, app: &mut RustGisApp, icon: &str, label: &str, desc
 /// A large button that opens a menu with editable controls (text boxes, checkboxes, sliders).
 /// Clicks inside keep it open; action buttons close it themselves (`ui.close()`).
 pub fn big_form_menu(ui: &mut Ui, app: &mut RustGisApp, icon: &str, label: &str, desc: &str, menu: impl FnOnce(&mut Ui, &mut RustGisApp)) {
-    let resp = big(ui, app, icon, label, desc, "ui.menu", Value::Null, false, true);
+    big_lit_form_menu(ui, app, icon, label, desc, false, menu);
+}
+
+/// [`big_form_menu`] whose button is lit while `active`, as a tool's own button is: for a menu that
+/// holds map tools, while one of them is the tool in use.
+pub fn big_lit_form_menu(
+    ui: &mut Ui,
+    app: &mut RustGisApp,
+    icon: &str,
+    label: &str,
+    desc: &str,
+    active: bool,
+    menu: impl FnOnce(&mut Ui, &mut RustGisApp),
+) {
+    let resp = big(ui, app, icon, label, desc, "ui.menu", Value::Null, active, true);
     show_menu(&resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| menu(ui, app));
 }
 

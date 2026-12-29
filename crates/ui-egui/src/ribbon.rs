@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 
 use crate::theme::{Tokens, regular, semibold};
 use crate::widgets::{
-    CONTENT_H, Dragged, FilterOf, LABEL_H, big, big_form_menu, big_menu, big_split_form_menu, big_split_menu, choice_button, choice_row,
-    col, filter_submenu, filter_submenu_row, group, holds_settings, menu_item, picked, small, small_form_menu, small_menu, submenu,
-    submenu_row, text_w,
+    CONTENT_H, Dragged, FilterOf, LABEL_H, big, big_form_menu, big_lit_form_menu, big_menu, big_split_form_menu, big_split_menu,
+    choice_button, choice_row, col, filter_submenu, filter_submenu_row, group, holds_settings, menu_item, picked, small, small_form_menu,
+    small_menu, submenu, submenu_row, text_w,
 };
 use crate::{RightPane, RustGisApp, icons};
 
@@ -679,26 +679,28 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
         });
     });
     group(ui, "Inspect", |ui| {
-        big_menu(ui, app, "measure", "Measure", "Measure geodesic distances and areas on the map.", |ui, app| {
-            if ui.button(tl!("Measure Distance")).clicked() {
-                let _ = app.run("tool.set", json!({"tool": "measure"}));
-                app.map.cancel_sketch();
-                ui.close();
-            }
-            if ui.button(tl!("Measure Area")).clicked() {
-                let _ = app.run("tool.set", json!({"tool": "measureArea"}));
-                app.map.cancel_sketch();
-                ui.close();
+        let active = matches!(app.session.tool, Tool::Measure | Tool::MeasureArea);
+        // The tool and the units are two settings, so a pick leaves the menu open.
+        let menu = holds_settings(|ui, app| {
+            for tool in [Tool::Measure, Tool::MeasureArea] {
+                let row = ui.radio(app.session.tool == tool, tl!(tool.label()));
+                if row.clicked() {
+                    let _ = app.run("tool.set", json!({"tool": tool.code()}));
+                    app.map.cancel_sketch();
+                }
+                picked(ui, &row);
             }
             ui.separator();
             ui.label(tl!("Measurement units"));
             for (imperial, units, label) in [(false, "metric", "Metric"), (true, "imperial", "Imperial")] {
-                if choice_row(ui, app.ui.measurement_imperial == imperial, tl!(label)).clicked() {
+                let row = ui.radio(app.ui.measurement_imperial == imperial, tl!(label));
+                if row.clicked() {
                     let _ = app.run("ui.measurementUnits", json!({"units": units}));
-                    ui.close();
                 }
+                picked(ui, &row);
             }
         });
+        big_lit_form_menu(ui, app, "measure", "Measure", "Measure geodesic distances and areas on the map.", active, menu);
         small(
             ui,
             app,

@@ -322,6 +322,57 @@ fn measure_menu_switches_live_distance_and_area_readouts_to_imperial() {
     }
 }
 
+/// The Measure menu marks the measuring tool in use, as it marks the units, and its button is lit
+/// while either tool is on.
+#[test]
+fn the_measure_menu_marks_the_tool_in_use() {
+    use egui::accesskit::{Role, Toggled};
+    let mut h = harness();
+    for (tool, distance, area) in [("explore", false, false), ("measure", true, false), ("measureArea", false, true)] {
+        h.state_mut().run("tool.set", json!({"tool": tool})).unwrap();
+        h.hover_at(egui::pos2(900.0, 600.0));
+        for _ in 0..30 {
+            h.step();
+        }
+        // The fill of the button itself, with the pointer elsewhere and its menu shut.
+        let button = h.get_by_role_and_label(Role::Button, "Measure").rect();
+        let lit = h.output().shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => r.rect == button && r.fill.a() > 0,
+            _ => false,
+        });
+        assert_eq!(lit, distance || area, "{tool}: the button");
+        h.get_by_role_and_label(Role::Button, "Measure").click();
+        for _ in 0..3 {
+            h.step();
+        }
+        for (label, on) in [("Measure Distance", distance), ("Measure Area", area)] {
+            let row = h.get_by_role_and_label(Role::RadioButton, label);
+            assert_eq!(row.accesskit_node().toggled() == Some(Toggled::True), on, "{tool}: {label}");
+        }
+        h.key_press(egui::Key::Escape);
+        h.step();
+    }
+    // Choosing a row still picks its tool.
+    h.get_by_role_and_label(Role::Button, "Measure").click();
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_role_and_label(Role::RadioButton, "Measure Distance").click();
+    h.step();
+    assert_eq!(h.state().session.tool.code(), "measure");
+    // The menu holds the units too, so the pick leaves it open for them, and so does theirs.
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_role_and_label(Role::RadioButton, "Imperial").click();
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(h.state().ui.measurement_imperial);
+    let row = h.get_by_role_and_label(Role::RadioButton, "Measure Distance");
+    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True), "still open, and marked");
+}
+
 #[test]
 fn imperial_measurements_preserve_small_positive_distances_and_areas() {
     let mut h = harness();
