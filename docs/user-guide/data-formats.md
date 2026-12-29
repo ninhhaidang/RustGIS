@@ -754,7 +754,8 @@ federated servers; a token given with an address goes to that server alone. Its 
 feature pages are then read with it. Tokens live in memory for the session, never in a project or
 a connection, and a sign-in renews itself until the portal's session ends (two weeks at most).
 **Sign out** (`arcgis.signOut`) forgets it (and, on the desktop, revokes it with the portal); `arcgis.status` lists
-the sessions.
+the sessions and, on the desktop, the tokens a portal didn't confirm revoking since RustGIS started
+(`unconfirmed`), which may stay valid there until they expire.
 
 **Google Earth Engine** signs in the same way, on Google's page, from a script on the desktop, the
 command line or Python (not in the browser): `ee.signIn` with `"project"`, your Google Cloud project

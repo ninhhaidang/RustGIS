@@ -48,12 +48,36 @@ const NOT_REVOKED: &str = "the ArcGIS token was forgotten here, not revoked at t
 /// portal revocation went.
 pub fn status() -> Value {
     let sessions: Vec<Value> = arcgis_auth::list().iter().map(info_json).collect();
-    json!({
+    let out = json!({
         "sessions": sessions,
         "redirectUri": arcgis_auth::redirect_uri(arcgis_auth::PORT),
         "signIn": progress(),
         "signOut": revocation(),
-    })
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let out = {
+        let mut out = out;
+        if let Some(unconfirmed) = unconfirmed_json(&arcgis_auth::unconfirmed_revocations()) {
+            out["unconfirmed"] = unconfirmed;
+        }
+        out
+    };
+    out
+}
+
+/// The tokens portals didn't confirm revoking since the app started, which a later sign-in or
+/// sign-out doesn't take off `signOut`'s one line: why, and how many tokens each is for.
+#[cfg(not(target_arch = "wasm32"))]
+fn unconfirmed_json(all: &arcgis_auth::RevocationFailures) -> Option<Value> {
+    if all.failures.is_empty() {
+        return None;
+    }
+    let failures: Vec<Value> = all.failures.iter().map(|f| json!({"tokens": f.failed, "error": f.why.to_string()})).collect();
+    let mut out = json!({"failures": failures, "note": "these tokens may stay valid on the portal until they expire"});
+    if all.left_out > 0 {
+        out["earlierTokensLeftOut"] = json!(all.left_out);
+    }
+    Some(out)
 }
 
 /// How the last sign-out's revocation at the portal went; null when none was sent.
@@ -266,6 +290,14 @@ mod tests {
         assert_eq!(mixed_failed["error"], "portal offline");
         assert_eq!(mixed_failed["notRevoked"], 2);
         assert!(mixed_failed["note"].as_str().is_some_and(|n| n.contains("forgotten here")));
+        // What earlier sign-outs left unconfirmed, with those past the bound counted.
+        use arcgis_auth::{RevocationFailure, RevocationFailures, Unconfirmed};
+        assert_eq!(unconfirmed_json(&RevocationFailures::default()), None);
+        let failures = vec![RevocationFailure { failed: 2, why: Unconfirmed::Status(503) }];
+        let shown = unconfirmed_json(&RevocationFailures { failures: failures.clone(), left_out: 0 }).unwrap();
+        assert_eq!(shown["failures"], json!([{"tokens": 2, "error": "the portal answered HTTP 503"}]));
+        assert!(shown.get("earlierTokensLeftOut").is_none());
+        assert_eq!(unconfirmed_json(&RevocationFailures { failures, left_out: 5 }).unwrap()["earlierTokensLeftOut"], 5);
         // Drain notices so other tests see a clean state.
         let _ = arcgis_auth::take_revocation_notices();
     }
