@@ -3140,7 +3140,22 @@ fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
     }
     let field = s.map().layer(id).and_then(|l| l.dataset.fields.get(fi)).map(|f| f.name.clone()).unwrap_or_default();
     calculation_notices(s, &field, ty, &losses);
+    if let (Calculation::Expr(expr), Some(layer)) = (&calc, s.map().layer(id))
+        && layer.dataset.geometry_type == GeometryType::Polyline
+        && let Some(unit) = rustgis_data::query::counted_unit(expr)
+    {
+        say_counted_unit(s, unit);
+    }
     Ok(json!({"rows": n}))
+}
+
+/// Says that a line layer's `length('km')` wrote a count of letters: the result is kept, as the
+/// expression language reads it (#6318).
+pub(super) fn say_counted_unit(s: &mut Session, unit: &str) {
+    s.notify_text(
+        NoticeText::format("length counts characters; line_length('{unit}') measures the line", [("unit", unit.to_string().into())]),
+        false,
+    );
 }
 
 /// `calc` on `rows` of `ds`, each result as a `ty` field holds it: the rows' new values, and what
@@ -3469,6 +3484,35 @@ fn split_op(e: &str) -> (&str, Option<char>, Option<&str>) {
 mod tests {
     use super::*;
     use rustgis_data::{Dataset, Field};
+
+    /// #6318: on a line layer `length('km')` counts the letters of "km". The value is kept, and
+    /// Calculate Field and Select By Attributes say which function measures the line.
+    #[test]
+    fn length_of_a_unit_on_a_line_layer_says_line_length() {
+        let mut s = Session::new(crate::sample::world_project());
+        let mut said = |command: &str, params: Json| {
+            let mark = s.notice_mark();
+            s.run(command, &params).unwrap();
+            s.notices_since(mark).iter().filter(|n| n.text.starts_with("length counts")).map(|n| n.text.clone()).collect::<Vec<_>>()
+        };
+        let hint = |unit: &str| vec![format!("length counts characters; line_length('{unit}') measures the line")];
+        for layer in ["Rivers", "Cities"] {
+            said("edit.addField", json!({"layer": layer, "name": "v", "type": "double"}));
+        }
+        let calculate = |layer: &str, expression: &str| json!({"layer": layer, "field": "v", "expression": expression});
+        assert_eq!(said("edit.calculateField", calculate("Rivers", "length('km')")), hint("km"));
+        assert_eq!(said("edit.calculateField", calculate("Rivers", "1 + length('mi') * 2")), hint("mi"));
+        assert_eq!(said("edit.calculateField", calculate("Rivers", "length('KM')")), hint("km"), "as line_length reads it");
+        assert_eq!(said("edit.calculateField", calculate("Rivers", "length('Mi')")), hint("mi"));
+        for silent in ["line_length('km')", "length('Paris')", "length(v)", "'length(''km'')'"] {
+            assert_eq!(said("edit.calculateField", calculate("Rivers", silent)), Vec::<String>::new(), "{silent}");
+        }
+        assert_eq!(said("edit.calculateField", calculate("Cities", "length('km')")), Vec::<String>::new(), "not a line layer");
+        let select = |layer: &str, clause: &str| json!({"layer": layer, "where": clause});
+        assert_eq!(said("select.byAttributes", select("Rivers", "v > length('m')")), hint("m"));
+        assert_eq!(said("select.byAttributes", select("Rivers", "v > 0")), Vec::<String>::new());
+        assert_eq!(said("select.byAttributes", select("Cities", "v > length('m')")), Vec::<String>::new(), "not a line layer");
+    }
 
     /// A feature drawn or redrawn from GeoJSON has the heights it gives, in the layer's own system
     /// too; the row's old ones go only when the new shape has none, said once (#726).

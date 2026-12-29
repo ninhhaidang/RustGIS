@@ -471,7 +471,9 @@ impl Func {
                 ("to_int", 1, 1, "to_int(x)", "x as a whole number (cut toward zero); null if it isn't a number", "to_int('12.7')")
             }
             Func::ToReal => ("to_real", 1, 1, "to_real(x)", "x as a decimal number; null if it isn't a number", "to_real('3.5')"),
-            Func::Length => ("length", 1, 1, "length(s)", "Number of characters", "length('Paris')"),
+            Func::Length => {
+                ("length", 1, 1, "length(s)", "Number of characters in a text; for a line's length, line_length", "length('Paris')")
+            }
             Func::Upper => ("upper", 1, 1, "upper(s)", "Upper case", "upper('paris')"),
             Func::Lower => ("lower", 1, 1, "lower(s)", "Lower case", "lower('PARIS')"),
             Func::Trim => ("trim", 1, 1, "trim(s)", "Without surrounding spaces", "trim('  Paris  ')"),
@@ -2062,6 +2064,31 @@ fn like_steps_chars<P: Copy + Into<char>>(t: &[char], p: &[P], left: &mut usize)
         }
     }
     Some(p.get(pi..).is_some_and(|rest| rest.iter().all(|&c| c.into() == '%')))
+}
+
+/// The unit a `length` call was given as its text: `length('km')` counts the two letters of
+/// "km", where [`Func::LineLength`] was likely meant (#6318). `None` for every other call.
+pub fn counted_unit(e: &Expr) -> Option<&'static str> {
+    let any = |es: &[Expr]| es.iter().find_map(counted_unit);
+    match e {
+        // In any letter case, as `line_length` takes its unit.
+        Expr::Call(Func::Length, args) => match args.as_slice() {
+            [Expr::Lit(Value::Text(text))] => Measure::Length.units().iter().find(|u| u.0.eq_ignore_ascii_case(text)).map(|u| u.0),
+            _ => any(args),
+        },
+        Expr::And(es) | Expr::Or(es) | Expr::Concat(es) | Expr::Call(_, es) => any(es),
+        Expr::Not(e) | Expr::IsNullExpr { e, .. } => counted_unit(e),
+        Expr::Compare(_, a, b) | Expr::LikeExpr { e: a, pattern: b, .. } => counted_unit(a).or_else(|| counted_unit(b)),
+        Expr::InExpr { e, list, .. } => counted_unit(e).or_else(|| any(list)),
+        Expr::Between { e, lo, hi, .. } => counted_unit(e).or_else(|| counted_unit(lo)).or_else(|| counted_unit(hi)),
+        Expr::Chain(first, rest) => counted_unit(first).or_else(|| rest.iter().find_map(|(_, e)| counted_unit(e))),
+        Expr::Case { subject, arms, otherwise } => subject
+            .as_deref()
+            .and_then(counted_unit)
+            .or_else(|| arms.iter().find_map(|(when, then)| counted_unit(when).or_else(|| counted_unit(then))))
+            .or_else(|| otherwise.as_deref().and_then(counted_unit)),
+        Expr::Cmp { .. } | Expr::Like { .. } | Expr::IsNull { .. } | Expr::In { .. } | Expr::Lit(_) | Expr::Field(_) | Expr::Var(_) => None,
+    }
 }
 
 /// Whether any branch can read polygon area, including unit-converted area functions.

@@ -704,6 +704,11 @@ fn by_attributes(s: &mut Session, p: &Value) -> CmdResult {
     let unselected = found.unselected;
     let applied = found.applied;
     let searched = partly_read(layer).map(|(_, read, total)| (read, total));
+    // Parsed again for the hint alone, against the fields: no row or geometry is read.
+    let counted_unit = (layer.dataset.geometry_type == rustgis_data::GeometryType::Polyline)
+        .then(|| rustgis_data::query::parse_fields(w, &layer.dataset).ok())
+        .flatten()
+        .and_then(|expr| rustgis_data::query::counted_unit(&expr));
     // Templates, so a translated interface says them in its language (the CLI keeps English).
     s.notify_text(NoticeText::format("{n} features selected", [("n", selected.to_string().into())]), false);
     if unselected > 0 {
@@ -734,6 +739,9 @@ fn by_attributes(s: &mut Session, p: &Value) -> CmdResult {
             ),
         ),
         None => {}
+    }
+    if let Some(unit) = counted_unit {
+        super::edit::say_counted_unit(s, unit);
     }
     Ok(json!({"selected": selected, "matched": applied}))
 }

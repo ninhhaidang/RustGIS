@@ -175,7 +175,7 @@ Rules shared by all of them:
 | `scale_exp(x, d0, d1, r0, r1, exponent)` | As `scale_linear`, along a curve: 0.5 grows fast then slowly, 2 slowly then fast; null with a negative exponent at the domain's start |
 | `to_string(x)` | `x` as text |
 | `to_int(x)`, `to_real(x)` | `x` as a whole number (cut toward zero), as a decimal number; null if it isn't a number |
-| `length(s)` | Number of characters |
+| `length(s)` | Number of characters in a text; for a line's length, use `line_length` |
 | `upper(s)`, `lower(s)`, `trim(s)` | Upper case, lower case, without surrounding spaces |
 | `substr(s, start[, length])` | Part of `s` from character `start` (1 is the first; negative counts from the end); a negative length leaves that many characters off the end |
 | `left(s, n)`, `right(s, n)` | The first, last `n` characters |
