@@ -1275,7 +1275,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
 - **Lock** keeps the labelled features fixed while you pan and zoom (on a flat Web Mercator map
   not tilted, tile layers' own labels, such as a vector basemap's place names, are hidden from its
   next redraw while it holds; a change of projection places the labels afresh); **Pause** stops
-  drawing labels for faster navigation; **View Unplaced** draws the labels that didn't fit in red.
+  drawing labels for faster navigation; **View Unplaced** draws the labels that didn't fit in red
+  (unavailable while Lock holds the labels, except on a tilted flat map: a locked map draws only
+  the labels it locked).
   They apply to the whole map, so they are on the ribbon (Labeling › Map Labeling), not in the
   pane. Lock keeps what a map at rest shows: pressed, it keeps the labels of the view then on
   screen (where that view's frame was drawn on the GPU, or some of its line or polygon labels try
