@@ -42873,7 +42873,7 @@ fn session_log_records_input_fingerprints_and_version() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
-    use crate::cmd::layer::{ConvertedFile, land_file_tables, reads_database_ahead};
+    use crate::cmd::layer::{ConvertedFile, CrsNotes, land_file_tables, reads_database_ahead};
     use rustgis_data::source::{Family, duckdb};
     assert!(reads_database_ahead(&json!({"database": "/tmp/a.duckdb"})));
     assert!(reads_database_ahead(&json!({"database": "postgres:host=db dbname=gis"})));
@@ -42893,22 +42893,33 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
         skipped: 0,
         other_family: 0,
     };
+    // What the read's own thread noted of coordinate systems comes with it.
+    let system = |name: &str| (name.to_string(), name.to_string());
+    // The rows read of it ahead: fewer than the file holds, to tell which were added.
+    let cities = &s.map().layer_by_name("Cities").unwrap().dataset;
+    let mut read = rustgis_data::Dataset::new("cities", cities.geometry_type, cities.fields.clone());
+    let at = rustgis_data::Geometry::Point(rustgis_data::Coord::new(1.0, 2.0));
+    read.push(Some(at), vec![rustgis_data::Value::Null; cities.fields.len()]);
     let converted = ConvertedFile {
         stamp: None,
         total: 66,
         skipped: vec!["late1".into(), "late2".into()],
         non_spatial: 2,
         converted: vec![
-            (table("cities"), Ok(out)),
+            (table("cities"), Ok((out, vec![(Family::Points, Some(Ok((read, Default::default()))))]))),
             (table("blank"), Err(rustgis_data::DataError::Format(duckdb::NO_ROWS.into()))),
             (table("broken"), Err(rustgis_data::DataError::Format("bad geometry".into()))),
         ],
+        crs: CrsNotes { used: vec![system("used")], converted: vec![system("converted")] },
+        held: Default::default(),
     };
     let before = s.map().layers.len();
     let notices = s.notices.len();
     let db = duckdb::Database::File(database.clone());
     let out = land_file_tables(&mut s, &json!({"database": database}), &db, converted).unwrap();
     assert_eq!(s.map().layers.len(), before + 1, "the converted table is added");
+    assert_eq!(out["features"], json!(1), "with the rows read ahead, not read again");
+    assert!(s.crs_used_elsewhere.contains(&system("used")) && s.crs_converted_elsewhere.contains(&system("converted")));
     assert_eq!((out["tables"].clone(), out["skippedCount"].clone()), (json!(66), json!(2)));
     let said: Vec<String> = s.notices[notices..].iter().map(|n| n.text.clone()).collect();
     let path = database.display().to_string();
@@ -42922,7 +42933,15 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
     );
     assert!(!said.iter().any(|t| t.contains("blank")), "an empty table isn't named: {said:?}");
     // A file changed between converting its tables and adding them: refused, nothing added.
-    let changed = ConvertedFile { stamp: Some([None, None]), total: 1, skipped: Vec::new(), non_spatial: 0, converted: Vec::new() };
+    let changed = ConvertedFile {
+        stamp: Some([None, None]),
+        total: 1,
+        skipped: Vec::new(),
+        non_spatial: 0,
+        converted: Vec::new(),
+        crs: Default::default(),
+        held: Default::default(),
+    };
     let layers = s.map().layers.len();
     let e = land_file_tables(&mut s, &json!({"database": database}), &db, changed).unwrap_err();
     assert_eq!(e, format!("{path} changed while its tables were converted: add it again"));
@@ -42958,8 +42977,15 @@ fn add_data_lands_a_duckdb_files_tables_converted_ahead() {
         other_family: 0,
     };
     let table = duckdb::Table { schema: "main".into(), name: "cities".into() };
-    let converted: Result<ConvertedFile, String> =
-        Ok(ConvertedFile { stamp: None, total: 1, skipped: Vec::new(), non_spatial: 0, converted: vec![(table, Ok(out))] });
+    let converted: Result<ConvertedFile, String> = Ok(ConvertedFile {
+        stamp: None,
+        total: 1,
+        skipped: Vec::new(),
+        non_spatial: 0,
+        converted: vec![(table, Ok((out, Vec::new())))],
+        crs: Default::default(),
+        held: Default::default(),
+    });
     let before = s.map().layers.len();
     let r = crate::cmd::reads::taking(&mut s, &duckdb_data_key(&path, &p), converted, |s| s.run("layer.addData", &p)).unwrap();
     assert_eq!(s.map().layers.len(), before + 1, "{r}");
