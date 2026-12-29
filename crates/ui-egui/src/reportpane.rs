@@ -40,6 +40,11 @@ pub struct ReportState {
     pub editing: Option<usize>,
     pub title: String,
     pub where_clause: String,
+    /// The project, report, layer and clause `where_clause` was last filled from: it is filled again
+    /// only when these change or a clause is accepted, so that one refused stays to be corrected.
+    where_from: Option<(u64, u64, String, String)>,
+    /// The same for `title`, whatever the layer.
+    title_from: (u64, u64, String),
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -111,10 +116,14 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     heading(ui, "Report");
     // Text being typed lives in the pane's state (rebuilt each frame it would lose keystrokes);
     // it's saved when the field loses focus and follows the report otherwise.
+    let where_from = Some((app.session.opened, r.instance_id(), r.layer.clone(), r.where_clause.clone()));
+    let title_from = (app.session.opened, r.instance_id(), r.title.clone());
     if app.reports.editing != Some(i) {
         app.reports.editing = Some(i);
         app.reports.title = r.title.clone();
         app.reports.where_clause = r.where_clause.clone();
+        app.reports.where_from = where_from.clone();
+        app.reports.title_from = title_from.clone();
     }
     ui.horizontal(|ui| {
         let input_label = ui.label(tl!("Title"));
@@ -125,8 +134,9 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let title = app.reports.title.clone();
                 run(app, "report.update", json!({"report": i, "title": title}));
             }
-        } else if !resp.has_focus() {
+        } else if !resp.has_focus() && app.reports.title_from != title_from {
             app.reports.title = r.title.clone();
+            app.reports.title_from = title_from;
         }
     });
     ui.horizontal(|ui| {
@@ -141,10 +151,14 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if resp.lost_focus() {
             if app.reports.where_clause != r.where_clause {
                 let w = app.reports.where_clause.clone();
-                run(app, "report.update", json!({"report": i, "where": w}));
+                if run(app, "report.update", json!({"report": i, "where": w})).is_some() {
+                    // Shown as kept, though that may be the clause it had.
+                    app.reports.where_from = None;
+                }
             }
-        } else if !resp.has_focus() {
+        } else if !resp.has_focus() && app.reports.where_from != where_from {
             app.reports.where_clause = r.where_clause.clone();
+            app.reports.where_from = where_from;
         }
     });
     let mut sel = r.selected_only;
@@ -656,6 +670,131 @@ mod tests {
         h.get_by_role_and_label(Role::TextInput, "Title").click();
         h.run();
         assert_eq!(h.state().session.project.reports[0].where_clause, "pop_max > 1000000");
+    }
+
+    /// A Where the report refuses stays in the box to be corrected (#6183); the box follows the
+    /// report again once its clause changes some other way, or another report has its place.
+    #[test]
+    fn a_refused_where_clause_stays_in_the_box() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("report.new", json!({"layer": "Cities"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(520.0, 900.0)).allow_missing_glyphs().build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let t = Tokens::get(ui.ctx());
+                report(app, ui, &t);
+            },
+            app,
+        );
+        h.run();
+        let typed = "pop_es > 1000000";
+        h.get_by_role_and_label(Role::TextInput, "Where").click();
+        h.run();
+        h.event(egui::Event::Text(typed.into()));
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Title").click();
+        h.run();
+        h.run();
+        assert!(h.state().reports.message.as_ref().is_some_and(|(_, error)| *error), "refused, and said");
+        assert_eq!(h.state().session.project.reports[0].where_clause, "");
+        assert_eq!(h.state().reports.where_clause, typed);
+        h.state_mut().run("report.update", json!({"report": 0, "where": "pop_max > 5"})).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "pop_max > 5");
+        // The box holds a refused clause again; then another project is opened, whose report reads the same.
+        h.state_mut().reports.where_clause = typed.into();
+        h.state_mut().session.opened += 1;
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "pop_max > 5");
+        // Another report takes its place, under the same name.
+        h.state_mut().run("report.update", json!({"report": 0, "where": ""})).unwrap();
+        h.run();
+        h.state_mut().reports.where_clause = typed.into();
+        h.state_mut().run("report.remove", json!({"report": 0})).unwrap();
+        h.state_mut().run("report.new", json!({"layer": "Cities"})).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "");
+    }
+
+    #[test]
+    fn a_refused_title_stays_in_the_box() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("report.new", json!({"layer": "Cities"})).unwrap();
+        let saved = app.session.project.reports[0].title.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(520.0, 900.0)).allow_missing_glyphs().build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let t = Tokens::get(ui.ctx());
+                report(app, ui, &t);
+            },
+            app,
+        );
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Title").click();
+        h.run();
+        h.event(egui::Event::Text("x".repeat(501)));
+        h.run();
+        let typed = h.state().reports.title.clone();
+        h.get_by_role_and_label(Role::TextInput, "Where").click();
+        h.run();
+        h.run();
+        assert!(h.state().reports.message.as_ref().is_some_and(|(_, error)| *error), "refused, and said");
+        assert_eq!(h.state().session.project.reports[0].title, saved);
+        assert_eq!(h.state().reports.title, typed);
+        h.state_mut().run("report.update", json!({"report": 0, "title": "Big cities"})).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.title, "Big cities");
+    }
+
+    /// An accepted clause is shown as the report keeps it, even when that is the clause it had; the
+    /// box follows Undo and Redo; and a clause refused on one layer isn't shown for another.
+    #[test]
+    fn the_where_box_follows_what_the_report_keeps() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("report.new", json!({"layer": "Cities"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(520.0, 900.0)).allow_missing_glyphs().build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let t = Tokens::get(ui.ctx());
+                report(app, ui, &t);
+            },
+            app,
+        );
+        h.run();
+        // Each typed in place of what the box holds, and left: what the box then shows.
+        for (typed, shown) in [
+            ("pop_max > 5", "pop_max > 5"),
+            ("pop_es > 5", "pop_es > 5"),
+            (" pop_max > 5 ", "pop_max > 5"),
+            (" ", ""),
+            ("pop_max > 6", "pop_max > 6"),
+        ] {
+            h.get_by_role_and_label(Role::TextInput, "Where").click();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run();
+            h.event(egui::Event::Text(typed.into()));
+            h.run();
+            h.get_by_role_and_label(Role::TextInput, "Title").click();
+            h.run();
+            h.run();
+            assert_eq!(h.state().reports.where_clause, shown, "{typed:?}");
+        }
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "", "undone");
+        h.state_mut().run("edit.redo", Value::Null).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "pop_max > 6", "redone");
+        h.state_mut().run("report.update", json!({"report": 0, "where": ""})).unwrap();
+        h.run();
+        h.state_mut().reports.where_clause = "pop_es > 5".into();
+        h.state_mut().run("report.update", json!({"report": 0, "layer": "Countries"})).unwrap();
+        h.run();
+        assert_eq!(h.state().reports.where_clause, "", "another layer");
     }
 
     /// The pane alone, on a report of Cities, its preview drawn off the frame; the first drawing
