@@ -10,6 +10,7 @@
 //! draws them, but for what that ignores too (`line-gap-width`, `line-offset`,
 //! `fill-translate`).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustgis_geom::Extent;
@@ -18,7 +19,7 @@ use crate::cache::Payload;
 use crate::draw::{Drawn, Frame, Label, Pass, draw_layers_outcome, tiles_in};
 use crate::mvt::{GeomKind, Tile};
 use crate::source::{Resolve, Resolved, Spec, resolve};
-use crate::sprite::{Load, Sprite};
+use crate::sprite::{Image, Load, Sprite};
 use crate::style::{FeatureCtx, LayerKind, LineCap, LineJoin, PATTERNS, Rgba, Source, StyleLayer};
 use crate::template;
 
@@ -221,14 +222,21 @@ pub type Pair<T> = [T; 2];
 /// How a shape is painted. Colours are straight RGBA, 0..1, their opacity applied.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
-    /// Polygons filled (even-odd) with `color`. A fill with the sprite's image `pattern` (to
-    /// be repeated at its own size in points) has its image's average colour for `color`.
-    Fill { color: Pair<[f32; 4]>, pattern: Option<String> },
+    /// Polygons filled (even-odd) with `color`. One filled with an image of the sprite has the
+    /// image's average colour for `color`, for where the image itself can't be drawn.
+    Fill { color: Pair<[f32; 4]>, pattern: Option<Pattern> },
     /// Lines, or a polygon's rings: `width` points wide, `dashes` (if any) in widths.
     Line { color: Pair<[f32; 4]>, width: Pair<f32>, cap: LineCap, join: LineJoin, dashes: Option<Vec<f32>>, rings: bool },
     /// Points as discs `radius` points across, outlined by a ring `stroke.1` points wide
     /// centred on their edge.
     Circle { color: Pair<[f32; 4]>, radius: Pair<f32>, stroke: Option<(Pair<[f32; 4]>, Pair<f32>)> },
+}
+
+/// An image of the sprite (in [`TileShapes::patterns`]) a fill repeats at its own size in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub name: String,
+    pub opacity: Pair<f32>,
 }
 
 fn rgba(c: Rgba, opacity: f32) -> [f32; 4] {
@@ -254,7 +262,15 @@ pub struct TileShapes {
     /// The ids of the style's sprites its pattern fills were made from, if it has any: other
     /// sprites read (one that failed read after all, say) change them.
     pub sheets: Option<Vec<String>>,
+    /// The images its pattern fills repeat, by name: at most [`MAX_PATTERNS`], and
+    /// [`MAX_PATTERN_PIXELS`] together. Those past have their average colour only.
+    pub patterns: BTreeMap<String, Image>,
 }
+
+/// The most images a tile's fills repeat, and how many pixels they have together: a sprite can name
+/// thousands, each cut from it apart.
+pub const MAX_PATTERNS: usize = 64;
+pub const MAX_PATTERN_PIXELS: usize = 2048 * 2048;
 
 /// The average colour of a sprite's image (straight RGBA, 0..1).
 fn average(img: &tiny_skia::Pixmap) -> Option<[f32; 4]> {
@@ -287,8 +303,9 @@ pub fn shapes(style: &Resolved, source: &str, tile: &Tile, level: u8) -> TileSha
 fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dyn Fn() -> Load) -> TileShapes {
     // The sprite, loaded the first time a pattern needs it.
     let mut sheet: Option<Option<Arc<Sprite>>> = None;
-    // Each pattern's average colour, found once (a pass over its pixels).
-    let mut averages: std::collections::HashMap<String, Option<[f32; 4]>> = std::collections::HashMap::new();
+    // Each pattern's average colour, found once (a pass over its pixels), and the images kept.
+    let mut averages: BTreeMap<String, Option<[f32; 4]>> = BTreeMap::new();
+    let (mut patterns, mut pixels): (BTreeMap<String, Image>, usize) = (BTreeMap::new(), 0);
     let mut waiting = false;
     let (lo, hi) = (f32::from(level), f32::from(level) + 1.0);
     // The level's last zoom (the next level excluded): a step at the next level isn't blended
@@ -367,25 +384,28 @@ fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dy
                                 else {
                                     break 'p out;
                                 };
-                                let found = match averages.get(&name) {
-                                    Some(a) => *a,
+                                // Until the sprite is here, what it has isn't known.
+                                let Some(sprite) = sprite else { break 'p out };
+                                let avg = match averages.get(&name) {
+                                    Some(avg) => *avg,
                                     None => {
-                                        let a = sprite.as_ref().and_then(|s| s.image(&name, None)).and_then(|img| average(&img.pixmap));
-                                        // Only once the sprite is here: until then it isn't known.
-                                        if sprite.is_some() {
-                                            averages.insert(name.clone(), a);
+                                        let image = sprite.image(&name, None);
+                                        let avg = image.as_ref().and_then(|image| average(&image.pixmap));
+                                        averages.insert(name.clone(), avg);
+                                        if let Some(image) = image.filter(|_| avg.is_some()) {
+                                            let more = image.pixmap.pixels().len();
+                                            if patterns.len() < MAX_PATTERNS && pixels.saturating_add(more) <= MAX_PATTERN_PIXELS {
+                                                pixels += more;
+                                                patterns.insert(name.clone(), image);
+                                            }
                                         }
-                                        a
+                                        avg
                                     }
                                 };
-                                let Some(avg) = found else {
-                                    break 'p out;
-                                };
-                                color = [
-                                    [avg[0], avg[1], avg[2], avg[3] * oa.clamp(0.0, 1.0)],
-                                    [avg[0], avg[1], avg[2], avg[3] * ob.clamp(0.0, 1.0)],
-                                ];
-                                Some(name)
+                                let Some(avg) = avg else { break 'p out };
+                                let opacity = [oa.clamp(0.0, 1.0), ob.clamp(0.0, 1.0)];
+                                color = opacity.map(|o| [avg[0], avg[1], avg[2], avg[3] * o]);
+                                Some(Pattern { name, opacity })
                             }
                             None => None,
                         };
@@ -452,7 +472,7 @@ fn shapes_with(style: &Resolved, source: &str, tile: &Tile, level: u8, load: &dy
     }
     // (None could be read, or none yet: none.)
     let sheets = sheet.map(|s| s.map_or_else(Vec::new, |s| s.sheet_ids()));
-    TileShapes { runs, waiting, sheets }
+    TileShapes { runs, waiting, sheets, patterns }
 }
 
 #[cfg(test)]
@@ -644,6 +664,39 @@ mod tests {
         let (v, dir) = pattern("no-pattern-name", r#"["get", "no-such-field"]"#);
         let s = shaped(&v, &|| Load::Pending);
         assert!(!s.waiting && s.sheets.is_none() && s.runs.iter().all(|r| r.layer != 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tile naming many large images keeps no more of them than a sheet holds; the rest are filled
+    /// in their average colour, not left out.
+    #[test]
+    fn a_tile_keeps_a_bounded_set_of_images() {
+        let _turn = crate::cache::turn();
+        let style = r#"[{"id": "p", "type": "fill", "source": "x", "source-layer": "l", "paint": {"fill-pattern": ["get", "n"]}}]"#;
+        let (spec, dir) = archive("many-images", style);
+        let style = ready(&spec);
+        let square = |n: usize| Feature {
+            id: None,
+            kind: GeomKind::Polygon,
+            geometry: vec![vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0]]],
+            props: vec![("n".into(), Value::String(format!("i{n}")))],
+        };
+        let tile = Tile { layers: vec![Layer { name: "l".into(), extent: 4096, features: Vec::new() }] };
+        let kept = |names: usize, side: u32| {
+            let mut tile = tile.clone();
+            tile.layers[0].features = (0..names).map(square).collect();
+            // Every name the same part of the sprite.
+            let index: serde_json::Map<_, _> =
+                (0..names).map(|n| (format!("i{n}"), serde_json::json!({"x": 0, "y": 0, "width": side, "height": side}))).collect();
+            let mut sheet = tiny_skia::Pixmap::new(side, side).unwrap();
+            sheet.fill(tiny_skia::Color::WHITE);
+            let sprite = Arc::new(Sprite::new(&index.into(), sheet));
+            let source = style.style.layers[0].source.as_deref().unwrap();
+            let s = shapes_with(&style, source, &tile, 2, &|| Load::Ready(sprite.clone()));
+            assert_eq!(s.runs.iter().map(|r| r.shapes.len()).sum::<usize>(), names);
+            s.patterns.len()
+        };
+        assert_eq!((kept(100, 8), kept(6, 1024)), (MAX_PATTERNS, 4));
         let _ = std::fs::remove_dir_all(dir);
     }
 

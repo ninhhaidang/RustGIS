@@ -60,7 +60,7 @@ use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, wgpu};
 
 use rustgis_engine::render::gpu_scene::{self, CmdClip, DrawCmd, GpuScene, MeshTile, SceneTilt, TileMeshVertex, TileQuad};
 use rustgis_engine::render::rustgis_tiles::cache::Payload;
-use rustgis_engine::render::tile_mesh::TileMesh;
+use rustgis_engine::render::tile_mesh::{MAX_PATTERNS, PatternSheet, TileMesh};
 
 /// Vertices per marker shape slot in the template bank (the circle's 24 fan triangles fill it
 /// exactly; smaller shapes pad with centre points — zero-area triangles are discarded).
@@ -161,22 +161,54 @@ impl CmdUniforms {
 }
 
 /// A vector tile mesh's uniforms (WGSL `TileMeshUniforms`): the command's, how far the camera's
-/// zoom is past the mesh's level and the pixels per point, and the tile's square.
+/// zoom is past the mesh's level and the pixels per point, the tile's square, and the images its
+/// fills repeat.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct TileMeshUniforms {
     cmd: CmdUniforms,
     zoom: [f32; 4],
     square: [f32; 4],
+    patterns: [PatternUniform; MAX_PATTERNS],
+}
+
+/// An image a tile's fills repeat (WGSL `PatternUniform`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PatternUniform {
+    rect: [f32; 4],
+    phase: [f32; 4],
 }
 
 impl TileMeshUniforms {
-    fn new(cam: &Camera, logical_size: [f64; 2], ppp: f32, tile: &MeshTile, tilt: Option<&SceneTilt>) -> Self {
+    /// For `cam`, of a scene drawn for the resolution `made_at`.
+    fn new(cam: &Camera, made_at: f64, logical_size: [f64; 2], ppp: f32, tile: &MeshTile, tilt: Option<&SceneTilt>) -> Self {
         TileMeshUniforms {
             cmd: CmdUniforms::new(cam, logical_size, ppp, tile.origin, tilt, CmdClip::ALL),
             zoom: [(camera_zoom(cam) - f32::from(tile.level)).clamp(0.0, 1.0), ppp, 0.0, 0.0],
             square: tile.clip,
+            patterns: Self::patterns(cam.res, made_at, ppp, tile),
         }
+    }
+
+    /// Each image repeats from the map's origin, as the CPU path has it, so it lines up across tiles
+    /// and stays put as the map moves. Where the tile's corner falls in it is worked out here: the
+    /// corner is up to billions of pixels from there, past what a shader's numbers tell apart.
+    ///
+    /// At their own size at `made_at`, the scene's resolution, and stretched with the ground as the
+    /// camera zooms from it to `res`: kept at their own size, those far from the origin would jump
+    /// about on every frame of a zoom. The next scene draws them at their own size again.
+    fn patterns(res: f64, made_at: f64, ppp: f32, tile: &MeshTile) -> [PatternUniform; MAX_PATTERNS] {
+        let stretch = if made_at > 0.0 && (res / made_at).is_finite() { (res / made_at) as f32 } else { 1.0 };
+        let mut out = [<PatternUniform as bytemuck::Zeroable>::zeroed(); MAX_PATTERNS];
+        for (to, image) in out.iter_mut().zip(tile.mesh.patterns.iter().flat_map(|s| &s.images)) {
+            let [x, y, w, h] = image.rect.map(|v| v as f32);
+            let ratio = f64::from(image.ratio);
+            let from = |map: f64, side: f32| (map / made_at * ratio).rem_euclid(f64::from(side)) as f32;
+            to.rect = [x, y, w, h];
+            to.phase = [from(tile.origin[0], w), from(-tile.origin[1], h), image.ratio / ppp.max(f32::MIN_POSITIVE) * stretch, 0.0];
+        }
+        out
     }
 }
 
@@ -326,7 +358,19 @@ impl GpuMapRenderer {
         });
         let tile_mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mapgpu_tile_mesh"),
-            entries: &[uniform_buf(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, std::mem::size_of::<TileMeshUniforms>() as u64)],
+            entries: &[
+                uniform_buf(wgpu::ShaderStages::VERTEX_FRAGMENT, 0, std::mem::size_of::<TileMeshUniforms>() as u64),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
         let backdrop_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mapgpu_backdrop"),
@@ -744,6 +788,31 @@ fn owned_texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor<'_>) -> O
     Owned::new(device.create_texture(desc))
 }
 
+/// A texture of `size` pixels holding `data` (premultiplied RGBA).
+fn picture_texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, size: [u32; 2], data: &[u8]) -> Owned<wgpu::Texture> {
+    let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+    let texture = owned_texture(
+        device,
+        &wgpu::TextureDescriptor {
+            label: Some(label),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+    );
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        data,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: Some(size[1]) },
+        extent,
+    );
+    texture
+}
+
 /// How many bytes of tile textures are kept besides the latest scene's (a few hundred 256-pixel
 /// tiles, or a quarter as many 512-pixel ones).
 const KEPT_TILE_BYTES: u64 = 64 << 20;
@@ -796,26 +865,7 @@ impl TileTextures {
         if !(1..=max).contains(&w) || !(1..=max).contains(&h) || pm.data().len() as u64 != u64::from(w) * u64::from(h) * 4 {
             return None;
         }
-        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-        let texture = owned_texture(
-            device,
-            &wgpu::TextureDescriptor {
-                label: Some("mapgpu_tile"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-        );
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            pm.data(),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-            size,
-        );
+        let texture = picture_texture(device, queue, "mapgpu_tile", [w, h], pm.data());
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_with = |sampler: &wgpu::Sampler| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -870,6 +920,10 @@ const KEPT_MESH_BYTES: u64 = if cfg!(target_arch = "wasm32") { 64 << 20 } else {
 #[derive(Default)]
 struct TileMeshBuffers {
     by_mesh: std::collections::HashMap<usize, MeshBuffers>,
+    /// The sheets of images their fills repeat, each held weakly by its address (its meshes keep
+    /// it alive), and the clear pixel bound for a mesh without one.
+    sheets: std::collections::HashMap<usize, (std::sync::Weak<PatternSheet>, Arc<Owned<wgpu::Texture>>)>,
+    no_sheet: Option<Arc<Owned<wgpu::Texture>>>,
     scene: u64,
 }
 
@@ -914,9 +968,28 @@ impl TileMeshBuffers {
         (vertices, indices)
     }
 
+    /// The texture of the images a mesh's fills repeat, uploaded the first time it is drawn.
+    fn sheet(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, sheet: Option<&Arc<PatternSheet>>) -> Arc<Owned<wgpu::Texture>> {
+        let Some(sheet) = sheet else {
+            let clear = || Arc::new(picture_texture(device, queue, "mapgpu_no_patterns", [1, 1], &[0; 4]));
+            return self.no_sheet.get_or_insert_with(clear).clone();
+        };
+        let key = Arc::as_ptr(sheet) as usize;
+        if let Some((kept, texture)) = self.sheets.get(&key)
+            && kept.upgrade().is_some_and(|s| Arc::ptr_eq(&s, sheet))
+        {
+            return texture.clone();
+        }
+        let pm = &sheet.picture;
+        let texture = Arc::new(picture_texture(device, queue, "mapgpu_patterns", [pm.width(), pm.height()], pm.data()));
+        self.sheets.insert(key, (Arc::downgrade(sheet), texture.clone()));
+        texture
+    }
+
     /// Ends a scene: drops the buffers of meshes gone, and past [`KEPT_MESH_BYTES`] those unused
     /// longest, but never one the scene just drew.
     fn end_scene(&mut self) {
+        self.sheets.retain(|_, (sheet, _)| sheet.strong_count() > 0);
         self.by_mesh.retain(|_, b| b.mesh.strong_count() > 0);
         let mut old: Vec<(u64, u64, usize)> =
             self.by_mesh.iter().filter(|(_, b)| b.used != self.scene).map(|(k, b)| (b.used, b.bytes, *k)).collect();
@@ -1062,6 +1135,10 @@ pub(crate) struct MeshTileDraw {
     vertices: Arc<Owned<wgpu::Buffer>>,
     indices: Arc<Owned<wgpu::Buffer>>,
     uniforms: Owned<wgpu::Buffer>,
+    /// The resolution of the scene it was drawn for, at which images repeat at their own size.
+    made_at: f64,
+    /// The images its fills repeat, kept while `bind` names them.
+    _patterns: Arc<Owned<wgpu::Texture>>,
     bind: wgpu::BindGroup,
 }
 
@@ -1715,6 +1792,7 @@ fn cmd_fits(limits: &wgpu::Limits, cmd: &DrawCmd) -> bool {
             fits(std::mem::size_of_val(t.mesh.vertices.as_slice()))
                 && fits(std::mem::size_of_val(t.mesh.indices.as_slice()))
                 && u32::try_from(t.mesh.indices.len()).is_ok()
+                && t.mesh.patterns.as_ref().is_none_or(|s| s.picture.width().max(s.picture.height()) <= max_dim)
         }),
     }
 }
@@ -1953,7 +2031,7 @@ impl SceneBuffers {
                         .iter()
                         .map(|t| {
                             let (vertices, indices) = tile_meshes.buffers(device, &t.mesh);
-                            let u = TileMeshUniforms::new(&camera, size, ppp, t, tilt);
+                            let u = TileMeshUniforms::new(&camera, camera.res, size, ppp, t, tilt);
                             let uniforms = owned_buffer(
                                 device,
                                 &wgpu::util::BufferInitDescriptor {
@@ -1962,12 +2040,26 @@ impl SceneBuffers {
                                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                                 },
                             );
+                            let patterns = tile_meshes.sheet(device, queue, t.mesh.patterns.as_ref());
+                            let view = patterns.create_view(&wgpu::TextureViewDescriptor::default());
                             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                                 label: Some("mapgpu_tile_mesh_bind"),
                                 layout: &r.tile_mesh_layout,
-                                entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+                                entries: &[
+                                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                                ],
                             });
-                            MeshTileDraw { mesh: t.mesh.clone(), tile: t.clone(), vertices, indices, uniforms, bind }
+                            MeshTileDraw {
+                                mesh: t.mesh.clone(),
+                                tile: t.clone(),
+                                vertices,
+                                indices,
+                                uniforms,
+                                made_at: camera.res,
+                                _patterns: patterns,
+                                bind,
+                            }
                         })
                         .collect();
                     if !tile_draws.is_empty() {
@@ -2024,7 +2116,7 @@ impl SceneBuffers {
                 SceneDraw::TileMeshes { tiles, zoom } => {
                     zoom.store(camera_zoom(cam).to_bits(), std::sync::atomic::Ordering::Relaxed);
                     for t in tiles {
-                        let u = TileMeshUniforms::new(cam, self.size, self.ppp, &t.tile, self.tilt.as_ref());
+                        let u = TileMeshUniforms::new(cam, t.made_at, self.size, self.ppp, &t.tile, self.tilt.as_ref());
                         queue.write_buffer(&t.uniforms, 0, bytemuck::bytes_of(&u));
                     }
                     continue;
@@ -3341,6 +3433,146 @@ mod tests {
             assert_parity_within(&format!("vector tile meshes {res}"), build, &view, wgpu::Backends::all(), 40);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Fills that repeat an image of the style's sprite (#596): the GPU repeats it as the CPU does,
+    /// from the same place whatever the tile, between levels and near the most zoom, where a tile's
+    /// corner is millions of pixels from the map's origin.
+    #[test]
+    fn parity_vector_tile_patterns() {
+        use rustgis_engine::geom::lonlat_to_merc;
+        use rustgis_engine::map::{TileKind, TileLayer};
+        use rustgis_engine::render::rustgis_tiles::cache;
+        use rustgis_engine::render::rustgis_tiles::mvt::{Feature, GeomKind, Layer, Tile, Value, encode};
+        let _turn = crate::fetching::turn();
+        cache::set_fetcher(|url, done| {
+            let Some(path) = url.strip_prefix("https://patterns.test/") else { return done(Err("404".into())) };
+            let square = |x: f32, class: &str| Feature {
+                id: None,
+                kind: GeomKind::Polygon,
+                geometry: vec![vec![[x, -200.0], [x + 2300.0, -200.0], [x + 2300.0, 4296.0], [x, 4296.0], [x, -200.0]]],
+                props: vec![("class".into(), Value::String(class.into()))],
+            };
+            let answer = match path {
+                "style.json" | "coarse.json" => Ok(serde_json::json!({"version": 8, "sprite": "https://patterns.test/sprite",
+                    "sources": {"x": {"type": "vector", "tiles": ["https://patterns.test/{z}/{x}/{y}.pbf"],
+                        "maxzoom": if path == "style.json" { 18 } else { 6 }}},
+                    "layers": [
+                        {"id": "bg", "type": "background", "paint": {"background-color": "#f0eee8"}},
+                        {"id": "land", "type": "fill", "source": "x", "source-layer": "land",
+                            "paint": {"fill-pattern": ["get", "class"], "fill-opacity": 0.8}}]})
+                .to_string()
+                .into_bytes()),
+                "sprite.json" => Ok(serde_json::json!({
+                    "waves": {"x": 0, "y": 0, "width": 40, "height": 24, "pixelRatio": 1},
+                    "marsh": {"x": 40, "y": 0, "width": 30, "height": 30, "pixelRatio": 2}})
+                .to_string()
+                .into_bytes()),
+                // Soft waves that meet at the edges, unlike either way round: an image out of place or
+                // turned over shows, and the CPU path's squares, placed at whole pixels, don't.
+                "sprite.png" => {
+                    let wave = |at: u32, side: u32, turn: f32| (at as f32 / side as f32 * std::f32::consts::TAU + turn).cos();
+                    let picture = image::RgbaImage::from_fn(70, 30, |x, y| {
+                        let (u, w, h, blue) = if x < 40 { (x, 40, 24, 200) } else { (x - 40, 30, 30, 40) };
+                        let shade = |v: f32| (150.0 + 40.0 * v) as u8;
+                        image::Rgba([shade(wave(u, w, 0.7)), shade(wave(y, h, 2.1)), blue, shade(wave(y, h, 0.3))])
+                    });
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    picture.write_to(&mut png, image::ImageFormat::Png).map(|()| png.into_inner()).map_err(|e| e.to_string())
+                }
+                _ if path.ends_with(".pbf") => {
+                    let land =
+                        Layer { name: "land".into(), extent: 4096, features: vec![square(-200.0, "waves"), square(2100.0, "marsh")] };
+                    Ok(encode(&Tile { layers: vec![land] }))
+                }
+                _ => Err("404".into()),
+            };
+            done(answer);
+        });
+        let map = |style: &str| {
+            let mut m = Map::new("Map");
+            m.graticule = false;
+            m.tiles.push(TileLayer::new("Land", TileKind::Style, format!("https://patterns.test/{style}")));
+            m
+        };
+        let build = || map("style.json");
+        let half = rustgis_engine::render::rustgis_tiles::template::HALF_WORLD;
+        // At a level, with the view on its pixels: elsewhere the CPU path's squares are rounded to
+        // whole ones, and its images' place with them.
+        for (zoom, style) in [(2.0f64, "style.json"), (17.0, "style.json"), (17.0, "coarse.json")] {
+            let res = half / 256.0 / zoom.exp2();
+            let at = lonlat_to_merc(Coord::new(151.2, -33.86));
+            let center = Coord::new((at.x / res).round() * res, (at.y / res).round() * res);
+            let camera = Camera { center, res, bearing: 0.0, pitch: 0.0 };
+            let view = View { width: 500.0, height: 360.0, pixels_per_point: 1.0, camera, sky: false };
+            let mut m = map(style);
+            for _ in 0..500 {
+                if render::render(&mut m, &view).is_some_and(|r| !r.tiles_pending) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: tiles, a style and its sprite on their way
+            }
+            let Some(RenderOutput::Gpu(scene)) = render::render_backend(&mut m, &view, Backend::Gpu) else { panic!("gpu scene") };
+            let sheets: Vec<_> = scene
+                .cmds
+                .iter()
+                .filter_map(|c| if let DrawCmd::TileMeshes { tiles } = c { Some(tiles) } else { None })
+                .flatten()
+                .map(|t| t.mesh.patterns.clone())
+                .collect();
+            // Eleven levels past its tiles, too far to place the images' pixels: average colours.
+            if style == "coarse.json" {
+                assert!(!sheets.is_empty() && sheets.iter().all(Option::is_none));
+                continue;
+            }
+            let sheets: Vec<_> = sheets.into_iter().map(|s| s.expect("its images")).collect();
+            assert!(sheets.len() > 1 && sheets.iter().all(|s| Arc::ptr_eq(s, &sheets[0]) && s.images.len() == 2), "one sheet at {zoom}");
+            assert_parity_within(&format!("vector tile patterns {zoom}"), build, &view, wgpu::Backends::all(), 0);
+        }
+    }
+
+    /// Where a repeated image falls on the ground is the same from either of two tiles that meet,
+    /// however far from the map's origin, and stays put while the camera zooms from the scene's
+    /// resolution.
+    #[test]
+    fn a_repeated_image_meets_across_tiles_and_keeps_its_place_in_a_zoom() {
+        use rustgis_engine::render::rustgis_tiles::{mvt, shapes, sprite, template};
+        let image = sprite::Image { pixmap: Arc::new(render::Pixmap::new(37, 23).expect("a picture")), ratio: 1.5 };
+        let land = mvt::Feature {
+            id: None,
+            kind: mvt::GeomKind::Polygon,
+            geometry: vec![vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0]]],
+            props: Vec::new(),
+        };
+        let tile = mvt::Tile { layers: vec![mvt::Layer { name: "l".into(), extent: 4096, features: vec![land] }] };
+        let pattern = Some(shapes::Pattern { name: "a".into(), opacity: [1.0; 2] });
+        let shape = shapes::Shape { feature: Some((0, 0)), paint: shapes::Paint::Fill { color: [[0.0; 4]; 2], pattern } };
+        let run = shapes::Run { layer: 0, min_zoom: 0.0, max_zoom: 24.0, extent: 4096, shapes: vec![shape] };
+        let images = std::collections::BTreeMap::from([("a".to_string(), image)]);
+        let mesh = Arc::new(rustgis_engine::render::tile_mesh::tessellate(&tile, &[run], 19, &images));
+        let span = template::TileId::span(19);
+        let at =
+            |i: f64| MeshTile { mesh: mesh.clone(), origin: [template::HALF_WORLD - i * span, -9.0 * span], clip: [0.0; 4], level: 19 };
+        let made_at = 0.21;
+        // The image's pixel at `x`, `y` map units east and south of a tile's corner, as the shader has it.
+        let texel = |tile: &MeshTile, res: f64, (x, y): (f64, f64)| {
+            let p = TileMeshUniforms::patterns(res, made_at, 2.0, tile)[0];
+            let along = |i: usize, map: f64| f64::from(p.phase[i]) + map / (res / 2.0) * f64::from(p.phase[2]);
+            [along(0, x).rem_euclid(37.0), along(1, y).rem_euclid(23.0)]
+        };
+        let apart = |a: [f64; 2], b: [f64; 2]| {
+            let round = |d: f64, side: f64| d.rem_euclid(side).min((-d).rem_euclid(side));
+            round(a[0] - b[0], 37.0).max(round(a[1] - b[1], 23.0))
+        };
+        let (west, east) = (at(4.0), at(3.0));
+        let here = texel(&west, made_at, (span + 5.0, 7.0));
+        assert!(apart(here, texel(&east, made_at, (5.0, 7.0))) < 0.01, "{here:?}");
+        for res in [0.11, 0.2, 0.4] {
+            assert!(apart(here, texel(&west, res, (span + 5.0, 7.0))) < 0.01, "at {res}");
+        }
+        // Its own size in points at the scene's resolution.
+        let next = texel(&west, made_at, (span + 5.0 + made_at, 7.0));
+        assert!((apart(here, next) - 1.5).abs() < 0.01, "{here:?} {next:?}");
     }
 
     /// A map of raster tiles (#568): the GPU places each tile as its own texture, and draws

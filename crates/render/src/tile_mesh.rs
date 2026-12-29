@@ -7,7 +7,7 @@
 //! same way. A mesh holds a run of indices per style layer (merged with the next when it shows at
 //! the same zooms), for the renderer to leave out the layers hidden at its zoom.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use lyon::path::Path;
@@ -19,6 +19,7 @@ use rustgis_tiles::cache::Payload;
 use rustgis_tiles::mvt::Tile;
 use rustgis_tiles::shapes::{DataTile, Paint, Run, shapes};
 use rustgis_tiles::source::Resolved;
+use rustgis_tiles::sprite::Image;
 use rustgis_tiles::style;
 use rustgis_tiles::template::TileId;
 
@@ -51,6 +52,135 @@ pub struct TileMesh {
     pub waiting: bool,
     /// The ids of the style's sprites its pattern fills were made from, if it has any.
     pub sheets: Option<Vec<String>>,
+    /// The images its pattern fills repeat, when it has any: such a fill's vertices give the
+    /// image's place in [`PatternSheet::images`] (see [`TileMeshVertex::along`]) and their opacity
+    /// for colour.
+    pub patterns: Option<Arc<PatternSheet>>,
+}
+
+/// The images a mesh's pattern fills repeat, side by side in one picture.
+#[derive(Debug)]
+pub struct PatternSheet {
+    pub picture: tiny_skia::Pixmap,
+    pub images: Vec<PatternImage>,
+    /// What it was made of, by name.
+    from: BTreeMap<String, Image>,
+    /// Each name's place in `images`.
+    places: HashMap<String, usize>,
+}
+
+/// One image of a [`PatternSheet`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternImage {
+    /// Its left, top, width and height in the sheet, pixels.
+    pub rect: [u32; 4],
+    /// Its pixels to a point.
+    pub ratio: f32,
+}
+
+/// The most images a mesh repeats: a renderer gives each tile's as many places.
+pub use rustgis_tiles::shapes::MAX_PATTERNS;
+
+/// The side of their sheet, pixels (which every device holds). A fill whose image doesn't fit is
+/// drawn in the image's average colour.
+const MAX_PATTERN_SHEET: u32 = 2048;
+
+/// The most memory all sheets take at once, with the images they were made from (a usual style's is
+/// a few KB). The tiles of a view aren't dropped for [`BUDGET`], so a style naming other large images
+/// for every tile is held here: the fills of tiles past it are drawn in the average colours.
+const MAX_PATTERN_BYTES: usize = if cfg!(target_arch = "wasm32") { 32 << 20 } else { 128 << 20 };
+
+/// How many levels past its own a tile's fills repeat images at. Further, a pixel of a tile grown to
+/// millions of them can't be told from the next in the numbers a shader has, and an image would
+/// show in blocks: its average colour is drawn.
+const MAX_PATTERN_OVERZOOM: u8 = 10;
+
+impl PatternSheet {
+    /// The sheet of `images`, shared by the meshes with the same ones; `None` with none, or no
+    /// room for it ([`MAX_PATTERN_BYTES`]).
+    fn of(images: &BTreeMap<String, Image>) -> Option<Arc<PatternSheet>> {
+        if images.is_empty() {
+            return None;
+        }
+        static MADE: Mutex<Vec<Weak<PatternSheet>>> = Mutex::new(Vec::new());
+        PatternSheet::among(&mut MADE.lock().unwrap_or_else(|e| e.into_inner()), images, MAX_PATTERN_BYTES)
+    }
+
+    /// The sheet of `images` in `made`, or a new one put there while they all stay within `most`
+    /// bytes.
+    fn among(made: &mut Vec<Weak<PatternSheet>>, images: &BTreeMap<String, Image>, most: usize) -> Option<Arc<PatternSheet>> {
+        let same = |a: &Image, b: &Image| a.ratio == b.ratio && (Arc::ptr_eq(&a.pixmap, &b.pixmap) || a.pixmap == b.pixmap);
+        made.retain(|s| s.strong_count() > 0);
+        let kept = made.iter().filter_map(Weak::upgrade).find(|s| {
+            s.from.len() == images.len()
+                && s.from.iter().zip(images).all(|((name, image), (other, theirs))| name == other && same(image, theirs))
+        });
+        if kept.is_some() {
+            return kept;
+        }
+        let held: usize = made.iter().filter_map(Weak::upgrade).map(|s| s.bytes()).sum();
+        let sheet = Arc::new(PatternSheet::made(images)?);
+        if held.saturating_add(sheet.bytes()) > most {
+            return None;
+        }
+        made.push(Arc::downgrade(&sheet));
+        Some(sheet)
+    }
+
+    fn made(images: &BTreeMap<String, Image>) -> Option<PatternSheet> {
+        let from = images.clone();
+        let images: Vec<(&String, &Image)> =
+            images.iter().filter(|(_, i)| i.ratio.is_finite() && i.ratio > 0.0).take(MAX_PATTERNS).collect();
+        // In rows, each as high as its highest image, in a sheet of `widest`.
+        let in_rows = |widest: u32| {
+            let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
+            let mut placed = Vec::new();
+            for &(name, image) in &images {
+                let (w, h) = (image.pixmap.width(), image.pixmap.height());
+                if w > widest {
+                    continue;
+                }
+                if x + w > widest {
+                    (x, y, row) = (0, y + row, 0);
+                }
+                if y + h > MAX_PATTERN_SHEET {
+                    continue;
+                }
+                placed.push((name, image, [x, y, w, h]));
+                (x, row) = (x + w, row.max(h));
+            }
+            placed
+        };
+        // The narrowest that holds them all, or the widest there is.
+        let (mut widest, mut placed) = (256, in_rows(256));
+        while placed.len() < images.len() && widest < MAX_PATTERN_SHEET {
+            widest *= 2;
+            placed = in_rows(widest);
+        }
+        let height = placed.iter().map(|(_, _, r)| r[1] + r[3]).max()?;
+        let mut picture = tiny_skia::Pixmap::new(widest, height)?;
+        let across = widest as usize * 4;
+        for (_, image, [x, y, w, _]) in &placed {
+            let wide = *w as usize * 4;
+            let rows = picture.data_mut().chunks_exact_mut(across).skip(*y as usize);
+            for (to, from) in rows.zip(image.pixmap.data().chunks_exact(wide)) {
+                if let Some(to) = to.get_mut(*x as usize * 4..*x as usize * 4 + wide) {
+                    to.copy_from_slice(from);
+                }
+            }
+        }
+        Some(PatternSheet {
+            picture,
+            places: placed.iter().enumerate().map(|(i, (name, ..))| ((*name).clone(), i)).collect(),
+            images: placed.iter().map(|(_, image, rect)| PatternImage { rect: *rect, ratio: image.ratio }).collect(),
+            from,
+        })
+    }
+
+    /// Its size with the images it was made from, bytes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.picture.data().len() + self.from.values().map(|i| i.pixmap.data().len()).sum::<usize>()
+    }
 }
 
 /// The indices of one or more style layers showing at the same zooms.
@@ -64,7 +194,7 @@ pub struct MeshRun {
 }
 
 impl TileMesh {
-    /// Its size, bytes.
+    /// Its size, bytes, but for the sheet it shares with other meshes ([`PatternSheet::bytes`]).
     pub fn bytes(&self) -> usize {
         std::mem::size_of_val(self.vertices.as_slice()) + std::mem::size_of_val(self.indices.as_slice())
     }
@@ -101,8 +231,10 @@ pub fn dash_pattern(d: Option<&[f32]>) -> Option<[f32; 4]> {
 }
 
 /// Tessellates `runs` of `tile` (a tile at zoom `z`) into one mesh, in map units from the
-/// tile's north-west corner. Shapes lyon refuses are left out.
-pub fn tessellate(tile: &Tile, runs: &[Run], z: u8) -> TileMesh {
+/// tile's north-west corner, its pattern fills repeating `patterns`. Shapes lyon refuses are left
+/// out.
+pub fn tessellate(tile: &Tile, runs: &[Run], z: u8, patterns: &BTreeMap<String, Image>) -> TileMesh {
+    let sheet = PatternSheet::of(patterns);
     let span = TileId::span(z) as f32;
     let mut out: VertexBuffers<TileMeshVertex, u32> = VertexBuffers::new();
     let mut mesh_runs: Vec<MeshRun> = Vec::new();
@@ -123,11 +255,17 @@ pub fn tessellate(tile: &Tile, runs: &[Run], z: u8) -> TileMesh {
             let geometry: Option<&[Vec<[f32; 2]>]> =
                 shape.feature.and_then(|(l, f)| tile.layers.get(l).and_then(|l| l.features.get(f))).map(|f| f.geometry.as_slice());
             match &shape.paint {
-                Paint::Fill { color, .. } => {
+                Paint::Fill { color, pattern } => {
+                    // Filled with an image: which one, and the opacity it is drawn at.
+                    let image = pattern.as_ref().and_then(|p| Some((*sheet.as_ref()?.places.get(&p.name)?, p.opacity)));
+                    let (color, along) = match image {
+                        Some((i, opacity)) => (opacity.map(|o| [1.0, 1.0, 1.0, o]), -(i as f32 + 1.0)),
+                        None => (*color, 0.0),
+                    };
                     let (c0, c1) = (premul(color[0]), premul(color[1]));
                     let vertex = |v: FillVertex| {
                         let p = v.position();
-                        TileMeshVertex { position: map(p.x, p.y), color: c0, color_next: c1, ..TileMeshVertex::default() }
+                        TileMeshVertex { position: map(p.x, p.y), color: c0, color_next: c1, along, ..TileMeshVertex::default() }
                     };
                     // One convex ring (most buildings): a fan, without lyon's sweep. Either winding
                     // fills alike: the pipeline culls no faces.
@@ -139,6 +277,7 @@ pub fn tessellate(tile: &Tile, runs: &[Run], z: u8) -> TileMesh {
                             position: map(p[0], p[1]),
                             color: c0,
                             color_next: c1,
+                            along,
                             ..TileMeshVertex::default()
                         }));
                         for i in 1..pts.len() as u32 - 1 {
@@ -255,7 +394,7 @@ pub fn tessellate(tile: &Tile, runs: &[Run], z: u8) -> TileMesh {
             _ => mesh_runs.push(MeshRun { first, count, min_zoom: run.min_zoom, max_zoom: run.max_zoom }),
         }
     }
-    TileMesh { vertices: out.vertices, indices: out.indices, runs: mesh_runs, waiting: false, sheets: None }
+    TileMesh { vertices: out.vertices, indices: out.indices, runs: mesh_runs, waiting: false, sheets: None, patterns: sheet }
 }
 
 /// The most points of a ring fanned rather than given to lyon: the walk round it stays cheap,
@@ -448,8 +587,11 @@ pub fn meshes(
     let make = |i: &usize| -> Option<Arc<TileMesh>> {
         let t = tiles.get(*i)?;
         let Payload::Vector(tile) = &*t.payload else { return None };
-        let s = shapes(style, source, tile, level);
-        Some(Arc::new(TileMesh { waiting: s.waiting, sheets: s.sheets, ..tessellate(tile, &s.runs, t.z) }))
+        let mut s = shapes(style, source, tile, level);
+        if level.saturating_sub(t.z) > MAX_PATTERN_OVERZOOM {
+            s.patterns.clear();
+        }
+        Some(Arc::new(TileMesh { waiting: s.waiting, sheets: s.sheets, ..tessellate(tile, &s.runs, t.z, &s.patterns) }))
     };
     // A tile that panicked (hostile data) is done: an empty mesh, kept, so it isn't made again
     // every frame, and the map settles.
@@ -551,25 +693,61 @@ pub(crate) fn parallel_on<T: Sync, R: Send>(items: &[T], threads: usize, f: impl
     items.iter().map(|i| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(i))).ok()).collect()
 }
 
+/// The size of a set of meshes, bytes, each sheet of images counted once for those that share it.
+#[derive(Default)]
+struct Size {
+    bytes: usize,
+    /// How many of the meshes share each sheet, by its address.
+    sharing: HashMap<usize, usize>,
+}
+
+impl Size {
+    fn add(&mut self, mesh: &TileMesh) {
+        self.bytes = self.bytes.saturating_add(mesh.bytes());
+        if let Some(sheet) = &mesh.patterns {
+            let n = self.sharing.entry(Arc::as_ptr(sheet) as usize).or_default();
+            if *n == 0 {
+                self.bytes = self.bytes.saturating_add(sheet.bytes());
+            }
+            *n += 1;
+        }
+    }
+
+    /// Takes out one of the meshes added.
+    fn remove(&mut self, mesh: &TileMesh) {
+        self.bytes = self.bytes.saturating_sub(mesh.bytes());
+        if let Some(sheet) = &mesh.patterns
+            && let Some(n) = self.sharing.get_mut(&(Arc::as_ptr(sheet) as usize))
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.bytes = self.bytes.saturating_sub(sheet.bytes());
+            }
+        }
+    }
+}
+
 /// Drops the meshes of tiles and styles gone, and past the budget those unused longest (but
 /// never those of the call at `tick`: a view's own meshes may go past the budget, bounded by
 /// the size of its tiles).
 fn evict(s: &mut Store, tick: u64) {
     // Those of tiles the tile cache let go, and styles gone, go first, budget or not.
     s.entries.retain(|_, e| e.payload.strong_count() > 0 && e.style.strong_count() > 0);
-    s.bytes = s.entries.values().map(|e| e.mesh.bytes()).sum();
+    let mut size = Size::default();
+    s.entries.values().for_each(|e| size.add(&e.mesh));
+    s.bytes = size.bytes;
     if s.bytes <= BUDGET {
         return;
     }
-    let mut old: Vec<(u64, Key, usize)> =
-        s.entries.iter().filter(|(_, e)| e.used != tick).map(|(k, e)| (e.used, *k, e.mesh.bytes())).collect();
+    let mut old: Vec<(u64, Key)> = s.entries.iter().filter(|(_, e)| e.used != tick).map(|(k, e)| (e.used, *k)).collect();
     old.sort_unstable_by_key(|o| o.0);
-    for (_, k, bytes) in old {
+    for (_, k) in old {
         if s.bytes <= BUDGET {
             break;
         }
-        s.entries.remove(&k);
-        s.bytes = s.bytes.saturating_sub(bytes);
+        let Some(e) = s.entries.remove(&k) else { continue };
+        size.remove(&e.mesh);
+        s.bytes = size.bytes;
     }
 }
 
@@ -578,6 +756,7 @@ mod tests {
     use super::*;
     use rustgis_geom::Extent;
     use rustgis_tiles::mvt::{Feature, GeomKind, Layer};
+    use rustgis_tiles::shapes::Pattern;
     use rustgis_tiles::shapes::Shape;
     use rustgis_tiles::style::{LineCap as Cap, LineJoin as Join};
 
@@ -612,10 +791,54 @@ mod tests {
             run(2, 5.0, Some(1), line),
             run(3, 5.0, Some(2), Paint::Circle { color: RED, radius: [3.0, 3.0], stroke: Some((RED, [1.0, 1.0])) }),
         ];
-        let m = tessellate(&tile(), &runs, 1);
+        let m = tessellate(&tile(), &runs, 1, &BTreeMap::new());
         // A pattern fills with its colour (its image's average, from `shapes`).
-        let patterned = [run(1, 0.0, Some(0), Paint::Fill { color: RED, pattern: Some("dots".into()) })];
-        assert!(!tessellate(&tile(), &patterned, 1).indices.is_empty());
+        // Filled with an image: its vertices name it, at the fill's opacity. Without the image, or
+        // room for it, the fill keeps its colour.
+        let image = |w, h| Image { pixmap: Arc::new(tiny_skia::Pixmap::new(w, h).unwrap()), ratio: 1.0 };
+        let fill = |name: &str| {
+            [run(1, 0.0, Some(0), Paint::Fill { color: RED, pattern: Some(Pattern { name: name.into(), opacity: [1.0, 0.0] }) })]
+        };
+        let images =
+            BTreeMap::from([("a".to_string(), image(300, 5)), ("dots".to_string(), image(8, 4)), ("z".to_string(), image(9, 2050))]);
+        let filled = tessellate(&tile(), &fill("dots"), 1, &images);
+        assert!(!filled.indices.is_empty());
+        assert!(filled.vertices.iter().all(|v| (v.along, v.color, v.color_next) == (-2.0, [255; 4], [0; 4])));
+        let sheet = filled.patterns.clone().unwrap();
+        assert_eq!(sheet.images.iter().map(|i| i.rect).collect::<Vec<_>>(), [[0, 0, 300, 5], [300, 0, 8, 4]]);
+        // As wide as it takes to hold them, and no more of them than a renderer has places for.
+        let packed = |n: usize, ratio: f32| {
+            let images = (0..n).map(|i| (format!("{i:03}"), Image { ratio, ..image(256, 256) })).collect();
+            PatternSheet::of(&images)
+        };
+        let full = packed(64, 1.0).unwrap();
+        assert_eq!((full.images.len(), full.picture.width(), full.picture.height()), (64, 2048, 2048));
+        assert_eq!(packed(65, 1.0).unwrap().images.len(), 64);
+        assert!(packed(3, 0.0).is_none() && packed(3, f32::NAN).is_none());
+        // No more of them than there is room for; those gone make room again.
+        let named = |name: &str| BTreeMap::from([(name.to_owned(), image(256, 256))]);
+        let (mut made, room) = (Vec::new(), 2 * 2 * 256 * 256 * 4);
+        let (a, b) = (PatternSheet::among(&mut made, &named("a"), room), PatternSheet::among(&mut made, &named("b"), room));
+        assert!(a.is_some() && b.is_some() && PatternSheet::among(&mut made, &named("c"), room).is_none());
+        assert!(PatternSheet::among(&mut made, &named("a"), room).is_some(), "one there already");
+        drop(a);
+        assert!(PatternSheet::among(&mut made, &named("c"), room).is_some());
+        // Counted once for the meshes that share it, and until the last of them goes.
+        let mut size = Size::default();
+        size.add(&filled);
+        size.add(&filled);
+        assert_eq!(size.bytes, 2 * filled.bytes() + sheet.bytes());
+        size.remove(&filled);
+        assert_eq!(size.bytes, filled.bytes() + sheet.bytes());
+        size.remove(&filled);
+        assert_eq!(size.bytes, 0);
+        // The same images, cut again: the same sheet.
+        let again = images.iter().map(|(name, i)| (name.clone(), image(i.pixmap.width(), i.pixmap.height()))).collect();
+        assert!(Arc::ptr_eq(&sheet, tessellate(&tile(), &fill("dots"), 1, &again).patterns.as_ref().unwrap()));
+        for (name, images) in [("z", &images), ("dots", &BTreeMap::new())] {
+            let filled = tessellate(&tile(), &fill(name), 1, images);
+            assert!(!filled.vertices.is_empty() && filled.vertices.iter().all(|v| (v.along, v.color) == (0.0, premul(RED[0]))), "{name}");
+        }
         // The background and the fill show at the same zooms: one run; the line and circle another.
         assert_eq!(m.runs.len(), 2);
         assert_eq!(m.shown(4.0).count(), 1);
@@ -648,7 +871,7 @@ mod tests {
         let dots = Paint::Circle { color: RED, radius: [1.0, 1.0], stroke: None };
         let runs: Vec<Run> = (0..20).map(|l| run(l, 0.0, Some(2), dots.clone())).collect();
         // 200,000 circles of 17 vertices: stopped at the cap, give or take a circle.
-        let m = tessellate(&t, &runs, 1);
+        let m = tessellate(&t, &runs, 1, &BTreeMap::new());
         assert!(m.vertices.len() >= MAX_VERTICES && m.vertices.len() <= MAX_VERTICES + RIM + 1);
         assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
     }
@@ -831,7 +1054,7 @@ mod tests {
         };
         let mut t = tile();
         t.layers[0].features[0].geometry = vec![vec![[0.0, 0.0], [2048.0, 0.0], [2048.0, 2048.0], [0.0, 2048.0], [0.0, 0.0]]];
-        let m = tessellate(&t, &[run(0, 0.0, Some(0), Paint::Fill { color: RED, pattern: None })], 1);
+        let m = tessellate(&t, &[run(0, 0.0, Some(0), Paint::Fill { color: RED, pattern: None })], 1, &BTreeMap::new());
         let quarter = TileId::span(1) as f32 / 2.0;
         assert_eq!(m.vertices.len(), 4);
         assert!((area(&m) - quarter * quarter).abs() / (quarter * quarter) < 1e-4);

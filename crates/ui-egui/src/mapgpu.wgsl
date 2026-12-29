@@ -346,9 +346,18 @@ struct TileMeshUniforms {
     zoom: vec4f,
     /// The tile's square, from the mesh's origin: least x and y, greatest x and y.
     square: vec4f,
+    /// The images its fills repeat: left, top, width and height in the sheet; then where in the
+    /// image the mesh's origin falls, and the image's pixels to a physical one.
+    patterns: array<PatternUniform, 64>,
+};
+
+struct PatternUniform {
+    rect: vec4f,
+    phase: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u_tm: TileMeshUniforms;
+@group(0) @binding(1) var t_patterns: texture_2d<f32>;
 
 struct TileMeshIn {
     @location(0) position: vec2f,
@@ -363,9 +372,12 @@ struct TileMeshIn {
 struct TileMeshOut {
     @builtin(position) clip: vec4f,
     @location(0) color: vec4f,
-    /// Physical pixels along the line, and its dash and gap lengths in them.
+    /// Physical pixels along the line, and its dash and gap lengths in them; below 0, the image a
+    /// fill repeats (-1 the first).
     @location(1) along: f32,
     @location(2) dashes: vec4f,
+    /// Physical pixels from the mesh's origin, y down.
+    @location(3) place: vec2f,
 };
 
 @vertex
@@ -378,14 +390,35 @@ fn vs_tile_mesh(in: TileMeshIn) -> TileMeshOut {
     var out: TileMeshOut;
     out.clip = u_tm.c.view_proj * world;
     out.color = mix(in.color, in.color_next, t);
-    out.along = in.along / per_px;
+    out.along = select(in.along / per_px, in.along, in.along < 0.0);
+    out.place = vec2f(in.position.x, -in.position.y) / per_px;
     // In widths, at least a pixel's worth (as the CPU path lays dashes, half a pixel at least).
     out.dashes = select(vec4f(0.0), max(in.dashes * max(width, 1.0), vec4f(0.5)), in.dashes > vec4f(0.0));
     return out;
 }
 
+/// Image `i` of the sheet repeated, at `place` physical pixels from the mesh's origin: a blend of
+/// the four nearest of its pixels, which wrap round its edges, as the CPU path blends them.
+fn repeated(i: i32, place: vec2f) -> vec4f {
+    let p = u_tm.patterns[clamp(i, 0, 63)];
+    let size = max(p.rect.zw, vec2f(1.0));
+    let at = p.phase.xy + place * p.phase.z - 0.5;
+    let low = floor(at);
+    let f = at - low;
+    let a = low - floor(low / size) * size;
+    let b = (a + 1.0) - floor((a + 1.0) / size) * size;
+    let tl = vec2i(p.rect.xy + min(a, size - 1.0));
+    let br = vec2i(p.rect.xy + min(b, size - 1.0));
+    let top = mix(textureLoad(t_patterns, tl, 0), textureLoad(t_patterns, vec2i(br.x, tl.y), 0), f.x);
+    let bottom = mix(textureLoad(t_patterns, vec2i(tl.x, br.y), 0), textureLoad(t_patterns, br, 0), f.x);
+    return mix(top, bottom, f.y);
+}
+
 @fragment
 fn fs_tile_mesh(in: TileMeshOut) -> @location(0) vec4f {
+    if in.along < -0.5 {
+        return repeated(i32(round(-in.along)) - 1, in.place) * in.color.a;
+    }
     let d = in.dashes;
     let period = d.x + d.y + d.z + d.w;
     if period > 0.0 {

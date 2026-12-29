@@ -47,7 +47,7 @@ struct Sheet {
 }
 
 /// An image from a sprite.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Image {
     pub pixmap: Arc<Pixmap>,
     /// Pixels per logical point it was drawn for (2 in an `@2x` sprite).

@@ -401,6 +401,11 @@ impl Kept {
                             if seen.insert(std::sync::Arc::as_ptr(&t.mesh) as usize) {
                                 total = total.saturating_add(t.mesh.bytes());
                             }
+                            if let Some(sheet) = &t.mesh.patterns
+                                && seen.insert(std::sync::Arc::as_ptr(sheet) as usize)
+                            {
+                                total = total.saturating_add(sheet.bytes());
+                            }
                         }
                     }
                     _ => {}

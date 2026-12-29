@@ -50,7 +50,8 @@ fn main() {
         let (mut vertices, mut indices, mut tiles) = (0, 0, 0);
         for d in &v.tiles {
             let Payload::Vector(tile) = &*d.payload else { continue };
-            let m = tessellate(tile, &shapes(&v.style, &v.source, tile, v.level).runs, d.z);
+            let s = shapes(&v.style, &v.source, tile, v.level);
+            let m = tessellate(tile, &s.runs, d.z, &s.patterns);
             vertices += m.vertices.len();
             indices += m.indices.len();
             tiles += 1;
