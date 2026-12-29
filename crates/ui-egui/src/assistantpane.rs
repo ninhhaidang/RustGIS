@@ -5724,7 +5724,7 @@ pub(crate) mod tests {
         app.run("ui.pane.assistant", json!({"ask": "Rename two layers and export the cities."})).unwrap();
         h.run_steps(6);
         h.get_by_label("Allow").click();
-        h.run_steps(6);
+        exported_off_the_window(&mut h);
         assert!(exported.is_file());
         h.get_by_label("Undo this reply");
         let app = h.state_mut();
@@ -5800,6 +5800,18 @@ pub(crate) mod tests {
         assert!(h.query_by_label("Undo history no longer contains the whole reply.").is_none());
     }
 
+    /// Steps until an allowed export, written on a thread of its own, has landed.
+    fn exported_off_the_window(h: &mut egui_kittest::Harness<'_, RustGisApp>) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        h.run_steps(2);
+        while crate::assistant::call_under_way(h.state()) {
+            assert!(std::time::Instant::now() < end, "the export never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polls the export's worker
+            h.run_steps(1);
+        }
+        h.run_steps(6);
+    }
+
     #[test]
     fn assistant_export_only_reply_says_the_file_stays_without_offering_undo() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -5824,7 +5836,7 @@ pub(crate) mod tests {
         app.run("ui.pane.assistant", json!({"ask": "Export the cities."})).unwrap();
         h.run_steps(6);
         h.get_by_label("Allow").click();
-        h.run_steps(6);
+        exported_off_the_window(&mut h);
         assert!(exported.is_file());
         assert_eq!(h.state().session.state(), before);
         let icon = h.get_by_role_and_label(egui::Role::Button, "Undo this reply");
@@ -5871,7 +5883,7 @@ pub(crate) mod tests {
         app.run("ui.pane.assistant", json!({"ask": "Export, then rename Cities."})).unwrap();
         h.run_steps(6);
         h.get_by_label("Allow").click();
-        h.run_steps(6);
+        exported_off_the_window(&mut h);
         assert!(exported.is_file());
         let app = h.state_mut();
         app.run("layer.rename", json!({"layer": "Rivers", "name": "User rivers"})).unwrap();

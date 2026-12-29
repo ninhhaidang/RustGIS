@@ -881,6 +881,7 @@ impl Note {
 
 /// Every [`Note`] template RustGIS writes (the interface's catalogs translate each).
 pub const NOTE_TEMPLATES: &[&str] = &[
+    "An export finished after its run ended: {result}",
     "The reply contains {count} content parts of type {kind} that aren't displayed.",
     "The reply contains {count} content parts of {types} further type(s) that aren't displayed.",
     "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant's OpenRouter settings (under Advanced on the desktop) or your OpenRouter privacy settings.",

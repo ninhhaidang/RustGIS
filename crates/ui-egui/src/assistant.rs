@@ -1060,6 +1060,12 @@ fn end_threads(app: &mut RustGisApp) {
     let _ = app;
 }
 
+/// Whether a call's read, or its export, is under way on a thread of its own.
+#[cfg(test)]
+pub(crate) fn call_under_way(app: &RustGisApp) -> bool {
+    app.assistant.point_read.is_some()
+}
+
 /// Carries out what the agent asked for.
 pub(crate) fn follow(app: &mut RustGisApp, step: Step, ctx: &egui::Context) {
     app.map.invalidate();

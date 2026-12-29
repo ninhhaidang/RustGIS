@@ -1907,7 +1907,13 @@ mod tests {
         held.touch(&[send]);
         held.frame(Vec::new());
         assert!(assistant::pending(&held.app).is_none(), "nothing asks");
-        assert!(held.find("Exported.").is_some());
+        // Its file is written on a thread of its own, and the reply goes on once it is there.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while held.find("Exported.").is_none() {
+            assert!(std::time::Instant::now() < end, "the export never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polls the export's worker
+            held.frame(Vec::new());
+        }
         assert!(path.is_file());
         std::fs::remove_file(&path).unwrap();
         let back = held.find("Back to Ask").expect("the way back").center();

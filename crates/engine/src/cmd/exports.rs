@@ -115,6 +115,17 @@ pub fn runs_in_background(command: &str) -> Option<(&'static str, &'static str)>
     background_export(command).map(|(id, name, _)| (id, name))
 }
 
+/// Whether the export `command` an agent asks for with `p` is written off the window, as the
+/// window's own is: not where it answers with its text for want of a path (a mesh is capped at a
+/// million vertices), nor a map whose style's own view is still to load, which moves it first.
+pub(crate) fn writes_off_the_window(s: &Session, command: &str, p: &Value) -> bool {
+    match command {
+        "data.convert" | "imagery.mesh" => p.get("path").and_then(Value::as_str).is_some(),
+        "share.exportMap" => s.style_view.is_none(),
+        _ => true,
+    }
+}
+
 /// Why the background export `command` can't start with `p` (whose `path` may be the name a file
 /// is suggested by), as far as it is known without its work: asked before a person is asked where
 /// to save it.
@@ -1292,7 +1303,7 @@ pub fn export_start(s: &mut Session, command: &str, p: &Value) -> Result<ExportR
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Prepares only a registered, admitted export and seals its initiating authority.
-pub(crate) fn export_start_raw(s: &mut Session, op: crate::policy::Authorized<crate::policy::CommandOp>) -> Result<ExportRun, String> {
+pub(crate) fn export_start_raw(s: &mut Session, op: &crate::policy::Authorized<crate::policy::CommandOp>) -> Result<ExportRun, String> {
     let crate::policy::CommandOp::Registered { spec, params } = op.op() else { return Err("not a registered export".into()) };
     let inputs = s.capture_project_inputs().then(rustgis_data::provenance::Capture::start);
     let (command, p) = (spec.id, params);
@@ -1373,10 +1384,18 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
                 Err(why)
             }
         };
+        // The last resort a command run here has too: a bug says so, with what was written.
+        let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if sent { s.finish_sent(&owner, land) } else { s.finish_export(&owner, land) }
+        }))
+        .unwrap_or_else(|panic| {
+            let label = super::spec(command).map_or(command, |spec| spec.label);
+            Err(rustgis_data::incident::bug(label, panic.as_ref()))
+        });
         if sent {
-            return s.finish_sent(&owner, land).map_err(super::geolens::unconfirmed)?;
+            return finished.map_err(super::geolens::unconfirmed)?;
         }
-        s.finish_export(&owner, land).unwrap_or_else(|why| {
+        finished.unwrap_or_else(|why| {
             say_refused_losses(s, written_path.as_deref(), &losses);
             Err(completion_with_notes(command, written_path.as_deref(), &notes, why))
         })

@@ -79,9 +79,30 @@ pub struct Read {
     /// lands (#2431).
     pub(crate) room: Option<crate::RoomMade>,
     pub(crate) reservation: Option<crate::undo_memory::Reservation>,
+    /// An export's file written, or why not, in place of a read ([`ReadAhead::exporting`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    export: Option<Box<(super::exports::Started, Result<super::exports::Wrote, String>)>>,
 }
 
 impl Read {
+    /// Whether this is an export that finished, its file written or its item published: neither a
+    /// Cancel nor a changed project takes that back, so it lands to say so.
+    pub fn exported(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.export.as_ref().is_some_and(|export| export.1.is_ok());
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// The export this is, or the read back.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn into_export(mut self) -> Result<(super::exports::Started, Result<super::exports::Wrote, String>), Box<Self>> {
+        match self.export.take() {
+            Some(export) => Ok(*export),
+            None => Err(Box::new(self)),
+        }
+    }
+
     /// Whether the admitted coordinate point creates its own layer, independently of selection.
     pub fn creates_point_layer(&self) -> bool {
         matches!(self.op.op(), CommandOp::Registered {spec, ..} if spec.id == "edit.addPoint")
@@ -118,6 +139,8 @@ impl Read {
             rows: None,
             #[cfg(not(target_arch = "wasm32"))]
             model: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            export: None,
         })
     }
 }
@@ -265,9 +288,36 @@ pub struct ReadAhead {
     /// queue dequeue so a model edited while waiting never starts stale work (#5877).
     #[cfg(not(target_arch = "wasm32"))]
     model: Option<Option<super::workflows::PreparedModel>>,
+    /// An agent's export, which this writes instead of reading.
+    #[cfg(not(target_arch = "wasm32"))]
+    export: Option<Box<super::exports::ExportRun>>,
 }
 
 impl ReadAhead {
+    /// An export an agent asked for, written on the thread its reads are made on and landed as
+    /// the window's own exports are ([`super::exports::export_land`]), not by running `op` again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn exporting(op: Authorized<CommandOp>, run: super::exports::ExportRun) -> Self {
+        Self {
+            name: run.name,
+            op,
+            owner: run.started().owner,
+            source: None,
+            work: None,
+            ready: None,
+            identify: None,
+            // The export keeps the inputs it reads itself.
+            capture_inputs: false,
+            table: None,
+            preview: None,
+            room: None,
+            reservation: None,
+            rows: None,
+            model: None,
+            export: Some(Box::new(run)),
+        }
+    }
+
     /// The immutable registered invocation retained by this read, for queue presentation only.
     pub fn command(&self) -> Option<(&'static str, &Value)> {
         match self.op.op() {
@@ -282,6 +332,10 @@ impl ReadAhead {
 
     /// Whether this command has a read to make before it lands; otherwise landing runs it inline.
     pub fn reads(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.export.is_some() {
+            return true;
+        }
         self.work.is_some()
     }
 
@@ -301,6 +355,11 @@ impl ReadAhead {
     /// surface reads and inline layer calculations check their current memory needs when they land.
     pub fn refresh_table_input(self, s: &mut Session) -> Result<Self, String> {
         self.owner.check()?;
+        // An export took its inputs when it was admitted, and changes no rows.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.export.is_some() {
+            return Ok(self);
+        }
         let mut ahead = self.refresh_input(s)?;
         ahead.make_room(s)?;
         Ok(ahead)
@@ -421,6 +480,13 @@ impl ReadAhead {
     /// [`rustgis_analysis::control`]). A read that fails gives its failure to the command, which
     /// says it as it would have; only a cancelled run (or a bug in a reader) is an error here.
     pub fn run(self, control: &std::sync::Arc<rustgis_analysis::control::Control>) -> Result<Read, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(run) = self.export {
+            let started = run.started();
+            let export = Some(Box::new((started, run.run(control))));
+            let (op, owner) = (self.op, self.owner);
+            return Ok(Read { op, owner, source: None, ready: None, inputs: Vec::new(), room: None, reservation: None, export });
+        }
         let inputs = self.capture_inputs.then(rustgis_data::provenance::Capture::start);
         let ReadAhead { name, op, owner, source, work, mut ready, room, reservation, .. } = self;
         owner.check()?;
@@ -460,6 +526,8 @@ impl ReadAhead {
             inputs: inputs.as_ref().map_or_else(Vec::new, rustgis_data::provenance::Capture::inputs),
             room,
             reservation,
+            #[cfg(not(target_arch = "wasm32"))]
+            export: None,
         })
     }
 }
@@ -590,6 +658,8 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
         rows,
         #[cfg(not(target_arch = "wasm32"))]
         model,
+        #[cfg(not(target_arch = "wasm32"))]
+        export: None,
     })
 }
 

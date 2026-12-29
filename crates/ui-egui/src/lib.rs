@@ -5911,15 +5911,6 @@ impl RustGisApp {
             if id == "project.open" {
                 return readjob::run(self, "project.open", params);
             }
-            // Publishing to GeoLens exports the layer and talks to the server: on a thread of its
-            // own, with progress and Cancel, the connection's login opened first as the command
-            // opens it when it runs here.
-            if let Some(command) = ["share.analyzeGeoLens", "share.publishGeoLens"].into_iter().find(|c| *c == id) {
-                return self.dispatch_background_start(command, params, |app, command, params| {
-                    rustgis_engine::cmd::geolens::open_login(&mut app.session, &params)?;
-                    exportjob::start(app, command, params)
-                });
-            }
             // The same writer the export dialogs use. Save offered to a download service and
             // conversion returning text need their inline answers. A map export waits inline
             // for a pending style view, which must move the map before the export captures it.

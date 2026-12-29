@@ -56,12 +56,14 @@ pub fn commands() -> Vec<C> {
             .roles(&[])
             .effects(effects)
             .export("Analyze for GeoLens", analyze_work)
+            .opens(open_login)
             .view()
             .params(ANALYZE),
         C::new("share.publishGeoLens", "Publish to GeoLens", "Publish › Share As", |s, p| run(s, p, PUBLISH_COMMAND))
             .roles(&[])
             .effects(effects)
             .export("Publish to GeoLens", publish_work)
+            .opens(open_login)
             .view()
             .params(PUBLISH),
     ]

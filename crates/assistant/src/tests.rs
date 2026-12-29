@@ -42,6 +42,17 @@ fn answer(a: &mut Agent, allow: bool, always: bool, s: &mut Session) -> Step {
     a.decide(&asked, allow, always, s).expect("the approval shown is the one waiting")
 }
 
+/// `step`, with the work it leaves for a thread (an export's file) done here and landed.
+fn landed(a: &mut Agent, mut step: Step, s: &mut Session) -> Step {
+    while step == Step::Read
+        && let Some(ahead) = a.take_read()
+    {
+        let read = ahead.run(&rustgis_engine::analysis::control::Control::new());
+        step = a.finish_read(a.generation(), read, s);
+    }
+    step
+}
+
 /// Deterministic provider defaults with a synthetic key and private routing enabled.
 fn cfg(provider: &str) -> Config {
     let p = preset(provider).unwrap_or(&PRESETS[0]);
@@ -1584,7 +1595,8 @@ fn always_allow_is_per_command_and_never_for_reserved_actions() {
     assert!(a.pending(&s).is_some_and(|p| p.2));
     // Allowing the export for the conversation allows that file only: the next export (another
     // file) asks again, and so do the tiles.
-    assert_eq!(answer(&mut a, true, true, &mut s), Step::Confirm);
+    let step = answer(&mut a, true, true, &mut s);
+    assert_eq!(landed(&mut a, step, &mut s), Step::Confirm);
     assert!(a.pending(&s).is_some_and(|p| p.0.starts_with("share.exportLayer") && p.2));
     assert_eq!(answer(&mut a, false, false, &mut s), Step::Confirm);
     assert!(a.pending(&s).is_some_and(|p| p.0.starts_with("map.addTiles")));
@@ -7187,7 +7199,8 @@ fn full_access_applies_from_the_next_call_to_the_assistant_and_its_subagent() {
     let export = |name: &str| calls("run_command", json!({"command": "share.exportMap", "params": {"path": map(name)}}));
     assert!(matches!(a.ask("export maps", &s), Step::Send(_)));
     a.set_access(crate::AssistantAccess::Full);
-    assert!(matches!(a.receive(a.generation(), ok(export("a.png")), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export("a.png")), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(map("a.png").is_file());
     let install = calls("run_command", json!({"command": "plugin.install", "params": {"path": map("plugin.zip")}}));
     assert_eq!(a.receive(a.generation(), ok(install), &mut s), Step::Confirm);
@@ -7195,7 +7208,8 @@ fn full_access_applies_from_the_next_call_to_the_assistant_and_its_subagent() {
     // The subagent exports without asking, until the user goes back to asking.
     let delegate = calls("delegate", json!({"task": "Export two maps"}));
     assert!(matches!(a.receive(a.generation(), ok(delegate), &mut s), Step::Send(_)));
-    assert!(matches!(a.receive(a.generation(), ok(export("b.png")), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export("b.png")), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(map("b.png").is_file());
     a.set_access(crate::AssistantAccess::Ask);
     assert_eq!(a.receive(a.generation(), ok(export("c.png")), &mut s), Step::Confirm);
@@ -7221,11 +7235,13 @@ fn project_folder_access_says_the_folder_and_runs_new_files_in_it() {
     let Step::Send(req) = a.ask("export maps", &s) else { panic!("expected a request") };
     let sent = body(&req)["messages"][1]["content"].as_str().unwrap_or_default().to_string();
     assert!(sent.contains("Project folder access") && sent.contains(&json!(project.canonicalize().unwrap()).to_string()), "{sent}");
-    assert!(matches!(a.receive(a.generation(), ok(export(project.join("a.png"))), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export(project.join("a.png"))), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(project.join("a.png").is_file());
     let delegate = calls("delegate", json!({"task": "Export two maps"}));
     assert!(matches!(a.receive(a.generation(), ok(delegate), &mut s), Step::Send(_)));
-    assert!(matches!(a.receive(a.generation(), ok(export(project.join("b.png"))), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export(project.join("b.png"))), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(project.join("b.png").is_file());
     assert_eq!(a.receive(a.generation(), ok(export(dir.path().join("c.png"))), &mut s), Step::Confirm);
     assert!(!dir.path().join("c.png").exists());

@@ -170,6 +170,7 @@ impl Session {
             ScopedRead::RasterUnits => (!assistant || native) && cmd::raster::reads_units(self, params),
             ScopedRead::AmbiguousAreas => native && cmd::design::measures_ambiguous_areas(self, id, params),
             ScopedRead::Package => native && cmd::layer::lists_package_ahead(params),
+            ScopedRead::Export => native && cmd::exports::writes_off_the_window(self, id, params),
         }
     }
 
@@ -192,7 +193,7 @@ impl Session {
         if !crate::cmd::spec(id).is_some_and(CommandSpec::declares_scoped_read) {
             return Err(SCOPED_READ_REQUIRED.into());
         }
-        let capture = |s: &mut Session| s.capture_read(id, params);
+        let capture = |s: &mut Session| s.capture_scoped(id, params);
         match permit {
             Some(p) => {
                 if p.request != call.request {
@@ -201,6 +202,34 @@ impl Session {
                 self.run_plan_with(scope, p.plan, call, capture)
             }
             None => self.with_scope(scope, capture)?,
+        }
+    }
+    /// What a scoped command prepares: its export's writing, or its read.
+    fn capture_scoped(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((command, label)) = crate::cmd::exports::runs_in_background(command) {
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.check_export_command(command, params)?;
+                let (op, run) = self.capture_export(command, params)?;
+                Ok(crate::cmd::reads::ReadAhead::exporting(op, run))
+            }))
+            .unwrap_or_else(|payload| Err(crate::bug(label, payload.as_ref())));
+        }
+        self.capture_read(command, params)
+    }
+    /// What [`Session::run`] asks of a command before it authorizes it, for an export that is
+    /// prepared instead of run: its extension is on, its keys are ones it reads, and its
+    /// conditions hold for the layer it names.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_export_command(&mut self, command: &str, params: &Value) -> Result<(), String> {
+        let Some(&spec) = self.registry.get(command) else { return Err(self.unknown_command(command)) };
+        if let Some(why) = self.extensions.blocks(command) {
+            return Err(why);
+        }
+        self.unread_keys(&spec, params, true)?;
+        match self.conditions(&spec, params).0 {
+            Some(why) => Err(self.condition_error(&spec, params, why)),
+            None => Ok(()),
         }
     }
     /// Private pre-handler capture shared by native reads and the exact scoped archive entry.
@@ -361,7 +390,12 @@ impl Session {
     }
     /// Lands only the original read invocation; no result can be claimed by another command.
     pub(crate) fn finish_read(&mut self, read: crate::cmd::reads::Read) -> CmdResult {
-        let crate::cmd::reads::Read { op, owner, source, ready, inputs, mut room, mut reservation } = read;
+        #[cfg(not(target_arch = "wasm32"))]
+        let read = match read.into_export() {
+            Ok((started, wrote)) => return crate::cmd::exports::export_land(self, started, wrote),
+            Err(read) => *read,
+        };
+        let crate::cmd::reads::Read { op, owner, source, ready, inputs, mut room, mut reservation, .. } = read;
         // History set aside for the edit's copy goes back if the edit fails or never copied, while
         // nothing else has changed the history since (#2431).
         let mut in_place = room.as_ref().is_some_and(|room| room.stamp == self.history_stamp());
@@ -481,6 +515,11 @@ impl Session {
         if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() {
             return Err("background exports can only start before handler dispatch".into());
         }
+        self.capture_export(command, params).map(|(_, run)| run)
+    }
+    /// [`Self::start_export`], with the admitted operation, for a caller that checked where it runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn capture_export(&mut self, command: &str, params: &Value) -> Result<(Authorized<CommandOp>, crate::cmd::exports::ExportRun), String> {
         let mut op = self.authorize(command, params)?;
         // Prepared outside a command: what it couldn't read as true or false is said here (#1600).
         let source = self.registry.get(command).map(|spec| spec.id);
@@ -489,7 +528,8 @@ impl Session {
                 s.open_export(spec, params, &mut op.node)?;
             }
             let node = op.node.clone();
-            s.with_node(node, |s| crate::cmd::exports::export_start_raw(s, op))
+            let run = s.with_node(node, |s| crate::cmd::exports::export_start_raw(s, &op))?;
+            Ok((op, run))
         })
     }
     /// Exports own their input snapshot. Native delivery may report it after a layer/map switch;
