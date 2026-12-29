@@ -18,6 +18,7 @@ the files, so a release's row and its files are added or kept together.
 | v0.7.0 | `RustGIS-0.7.0-linux-x86_64.tar.gz` | `8330b3fa8f1d817818d03d41d4d5653e7c2367954d0ab2262c8d88d36f6b7e98` |
 | v0.8.0 | `RustGIS-0.8.0-linux-x86_64.tar.gz` | `72b1f5b96dadb675a90692f410705f03b17da9719abf4958a40aae8d7148b63a` |
 | v0.10.0 | `RustGIS-0.10.0-linux-x86_64.tar.gz` | `d993540baa602a628590ab75b20650292c3bc56d8ba75dfe3547d2eda452b114` |
+| v0.14.0 | `RustGIS-0.14.0-linux-x86_64.tar.gz` | `b0d52238f7094fa2a1f183443ae685fe5a154ac95f610ce5fa56272acd48550d` |
 
 The [generator](../../../../.github/scripts/release-fixtures.py) verifies the
 download against the release's `SHA256SUMS`. It saves the project with that
