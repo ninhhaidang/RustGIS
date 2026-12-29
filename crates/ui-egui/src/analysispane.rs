@@ -1436,7 +1436,8 @@ fn georef_crs_selector(app: &mut RustGisApp, ui: &mut Ui) {
         let enabled = reason.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
             let combo =
-                egui::ComboBox::from_id_salt("wf_gcrs").selected_text(crate::i18n::shaped(&current)).width(190.0).show_ui(ui, |ui| {
+                // No wider than what the label leaves of the row, its text cut short if need be (#6333).
+                egui::ComboBox::from_id_salt("wf_gcrs").selected_text(crate::i18n::shaped(&current)).width(ui.available_width().clamp(100.0, 190.0)).truncate().show_ui(ui, |ui| {
                     let map_entry = crate::i18n::fmt("Map ({code})", &[("code", &crate::georefcrs::code(map_crs))]);
                     if ui.selectable_label(is_map, crate::i18n::shaped(&map_entry)).clicked() {
                         request = Some(CrsChange { to: map_crs, follow: true, then_transform: None });
@@ -2012,6 +2013,23 @@ fn georef_pick(app: &mut RustGisApp) {
     }
 }
 
+/// The side of a button in a row of the control points' table, and the gap between two.
+const ROW_ICON: f32 = 18.0;
+const ROW_ICON_GAP: f32 = 2.0;
+
+/// A button in a row of the control points' table: an icon, as wide in every language. The caller
+/// names it.
+fn row_icon(ui: &mut Ui, icon: &str, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(ROW_ICON), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let t = crate::theme::Tokens::get(ui.ctx());
+        let visuals = ui.style().interact_selectable(&response, selected);
+        ui.painter().rect(rect, visuals.corner_radius, visuals.weak_bg_fill, visuals.bg_stroke, egui::StrokeKind::Inside);
+        crate::icons::paint(ui.painter(), rect.shrink(3.0), icon, visuals.text_color(), t.accent);
+    }
+    response
+}
+
 /// The table of control points: a row each, its cells typed, a box to leave a point out and the buttons
 /// to edit it on the map and to take it away.
 ///
@@ -2022,7 +2040,6 @@ fn georef_table(
     editing: Option<usize>,
     residuals: Option<&[Value]>,
     heads: &[String; 4],
-    projected: bool,
     emphasis: &[usize],
 ) -> (Option<usize>, Option<usize>, Option<usize>) {
     let (mut remove, mut edit, mut hovered) = (None, None, None);
@@ -2032,34 +2049,47 @@ fn georef_table(
         // Only the rows in view are laid out: the engine takes up to 1000 points, and a frame that laid out
         // all their widgets (a box, four cells and a button each) would cost over 20 times a table of none.
         let height = ui.spacing().interact_size.y;
-        // The residuals' column takes its room from the coordinates, only while it shows.
-        // Metres (nine digits and thousandths) need more than degrees do.
-        let coordinate = match (residuals.is_some(), projected) {
-            (true, false) => 35.0,
-            (false, false) => 54.0,
-            (true, true) => 52.0,
-            (false, true) => 66.0,
+        // The box, the residual and the buttons keep their room at any width of the pane, and the four
+        // cells share what is left (#6333): the coordinates, with more digits, take most of it.
+        const MARGIN: i8 = 1;
+        const MAX_HEIGHT: f32 = 200.0;
+        const USE: f32 = 34.0;
+        const RESIDUAL: f32 = 44.0;
+        let buttons = 2.0 * ROW_ICON + ROW_ICON_GAP;
+        let fixed = USE + buttons + if residuals.is_some() { RESIDUAL } else { 0.0 };
+        let columns = if residuals.is_some() { 7.0 } else { 6.0 };
+        // A floating scroll bar would lie over the last button, and take its click.
+        let scroll = &ui.spacing().scroll;
+        let bar = if height * rows.len() as f32 > MAX_HEIGHT {
+            scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin
+        } else {
+            0.0
         };
-        let widths = [42.0, 38.0, coordinate, coordinate];
+        let margins = columns * 2.0 * f32::from(MARGIN) + bar.max(scroll.allocated_width());
+        let room = (ui.available_width() - margins - fixed).max(0.0);
+        let pixel = (room * 0.22).min(42.0);
+        let coordinate = (room / 2.0 - pixel).min(96.0);
+        let widths = [pixel, pixel, coordinate, coordinate];
         let mut table = egui_extras::TableBuilder::new(ui)
             .id_salt("wf_gcps")
             .striped(true)
             .vscroll(true)
-            .max_scroll_height(200.0)
+            .max_scroll_height(MAX_HEIGHT)
+            // As wide as the pane, so the scroll bar is in the room left for it beside the columns.
+            .auto_shrink([false, true])
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            // Tight, so that the residual column fits the pane too.
-            .cell_margin(egui::Margin::symmetric(2, 0))
-            .column(egui_extras::Column::exact(34.0));
+            .cell_margin(egui::Margin::symmetric(MARGIN, 0))
+            .column(egui_extras::Column::exact(USE));
         for w in widths {
             table = table.column(egui_extras::Column::exact(w));
         }
         if residuals.is_some() {
-            table = table.column(egui_extras::Column::exact(44.0));
+            table = table.column(egui_extras::Column::exact(RESIDUAL));
         }
         // The heading of each coordinate is the name of the cells under it, for a screen reader.
         let mut head_ids = Vec::new();
         table
-            .column(egui_extras::Column::exact(54.0))
+            .column(egui_extras::Column::exact(buttons))
             .header(height, |mut header| {
                 header.col(|_| {});
                 for h in heads {
@@ -2117,12 +2147,13 @@ fn georef_table(
                     }
                     row.col(|ui| {
                         let name = crate::i18n::fmt("Edit point {n}", &[("n", &(i + 1).to_string())]);
-                        let button = ui.add(egui::Button::new(egui::RichText::new(tl!("Edit")).small()).selected(editing == Some(i)));
+                        ui.spacing_mut().item_spacing.x = ROW_ICON_GAP;
+                        let button = row_icon(ui, "edit", editing == Some(i));
                         button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, editing == Some(i), name.clone()));
                         if button.on_hover_text(tl!("Click its image point, then its place on the map, to give it again")).clicked() {
                             edit = Some(i);
                         }
-                        let button = ui.small_button("×");
+                        let button = row_icon(ui, "close", false);
                         let name = crate::i18n::fmt("Remove point {n}", &[("n", &(i + 1).to_string())]);
                         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
                         if button.on_hover_text(name).clicked() {
@@ -3678,17 +3709,9 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     !refused && a.inputs.held_by(&app.workflow.layer, transform, &app.workflow.georef, crs_now)
                 })
                 .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array());
-            let projected = !crate::georefcrs::is_degrees(georef_entry_crs(app));
             let emphasis = georef_emphasis(app);
-            let (edit, removed, hovered) = georef_table(
-                ui,
-                &mut app.workflow.georef,
-                app.workflow.georef_edit,
-                residuals.map(Vec::as_slice),
-                &heads,
-                projected,
-                &emphasis,
-            );
+            let (edit, removed, hovered) =
+                georef_table(ui, &mut app.workflow.georef, app.workflow.georef_edit, residuals.map(Vec::as_slice), &heads, &emphasis);
             if app.workflow.georef_hover_row != hovered {
                 // The map reads it later in this frame; one more frame shows the row there and clears the old one.
                 ui.ctx().request_repaint();
@@ -10185,6 +10208,66 @@ mod tests {
         h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         h.run();
         assert_eq!(h.state().workflow.script, script, "no step that changes nothing");
+    }
+
+    /// The points table is no wider than the pane, however narrow, with or without residuals: both
+    /// buttons of a row show whole, each cell keeps some room, and the scroll bar is clear of them
+    /// from the first count of points that needs it (#6333).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_control_points_buttons_fit_a_narrow_pane() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        // Inside the pane's margins at its narrowest and default width, and in a wide one.
+        for width in [236.0, 296.0, 600.0] {
+            for residuals in [None, Some(vec![json!({"pixels": [12.25, 3.5]}); 40])] {
+                for rows in (1..=16).chain([40]) {
+                    let cells = ["1200.5", "800.25", "-412305.123", "4926696.456"].map(String::from);
+                    let points: super::GeorefRows = vec![(true, cells); rows];
+                    let heads = ["Column", "Row", "X", "Y"].map(String::from);
+                    let mut h = egui_kittest::Harness::builder().with_size(vec2(700.0, 400.0)).build_ui_state(
+                        |ui, points: &mut super::GeorefRows| {
+                            ui.set_max_width(width);
+                            super::georef_table(ui, points, None, residuals.as_deref(), &heads, &[]);
+                        },
+                        points,
+                    );
+                    h.run();
+                    let said = format!("{width} wide, {rows} rows, residuals: {}", residuals.is_some());
+                    let left = h.get_by_label("Use point 1").rect().left();
+                    let button = |name: &str| h.get_by_label(name).rect();
+                    let (edit, remove) = (button("Edit point 1"), button("Remove point 1"));
+                    assert!(edit.width() >= 18.0 && remove.width() >= 18.0 && edit.right() < remove.left(), "{said}: {edit:?} {remove:?}");
+                    assert!(remove.right() <= left + width, "{said}: {remove:?} ends past {}", left + width);
+                    for cell in h.query_all_by_role(Role::TextInput) {
+                        assert!(cell.rect().width() >= 20.0 && cell.rect().right() < edit.left(), "{said}: {:?}", cell.rect());
+                    }
+                    // At its very edge: none of it is cut off by its column, or under the scroll bar.
+                    let edge = remove.right_center() - vec2(1.0, 0.0);
+                    h.hover_at(edge);
+                    h.run();
+                    for pressed in [true, false] {
+                        let button = egui::PointerButton::Primary;
+                        h.event(egui::Event::PointerButton { pos: edge, button, pressed, modifiers: egui::Modifiers::NONE });
+                        h.run();
+                    }
+                    assert_eq!(h.state().len(), rows - 1, "{said}");
+                    // And by the keyboard: Tab goes from a row's last cell to Edit and then to ×.
+                    if rows > 1 {
+                        h.query_all_by_role(Role::TextInput).nth(3).unwrap().focus();
+                        h.run();
+                        for name in ["Edit point 1", "Remove point 1"] {
+                            h.key_press(egui::Key::Tab);
+                            h.run();
+                            assert!(h.get_by_label(name).is_focused(), "{said}: {name}");
+                        }
+                        h.key_press(if rows % 2 == 0 { egui::Key::Enter } else { egui::Key::Space });
+                        h.run();
+                        assert_eq!(h.state().len(), rows - 2, "{said}");
+                    }
+                }
+            }
+        }
     }
 
     /// The highlight goes over every row of a script that wraps, and a find with nothing in it, a

@@ -3188,7 +3188,7 @@ commands described here aren't on the tab or part of the extension, and run whet
   projection, on a turned map and on a tilted one, where a box on the screen is not a box in degrees) and chooses the
   Explore tool: a drag off the scan is a box with Select, and with Measure or another tool it is that tool's own.
   The mode ends when its button is pressed again, a tool is chosen, another layer is chosen in the section or another
-  section is opened, or **Pick on Map** or a row's **Edit** is started (selecting a layer in Contents does not change the
+  section is opened, or **Pick on Map** or a row's pencil button is pressed (selecting a layer in Contents does not change the
   section's layer); a drag outside the scan pans the map as always. The phone interface doesn't show the
   pane.
 
@@ -3200,7 +3200,7 @@ commands described here aren't on the tab or part of the extension, and run whet
   image shows it by about the fit's residual when the points don't lie on the transformation. The orange image
   mark of a row can be dragged (Esc drops the drag) to move that point: letting go writes the column and row of
   the file's pixel under it, and Apply fits again. The blue square, the row's place on the map, is dragged the same
-  way and writes its x and y. A row's **Edit** button takes its two points again with two clicks on the map (the
+  way and writes its x and y. A row's pencil button takes its two points again with two clicks on the map (the
   image point, then the map point) without adding a row; Esc, another tool or the button again ends it. Hovering a
   row of the table rings its two marks and thickens its residual line, and hovering a mark highlights its row; a
   click on a mark selects its row, which stays emphasised until another mark is clicked, Esc is pressed (not
