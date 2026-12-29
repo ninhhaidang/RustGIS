@@ -744,6 +744,8 @@ A secured ArcGIS service answers error 499, "Token Required". There are two ways
 - **A token with the address**: a service address given with `?token=…` (from the portal, or
   `arcgis.token` with `"url"` and `"token"`) keeps the token for that ArcGIS Server and takes it
   out of the address the layer keeps.
+  If you instead choose **Move token to a saved connection**, the
+  [connection's login](data.md#web-service-logins) supplies it, not the portal session.
 
 A token is sent (in the `X-Esri-Authorization` header; in the browser, as the request's `token`
 parameter, since ArcGIS's query endpoints refuse the header from web pages) only where its session

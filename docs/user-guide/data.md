@@ -1639,6 +1639,34 @@ left out of any other address that carries it, saved or recorded, for as long as
 A run holds up to 256 different parameter names; a connection or login with yet another one is
 refused (restart RustGIS, or reuse a name) rather than sent without that protection.
 
+**Moving a token out of an address.** Paste a layer address into **Add Data From URL**,
+**Add Tile Layer** or the **Connect** form of **Add From Service** (not the catalogue
+search, which looks up records rather than adding a layer). If it has one reusable key (such as `api_key`,
+`access_token` or `token`) and a saved web connection at the same scheme, host and port has
+**Login** set to **None**, you can tick **Move token to a saved connection**. Choose the
+connection, even if there's only one. For plain HTTP, confirm sending the login unencrypted.
+**Remember on this computer** is a separate choice, off by default and unavailable in the browser.
+On Android a moved token lasts only for this session, even if you ask to remember it: the phone's
+store can't reserve an empty account for the move.
+
+**Move and Add** or **Move and Connect** sets the connection's query login, or its ArcGIS
+token login for `token` on an ArcGIS connection, before requesting the layer. The connection
+now supplies that login for other requests at its origin too. Existing layers there without a
+chosen connection can start using it, even in place of a token with the same name in their
+address. Layers set to anonymous or assigned to another connection keep that choice.
+A failed login leaves the address alone. A failed download doesn't undo a successful login.
+If a download fails, **Add Data From URL** reopens with the token removed and your connection
+selected, unless you've opened another dialog, changed connections or left that map.
+If the store is busy, can't reserve an empty account or already has a secret for that ID, the
+new login lasts only for this session and RustGIS says so. To stop using it, log out; to remove
+the method too, edit the connection and choose **None**.
+
+Leave the box off to add as before, or cancel without changing the connection. RustGIS doesn't
+create a connection from a token, replace a configured login, or offer to move a signature,
+an address marked with an expiry or several credentials together. In commands, give
+`connection.login` the saved connection's `id` and the address as `moveToken` instead of other
+credentials. Then add the layer with the token removed and that ID as `connection`.
+
 Creating a login requires secure random numbers: the operating system's generator on desktop,
 or the browser's `crypto.getRandomValues` in the web app. If that source is missing or fails,
 RustGIS refuses the login rather than using a predictable fallback. A failed replacement leaves
@@ -2804,7 +2832,8 @@ closing RustGIS, sign in again or add the protected sources with their credentia
 and user text remain data, so review them before sharing.
 
 A layer added from a saved web-service connection records the connection's id (`"connection"`
-in the `.rgis` file; never its login), so the project needs no token in its addresses. See
+in the `.rgis` file; never its login), including when you move a pasted token to that
+connection as you add the layer. See
 [Web-service logins](#web-service-logins) for what happens when it opens where that connection or
 its login is missing.
 

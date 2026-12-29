@@ -75,6 +75,12 @@ pub trait SecretStore: Send + Sync {
     fn load(&self, account: &str) -> Result<Option<Secret>, SecretError>;
     /// Stores `value` for `account`, replacing any earlier one.
     fn save(&self, account: &str, value: &Secret) -> Result<(), SecretError>;
+    /// Creates a connection login only if its account is empty, without racing other writers.
+    /// `false` means occupied or unsupported. Never emulate this with separate load/save calls.
+    fn save_new_connection(&self, account: &str, _value: &Secret) -> Result<bool, SecretError> {
+        check_account(account)?;
+        Ok(false)
+    }
     /// Forgets `account`'s secret; succeeds when there was none.
     fn delete(&self, account: &str) -> Result<(), SecretError>;
 }
@@ -122,6 +128,10 @@ impl<S: SecretStore> SecretStore for Reporting<S> {
         self.call(account, |inner| inner.save(account, value))
     }
 
+    fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
+        self.call(account, |inner| inner.save_new_connection(account, value))
+    }
+
     fn delete(&self, account: &str) -> Result<(), SecretError> {
         self.call(account, |inner| inner.delete(account))
     }
@@ -161,6 +171,17 @@ impl SecretStore for MemorySecrets {
         }
         self.values.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_string(), value.expose().to_string());
         Ok(())
+    }
+
+    fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
+        check_account(account)?;
+        if let Some(error) = &self.fail {
+            return Err(error.clone());
+        }
+        let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
+        let std::collections::btree_map::Entry::Vacant(slot) = values.entry(account.to_string()) else { return Ok(false) };
+        slot.insert(value.expose().to_string());
+        Ok(true)
     }
 
     fn delete(&self, account: &str) -> Result<(), SecretError> {
@@ -283,6 +304,34 @@ mod tests {
         assert_eq!(store.load("bad"), Err(invalid.clone()));
         assert_eq!(store.save("bad", &Secret::new("value")), Err(invalid.clone()));
         assert_eq!(store.delete("bad"), Err(invalid));
+    }
+
+    #[test]
+    fn a_store_without_conditional_creation_never_falls_back_to_load_then_save() {
+        let store = Counting { inner: MemorySecrets::new(), loads: Arc::default() };
+        let account = "connection/unsupported757";
+        assert!(!store.save_new_connection(account, &Secret::new("RGSYNTH_next757")).unwrap());
+        assert_eq!(store.inner.load(account).unwrap(), None);
+        assert_eq!(store.loads.load(SeqCst), 0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn only_one_concurrent_connection_create_can_claim_an_account() {
+        let store = Reporting::new(MemorySecrets::new(), |e| panic!("{e}"));
+        let start = std::sync::Barrier::new(2);
+        let account = "connection/claim757";
+        let save = |value: &str| {
+            let value = Secret::new(value);
+            start.wait();
+            store.save_new_connection(account, &value).unwrap().then_some(value)
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let other = std::thread::Builder::new().spawn_scoped(scope, || save("RGSYNTH_other757")).unwrap();
+            (save("RGSYNTH_first757"), other.join().unwrap())
+        });
+        assert_ne!(first.is_some(), second.is_some());
+        assert_eq!(store.load(account).unwrap(), first.or(second));
     }
 
     #[test]

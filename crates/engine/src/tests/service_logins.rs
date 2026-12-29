@@ -682,6 +682,14 @@ impl SecretStore for CountingStore {
         self.inner.save(account, value)
     }
 
+    fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_save.load(Ordering::SeqCst) {
+            return Err(SecretError::Denied);
+        }
+        self.inner.save_new_connection(account, value)
+    }
+
     fn delete(&self, account: &str) -> Result<(), SecretError> {
         self.deletes.fetch_add(1, Ordering::SeqCst);
         if self.compete_on_delete.load(Ordering::SeqCst) {
@@ -691,6 +699,165 @@ impl SecretStore for CountingStore {
             return Err(SecretError::Denied);
         }
         self.inner.delete(account)
+    }
+}
+
+#[test]
+fn move_token_requires_one_reusable_credential_and_an_explicit_empty_matching_connection() {
+    let store = Arc::new(CountingStore::default());
+    let mut s = session(Some(store.clone()));
+    let origin = "https://move757.example";
+    let url = format!("{origin}/layer?token=RGSYNTH_move757");
+    let id = new(&mut s, json!({"kind":"wms","address":format!("{origin}/wms")}));
+    let second = new(&mut s, json!({"kind":"service","address":format!("{origin}/other")}));
+    let existing = new(&mut s, json!({"kind":"wmts","address":origin,"auth":"header","keyName":"X-Key"}));
+    let before = s.connections.clone();
+    for bad in [
+        "http://move757.example/layer?token=RGSYNTH_a",
+        "https://move757.example:8443/layer?token=RGSYNTH_a",
+        "https://move757.example.evil.invalid/layer?token=RGSYNTH_a",
+        "https://user:pass@move757.example/layer?token=RGSYNTH_a",
+        "https://move757.example/layer?token=RGSYNTH_a&%74oken=RGSYNTH_b",
+        "https://move757.example/layer?token=RGSYNTH_a&key=RGSYNTH_b",
+        "https://move757.example/layer?token=RGSYNTH_a;layer=roads",
+        "https://move757.example/layer?token=RGSYNTH_a&sig=RGSYNTH_b&sv=2020",
+        "https://move757.example/layer?X-Amz-Signature=RGSYNTH_a",
+        "https://move757.example/layer?api_key=RGSYNTH_a&X-Goog-Expires=60",
+        "https://move757.example/layer?token=RGSYNTH_a&%65xpiresAt=1234",
+        "https://move757.example/layer?token=eyJabc.RGSYNTH_a.xyz",
+        "https://move757.example/layer?token=exp=1700000000~acl=/*~hmac=0123456789abcdef",
+        "https://move757.example/layer?token=exp%3D1700000000%7Eacl%3D%2F%2A%7Ehmac%3D0123456789abcdef",
+        "https://move757.example/layer?token=RGSYNTH_a~EXP=1700000000",
+        "https://move757.example/layer?token=RGSYNTH_a%7Eacl%3D%2Ftiles%2F%2A",
+        "https://move757.example/layer?token=hmac=RGSYNTH_a~id=757",
+        "https://move757.example/layer?refresh_token=RGSYNTH_a",
+        "https://move757.example/layer?token=RGSYNTH_a#fragment",
+        "https://move757.example/layer?token=RGSYNTH_a&echo=RGSYNTH_a",
+        "https://move757.example/layer?token=RGSYNTH_%ff",
+        "https://move757.example/layer?token=RGSYNTH_%0d",
+        "https://move757.example/layer?token=RGSYNTH_%zz",
+        "https://move757.example/layer?token=",
+        "https://move757.example/layer?layer=roads",
+    ] {
+        let e = s.run("connection.login", &json!({"id":id,"moveToken":bad,"remember":true,"allowInsecure":true})).unwrap_err();
+        assert!(!e.contains("RGSYNTH"), "{e}");
+    }
+    for p in [
+        json!({"id":id,"moveToken":null}),
+        json!({"id":id,"moveToken":[url]}),
+        json!({"id":id,"moveToken":url,"apiKey":"RGSYNTH_conflict"}),
+        json!({"id":id,"moveToken":url,"remember":"yes"}),
+        json!({"id":id,"moveToken":url,"allowInsecure":1}),
+        json!({"id":existing,"moveToken":url}),
+        json!({"moveToken":url}),
+    ] {
+        assert!(s.run("connection.login", &p).is_err());
+    }
+    assert_eq!(s.connections, before);
+    assert_eq!(s.database_logins.selection(crate::connections::WEB, origin), None);
+    assert_eq!(store.reads.load(Ordering::SeqCst), 0);
+    assert!(!format!("{:?}", s.notices).contains("RGSYNTH"));
+    s.run("connection.login", &json!({"id":second,"moveToken":url})).unwrap();
+    assert!(s.connections.find(&id).unwrap().auth.is_empty());
+    assert_eq!(s.connections.find(&existing).unwrap().auth, "header");
+    assert_eq!(s.database_logins.selection(crate::connections::WEB, origin), Some(second.as_str()));
+    assert_eq!(store.reads.load(Ordering::SeqCst), 0);
+    let active = bound(&mut s, &second, origin);
+    assert!(s.run("connection.login", &json!({"id":second,"moveToken":format!("{origin}?key=RGSYNTH_other")})).is_err());
+    assert_eq!(logins::apply(&active).unwrap().unwrap().url, format!("{origin}?token=RGSYNTH_move757"));
+    s.run("connection.logout", &json!({"id":second})).unwrap();
+    assert!(s.run("connection.login", &json!({"id":second,"moveToken":url})).is_err());
+}
+
+#[test]
+fn move_token_keeps_public_options_and_reopens_a_remembered_layer_without_recording_the_key() {
+    use rustgis_data::diagnostics::{Filter, History};
+    let history = History::default();
+    let _scope = history.enter();
+    let store = Arc::new(MemorySecrets::new());
+    let mut s = session(Some(store.clone()));
+    let id = new(&mut s, json!({"kind":"service","address":"https://tiles757.example/service"}));
+    let url = "https://TILES757.example:443/{z}/{x}/{y}.png?style=a%20b&%61pi_key=RGSYNTH_move%2B%2F%3D&v=1";
+    let offer = crate::cmd::connections::token_offer(url).unwrap();
+    assert_eq!(offer.address, "https://TILES757.example:443/{z}/{x}/{y}.png?style=a%20b&v=1");
+    let login = json!({"id":id,"moveToken":url,"remember":true});
+    assert!(crate::sources::holds_secret(&login));
+    let result = s.run("connection.login", &login).unwrap();
+    assert_eq!(result["remembered"], true);
+    assert_eq!(s.connections.find(&id).unwrap().key_name, "api_key");
+    s.run("map.addTiles", &json!({"url":offer.address,"connection":id})).unwrap();
+    let tile = &s.map().tiles[0];
+    assert_eq!(tile.connection, id);
+    assert!(!tile.url.contains("RGSYNTH"));
+    let expected = format!("{}&api_key=RGSYNTH_move%2B%2F%3D", offer.address);
+    assert_eq!(logins::apply(&tile.url).unwrap().unwrap().url, expected);
+    let project = s.project.saved_text(None).unwrap().0;
+    let prefs = s.connections.to_json();
+    let mut recording = Vec::new();
+    s.log.write(&mut recording, false).unwrap();
+    let visible = format!(
+        "{result}{prefs}{project}{}{}{}{:?}{:?}",
+        s.sources.to_json(),
+        String::from_utf8(recording).unwrap(),
+        history.report(Filter::All),
+        history.records(),
+        s.notices
+    );
+    assert!(!visible.contains("RGSYNTH_move"), "key reached saved or diagnostic output");
+    drop(s);
+    let mut later = session(Some(store));
+    later.load_connections(&prefs);
+    later.run("project.openText", &json!({"text":project})).unwrap();
+    assert_eq!(logins::apply(&later.map().tiles[0].url).unwrap().unwrap().url, expected);
+    assert!(logins::apply(&bound(&mut later, &id, "https://tiles757.example:444/a")).unwrap().is_none());
+}
+
+#[test]
+fn move_token_needs_http_consent_and_keeps_arcgis_logins_session_only_without_a_store() {
+    let mut s = session(None);
+    let origin = "http://arc757.example";
+    let id = new(&mut s, json!({"kind":"arcgis","address":format!("{origin}/arcgis/rest/services")}));
+    let mut login = json!({"id":id,"moveToken":format!("{origin}/MapServer?token=RGSYNTH_arc757")});
+    assert_eq!(s.run("connection.login", &login).unwrap_err(), web::INSECURE);
+    assert!(s.connections.find(&id).unwrap().auth.is_empty());
+    assert!(!s.database_logins.has_session_password(&id));
+    login["allowInsecure"] = json!(true);
+    let result = s.run("connection.login", &login).unwrap();
+    assert_eq!(result["remembered"], false);
+    assert_eq!(s.connections.find(&id).unwrap().auth, "arcgis");
+    let applied = logins::apply(&bound(&mut s, &id, origin)).unwrap().unwrap();
+    assert!(applied.arcgis);
+    assert_eq!(applied.url, format!("{origin}?token=RGSYNTH_arc757"));
+    let mut fresh = session(None);
+    fresh.load_connections(&s.connections.to_json());
+    assert_eq!(web::request(&mut fresh, Some(&id), origin).unwrap_err(), web::REQUIRED);
+}
+
+#[test]
+fn move_token_never_overwrites_a_store_entry_and_reports_session_fallback() {
+    for occupied in [true, false] {
+        let store = Arc::new(CountingStore::default());
+        let mut s = session(Some(store.clone()));
+        let origin = "https://store757.example";
+        let id = new(&mut s, json!({"kind":"wms","address":origin}));
+        let account = format!("connection/{id}");
+        if occupied {
+            let mut other = session(Some(store.clone()));
+            let other_id = new(&mut other, json!({"kind":"wms","address":origin,"auth":"query","keyName":"token"}));
+            assert_eq!(other_id, id);
+            other.run("connection.login", &json!({"id":id,"apiKey":"RGSYNTH_stored757","remember":true})).unwrap();
+        } else {
+            store.refuse_save.store(true, Ordering::SeqCst);
+        }
+        let before = store.inner.load(&account).unwrap();
+        assert_eq!(before.is_some(), occupied);
+        let result = s
+            .run("connection.login", &json!({"id":id,"moveToken":format!("{origin}/map?token=RGSYNTH_session757"),"remember":true}))
+            .unwrap();
+        assert_eq!(result["warning"], web::NOT_REMEMBERED);
+        assert_eq!(result["remembered"], false);
+        assert_eq!(store.inner.load(&account).unwrap(), before);
+        assert_eq!(logins::apply(&bound(&mut s, &id, origin)).unwrap().unwrap().url, format!("{origin}?token=RGSYNTH_session757"));
     }
 }
 
@@ -998,6 +1165,35 @@ fn a_full_query_name_registry_refuses_an_identity_edit_before_deleting_the_saved
     later.load_connections(&s.connections.to_json());
     let applied = logins::apply(&bound(&mut later, &id, &format!("{origin}/wmts"))).unwrap().unwrap();
     assert!(applied.url.ends_with("api_key=full-registry-1979"), "{}", applied.url);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn move_token_failed_activation_leaves_the_connection_and_store_untouched() {
+    if super::isolate_process_test("tests::service_logins::move_token_failed_activation_leaves_the_connection_and_store_untouched") {
+        return;
+    }
+    let store = Arc::new(CountingStore::default());
+    let mut s = session(Some(store.clone()));
+    let id = new(&mut s, json!({"kind":"wms","address":"https://full757.example/wms"}));
+    let before = s.connections.clone();
+    let mut filler = 0;
+    while rustgis_data::address::note_login_query_name(&format!("movefull{filler}")) {
+        filler += 1;
+    }
+    let err = s
+        .run(
+            "connection.login",
+            &json!({
+                "id":id, "moveToken":"https://full757.example/a?api_key=RGSYNTH_full757", "remember":true
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(err, logins::TOO_MANY_QUERY_NAMES);
+    assert_eq!(s.connections, before);
+    assert_eq!(s.connections.generation, before.generation);
+    assert!(s.database_logins.session_password(&id).is_none());
+    assert_eq!(store.inner.load(&format!("connection/{id}")).unwrap(), None);
 }
 
 #[test]

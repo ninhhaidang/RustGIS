@@ -45,7 +45,7 @@ connection.forgetPassword id
 connection.forgetSavedKeys id
 connection.generateToken id tokenEndpoint password remember?
 connection.list kind? group?
-connection.login id password? apiKey? token? expiresAt? allowInsecure? accessKeyId? secretAccessKey? sessionToken? remember?
+connection.login id password? apiKey? token? expiresAt? moveToken? allowInsecure? accessKeyId? secretAccessKey? sessionToken? remember?
 connection.logout id
 connection.new kind address? name? group? options? auth? arcgis user? keyName?
 connection.readSde path? data?

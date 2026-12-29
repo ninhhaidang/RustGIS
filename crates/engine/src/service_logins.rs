@@ -213,27 +213,40 @@ fn owner(value: &Secret, c: &Connection, origin: Option<&str>) -> Owner {
     if origin == Some(saved_origin) && auth == c.auth && user == c.user && key_name == c.key_name { Owner::Mine } else { Owner::Other }
 }
 
-/// Serializes each check-then-write of a stored login in this process, so two sessions can't
-/// both see an empty account and replace each other's. The store has no conditional write, so
-/// another process writing the same account can still race this.
+/// Serialize ordinary replacement and deletion decisions between sessions in this process.
+/// A move additionally requires a store that can atomically claim an empty account.
 static STORE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Keeps the login of `c` on this computer, replacing an earlier one of its own or a damaged
 /// value; whether it was kept. Another connection's or a newer version's value is left unchanged.
 pub fn save(store: Store<'_>, c: &Connection, secret: &str) -> bool {
+    save_login(store, c, secret, true)
+}
+
+/// Moving a pasted token is never consent to replace a stored login, even one left behind
+/// under the same id by an earlier session. Only the store can make this check atomic.
+pub(crate) fn save_new(store: Store<'_>, c: &Connection, secret: &str) -> bool {
+    save_login(store, c, secret, false)
+}
+
+fn save_login(store: Store<'_>, c: &Connection, secret: &str, replace: bool) -> bool {
     let Some(store) = store else { return false };
     if c.id.is_empty() || c.auth.is_empty() {
         return false;
     }
     let Some(origin) = login_origin(c) else { return false };
     let Ok(value) = encode(c, &origin, secret) else { return false };
+    let account = account(&c.id);
+    if !replace {
+        return store.save_new_connection(&account, &value).unwrap_or(false);
+    }
     let _held = STORE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match store.load(&account(&c.id)) {
+    match store.load(&account) {
         Ok(Some(previous)) if owner(&previous, c, Some(&origin)) == Owner::Other => return false,
         Err(_) => return false,
         _ => {}
     }
-    store.save(&account(&c.id), &value).is_ok()
+    store.save(&account, &value).is_ok()
 }
 
 /// What deleting the login saved for a web connection did.
