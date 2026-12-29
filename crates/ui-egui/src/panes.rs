@@ -2200,6 +2200,7 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
 /// click switches one on or off (`map.setTiles` with the new `hiddenLayers`).
 fn source_layer_rows(ui: &mut Ui, i: usize, tile: &TileLayer, names: &[String], t: &Tokens) -> Option<(&'static str, Value)> {
     let mut action = None;
+    let legend = crate::tileformat::legend::samples(ui, i, tile, names);
     for (k, name) in names.iter().enumerate() {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
         let shown = !tile.hidden_layers.contains(name);
@@ -2208,7 +2209,11 @@ fn source_layer_rows(ui: &mut Ui, i: usize, tile: &TileLayer, names: &[String], 
         cb_resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, shown, name));
         visibility_box(ui, cb, shown, t);
         let color = if shown && tile.draws() { t.text } else { t.text_disabled };
-        let x = cb.max.x + 8.0;
+        let rect = Rect::from_center_size(pos2(cb.max.x + 20.0, r.center().y), vec2(24.0, 16.0));
+        if let Some(swatch) = legend.get(name) {
+            swatch.show(ui, cb_resp.id.with("swatch"), rect, name, t);
+        }
+        let x = rect.max.x + 6.0;
         let clip = Rect::from_min_max(pos2(x, r.min.y), pos2(r.max.x - 8.0, r.max.y));
         ui.painter().with_clip_rect(clip).text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, regular(11.5), color);
         if cb_resp.clicked() {
@@ -14018,6 +14023,31 @@ pub(crate) mod tests {
         let radius = |id: &str| rules.iter().find(|r| r["id"] == id).unwrap()["paint"]["circle-radius"].as_f64().unwrap();
         assert_eq!((radius("water-point"), radius("roads-point")), (9.0, 3.0));
         assert!(tile.hidden_layers.is_empty());
+        h.get_by_role_and_label(Role::Image, "Legend: water");
+        h.get_by_label("Attribute filter").click();
+        h.run_steps(5);
+        for (label, text) in [("Attribute name", "class"), ("Compare with", "lake")] {
+            h.get_by_role_and_label(Role::TextInput, label).focus();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::TextInput, label).type_text(text);
+            h.run_steps(2);
+        }
+        h.get_by_label("Apply filter").click();
+        h.run_steps(4);
+        let applied: Vec<Value> = serde_json::from_str(&h.state().session.map().tiles[0].style_layers).unwrap();
+        for (rule, original) in applied.iter().zip(&rules) {
+            if original["source-layer"] == "water" {
+                assert_eq!(rule["filter"], json!(["all", ["has", "class"], ["==", "class", "lake"], original["filter"]]));
+            } else {
+                assert_eq!(rule, original);
+            }
+        }
+        h.get_by_role_and_label(Role::Image, "Legend: water\nAttribute filter applied");
+        h.get_by_label("Clear filter").click();
+        h.run_steps(4);
+        assert_eq!(serde_json::from_str::<Vec<Value>>(&h.state().session.map().tiles[0].style_layers).unwrap(), rules);
+        h.get_by_label("Attribute filter").click();
+        h.run_steps(5);
         h.get_by_label("Reset archive style").click();
         h.run_steps(3);
         assert!(h.state().session.map().tiles[0].style_layers.is_empty());

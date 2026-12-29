@@ -4,6 +4,8 @@
 //! never panics: unknown operators and type errors evaluate to [`Val::Null`], nesting is capped at 32 levels, arrays,
 //! strings and counts are capped.
 
+pub mod source_filter;
+
 use crate::mvt::{GeomKind, Value};
 use serde_json::{Map, Value as Json};
 use std::cmp::Ordering;

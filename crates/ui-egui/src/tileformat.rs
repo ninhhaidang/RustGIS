@@ -1,11 +1,15 @@
 //! A vector archive in the Format pane. Edit only the settled paint properties: other
 //! rules (including labels), their order, zoom ranges, filters and expressions survive.
 
+mod filter;
+pub(super) mod legend;
+
 use crate::RustGisApp;
 use crate::widgets::{Dragged, one_step_per_press, rgba_button};
 use egui::{Id, Ui};
 use rustgis_engine::map::{Rgba, TileLayer};
 use rustgis_engine::render::{rustgis_tiles, tile_source_layers, tile_spec};
+use rustgis_tiles::style::source_filter;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -72,6 +76,32 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
     let mut reset = false;
     let mut picked = None;
     ui.add_enabled_ui(!crate::reading_a_project(app), |ui| {
+        let source = id.with(("filter", &selected));
+        // Check the filters (including depth) once per selected style, not per frame.
+        let filter_key = rules.key.with(&selected);
+        let filter_cache = Id::unique("tile_attribute_filter");
+        type Filter = (Id, bool, Option<Option<source_filter::Condition>>);
+        let current = ui.data(|d| d.get_temp::<Arc<Filter>>(filter_cache)).filter(|f| f.0 == filter_key).unwrap_or_else(|| {
+            let has_rules = rules.layers.iter().any(|r| r.get("source-layer").and_then(Value::as_str) == Some(&selected));
+            let value = Arc::new((filter_key, has_rules, source_filter::current(&rules.layers, &selected)));
+            ui.data_mut(|d| d.insert_temp(filter_cache, value.clone()));
+            value
+        });
+        let (_, has_rules, current) = current.as_ref();
+        if let Some(condition) = current {
+            if let Some(edit) = filter::show(ui, source, condition.as_ref()) {
+                let mut layers = rules.layers.as_ref().clone();
+                let next = match &edit {
+                    filter::Edit::Apply(c) => Some(c),
+                    filter::Edit::Clear => None,
+                };
+                if source_filter::set(&mut layers, &selected, next) {
+                    edited = Some(layers);
+                }
+            }
+        } else if *has_rules {
+            ui.label(tl!("These rules have incompatible filters or metadata. Edit the style directly."));
+        }
         let mut missing = vec![("fill", tl!("Add fill")), ("line", tl!("Add stroke")), ("circle", tl!("Add points"))];
         for (index, rule) in
             rules.layers.iter().enumerate().filter(|(_, l)| l.get("source-layer").and_then(Value::as_str) == Some(&selected))
@@ -115,11 +145,15 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (kind, label) in missing {
-                if ui.button(label).clicked() {
+                if ui.add_enabled(!*has_rules || current.is_some(), egui::Button::new(label)).clicked() {
                     let layers = edited.get_or_insert_with(|| rules.layers.as_ref().clone());
                     let ids = layers.iter().filter_map(|l| l.get("id")?.as_str()).collect::<std::collections::HashSet<_>>();
                     let name = (0..=ids.len()).map(|n| format!("shape-{n}")).find(|n| !ids.contains(n.as_str()));
-                    layers.push(json!({"id":name,"source-layer":selected,"type":kind}));
+                    let mut rule = json!({"id":name,"source-layer":selected,"type":kind});
+                    if let Some(Some(c)) = current.as_ref() {
+                        source_filter::set(std::slice::from_mut(&mut rule), &selected, Some(c));
+                    }
+                    layers.push(rule);
                 }
             }
         });

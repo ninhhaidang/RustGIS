@@ -826,6 +826,17 @@ including filters and labels, stay in place. Add a fill, stroke or points where 
 none for that source. **Reset archive style** removes the custom rules for the whole archive
 without switching any layers on or off. Undo reverses an edit; saving the project keeps it.
 
+Open **Attribute filter** to limit that source's features. Enter an attribute name, choose a
+comparison and type a value, then **Apply filter**. For example, `class == park` keeps parks;
+`rank <= 3` compares numbers. Quote text that looks like a number or a boolean, such as `"3"`.
+Features without the attribute are left out, even with `!=`. The condition applies to shapes,
+labels, Identify and pop-ups in addition to the style's own filters. **Clear filter** removes
+only the condition you added. Add a drawing rule first if the source has none.
+
+The sample beside each checkbox in Layers shows the source's fill, line and point colours,
+or **…** when they vary. A dot marks a source with an attribute filter. Hover over the sample
+for its description. Both the sample and filter follow Undo and the saved project.
+
 `map.setTiles` can replace `layers` (up to 64 source names on a vector archive or tile template)
 and `styleLayers` (a MapLibre layer array, at most 256 rules and 64 KiB, on vector tiles).
 As with `map.addTiles`, archive styles can be set before the header arrives. They apply
