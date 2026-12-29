@@ -959,7 +959,7 @@ impl WarpPlan {
             info["sourceFileSize"] = json!([file_width, file_height]);
         }
         if self.keep || self.from_file.is_some() {
-            // The fit's misses, as Check Fit gives them for these points, for the pane to show after Apply.
+            // The fit's misses, as the pane's own fit gives them for these points, for the pane to show after Apply.
             let per_point = georef::residuals(&fit, &self.points);
             info["rmse"] = pair(georef::rmse_of(&self.points, &per_point));
             info["residuals"] = per_point
@@ -2572,8 +2572,8 @@ fn gcp_write(s: &mut Session, p: &Value) -> CmdResult {
     let default = if pts.iter().filter(|g| g.on).count() < 3 { Kind::Similarity } else { Kind::Affine };
     let kind = if shift { None } else { Some(named.unwrap_or(default)) };
     // The residuals are the fit's, where one can be made: a file without them says 0, as QGIS does with no fit.
-    // A spline's fit is cubic in the points it uses (Check Fit makes it on a thread of its own). This is one fit, on the
-    // window's thread: past the size Check Fit bounds its spline work at, the file says 0 and the answer says so, rather
+    // A spline's fit is cubic in the points it uses (the pane's fit makes it on a thread of its own). This is one fit, on the
+    // window's thread: past the size the pane's fit bounds its spline work at, the file says 0 and the answer says so, rather
     // than hold the window on one solve of that size.
     const MAX_SPLINE_RESIDUALS: usize = georef::MAX_SPLINE_LEAVE_ONE_OUT;
     let too_big = kind == Some(Kind::Spline) && pts.iter().filter(|g| g.on).count() > MAX_SPLINE_RESIDUALS;

@@ -1792,6 +1792,8 @@ pub struct UiState {
     /// The recording the read (`readjob`) or background tool now landing was asked in: its step goes
     /// to no other.
     pub(crate) landing_read_recording: Option<Option<u64>>,
+    /// A command the Georeference pane asks again at every pause in its points is running: its refusal is said in the pane, not as a toast.
+    pub(crate) quiet_failure: bool,
     /// Recording owner (`Option<u64>`) of the tracked `window_reads`/`table_reads` entry currently
     /// landing via `add_download`, checked by `record_step` (#5114).
     pub(crate) landing_download_recording: Option<Option<u64>>,
@@ -2114,6 +2116,7 @@ impl Default for UiState {
             recorded_url_requests: std::collections::HashMap::new(),
             starting_recording_gen: None,
             landing_read_recording: None,
+            quiet_failure: false,
             landing_download_recording: None,
             reads_opened: 0,
             window_reads: Vec::new(),
@@ -6253,7 +6256,11 @@ impl RustGisApp {
             analysispane::georef_end_edit_and_selection(&mut self.workflow);
         }
         if let Err(e) = &r {
-            self.command_failed(id, e, notice_mark);
+            if self.ui.quiet_failure {
+                self.session.withdraw_error_notices_since(notice_mark, e);
+            } else {
+                self.command_failed(id, e, notice_mark);
+            }
         }
         // A field package from home opened: the rows it gave are kept on a thread of their own,
         // with progress and Cancel, rather than as it opens.

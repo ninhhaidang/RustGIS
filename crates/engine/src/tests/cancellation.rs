@@ -568,7 +568,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     }
     // Original TIFF headers share the read queue and both cancellation sweeps.
     read(&s, "raster.imageGrid", &json!({"layer": dem}));
-    // Check Fit and Compare All of the Georeference pane are made ahead on a thread, a Cancel stopping them.
+    // The fit and Compare All of the Georeference pane are made ahead on a thread, a Cancel stopping them.
     read(
         &s,
         "raster.gcpFit",

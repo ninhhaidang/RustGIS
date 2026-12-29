@@ -1052,8 +1052,29 @@ fn rows(text: &str) -> Vec<(bool, [String; 4])> {
         .collect()
 }
 
+/// Steps until the Georeference pane shows the fit it made by itself of the points as they are, by `transform`'s name (the
+/// settle time passes with the frames; with the reads made on a thread the answer lands in a later one).
+fn fit_shown(h: &mut egui_kittest::Harness<'_, RustGisApp>, transform: &str) {
+    let text = format!("{transform}: RMSE");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.query_by_label_contains(&text).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pane never showed {text}: {:?} {:?}",
+            h.state().workflow.error,
+            h.state().workflow.result
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: the worker lands in a later frame, bounded by the deadline above
+        // The clock is moved by hand: a test that set it leaves it where it was.
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 0.25);
+        h.step();
+    }
+    // The frame after the one it landed in draws the table's column with it.
+    h.step();
+}
+
 /// #4714: with the read made on a thread, as the desktop app does (the harness reads here and now otherwise),
-/// Check Fit and Apply land as the thread finishes: the pane shows the fit, and the new layer is added once.
+/// the pane's own fit and Apply land as the thread finishes: the pane shows the fit, and the new layer is added once.
 #[test]
 fn georeference_lands_from_a_thread_of_its_own() {
     let mut h = harness();
@@ -1077,11 +1098,8 @@ fn georeference_lands_from_a_thread_of_its_own() {
             h.step();
         }
     };
-    h.get_by_label("Check Fit").click();
-    h.step();
-    wait(&mut h, &|app| app.workflow.result.is_some() || app.workflow.error.is_some());
+    fit_shown(&mut h, "affine");
     assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
-    assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "affine");
     let layers = h.state().session.map().layers.len();
     h.get_by_label("Apply Control Points").click();
     h.step();
@@ -1106,6 +1124,7 @@ fn georeference_on_a_scan_fits_its_own_layer_and_keeps_the_fit() {
             .to_vec();
     h.state_mut().workflow.transform = "Affine".into();
     h.step();
+    fit_shown(&mut h, "affine");
     let layers = h.state().session.map().layers.len();
     h.get_by_label("Apply Control Points").click();
     h.step();
@@ -1139,6 +1158,8 @@ fn generate_result_makes_the_definitive_layer_and_leaves_the_fitted_scan() {
             .to_vec();
     h.state_mut().workflow.transform = "Affine".into();
     h.step();
+    // The pane's own fit comes first: its answer moves the buttons.
+    fit_shown(&mut h, "affine");
     let wait = |h: &mut egui_kittest::Harness<'_, RustGisApp>, done: &dyn Fn(&RustGisApp) -> bool| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !done(h.state()) {
@@ -1272,7 +1293,7 @@ fn georeference_points_are_typed_in_a_table() {
     assert_eq!(h.state().workflow.georef[0].1[0], "2");
 }
 
-/// #4800: a control point is picked on the image and then on the map, and Check Fit's residuals
+/// #4800: a control point is picked on the image and then on the map, and the pane's own fit's residuals
 /// show beside the points until the table changes.
 #[test]
 fn georeference_points_are_picked_on_the_image_and_the_map() {
@@ -1363,43 +1384,14 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     h.step();
     assert!(h.state().workflow.pick.is_none());
     assert!(h.state().workflow.georef.is_empty());
-    // The residuals of Check Fit are a column of the table while it holds the points that were fitted.
-    h.state_mut().workflow.georef = rows("0 0 10 50\n2 0 10.02 50\n0 2 10 49.98\n2 2 10.02 49.98\n");
-    h.state_mut().workflow.transform = "Affine".into();
-    h.step();
+    // The residuals of the pane's own fit are a column of the table while it holds the points that were fitted.
     let residual_labels = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label("Residual").count();
     let before = residual_labels(&h);
-    h.get_by_label("Check Fit").click();
-    h.step();
-    h.step();
-    // The result's own table is headed Residual too: the column is the second.
-    assert_eq!(residual_labels(&h), before + 2, "the table has the residuals' column");
-    // A point left out has a residual from the engine, and none is shown for it.
-    let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label("0.00").count();
-    let all = shown(&h);
-    let dashes = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label("–").count();
-    let none = dashes(&h);
-    // A residual that isn't a number is not shown as a perfect fit.
-    h.state_mut().workflow.result.as_mut().unwrap()["residuals"][0]["pixels"] = json!([null, null]);
-    h.step();
-    assert_eq!(shown(&h), all - 1);
-    // A point in use the fit can't place shows a dash; one left out shows nothing.
-    assert_eq!(dashes(&h), none + 1);
-    h.state_mut().workflow.georef[3].0 = false;
-    h.step();
-    h.get_by_label("Check Fit").click();
-    h.step();
-    h.step();
-    assert_eq!(shown(&h), all - 1);
-    // A point left out of the fit has no dash, whatever its residual says.
-    let base = dashes(&h);
-    h.state_mut().workflow.result.as_mut().unwrap()["residuals"][3]["pixels"] = json!([null, null]);
-    h.step();
-    assert_eq!(dashes(&h), base);
-    h.state_mut().workflow.georef[0].1[0] = "1".into();
-    h.step();
-    h.step();
-    assert_eq!(residual_labels(&h), before + 1, "the column goes with the points it was fitted to");
+    h.state_mut().workflow.georef = rows("0 0 10 50\n2 0 10.02 50\n0 2 10 49.98\n2 2 10.02 49.98\n");
+    h.state_mut().workflow.transform = "Affine".into();
+    fit_shown(&mut h, "affine");
+    // The fit's own table is headed Residual too: the column is the second.
+    assert_eq!(residual_labels(&h), before + 2, "the table has the residuals' column: {:?}", h.state().workflow.result);
     // Another pane in view ends the pick, so map clicks are the map's again.
     h.get_by_label("Pick on Map").click();
     h.step();
@@ -1473,10 +1465,9 @@ fn compare_all_keeps_a_long_error_inside_the_pane() {
     assert!(said.rect().right() <= pane_right + 12.0, "the error runs past the pane: {} > {pane_right}", said.rect().right());
 }
 
-/// #4714: the Georeference pane sends the chosen transformation, and checks the fit.
+/// #4714: the Georeference pane sends the chosen transformation, and fits the points by itself (#6267).
 #[test]
-fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
-    use egui_kittest::kittest::NodeT;
+fn georeference_pane_sends_the_chosen_transform_and_fits_the_points() {
     let mut h = harness();
     let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
     let grid_id =
@@ -1500,28 +1491,41 @@ fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
     assert_eq!(h.state().workflow.transform, "Shift and scale only");
     let click = |h: &mut egui_kittest::Harness<'_, RustGisApp>, format: &str, button: &str| {
         h.state_mut().workflow.transform = format.into();
+        // The pane's own fit may land and move the buttons: click once the one asked for stays where it is.
         h.step();
+        for _ in 0..20 {
+            let at = h.get_by_label(button).rect();
+            h.step();
+            if h.get_by_label(button).rect() == at {
+                break;
+            }
+        }
         h.get_by_label(button).click();
         h.step();
         h.step();
     };
-    click(&mut h, "Affine", "Check Fit");
-    let fit = h.state().workflow.result.clone().unwrap();
-    assert_eq!(fit["transform"], "affine");
-    assert_eq!(fit["residuals"].as_array().map(Vec::len), Some(10));
+    h.state_mut().workflow.transform = "Affine".into();
+    fit_shown(&mut h, "affine");
     // The table is drawn: its header line, and each point's row.
     assert!(h.query_by_label_contains("RMSE").is_some());
     click(&mut h, "Affine", "Compare All");
     assert!(h.state().workflow.result.as_ref().unwrap()["transforms"].is_array());
     assert!(h.query_by_label_contains("★").is_some(), "the recommended transformation is marked");
-    // Shift and scale fits nothing, so there is no fit to check.
+    // Shift and scale fits nothing, so there is no fit to see.
     h.state_mut().workflow.transform = "Shift and scale only".into();
     h.step();
-    assert!(h.get_by_label("Check Fit").accesskit_node().is_disabled());
-    // A cell that isn't a number is reported, with its point and field, not skipped, by every button.
+    h.step();
+    assert!(h.query_by_label_contains("affine: RMSE").is_none());
+    // A cell that isn't a number is reported, with its point and field, not skipped: by the fit of its own and by every button.
     h.state_mut().workflow.georef = rows("0 0 10 50\n");
     h.state_mut().workflow.georef[0].1[3] = "".into();
-    click(&mut h, "Affine", "Check Fit");
+    h.state_mut().workflow.transform = "Affine".into();
+    for _ in 0..6 {
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 0.25);
+        h.step();
+    }
+    assert!(h.query_by_label("Point 1: Lat isn't a number").is_some(), "the cell that isn't a number is said");
+    click(&mut h, "Affine", "Compare All");
     let error = h.state().workflow.error.clone().unwrap_or_default();
     assert!(error.contains("Point 1") && error.contains("Lat"), "{error}");
     assert!(h.state().workflow.result.is_none(), "a refused attempt doesn't keep the answer before it under its error");
@@ -1530,11 +1534,14 @@ fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
     for r in h.state_mut().workflow.georef.iter_mut().skip(2) {
         r.0 = false;
     }
-    click(&mut h, "Automatic", "Check Fit");
-    assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "similarity");
+    h.state_mut().workflow.transform = "Automatic".into();
+    fit_shown(&mut h, "similarity");
     h.state_mut().workflow.georef = rows(&ten);
     let (id, before) = (grid_id, h.state().session.map().layer(grid_id).unwrap().extent());
     let layers = h.state().session.map().layers.len();
+    // The pane's own fit lands first: its answer moves the buttons.
+    h.state_mut().workflow.transform = "Affine".into();
+    fit_shown(&mut h, "affine");
     click(&mut h, "Affine", "Apply Control Points");
     assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
     let result = h.state().workflow.result.clone().unwrap();
@@ -1553,6 +1560,9 @@ fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(h.state().session.map().layers.len(), layers + 1);
     // Automatic is affine from three points, and shift and scale sends no transform.
+    // The Undo's notice sits over the button when the pane's fit makes it lower: it is let go first.
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 10.0);
+    h.run_steps(5);
     click(&mut h, "Automatic", "Apply Control Points");
     assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "affine");
     // (Shift and scale takes points that keep north up: the ten are turned.)
@@ -1566,10 +1576,10 @@ fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
         let points: Vec<Vec<f64>> = text.lines().map(|l| l.split_whitespace().map(|x| x.parse().unwrap()).collect()).collect();
         let engine = h.state_mut().run("raster.gcpFit", json!({"points": points})).unwrap()["transform"].clone();
         h.state_mut().workflow.georef = rows(&text);
-        click(&mut h, "Automatic", "Check Fit");
-        assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], engine, "{points:?}");
+        h.state_mut().workflow.transform = "Automatic".into();
+        fit_shown(&mut h, engine.as_str().unwrap());
     }
-    assert_eq!(h.state().workflow.result.as_ref().unwrap()["transform"], "similarity");
+    assert!(h.query_by_label_contains("similarity: RMSE").is_some());
     // A value another section left in `format` (a Change method) isn't one of Convert's formats.
     h.state_mut().workflow.format = "difference".into();
     h.state_mut().run("ui.pane.workflows", json!({"section": "interop"})).unwrap();
@@ -1616,21 +1626,21 @@ fn georeference_points_are_given_in_the_maps_system() {
     h.step();
     assert_eq!(h.state().workflow.georef.len(), 2);
     assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
-    // Three points in metres: Compare All and Check Fit note the points' system, and Apply puts the raster there, in
+    // Three points in metres: Compare All and the pane's own fit note the points' system, and Apply puts the raster there, in
     // the system they were given in.
     h.get_by_label("Pick on Map").click();
     h.step();
     h.state_mut().workflow.georef = rows("0 0 1113194.908 6446275.841\n2 0 1115421.298 6446275.841\n0 2 1113194.908 6442812.914\n");
     h.step();
+    // The pane's own fit comes first, as it moves the buttons.
+    fit_shown(&mut h, "affine");
     h.get_by_label("Compare All").click();
     h.step();
     h.step();
     assert!(h.state().workflow.result.as_ref().unwrap()["transforms"].is_array());
     assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
-    h.get_by_label("Check Fit").click();
-    h.step();
-    h.step();
-    assert!(h.state().workflow.result.as_ref().unwrap()["residuals"].is_array());
+    h.state_mut().workflow.result = None;
+    fit_shown(&mut h, "affine");
     assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
     h.get_by_label("Apply Control Points").click();
     h.step();
