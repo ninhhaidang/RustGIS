@@ -192,7 +192,7 @@ fn a_profiles_peak_is_drawn_straight_across_from_its_place() {
 fn a_profile_not_drawn_says_why() {
     let notes = |l: &Layout, maps: &[Map]| {
         let n = profiles_not_drawn(l, maps);
-        profiles_notice(&n.into_iter().map(|n| (n, 1)).collect(), 1)
+        texts(profiles_notice(&n.into_iter().map(|n| (n, 1)).collect(), 1))
     };
     let maps = vec![utm_map(mantiqueira(|_, n| n).unwrap())];
     let (l, _) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
@@ -311,7 +311,7 @@ fn a_profile_with_gaps_says_how_many_samples_have_no_value() {
     let mid = Crs::from_epsg(31983).unwrap().transformer().unwrap().from_lonlat(CENTER).unwrap().x;
     let gap = vec![utm_map(mantiqueira(move |e, _| if (e - mid).abs() < 2_000.0 { f64::NAN } else { 100.0 }).unwrap())];
     let (l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
-    let said = |maps: &[Map]| profiles_notice(&profiles_not_drawn(&l, maps).into_iter().map(|n| (n, 1)).collect(), 1);
+    let said = |maps: &[Map]| texts(profiles_notice(&profiles_not_drawn(&l, maps).into_iter().map(|n| (n, 1)).collect(), 1));
     let (s, _) = profile_samples(&l, &gap, profile_of(&l, id)).unwrap();
     let blank = s.values.iter().filter(|v| v.is_none()).count();
     assert!(blank > 100, "{blank} of {}", s.values.len());
@@ -349,7 +349,7 @@ fn a_thinned_or_gapped_profile_says_on_how_many_pages() {
     };
     let notes: BTreeMap<ProfileNote, usize> = [(note(12_000, (0, 10_000)), 2), (note(0, (133, 1242)), 1)].into_iter().collect();
     assert_eq!(
-        profiles_notice(&notes, 3),
+        texts(profiles_notice(&notes, 3)),
         [
             format!(
                 "1 profile(s) read at {MAX_PROFILE_SAMPLES} samples, fewer than their raster's cells along the line: 'Profile' (2), across 12000 cells on 2 of 3 pages"
@@ -359,7 +359,7 @@ fn a_thinned_or_gapped_profile_says_on_how_many_pages() {
     );
     let one: BTreeMap<ProfileNote, usize> = [(note(0, (133, 1242)), 1)].into_iter().collect();
     assert_eq!(
-        profiles_notice(&one, 1),
+        texts(profiles_notice(&one, 1)),
         ["1 profile(s) drawn with gaps, where the line has no data or runs off its raster: 'Profile' (2), 133 of 1242 samples"]
     );
 }
@@ -386,7 +386,7 @@ fn a_profile_cut_by_its_given_ends_says_how_many_samples_are_past_them() {
     let mid = Crs::from_epsg(31983).unwrap().transformer().unwrap().from_lonlat(CENTER).unwrap().x;
     let maps = vec![utm_map(mantiqueira(move |e, _| e - mid).unwrap())];
     let (mut l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
-    let said = |l: &Layout| profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1);
+    let said = |l: &Layout| texts(profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1));
     assert!(said(&l).is_empty(), "{:?}", said(&l));
     if let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) {
         p.max = Some(0.0);
@@ -488,7 +488,7 @@ fn a_lone_sample_between_gaps_is_drawn() {
 fn a_profile_too_thin_for_its_axes_says_so() {
     let maps = vec![utm_map(mantiqueira(|_, n| n).unwrap())];
     let (mut l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
-    let said = |l: &Layout| profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1);
+    let said = |l: &Layout| texts(profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1));
     assert!(said(&l).is_empty(), "{:?}", said(&l));
     if let Some(e) = l.element_mut(id) {
         e.h = 6.0;
@@ -672,6 +672,60 @@ fn a_labels_ink_follows_the_colour_as_the_page_shows_it() {
     assert_eq!(label_ink(white.with_alpha(200), black), INK);
 }
 
+/// What the notices say.
+fn texts(notes: Vec<rustgis_data::loss::Note>) -> Vec<String> {
+    notes.into_iter().map(|n| n.text).collect()
+}
+
+/// Every kind of notice a profile gives carries its loss code (#6163): what was left out as
+/// `dropped.profile`, what was drawn otherwise than given as `approximated.profile`.
+#[test]
+fn each_profile_notice_carries_its_code() {
+    let all = ProfileNote {
+        layout: String::new(),
+        element: 2,
+        name: "Profile".into(),
+        why: None,
+        cells: 12_000,
+        blank: (1, 10),
+        cut: 1,
+        over: 1,
+        unfilled: Some("why".into()),
+        unpatterned: true,
+        unlabelled: (1, 3),
+        missing_field: Some("rock".into()),
+        cut_labels: 2,
+        cleaned_chars: 4,
+        unprojected: 3,
+        unscaled: Some("why".into()),
+        unticked: 5,
+    };
+    let undrawn = ProfileNote { element: 3, why: Some("why".into()), ..all.clone() };
+    let notes: BTreeMap<ProfileNote, usize> = [(all, 1), (undrawn, 1)].into_iter().collect();
+    let said: Vec<(String, Option<&str>)> = profiles_notice(&notes, 1).into_iter().map(|n| (n.text, n.loss.map(|c| c.spec().id))).collect();
+    let (dropped, approximated) = (Some("dropped.profile"), Some("approximated.profile"));
+    let want = [
+        ("not drawn", dropped),
+        ("fewer than their raster's cells", approximated),
+        ("drawn with gaps", dropped),
+        ("cut at their axis' given ends", approximated),
+        ("cut at the top", approximated),
+        ("without their polygons' colours", dropped),
+        ("without their patterns", dropped),
+        ("labels left out", dropped),
+        ("fill field missing", approximated),
+        ("cut to 100 characters", approximated),
+        ("control characters replaced", approximated),
+        ("not at their map's scale", approximated),
+        ("section ticks past", dropped),
+        ("skipped polygons", dropped),
+    ];
+    assert_eq!(said.len(), want.len(), "{said:?}");
+    for ((text, code), (words, expected)) in said.iter().zip(want) {
+        assert!(text.contains(words) && *code == expected, "{words}: {text} {code:?}");
+    }
+}
+
 /// Lossy fill notices (`unpatterned`, `unlabelled`, `missing_field`, `cut_labels`, `cleaned_chars`)
 /// are reported when present and absent when clean.
 #[test]
@@ -709,7 +763,7 @@ fn fill_loss_notices_say_each_loss_and_none_when_clean() {
         ..clean
     };
     let lossy_notes: BTreeMap<ProfileNote, usize> = [(lossy, 1)].into_iter().collect();
-    let said = profiles_notice(&lossy_notes, 1);
+    let said = texts(profiles_notice(&lossy_notes, 1));
     assert!(said.iter().any(|s| s.contains("without their patterns")), "{said:?}");
     assert!(said.iter().any(|s| s.contains("1 of 3 labels")), "{said:?}");
     assert!(said.iter().any(|s| s.contains("fill field missing") && s.contains("no field 'rock'")), "{said:?}");

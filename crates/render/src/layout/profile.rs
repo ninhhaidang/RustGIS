@@ -406,12 +406,15 @@ pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(Prof
     }
 }
 
-/// What an export of `pages` pages says of its profiles ([`profiles_not_drawn`]), each with the
-/// pages it is on: one notice for those not drawn, each named with its reason, one for those read
-/// at fewer samples than cells, one for those drawn with gaps, and one for those cut at their
-/// axis' given ends, each with the pages it is on
-/// over several; the profiles counted, the first ten named.
-pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Vec<String> {
+/// What an export of `pages` pages says of its profiles ([`profiles_not_drawn`]): one notice of
+/// each kind (not drawn, read at fewer samples than cells, drawn with gaps and so on), the profiles
+/// counted and the first ten named, each with its reason or count and, over several pages, the pages
+/// it is on. Each notice has its loss code: what was left out as `dropped.profile`, what was drawn
+/// otherwise than given as `approximated.profile`.
+pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Vec<rustgis_data::loss::Note> {
+    use rustgis_data::loss::{LossCode, Note};
+    let dropped = |text| Note::loss(LossCode::DroppedProfile, text);
+    let approximated = |text| Note::loss(LossCode::ApproximatedProfile, text);
     let on = |n: usize| if pages > 1 { format!(" on {n} of {pages} pages") } else { String::new() };
     let list = |items: Vec<String>| {
         let more = items.len().saturating_sub(10);
@@ -500,81 +503,96 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
     if !missing.is_empty() {
         let count = missing.len();
         let items = missing.into_iter().map(|(key, why)| format!("{}{}", named(key), why.join(","))).collect();
-        out.push(format!("{count} profile(s) not drawn: {}", list(items)));
+        out.push(dropped(format!("{count} profile(s) not drawn: {}", list(items))));
     }
     if !thinned.is_empty() {
         let count = thinned.len();
         let items = thinned.into_iter().map(|(key, (cells, n))| format!("{}, across {cells} cells{}", named(key), on(n))).collect();
-        out.push(format!(
+        out.push(approximated(format!(
             "{count} profile(s) read at {MAX_PROFILE_SAMPLES} samples, fewer than their raster's cells along the line: {}",
             list(items)
-        ));
+        )));
     }
     if !gaps.is_empty() {
         let count = gaps.len();
         let items = gaps.into_iter().map(|(key, ((blank, all), n))| format!("{}, {blank} of {all} samples{}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) drawn with gaps, where the line has no data or runs off its raster: {}", list(items)));
+        out.push(dropped(format!(
+            "{count} profile(s) drawn with gaps, where the line has no data or runs off its raster: {}",
+            list(items)
+        )));
     }
     if !cut.is_empty() {
         let count = cut.len();
         let items =
             cut.into_iter().map(|(key, ((past, all), n))| format!("{}, {past} of {all} samples past them{}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) drawn cut at their axis' given ends: {}", list(items)));
+        out.push(approximated(format!("{count} profile(s) drawn cut at their axis' given ends: {}", list(items))));
     }
     if !over.is_empty() {
         let count = over.len();
         let items =
             over.into_iter().map(|(key, ((past, all), n))| format!("{}, {past} of {all} samples over it{}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) drawn cut at the top, their box too low for their exaggeration: {}", list(items)));
+        out.push(approximated(format!(
+            "{count} profile(s) drawn cut at the top, their box too low for their exaggeration: {}",
+            list(items)
+        )));
     }
     if !unfilled.is_empty() {
         let count = unfilled.len();
         let items = unfilled.into_iter().map(|(key, why)| format!("{}{}", named(key), why.join(","))).collect();
-        out.push(format!("{count} profile(s) drawn without their polygons' colours: {}", list(items)));
+        out.push(dropped(format!("{count} profile(s) drawn without their polygons' colours: {}", list(items))));
     }
     if !unpatterned.is_empty() {
         let count = unpatterned.len();
         let items = unpatterned.into_iter().map(|(key, n)| format!("{}{}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) filled with their polygons' colours alone, without their patterns: {}", list(items)));
+        out.push(dropped(format!("{count} profile(s) filled with their polygons' colours alone, without their patterns: {}", list(items))));
     }
     if !unlabelled.is_empty() {
         let count = unlabelled.len();
         let items =
             unlabelled.into_iter().map(|(key, ((left, all), n))| format!("{}, {left} of {all} labels{}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) with labels left out, their parts too small to hold them: {}", list(items)));
+        out.push(dropped(format!("{count} profile(s) with labels left out, their parts too small to hold them: {}", list(items))));
     }
     if !missing_field.is_empty() {
         let count = missing_field.len();
         let items = missing_field.into_iter().map(|(key, why)| format!("{}{}", named(key), why.join(","))).collect();
-        out.push(format!("{count} profile(s) labelling parts by their legend classes, their fill field missing: {}", list(items)));
+        out.push(approximated(format!(
+            "{count} profile(s) labelling parts by their legend classes, their fill field missing: {}",
+            list(items)
+        )));
     }
     if !cut_labels.is_empty() {
         let count = cut_labels.len();
         let items = cut_labels.into_iter().map(|(key, (most, n))| format!("{}, {most} label(s){}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) with fill labels cut to 100 characters: {}", list(items)));
+        out.push(approximated(format!("{count} profile(s) with fill labels cut to 100 characters: {}", list(items))));
     }
     if !cleaned_chars.is_empty() {
         let count = cleaned_chars.len();
         let items = cleaned_chars.into_iter().map(|(key, (most, n))| format!("{}, {most} character(s){}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) with control characters replaced by spaces in their fill labels: {}", list(items)));
+        out.push(approximated(format!(
+            "{count} profile(s) with control characters replaced by spaces in their fill labels: {}",
+            list(items)
+        )));
     }
     if !unscaled.is_empty() {
         let count = unscaled.len();
         let items = unscaled.into_iter().map(|(key, why)| format!("{}{}", named(key), why.join(","))).collect();
-        out.push(format!("{count} profile(s) not at their map's scale: {}", list(items)));
+        out.push(approximated(format!("{count} profile(s) not at their map's scale: {}", list(items))));
     }
     if !unticked.is_empty() {
         let count = unticked.len();
         let items = unticked.into_iter().map(|(key, (most, n))| format!("{}, {most} tick(s){}", named(key), on(n))).collect();
-        out.push(format!("{count} profile(s) with section ticks past the first {MAX_SECTION_TICKS} left off their curve: {}", list(items)));
+        out.push(dropped(format!(
+            "{count} profile(s) with section ticks past the first {MAX_SECTION_TICKS} left off their curve: {}",
+            list(items)
+        )));
     }
     if !unprojected.is_empty() {
         let count = unprojected.len();
         let items = unprojected.into_iter().map(|(key, (most, n))| format!("{}, {most} polygon(s){}", named(key), on(n))).collect();
-        out.push(format!(
+        out.push(dropped(format!(
             "{count} profile(s) skipped polygons whose coordinates could not be converted to longitude and latitude: {}",
             list(items)
-        ));
+        )));
     }
     out
 }

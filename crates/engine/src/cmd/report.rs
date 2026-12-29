@@ -1698,7 +1698,7 @@ fn say_profiles_not_drawn(s: &mut Session, pages: &[rustgis_render::report::Page
         }
     }
     for note in rustgis_render::layout::profiles_notice(&notes, 1) {
-        s.warn(format!("The report: {note}"));
+        s.say_warning(note.prefixed("The report"));
     }
 }
 

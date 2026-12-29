@@ -202,7 +202,7 @@ pub struct LayoutView {
     pictures_checked: Option<(usize, u64)>,
     /// The last notices of the profiles the page doesn't draw, or draws from fewer samples than
     /// cells or with gaps (#2863).
-    profile_warning: Vec<String>,
+    profile_warning: Vec<rustgis_engine::data::loss::Note>,
     /// The texts of the layout drawn (by its index) cut off on its page, with their lines left
     /// out of their box, as the Format pane tells them (#2346).
     text_losses: Option<(usize, Vec<rustgis_engine::render::layout::TextLoss>)>,
@@ -588,8 +588,8 @@ fn show_page(
     if drawn.profiles != app.layout.profile_warning {
         // (An export of this page may have just said the same; it isn't said twice.)
         for note in drawn.profiles.iter().filter(|n| !app.layout.profile_warning.contains(n)) {
-            if app.session.notices.last().is_none_or(|last| last.text != *note) {
-                app.session.warn(note.clone());
+            if app.session.notices.last().is_none_or(|last| last.text != note.text) {
+                app.session.say_warning(note.clone());
             }
         }
         app.layout.profile_warning = drawn.profiles;

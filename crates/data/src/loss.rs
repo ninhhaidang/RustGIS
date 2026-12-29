@@ -329,6 +329,12 @@ loss_codes! {
         "A map frame's section line was left out of the layout because the frame can't draw it (its place is outside the frame, for one), or was drawn without the names at its ends because the frame has no room for them, or with tick marks left out (past the first 100, or where the line runs off the ground). The notice says which, and why.",
         "Move the section line, or the frame's centre or scale, so that all of it is inside the frame, make the frame larger or its shape wider where the names have no room, and give the ticks more km between them.",
     ),
+    DroppedProfile => (
+        "dropped.profile",
+        Dropped,
+        "A layout profile, or part of it, was left out: the whole profile, where it can't be drawn; stretches of its curve, where the section line has no data or runs off its raster; its polygons' colours or patterns, or polygons whose coordinates couldn't be converted to longitude and latitude; labels with no room; or section ticks past the first 100. The notice says which.",
+        "Fix what the notice gives as the reason; move the section line to where the raster has data; check the polygon layer's coordinate system for polygons that couldn't be converted; make the profile larger for its labels; and give the ticks more km between them. A profile doesn't draw patterns, so tell those classes apart by colour or labels.",
+    ),
     DroppedAnchorUnlinked => (
         "dropped.anchor-unlinked",
         Dropped,
@@ -646,6 +652,12 @@ loss_codes! {
         Approximated,
         "A map series page was fitted to the box round its feature rather than to the feature as the map draws it, so the frame shows more room round it than its margin: on a map in another coordinate system, the feature has more than 20,000 places, which a page step doesn't convert one by one, or places the map can't convert.",
         "Show the frame's map in the index layer's own coordinate system, or simplify the index layer's features.",
+    ),
+    ApproximatedProfile => (
+        "approximated.profile",
+        Approximated,
+        "A layout profile was drawn, but not exactly as its raster and settings give: read at 10,000 samples where its section line crosses more cells; cut flat at an end of its value axis; not at its map's scale; or with fill labels changed (cut to 100 characters, control characters replaced by spaces, or taken from the legend where the fill field is missing). The notice says which.",
+        "To read every cell, shorten the section line; for values cut flat, widen or remove min and max, or make the box taller or the exaggeration smaller; for the map's scale, change the frame's scale or the section line until an element can be that wide; and for labels, correct the fill field and its values.",
     ),
     ChangedGridTypeStep => (
         "changed.grid-type-step",

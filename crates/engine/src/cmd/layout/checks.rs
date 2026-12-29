@@ -3,7 +3,7 @@
 //! view draws the page on a thread of its own: there they wait for that drawing, which reads the
 //! same layers on its copy of the maps and can be stopped (#6128).
 
-use rustgis_data::loss::LossCode;
+use rustgis_data::loss::{LossCode, Note};
 use rustgis_map::Map;
 use rustgis_map::layout::Layout;
 
@@ -46,36 +46,50 @@ impl Said {
     pub(in crate::cmd::layout) fn loss(&mut self, code: LossCode, text: String) {
         self.notes.push((Some(code), text));
     }
+
+    /// A reader's or renderer's note, with the loss code it has, if any.
+    pub(in crate::cmd::layout) fn note(&mut self, note: Note) {
+        self.notes.push((note.loss, note.text));
+    }
 }
 
 /// Reads the layers each check needs in `maps` and gives what to say. An element that is gone says
 /// nothing.
 pub fn check_elements(layout: &Layout, maps: &mut [Map], checks: &[(u32, ElementCheck)]) -> Said {
     let mut said = Said::default();
+    // The profiles are said together: one notice of a kind with its count, not one each.
+    let mut profiles = Vec::new();
     for &(id, check) in checks {
         match check {
             ElementCheck::LegendFit => super::legend::check_legend(layout, maps, id, true, &mut said),
             ElementCheck::LegendHeadings => super::legend::check_legend(layout, maps, id, false, &mut said),
             ElementCheck::FrameShape => super::frame::check_frame_shape(layout, maps, id, &mut said),
-            ElementCheck::Profile => super::profile::check_profile(layout, maps, id, &mut said),
+            ElementCheck::Profile => profiles.push(id),
         }
     }
+    super::profile::check_profiles(layout, maps, &profiles, &mut said);
     said
 }
 
 /// Says `check` of element `id` of layout `li`: now, or with the page's next drawing when that is
 /// off the interface's thread ([`Session::check_elements_with_page`]).
 pub(in crate::cmd::layout) fn say(s: &mut Session, li: usize, id: u32, check: ElementCheck) {
+    say_each(s, li, &[id], check);
+}
+
+/// [`say`] for each element of `ids`, their notices gathered.
+pub(in crate::cmd::layout) fn say_each(s: &mut Session, li: usize, ids: &[u32], check: ElementCheck) {
     let Some(layout) = s.project.layouts.get(li) else { return };
     let of = layout.instance_id();
     if s.element_checks.drawn_off_frame == Some(of) && s.policy_caller_is_user() {
-        s.element_checks.waiting.push((of, id, check));
+        s.element_checks.waiting.extend(ids.iter().map(|&id| (of, id, check)));
         s.element_checks.once_each();
         return;
     }
     // On this thread, which is the interface's for a command of the desktop's while it draws no
     // page off it: the notices are this command's answer, and no drawing is coming to give them.
-    let said = check_elements(layout, &mut s.project.maps, &[(id, check)]);
+    let checks: Vec<_> = ids.iter().map(|&id| (id, check)).collect();
+    let said = check_elements(layout, &mut s.project.maps, &checks);
     s.say_element_checks(said);
 }
 

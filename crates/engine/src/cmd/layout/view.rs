@@ -133,7 +133,7 @@ pub struct ViewPage {
     /// The pictures drawn as a grey box, when asked for.
     pub pictures: Option<Vec<rustgis_data::loss::Note>>,
     /// The profiles it doesn't draw, or draws from fewer samples than cells or with gaps.
-    pub profiles: Vec<String>,
+    pub profiles: Vec<rustgis_data::loss::Note>,
 }
 
 /// A page that couldn't be drawn: why, and its texts, which are looked at all the same.

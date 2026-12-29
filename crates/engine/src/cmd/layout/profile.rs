@@ -488,11 +488,11 @@ pub(in crate::cmd::layout) fn say_profile_drawn(s: &mut Session, li: usize, id: 
     super::checks::say(s, li, id, ElementCheck::Profile);
 }
 
-/// [`say_profile_drawn`] for profile `id` of `layout`, of `maps`.
-pub(in crate::cmd::layout) fn check_profile(layout: &Layout, maps: &[Map], id: u32, say: &mut Said) {
-    let notes = rustgis_render::layout::profile_not_drawn(layout, maps, id).into_iter().map(|n| (n, 1)).collect();
-    for note in rustgis_render::layout::profiles_notice(&notes, 1) {
-        say.warn(note);
+/// [`say_profile_drawn`] for the profiles `ids` of `layout`, of `maps`, one notice of a kind.
+pub(in crate::cmd::layout) fn check_profiles(layout: &Layout, maps: &[Map], ids: &[u32], say: &mut Said) {
+    let notes = ids.iter().filter_map(|&id| rustgis_render::layout::profile_not_drawn(layout, maps, id));
+    for note in rustgis_render::layout::profiles_notice(&notes.map(|n| (n, 1)).collect(), 1) {
+        say.note(note);
     }
 }
 
@@ -535,9 +535,7 @@ pub(in crate::cmd::layout) fn say_profiles_unscaled(s: &mut Session, li: usize, 
             && l.frame_scale_width(p).is_some_and(|(kept, natural)| kept != natural))
     });
     let held: Vec<u32> = held.filter(|e| e.visible).map(|e| e.id).collect();
-    for id in held {
-        say_profile_drawn(s, li, id);
-    }
+    super::checks::say_each(s, li, &held, ElementCheck::Profile);
 }
 
 /// The profiles of section line `old` of frame `frame` named `new` instead, after the line was

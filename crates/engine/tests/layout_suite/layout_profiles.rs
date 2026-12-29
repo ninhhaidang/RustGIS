@@ -293,6 +293,79 @@ fn a_profile_not_drawn_is_said() {
     }
 }
 
+/// Each notice since `mark` that says `words`, and its loss code.
+fn coded(s: &Session, mark: u64, words: &str) -> Vec<(String, Option<&'static str>)> {
+    let notices = s.notices_since(mark).iter().filter(|n| n.text.contains(words));
+    notices.map(|n| (n.text.clone(), n.loss().map(|c| c.spec().id))).collect()
+}
+
+/// A profile's notices carry a loss code, so a strict run, Python and MCP see them (#6163): from
+/// an export and a report alike, and none when the profile is drawn whole.
+#[test]
+fn a_profiles_losses_carry_their_codes() {
+    let (mut s, frame) = with_dem();
+    s.run("layout.addElement", &json!({"kind": "section", "at": [10, 50], "direction": "vertical"})).unwrap();
+    s.run("layout.update", &json!({"element": frame, "pitch": 40})).unwrap();
+    put_profile(&mut s, frame, ProfileSide::Right);
+    let layout = s.project.layouts[0].name.clone();
+    let mut shops = Dataset::new("Shops", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
+    shops.push(Some(Geometry::Point(Coord::new(10.0, 50.0))), vec![Data::Float(1.0)]);
+    s.map_mut().add_dataset(shops);
+    s.run("report.new", &json!({"layer": "Shops", "name": "R"})).unwrap();
+    s.run("report.existingTemplate", &json!({"report": "R", "layout": layout, "end": true})).unwrap();
+    let mark = s.notice_mark();
+    rustgis_engine::cmd::layout::layout_bytes(&mut s, 0, false, 48.0, false).unwrap();
+    let said = coded(&s, mark, "profile(s) not drawn");
+    assert!(said.len() == 1 && said[0].1 == Some("dropped.profile"), "png: {said:?}");
+    let dir = std::env::temp_dir().join(format!("rustgis-6163-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let export = json!({"report": "R", "path": dir.join("r.pdf"), "dpi": 36});
+    let mark = s.notice_mark();
+    let exported = s.run("report.export", &export);
+    std::fs::remove_dir_all(&dir).ok();
+    exported.unwrap();
+    let said = coded(&s, mark, "profile(s) not drawn");
+    assert!(said.len() == 1 && said[0].0.starts_with("The report: ") && said[0].1 == Some("dropped.profile"), "report: {said:?}");
+    // Flat again, it is drawn, and no profile loss is said.
+    s.run("layout.update", &json!({"element": frame, "pitch": 0, "scale": 5e6})).unwrap();
+    let mark = s.notice_mark();
+    rustgis_engine::cmd::layout::layout_bytes(&mut s, 0, false, 48.0, false).unwrap();
+    let said = coded(&s, mark, "profile(s)");
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// Profiles held off their map's scale together are said in one notice with their count, not one
+/// each, whether the command says it or the page drawn off the interface's thread does (#6163).
+#[test]
+fn profiles_held_off_their_scale_are_said_in_one_notice() {
+    use rustgis_engine::cmd::layout::{ElementCheck, check_elements};
+    let (mut s, frame) = with_dem();
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "line", "from": [9, 49], "to": [11, 50.2]})).unwrap();
+    for _ in 0..2 {
+        s.run("layout.addElement", &json!({"kind": "profile", "section": "A", "layer": "DEM", "scale": "frame"})).unwrap();
+    }
+    let one_notice = |s: &Session, mark: u64| {
+        let said = coded(s, mark, "not at their map's scale");
+        assert!(
+            said.len() == 1 && said[0].0.starts_with("2 profile(s)") && said[0].1 == Some("approximated.profile"),
+            "one notice of both: {said:?}"
+        );
+    };
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "scale": 1000})).unwrap();
+    one_notice(&s, mark);
+    let of = s.project.layouts[0].instance_id();
+    s.check_elements_with_page(Some(of));
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": frame, "scale": 2000})).unwrap();
+    let checks = s.take_element_checks(of);
+    assert_eq!(checks.iter().filter(|(_, c)| *c == ElementCheck::Profile).count(), 2, "{checks:?}");
+    let page = s.project.layouts[0].clone();
+    let found = check_elements(&page, &mut s.project.maps, &checks);
+    s.say_element_checks(found);
+    one_notice(&s, mark);
+}
+
 /// The Mantiqueira of #2863: a vertical section line of a UTM 23S frame through the Pedra da Mina,
 /// whose profile `profile.create` gave again within 0.11 m over 1,600 samples of the Copernicus DEM.
 /// On a relief of that frame, the profile's samples and `profile.create`'s between the line's ends,

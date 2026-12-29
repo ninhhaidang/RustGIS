@@ -419,6 +419,16 @@ map series or a report. The Format pane says it under the section too, except fo
 the frame, make the frame larger or its shape wider where the names have no room, and give the
 ticks more km between them.
 
+### `dropped.profile` { #dropped.profile }
+
+A layout profile, or part of it, was left out: the whole profile, where it can't be drawn; stretches of its curve, where the section line has no data or runs off its raster; its polygons' colours or patterns, or polygons whose coordinates couldn't be converted to longitude and latitude; labels with no room; or section ticks past the first 100. The notice says which.
+
+**Where you see it:** adding a profile, or changing what it reads or its exaggeration; changing its
+frame or section line, or stepping a map series, where that leaves it off its map's scale; the Layout
+view; and exporting a layout (or a region of its page), a map series or a report.
+
+**What to do:** Fix what the notice gives as the reason; move the section line to where the raster has data; check the polygon layer's coordinate system for polygons that couldn't be converted; make the profile larger for its labels; and give the ticks more km between them. A profile doesn't draw patterns, so tell those classes apart by colour or labels.
+
 ### `dropped.anchor-unlinked` { #dropped.anchor-unlinked }
 
 A layout element that followed a place on a map frame is no longer anchored, because the frame was deleted. It keeps the place its box was set at.
@@ -988,6 +998,16 @@ A map series page was fitted to the box round its feature rather than to the fea
 **Where you see it:** stepping a map series to a page (`layout.series`, `layout.seriesPage`, `layout.seriesRefresh`), exporting every page of a series (said once, with a count and the pages), and opening a QGIS project with an atlas whose first feature is one of these.
 
 **What to do:** Show the frame's map in the index layer's own coordinate system, or simplify the index layer's features.
+
+### `approximated.profile` { #approximated.profile }
+
+A layout profile was drawn, but not exactly as its raster and settings give: read at 10,000 samples where its section line crosses more cells; cut flat at an end of its value axis; not at its map's scale; or with fill labels changed (cut to 100 characters, control characters replaced by spaces, or taken from the legend where the fill field is missing). The notice says which.
+
+**Where you see it:** adding a profile, or changing what it reads or its exaggeration; changing its
+frame or section line, or stepping a map series, where that leaves it off its map's scale; the Layout
+view; and exporting a layout (or a region of its page), a map series or a report.
+
+**What to do:** To read every cell, shorten the section line; for values cut flat, widen or remove min and max, or make the box taller or the exaggeration smaller; for the map's scale, change the frame's scale or the section line until an element can be that wide; and for labels, correct the fill field and its values.
 
 ### `changed.grid-type-step` { #changed.grid-type-step }
 
