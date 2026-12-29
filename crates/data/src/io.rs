@@ -4167,6 +4167,20 @@ fn schema_index_bytes(capacity: usize) -> usize {
     }))
 }
 
+/// The error of an allocation the system refused as a text file's `what` was read, after the
+/// reader's own budget allowed it, with what to do about it.
+pub(crate) fn no_memory_for(what: &str) -> DataError {
+    DataError::Format(format!("not enough memory for {what}; close other programs, use fewer fields or split the data"))
+}
+
+/// `error` said as a GeoJSON's, for one from code other formats share.
+fn of_geojson(error: DataError) -> DataError {
+    match error {
+        DataError::Format(why) => DataError::Format(format!("GeoJSON: {why}")),
+        other => other,
+    }
+}
+
 fn geojson_workspace_error(paste_budget: Option<usize>) -> DataError {
     DataError::Format(match paste_budget {
         Some(_) => "GeoJSON: the reader's working data exceed the memory budget; paste fewer features or fields at a time".into(),
@@ -4181,7 +4195,7 @@ fn check_geojson_limit(limit: usize, held: usize, paste_budget: Option<usize>) -
 /// A feature's attributes in schema order. Strings already in the parsed property move
 /// into the row. A serialized nested value or formatted scalar needs a new allocation.
 pub(crate) fn geojson_attrs(f: &mut Json, fields: &[Field], check: impl Fn(usize) -> Result<()>) -> Result<Vec<Value>> {
-    let no_memory = |_| DataError::Format("not enough memory for GeoJSON attributes".into());
+    let no_memory = |_| no_memory_for("GeoJSON attributes");
     let mut attrs = Vec::new();
     let mut converted = allocation_block(fields.len().saturating_mul(size_of::<Value>()));
     check(converted)?;
@@ -4221,7 +4235,7 @@ pub(crate) fn geojson_attrs(f: &mut Json, fields: &[Field], check: impl Fn(usize
 /// Writes nested text once while growth fits, then releases spare capacity before retaining it.
 /// Only a value that cannot grow or be compacted within the budget is serialized again.
 fn geojson_nested_text(value: &Json, check: impl Fn(usize) -> Result<()>) -> Result<String> {
-    let no_memory = |_| DataError::Format("not enough memory for a GeoJSON attribute".into());
+    let no_memory = |_| no_memory_for("a GeoJSON attribute");
     let mut writer = GeoJsonText { bytes: Vec::new(), check: &check, needs_exact: false };
     let known_size = match serde_json::to_writer(&mut writer, value) {
         Ok(()) => {
@@ -4294,7 +4308,7 @@ fn geojson_scalar_text(value: impl std::fmt::Display, mut reserve: impl FnMut(us
     let _ = write!(size, "{value}");
     reserve(size.0)?;
     let mut text = String::new();
-    text.try_reserve_exact(size.0).map_err(|_| DataError::Format("not enough memory for a GeoJSON attribute".into()))?;
+    text.try_reserve_exact(size.0).map_err(|_| no_memory_for("a GeoJSON attribute"))?;
     let _ = write!(text, "{value}");
     Ok(Value::Text(text))
 }
@@ -4603,7 +4617,7 @@ fn geojson_collection(row: &Json) -> Result<Option<(Shape, Vec<Shape>, [bool; 3]
     }
     let mut shapes = Vec::new();
     for members in by_kind {
-        shapes.extend(merge_shapes(members)?);
+        shapes.extend(merge_shapes(members).map_err(of_geojson)?);
     }
     let mut shapes = shapes.into_iter();
     Ok(shapes.next().map(|first| (first, shapes.collect(), extra)))
@@ -4634,8 +4648,7 @@ pub(crate) fn merge_shapes(mut members: Vec<Shape>) -> Result<Option<Shape>> {
         }
         let vertices = members.iter().fold(0usize, |n, s| n.saturating_add(s.geometry().coord_count()));
         let mut kept = Vec::new();
-        kept.try_reserve_exact(vertices)
-            .map_err(|_| DataError::Format("not enough memory to merge geometry collection ordinates".into()))?;
+        kept.try_reserve_exact(vertices).map_err(|_| no_memory_for("the heights and measures of a geometry collection"))?;
         for member in &members {
             crate::progress::check()?;
             match member.zm().and_then(axis) {
@@ -6491,7 +6504,7 @@ fn read_csv_records(
     if header_peak > allowance {
         return Err(too_large());
     }
-    let no_memory = |_| DataError::Format("not enough memory for the CSV header".into());
+    let no_memory = |_| no_memory_for("the CSV header");
     let mut headers = Vec::new();
     headers.try_reserve_exact(header.len()).map_err(no_memory)?;
     for text in header {
@@ -6532,7 +6545,7 @@ fn read_csv_records(
         if peak > allowance {
             return Err(too_large());
         }
-        let no_memory = |_| DataError::Format("not enough memory for CSV inference records".into());
+        let no_memory = |_| no_memory_for("CSV inference records");
         if growing {
             rows.try_reserve_exact(wanted - capacity).map_err(no_memory)?;
         }
@@ -6815,7 +6828,7 @@ where
         let fixed = preflight_csv_columns(budget, width, names, name, coordinate_note_bytes, first_row)?;
         if first_row.is_some() {
             for counts in &mut counts {
-                counts.try_reserve_exact(width).map_err(|_| DataError::Format("not enough memory for delimited field counts".into()))?;
+                counts.try_reserve_exact(width).map_err(|_| no_memory_for("delimited field counts"))?;
             }
         }
         fixed
@@ -6823,7 +6836,7 @@ where
         0
     };
     let [mut unread_dates, mut null_text, mut whitespace, mut rounded_dates] = counts;
-    let no_memory = |_| DataError::Format("not enough memory for the inferred field names".into());
+    let no_memory = |_| no_memory_for("the inferred field names");
     let mut fields = Vec::new();
     fields.try_reserve_exact(width).map_err(no_memory)?;
     // Columns of numbers written with thousands separators (by their place among the attribute columns) and what to say of them.
@@ -6994,7 +7007,7 @@ where
                 return Err(csv_budget_error(*budget.left));
             }
         }
-        let no_memory = |_| DataError::Format("not enough memory for the decoded delimited row".into());
+        let no_memory = |_| no_memory_for("the decoded delimited row");
         let mut attrs = Vec::new();
         attrs.try_reserve_exact(width).map_err(no_memory)?;
         // `grouped` is in column order, as the cells are read.
@@ -13547,6 +13560,20 @@ pub(crate) fn group_rings(rings: Vec<(Vec<Coord>, bool)>) -> Geometry {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// A refusal for memory says what to do, and shared code's errors name the format (#6300). The
+    /// system can't be made to refuse an allocation here, so only the words are checked.
+    #[test]
+    fn a_memory_refusal_says_what_to_do() {
+        let refused = no_memory_for("the CSV header");
+        assert_eq!(
+            refused.to_string(),
+            DataError::Format("not enough memory for the CSV header; close other programs, use fewer fields or split the data".into())
+                .to_string()
+        );
+        assert!(of_geojson(refused).to_string().contains("GeoJSON: not enough memory for the CSV header; "));
+        assert!(matches!(of_geojson(DataError::Cancelled), DataError::Cancelled));
+    }
 
     /// A GeoJSON file's fields come in the order its features first give them, not sorted as a
     /// parsed object holds its members (#4196): a key's escapes are read, a feature left out for

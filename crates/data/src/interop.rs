@@ -714,8 +714,7 @@ impl WktWorkspace<'_> {
             let old = out.capacity();
             let cap = old.saturating_mul(2).max(initial);
             self.add(wkt_slots::<T>(cap))?;
-            out.try_reserve_exact(cap - old)
-                .map_err(|_| WktError::Workspace(crate::DataError::Format("not enough memory to parse WKT".into())))?;
+            out.try_reserve_exact(cap - old).map_err(|_| WktError::Workspace(crate::io::no_memory_for("WKT")))?;
             self.held = self.held.saturating_sub(wkt_slots::<T>(old));
         }
         Ok(())
@@ -916,8 +915,7 @@ impl<'a> WktParser<'a> {
         if has_z && has_m {
             let length = z.len().saturating_add(m.len());
             self.workspace.add(wkt_slots::<f64>(length))?;
-            z.try_reserve_exact(m.len())
-                .map_err(|_| WktError::Workspace(crate::DataError::Format("not enough memory for WKT heights and measures".into())))?;
+            z.try_reserve_exact(m.len()).map_err(|_| WktError::Workspace(crate::io::no_memory_for("WKT heights and measures")))?;
             z.extend(m);
         } else if has_m {
             z = m;
@@ -931,7 +929,7 @@ impl<'a> WktParser<'a> {
         self.workspace.add(Shape::tall_bytes(&crate::memory::allocation_block))?;
         let zm = Zm::of_list(z, has_z, has_m).ok_or("invalid WKT ordinates")?;
         Shape::try_with_zm(geometry, zm)
-            .map_err(|_| WktError::Workspace(crate::DataError::Format("not enough memory for WKT heights and measures".into())))?
+            .map_err(|_| WktError::Workspace(crate::io::no_memory_for("WKT heights and measures")))?
             .ok_or_else(|| WktError::from("invalid WKT ordinates"))
     }
 
