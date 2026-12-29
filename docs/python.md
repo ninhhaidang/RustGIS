@@ -148,6 +148,46 @@ unchanged, uniquely matched sources from its last exchange that still match its 
 Changing or replacing a source can require signing in again in Python. Exchange notices are
 available through `m.notices()` on the `Map` or `MapWidget`.
 
+## The open desktop app
+
+`rustgis.connect()` works on the project you have open in the RustGIS desktop app, from any Python
+on the same computer: a notebook in JupyterLab or VS Code, a script, a prompt. The map changes as
+you call it.
+
+```python
+app = rustgis.connect()
+
+app.layer_names()
+app["Cities"].style("graduated", field="pop_max")
+buffers = app.run_tool("buffer", input=app["Cities"], distance=100)
+app.zoom_to(buffers)
+app                                                 # the map as it is now, in a notebook
+```
+
+First let it in: in RustGIS, open **Analyze › AI Assistant**, choose **Connect my agent** and click
+**Let your Agents Control RustGIS** (RustGIS remembers it). The connection uses the app's [MCP server](mcp.md#mcp-over-http), so it follows
+the same **Connected agent access**: at Ask or Project folder, a call that reads or writes other
+files, uses the internet or replaces the project waits for your approval in RustGIS, for up to 15
+minutes. No separate setup is needed: the address and token come from the app's own port and token
+file, or from the `RUSTGIS_MCP_URL` and `RUSTGIS_MCP_TOKEN` environment variables. Only this
+computer's own addresses are taken.
+
+It has the methods of `Session`, with these differences:
+
+- `app.undo()` takes back only what was done through a connection, and `ui.*` commands are refused.
+- `project_json()` isn't there: `app.save("copy.rgis")` writes the project to a file.
+- Relative paths given to its methods are Python's, and `app.run(...)` sends paths as they are.
+- `to_geojson` and `to_geopandas` go through a temporary file the app writes, as `to_png` does past
+  2048 pixels a side or at another `dpi`: at Ask or Project folder, that asks. They give the
+  features the layer's definition query shows, and can't give only the selected ones.
+- A call sends at most 16 MB: write larger data to a file and add the file. A result of more than 64
+  MB is refused after the command has run, with an error that says so.
+- `connect(timeout=300)` gives the app longer for a slow command: 60 seconds to start it and as long
+  again to finish it when left out, 600 at most. A command still running then goes on in the app.
+
+`rustgis.NotConnectedError` says when the app isn't open, doesn't let agents in, or is too old. A
+command's failure is a `RustGISError`, and what it lost a `DataLossWarning`, as in a `Session`.
+
 ## The app in a Qt application
 
 `rustgis.qt.MapWidget` is the same app in a Qt widget, for a desktop tool or a script that opens a

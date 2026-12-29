@@ -11,6 +11,8 @@ are shortcuts for the common ones, and ``Layer`` wraps one layer of the map.
 >>> s.to_png("map.png")
 >>> s.save("atlas.rgis")
 
+``rustgis.connect()`` gives the same methods on the project open in the RustGIS desktop app.
+
 In Jupyter, ``rustgis.Map`` shows the RustGIS app in the cell, in step with its session
 (``pip install "rustgis[jupyter]"``); in a Qt application, ``rustgis.qt.MapWidget`` does
 (``pip install "rustgis[qt]"``).
@@ -29,6 +31,7 @@ from ._rustgis import RustGISError, __version__
 from ._rustgis import load_plugins as _load_plugins
 
 __all__ = [
+    "App",
     "ApproximatedWarning",
     "AssumedWarning",
     "ChangedWarning",
@@ -36,9 +39,11 @@ __all__ = [
     "DroppedWarning",
     "Layer",
     "Map",
+    "NotConnectedError",
     "RustGISError",
     "Session",
     "__version__",
+    "connect",
     "load_plugins",
 ]
 
@@ -467,7 +472,7 @@ class Layer:
                 left out; kept, with a notice, for a layer written from its source a chunk at a
                 time or a definition query that reads @row_number).
         """
-        params: Dict[str, Any] = {"layer": self.id, "path": os.fspath(path)}
+        params: Dict[str, Any] = {"layer": self.id, "path": self.session._path(path)}
         if crs is not None:
             params["crs"] = crs
         if mode is not None:
@@ -525,9 +530,17 @@ class _Api:
         """
         raise NotImplementedError
 
-    def _root(self) -> "Session":
+    def _root(self) -> "_Api":
         """The session that holds the project: this one, or the one a :class:`Map` shows."""
         raise NotImplementedError
+
+    def _path(self, path: PathLike) -> str:
+        """A path or web address as this session's commands take it.
+
+        Args:
+            path: The path or address.
+        """
+        return os.fspath(path)
 
     def _data_command(self, path: PathLike) -> Tuple[str, Dict[str, Any]]:
         """The command adding a file, and its parameters.
@@ -535,7 +548,7 @@ class _Api:
         Args:
             path: The file.
         """
-        return "layer.addData", {"path": os.fspath(path)}
+        return "layer.addData", {"path": self._path(path)}
 
     def _outputs(self, result: Any) -> Any:
         """A command's result as layers: the :class:`Layer` it added, a list when it added
@@ -640,7 +653,7 @@ class _Api:
         Args:
             path: The project file.
         """
-        return self.run("project.open", path=os.fspath(path))
+        return self.run("project.open", path=self._path(path))
 
     def save(self, path: PathLike) -> Any:
         """Saves the project to ``path`` (``.rgis``); the app opens it as it is.
@@ -648,7 +661,7 @@ class _Api:
         Args:
             path: Where to save.
         """
-        return self.run("project.saveAs", path=os.fspath(path))
+        return self.run("project.saveAs", path=self._path(path))
 
     def info(self) -> Dict[str, Any]:
         """The project's summary: the active map, basemap, view and layers."""
@@ -824,7 +837,7 @@ class _Api:
         """
         if name is not None:
             params["name"] = name
-        return self.run("map.addTiles", url=url, **params)
+        return self.run("map.addTiles", url=self._path(url), **params)
 
     def add_pmtiles(
         self,
@@ -1216,3 +1229,7 @@ def _jsonable(value: Any) -> Any:
     if hasattr(value, "tolist"):
         return value.tolist()
     raise TypeError(f"{type(value).__name__} isn't JSON serialisable")
+
+
+# Last: it builds on the classes above.
+from ._connect import App, NotConnectedError, connect  # noqa: E402

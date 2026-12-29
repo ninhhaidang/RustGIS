@@ -23,6 +23,8 @@ rustgis-engine = { workspace = true, features = ["geolibre", "pdf"] }
 rustgis-keychain = { workspace = true }
 # `rustgis-mcp`: the command line's `mcp`, the same server `rustgis-cli mcp` runs.
 rustgis-cli = { workspace = true }
+# `rustgis.connect()`: where the open app's MCP server listens and keeps its token.
+rustgis-assistant = { workspace = true }
 serde_json = { workspace = true }
 pyo3 = { version = "0.30", features = ["abi3-py312", "generate-import-lib"] }
 

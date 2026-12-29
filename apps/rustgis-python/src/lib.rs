@@ -526,6 +526,14 @@ fn _command_line(py: Python<'_>, args: Vec<String>) -> u8 {
     py.detach(|| rustgis_cli::main_with(args))
 }
 
+/// Where the desktop app's MCP server listens when nothing else is set, and the file that keeps its
+/// token, for `rustgis.connect()`. Reads neither, and makes no token.
+#[pyfunction]
+fn _mcp_http() -> (u16, Option<std::path::PathBuf>) {
+    use rustgis_assistant::relay;
+    (relay::default_http_port(), relay::http_token_path())
+}
+
 #[pymodule]
 fn _rustgis(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Datum grids: RustGIS's own folder, then those PROJ uses on this computer (#2032 A4).
@@ -540,6 +548,7 @@ fn _rustgis(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Engine>()?;
     m.add_function(wrap_pyfunction!(load_plugins, m)?)?;
     m.add_function(wrap_pyfunction!(_command_line, m)?)?;
+    m.add_function(wrap_pyfunction!(_mcp_http, m)?)?;
     #[cfg(feature = "test-stores")]
     test_support::register(m)?;
     Ok(())

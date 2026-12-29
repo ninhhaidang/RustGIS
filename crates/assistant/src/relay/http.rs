@@ -20,6 +20,9 @@ pub const HTTP_PORT: u16 = 8768;
 pub const HTTP_PORT_ENV: &str = "RUSTGIS_MCP_HTTP_PORT";
 /// The path clients post to (`/` works too).
 pub const HTTP_PATH: &str = "/mcp";
+/// The request header, in seconds, that says how long the app may take to start and then to finish
+/// the request, as `timeout_s` does in a relay client's attach (5 to 600; 60 without it).
+const WAIT_HEADER: &str = "rustgis-timeout";
 /// The largest request head and body read.
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -405,7 +408,12 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>, token: &str, port: u16, io: Du
     if shared.stopped.load(SeqCst) {
         return respond(&mut out, "503 Service Unavailable", &[], &problem("the MCP relay has stopped"));
     }
-    match submit(shared, line) {
+    let wait = match header(WAIT_HEADER).map(|v| v.parse::<f64>().ok().filter(|s| s.is_finite())) {
+        None => shared.reply_wait,
+        Some(Some(secs)) => Duration::from_secs_f64(secs.clamp(MIN_WAIT.as_secs_f64(), MAX_WAIT.as_secs_f64())),
+        Some(None) => return respond(&mut out, "400 Bad Request", &[], &problem("RustGIS-Timeout must be a number of seconds")),
+    };
+    match submit(shared, line, wait) {
         Submitted::Reply(reply) => respond(&mut out, "200 OK", &[], &reply),
         Submitted::Accepted => respond(&mut out, "202 Accepted", &[], ""),
         Submitted::Failed(status, why) => respond(&mut out, status, &[], &problem(&why)),
@@ -422,7 +430,8 @@ enum Submitted {
 
 /// Queues `line` as the relay's own client and waits for the app's reply, cancelling it if the
 /// app hasn't started it in time, as an attached client's request is.
-fn submit(shared: &Arc<Shared>, line: String) -> Submitted {
+/// Each of the two waits, for the app to start it and then to finish it, lasts up to `wait`.
+fn submit(shared: &Arc<Shared>, line: String, wait: Duration) -> Submitted {
     let expects = expects_reply(&line);
     let state = Arc::new(AtomicU8::new(PENDING));
     let (tx, rx) = sync_channel(1);
@@ -454,13 +463,13 @@ fn submit(shared: &Arc<Shared>, line: String) -> Submitted {
         return Submitted::Accepted;
     }
     let asked_at = Instant::now();
-    let first = wait_reply(&rx, shared, shared.reply_wait);
-    let answer = match wait_for_approval(first, &rx, shared, shared.reply_wait, asked_at, &state, &held) {
+    let first = wait_reply(&rx, shared, wait);
+    let answer = match wait_for_approval(first, &rx, shared, wait, asked_at, &state, &held) {
         Err(RecvTimeoutError::Timeout) => {
             if state.compare_exchange(PENDING, CANCELLED, SeqCst, SeqCst).is_ok() {
                 return Submitted::Failed("503 Service Unavailable", "the app did not run the request in time; it was cancelled".into());
             }
-            wait_reply(&rx, shared, shared.reply_wait)
+            wait_reply(&rx, shared, wait)
         }
         other => other,
     };
@@ -581,6 +590,50 @@ mod tests {
                 })
                 .map_or(true, |t| !t.contains("200 OK"))
         );
+    }
+
+    /// A program asks for whole results (`rustgis/program`): the command's own result beside what
+    /// the run said, never cut, where a model's reply is cut to its budget; and for how long the
+    /// app may take (`RustGIS-Timeout`).
+    #[test]
+    fn http_gives_a_program_whole_results() {
+        let relay = Relay::start(0).unwrap();
+        let token = "f".repeat(32);
+        let port = relay.serve_http_with(0, token.clone()).unwrap();
+        let mut s = sample();
+        let host = format!("127.0.0.1:{port}");
+        let mut ask = |extra: &str, msg: Value| {
+            let req = post(&host, Some(&token), extra, &msg.to_string());
+            let (status, body) = with_app(&relay, &mut s, move || http(port, &req));
+            (status, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        let (_, init) = ask("", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+        assert!(init["result"]["capabilities"]["experimental"][crate::mcp::PROGRAM].is_object(), "{init}");
+        let call = |command: &str, meta: Value| {
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "run_command", "arguments": {"command": command, "params": {}}, "_meta": meta}})
+        };
+        let answer = |v: &Value| serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let (status, whole) = ask("RustGIS-Timeout: 120\r\n", call("info.commands", json!({"rustgis/program": true})));
+        assert_eq!(status, 200, "{whole}");
+        let whole = answer(&whole);
+        let len = whole["result"].to_string().len();
+        assert!(len > crate::tools::output_bytes(crate::tools::MAX_OUTPUT_TOKENS), "{len}: the listing is past a model's reply");
+        assert_eq!((&whole["notices"], &whole["losses"]), (&json!([]), &json!([])));
+        assert_eq!(whole["result"], s_commands(), "the command's own result");
+        for meta in [json!({}), json!({"rustgis/program": "yes"})] {
+            let (_, cut) = ask("", call("info.commands", meta));
+            assert_eq!(answer(&cut)["truncated"], true, "{cut}");
+        }
+        let (_, failed) = ask("", call("no.such", json!({"rustgis/program": true})));
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        let (status, bad) = ask("RustGIS-Timeout: soon\r\n", call("info.project", json!({})));
+        assert_eq!(status, 400, "{bad}");
+        relay.stop();
+    }
+
+    fn s_commands() -> Value {
+        sample().run("info.commands", &json!({})).unwrap()
     }
 
     /// The endpoint file names the HTTP address once HTTP starts.

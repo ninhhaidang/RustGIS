@@ -29,6 +29,15 @@ big = s.add_geopandas(gdf, name="Big cities")     # add_* return the new Layer
 big.to_file("big-cities.gpkg")
 ```
 
+`rustgis.connect()` gives the same methods on the project open in the RustGIS desktop app, from a
+notebook or a script on the same computer
+([how](https://rustgis.app/python/#the-open-desktop-app)):
+
+```python
+app = rustgis.connect()
+app["Cities"].style("graduated", field="pop_max")  # the open map changes
+```
+
 In Jupyter, `rustgis.Map` shows the RustGIS app itself in the cell, in step with its session both
 ways (`pip install "rustgis[jupyter]"`):
 

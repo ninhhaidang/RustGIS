@@ -26,6 +26,30 @@ pub fn output_bytes(tokens: usize) -> usize {
     tokens.clamp(1, MAX_OUTPUT_TOKENS) * 4
 }
 
+/// The most bytes of a result given whole to a program ([`Reply::Whole`]).
+pub(crate) const MAX_WHOLE: usize = 64 << 20;
+
+/// Who a command's reply is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    /// A model: cut to a budget of so many tokens, with what the run said put into the result.
+    Budget(usize),
+    /// A program (`rustgis.connect()` in Python): `{"result", "notices", "losses"}`, the result
+    /// as the command gave it and never cut. One past [`MAX_WHOLE`] is left out, said by
+    /// `"tooLarge"`.
+    Whole,
+}
+
+impl Reply {
+    /// The budget of a failure's text.
+    fn tokens(self) -> usize {
+        match self {
+            Self::Budget(tokens) => tokens,
+            Self::Whole => MAX_OUTPUT_TOKENS,
+        }
+    }
+}
+
 const MAX_READ_EXPRESSIONS: usize = 16;
 
 /// Shared tool definitions for the in-app assistant and MCP clients.
@@ -528,6 +552,11 @@ pub fn run_with_budget(s: &mut Session, call: &ToolCall, tokens: usize, scope: S
     run_tracking_pending(s, call, tokens, scope, permit).map(|(content, _)| content)
 }
 
+/// Runs `run_command` or `run_tool` for a program: [`Reply::Whole`].
+pub(crate) fn run_whole(s: &mut Session, call: &ToolCall, scope: Scope, permit: Option<Permit>) -> Result<String, CmdError> {
+    run_replying(s, call, Reply::Whole, scope, permit).map(|(content, _)| content)
+}
+
 /// Tracks deferred edits before the provider's output budget can omit the pending marker.
 pub(crate) fn run_tracking_pending(
     s: &mut Session,
@@ -540,7 +569,11 @@ pub(crate) fn run_tracking_pending(
     if call.name == "run" {
         return run_script(s, call, tokens, scope, permit);
     }
-    run_with_budget_inner(s, call, tokens, scope, permit).map_err(|e| match e {
+    run_replying(s, call, Reply::Budget(tokens), scope, permit)
+}
+
+fn run_replying(s: &mut Session, call: &ToolCall, reply: Reply, scope: Scope, permit: Option<Permit>) -> Result<(String, bool), CmdError> {
+    run_with_budget_inner(s, call, reply, scope, permit).map_err(|e| match e {
         Failure::Plain(e) => public_error(&e).into(),
         Failure::Clean(e) => e,
     })
@@ -586,14 +619,13 @@ impl CommandCompletion {
         self.said.mark = s.notice_mark();
         self.said.given = s.losses_given().to_vec();
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn finish(self, s: &mut Session, result: Result<Value, String>) -> Result<String, String> {
-        self.finish_with_budget(s, result, DEFAULT_OUTPUT_TOKENS)
-    }
     pub(crate) fn finish_with_budget(self, s: &mut Session, result: Result<Value, String>, tokens: usize) -> Result<String, String> {
+        self.finish(s, result, Reply::Budget(tokens))
+    }
+    pub(crate) fn finish(self, s: &mut Session, result: Result<Value, String>, reply: Reply) -> Result<String, String> {
         result
-            .map(|value| command_result(s, value, &self.before, &self.said, tokens))
-            .map_err(|e| error_with_notices(e, s, &self.said, tokens))
+            .map(|value| command_result(s, value, &self.before, &self.said, reply))
+            .map_err(|e| error_with_notices(e, s, &self.said, reply.tokens()))
     }
 }
 
@@ -601,10 +633,11 @@ impl CommandCompletion {
 fn run_with_budget_inner(
     s: &mut Session,
     call: &ToolCall,
-    tokens: usize,
+    reply: Reply,
     scope: Scope,
     permit: Option<Permit>,
 ) -> Result<(String, bool), Failure> {
+    let tokens = reply.tokens();
     if call.name == "list_layers" {
         let engine = policy_call(call)?.ok_or("missing list adapter")?;
         let params = list_layers_params(&call.args);
@@ -645,7 +678,7 @@ fn run_with_budget_inner(
         }
         .map_err(|e| Failure::Clean(e.map_message(|e| error_with_notices(e, s, &said, tokens))))?;
         let pending = pending_call_edit(s, call, &result);
-        return Ok((command_result(s, result, &before, &said, tokens), pending));
+        return Ok((command_result(s, result, &before, &said, reply), pending));
     }
     if permit.is_some() {
         return Err("this approval is for an executable call".into());
@@ -784,13 +817,55 @@ fn public_metadata(value: Value, depth: usize, withheld: &mut Withheld) -> Value
 }
 
 /// Cleans the arbitrary command payload before adding adapter-owned notices/layer metadata.
-fn command_result(s: &mut Session, value: Value, before: &[(String, Vec<u32>)], said: &Said, tokens: usize) -> String {
+fn command_result(s: &mut Session, value: Value, before: &[(String, Vec<u32>)], said: &Said, reply: Reply) -> String {
     let mut withheld = Withheld::default();
     let value = public_addresses(value, 0, &mut withheld);
+    let tokens = match reply {
+        Reply::Budget(tokens) => tokens,
+        Reply::Whole => return whole_result(s, value, said, withheld, MAX_WHOLE),
+    };
     let value = with_notice_text(with_new_layers(value, s, before), said.notices(s).into_iter().map(public_text).collect());
     // Added after cleaning: its keys and codes are fixed, and its text was cleaned on its own.
     let losses = losses_since(s, said);
     finish_with_losses(s, value, losses, tokens, withheld, false)
+}
+
+/// [`Reply::Whole`]: `value`, cleaned already, beside what the run said, in at most `max` bytes.
+/// Written as it goes and given up where it passes them, so a huge result isn't built as text.
+fn whole_result(s: &mut Session, value: Value, said: &Said, withheld: Withheld, max: usize) -> String {
+    let notices: Vec<String> = said.notices(s).into_iter().map(public_text).collect();
+    let losses = losses_since(s, said);
+    let Value::Object(mut out) = with_withheld(s, json!({"result": value, "notices": notices, "losses": losses}), withheld) else {
+        return "{}".into();
+    };
+    let mut text = Within { bytes: Vec::new(), max };
+    if serde_json::to_writer(&mut text, &out).is_ok()
+        && let Ok(text) = String::from_utf8(text.bytes)
+    {
+        return text;
+    }
+    out.insert("result".into(), Value::Null);
+    out.insert("tooLarge".into(), json!(max));
+    Value::Object(out).to_string()
+}
+
+/// Bytes written up to `max`, and an error past it.
+struct Within {
+    bytes: Vec<u8>,
+    max: usize,
+}
+
+impl std::io::Write for Within {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(buf.len()) > self.max {
+            return Err(std::io::Error::other("the result is too large"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Publishes counted projection losses without sending the completed envelope through a second redactor.
@@ -2583,6 +2658,18 @@ mod tests {
         let expected = "Tool result: 1 object(s) were withheld because redacted field names coincide.";
         assert_eq!(read["notices"], json!([expected]));
         assert_eq!(s.notices_since(mark).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [expected]);
+    }
+
+    #[test]
+    fn a_whole_result_past_the_limit_is_left_out_and_said() {
+        let mut s = Session::new(rustgis_engine::Project::default());
+        let said = Said::now(&mut s);
+        s.notify("said by the run".to_string(), false);
+        let result = json!({"rows": "x".repeat(100), "notices": ["the command's own"]});
+        let mut give =
+            |max| -> Value { serde_json::from_str(&whole_result(&mut s, result.clone(), &said, Withheld::default(), max)).unwrap() };
+        assert_eq!(give(1000), json!({"result": result, "notices": ["said by the run"], "losses": []}));
+        assert_eq!(give(100), json!({"result": null, "tooLarge": 100, "notices": ["said by the run"], "losses": []}));
     }
 
     #[test]

@@ -2511,6 +2511,14 @@ fn view_map_draws_a_layout_page_and_a_closer_look_at_it() {
     s.run("layout.addElement", &text).unwrap();
     let (_, caption) = look(&server, &mut s, json!({"layout": "Page", "width": 300})).unwrap();
     assert!(caption.contains("Drawing it said:") && caption.contains("cut off"), "{caption}");
+    // A program has it apart, beside the losses; a model's reply is as before.
+    let args = json!({"layout": "Page", "width": 300});
+    let r = rpc(&server, &mut s, "tools/call", json!({"name": "view_map", "arguments": args, "_meta": {"rustgis/program": true}}));
+    let said = &r["structuredContent"];
+    assert!(said["notices"][0].as_str().is_some_and(|t| t.contains("cut off")), "{said}");
+    assert_eq!(said["losses"], json!([]), "a cut text isn't a loss");
+    let r = rpc(&server, &mut s, "tools/call", json!({"name": "view_map", "arguments": args}));
+    assert!(r.get("structuredContent").is_none());
     // A region says it of the texts in it alone.
     let (_, caption) = look(&server, &mut s, json!({"layout": "Page", "region": [180, 10, 30, 40]})).unwrap();
     assert!(caption.contains("cut off"), "{caption}");
