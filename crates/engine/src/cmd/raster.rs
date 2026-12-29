@@ -4812,6 +4812,7 @@ pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), St
 /// `share.exportRaster`'s inputs, and the work that writes the raster as a GeoTIFF (a
 /// cloud-optimised one with `cog`).
 pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
+    super::exports::not_own_source(s, ps(p, "path"))?;
     if let Some(i) = super::tile_export::target(s, p)? {
         return super::tile_export::export_work(s, p, i);
     }

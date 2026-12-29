@@ -863,6 +863,19 @@ pub(crate) fn no_layer_file(s: &Session, p: &Value) -> Result<(), String> {
     }
 }
 
+/// Refuses a `path` a raster would be written at when the session reads what is there: a layer's or
+/// a table's source, a local tile archive, the open project ([`super::gp::refuse_own_source`]). Said
+/// before anything is read or made. A download goes to no file here.
+pub(crate) fn not_own_source(s: &Session, path: Option<&str>) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = path.filter(|_| !s.downloads_files()) {
+        super::gp::refuse_own_source(s, std::path::Path::new(path)).map_err(|why| format!("{path}: {why}"))?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (s, path);
+    Ok(())
+}
+
 /// Keeps a completed file visible when its result cannot be delivered to the session.
 pub(crate) fn completion_refused(written_path: Option<&str>, why: String) -> String {
     match written_path {

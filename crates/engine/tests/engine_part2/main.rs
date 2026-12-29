@@ -657,7 +657,7 @@ fn rasters_made_from_rounded_ones_keep_the_rounded_note() {
             [clip.as_str(), half.as_str(), joined.as_str(), warped.as_str(), projected.as_str(), projected_file.as_str(), name.as_str()]
         {
             let mark = s.notice_mark();
-            s.run("share.exportRaster", &json!({"layer": layer, "path": dir.join(format!("{layer}.tif"))})).unwrap();
+            s.run("share.exportRaster", &json!({"layer": layer, "path": dir.join(format!("{layer}_export.tif"))})).unwrap();
             let notes = s.notices_since(mark);
             assert_eq!(notes.iter().any(|n| n.text.contains(SOME)), rounded, "{layer}: {notes:?}");
             // No count is given: the whole file's would be wrong for a part of it.

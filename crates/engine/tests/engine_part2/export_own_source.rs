@@ -62,6 +62,53 @@ fn export_layer_refuses_its_own_geojson_and_writes_another() {
     assert_eq!(written["features"].as_array().unwrap().len(), 1);
 }
 
+/// The raster commands that write a `path` refuse one another layer reads, before anything is made, and
+/// leave the file and the map as they were (#6200). A file nothing reads is still replaced.
+#[test]
+fn raster_commands_refuse_another_layers_file_and_write_a_free_one() {
+    let d = dir("raster");
+    let grid = d.0.join("dem.asc");
+    std::fs::write(&grid, "ncols 2\nnrows 2\nxllcorner 10\nyllcorner 40\ncellsize 1\n1 2\n3 4").unwrap();
+    let area = d.0.join("area.geojson");
+    std::fs::write(
+        &area,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},
+"geometry":{"type":"Polygon","coordinates":[[[10,40],[12,40],[12,42],[10,42],[10,40]]]}}]}"#,
+    )
+    .unwrap();
+    let (held, free) = (d.0.join("held.tif"), d.0.join("free.tif"));
+    let mut s = crate::common::new_session(Project::default());
+    s.run("layer.addData", &json!({"path": grid, "name": "dem"})).unwrap();
+    s.run("layer.addData", &json!({"path": area, "name": "area"})).unwrap();
+    s.run("share.exportRaster", &json!({"layer": "dem", "path": held})).unwrap();
+    s.run("layer.addData", &json!({"path": held, "name": "held"})).unwrap();
+    let before = std::fs::read(&held).unwrap();
+
+    for (id, mut p) in [
+        ("raster.project", json!({"layer": "dem", "crs": 3857, "cellSize": 50_000, "name": "projected"})),
+        ("raster.rasterize", json!({"layer": "area", "value": 7, "crs": 3857, "cellSize": 50_000, "name": "burned"})),
+        ("raster.mosaic", json!({"inputs": ["dem", "dem"], "name": "joined"})),
+        ("share.exportRaster", json!({"layer": "dem"})),
+        ("share.exportRaster", json!({"layer": "held"})),
+    ] {
+        let layers = s.map().layers.len();
+        p["path"] = json!(held);
+        let error = s.run(id, &p).unwrap_err();
+        assert!(error.contains("held.tif: destination is the source of layer 'held'; choose a different output file"), "{id}: {error}");
+        assert_eq!(std::fs::read(&held).unwrap(), before, "{id} left the file as it was");
+        assert_eq!(s.map().layers.len(), layers, "{id} added no layer");
+
+        std::fs::write(&free, "an old file").unwrap();
+        p["path"] = json!(free);
+        s.run(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_ne!(std::fs::read(&free).unwrap(), b"an old file", "{id} wrote its file");
+        // The layer made reads the file: gone, the file is free again.
+        if let Some(name) = p["name"].as_str() {
+            s.run("layer.remove", &json!({"layer": name})).unwrap();
+        }
+    }
+}
+
 /// The rows of `table` in GeoPackage `path`, read apart from the session.
 fn rows(path: &std::path::Path, table: &str) -> i64 {
     let db = rusqlite::Connection::open(path).unwrap();

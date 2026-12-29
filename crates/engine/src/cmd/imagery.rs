@@ -1193,10 +1193,7 @@ fn warp_plan(
     }
     // What the session reads is never what is written: the layer's own file (the warp reads it, and a fit made again would read
     // the warp), another layer's or table's source, the open project. Said before anything is warped, ahead and here alike.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(dest) = &path {
-        super::gp::refuse_own_source(s, std::path::Path::new(dest)).map_err(|why| format!("{dest}: {why}"))?;
-    }
+    super::exports::not_own_source(s, path.as_deref())?;
     Ok((plan, path, new_layer, notes))
 }
 
@@ -1474,6 +1471,7 @@ pub(crate) fn project_work(s: &Session, p: &Value) -> Result<super::workflows::W
     };
     // Before the grid, which has notices to give.
     let path = tif_path(p)?;
+    super::exports::not_own_source(s, path.as_deref())?;
     let out_name = name(p, format!("{} projected", r.name))?;
     let (spec, notes) = grid_spec(s, p, r.crs)?;
     Ok(Box::new(move || {
@@ -1642,6 +1640,7 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
         Some(v) => v.as_f64().filter(|v| v.is_finite() && v.abs() <= f64::from(f32::MAX)).ok_or("nodata is a number")?,
     };
     let path = tif_path(p)?;
+    super::exports::not_own_source(s, path.as_deref())?;
     let out_name = name(p, format!("{ln} raster"))?;
     let selection = l.selection.clone();
     let query = l.definition_query.clone();
@@ -4360,6 +4359,7 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
     // The name given, checked before any input is read; empty when none is (the first input's then).
     let given = name(p, String::new())?;
     let path = ps(p, "path").map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+    super::exports::not_own_source(s, path.as_deref())?;
     let mut tiles = Tiles { max: raster::max_samples() as i64, rs: Vec::new(), places: Vec::new(), from: (0, 0), to: (0, 0) };
     // What the work takes, from the first file on, up to an input that is neither a file nor a
     // layer: its error comes when the work gets there, as the inputs before it may have their own.
