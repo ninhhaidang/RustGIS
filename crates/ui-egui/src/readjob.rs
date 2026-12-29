@@ -216,6 +216,7 @@ enum Completion {
     /// Data Engineering or Exploratory Analysis, by its command.
     WorkflowRows(&'static str, u64),
     WorkflowSight(u64),
+    WorkflowMeasure(u64),
     Profile(u64),
     WorkflowGeoref(u64),
     ImageGrid(u64),
@@ -242,6 +243,7 @@ impl Completion {
             Self::WorkflowSimulation(request) => crate::analysispane::simulation_ran(app, request, result),
             Self::WorkflowRows(command, request) => crate::analysispane::rows_ran(app, command, request, result),
             Self::WorkflowSight(request) => crate::analysispane::sight_ran(app, request, result),
+            Self::WorkflowMeasure(request) => crate::analysispane::measure_ran(app, request, result),
             Self::Profile(request) => crate::workspacepanes::profile_ran(app, request, result),
             Self::WorkflowGeoref(request) => crate::analysispane::georef_ran(app, request, result),
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
@@ -341,6 +343,11 @@ pub(crate) fn run_workflow_rows(app: &mut RustGisApp, command: &'static str, p: 
 /// Gives a line of sight to the pane request that asked for it.
 pub(crate) fn run_workflow_sight(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "analysis.lineOfSight", p, Some(Completion::WorkflowSight(request)), None, None)
+}
+
+/// Gives a measurement to the Mensuration section request that asked for it.
+pub(crate) fn run_workflow_measure(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
+    run_presented(app, "raster.measure", p, Some(Completion::WorkflowMeasure(request)), None, None)
 }
 
 /// Gives a profile (`command`, one of `profile.*`) to the Profile pane request that asked for it.
@@ -477,6 +484,9 @@ fn run_presented(
                 | "select.switch"
                 | "select.layerFromSelection"
         )
+        // Its layer is optional: without one it measures on the globe, not on the active layer.
+        // One that is no name or id is left for the command to refuse.
+        || (command == "raster.measure" && p.get("layer").is_some_and(|layer| layer.is_string() || layer.is_number()))
         || (matches!(command, "edit.convertField" | "edit.addField" | "edit.fieldTimeZone" | "select.byAttributes")
             && p.get("table").is_none_or(Value::is_null)))
     .then(|| app.session.layer_id(&p).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
@@ -762,6 +772,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "data.similar") => tl_raw!("Find Similar"),
         (true, "data.profile") => tl_raw!("Data Engineering"),
         (true, "data.explore") => tl_raw!("Exploratory Analysis"),
+        (true, "raster.measure") => tl_raw!("Mensuration Tools"),
         (true, "analysis.route") => tl_raw!("Network Analysis"),
         (true, "analysis.simulate") => tl_raw!("Simulation"),
         (true, "labels.report") => tl_raw!("Label Report"),
@@ -3809,6 +3820,7 @@ mod tests {
                 "profile.autoComplete" | "profile.create" | "profile.crossSection" => {
                     json!({"layer": dem_id, "points": [[0.5, 0.5], [1.5, 1.5]]})
                 }
+                "raster.measure" => json!({"layer": dem_id, "kind": "volume", "points": [[0.5, 0.5], [1.5, 0.5], [1.5, 1.5]]}),
                 "raster.moveScan" => json!({"turn": 30}),
                 "raster.spectral" => json!({"layer": dem_id}),
                 "select.all" | "select.switch" => json!({"layer": 1}),

@@ -156,6 +156,12 @@ impl ReadWork {
         self
     }
 
+    /// Names the read's progress `name`, for one whose notices are said by another.
+    pub(crate) fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
     /// Has `look` see what the read gave, on the read's own thread, before the command takes it.
     pub(crate) fn looked_through(self, look: fn(&(dyn Any + Send))) -> Self {
         let ReadWork { name, key, work: Work::Blocking(work) } = self;

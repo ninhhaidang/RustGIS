@@ -703,12 +703,17 @@ pub fn profile_reads_ahead(s: &Session, command: &str, p: &Value) -> bool {
 /// The elevation raster `layer` names under `paths`, as [`super::workflows::ground_along`] reads it
 /// for `command`: for a layer read in place from a file, the part of its file under them (#4597).
 pub(super) fn ground(s: &mut Session, p: &Value, paths: &[&[Coord]], command: &str) -> Result<super::workflows::Read, String> {
+    let input = ground_input(s, p, paths)?;
+    super::workflows::ground_along(s, &input, &super::workflows::Along::of(paths), command)
+}
+
+/// The elevation raster [`ground`] reads.
+pub(super) fn ground_input(s: &Session, p: &Value, paths: &[&[Coord]]) -> Result<super::workflows::Input, String> {
     if paths.iter().any(|path| path.iter().any(|c| !c.is_finite())) {
         return Err("a coordinate is not a number".into());
     }
     let layer = super::given_layer(s.map(), p, "layer").ok_or("layer (an elevation raster) is required")??;
-    let input = super::workflows::Input::of_layer(layer)?;
-    super::workflows::ground_along(s, &input, &super::workflows::Along::of(paths), command)
+    super::workflows::Input::of_layer(layer)
 }
 
 /// Sample count for `profile.*`: a whole number from 2 to `MAX_PROFILE_SAMPLES` (default 200);

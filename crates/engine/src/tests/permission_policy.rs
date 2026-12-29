@@ -4733,6 +4733,7 @@ fn scoped_background_read_declarations_have_the_reviewed_ids() {
             "raster.gcpFit",
             "raster.georeference",
             "raster.imageGrid",
+            "raster.measure",
             "raster.scaled",
             "raster.spectral",
             "style.apply",

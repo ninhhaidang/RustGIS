@@ -178,6 +178,10 @@ pub struct Workflow {
     /// still going its command: only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
     rows_request: (u64, Option<&'static str>),
+    /// The Mensuration section's latest measurement, and whether it is still going: only its answer
+    /// may be shown there.
+    #[cfg(not(target_arch = "wasm32"))]
+    measure_request: (u64, bool),
     /// The Georeference section's latest attempt (Check Fit, Compare All or Apply, a refused one too):
     /// only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
@@ -294,12 +298,13 @@ pub(crate) fn forget_similar(workflow: &mut Workflow) {
     let _ = workflow;
 }
 
-/// Leaves a profile or an exploration under way to itself: how it ends isn't shown in a project
+/// Leaves a profile, an exploration or a measurement under way to itself: how it ends isn't shown in a project
 /// opened since, nor in another section.
 pub(crate) fn forget_rows(workflow: &mut Workflow) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         workflow.rows_request = (workflow.rows_request.0.wrapping_add(1), None);
+        workflow.measure_request = (workflow.measure_request.0.wrapping_add(1), false);
     }
     #[cfg(target_arch = "wasm32")]
     let _ = workflow;
@@ -2040,6 +2045,20 @@ fn run(app: &mut RustGisApp, id: &str, p: Value) {
         let _ = crate::readjob::run_workflow_rows(app, command, p, request);
         return;
     }
+    // A volume scans its cells and a layer read in place has its file read: neither here.
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == "raster.measure" {
+        // Counted also when it is made here at once: an older one still under way doesn't replace it.
+        let request = app.workflow.measure_request.0.wrapping_add(1);
+        app.workflow.measure_request = (request, false);
+        if rustgis_engine::cmd::imagery::measure_reads_ahead(&app.session, &p) {
+            app.workflow.measure_request.1 = true;
+            (app.workflow.result, app.workflow.error) = (None, None);
+            // As above.
+            let _ = crate::readjob::run_workflow_measure(app, p, request);
+            return;
+        }
+    }
     run_now(app, id, p);
 }
 
@@ -2168,6 +2187,27 @@ pub(crate) fn rows_ran(app: &mut RustGisApp, command: &str, request: u64, landed
     };
     (app.workflow.result, app.workflow.error) = match ran {
         Ok(found) => (Some(found), None),
+        Err(why) => (None, Some(why)),
+    };
+}
+
+/// Shows how the measurement numbered `request` went as it lands, while the section is open and has
+/// asked for no other since. It changes no layer, so the map isn't drawn again.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn measure_ran(app: &mut RustGisApp, request: u64, landed: crate::Landed) {
+    if app.workflow.measure_request.0 != request {
+        return;
+    }
+    app.workflow.measure_request.1 = false;
+    if app.workflow.section != "mensuration" {
+        return;
+    }
+    let ran = match landed {
+        crate::Landed::Ran(ran) => ran,
+        crate::Landed::NotRun(why) => Err(why),
+    };
+    (app.workflow.result, app.workflow.error) = match ran {
+        Ok(measured) => (Some(measured), None),
         Err(why) => (None, Some(why)),
     };
 }
@@ -3864,6 +3904,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     app.workflow.pick.take().map(|p| p.points.iter().map(|c| [c.x, c.y]).collect()).unwrap_or_default();
                 let kind = if purpose == "m_area" { "area" } else { "volume" };
                 run(app, "raster.measure", json!({"layer": app.workflow.layer, "kind": kind, "points": pts}));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if app.workflow.measure_request.1 {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tl!("Running…"));
+                });
             }
             // Read directly: a command each frame would mark the map changed.
             let results = app.session.measurements.clone();
@@ -8112,6 +8159,68 @@ mod tests {
             assert!(app.workflow.error.as_deref().is_some_and(|e| e.contains("worker could not start")), "{:?}", app.workflow.error);
             assert_eq!((app.workflow.rows_request.1, &app.workflow.result), (None, &None));
         }
+    }
+
+    /// Mensuration works a volume out on a thread of its own (#5183), and shows only the latest
+    /// measurement asked for, in its own section and project; one with nothing to read is made at once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_volume_from_the_pane_runs_off_the_window() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let landed = |app: &mut RustGisApp| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while crate::readjob::land(app) {
+                assert!(std::time::Instant::now() < end, "the volume was never worked out");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the read to land
+            }
+        };
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+        let cells = (0..100u8).map(f32::from).collect();
+        let r = Raster::new("dem", 10, 10, vec![cells], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut app = RustGisApp::with_sample();
+        app.session.map_mut().add_raster("dem", rustgis_engine::map::RasterLayer::from_path(r, "dem.tif"));
+        let asked = |kind: &str| json!({"layer": "dem", "kind": kind, "points": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]]});
+        let here = app.session.run("raster.measure", &asked("volume")).unwrap();
+        app.reads_off_frame = true;
+        app.workflow.section = "mensuration";
+        run(&mut app, "raster.measure", asked("volume"));
+        assert_eq!(crate::readjob::under_way(&app), Some("Mensuration Tools"));
+        assert!(app.workflow.measure_request.1 && app.workflow.result.is_none(), "it says Running…");
+        landed(&mut app);
+        assert_eq!((app.workflow.measure_request.1, &app.workflow.result), (false, &Some(here)));
+        assert_eq!(app.session.measurements.len(), 2);
+
+        // Nothing to read: made at once, behind no read under way. A refusal is shown too.
+        run(&mut app, "raster.measure", asked("volume"));
+        run(&mut app, "raster.measure", asked("area"));
+        assert!(!app.workflow.measure_request.1 && app.workflow.result.as_ref().is_some_and(|r| r["kind"] == "area"));
+        landed(&mut app);
+        assert_eq!(app.workflow.result.as_ref().unwrap()["kind"], "area", "the older one doesn't replace it");
+        run(&mut app, "raster.measure", asked("distance"));
+        assert_eq!(crate::readjob::under_way(&app), None);
+        assert!(!app.workflow.measure_request.1 && app.workflow.result.as_ref().is_some_and(|r| r["kind"] == "distance"));
+        run(&mut app, "raster.measure", json!({"layer": "dem", "kind": "volume", "points": [[0.1, 0.1]]}));
+        assert!(!app.workflow.measure_request.1 && app.workflow.error.as_deref().is_some_and(|e| e.contains("three or more")));
+        // A layer that is no name or id is refused, not taken for the active one.
+        app.session.active_layer = app.session.map().layer_by_name("dem").map(|l| l.id);
+        for layer in [json!({}), json!(true)] {
+            let mut p = asked("volume");
+            p["layer"] = layer.clone();
+            let made = app.session.measurements.len();
+            assert!(crate::readjob::run(&mut app, "raster.measure", p).unwrap_err().contains("name or id"), "{layer}");
+            assert_eq!((crate::readjob::under_way(&app), app.session.measurements.len()), (None, made), "{layer}");
+        }
+
+        // Another section, or another project, opened meanwhile shows nothing of it.
+        run(&mut app, "raster.measure", asked("volume"));
+        app.workflow.section = "similar";
+        landed(&mut app);
+        assert_eq!((app.workflow.measure_request.1, &app.workflow.result, &app.workflow.error), (false, &None, &None));
+        app.workflow.section = "mensuration";
+        run(&mut app, "raster.measure", asked("volume"));
+        app.run("project.new", json!({})).unwrap();
+        landed(&mut app);
+        assert_eq!((app.workflow.measure_request.1, &app.workflow.result, &app.workflow.error), (false, &None, &None));
     }
 
     /// Another layer picked while a profile or an exploration is under way, or after it: the answer

@@ -528,11 +528,25 @@ impl Input {
 /// The part of a file read in place a command along a line reads ([`ground_along`]), with what
 /// reading it says: read on a thread of the app's before the command runs ([`ground_ahead`]), or
 /// as it runs.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Ground {
     /// `None` where the file isn't there now.
+    #[cfg(not(target_arch = "wasm32"))]
     read: Result<Option<Read>, String>,
+    #[cfg(not(target_arch = "wasm32"))]
     notes: Vec<super::gp::ReadNote>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Ground {
+    /// [`ground_ahead`]'s read made here, on a worker that goes on to work with it.
+    pub(crate) fn read(input: &Input, along: &Along) -> Option<Ground> {
+        ground_part(input, along).map(|part| read_ground(input, part))
+    }
+
+    /// The raster the command reads: the file's, or `held` where the file isn't there now.
+    pub(crate) fn raster<'a>(&'a self, held: &'a Raster) -> Result<&'a Raster, String> {
+        Ok(self.read.as_ref().map_err(Clone::clone)?.as_deref().unwrap_or(held))
+    }
 }
 
 /// The lines a command reads the ground along ([`ground_along`]): the longitude/latitude box of
@@ -560,12 +574,14 @@ impl Along {
 }
 
 /// What a prepared read of `command`'s ground `along` is kept by: the layer (by its id, which stays
-/// as it is renamed), its file and the box, so a read of another is never taken for it.
+/// as it is renamed), its file, whether its scales are applied and the box, so a read of another,
+/// or of the same in other units (`raster.scaled` meanwhile), is never taken for it.
 #[cfg(not(target_arch = "wasm32"))]
 fn ground_key(input: &Input, along: &Along, command: &str) -> String {
     let e = along.extent;
     let box_ = [e.min_x, e.min_y, e.max_x, e.max_y];
-    format!("ground:{command}:{}:{:?}:{box_:?}:{}", input.layer, input.file, along.round)
+    let scaled = !input.held.applied_scales.is_empty();
+    format!("ground:{command}:{}:{:?}:{scaled}:{box_:?}:{}", input.layer, input.file, along.round)
 }
 
 /// Whether the lines go across 180°, or lie across the own edge of a raster in degrees or in Web
@@ -645,19 +661,27 @@ fn drawing_refused(input: &Input, command: &str) -> Result<(), String> {
 /// [`rustgis_data::loss::LossCode::ApproximatedOverview`], with the size read and the raster's, as
 /// are values rounded as the file was read.
 pub(crate) fn ground_along(s: &mut Session, input: &Input, along: &Along, command: &str) -> Result<Read, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let ready = super::reads::take::<Ground>(s, &ground_key(input, along, command));
+    #[cfg(target_arch = "wasm32")]
+    let ready = None;
+    ground_prepared(s, input, along, command, ready)
+}
+
+/// [`ground_along`] with its read of the file already made, if it was.
+pub(crate) fn ground_prepared(s: &mut Session, input: &Input, along: &Along, command: &str, ready: Option<Ground>) -> Result<Read, String> {
     drawing_refused(input, command)?;
     let held = &input.held;
     let full = held.overview;
     // The browser has no files to read by path.
     #[cfg(target_arch = "wasm32")]
-    let _ = (along.extent, along.round, along.several);
+    let _ = (along.extent, along.round, along.several, ready);
     #[cfg(target_arch = "wasm32")]
     let why = "";
     // Why the raster the layer holds is read and not its file, when it has one.
     #[cfg(not(target_arch = "wasm32"))]
     let why = if let Some(part) = ground_part(input, along) {
         let on_window = s.statistics_window_thread == Some(std::thread::current().id());
-        let ready = super::reads::take::<Ground>(s, &ground_key(input, along, command));
         match ready.or_else(|| (!on_window).then(|| read_ground(input, part))) {
             Some(Ground { read, notes }) => {
                 if let Some(read) = read? {

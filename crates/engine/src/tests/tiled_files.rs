@@ -2115,6 +2115,81 @@ fn profiles_run_by_the_app_read_the_file_along_their_lines() {
     }
 }
 
+/// Mensuration on a layer read in place reads its file before the command, off the app's window
+/// thread (#5183), with the command line's answers; a volume is worked out there too, and one whose
+/// raster or body changed meanwhile is refused rather than worked out again on the window.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_measurement_read_ahead_reads_the_file_and_works_its_volume_out() {
+    let d = dir("5183measure");
+    const W: u32 = 1025;
+    // A wall two cells wide, which the overview flattens.
+    let z = (0..W * W).map(|i| if matches!(i % W, 513 | 514) { 150.0 } else { 100.0 }).collect();
+    let gt = GeoTransform { origin_x: 500_000.0, origin_y: 5_450_000.0, pixel_width: 10.0, pixel_height: -10.0 };
+    let r = Raster::new("dem", W, W, vec![z], gt, Crs::from_epsg(32631).unwrap(), None, ColorHint::Gray, "Float32").unwrap();
+    let ll = |col: u32, row: u32| {
+        let at = rustgis_geom::Coord::new(500_005.0 + 10.0 * f64::from(col), 5_449_995.0 - 10.0 * f64::from(row));
+        let c = r.transformer().to_lonlat(at).unwrap();
+        json!([c.x, c.y])
+    };
+    let path = d.join("dem.tif");
+    rustgis_data::raster::cogwrite::write_file(&r, 0, &path).unwrap();
+    let _held = HeldWhole::at(1000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(raster(&s, "dem").preview_ok("test fixture").unwrap().overview, Some((W, W)));
+    let runs = [
+        json!({"layer": "dem", "kind": "distance", "points": [ll(400, 512), ll(600, 512)]}),
+        json!({"layer": "dem", "kind": "height", "points": [ll(400, 512), ll(513, 512)]}),
+        json!({"layer": "dem", "kind": "volume", "points": [ll(400, 400), ll(600, 400), ll(600, 600), ll(400, 600)], "base": 100}),
+    ];
+    // Read here, off any window's thread.
+    let here: Vec<Value> = runs.iter().map(|p| s.run("raster.measure", p).unwrap()).collect();
+    s.statistics_need_read_ahead(true);
+    let control = crate::analysis::control::Control::new;
+    for (p, here) in runs.iter().zip(&here) {
+        let mark = s.notice_mark();
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "raster.measure", p).unwrap();
+        assert!(ahead.reads() && ahead.name == "Mensuration Tools", "{p}");
+        let read = ahead.run(&control()).unwrap();
+        assert_eq!(&crate::cmd::reads::read_land(&mut s, read).unwrap(), here);
+        assert!(s.notices_since(mark).is_empty(), "{p}: {:?}", s.notices_since(mark));
+        // A script's line on the window's thread doesn't wait for the file, and says so.
+        s.run("raster.measure", p).unwrap();
+        let said = s.notices_since(mark);
+        assert!(said.iter().any(|n| n.text.contains("doesn't wait for its file")), "{p}: {said:?}");
+    }
+    let volume = &runs[2];
+    let made = s.measurements.len();
+    let read = crate::cmd::reads::read_ahead(&mut s, "raster.measure", volume).unwrap().run(&control()).unwrap();
+    s.map_mut().body = "moon".into();
+    let refused = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    assert!(refused.contains("measure it again"), "{refused}");
+    s.map_mut().body = "earth".into();
+    let stopped = control();
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "raster.measure", volume).unwrap();
+    stopped.cancel();
+    assert!(ahead.run(&stopped).is_err(), "Cancel stops it");
+    assert_eq!(s.measurements.len(), made);
+
+    // Heights read in one unit aren't taken once the layer is in another: they are read again.
+    let scaled = d.join("scaled.tif");
+    std::fs::copy(&path, &scaled).unwrap();
+    let sidecar = r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.1</Scale></PAMRasterBand></PAMDataset>"#;
+    std::fs::write(d.join("scaled.tif.aux.xml"), sidecar).unwrap();
+    s.statistics_need_read_ahead(false);
+    s.run("layer.addData", &json!({"path": scaled.display().to_string()})).unwrap();
+    let height = json!({"layer": "scaled", "kind": "height", "points": [ll(400, 512), ll(513, 512)]});
+    let physical = s.run("raster.measure", &height).unwrap();
+    let read = crate::cmd::reads::read_ahead(&mut s, "raster.measure", &height).unwrap();
+    assert!(read.reads());
+    let read = read.run(&control()).unwrap();
+    assert_eq!(s.run("raster.scaled", &json!({"layer": "scaled", "scaled": false})).unwrap()["changed"], json!(true));
+    let landed = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(landed, s.run("raster.measure", &height).unwrap());
+    assert_ne!(landed, physical);
+}
+
 /// `profile.alongLine` and `profile.alongSelected` pin the lines resolved when background
 /// read-ahead is prepared (#5854), so changing or clearing the map selection, editing a selected
 /// line's geometry, or running over more than 50 selected lines (including an unplaced line past

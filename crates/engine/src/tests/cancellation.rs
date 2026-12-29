@@ -671,6 +671,15 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     read(&s, "info.chart", &json!({"layer": "Cities", "group": "adm0name"}));
     read(&s, "data.profile", &json!({"layer": "Cities"}));
     read(&s, "data.explore", &json!({"layer": "Cities"}));
+    // Mensuration scans the cells in a volume's polygon.
+    {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+        let r = Raster::new("dem", 10, 10, vec![vec![5.0; 100]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let mut dem = Session::new(s.project.clone());
+        dem.map_mut().add_raster("Heights", rustgis_map::RasterLayer::from_path(r, "dem.tif"));
+        read(&dem, "raster.measure", &json!({"layer": "Heights", "kind": "volume", "points": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]]}));
+    }
     read(&s, "data.similar", &json!({"layer": "Cities", "row": 0, "fields": ["pop_max"], "count": 2}));
     // Network routing builds the graph and searches off the UI thread, checking Cancel throughout.
     let river_ends = s

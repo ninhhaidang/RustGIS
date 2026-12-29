@@ -127,7 +127,10 @@ pub fn commands() -> Vec<C> {
         C::new("raster.editPixels", "Pixel Editor", "Imagery › Imagery Tools", edit_pixels).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"layer": raster name|id, "polygon": [[lon, lat], …], "value"?: number (no-data when omitted), "band"?: 1-based (all when omitted)}"#),
         // Measurements are session results, not project changes: no undo step.
-        C::new("raster.measure", "Mensuration Tools", "Imagery › Mensuration", measure).inputs(measure_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
+        C::new("raster.measure", "Mensuration Tools", "Imagery › Mensuration", measure).inputs(measure_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
+            .scoped_read(crate::ScopedRead::Native)
+            .read_ahead("Mensuration Tools", true, |s, p, _| Ok(measure_ahead(s, p).into()))
+            .params(
             r#"{"layer"?: elevation raster name|id, "kind": "distance"|"area"|"height"|"volume", "points": [[lon, lat], …], "base"?: metres (volume)}"#,
         ),
         C::new("raster.measurements", "Results", "Imagery › Mensuration", |s, p| {
@@ -4733,6 +4736,198 @@ fn ellipsoid_along(legs: &[(f64, f64)], along: f64) -> f64 {
 /// The most points `raster.measure` takes.
 const MAX_MEASURE_POINTS: usize = 10_000;
 
+/// The points `raster.measure` measures.
+fn measure_points(p: &Value) -> Result<Vec<Coord>, String> {
+    let given = p.get("points").and_then(Value::as_array).ok_or("points is required")?;
+    // Refused over the limit: a measurement of the first points would read as the whole
+    // geometry's (#1896).
+    if given.len() > MAX_MEASURE_POINTS {
+        return Err(format!("points has {} entries: a measurement takes at most {MAX_MEASURE_POINTS}", given.len()));
+    }
+    given.iter().map(point).collect()
+}
+
+/// The volume `raster.measure` gives, and how many cells in its polygon have no elevation.
+#[derive(Clone, Copy)]
+struct Volume {
+    above: f64,
+    below: f64,
+    base: f64,
+    cells: usize,
+    none: usize,
+}
+
+/// A volume worked out before its command, and what it was worked out from ([`measure_ahead`]).
+struct VolumeAhead {
+    asked: Value,
+    held: Arc<Raster>,
+    body: rustgis_geom::Body,
+    /// The read of the layer's file, with what it says, for a layer read in place from one.
+    ground: Option<super::workflows::Ground>,
+    volume: Result<Volume, String>,
+    /// The systems it converted through with a datum grid missing, for the command to say.
+    converted: Vec<(String, String)>,
+}
+
+/// What a volume worked out ahead is kept by.
+const VOLUME_AHEAD: &str = "raster.measure:volume";
+
+/// What `raster.measure` has worked out before it runs on the app's window thread, which would
+/// wait for it (#5183): a volume, read and scanned, and the part of a file a distance or a height
+/// reads. `None` for the rest, and for a measurement the command refuses, which it says as it runs.
+fn measure_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWork> {
+    let pts = measure_points(p).ok()?;
+    if s.map().projection == rustgis_map::Projection::Engineering {
+        return None;
+    }
+    let kind = ps(p, "kind")?;
+    let path = match kind {
+        "distance" if pts.len() >= 2 => pts.as_slice(),
+        "height" => pts.get(..2)?,
+        "volume" if pts.len() >= 3 => pts.as_slice(),
+        _ => return None,
+    };
+    let input = super::workspace::ground_input(s, p, &[path]).ok()?;
+    if kind != "volume" {
+        #[cfg(not(target_arch = "wasm32"))]
+        return super::workflows::ground_ahead(input, super::workflows::Along::of(&[path]), "raster.measure")
+            .map(|work| work.named("Mensuration Tools"));
+        #[cfg(target_arch = "wasm32")]
+        return None;
+    }
+    let held =
+        raster_named(s, super::given_layer_name(s.map(), p, "layer").ok()??, "a volume scans the cells of the raster or of its file")
+            .ok()?;
+    held.require_coordinates_coded().ok()?;
+    let (asked, body, base) = (p.clone(), *s.map().body(), f(p, "base"));
+    Some(super::reads::ahead("Mensuration Tools", VOLUME_AHEAD.into(), move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        let ground = super::workflows::Ground::read(&input, &super::workflows::Along::of(&[&pts]));
+        #[cfg(target_arch = "wasm32")]
+        let (ground, _) = (None, input);
+        #[cfg(not(target_arch = "wasm32"))]
+        let read = ground.as_ref().map_or(Ok(&*held), |g| g.raster(&held));
+        #[cfg(target_arch = "wasm32")]
+        let read: Result<&Raster, String> = Ok(&*held);
+        // The conversions this thread makes are its own: taken here, said by the command as it lands.
+        let _ = rustgis_data::raster::crs::take_approximated();
+        let volume = rustgis_data::raster::crs::on_worker(|| read.and_then(|d| volume(d, &held, &pts, base, &body)));
+        let converted = rustgis_data::raster::crs::take_approximated();
+        VolumeAhead { asked, held, body, ground, volume, converted }
+    }))
+}
+
+/// Whether `raster.measure` with `p` has something to work out before it runs on the desktop app's
+/// window thread ([`measure_ahead`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn measure_reads_ahead(s: &Session, p: &Value) -> bool {
+    measure_ahead(s, p).is_some()
+}
+
+/// The volume of the ground of `d` above and below `base` (its lowest cell in the polygon, when not
+/// given) in the polygon of `pts`: `d` is `whole`, the raster the layer holds, or a part of its file.
+fn volume(d: &Raster, whole: &Raster, pts: &[Coord], base: Option<f64>, body: &rustgis_geom::Body) -> Result<Volume, String> {
+    let rings = vec![pts.to_vec()];
+    // A geographic raster's cells are degrees, measured on the Earth: on the map's body, at
+    // the latitude of the raster the layer holds, not of the part of its file read, so a
+    // part measures its cells as the whole does.
+    let (cx, cy) = if d.crs.is_geographic() {
+        let (cx, cy) = d.cell_size_m_on(&whole.extent());
+        (body.length(cx), body.length(cy))
+    } else {
+        d.cell_size_ground_m()
+    };
+    let mut e = Extent::EMPTY;
+    pts.iter().for_each(|c| e.expand(*c));
+    let (cols, rows) = pixel_window(d, &e)?;
+    fn scan_volume_cells(
+        d: &Raster,
+        cols: &std::ops::Range<u32>,
+        rows: &std::ops::Range<u32>,
+        e: &Extent,
+        rings: &[Vec<Coord>],
+        mut visit: impl FnMut(Option<f64>),
+    ) -> Result<(), String> {
+        let tr = d.transformer();
+        let inside = |col: i64, row: i64| {
+            let w = d.transform.to_world(col as f64 + 0.5, row as f64 + 0.5);
+            tr.to_lonlat(w).is_some_and(|ll| e.contains(ll) && rustgis_data::geometry::polygon_contains(rings, ll))
+        };
+        for row in rows.clone().map(i64::from) {
+            if cols.is_empty() {
+                rustgis_data::progress::check().map_err(|err| err.to_string())?;
+                continue;
+            }
+            for (step, col) in cols.clone().map(i64::from).enumerate() {
+                if step % 4096 == 0 {
+                    rustgis_data::progress::check().map_err(|err| err.to_string())?;
+                }
+                if !inside(col, row) {
+                    continue;
+                }
+                let mut v = d.value(0, col, row);
+                // A cell with no data in one of two columns that hold the same ground takes
+                // the other's (#4853). Where the polygon has that one too, the pair is counted
+                // once: with its own value, or as no data at the column met first.
+                if v.is_none()
+                    && let Some(other) = d.repeated_col(col)
+                {
+                    let partner_in = u32::try_from(other).is_ok_and(|c| cols.contains(&c)) && inside(other, row);
+                    if partner_in && (d.value(0, other, row).is_some() || col > other) {
+                        continue;
+                    }
+                    if !partner_in {
+                        v = d.value(0, other, row);
+                    }
+                }
+                visit(v.map(f64::from));
+            }
+        }
+        Ok(())
+    }
+    let empty = |none: usize| match none {
+        0 => "no cells fall in the polygon".to_string(),
+        1 => "the one cell in the polygon has no elevation".to_string(),
+        _ => format!("none of the {none} cells in the polygon has an elevation"),
+    };
+    let base = match base {
+        Some(b) => b,
+        None => {
+            let mut lowest = f64::INFINITY;
+            let (mut any, mut none) = (false, 0usize);
+            scan_volume_cells(d, &cols, &rows, &e, &rings, |v| match v {
+                Some(v) => {
+                    lowest = lowest.min(v);
+                    any = true;
+                }
+                None => none += 1,
+            })?;
+            if !any {
+                return Err(empty(none));
+            }
+            lowest
+        }
+    };
+    let (mut above, mut below, mut n, mut none) = (0.0, 0.0, 0usize, 0usize);
+    scan_volume_cells(d, &cols, &rows, &e, &rings, |v| {
+        let Some(v) = v else {
+            none += 1;
+            return;
+        };
+        let dz = v - base;
+        if dz > 0.0 {
+            above += dz * cx * cy;
+        } else {
+            below -= dz * cx * cy;
+        }
+        n += 1;
+    })?;
+    if n == 0 {
+        return Err(empty(none));
+    }
+    Ok(Volume { above, below, base, cells: n, none })
+}
+
 /// `raster.measure`: one measurement of `points` on the map's body (a distance, with its length
 /// over the surface when `layer` gives heights; an area and perimeter; a height between two points;
 /// or a volume above a base), recorded in the session's results. The Earth measures on the WGS 84
@@ -4740,23 +4935,17 @@ const MAX_MEASURE_POINTS: usize = 10_000;
 ///
 /// For a layer read in place from a file, distance, height and volume read the part of the file
 /// under their points through [`super::workflows::ground_along`], or read the held overview with
-/// an `approximated.overview` notice on the app's window thread (which doesn't wait for a file;
-/// moving Mensuration onto the desktop read queue is part 2 of #4740). The volume scan holds no
-/// per-cell list beyond the read raster and checks Cancel (`rustgis_data::progress::check`) across
-/// its rows and columns.
+/// an `approximated.overview` notice where a script runs it on the app's window thread, which
+/// doesn't wait for a file: the app itself has that part, and all of a volume, worked out before
+/// the command ([`measure_ahead`]). The volume scan holds no per-cell list beyond the read raster
+/// and checks Cancel (`rustgis_data::progress::check`) across its rows and columns.
 ///
 /// Where the ground has no elevation, a distance over the surface takes it as level and a volume
 /// leaves it out, and either says how much (#4838): a distance how many of the points it reads, a
 /// volume how many of the raster's cells in its polygon. What of the polygon lies off the raster
 /// has no cells, so it isn't counted.
 fn measure(s: &mut Session, p: &Value) -> CmdResult {
-    let given = p.get("points").and_then(Value::as_array).ok_or("points is required")?;
-    // Refused over the limit: a measurement of the first points would read as the whole
-    // geometry's (#1896).
-    if given.len() > MAX_MEASURE_POINTS {
-        return Err(format!("points has {} entries: a measurement takes at most {MAX_MEASURE_POINTS}", given.len()));
-    }
-    let pts: Vec<Coord> = given.iter().map(point).collect::<Result<_, _>>()?;
+    let pts = measure_points(p)?;
     let kind = ps(p, "kind").ok_or("kind is required")?;
     // Its points are longitude/latitude, measured on the ellipsoid, which a local engineering
     // drawing's map has none of (#1971).
@@ -4774,7 +4963,21 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
     // and a volume read are the file's under the points, or the run says it read the overview
     // (#4740).
     // A call its points refuse reads nothing and says nothing: its own checks below give the error.
+    let prepared = super::reads::take::<VolumeAhead>(s, VOLUME_AHEAD);
+    let (ground, worked) = match prepared {
+        Some(v) if v.asked == *p && v.body == *s.map().body() && held.as_ref().is_some_and(|h| Arc::ptr_eq(h, &v.held)) => {
+            s.crs_converted_elsewhere.extend(v.converted);
+            (v.ground, Some(v.volume))
+        }
+        // Working it out again here would hold the window.
+        Some(_) => return Err("the volume was worked out for another raster, map body or request: measure it again".into()),
+        None => (None, None),
+    };
     let read = match (&held, kind) {
+        (Some(_), "volume") if worked.is_some() => {
+            let input = super::workspace::ground_input(s, p, &[&pts])?;
+            Some(super::workflows::ground_prepared(s, &input, &super::workflows::Along::of(&[&pts]), "raster.measure", ground)?)
+        }
         (Some(_), "distance") if pts.len() >= 2 => Some(super::workspace::ground(s, p, &[&pts], "raster.measure")?),
         (Some(_), "volume") if pts.len() >= 3 => Some(super::workspace::ground(s, p, &[&pts], "raster.measure")?),
         (Some(_), "height") => match pts.get(..2) {
@@ -4882,110 +5085,15 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
             json!({"kind": "height", "metres": zc - za, "base": za, "top": zc})
         }
         "volume" => {
-            let d = dem.as_ref().ok_or("a volume needs an elevation raster (layer)")?;
+            let d = dem.ok_or("a volume needs an elevation raster (layer)")?;
             if pts.len() < 3 {
                 return Err("a volume needs a polygon of three or more points".into());
             }
-            let base = f(p, "base");
-            let rings = vec![pts.clone()];
-            // A geographic raster's cells are degrees, measured on the Earth: on the map's body, at
-            // the latitude of the raster the layer holds, not of the part of its file read, so a
-            // part measures its cells as the whole does.
-            let (cx, cy) = match &held {
-                Some(whole) if d.crs.is_geographic() => {
-                    let (cx, cy) = d.cell_size_m_on(&whole.extent());
-                    (body.length(cx), body.length(cy))
-                }
-                _ => d.cell_size_ground_m(),
+            let worked = match worked {
+                Some(worked) => worked?,
+                None => volume(d, held.as_deref().unwrap_or(d), &pts, f(p, "base"), body)?,
             };
-            let mut e = Extent::EMPTY;
-            pts.iter().for_each(|c| e.expand(*c));
-            let (cols, rows) = pixel_window(d, &e)?;
-            fn scan_volume_cells(
-                d: &Raster,
-                cols: &std::ops::Range<u32>,
-                rows: &std::ops::Range<u32>,
-                e: &Extent,
-                rings: &[Vec<Coord>],
-                mut visit: impl FnMut(Option<f64>),
-            ) -> Result<(), String> {
-                let tr = d.transformer();
-                let inside = |col: i64, row: i64| {
-                    let w = d.transform.to_world(col as f64 + 0.5, row as f64 + 0.5);
-                    tr.to_lonlat(w).is_some_and(|ll| e.contains(ll) && rustgis_data::geometry::polygon_contains(rings, ll))
-                };
-                for row in rows.clone().map(i64::from) {
-                    if cols.is_empty() {
-                        rustgis_data::progress::check().map_err(|err| err.to_string())?;
-                        continue;
-                    }
-                    for (step, col) in cols.clone().map(i64::from).enumerate() {
-                        if step % 4096 == 0 {
-                            rustgis_data::progress::check().map_err(|err| err.to_string())?;
-                        }
-                        if !inside(col, row) {
-                            continue;
-                        }
-                        let mut v = d.value(0, col, row);
-                        // A cell with no data in one of two columns that hold the same ground takes
-                        // the other's (#4853). Where the polygon has that one too, the pair is counted
-                        // once: with its own value, or as no data at the column met first.
-                        if v.is_none()
-                            && let Some(other) = d.repeated_col(col)
-                        {
-                            let partner_in = u32::try_from(other).is_ok_and(|c| cols.contains(&c)) && inside(other, row);
-                            if partner_in && (d.value(0, other, row).is_some() || col > other) {
-                                continue;
-                            }
-                            if !partner_in {
-                                v = d.value(0, other, row);
-                            }
-                        }
-                        visit(v.map(f64::from));
-                    }
-                }
-                Ok(())
-            }
-            let empty = |none: usize| match none {
-                0 => "no cells fall in the polygon".to_string(),
-                1 => "the one cell in the polygon has no elevation".to_string(),
-                _ => format!("none of the {none} cells in the polygon has an elevation"),
-            };
-            let base = match base {
-                Some(b) => b,
-                None => {
-                    let mut lowest = f64::INFINITY;
-                    let (mut any, mut none) = (false, 0usize);
-                    scan_volume_cells(d, &cols, &rows, &e, &rings, |v| match v {
-                        Some(v) => {
-                            lowest = lowest.min(v);
-                            any = true;
-                        }
-                        None => none += 1,
-                    })?;
-                    if !any {
-                        return Err(empty(none));
-                    }
-                    lowest
-                }
-            };
-            let (mut above, mut below, mut n, mut none) = (0.0, 0.0, 0usize, 0usize);
-            scan_volume_cells(d, &cols, &rows, &e, &rings, |v| {
-                let Some(v) = v else {
-                    none += 1;
-                    return;
-                };
-                let dz = v - base;
-                if dz > 0.0 {
-                    above += dz * cx * cy;
-                } else {
-                    below -= dz * cx * cy;
-                }
-                n += 1;
-            })?;
-            if n == 0 {
-                return Err(empty(none));
-            }
+            let Volume { above, below, base, cells: n, none } = worked;
             if none > 0 {
                 let layer =
                     super::given_layer(s.map(), p, "layer").and_then(Result::ok).map_or_else(String::new, |l| format!(" {}", l.name));
