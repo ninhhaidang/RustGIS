@@ -81,6 +81,14 @@ impl Reads {
         };
         self.cancel_where(belongs);
     }
+    /// Feature Cache's Cancel: the fills under way or waiting.
+    pub(crate) fn cancel_fill(&mut self) {
+        self.cancel_where(|a| matches!(a.command, "cache.fill" | "cache.auto") && a.relay.is_none());
+    }
+    /// Auto Cache turned on, under way or waiting: it has been turned off since.
+    pub(crate) fn cancel_auto_cache(&mut self) {
+        self.cancel_where(|a| a.command == "cache.auto" && a.relay.is_none());
+    }
     pub(crate) fn cancel_annotation_grid(&mut self, request: u64) {
         self.cancel_where(|a| {
             a.command == "raster.imageGrid"
@@ -488,7 +496,9 @@ fn run_presented(
         // One that is no name or id is left for the command to refuse.
         || (command == "raster.measure" && p.get("layer").is_some_and(|layer| layer.is_string() || layer.is_number()))
         || (matches!(command, "edit.convertField" | "edit.addField" | "edit.fieldTimeZone" | "select.byAttributes")
-            && p.get("table").is_none_or(Value::is_null)))
+            && p.get("table").is_none_or(Value::is_null))
+        // A store given by its address or folder is summarised, whatever layer is active.
+        || (command == "zarr.reduce" && ["path", "url"].iter().all(|k| p.get(*k).is_none_or(Value::is_null))))
     .then(|| app.session.layer_id(&p).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
     .flatten();
     let notice_mark = app.session.notice_mark();
@@ -777,6 +787,9 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "analysis.simulate") => tl_raw!("Simulation"),
         (true, "labels.report") => tl_raw!("Label Report"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
+        (true, "cache.fill" | "cache.auto") => tl_raw!("Fill Cache"),
+        (true, "plugin.prepare") => tl_raw!("Prepare Plugin Environment"),
+        (true, "zarr.reduce") => tl_raw!("Summarise Zarr Over Time"),
         (true, "layer.zoomTo") => tl_raw!("Zoom To Layer"),
         (true, "map.zoomFull") => tl_raw!("Full Extent"),
         (true, "layout.frameZoom") => tl_raw!("Zoom Frame"),
@@ -890,9 +903,12 @@ fn placed(app: &RustGisApp, asked: &Asked) -> Result<Value, Gone> {
     if asked.replaces.is_some_and(|then| then != revision(app)) {
         return Err(Gone::Edited);
     }
-    // Imports make maps, opens replace them, field-package rows are project-wide, and sign-in owns no map.
-    if !matches!(asked.command, "project.importQgis" | "project.open" | "offline.keepRows" | "ee.signIn")
-        && app.session.map().instance_id() != asked.map
+    // Imports make maps, opens replace them, field-package rows and Feature Cache's fills are
+    // project-wide, and sign-in and a plugin's environment own no map.
+    if !matches!(
+        asked.command,
+        "project.importQgis" | "project.open" | "offline.keepRows" | "ee.signIn" | "cache.fill" | "cache.auto" | "plugin.prepare"
+    ) && app.session.map().instance_id() != asked.map
     {
         return Err(Gone::Map);
     }
@@ -3713,6 +3729,91 @@ mod tests {
         let steps = app.ws.recording.clone().unwrap();
         let step = steps.iter().find(|s| s.command == "layer.sizeBy").expect("recorded");
         assert_eq!(step.params["layer"], json!("towns"));
+    }
+
+    /// A Zarr summary is of the layer active as it was asked for, whichever is as it lands, and its
+    /// step names it; one of a store given by its folder names none (#2008).
+    #[test]
+    fn a_zarr_summary_keeps_the_layer_it_was_asked_for() {
+        let dir = std::env::temp_dir().join(format!("rustgis-summary-layer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (file, text) in [
+            (".zgroup", r#"{"zarr_format": 2}"#),
+            ("time/.zattrs", r#"{"_ARRAY_DIMENSIONS": ["time"], "units": "days since 2001-01-01"}"#),
+            ("t/.zattrs", r#"{"_ARRAY_DIMENSIONS": ["time", "lat", "lon"]}"#),
+            ("lat/.zattrs", r#"{"_ARRAY_DIMENSIONS": ["lat"], "units": "degrees_north"}"#),
+            ("lon/.zattrs", r#"{"_ARRAY_DIMENSIONS": ["lon"], "units": "degrees_east"}"#),
+        ] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let array = |name: &str, shape: &[usize], values: &[f32]| {
+            let dims = json!(shape);
+            let meta = json!({"zarr_format": 2, "shape": dims, "chunks": dims, "dtype": "<f4", "compressor": null, "fill_value": null, "order": "C", "filters": null});
+            std::fs::write(dir.join(name).join(".zarray"), meta.to_string()).unwrap();
+            let chunk = vec!["0"; shape.len()].join(".");
+            std::fs::write(dir.join(name).join(chunk), values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        };
+        array("time", &[2], &[0.0, 31.0]);
+        array("lat", &[2], &[1.0, 0.0]);
+        array("lon", &[2], &[10.0, 11.0]);
+        array("t", &[2, 2, 2], &[1.0, 2.0, 3.0, 4.0, 3.0, 4.0, 5.0, 6.0]);
+        let store = dir.display().to_string();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::sample::world_project()));
+        let layer =
+            app.run("layer.addZarr", json!({"path": store, "variable": "t", "name": "rain", "time": true})).unwrap()["layer"].clone();
+        app.session.active_layer = layer.as_u64().map(|id| id as u32);
+        app.reads_off_frame = true;
+        app.ws.recording = Some(Vec::new());
+        app.run("zarr.reduce", json!({"stat": "mean", "name": "mean rain"})).unwrap();
+        assert!(app.reads.job.is_some(), "on its thread");
+        app.session.active_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+        landed(&mut app, 60);
+        assert!(app.session.map().layer_by_name("mean rain").is_some(), "{:?}", app.session.notices.last().map(|n| &n.text));
+        app.run("zarr.reduce", json!({"path": store, "variable": "t", "stat": "max"})).unwrap();
+        landed(&mut app, 60);
+        let steps = app.ws.recording.clone().unwrap();
+        let named: Vec<_> = steps.iter().filter(|s| s.command == "zarr.reduce").map(|s| s.params.get("layer").cloned()).collect();
+        assert_eq!(named, [Some(json!("rain")), None]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Fill Cache runs on the reads' thread, and Feature Cache's Cancel leaves it there (#2008).
+    #[test]
+    fn a_cache_fill_runs_off_the_frame_and_can_be_cancelled() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::sample::world_project()));
+        app.reads_off_frame = true;
+        let filled = |app: &RustGisApp| app.session.map().layers.iter().any(|l| !l.projected_cache().is_empty());
+        app.run("cache.fill", Value::Null).unwrap();
+        assert!(app.reads.job.is_some() && !filled(&app), "on its thread");
+        app.run("cache.cancel", Value::Null).unwrap();
+        landed(&mut app, 60);
+        assert!(!filled(&app), "cancelled");
+        app.run("cache.auto", json!({"on": true})).unwrap();
+        landed(&mut app, 60);
+        assert!(app.session.auto_cache && filled(&app));
+        // Turned off again before it landed, it stays off; the map in view may change meanwhile.
+        app.run("cache.cancel", Value::Null).unwrap();
+        app.run("cache.empty", Value::Null).unwrap();
+        app.run("cache.fill", Value::Null).unwrap();
+        app.run("cache.auto", json!({"on": true})).unwrap();
+        app.run("cache.auto", json!({"on": false})).unwrap();
+        app.run("map.new", json!({"name": "Another"})).unwrap();
+        landed(&mut app, 60);
+        assert!(!app.session.auto_cache, "the earlier turn-on landed");
+        assert!(app.session.project.maps[0].layers.iter().any(|l| !l.projected_cache().is_empty()), "the fill was left");
+        app.run("map.activate", json!({"name": app.session.project.maps[0].name.clone()})).unwrap();
+        // Turned off, by name or by the button's toggle, while another read runs: at once.
+        for off in [json!({"on": false}), Value::Null] {
+            app.session.auto_cache = true;
+            app.run("cache.empty", Value::Null).unwrap();
+            app.run("cache.fill", Value::Null).unwrap();
+            assert!(app.reads.job.is_some());
+            app.run("cache.auto", off).unwrap();
+            assert!(!app.session.auto_cache);
+            landed(&mut app, 60);
+        }
     }
 
     /// A database read in place: it applies a definition query exactly as it reads, and measures

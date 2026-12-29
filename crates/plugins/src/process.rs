@@ -268,7 +268,7 @@ pub(crate) fn end(child: &mut Child, grace: Duration) -> (Option<std::process::E
 }
 
 /// Stops the processes a program started: its process group (Unix), its process tree (Windows).
-fn kill_tree(child: &Child) {
+pub(crate) fn kill_tree(child: &Child) {
     #[cfg(unix)]
     {
         let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(child), rustix::process::Signal::KILL);

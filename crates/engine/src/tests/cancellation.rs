@@ -785,6 +785,16 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // Automatic size bounds scan the numeric field on that queue too.
     s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
     read(&s, "layer.sizeBy", &json!({"layer": "Cities", "field": "pop_max"}));
+    // A Zarr variable summarised over its dates, a slice at a time (#2008).
+    {
+        let _cache = super::zarr_cache_lock();
+        let (dir, path) = super::zarr_store_over_time("cancel-reduce");
+        read(&s, "zarr.reduce", &json!({"path": path, "variable": "t", "stat": "mean"}));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // Every layer's geometry projected, looking at Cancel between layers (#2008).
+    read(&s, "cache.fill", &Value::Null);
+    read(&s, "cache.auto", &json!({"on": true}));
     // Selecting by radius measures the drawn features of every selectable layer on that queue too.
     read(&s, "select.byRadius", &json!({"lon": 10.0, "lat": 45.0, "radius": 100_000}));
     // Attribute selection and filtered Select All / Switch Selection evaluate queries and display
@@ -1116,6 +1126,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         (
             "ee.signIn",
             "only with serviceAccountKey does it read ahead: one key file of at most 64 KiB and one token request to Google, which has no Cancel check inside it and is bounded by its timeout; the sweep's cases would need a service account's key and a mock token endpoint, which its shared fixtures don't hold (cmd::ee and ee_auth tests cover it)",
+        ),
+        (
+            "plugin.prepare",
+            "it downloads uv, a Python and packages from the network; it looks at Cancel between pieces of uv's download, while it waits for another preparation and while uv runs, and only waiting for a server's answer has no check inside it, bounded by its timeout (rustgis-plugins' pyenv tests cover the waits)",
         ),
     ];
     let covered = covered.into_inner();

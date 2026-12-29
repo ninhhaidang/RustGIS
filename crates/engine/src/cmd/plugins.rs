@@ -39,6 +39,7 @@ pub fn commands() -> Vec<C> {
             r#"{"id": plugin id, "values"?: {widget id: true/false, a whole number, [low, high] (a range), a tree node's or a dropdown option's id, a date "YYYY-MM-DD", or a pick's place: {"lon", "lat"} or {"bbox": [west, south, east, north]} in degrees (null for none)}, "refresh"?: bool (run the panel's state command)}"#,
         ),
         C::new("plugin.prepare", "Prepare Plugin Environment", "Plugins › Manage", prepare).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved))
+            .read_ahead(PREPARING, true, |_, p, _| Ok(prepare_ahead(p).into()))
             .view()
             .params(r#"{"id": plugin id (a process plugin that declares "python": downloads its Python and packages)}"#),
     ]
@@ -208,15 +209,38 @@ fn same_value(a: &Value, b: &Value) -> bool {
 }
 
 /// Makes a Python plugin's environment (it can take minutes: downloads).
-fn prepare(_: &mut Session, p: &Value) -> CmdResult {
+/// What preparing an environment is called while it runs.
+const PREPARING: &str = "Prepare Plugin Environment";
+
+/// Downloads the environment's Python and packages on the thread that runs the read, minutes the
+/// first time. A plugin that isn't installed is the command's to refuse.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_ahead(p: &Value) -> Option<super::reads::ReadWork> {
+    let id = ps(p, "id").filter(|id| rustgis_plugins::get(id).is_some())?.to_string();
+    Some(super::reads::ahead(PREPARING, format!("plugin.prepare:{id}"), move || make_env(&id)))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn prepare_ahead(_: &Value) -> Option<super::reads::ReadWork> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn make_env(id: &str) -> Result<std::path::PathBuf, String> {
+    rustgis_plugins::pyenv::prepare(id, &mut |line| log::info!("plugin {id}: {line}"))
+}
+
+fn prepare(s: &mut Session, p: &Value) -> CmdResult {
     let id = ps(p, "id").ok_or("id is required")?;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let python = rustgis_plugins::pyenv::prepare(id, &mut |line| log::info!("plugin {id}: {line}"))?;
+        let made = super::reads::take::<Result<std::path::PathBuf, String>>(s, &format!("plugin.prepare:{id}"));
+        let python = made.unwrap_or_else(|| make_env(id))?;
         Ok(json!({"id": id, "python": python.display().to_string()}))
     }
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = s;
         Err(format!("{id}: Python environments need the desktop app or rustgis-cli"))
     }
 }

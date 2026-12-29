@@ -31645,6 +31645,26 @@ fn a_zarr_variable_summarised_over_time() {
     let r = s.run("zarr.reduce", &json!({"layer": late, "stat": "max", "name": "warmest"})).unwrap();
     assert_eq!(first(&s, &r), 208.0);
     assert!(s.map().layer_by_name("warmest").is_some());
+    // Run ahead on a thread of its own, as the app does, it adds the same layer; cancelled, none
+    // (#2008).
+    {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+        let p = json!({"layer": late, "stat": "max", "name": "warmest, ahead"});
+        let layers = s.map().layers.len();
+        let stopped = Control::new();
+        stopped.cancel();
+        assert!(read_ahead(&mut s, "zarr.reduce", &p).unwrap().run(&stopped).is_err());
+        let control = Control::new();
+        let read = read_ahead(&mut s, "zarr.reduce", &p).unwrap().run(&control).unwrap();
+        assert_eq!(s.map().layers.len(), layers, "nothing is added before it lands");
+        let r = read_land(&mut s, read).unwrap();
+        assert_eq!((first(&s, &r), &r["steps"]), (208.0, &json!(2)));
+        // What it refuses is said as the command says it.
+        let bad = json!({"layer": late, "stat": "mode"});
+        let read = read_ahead(&mut s, "zarr.reduce", &bad).unwrap().run(&Control::new()).unwrap();
+        assert!(read_land(&mut s, read).unwrap_err().contains("cube.reduce"));
+    }
     // Kept in the project as a GeoTIFF, read again.
     let text = serde_json::to_string(&s.project).unwrap();
     let mut t = Session::new(Project::default());
@@ -51314,7 +51334,11 @@ fn size_by_and_sync_state_reads_ahead_count_their_rows() {
     s.run("layer.addData", &json!({"path": path, "name": "streams"})).unwrap();
     s.run("edit.addField", &json!({"layer": "streams", "name": "n", "type": "double"})).unwrap();
     s.clear_history();
-    for (command, p) in [("layer.sizeBy", json!({"layer": "streams", "field": "n"})), ("source.syncState", json!({"layer": "streams"}))] {
+    for (command, p) in [
+        ("layer.sizeBy", json!({"layer": "streams", "field": "n"})),
+        ("source.syncState", json!({"layer": "streams"})),
+        ("cache.fill", Value::Null),
+    ] {
         let read = read_ahead(&mut s, command, &p).unwrap().run(&rustgis_analysis::control::Control::new()).unwrap();
         // A value of its own each time, so each edit replaces the rows the read holds.
         s.run("edit.setValue", &json!({"layer": "streams", "row": 0, "field": "name", "value": command.repeat(512)})).unwrap();
@@ -51325,6 +51349,61 @@ fn size_by_and_sync_state_reads_ahead_count_their_rows() {
         assert!(with_read > without, "{command}: the read's rows were counted: {with_read} with it, {without} without");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fill Cache run ahead projects every layer on the worker, and the layers take those copies as it
+/// lands rather than making them again (#2008). A cancelled fill lands nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_fill_run_ahead_is_taken_by_the_layers() {
+    use crate::cmd::reads::{prepared, read_ahead, read_land};
+    use crate::cmd::workspace::Filled;
+    use rustgis_analysis::control::Control;
+    use rustgis_map::Shapes;
+    let mut s = world();
+    // A second map, in another projection: a fill goes over every map.
+    let mut other = s.map().clone();
+    other.name = "Other".into();
+    other.projection = rustgis_map::Projection::from_code("mollweide").unwrap();
+    s.project.maps.push(other);
+    let stopped = Control::new();
+    stopped.cancel();
+    assert!(read_ahead(&mut s, "cache.auto", &json!({"on": true})).unwrap().run(&stopped).is_err());
+    assert!(!s.auto_cache && s.map().layers.iter().all(|l| l.projected_cache().is_empty()));
+
+    let read = read_ahead(&mut s, "cache.fill", &Value::Null).unwrap().run(&Control::new()).unwrap();
+    let copies = |layers: &mut dyn Iterator<Item = &rustgis_map::Layer>| -> Vec<(u32, usize)> {
+        layers
+            .filter_map(|l| match l.projected_cache() {
+                Shapes::Copies(c) if !c.is_empty() => Some((l.id, c.as_ptr() as usize)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(copies(&mut s.project.maps.iter().flat_map(|m| &m.layers)).is_empty(), "nothing lands before the command runs");
+    let made = copies(&mut prepared::<Result<Filled, String>>(&read).unwrap().as_ref().unwrap().layers.iter());
+    assert!(made.len() >= 8, "both maps: {made:?}");
+    read_land(&mut s, read).unwrap();
+    assert_eq!(copies(&mut s.project.maps.iter().flat_map(|m| &m.layers)), made, "the worker's copies");
+    // Every layer ready: nothing is left to run ahead.
+    assert!(!read_ahead(&mut s, "cache.fill", &Value::Null).unwrap().reads());
+    // A projection changed while the fill ran: its layers are ready in the new one all the same.
+    s.run("cache.empty", &Value::Null).unwrap();
+    let read = read_ahead(&mut s, "cache.fill", &Value::Null).unwrap().run(&Control::new()).unwrap();
+    s.run("map.projection", &json!({"type": "robinson"})).unwrap();
+    read_land(&mut s, read).unwrap();
+    assert!(s.map().layers.iter().filter(|l| !l.is_raster()).all(|l| l.is_cached("robinson")));
+    // A layer drawn from its own rows takes the worker's extents, and is counted like one filled.
+    let mut held = rustgis_data::Dataset::new("Held", rustgis_data::GeometryType::Point, vec![]);
+    held.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(9.0, 48.0))), vec![]);
+    held.hold_in(rustgis_data::raster::Crs::from_epsg(32632).unwrap()).unwrap();
+    let mut s = Session::new(Project::default());
+    crate::cmd::layer::add_dataset(&mut s, held);
+    s.map_mut().projection = rustgis_map::Projection::Custom("EPSG:32632".into());
+    s.run("cache.empty", &Value::Null).unwrap();
+    let read = read_ahead(&mut s, "cache.fill", &Value::Null).unwrap().run(&Control::new()).unwrap();
+    assert_eq!(read_land(&mut s, read).unwrap()["cached"], 1);
+    assert!(matches!(s.map().layers[0].projected_cache(), Shapes::Rows(_)));
 }
 
 /// A sheet's footer lines its right column up with a legend at the right of the frame, between

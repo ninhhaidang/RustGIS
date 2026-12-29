@@ -5784,6 +5784,26 @@ impl RustGisApp {
             if id == "layer.sizeBy" {
                 return readjob::run(self, "layer.sizeBy", params);
             }
+            // Preparing every layer's geometry goes over all of it, a plugin's Python and packages
+            // are downloaded, and a Zarr summary reads a slice a date: on that thread too, with
+            // Cancel (#2008).
+            // Turning Auto Cache off fills nothing, so it doesn't wait behind the reads there are.
+            let turns_off =
+                id == "cache.auto" && !params.get("on").and_then(rustgis_engine::cmd::bool_value).unwrap_or(!self.session.auto_cache);
+            // Nor does one turned on earlier turn it back on as it lands.
+            if turns_off {
+                self.reads.cancel_auto_cache();
+            }
+            if !turns_off
+                && let Some(command) =
+                    ["cache.fill", "cache.auto", "plugin.prepare", "zarr.reduce"].into_iter().find(|command| *command == id)
+            {
+                return readjob::run(self, command, params);
+            }
+            // The ribbon's Cancel stops the fill it was pressed for as well as the automatic ones.
+            if id == "cache.cancel" {
+                self.reads.cancel_fill();
+            }
             // A line of sight over a raster read in place reads its file along the line (#4597).
             if id == "analysis.lineOfSight" && rustgis_engine::cmd::workflows::line_of_sight_reads_ahead(&self.session, &params) {
                 return readjob::run(self, "analysis.lineOfSight", params);
@@ -6423,7 +6443,7 @@ impl RustGisApp {
         // A data cube's trend or summary reads the active layer only when nothing else names its
         // data: a catalogue's entry (`cube`, which refuses a `layer` beside it when it runs again),
         // layers, a STAC collection or a Zarr store (#4510).
-        if matches!(id, "cube.trend" | "cube.reduce")
+        if matches!(id, "cube.trend" | "cube.reduce" | "zarr.reduce")
             && ["cube", "layers", "collection", "path", "url"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()))
         {
             return None;

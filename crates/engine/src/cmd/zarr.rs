@@ -28,7 +28,8 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("zarr.reduce", "Summarise Zarr Over Time", "View › Time Series", reduce).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files)).params(
             r#"{"layer"? (a Zarr layer: its store, variable and steps; default the active layer) | "path": folder | "url": "https://…", "variable"?, "index"?, "stat": "mean"|"min"|"max"|"sum"|"std" (the population standard deviation, n)|"count"|"countAbove", "above"?: number (countAbove's threshold), "start"?, "end"?: dates (default: the layer's period, else the whole axis), "months"?: [1–12] (a season across years: [12, 1, 2]), "minValid"?: 0–1 (a cell with a smaller share of values is left empty; default 0), "name"?: text, "crs"?, "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → a raster layer of the statistic (desktop)"#,
-        ),
+        )
+        .read_ahead(REDUCING, true, |s, p, _| Ok(reduce_ahead(s, p).into())),
         C::new("layer.addZarr", "Add Zarr Variable", "Home › Add › Add Data", add).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files)).params(
             r#"{"path": folder | "url": "https://…", "variable"?: "its path in the store (default: the first)", "index"?: {"time": 3, "level": 0} (other dimensions' steps, default 0), "cells"?: [first column, first row, end column, end row] (a window of the map's cells as stored, the ends not included, at least 2 × 2: only the chunks it touches are read, and in shards only their chunks it needs, by range) | "bbox"?: [west, south, east, north] (a window by the grid's coordinates: degrees for a longitude/latitude grid; its coordinates are read to place it), "crs"?: "EPSG:… for a store that doesn't say", "name"?: text, "time"?: bool (follow the time slider: the layer shows the step the slider is at, and turns the slider on over the variable's dates when it is off; with cells or bbox, each step reads only that window; desktop), "start"?, "end"?: dates (with time: the period to take, for an axis longer than the slider's 20,000 steps), "ran"?: (internal: a slice the app has read), "summary"?: bool (internal: with ran, a summary over time rather than a slice), "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#,
         ),
@@ -1932,7 +1933,14 @@ impl ReduceRun {
         // What reading the slices said (a shift the store's system doesn't apply, …), once each:
         // the summary is in their grid, so it is said of it too.
         let mut lost: Vec<rustgis_data::loss::Note> = Vec::new();
+        rustgis_data::progress::begin(self.steps.len());
+        // Each slice counted, once read, for the pane and for the run it is part of.
+        let count = || {
+            done.fetch_add(1, Ordering::Relaxed);
+            rustgis_data::progress::step(1).map_err(|e| e.to_string())
+        };
         for &i in &self.steps {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
@@ -1940,13 +1948,13 @@ impl ReduceRun {
             // summary doesn't push out the slices a layer following the slider holds.
             let r = match kept_slice(&slice_key_for(&self.zt, i, self.anonymous)) {
                 Some(r) => r,
-                None => match read_slice_with(&self.zt, i, self.anonymous)? {
+                None => match rustgis_data::progress::without_counting(|| read_slice_with(&self.zt, i, self.anonymous))? {
                     Some(r) => std::sync::Arc::new(r),
                     // A step never written is its fill value: no value for any cell, so it only
                     // lowers the counts (and the step after it still sets the grid).
                     None => {
                         unwritten += 1;
-                        done.fetch_add(1, Ordering::Relaxed);
+                        count()?;
                         continue;
                     }
                 },
@@ -1984,7 +1992,7 @@ impl ReduceRun {
                     totals.add(c, f64::from(*v));
                 }
             }
-            done.fetch_add(1, Ordering::Relaxed);
+            count()?;
         }
         let first = first.ok_or_else(|| {
             if unwritten > 0 {
@@ -2009,6 +2017,13 @@ impl ReduceRun {
 /// asked for. At most the time slider's 20,000 steps.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reduce_start(s: &Session, p: &Value) -> Result<ReduceRun, String> {
+    reduce_of(p, cube_source(s, p))
+}
+
+/// [`reduce_start`] from what it takes of the session, read before: the store's metadata and dates
+/// are read here, which for a web store is requests.
+#[cfg(not(target_arch = "wasm32"))]
+fn reduce_of(p: &Value, source: Result<(SeriesSource, bool), String>) -> Result<ReduceRun, String> {
     let stat = Stat::parse(p)?;
     // A variable of classes is summarised by cube.reduce, which reads its dates in order; so is a
     // median, which holds every date's value, and first and firstDate, which rank them.
@@ -2021,7 +2036,8 @@ pub fn reduce_start(s: &Session, p: &Value) -> Result<ReduceRun, String> {
     let min_valid = super::cube::min_share(p)?;
     // The name given, checked before the store is read.
     let given = super::name_given(p, "the output's name", 200)?;
-    let ZarrCube { zt, period, anonymous } = zarr_cube(s, p)?;
+    let (src, anonymous) = source?;
+    let ZarrCube { zt, period, anonymous } = cube_of(src, anonymous)?;
     let steps = super::cube::steps(&zt.dates, period, p)?;
     let months = super::cube::months(p)?;
     let (var, dates) = (zt.variable.clone(), &zt.dates);
@@ -2056,8 +2072,22 @@ pub struct ZarrCube {
 /// The cube of a Zarr layer, or of the store and variable the parameters name.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn zarr_cube(s: &Session, p: &Value) -> Result<ZarrCube, String> {
-    let mut src = series_source(s, p)?;
+    let (src, anonymous) = cube_source(s, p)?;
+    cube_of(src, anonymous)
+}
+
+/// What a cube takes from the session: its store and variable, and whether to read it without a
+/// login.
+#[cfg(not(target_arch = "wasm32"))]
+fn cube_source(s: &Session, p: &Value) -> Result<(SeriesSource, bool), String> {
+    let src = series_source(s, p)?;
     let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true) || src.anonymous;
+    Ok((src, anonymous))
+}
+
+/// The cube of `src`, its store's metadata and dates read.
+#[cfg(not(target_arch = "wasm32"))]
+fn cube_of(mut src: SeriesSource, anonymous: bool) -> Result<ZarrCube, String> {
     // A layer that is a window of its variable: its steps over time would be read whole.
     if src.sel.window.is_some() {
         return Err(format!(
@@ -2110,7 +2140,44 @@ pub fn zarr_cube(s: &Session, p: &Value) -> Result<ZarrCube, String> {
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_REDUCE_CELLS: usize = 32_000_000;
 
-/// `zarr.reduce`: the summary computed here (blocking), and added as a raster layer kept in the
+/// What a summary over time is called while it runs.
+const REDUCING: &str = "Summarise Zarr Over Time";
+
+/// A summary worked out, and the GeoTIFF the project keeps of it.
+#[cfg(not(target_arch = "wasm32"))]
+struct Reduced {
+    run: ReduceRun,
+    raster: raster::Raster,
+    tif: Vec<u8>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Reduced {
+    fn of(run: ReduceRun) -> Result<Reduced, String> {
+        let raster = run.run(&std::sync::atomic::AtomicBool::new(false), &std::sync::atomic::AtomicUsize::new(0))?;
+        // The last look at Cancel: writing the GeoTIFF is one step, of one band of at most
+        // MAX_REDUCE_CELLS cells.
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let tif = zarr::write_project_slice(&raster).map_err(|e| e.to_string())?;
+        Ok(Reduced { run, raster, tif })
+    }
+}
+
+/// The store read and the summary worked out on the thread that runs the read. The Time Series pane
+/// has a run of its own, with the slices read in the pane.
+#[cfg(not(target_arch = "wasm32"))]
+fn reduce_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWork> {
+    let source = cube_source(s, p);
+    let p = p.clone();
+    Some(super::reads::ahead(REDUCING, REDUCING.into(), move || reduce_of(&p, source).and_then(Reduced::of)))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reduce_ahead(_: &Session, _: &Value) -> Option<super::reads::ReadWork> {
+    None
+}
+
+/// `zarr.reduce`: the summary computed here (blocking) unless it was read ahead, and added as a raster layer kept in the
 /// project as a GeoTIFF.
 fn reduce(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
@@ -2120,10 +2187,9 @@ fn reduce(s: &mut Session, p: &Value) -> CmdResult {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let run = reduce_start(s, p)?;
-        let r = run.run(&std::sync::atomic::AtomicBool::new(false), &std::sync::atomic::AtomicUsize::new(0))?;
-        let tif = zarr::write_project_slice(&r).map_err(|e| e.to_string())?;
-        let mut layer = RasterLayer::from_written(r, format!("{}.tif", store_name(&run.root)), tif);
+        let ahead = super::reads::take::<Result<Reduced, String>>(s, REDUCING);
+        let Reduced { run, raster, tif } = ahead.unwrap_or_else(|| Reduced::of(reduce_start(s, p)?))?;
+        let mut layer = RasterLayer::from_written(raster, format!("{}.tif", store_name(&run.root)), tif);
         layer.subdataset = None;
         let mut out = super::raster::add_raster(s, &run.name, layer)?;
         out["steps"] = serde_json::json!(run.total());

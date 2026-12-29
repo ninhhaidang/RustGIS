@@ -2448,6 +2448,28 @@ impl Layer {
         self.trim_display_levels(self.lod_budget());
     }
 
+    /// Takes what [`Layer::projected_in`] worked out for `key` on `copy`, a copy of this layer
+    /// drawn from its own rows: there is no projected copy to share then, only their extents.
+    /// Whether it did.
+    pub fn take_own_extents(&mut self, copy: &Layer, key: &str) -> bool {
+        let crs = self.dataset.coord_crs();
+        if self.is_cached(key)
+            || !copy.projected_own
+            || !copy.is_cached(key)
+            || crs != copy.dataset.coord_crs()
+            || !self.dataset.features.shares_geometry(&copy.dataset.features)
+        {
+            return false;
+        }
+        self.display = None;
+        self.projected_own = true;
+        self.projected = copy.projected.clone();
+        (self.projected_extents, self.projected_vertices) = (copy.projected_extents.clone(), copy.projected_vertices);
+        self.flat_unplaced = Unplaced::new(self, Ok(0));
+        self.after_fill(key, crs);
+        true
+    }
+
     /// Web Mercator copies of every geometry (see [`Layer::projected_in`]).
     pub fn projected(&mut self) -> Shapes<'_> {
         self.projected_in(&projection::Flat::Mercator, "mercator")
@@ -8355,6 +8377,18 @@ mod tests {
         assert!(lod::vertices(&thinned) < n / 40);
         let Geometry::Line(parts) = &thinned else { panic!("a line") };
         assert_eq!((parts[0][0], *parts[0].last().unwrap()), (run[0], *run.last().unwrap()));
+        // A copy's extents, worked out elsewhere, are taken rather than made again (#2008), but not
+        // for another system of the same rows.
+        let mut fresh = Layer::new(2, l.dataset.clone());
+        fresh.take_own_extents(&l, "other");
+        assert!(!fresh.is_cached("utm") && !fresh.is_cached("other"));
+        fresh.take_own_extents(&l, "utm");
+        assert!(fresh.is_cached("utm") && std::sync::Arc::ptr_eq(&fresh.projected_extents, &l.projected_extents));
+        assert!(matches!(fresh.projected_cache(), Shapes::Rows(_)));
+        let mut relabelled = Layer::new(3, l.dataset.clone());
+        relabelled.dataset.held_in = Crs::Epsg(25832);
+        relabelled.take_own_extents(&l, "utm");
+        assert!(!relabelled.is_cached("utm"));
         // An edit: the cache is made again, still its rows.
         l.dataset.features.set_geometry(0, Some(Geometry::Line(vec![run[..2].to_vec()])), &mut rustgis_data::ZmDrops::default());
         l.touch_geometry();

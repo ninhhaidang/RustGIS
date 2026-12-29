@@ -2599,6 +2599,14 @@ fn python_environment_preparations_wait_for_the_lock() {
     let waiting = said.lock().unwrap().clone();
     assert_eq!(waiting, ["Waiting for another preparation of this environment to finish"]);
 
+    // Cancel ends the wait of one, and leaves the other's (#2008).
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cancelled = std::thread::spawn(move || {
+        let _probe = rustgis_data::progress::also_stop_when(stop);
+        crate::pyenv::prepare("pyenv-wait", &mut |_| {})
+    });
+    assert_eq!(cancelled.join().unwrap().unwrap_err(), rustgis_data::DataError::Cancelled.to_string());
+
     // Meanwhile, "the other preparation" makes the environment, then lets go.
     let python = crate::pyenv::python_in(&env);
     std::fs::create_dir_all(python.parent().unwrap()).unwrap();
