@@ -1012,7 +1012,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.gdb",
             include_bytes!("../../testdata/reading-losses/xy.gdb.zip"),
             include_bytes!("../../testdata/reading-losses/xyz.gdb.zip"),
-            Imported("Z or M"),
+            Expect::Kept,
         ),
         case("GeoPackage: a row without geometry", "a.gpkg", gpkg_rows(fixture_dir, false), gpkg_rows(fixture_dir, true), Expect::Kept),
         case(

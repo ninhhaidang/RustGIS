@@ -103,6 +103,11 @@ const RECIPES: &[Recipe] = &[
         let clean = filegdb(dir, "clean", "id,WKT\n1,\"LINESTRING(0 0,1 1,2 0)\"\n", &args)?;
         Ok(Files("a.gdb", clean, filegdb(dir, "lossy", "id,WKT\n1,\"CIRCULARSTRING(0 0,1 1,2 0)\"\n", &args)?, Default::default()))
     }),
+    ("FileGDB: a ring with no area", DroppedRing, "no area", |dir| {
+        let polygon = |hole: &str| format!("id,WKT\n1,\"POLYGON((0 0,9 0,0 9,0 0),({hole}))\"\n");
+        let clean = filegdb(dir, "clean", &polygon("1 1,2 1,1 2,1 1"), &["-nlt=POLYGON"])?;
+        Ok(Files("a.gdb", clean, filegdb(dir, "lossy", &polygon("1 1,2 2,3 3,1 1"), &["-nlt=POLYGON"])?, Default::default()))
+    }),
     ("FileGDB: a multipatch", ApproximatedMultipatch, "multipatches", |dir| {
         let clean = filegdb(dir, "clean", "id,WKT\n1,\"POLYGON((0 0,1 0,0 1,0 0))\"\n", &["-nlt=POLYGON"])?;
         let lossy = filegdb(dir, "lossy", "id,WKT\n1,\"TIN Z (((0 0 0,1 0 0,0 1 1,0 0 0)))\"\n", &["-nlt=GEOMETRYCOLLECTIONZ"])?;

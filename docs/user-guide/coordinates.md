@@ -202,29 +202,30 @@ These are known limits. Where RustGIS can tell one applies, it says so:
 
 - **Heights and measures.** Z and M values of vector coordinates are dropped on import
   ([`dropped.zm`](loss-codes.md#dropped.zm)), except those of a GeoPackage, Shapefile, FlatGeobuf,
-  GeoParquet, PostGIS or SQL Server table or ArcGIS layer and the heights of GeoJSON and TopoJSON;
-  city models keep heights as fields. A compound system places data by its horizontal part.
+  GeoParquet, File Geodatabase, PostGIS or SQL Server table or ArcGIS layer (but not those of a SQL
+  Server table's curves) and the heights of GeoJSON and TopoJSON; city models keep heights as
+  fields. A compound system places data by its horizontal part.
   Layer Properties › Source shows whether none, some or all of a layer's features have heights
   and measures. Features without a geometry aren't counted, and a layer read in place answers for
   the features loaded.
 - **Vertical systems.** A layer read from a format whose heights are kept (above) records the
-  vertical system its file gives them in: in a GeoPackage's, FlatGeobuf's or GeoParquet's system,
-  in a Shapefile's `.prj` (a compound system, or after its own, `,VERTCS[…]`), in an ArcGIS layer's
-  description (not when it is read in GeoJSON, which says so), or by a compound EPSG code. Heights
-  without one are recorded as in an unknown one. It is only recorded: changing the horizontal
-  system or exporting never converts them. Exports to GeoPackage, FlatGeobuf and GeoParquet write it
-  beside the horizontal system, as one compound system: EPSG's when it has one for the two
-  (`EPSG:7415` for RD New with NAP heights), otherwise a compound definition without a code
-  (GeoParquet still needs an EPSG code for the horizontal system). An
+  vertical system its file gives them in: in a GeoPackage's, FlatGeobuf's or GeoParquet's system, in
+  a Shapefile's `.prj` or a File Geodatabase's definition (a compound system, or after its own,
+  `,VERTCS[…]`), in an ArcGIS layer's description (not when it is read in GeoJSON, which says so),
+  or by a compound EPSG code. Heights without one are recorded as in an unknown one. It is only
+  recorded: changing the horizontal system or exporting never converts them. Exports to GeoPackage,
+  FlatGeobuf and GeoParquet write it beside the horizontal system, as one compound system: EPSG's
+  when it has one for the two (`EPSG:7415` for RD New with NAP heights), otherwise a compound
+  definition without a code (GeoParquet still needs an EPSG code for the horizontal system). An
   export to GeoJSON, a Shapefile or a PostGIS table can't, and says so, unless the Shapefile's
-  coordinate system or the table's own SRID is a compound one that gives it. So does any export
-  when the system exported to names another vertical one. A vertical system EPSG doesn't have can't
-  be recorded, and other readers don't keep theirs: a raster `.prj`, a GDAL `.aux.xml`, a raster
-  GeoPackage, a File Geodatabase, PDF, LAS or LAZ WKT record, or a Zarr store. Each says so
-  ([`dropped.vertical-crs`](loss-codes.md#dropped.vertical-crs)), on another body than the Earth
-  too, where a vertical system written after the body's own (`…],VERTCS[…]`, as Esri writes it) is
-  refused instead, with the reason. Some don't say it yet, such as a GeoTIFF or LAS vertical GeoKey,
-  imported QGIS projects and a tool's coordinate system given as WKT.
+  coordinate system or the table's own SRID is a compound one that gives it. So does any export when
+  the system exported to names another vertical one. A vertical system EPSG doesn't have can't be
+  recorded, and other readers don't keep theirs: a raster `.prj`, a GDAL `.aux.xml`, a raster
+  GeoPackage, a File Geodatabase layer without heights, PDF, LAS or LAZ WKT record, or a Zarr store.
+  Each says so ([`dropped.vertical-crs`](loss-codes.md#dropped.vertical-crs)), on another body than
+  the Earth too, where a vertical system written after the body's own (`…],VERTCS[…]`, as Esri
+  writes it) is refused instead, with the reason. Some don't say it yet, such as a GeoTIFF or LAS
+  vertical GeoKey, imported QGIS projects and a tool's coordinate system given as WKT.
 - **Heights above the ellipsoid**, as GPS gives them, are recorded for a layer in a geographic 3D
   system (`EPSG:4979` for WGS 84), and for a Shapefile whose `.prj` gives them on its own datum
   (`,VERTCS["WGS_1984",DATUM[…]…]`). They are converted with the coordinates when the layer goes to

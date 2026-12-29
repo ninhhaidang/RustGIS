@@ -49,6 +49,8 @@ enum F {
         z: bool,
         wkt: &'static str,
     },
+    /// The geometry field with a grid for heights and one for measures (thousandths from 0).
+    ShapeZm(&'static str),
     /// A binary field.
     Blob(&'static str),
     /// A second geometry field, under its own name.
@@ -79,28 +81,27 @@ fn table(layer_flags: u32, fields: &[F], rows: &[Vec<V>]) -> (Vec<u8>, Vec<u8>) 
         f.extend(utf16_bytes(n));
         f.push(0);
     };
-    let shape = |f: &mut Vec<u8>, field_name: &str, z: bool, wkt: &str| {
+    let shape = |f: &mut Vec<u8>, field_name: &str, z: bool, m: bool, wkt: &str| {
         name(f, field_name);
         f.extend([7, 0, 7]);
         let w = utf16_bytes(wkt);
         f.extend((w.len() as i16).to_le_bytes());
         f.extend(w);
-        f.push(if z { 3 } else { 1 });
+        f.push(1 | if m { 2 } else { 0 } | if z { 4 } else { 0 });
         for v in [0.0f64, 0.0, 1000.0] {
             f.extend(v.to_le_bytes());
         }
-        if z {
+        for _ in 0..usize::from(m) + usize::from(z) {
             f.extend(0.0f64.to_le_bytes());
             f.extend(1000.0f64.to_le_bytes());
         }
-        f.extend(0.001f64.to_le_bytes());
-        if z {
+        for _ in 0..1 + usize::from(m) + usize::from(z) {
             f.extend(0.001f64.to_le_bytes());
         }
         for v in [0.0f64, 0.0, 100.0, 100.0] {
             f.extend(v.to_le_bytes());
         }
-        if layer_flags & 0x8000_0000 != 0 {
+        for _ in 0..(layer_flags & 0xC000_0000).count_ones() {
             f.extend([0.0f64, 100.0].iter().flat_map(|v| v.to_le_bytes()));
         }
         f.push(0);
@@ -148,8 +149,9 @@ fn table(layer_flags: u32, fields: &[F], rows: &[Vec<V>]) -> (Vec<u8>, Vec<u8>) 
                 name(&mut f, n);
                 f.extend([*kind, 8, 5, 0]);
             }
-            F::Shape { z, wkt } => shape(&mut f, "SHAPE", *z, wkt),
-            F::Shape2(n) => shape(&mut f, n, false, ""),
+            F::Shape { z, wkt } => shape(&mut f, "SHAPE", *z, false, wkt),
+            F::ShapeZm(wkt) => shape(&mut f, "SHAPE", true, true, wkt),
+            F::Shape2(n) => shape(&mut f, n, false, false, ""),
             F::Blob(n) => {
                 name(&mut f, n);
                 f.extend([8, 0, 5]);
@@ -244,6 +246,305 @@ fn polygon(ring: &[(f64, f64)]) -> Vec<u8> {
         (px, py) = (ix, iy);
     }
     b
+}
+
+/// The numbers of a column stored as deltas, in thousandths from 0.
+fn deltas_of(values: impl Iterator<Item = f64>) -> Vec<u8> {
+    let mut before = 0i64;
+    values
+        .flat_map(|v| {
+            let at = (v * 1000.0).round() as i64;
+            varint(at - std::mem::replace(&mut before, at))
+        })
+        .collect()
+}
+
+/// A blob of type `ty` whose parts hold `[x, y, z, m]`: a point's, or a multipoint's, line's or
+/// polygon's. `m` is what follows the heights in place of the measures, when given.
+fn zm_blob(ty: u64, parts: &[&[[f64; 4]]], m: Option<&[u8]>) -> Vec<u8> {
+    let all = || parts.iter().flat_map(|p| p.iter());
+    let (has_z, has_m) = carries(ty);
+    let mut b = varuint(ty);
+    if matches!(ty & 0xFF, 9 | 11 | 21 | 52) {
+        let [x, y, z, m] = parts[0][0];
+        let stored = |v: f64| varuint(if v.is_nan() { 0 } else { (v * 1000.0).round() as u64 + 1 });
+        for (v, has) in [(x, true), (y, true), (z, has_z), (m, has_m)] {
+            b.extend(if has { stored(v) } else { Vec::new() });
+        }
+        return b;
+    }
+    b.extend(varuint(all().count() as u64));
+    let multipoint = matches!(ty & 0xFF, 18 | 20 | 28 | 53);
+    if !multipoint {
+        b.extend(varuint(parts.len() as u64));
+    }
+    b.extend([0u8; 4]);
+    if !multipoint {
+        b.extend(parts[..parts.len() - 1].iter().flat_map(|p| varuint(p.len() as u64)));
+    }
+    let (mut px, mut py) = (0i64, 0i64);
+    for [x, y, ..] in all() {
+        let (ix, iy) = ((x * 1000.0).round() as i64, (y * 1000.0).round() as i64);
+        b.extend(varint(ix - px));
+        b.extend(varint(iy - py));
+        (px, py) = (ix, iy);
+    }
+    if has_z {
+        b.extend(deltas_of(all().map(|v| v[2])));
+    }
+    match m {
+        _ if !has_m => {}
+        Some(bytes) => b.extend(bytes),
+        None => b.extend(deltas_of(all().map(|v| v[3]))),
+    }
+    b
+}
+
+/// One table of `kind` with a grid for heights and measures, read from its `blobs`.
+fn read_zm(kind: u32, wkt: &'static str, blobs: Vec<Vec<u8>>) -> (Dataset, ReadReport) {
+    let rows: Vec<Vec<V>> = blobs.into_iter().map(|b| vec![V::Blob(b)]).collect();
+    let made = table(kind | 0xC000_0000, &[F::Oid, F::ShapeZm(wkt)], &rows);
+    read_files(&geodatabase(vec![("Survey", made)])).unwrap().remove(0)
+}
+
+/// A row's heights and measures.
+fn zm_of(ds: &Dataset, row: usize) -> (Option<Vec<f64>>, Option<Vec<f64>>) {
+    let zm = ds.features.zm(row);
+    (zm.as_deref().and_then(Zm::z).map(<[f64]>::to_vec), zm.as_deref().and_then(Zm::m).map(<[f64]>::to_vec))
+}
+
+fn lost_zm(report: &ReadReport) -> usize {
+    report.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedZm)).count()
+}
+
+/// Points, multipoints, lines and polygons keep the heights and measures of their vertices (#726),
+/// by the type's code or the general types' flags. A point with neither, and a shape whose
+/// measures are marked absent, have none, and nothing is said.
+#[test]
+fn heights_and_measures_are_kept() {
+    let nan = f64::NAN;
+    let points = vec![
+        zm_blob(11, &[&[[1.0, 2.0, 0.0, 7.5]]], None),
+        zm_blob(9, &[&[[1.0, 2.0, 3.0, nan]]], None),
+        zm_blob(21, &[&[[1.0, 2.0, nan, 4.0]]], None),
+        zm_blob(11, &[&[[1.0, 2.0, nan, nan]]], None),
+        zm_blob(52 | HAS_Z | HAS_M, &[&[[1.0, 2.0, 5.0, 6.0]]], None),
+        [varuint(1), varuint(1001), varuint(2001)].concat(),
+    ];
+    let (ds, report) = read_zm(1, LONLAT, points);
+    let got: Vec<_> = (0..ds.features.len()).map(|k| zm_of(&ds, k)).collect();
+    let one = |v: f64| Some(vec![v]);
+    assert_eq!(got, [(one(0.0), one(7.5)), (one(3.0), None), (None, one(4.0)), (None, None), (one(5.0), one(6.0)), (None, None)]);
+    assert_eq!(lost_zm(&report), 0, "{:?}", report.messages);
+    assert!(!ds.zm_dropped && ds.crs_block.as_ref().is_some_and(crate::crs_block::CrsBlock::is_unknown));
+
+    // Heights fall below 0 and measures fall while heights rise; two vertices share a place.
+    let (a, b) = ([[0.0, 0.0, -3.0, 9.0], [1.0, 0.0, 0.0, 8.0], [1.0, 0.0, 5.0, 7.0]], [[4.0, 4.0, 1.0, 2.0], [5.0, 4.0, 2.0, 1.0]]);
+    let lines = vec![
+        zm_blob(13, &[&a, &b], None),
+        zm_blob(10, &[&a, &b], None),
+        zm_blob(23, &[&a, &b], None),
+        zm_blob(50 | HAS_Z | HAS_M, &[&a, &b], Some(&[66])),
+        zm_blob(3, &[&a], None),
+    ];
+    let (ds, report) = read_zm(3, LONLAT, lines);
+    let (z, m) = (Some(vec![-3.0, 0.0, 5.0, 1.0, 2.0]), Some(vec![9.0, 8.0, 7.0, 2.0, 1.0]));
+    let got: Vec<_> = (0..ds.features.len()).map(|k| zm_of(&ds, k)).collect();
+    assert_eq!(got, [(z.clone(), m.clone()), (z.clone(), None), (None, m), (z, None), (None, None)]);
+    assert_eq!((lost_zm(&report), report.skipped), (0, 0), "{:?}", report.messages);
+
+    let (ds, _) = read_zm(2, LONLAT, vec![zm_blob(18, &[&a], None), zm_blob(18, &[&a[..1]], Some(&[66]))]);
+    assert_eq!([zm_of(&ds, 0), zm_of(&ds, 1)], [(Some(vec![-3.0, 0.0, 5.0]), Some(vec![9.0, 8.0, 7.0])), (Some(vec![-3.0]), None)]);
+}
+
+/// A ring with no area is left out with its heights and measures, and said, also when the polygon has
+/// no other; those of the rings after it stay with their vertices.
+#[test]
+fn a_ring_left_out_takes_its_heights() {
+    let ring = |side: f64, first: f64, hole: bool| -> Vec<[f64; 4]> {
+        let corners = if hole { square(1.0, 1.0, side).into_iter().rev().collect() } else { square(0.0, 0.0, side) };
+        corners.into_iter().zip(0..).map(|((x, y), k)| [x, y, first + f64::from(k), 100.0 - f64::from(k)]).collect()
+    };
+    let flat = [[0.0, 0.0, 70.0, 0.0], [5.0, 0.0, 71.0, 0.0], [0.0, 0.0, 72.0, 0.0]];
+    let left_out = |r: &ReadReport| r.messages.iter().find(|n| n.loss == Some(crate::loss::LossCode::DroppedRing)).map(|n| n.text.clone());
+    let whole = || zm_blob(15, &[&ring(9.0, 10.0, false), &ring(2.0, 20.0, true)], None);
+    assert_eq!(left_out(&read_zm(4, LONLAT, vec![whole()]).1), None);
+    let blobs = vec![zm_blob(15, &[&ring(9.0, 10.0, false), &flat, &ring(2.0, 20.0, true)], None), zm_blob(15, &[&flat], None)];
+    let (ds, report) = read_zm(4, LONLAT, blobs);
+    assert_eq!(left_out(&report).as_deref(), Some("Survey: 2 polygon rings have no area: left out"));
+    assert!(ds.features.geometry(1).is_none());
+    assert!(matches!(ds.features.geometry(0).as_deref(), Some(Geometry::Polygon(p)) if p.len() == 1 && p[0].len() == 2));
+    let (z, m) = zm_of(&ds, 0);
+    assert_eq!(z.unwrap(), [10.0, 11.0, 12.0, 13.0, 14.0, 20.0, 21.0, 22.0, 23.0, 24.0]);
+    assert_eq!(m.unwrap(), [100.0, 99.0, 98.0, 97.0, 96.0, 100.0, 99.0, 98.0, 97.0, 96.0]);
+    assert_eq!(lost_zm(&report), 0, "{:?}", report.messages);
+}
+
+/// Heights or measures cut short are left out, counted in one notice, and never on the wrong
+/// vertices; heights read before measures cut short are kept.
+#[test]
+fn heights_that_cant_be_read_are_said() {
+    let line = [[0.0, 0.0, 1.0, 2.0], [1.0, 0.0, 3.0, 4.0]];
+    let whole = zm_blob(13, &[&line], None);
+    let cut = |n: usize| whole[..whole.len() - n].to_vec();
+    let (ds, report) = read_zm(3, LONLAT, vec![whole.clone(), cut(1), cut(5)]);
+    assert!(zm_of(&ds, 0).0.is_some() && zm_of(&ds, 1) == (Some(vec![1.0, 3.0]), None) && zm_of(&ds, 2) == (None, None));
+    assert!(ds.features.rows().all(|r| r.geometry().is_some()) && ds.zm_dropped);
+    assert_eq!(lost_zm(&report), 1);
+    assert!(report.messages.says(&format!("Survey: {}", unread(2))), "{:?}", report.messages);
+}
+
+/// The vertical system the WKT names is recorded for a layer with heights, and is still said to be
+/// lost for one without.
+#[test]
+fn the_vertical_system_of_heights_is_recorded() {
+    const NAP: &str = r#"GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],VERTCS["NAP",VDATUM["Normaal_Amsterdams_Peil"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+    const ELLIPSOID: &str = r#"GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],VERTCS["WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+    let said = |r: &ReadReport| r.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count();
+    let tall = || vec![zm_blob(9, &[&[[1.0, 2.0, 3.0, 0.0]]], None)];
+    let (ds, report) = read_zm(1, NAP, tall());
+    let block = ds.crs_block.as_ref().unwrap();
+    assert!(!block.is_unknown() && block.name().is_some_and(|n| n.contains("NAP")), "{block:?}");
+    assert_eq!(said(&report), 0, "{:?}", report.messages);
+    let (ds, report) = read_zm(1, ELLIPSOID, tall());
+    assert!(ds.crs_block.as_ref().unwrap().is_ellipsoidal());
+    assert_eq!(said(&report), 0, "{:?}", report.messages);
+    let (ds, report) = read_zm(1, NAP, vec![[varuint(1), varuint(1001), varuint(2001)].concat()]);
+    assert_eq!((ds.crs_block, said(&report)), (None, 1), "{:?}", report.messages);
+}
+
+/// A vertex without a height or a measure is one or two steps below the grid's origin, as Esri's API
+/// writes it: it has none, and nothing is lost. Values further below are read.
+#[test]
+fn a_vertex_without_a_value_has_none() {
+    let line = [[0.0, 0.0, 1.0, 5.0], [1.0, 0.0, -0.001, -0.001], [2.0, 0.0, -0.005, 7.0]];
+    let none = line.map(|[x, y, z, _]| [x, y, z, -0.001]);
+    assert!(zm_blob(13, &[&none], None).ends_with(&[65, 0, 0]), "as Esri writes a line without measures");
+    let (ds, report) = read_zm(3, LONLAT, vec![zm_blob(13, &[&line], None), zm_blob(13, &[&none], None)]);
+    assert_eq!(told(&ds, 0), "[1.0, NaN, -0.005] [5.0, NaN, 7.0]");
+    assert_eq!(told(&ds, 1), "[1.0, NaN, -0.005] []");
+    assert_eq!(lost_zm(&report), 0, "{:?}", report.messages);
+    // A multipatch's lowest height is that of the vertices that have one.
+    let floor = multipatch(&[(2, vec![(0.0, 0.0, 3.0), (0.0, 10.0, -0.001), (10.0, 10.0, 4.0), (0.0, 0.0, 3.0)])]);
+    let table = table(9 | 0x8000_0000, &[F::Oid, F::Shape { z: true, wkt: LONLAT }], &[vec![V::Blob(floor)]]);
+    let (ds, report) = read_files(&geodatabase(vec![("Buildings", table)])).unwrap().remove(0);
+    let z_min = ds.fields.iter().position(|f| f.name == "z_min").unwrap();
+    assert_eq!((ds.value(0, z_min).as_f64(), lost_zm(&report)), (Some(3.0), 0), "{:?}", report.messages);
+}
+
+/// The byte a shape without measures holds in their place is also that of a first vertex without one:
+/// the others' measures are read, with curves after them too.
+#[test]
+fn a_shape_without_measures_is_told_from_a_first_vertex_without_one() {
+    let line = [[0.0, 0.0, 1.0, -0.002], [1.0, 0.0, 3.0, 7.0]];
+    let curved = |m: Option<&[u8]>, cut: usize| {
+        let flat = zm_blob(13, &[&line], m);
+        // The general type, with a count of curves after the parts'.
+        let mut b = varuint(50 | HAS_Z | HAS_M | HAS_CURVES);
+        b.extend([2, 1, 2]);
+        b.extend(&flat[varuint(13).len() + 2..]);
+        for (kind, size) in [(1, 20), (5, 44 - cut)] {
+            b.extend([0, kind]);
+            b.extend(vec![0u8; size]);
+        }
+        b
+    };
+    let blobs = vec![zm_blob(13, &[&line], None), zm_blob(13, &[&line], Some(&[66])), curved(None, 0), curved(Some(&[66]), 0)];
+    let (ds, report) = read_zm(3, LONLAT, blobs);
+    let (one, none) = ("[1.0, 3.0] [NaN, 7.0]", "[1.0, 3.0] []");
+    assert_eq!([0, 1, 2, 3].map(|row| told(&ds, row)), [one, none, one, none]);
+    assert_eq!(lost_zm(&report), 0, "{:?}", report.messages);
+    // One point has no measure either way; curves cut short leave no way to tell.
+    for (kind, blob, z, lost) in [(2, zm_blob(18, &[&line[..1]], None), "[1.0] []", 0), (3, curved(None, 1), none, 1)] {
+        let (ds, report) = read_zm(kind, LONLAT, vec![blob]);
+        assert_eq!((told(&ds, 0).as_str(), lost_zm(&report)), (z, lost), "{:?}", report.messages);
+    }
+}
+
+/// A multipatch's measures are always lost: a shape of another kind in its table whose own can't be
+/// read is said beside them.
+#[test]
+fn other_shapes_in_a_multipatch_table_are_counted_too() {
+    let floor = multipatch(&[(2, vec![(0.0, 0.0, 3.0), (0.0, 10.0, 4.0), (10.0, 10.0, 4.0), (0.0, 0.0, 3.0)])]);
+    let point = zm_blob(11, &[&[[1.0, 2.0, 3.0, 7.0]]], None);
+    let cut = point[..point.len() - 1].to_vec();
+    for (blobs, notes) in [(vec![floor.clone(), point], 1), (vec![floor, cut], 2)] {
+        let (_, report) = read_zm(9, LONLAT, blobs);
+        assert!(report.messages.says(&format!("Survey: {}", crate::zm_note(Some(1)))), "{:?}", report.messages);
+        assert_eq!(
+            (lost_zm(&report), report.messages.says(&format!("Survey: {}", unread(1)))),
+            (notes, notes == 2),
+            "{:?}",
+            report.messages
+        );
+    }
+}
+
+/// What `n` features with values that can't be read say.
+fn unread(n: usize) -> String {
+    let features = if n == 1 { "1 feature".to_string() } else { format!("{n} features") };
+    format!("{features} had Z or M values (heights or measures) that can't be read, which were dropped; any others are kept")
+}
+
+/// A row's heights, then its measures, as text: NaN isn't equal to itself.
+fn told(ds: &Dataset, row: usize) -> String {
+    let (z, m) = zm_of(ds, row);
+    format!("{:?} {:?}", z.unwrap_or_default(), m.unwrap_or_default())
+}
+
+/// The bit for the grid of the measures is the lower one: a table with one for heights alone keeps
+/// them.
+#[test]
+fn heights_alone_keep_their_grid() {
+    let blob = zm_blob(10, &[&[[0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 3.0, 0.0]]], None);
+    let (bytes, index) = table(3 | 0x8000_0000, &[F::Oid, F::Shape { z: true, wkt: LONLAT }], &[vec![V::Blob(blob)]]);
+    let at = bytes.windows(utf16_bytes(LONLAT).len()).position(|w| w == utf16_bytes(LONLAT)).unwrap() + utf16_bytes(LONLAT).len();
+    assert_eq!(bytes[at], 5, "GDAL and Esri set bit 4 for heights");
+    let (ds, _) = read_files(&geodatabase(vec![("Survey", (bytes, index))])).unwrap().remove(0);
+    assert_eq!(told(&ds, 0), "[1.0, 3.0] []");
+}
+
+/// A point's measure isn't read where its height is, in a table that says how to read only the
+/// measures.
+#[test]
+fn a_height_without_a_grid_is_not_taken_for_a_measure() {
+    let grid = |scale: f64| Grid { origin: 0.0, scale };
+    let m = Some(grid(1000.0));
+    let mut def = GeomDef { wkt: String::new(), wkt_unreadable: 0, x0: 0.0, y0: 0.0, xy_scale: 1000.0, z: None, m };
+    let blob = zm_blob(11, &[&[[1.0, 2.0, 3.0, 7.0]]], None);
+    let Ok(Decoded::Shape(read)) = decode_geometry(&blob, &def, &mut 0) else { panic!("a point") };
+    assert!(read.shape.zm().is_none() && read.unread_zm);
+    // Heights past what a number holds are lost too, a multipatch's among them.
+    def.z = Some(grid(1e-310));
+    let floor = multipatch(&[(2, vec![(0.0, 0.0, 1.0), (0.0, 10.0, 2.0), (10.0, 10.0, 3.0), (0.0, 0.0, 1.0)])]);
+    let Ok(Decoded::Patch(patch)) = decode_geometry(&floor, &def, &mut 100) else { panic!("a multipatch") };
+    assert!(patch.infinite_z && !patch.unread_z && patch.z.is_none() && patch.footprint.is_some());
+}
+
+/// GDAL's own geodatabase: heights and measures, one ring in another, in RD New with NAP heights.
+#[test]
+fn heights_gdal_writes_are_read() {
+    if !crate::source::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (csv, gdb) = (dir.path().join("a.csv"), dir.path().join("a.gdb"));
+    let polygon = "POLYGON ZM ((0 0 1 11,0 9 2 12,9 9 -3 13,9 0 4 14,0 0 1 11),(1 1 5 15,2 1 6 16,2 2 7 17,1 1 5 15))";
+    std::fs::write(&csv, format!("WKT,name\n\"{polygon}\",a\n")).unwrap();
+    let args = ["-f", "OpenFileGDB", "-a_srs", "EPSG:28992+5709", "-nlt", "POLYGONZM", "-nln", "zones"];
+    let ogr2ogr = crate::source::gdal::program("ogr2ogr").unwrap();
+    assert!(std::process::Command::new(ogr2ogr).args(args).arg(&gdb).arg(&csv).status().is_ok_and(|s| s.success()));
+    let read = read_dir(&gdb, None).unwrap().layers;
+    let (ds, report) = &read[0];
+    let near = |got: Option<Vec<f64>>, want: &[f64]| {
+        let got = got.unwrap();
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "{got:?} {want:?}");
+    };
+    let (z, m) = zm_of(ds, 0);
+    near(z, &[1.0, 2.0, -3.0, 4.0, 1.0, 5.0, 6.0, 7.0, 5.0]);
+    near(m, &[11.0, 12.0, 13.0, 14.0, 11.0, 15.0, 16.0, 17.0, 15.0]);
+    assert_eq!(lost_zm(report), 0, "{:?}", report.messages);
+    assert!(ds.crs_block.as_ref().and_then(crate::crs_block::CrsBlock::name).is_some_and(|n| n.contains("NAP")), "{:?}", ds.crs_block);
 }
 
 /// A multipatch blob (type 54 with Z): its parts' types and points.
@@ -621,6 +922,31 @@ fn a_multipatch_without_a_footprint_is_counted() {
     assert_eq!(rows.len(), 4, "all kept");
     assert!(rows[0].geometry.is_some() && rows[1..].iter().all(|f| f.geometry.is_none()), "{rows:?}");
     assert!(report.messages.iter().any(|m| m.contains("2 multipatches have no footprint")), "{report:?}");
+}
+
+/// A multipatch whose heights are cut short, or whose table gives no grid for them, keeps its
+/// footprint, without heights, and is counted.
+#[test]
+fn a_multipatch_keeps_its_footprint_without_its_heights() {
+    let floor = (2, vec![(0.0, 0.0, 1.0), (0.0, 10.0, 2.0), (10.0, 10.0, 3.0), (10.0, 0.0, 4.0), (0.0, 0.0, 5.0)]);
+    let whole = multipatch(&[floor]);
+    let no_grid =
+        geodatabase(vec![("Buildings", table(9, &[F::Oid, F::Shape { z: false, wkt: LONLAT }], &[vec![V::Blob(whole.clone())]]))]);
+    let layers = read_files(&no_grid).unwrap();
+    let (ds, report) = &layers[0];
+    assert!(ds.features.geometry(0).is_some() && lost_zm(report) == 1, "{:?}", report.messages);
+    let made_up = (0..ds.fields.len()).filter(|k| ds.fields[*k].name.starts_with("z_")).any(|k| !ds.value(0, k).is_null());
+    assert!(!made_up, "no heights in raw steps");
+    let cut = whole[..whole.len() - 1].to_vec();
+    let rows = vec![vec![V::Blob(whole)], vec![V::Blob(cut)]];
+    let files = geodatabase(vec![("Buildings", table(9 | 0x8000_0000, &[F::Oid, F::Shape { z: true, wkt: LONLAT }], &rows))]);
+    let layers = read_files(&files).unwrap();
+    let (ds, report) = &layers[0];
+    assert!(ds.features.geometry(0).is_some() && ds.features.geometry(0) == ds.features.geometry(1));
+    let z_min = ds.fields.iter().position(|f| f.name == "z_min").unwrap();
+    assert_eq!([0, 1].map(|k| ds.value(k, z_min).as_f64()), [Some(1.0), None]);
+    assert_eq!((lost_zm(report), report.skipped), (1, 0), "{:?}", report.messages);
+    assert!(report.messages.says(&format!("Buildings: {}", unread(1))), "{:?}", report.messages);
 }
 
 #[test]
@@ -1336,7 +1662,7 @@ fn rows_that_overlap_are_refused() {
 
 #[test]
 fn non_finite_coordinates_are_rejected() {
-    let tiny_scale = GeomDef { wkt: String::new(), x0: 0.0, y0: 0.0, xy_scale: 1e-308, z0: 0.0, z_scale: 1.0, wkt_unreadable: 0 };
+    let tiny_scale = GeomDef { wkt: String::new(), x0: 0.0, y0: 0.0, xy_scale: 1e-308, z: None, m: None, wkt_unreadable: 0 };
     // Point (code 1): vx = 2, vy = 2 -> (1.0 / 1e-308) is finite; vx = 1000 -> 999 / 1e-308 = inf.
     let mut pt = varuint(1);
     pt.extend(varuint(1000));
