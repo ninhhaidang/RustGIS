@@ -336,7 +336,7 @@ layout.update layout? element x? y? w? h? name? visible? locked? text? size? col
 lidar.grid input grid? cellSize? radius
 locator.find locator? text limit? zoom?
 map.activate name
-map.addTiles url kind? name? bounds? attribution? minZoom? maxZoom? tileSize? singleImage? tms? subdomains? layers? styleLayers? opacity? blend? resampling? overlay? top? replace? id? view? zoom? start? end? unit? interval? dates? legend? connection? anonymous? mask?
+map.addTiles url kind? name? bounds? attribution? minZoom? maxZoom? tileSize? singleImage? tms? subdomains? layers? styleLayers? flavour? opacity? blend? resampling? overlay? top? replace? id? view? zoom? start? end? unit? interval? dates? legend? connection? anonymous? mask?
 map.basemap name keepTiles? color?
 map.bodies
 map.body name? basemap?

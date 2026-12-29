@@ -998,6 +998,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layer-tone-mask", command_masks_tone),
     ("tile-resampling", command_resamples_tiles),
     ("tile-source-style", command_styles_tiles),
+    ("pmtiles-flavour", command_chooses_flavour),
     ("tile-mask", command_masks_tiles),
     ("earth-engine-source", command_computes_in_earth_engine),
     ("earth-engine-composite", command_composites_in_earth_engine),
@@ -1645,6 +1646,15 @@ fn command_styles_tiles(id: &str, params: &Value) -> bool {
     match id {
         "map.setTiles" => params.get("layers").is_some() || params.get("styleLayers").is_some(),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_styles_tiles)),
+        _ => false,
+    }
+}
+
+/// An older reader keeps the generated layers but replays Add with the automatic style.
+fn command_chooses_flavour(id: &str, params: &Value) -> bool {
+    match id {
+        "map.addTiles" => params.get("flavour").is_some_and(|v| !v.is_null()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_chooses_flavour)),
         _ => false,
     }
 }
@@ -6979,6 +6989,8 @@ mod tests {
             (&["tile-source-style"], "map.setTiles", json!({"layers": ["roads"]})),
             (&["tile-source-style"], "map.setTiles", json!({"styleLayers": null})),
             (&[], "map.addTiles", json!({"layers": ["roads"]})),
+            (&["pmtiles-flavour"], "map.addTiles", json!({"flavour": "light"})),
+            (&[], "map.addTiles", json!({"flavour": null})),
             (&["tile-mask"], "map.setTiles", json!({"index": 0, "mask": "Countries"})),
             (&["earth-engine-source"], "ee.add", json!({"expression": {"result": "0", "values": {"0": {}}}})),
             (&["earth-engine-source"], "ee.renew", json!({})),

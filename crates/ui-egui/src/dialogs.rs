@@ -131,6 +131,8 @@ pub struct Dialogs {
     /// Add From Database: load the PostgreSQL table whole, to be edited and saved back.
     pub edit: bool,
     pub mode: &'static str,
+    /// Add Tile Layer: a Protomaps basemap palette, empty for automatic styling.
+    pub(crate) tile_flavour: &'static str,
     /// The box a dialog opens in ([`focus_dialog_box`]), which a refused name gives the focus back.
     pub(crate) dialog_box: Option<egui::Id>,
     /// That box is still to take the focus: the dialog just opened, or what it holds was refused.
@@ -3655,6 +3657,33 @@ fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             .response
             .labelled_by(input_label.id);
         ui.end_row();
+        if TileKind::from_code(app.dialogs.mode).unwrap_or(guessed) == TileKind::PmTiles && !app.dialogs.flag {
+            let choices = [
+                ("", tl!("Automatic")),
+                ("light", tl!("Light")),
+                ("dark", tl!("Dark")),
+                ("white", tl!("White")),
+                ("grayscale", tl!("Grayscale")),
+                ("black", tl!("Black")),
+            ];
+            let selected = &mut app.dialogs.tile_flavour;
+            let label = ui.label(tl!("Protomaps basemap"));
+            let shown: &str = choices.iter().find(|(code, _)| code == selected).map_or("", |(_, text)| text);
+            egui::ComboBox::from_id_salt("tile_flavour")
+                .selected_text(shown)
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    for (code, text) in choices {
+                        ui.selectable_value(selected, code, text);
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+                .on_hover_text(tl!("Use a flavour for Protomaps vector tiles. Leave Automatic for pictures and other schemas."));
+            ui.end_row();
+        } else {
+            app.dialogs.tile_flavour = "";
+        }
         let input_label = ui.label(tl!("Name"));
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.a).hint_text(tl!("from the address")).desired_width(400.0))
             .labelled_by(input_label.id);
@@ -3678,6 +3707,9 @@ fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     );
     buttons(app, ui, "Add", |app| {
         let mut p = json!({"url": app.dialogs.text.trim(), "overlay": app.dialogs.flag});
+        if !app.dialogs.flag && !app.dialogs.tile_flavour.is_empty() {
+            p["flavour"] = json!(app.dialogs.tile_flavour);
+        }
         if !matches!(app.dialogs.mode, "auto" | "new") {
             p["kind"] = json!(app.dialogs.mode);
         }
@@ -7718,6 +7750,30 @@ mod tests {
                 h.state().dialogs.error
             );
             assert!(h.state().session.map().tiles.is_empty(), "{bad_zoom}: invalid maxZoom must not add tiles");
+        }
+    }
+
+    #[test]
+    fn protomaps_basemap_is_an_editable_style_and_never_leaks_to_an_overlay() {
+        use egui_kittest::kittest::Queryable;
+        for overlay in [false, true] {
+            let mut app = RustGisApp::with_sample();
+            app.run("project.new", json!({})).unwrap();
+            app.run("ui.dialog", json!({"name":"addTiles"})).unwrap();
+            app.dialogs.text = "https://example.org/world.pmtiles".into();
+            let mut h = app_harness(app);
+            h.run_steps(3);
+            h.get_by_label("Protomaps basemap").click();
+            h.run_steps(3);
+            h.get_by_label("Dark").click();
+            h.run_steps(3);
+            h.state_mut().dialogs.flag = overlay;
+            h.run_steps(3);
+            h.get_by_label("Add").click();
+            h.run_steps(3);
+            let layer = &h.state().session.map().tiles[0];
+            assert_eq!(layer.overlay, overlay);
+            assert_eq!(layer.style_layers.contains("#283542"), !overlay);
         }
     }
 

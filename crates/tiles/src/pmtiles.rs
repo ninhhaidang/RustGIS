@@ -670,6 +670,16 @@ pub fn peek_info(archive: &str) -> CachedInfo {
 /// An archive's header and metadata: `Ok(None)` while they are read (the map draws again once
 /// they arrive).
 pub fn info(archive: &str) -> Result<Option<Arc<Info>>, String> {
+    info_with_load(archive, true)
+}
+
+/// An already available header, subject to the same lifetime and login checks
+/// as `info`. Command validation must not start a request before Add succeeds.
+pub fn loaded_info(archive: &str) -> Result<Option<Arc<Info>>, String> {
+    info_with_load(archive, false)
+}
+
+fn info_with_load(archive: &str, load_missing: bool) -> Result<Option<Arc<Info>>, String> {
     crate::cache::check_still(&crate::cache::current_still())?;
     crate::logins::check(archive).map_err(str::to_string)?;
     let epoch = crate::cache::archive_epoch(archive);
@@ -686,8 +696,10 @@ pub fn info(archive: &str) -> Result<Option<Arc<Info>>, String> {
             }
             _ => {}
         }
-        all.insert(archive.to_string(), State::Loading(Vec::new()));
-        (Ok(None), true, None)
+        if load_missing {
+            all.insert(archive.to_string(), State::Loading(Vec::new()));
+        }
+        (Ok(None), load_missing, None)
     });
     match result {
         Some((result, start, retry_at)) => {
@@ -1463,6 +1475,7 @@ pub(crate) mod tests {
             }
             crate::cache::with_still(Arc::new(|| false), || {
                 assert!(info(url).is_err());
+                assert!(loaded_info(url).is_err());
                 let (tx, rx) = std::sync::mpsc::channel();
                 with_info(url, Box::new(move |result| tx.send(result).unwrap()));
                 assert!(rx.recv().unwrap().is_err());
@@ -2524,6 +2537,7 @@ pub(crate) mod tests {
         crate::cache::set_fetcher(|url, _done| panic!("peek_info must not fetch {url}"));
         let url = "https://example.invalid/peek-info-test.pmtiles";
         let _cleanup = Remove(url);
+        assert!(loaded_info(url).unwrap().is_none());
         assert!(matches!(peek_info(url), CachedInfo::Absent));
         assert!(!archives().lock().unwrap().contains_key(url), "peek_info must not insert Loading");
         archives().lock().unwrap().insert(url.into(), State::Loading(Vec::new()));

@@ -619,6 +619,26 @@ The gallery also offers these tile layers.
   its row in Layers gives
   **Zoom To Layer**. A vector archive that is a basemap is drawn in the built-in style; any other
   is drawn with each of its layers in a colour of its own.
+
+  For a **Protomaps** vector archive, open **Add Tile Layer**, enter the address or choose
+  **Tile Archive File…** on the desktop, and leave **Overlay** off. Under **Protomaps basemap**
+  choose **Light**, **Dark**, **White**, **Grayscale** or **Black**. These are RustGIS styles.
+  Leave **Automatic** for pictures or other schemas. For an address without a `.pmtiles`
+  suffix, choose **PMTiles** as the type first.
+
+  For example, `map.addTiles` with `{"url":"https://example.org/world.pmtiles","flavour":"dark"}`
+  adds a basemap under the data. Use `light`, `dark`, `white`, `grayscale` or `black` instead
+  of `layers` or `styleLayers`. Add the same address with the same name to change the flavour;
+  Undo restores the previous one. The project keeps the editable style rules, including any
+  changes made in Format. **Reset archive style** returns to Automatic.
+  If the header lists a different schema, use **Automatic** instead. To replace basemaps
+  at other addresses, first add the remote archive without `replace`, let the header load,
+  then repeat with `"replace":true`.
+
+  Even without `replace`, adding the **same address** replaces a basemap with the same
+  name **or** the same style rules. If the header is already loaded, RustGIS checks it
+  first and leaves the old layer in place on a mismatch. If it arrives later and the
+  flavour doesn't fit, use **Undo** to restore the previous layer.
 - **MBTiles files** (`.mbtiles`) of raster or vector tiles, drawn as PMTiles archives are: on
   the desktop read in place a tile at a time (**Tile Archive File…**, Add Data, or drop it on the
   window); in the web app added with Add Data and held in memory for the session (a project keeps

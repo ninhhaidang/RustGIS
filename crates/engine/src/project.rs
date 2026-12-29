@@ -237,6 +237,7 @@ pub const CAPABILITIES: &[&str] = &[
     LINE_ARROWS,
     "tile-resampling",
     "tile-source-style",
+    "pmtiles-flavour",
     "tile-mask",
     "earth-engine-source",
     "earth-engine-composite",

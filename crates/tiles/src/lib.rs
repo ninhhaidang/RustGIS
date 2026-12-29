@@ -35,6 +35,7 @@ pub mod overture;
 mod picture;
 pub mod pmtiles;
 pub mod portal;
+pub mod protomaps;
 pub mod remote;
 pub mod routing;
 pub mod s3;
