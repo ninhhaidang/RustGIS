@@ -14040,7 +14040,7 @@ fn subset<'a>(ds: &'a Dataset, selection: SelectedSubset) -> Result<Cow<'a, Data
         SelectedSubset::Rows(rows) => {
             let mut sub = Dataset::new(ds.name.clone(), ds.geometry_type, ds.fields.clone());
             sub.crs = ds.crs;
-            sub.crs_incomplete = ds.crs_incomplete;
+            (sub.crs_incomplete, sub.zm_dropped) = (ds.crs_incomplete, ds.zm_dropped);
             sub.polygon_on_left = ds.polygon_on_left;
             sub.windowed = ds.windowed;
             crate::control::check()?;
@@ -17147,6 +17147,25 @@ mod tests {
             ]
         );
         assert!(layer(result).features.is_empty());
+    }
+
+    #[test]
+    fn joined_and_merged_layers_keep_what_the_input_lost_on_reading() {
+        let mut made = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("k", FieldType::Integer)]);
+        for k in 0..2 {
+            let line = Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.1, 0.0)]]);
+            made.features.push_row(Feature::new(k, Some(line), vec![Value::Int(k as i64)]));
+        }
+        for lost in [false, true] {
+            made.zm_dropped = lost;
+            let mut m = along_inputs(Vec::new());
+            m.0.insert("lines".into(), made.clone());
+            let join = serde_json::json!({"target": "lines", "targetField": "k", "joinTable": "lines", "joinField": "k"});
+            for (tool, p) in [("merge", serde_json::json!({"inputs": ["lines", "lines"], "attributes": true})), ("joinField", join)] {
+                let out = layer(crate::run(tool, &m, &p).unwrap_or_else(|e| panic!("{tool}: {e}")));
+                assert_eq!(out.zm_dropped, lost, "{tool}");
+            }
+        }
     }
 
     #[test]

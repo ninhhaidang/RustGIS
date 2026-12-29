@@ -74,11 +74,14 @@ fn osm_download(s: &mut Session, p: &Value) -> CmdResult {
         counts.insert(kind.to_string(), json!(ds.features.len()));
         layers.push(super::layer::add_dataset(s, ds));
     }
-    for n in answer.notes {
-        s.notify(format!("{name}: {n}"), false);
-    }
     if layers.is_empty() {
-        return Err(format!("{name}: nothing found in the area"));
+        // Its notices would go with the failed command, so the error says why.
+        let why: Vec<&str> = answer.notes.iter().map(|note| note.text.as_str()).collect();
+        let why = if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) };
+        return Err(format!("{name}: nothing found in the area{why}"));
+    }
+    for note in answer.notes {
+        s.say(note.prefixed(&name));
     }
     Ok(json!({"layers": layers, "features": counts}))
 }

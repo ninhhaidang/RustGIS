@@ -142,6 +142,7 @@ fn copy(s: &mut Session) -> CmdResult {
     data.crs = l.dataset.crs;
     // What the import lost, Define Projection can't recover in a layer pasted from it either.
     data.crs_incomplete = l.dataset.crs_incomplete;
+    data.zm_dropped = l.dataset.zm_dropped;
     // And the vertical system of its heights.
     data.crs_block = l.dataset.crs_block.clone();
     data.polygon_on_left = l.dataset.polygon_on_left;
@@ -481,6 +482,24 @@ fn copy_path(s: &mut Session, p: &Value) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of a layer whose Z or M values were dropped when it was read keeps that mark, so its
+    /// export says so (#2008); a copy of a whole one has none.
+    #[test]
+    fn a_copy_keeps_the_mark_of_dropped_heights() {
+        for lost in [true, false] {
+            let mut s = Session::new(crate::sample::world_project());
+            let mut ds = Dataset::new("wells", GeometryType::Point, Vec::new());
+            ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), Vec::new());
+            ds.zm_dropped = lost;
+            let id = crate::cmd::layer::add_dataset(&mut s, ds);
+            s.run("select.rows", &json!({"layer": id, "rows": [0]})).unwrap();
+            s.run("edit.copy", &Value::Null).unwrap();
+            assert_eq!(s.clipboard.as_ref().map(|c| c.data.zm_dropped), Some(lost));
+            s.run("select.layerFromSelection", &json!({"layer": id})).unwrap();
+            assert_eq!(s.map().layers.iter().filter(|l| l.dataset.zm_dropped).count(), if lost { 2 } else { 0 });
+        }
+    }
 
     /// Copied features' text has their properties in the layer's fields' order, so what reads it
     /// (a paste as a new layer, GDAL) has them in that order (#4196).

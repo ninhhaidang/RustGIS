@@ -305,6 +305,7 @@ fn selection_dataset(
     ds.crs = from.crs;
     // What the import lost, Define Projection can't recover in the copy either.
     ds.crs_incomplete = from.crs_incomplete;
+    ds.zm_dropped = from.zm_dropped;
     ds.crs_block = from.crs_block.clone();
     ds.polygon_on_left = from.polygon_on_left;
     // Shares the input's storage where it keeps every row of a part, rather than a second copy of

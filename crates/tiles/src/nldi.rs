@@ -7,6 +7,7 @@
 //! the point's hydrolocation (the nearest flowline's COMID and where the point snaps to it) and
 //! that COMID's flowline stand in.
 
+use rustgis_data::loss::{LossCode, Note};
 use serde_json::{Value, json};
 
 /// The NLDI's address.
@@ -123,13 +124,32 @@ pub fn explain(e: String) -> String {
     }
 }
 
-/// An answer that should be a GeoJSON FeatureCollection, with its features capped.
-pub fn collection(bytes: &[u8]) -> Result<Value, String> {
+/// An answer that should be a GeoJSON FeatureCollection, with its features capped, and what of it
+/// was left out.
+pub fn collection(bytes: &[u8]) -> Result<(Value, Vec<Note>), String> {
     let v: Value = serde_json::from_slice(bytes).map_err(|_| error_text(bytes))?;
     let features = v.get("features").and_then(Value::as_array).ok_or_else(|| problem(&v))?;
-    let kept: Vec<Value> =
-        features.iter().filter(|f| f.get("geometry").is_some_and(Value::is_object)).take(MAX_FEATURES).cloned().collect();
-    Ok(json!({"type": "FeatureCollection", "features": kept}))
+    let (kept, lost) = shapes(features, MAX_FEATURES);
+    Ok((json!({"type": "FeatureCollection", "features": kept}), lost))
+}
+
+/// The features with a shape, at most `most` of them, and what that leaves out.
+fn shapes(features: &[Value], most: usize) -> (Vec<Value>, Vec<Note>) {
+    let shaped = || features.iter().filter(|f| f.get("geometry").is_some_and(Value::is_object));
+    let kept: Vec<Value> = shaped().take(most).cloned().collect();
+    let shaped = shaped().count();
+    let mut lost = Vec::new();
+    if shaped < features.len() {
+        let n = features.len() - shaped;
+        lost.push(Note::loss(LossCode::DroppedFeature, format!("{n} of {} feature(s) without a shape left out", features.len())));
+    }
+    if kept.len() < shaped {
+        lost.push(Note::loss(
+            LossCode::DroppedOverLimit,
+            format!("the answer has {shaped} features and the first {most} are kept: the rest are left out"),
+        ));
+    }
+    (kept, lost)
 }
 
 /// What an answer that isn't JSON says (its start).
@@ -165,6 +185,8 @@ pub struct Trace {
     /// The raindrop's path (a FeatureCollection), when there is one.
     pub raindrop: Option<Value>,
     pub comid: Option<u64>,
+    /// What of the answer was left out.
+    pub lost: Vec<Note>,
 }
 
 /// Reads a flowtrace's answer: one FeatureCollection whose `raindropPath` feature is the path and
@@ -172,29 +194,33 @@ pub struct Trace {
 pub fn parse_flowtrace(bytes: &[u8]) -> Result<Trace, String> {
     let v: Value = serde_json::from_slice(bytes).map_err(|_| error_text(bytes))?;
     let is_raindrop = |f: &Value| f.get("id").and_then(Value::as_str).is_some_and(|id| id.to_ascii_lowercase().starts_with("raindrop"));
-    let feats = |v: &Value| -> Vec<Value> {
-        v.get("features")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter(|f| f.get("geometry").is_some_and(Value::is_object)).take(MAX_FEATURES).cloned().collect())
-            .unwrap_or_default()
+    let mut lost = Vec::new();
+    let mut feats = |v: &Value| -> Vec<Value> {
+        let Some(features) = v.get("features").and_then(Value::as_array) else { return Vec::new() };
+        let (kept, left) = shapes(features, MAX_FEATURES);
+        lost.extend(left);
+        kept
     };
     let (line, drop): (Vec<Value>, Vec<Value>) = if v.get("features").is_some() {
         feats(&v).into_iter().partition(|f| !is_raindrop(f))
     } else {
-        let member = |keys: &[&str]| keys.iter().find_map(|k| v.get(*k)).map(feats).unwrap_or_default();
+        let mut member = |keys: &[&str]| keys.iter().find_map(|k| v.get(*k)).map(&mut feats).unwrap_or_default();
         (member(&["flowline", "flowLine"]), member(&["raindropPath", "raindrop_path", "raindrop"]))
     };
     if line.is_empty() {
-        return Err(problem(&v));
+        // Its notices would go with the failed command, so the error says what was left out.
+        let why: Vec<&str> = lost.iter().map(|note| note.text.as_str()).collect();
+        let why = if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) };
+        return Err(format!("{}{why}", problem(&v)));
     }
     let comid = line.iter().find_map(comid_of);
     let fc = |f: Vec<Value>| json!({"type": "FeatureCollection", "features": f});
-    Ok(Trace { flowline: fc(line), raindrop: (!drop.is_empty()).then(|| fc(drop)), comid })
+    Ok(Trace { flowline: fc(line), raindrop: (!drop.is_empty()).then(|| fc(drop)), comid, lost })
 }
 
 /// Reads a hydrolocation: the COMID, and where the point snapped to its flowline.
 pub fn parse_hydrolocation(bytes: &[u8]) -> Result<(u64, Option<[f64; 2]>), String> {
-    let fc = collection(bytes)?;
+    let (fc, _) = collection(bytes)?;
     let features = fc["features"].as_array().cloned().unwrap_or_default();
     let comid =
         features.iter().find_map(comid_of).ok_or("no flowline near the point (the NLDI covers the United States' NHDPlus network)")?;
@@ -279,6 +305,23 @@ mod tests {
         assert!(point(200.0, 0.0).is_err() && point(0.0, f64::NAN).is_err() && point(-89.4, 43.0).is_ok());
     }
 
+    /// What an answer's features lose is said; a whole one loses nothing (#2008).
+    #[test]
+    fn features_left_out_are_said() {
+        let shape = json!({"type": "Feature", "geometry": {"type": "Point", "coordinates": [0, 0]}, "properties": {}});
+        let bare = json!({"type": "Feature", "geometry": null, "properties": {}});
+        let (kept, lost) = shapes(&[shape.clone(), bare.clone(), shape.clone(), shape.clone()], 2);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(lost.iter().map(|n| n.loss).collect::<Vec<_>>(), [Some(LossCode::DroppedFeature), Some(LossCode::DroppedOverLimit)]);
+        assert!(lost[0].text.starts_with("1 of 4") && lost[1].text.contains("3 features"), "{lost:?}");
+        let answer = |features: Value| serde_json::to_vec(&json!({"type": "FeatureCollection", "features": features})).unwrap();
+        assert!(collection(&answer(json!([shape, shape]))).unwrap().1.is_empty());
+        assert_eq!(collection(&answer(json!([shape, bare]))).unwrap().1.len(), 1);
+        assert_eq!(parse_flowtrace(&answer(json!([shape, bare]))).unwrap().lost.len(), 1);
+        let none = parse_flowtrace(&answer(json!([bare]))).unwrap_err();
+        assert!(none.contains("1 of 1"), "{none}");
+    }
+
     #[test]
     fn flowtraces() {
         let process = br#"{"type":"FeatureCollection","features":[
@@ -315,7 +358,7 @@ mod tests {
         let s = parse_sources(s).unwrap();
         assert_eq!(s.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["flowlines", "wqp"]);
         assert_eq!(s[1].name, "Water Quality Portal");
-        let fc = collection(br#"{"features":[{"geometry":{"type":"Point","coordinates":[0,0]}},{"geometry":null}]}"#).unwrap();
+        let (fc, _) = collection(br#"{"features":[{"geometry":{"type":"Point","coordinates":[0,0]}},{"geometry":null}]}"#).unwrap();
         assert_eq!(fc["features"].as_array().unwrap().len(), 1);
         assert_eq!(snapped_path(0.0, 0.0, [1.0, 1.0])["features"][0]["geometry"]["coordinates"], json!([[0.0, 0.0], [1.0, 1.0]]));
     }

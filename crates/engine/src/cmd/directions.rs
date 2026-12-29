@@ -129,6 +129,9 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
         Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("route is a route's index in the answer")?,
     };
     let r = routes.get(i).ok_or_else(|| format!("the answer has {} route(s)", routes.len()))?;
+    for note in r.lost.clone() {
+        s.say(note.prefixed("Directions"));
+    }
     let mut out = json!({
         "distanceKm": r.distance_m / 1000.0,
         "durationMin": r.duration_s / 60.0,

@@ -22,6 +22,7 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
     let mut out = Dataset::new(name, first.geometry_type, vec![]);
     out.crs = first.crs;
     out.crs_incomplete = layers.iter().any(|ds| ds.crs_incomplete);
+    out.zm_dropped = layers.iter().any(|ds| ds.zm_dropped);
     // Polygons on the left of their rings where the source of every input that adds rows says so (#1354).
     out.polygon_on_left = names.iter().zip(&layers).filter(|(name, _)| !inputs.is_empty_selection(name)).all(|(_, ds)| ds.polygon_on_left);
     let mut pace = crate::control::Pace::default();
