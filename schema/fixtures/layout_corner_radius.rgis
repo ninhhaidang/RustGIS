@@ -1,0 +1,24 @@
+{
+  "format": 2,
+  "name": "Rounded rectangles",
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Corners",
+      "width": 200,
+      "height": 100,
+      "elements": [
+        {"id": 1, "name": "Most", "x": 5, "y": 5, "w": 90, "h": 90, "kind": {"Rectangle": {"fill": [200, 220, 240, 255], "outline": [0, 0, 0, 255], "width": 1, "radius": 50}}},
+        {"id": 2, "name": "Past it", "x": 105, "y": 5, "w": 90, "h": 90, "kind": {"Rectangle": {"fill": [200, 220, 240, 255], "outline": [0, 0, 0, 255], "width": 1, "radius": 80}}}
+      ]
+    }
+  ]
+}

@@ -68,9 +68,10 @@ impl egui::DroppedFile for File {
         &self.0
     }
 
-    /// Match a desktop window drop: native receipt itself never loads the file.
+    /// Match a desktop window drop: native receipt itself never loads the file. At most a plugin
+    /// package's size is read, whatever the file's.
     fn bytes(&self) -> Result<Vec<u8>, String> {
-        std::fs::read(&self.0).map_err(|e| e.to_string())
+        rustgis_engine::plugins::package::read_file(&self.0)
     }
 }
 

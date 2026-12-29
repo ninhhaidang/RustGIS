@@ -530,7 +530,9 @@ pub(crate) fn blur(s: &mut [f32], w: usize, h: usize, radius: usize) {
     if s.len() != w * h {
         return;
     }
-    let r = (radius / 3).max(1);
+    // A box wider than the grid's longer side is held to it: its cost would grow with a radius
+    // nothing bounds. Such a blur comes out a little less even than it would have.
+    let r = (radius / 3).clamp(1, w.max(h).max(1));
     let mut line = Vec::new();
     for _ in 0..3 {
         for row in s.chunks_exact_mut(w) {
@@ -763,6 +765,11 @@ mod tests {
         let mut s: Vec<f32> = (0..w * h).map(|i| if i % w < 4 { 0.0 } else { 1.0 }).collect();
         blur(&mut s, w, h, 3);
         assert!(s[3] > 0.0 && s[4] < 1.0, "{s:?}");
+        // One far wider than the grid is one as wide as it.
+        let mut held = s.clone();
+        blur(&mut s, w, h, usize::MAX / 2);
+        blur(&mut held, w, h, w.max(h) * 3);
+        assert_eq!(s, held);
     }
 
     #[test]

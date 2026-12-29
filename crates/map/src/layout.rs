@@ -303,6 +303,8 @@ pub struct Background {
 
 /// The widest a background's outline may be (points), as a rectangle's.
 pub const MAX_BACKGROUND_WIDTH: f64 = 50.0;
+/// The most a rectangle's corners are rounded by (mm).
+pub const MAX_CORNER_RADIUS: f64 = 50.0;
 /// The largest corner radius a background takes (mm), as a rectangle's.
 pub const MAX_BACKGROUND_RADIUS: f64 = 50.0;
 /// The farthest a background reaches past its element's box on each side (mm).
@@ -1067,6 +1069,7 @@ impl Layout {
         let mut next = self.elements.iter().map(|e| e.id).filter(|id| *id <= MAX_ID).max().unwrap_or(0).saturating_add(1);
         let mut changed = Vec::with_capacity(self.elements.len());
         let mut mgrs_off = 0usize;
+        let mut pictures_dropped = 0usize;
         let mut label_positions_unread = 0usize;
         let mut styles_unread = 0usize;
         let mut halos_unread = 0usize;
@@ -1427,9 +1430,11 @@ impl Layout {
                         label.truncate(end);
                     }
                 }
-                ElementKind::Rectangle { width, .. } | ElementKind::Ellipse { width, .. } => {
-                    *width = finite_or(*width, 1.0).clamp(0.0, 50.0)
+                ElementKind::Rectangle { width, radius, .. } => {
+                    *width = finite_or(*width, 1.0).clamp(0.0, 50.0);
+                    *radius = finite_or(*radius, 0.0).clamp(0.0, MAX_CORNER_RADIUS);
                 }
+                ElementKind::Ellipse { width, .. } => *width = finite_or(*width, 1.0).clamp(0.0, 50.0),
                 ElementKind::Line { width, points, .. } => {
                     *width = finite_or(*width, 1.0).clamp(0.1, 50.0);
                     if clamp_line_points(points) {
@@ -1462,6 +1467,15 @@ impl Layout {
                 ElementKind::Profile(p) => cut |= p.clamp(),
                 ElementKind::Bivariate(key) => cut |= key.clamp(),
                 _ => {}
+            }
+            // An image larger than a presentation keeps, which is a little past what the commands
+            // accept (so only a hand-edited file has one), is dropped as a presentation's is: it
+            // would be copied and decoded to draw the page.
+            if let ElementKind::Picture { image, .. } = &mut e.kind
+                && image.len() > crate::presentation::MAX_IMAGE
+            {
+                *image = Default::default();
+                pictures_dropped = pictures_dropped.saturating_add(1);
             }
             // A map frame draws its map and its paper itself: a background on one (a hand-edited
             // file) is dropped.
@@ -1571,6 +1585,7 @@ impl Layout {
             halos_unread,
             turns_dropped,
             fonts_unread,
+            pictures_dropped,
         }
     }
 }
@@ -1607,6 +1622,8 @@ pub struct LayoutRepairs {
     pub label_positions_unread: usize,
     /// Elements whose font name couldn't be kept as the file had it, left without one.
     pub fonts_unread: usize,
+    /// Pictures whose image was larger than [`crate::presentation::MAX_IMAGE`], left without it.
+    pub pictures_dropped: usize,
 }
 
 impl LayoutRepairs {

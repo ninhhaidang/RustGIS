@@ -4521,6 +4521,11 @@ pub(crate) fn layout_notices(
         "{name}: {n} layout element(s) with a font name that couldn't be kept left without one {when} (in {places})",
         |r| r.fonts_unread,
     );
+    say(
+        LossCode::DroppedPicture,
+        "{name}: {n} layout picture(s) with an image too large to keep left without it {when} (in {places}): give each an image, or read it from its file again",
+        |r| r.pictures_dropped,
+    );
     notices
 }
 

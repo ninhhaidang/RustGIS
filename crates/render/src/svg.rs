@@ -342,7 +342,7 @@ fn elements(
                 });
             }
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
-                let rx = radius.clamp(0.0, w.min(h) / 2.0);
+                let rx = radius.min(w.min(h) / 2.0).max(0.0);
                 let _ = writeln!(
                     s,
                     r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}"{}{}/>"#,

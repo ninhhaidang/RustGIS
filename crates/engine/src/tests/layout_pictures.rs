@@ -847,3 +847,31 @@ fn an_image_given_to_a_picture_with_a_file_says_the_file_is_forgotten() {
         assert_eq!(picture_in(&s, "L", &target), (third_b64.clone(), None));
     }
 }
+
+/// A project's picture past what the commands accept is left out and said once, with its code, and
+/// a corner radius past its limit is held to it and said; a file within the limits says neither
+/// (#2008).
+#[test]
+fn a_projects_oversized_picture_and_corner_radius_are_said() {
+    use rustgis_data::loss::LossCode;
+    let corners = include_str!("../../../../schema/fixtures/layout_corner_radius.rgis");
+    let said = |text: &str| -> Vec<(Option<LossCode>, String)> {
+        let notices = Session::new(crate::Project::from_json(text).unwrap()).notices;
+        notices.iter().filter(|n| n.text.contains("layout")).map(|n| (n.loss(), n.text.clone())).collect()
+    };
+    let notes = said(corners);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].0 == Some(LossCode::ChangedRepaired) && notes[0].1.contains("1 layout element(s)"), "{notes:?}");
+    assert!(said(&corners.replace("\"radius\": 80", "\"radius\": 8")).is_empty());
+    let most = rustgis_map::presentation::MAX_IMAGE;
+    for (length, lost) in [(most, 0), (most + 1, 1)] {
+        let mut project: serde_json::Value = serde_json::from_str(corners).unwrap();
+        project["layouts"][0]["elements"][1]["kind"] = json!({"Picture": {"image": "A".repeat(length)}});
+        let notes = said(&project.to_string());
+        assert_eq!(notes.len(), lost, "{notes:?}");
+        assert!(
+            notes.iter().all(|(code, text)| *code == Some(LossCode::DroppedPicture) && text.contains("1 layout picture(s)")),
+            "{notes:?}"
+        );
+    }
+}

@@ -82,6 +82,9 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
+        // The language of what is said should the app not start; the app sets its own once it does.
+        let asked = param(&query(), "lang").and_then(|code| rustgis_ui_egui::i18n::Lang::from_code(&code));
+        rustgis_ui_egui::i18n::set_current(asked.unwrap_or_else(rustgis_ui_egui::i18n::system_lang));
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -124,8 +127,8 @@ pub fn start() {
                         }
                     }
                     // `?lang=de` picks the interface language for this visit.
-                    if let Some(code) = q.trim_start_matches('?').split('&').find_map(|kv| kv.strip_prefix("lang=")) {
-                        match rustgis_ui_egui::i18n::Lang::from_code(code) {
+                    if let Some(code) = param(&q, "lang") {
+                        match rustgis_ui_egui::i18n::Lang::from_code(&code) {
                             Some(l) => app.ui.language = l.code().to_string(),
                             None => log::warn!("?lang={code}: no such interface language; following the browser's"),
                         }
@@ -253,8 +256,11 @@ pub fn start() {
                 Ok(()) => el.remove(),
                 Err(e) => {
                     el.set_text_content(None);
-                    for line in [format!("RustGIS failed to start: {e:?}"), "A browser with WebGPU or WebGL2 is required.".into()] {
+                    // The browser orders right-to-left text itself.
+                    let failed = rustgis_ui_egui::i18n::fmt_raw("RustGIS failed to start: {error}", &[("error", &format!("{e:?}"))]);
+                    for line in [failed, rustgis_ui_egui::tl_raw!("A browser with WebGPU or WebGL2 is required.").to_string()] {
                         if let Ok(p) = document.create_element("p") {
+                            let _ = p.set_attribute("dir", "auto");
                             p.set_text_content(Some(&line));
                             let _ = el.append_child(&p);
                         }

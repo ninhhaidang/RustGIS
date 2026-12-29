@@ -1182,6 +1182,32 @@ fn scale_bar_and_grid_label_sizes_default_and_are_kept_in_range() {
     assert_eq!(layout_text_in_range(f64::INFINITY, GRID_LABEL_PT), GRID_LABEL_PT);
 }
 
+/// A picture's image past what the commands accept is dropped and counted, and a corner radius that
+/// is no size goes to square; what the commands give is kept (#2008).
+#[test]
+fn a_picture_too_large_and_a_radius_out_of_range_are_repaired() {
+    let most = crate::presentation::MAX_IMAGE;
+    for (length, dropped) in [(most, 0), (most + 1, 1)] {
+        let mut l = Layout::new("x", 100.0, 80.0);
+        l.add("p", (0.0, 0.0, 10.0, 10.0), ElementKind::picture("A".repeat(length), None));
+        let repairs = l.clamp();
+        assert_eq!(repairs, LayoutRepairs { pictures_dropped: dropped, ..LayoutRepairs::default() });
+        let ElementKind::Picture { image, .. } = &l.elements[0].kind else { panic!("a picture") };
+        assert_eq!(image.len(), if dropped > 0 { 0 } else { most });
+    }
+    for (radius, kept) in [(-5.0, 0.0), (f64::NAN, 0.0), (1e300, 50.0), (50.0, 50.0), (2.0, 2.0)] {
+        let mut l = Layout::new("x", 100.0, 80.0);
+        l.add(
+            "r",
+            (0.0, 0.0, 10.0, 10.0),
+            ElementKind::Rectangle { fill: Rgba::rgb(9, 9, 9), outline: Rgba::rgb(9, 9, 9), width: 1.0, radius, dash: Default::default() },
+        );
+        let adjusted = l.clamp().elements_adjusted;
+        let ElementKind::Rectangle { radius: now, .. } = &l.elements[0].kind else { panic!("a rectangle") };
+        assert_eq!((*now, adjusted), (kept, usize::from(radius != kept)));
+    }
+}
+
 #[test]
 fn hostile_layouts_are_repaired() {
     let text = r#"{"name":"x","width":1e300,"height":-5,"elements":[
@@ -1205,7 +1231,8 @@ fn hostile_layouts_are_repaired() {
             styles_unread: 0,
             halos_unread: 0,
             turns_dropped: 0,
-            fonts_unread: 0
+            fonts_unread: 0,
+            pictures_dropped: 0
         },
         "what changed is counted"
     );
