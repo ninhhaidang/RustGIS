@@ -845,6 +845,12 @@ loss_codes! {
         "A scan turned over the map was made at a coarser grid than its file's pixels, because the turned picture would hold more samples than this computer's limit for one raster.",
         "Crop the file, or turn a smaller scan, to keep its resolution; a computer with more free memory keeps more of it."
     ),
+    ApproximatedRasterTurn => (
+        "approximated.raster-turn",
+        Approximated,
+        "A raster layer with a rotation set (Style, Rotation) was drawn without it on the globe, where a raster lies as its file places it. The rotation is kept.",
+        "Switch the map to a flat projection to see the raster turned, or set its rotation to 0."
+    ),
     ApproximatedWarpGrid => (
         "approximated.warp-grid",
         Approximated,

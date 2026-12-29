@@ -29,6 +29,8 @@ const GRID_LABELS_CUT: &str = "\0grid labels cut";
 /// The kind of the one notice of layout elements drawn without their drop shadow
 /// ([`element_shadow_left_out`]).
 const ELEMENT_SHADOWS_LEFT_OUT: &str = "\0element shadows left out";
+/// The key of the one notice of rasters whose rotation the globe leaves out ([`raster_not_turned`]).
+const RASTERS_NOT_TURNED: &str = "\0rasters not turned";
 /// The key of [`clock_in_utc`]'s loss: no layer's or text's can be it.
 const CLOCK_IN_UTC: &str = "\0clock in UTC";
 /// Starts the kind of the one notice of north arrows drawn from their SVG as a picture, one for
@@ -43,6 +45,7 @@ fn is_summary(key: &str) -> bool {
     key == EXTRA_GLYPHS
         || key == GRID_LABELS_CUT
         || key == ELEMENT_SHADOWS_LEFT_OUT
+        || key == RASTERS_NOT_TURNED
         || key.starts_with(NORTH_SVG_PICTURES)
         || key.starts_with(MORE_LOSSES)
 }
@@ -63,6 +66,8 @@ pub(crate) enum Detail {
     GridLabelsCut(BTreeSet<String>),
     /// The layout elements drawn without their drop shadow, as each is named (#3458).
     ElementShadowsLeftOut(BTreeSet<String>),
+    /// The raster layers drawn without their rotation on the globe, by name (#5183).
+    RastersNotTurned(BTreeSet<String>),
     /// The north arrows drawn from their SVG as a picture, as each is named (#4308): `enlarged` for
     /// those a page enlarges, else those a PDF or SVG records.
     NorthSvgPictures {
@@ -93,6 +98,18 @@ impl Detail {
                     format!(
                         "grid labels of {} map frame(s) run off the page, so they are cut off: {named}{more}; moving a frame in from the page's edge would show them",
                         frames.len()
+                    ),
+                )
+            }
+            Self::RastersNotTurned(layers) => {
+                let named = layers.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+                let more = layers.len().saturating_sub(10);
+                let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+                Note::loss(
+                    LossCode::ApproximatedRasterTurn,
+                    format!(
+                        "the rotation of {} raster layer(s) isn't drawn on the globe: {named}{more}; switch to a flat map to see them turned",
+                        layers.len()
                     ),
                 )
             }
@@ -298,6 +315,7 @@ fn add(to: &mut Vec<Entry>, mut entry: Entry) -> bool {
             (Detail::Glyphs { missing, .. }, Detail::Glyphs { missing: other, .. }) => missing.merge(other),
             (Detail::GridLabelsCut(frames), Detail::GridLabelsCut(other)) => frames.extend(other),
             (Detail::ElementShadowsLeftOut(elements), Detail::ElementShadowsLeftOut(other)) => elements.extend(other),
+            (Detail::RastersNotTurned(layers), Detail::RastersNotTurned(other)) => layers.extend(other),
             (Detail::NorthSvgPictures { arrows, .. }, Detail::NorthSvgPictures { arrows: other, .. }) => arrows.extend(other),
             (Detail::MoreLosses { kinds, more, .. }, Detail::MoreLosses { kinds: other, more: other_more, .. }) => {
                 *more |= other_more;
@@ -324,8 +342,13 @@ fn add(to: &mut Vec<Entry>, mut entry: Entry) -> bool {
             }
         }
         // Another store's summary, of a code this one has none of yet, or the one notice of grid
-        // labels cut or of elements' shadows left out, which names every frame or element already.
-        Detail::MoreLosses { .. } | Detail::GridLabelsCut(_) | Detail::ElementShadowsLeftOut(_) | Detail::NorthSvgPictures { .. } => {
+        // labels cut, of elements' shadows left out or of rasters not turned, which names every one
+        // already.
+        Detail::MoreLosses { .. }
+        | Detail::GridLabelsCut(_)
+        | Detail::ElementShadowsLeftOut(_)
+        | Detail::RastersNotTurned(_)
+        | Detail::NorthSvgPictures { .. } => {
             to.push((key, detail));
         }
         Detail::Loss(code, text) => more_losses(to, key, code, text),
@@ -774,6 +797,15 @@ pub(crate) fn hachures_widened(name: &str, asked: f64, drawn: f64) {
         crate::raster::MAX_SEEDS
     );
     note_loss(format!("{name} hachures spacing"), LossCode::ApproximatedRockHachures, text);
+}
+
+/// Layer `name`'s raster is drawn without its rotation (`raster.rotation`), as the globe draws it:
+/// one loss for every such layer, counting them (#5183).
+pub(crate) fn raster_not_turned(name: &str) {
+    let entry = (RASTERS_NOT_TURNED.to_string(), Detail::RastersNotTurned(BTreeSet::from([name.to_string()])));
+    if !SAID.with(|s| add(&mut s.borrow_mut(), entry)) {
+        turn_away(1);
+    }
 }
 
 /// Layer `name`'s rock hachures (#5195) aren't drawn, as its raster is read in place.

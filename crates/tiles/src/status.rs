@@ -63,6 +63,70 @@ impl Drop for OffView {
     }
 }
 
+/// One layer's status found so far in a frame drawn in parts ([`Frame`]).
+struct Part {
+    key: String,
+    spec: Spec,
+    outcome: FetchOutcome,
+}
+
+thread_local! {
+    /// The layers the frame under way on this thread has drawn so far, while a [`Frame`] is held.
+    static PARTS: std::cell::RefCell<Option<Vec<Part>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While held, a frame drawn in parts on this thread (a tilted view's bands) keeps what each part
+/// finds of a layer's tiles; dropped, it records them together, so a part none of the layer falls
+/// in, or whose tiles all came, doesn't clear another part's failure, nor the order they are drawn
+/// in decide it. Taken with [`frame`]; one taken inside another belongs to it.
+#[must_use = "the parts are recorded together only while it is held"]
+pub struct Frame {
+    outer: bool,
+}
+
+/// Records the parts of this thread's frame together, when the guard is dropped.
+pub fn frame() -> Frame {
+    let outer = PARTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let outer = p.is_none();
+        if outer {
+            *p = Some(Vec::new());
+        }
+        outer
+    });
+    Frame { outer }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if !self.outer {
+            return;
+        }
+        let parts = PARTS.with(|p| p.borrow_mut().take()).unwrap_or_default();
+        for Part { spec, outcome, .. } in parts {
+            record_outcome(&spec, &outcome);
+        }
+    }
+}
+
+/// Keeps `outcome` for the frame's end when one drawn in parts is under way: false when none is, or
+/// for a draw that isn't to be recorded ([`off_view`]).
+fn kept_for_frame(spec: &Spec, outcome: &FetchOutcome) -> bool {
+    if !recording() {
+        return false;
+    }
+    PARTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let Some(parts) = p.as_mut() else { return false };
+        let key = spec.status_key();
+        match parts.iter_mut().find(|part| part.key == key) {
+            Some(part) => part.outcome.merge(outcome.clone()),
+            None => parts.push(Part { key, spec: spec.clone(), outcome: outcome.clone() }),
+        }
+        true
+    })
+}
+
 /// Whether this thread's draws record the fetch status (no [`OffView`] held).
 fn recording() -> bool {
     OFF_VIEW.with(|n| n.get() == 0)
@@ -154,6 +218,21 @@ impl FetchOutcome {
         self.insert_seen((source.to_string(), tile), state);
     }
 
+    /// Records one visible picture by its address, which another part of the frame may draw too
+    /// (the bands of a tilted view overlap): counted once. `sparse`: a server without some tiles is
+    /// routine (a WMTS past its coverage), as it isn't for a WMS, which draws any area. The address
+    /// alone tells pictures apart, so the tile it is noted under is only a placeholder.
+    pub fn record_picture(&mut self, url: &str, state: &crate::cache::State, sparse: bool) {
+        let (state, error) = match state {
+            crate::cache::State::Ready(_) => (TileState::Ready, None),
+            crate::cache::State::Pending => (TileState::Pending, None),
+            crate::cache::State::Failed(e) if e == crate::cache::DROPPED => (TileState::Pending, None),
+            crate::cache::State::Failed(e) if sparse && crate::warp::missing(e) => (TileState::Absent, None),
+            crate::cache::State::Failed(e) => (TileState::Failed, Some(e.as_str())),
+        };
+        self.record_tile(url, TileId { z: 0, x: 0, y: 0 }, state, error);
+    }
+
     /// Combines visible-tile counts from another source or pass of the same layer.
     /// Tiles tracked by `(source, tile)` are deduplicated so revisiting the same source in a
     /// second pass (`Pass::Labels` after `Pass::Shapes`) counts each tile once while distinct
@@ -192,6 +271,13 @@ pub fn fetch_error(spec: &Spec) -> Option<String> {
 
 /// Clears any recorded fetch error for `spec` once a tile (or source with no tiles) loads.
 pub fn record_ready(spec: &Spec) {
+    if kept_for_frame(spec, &FetchOutcome { ready: 1, ..FetchOutcome::default() }) {
+        return;
+    }
+    clear_entry(spec);
+}
+
+fn clear_entry(spec: &Spec) {
     if !HAS_ERRORS.load(Ordering::Acquire) || !recording() {
         return;
     }
@@ -226,9 +312,13 @@ pub fn record_tiles_failed(spec: &Spec, reason: &str, failed: usize, absent: usi
 ///   404/410 absences only or no visible tiles), clears the entry.
 /// - Otherwise, when nothing is pending and non-routine failures occurred, records the failure.
 /// - Pending-only frames change nothing.
+/// - While a frame is drawn in parts ([`frame`]), the parts' counts are taken together at its end.
 pub fn record_outcome(spec: &Spec, outcome: &FetchOutcome) {
+    if kept_for_frame(spec, outcome) {
+        return;
+    }
     if outcome.ready > 0 || (outcome.pending == 0 && outcome.failed == 0) {
-        record_ready(spec);
+        clear_entry(spec);
     } else if outcome.pending == 0
         && outcome.failed > 0
         && let Some(reason) = outcome.first_error.as_deref()
@@ -478,6 +568,50 @@ mod tests {
         record_outcome(&s, &FetchOutcome::default());
         assert_eq!(fetch_error(&s), None);
 
+        crate::cache::clear();
+    }
+
+    /// A frame drawn in parts records what they found together, whichever is drawn last.
+    #[test]
+    fn a_frame_drawn_in_parts_records_them_together() {
+        let _turn = crate::cache::turn();
+        crate::cache::clear();
+        let s = spec("https://parts.example/{z}/{x}/{y}.png");
+        let error = "http status: 500".to_string();
+        let (failed, none) = (crate::cache::State::Failed(error), FetchOutcome::default());
+        let mut one = FetchOutcome::default();
+        one.record_picture("https://parts.example/1", &failed, true);
+        for parts in [[&one, &none], [&none, &one], [&one, &one]] {
+            {
+                let _frame = frame();
+                // One taken inside it is part of it.
+                let _inner = frame();
+                parts.iter().for_each(|part| record_outcome(&s, part));
+                drop(_inner);
+                assert_eq!(fetch_error(&s), None, "nothing is recorded before the frame ends");
+            }
+            // The picture two parts drew is counted once.
+            assert_eq!(fetch_error(&s).as_deref(), Some("every tile in view failed: http status: 500 (1 tile)"));
+            record_ready(&s);
+            assert_eq!(fetch_error(&s), None);
+        }
+        // A picture of elsewhere drawn meanwhile leaves the status alone, as outside a frame.
+        {
+            let _frame = frame();
+            let _elsewhere = off_view();
+            record_outcome(&s, &one);
+        }
+        assert_eq!(fetch_error(&s), None);
+        // A part whose tiles came clears it, and so does a frame none of the layer falls in.
+        for last in [FetchOutcome { ready: 1, ..FetchOutcome::default() }, none.clone()] {
+            record_outcome(&s, &one);
+            let frame = frame();
+            record_outcome(&s, &last);
+            record_outcome(&s, &none);
+            assert!(fetch_error(&s).is_some());
+            drop(frame);
+            assert_eq!(fetch_error(&s), None);
+        }
         crate::cache::clear();
     }
 }

@@ -283,6 +283,95 @@ mod tests {
         }
     }
 
+    /// A file read in place (a COG, a PMTiles archive) is one of its link's files: it zooms the map
+    /// only when none before it did, and none after it does.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn files_read_in_place_zoom_with_the_rest_of_their_link() {
+        let _turn = crate::fetching::turn();
+        use rustgis_engine::render::rustgis_tiles::cache;
+        use std::sync::{Arc, Mutex};
+        let cog = rustgis_engine::data::raster::cog::example(512, 256);
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let callbacks = held.clone();
+        cache::set_fetcher(move |url, done| {
+            let url = cache::split_download_limit(&url).0.to_string();
+            let Some((address, range)) = url.split_once("#rustgis-range=") else {
+                return callbacks.lock().unwrap().push(done);
+            };
+            if !address.ends_with(".tif") {
+                return; // The archive's header never comes.
+            }
+            let mut ends = range.split(['-', ',']).filter_map(|n| n.parse::<usize>().ok());
+            let (first, last) = (ends.next().unwrap_or(0), ends.next().unwrap_or(usize::MAX));
+            let end = last.saturating_add(1).min(cog.len());
+            done(Ok(cog.get(first..end).unwrap_or_default().to_vec()));
+        });
+        cache::set_header(|_, _, done| done(Ok(cache::Head::default())));
+        let started = |files: &[&str]| {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.add_link_data(files.iter().map(|f| format!("https://example.org/{f}")).collect(), true);
+            app
+        };
+        let csv = |app: &mut RustGisApp| {
+            let done = held.lock().unwrap().remove(0);
+            done(Ok(b"longitude,latitude\n-62,0\n-58,2\n".to_vec()));
+            app.poll_data_downloads();
+            app.session.map().camera
+        };
+        let in_place = |app: &mut RustGisApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !app.ui.cog_probes.is_empty() {
+                assert!(std::time::Instant::now() < deadline, "the raster didn't land: {:?}", app.session.notices);
+                app.poll_data_downloads();
+                std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: the probe lands off the frame
+            }
+            app.session.map().camera
+        };
+        // The raster first: the points leave its view.
+        let mut app = started(&["place-a.tif", "west-a.csv"]);
+        let first = app.session.map().camera;
+        let raster = in_place(&mut app);
+        assert_ne!(raster, first, "{:?}", app.session.notices);
+        assert_eq!(csv(&mut app), raster);
+        assert_eq!(app.session.map().layers.len(), 2);
+        assert!(app.ui.data_links.is_empty());
+        // An archive that goes on another map than the one in view, a drawing's, has moved
+        // nothing yet: the points still zoom. A raster there has.
+        let beside_a_drawing = |files: [&str; 2]| {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.run("layer.addDataText", json!({"text": "longitude,latitude\n1,2\n", "fileName": "drawing.csv"})).unwrap();
+            app.session.map_mut().projection = rustgis_engine::map::Projection::Engineering;
+            app.add_link_data(files.map(|f| format!("https://example.org/{f}")).to_vec(), true);
+            app
+        };
+        let mut app = beside_a_drawing(["other.pmtiles", "west-o.csv"]);
+        assert_eq!(app.session.project.maps.len(), 2, "{:?}", app.session.notices);
+        let waiting = app.session.map().camera;
+        assert_ne!(csv(&mut app), waiting);
+        let mut app = beside_a_drawing(["place-o.tif", "west-p.csv"]);
+        let raster = in_place(&mut app);
+        assert_eq!(app.session.project.maps.len(), 2, "{:?}", app.session.notices);
+        assert_eq!(csv(&mut app), raster);
+        // The points first: the raster leaves theirs. (Its probe isn't looked at meanwhile.)
+        let mut app = started(&["place-b.tif", "west-b.csv"]);
+        let waiting = std::mem::take(&mut app.ui.cog_probes);
+        let points = csv(&mut app);
+        assert!(points.center.x < 0.0 && points != raster);
+        app.ui.cog_probes = waiting;
+        assert_eq!(in_place(&mut app), points);
+        assert_eq!(app.session.map().layers.len(), 2);
+
+        // An archive whose header hasn't come leaves the zoom to the next file, and one that has
+        // framed the map meanwhile doesn't.
+        let mut app = started(&["tiles-a.pmtiles", "west-c.csv"]);
+        assert!(csv(&mut app).center.x < 0.0, "{:?}", app.session.notices);
+        let mut app = started(&["tiles-b.pmtiles", "west-d.csv"]);
+        app.session.map_mut().camera.center.x += 1000.0;
+        let framed = app.session.map().camera;
+        assert_eq!(csv(&mut app), framed);
+    }
+
     #[test]
     fn link_downloads_keep_their_group_after_a_header_probe() {
         let _turn = crate::fetching::turn();

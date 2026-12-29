@@ -173,6 +173,9 @@ pub(crate) fn draw(pm: &mut Pixmap, n: &Native, t: &TileLayer, view: &View, flat
         }
     }
     let (Some(a), Some(b)) = (to_native(cam.to_map(w / 2.0, h / 2.0, w, h)), to_native(cam.to_map(w / 2.0 + 1.0, h / 2.0, w, h))) else {
+        // Nothing of the layer falls here: an error left from another view goes, unless another
+        // part of the frame has its own.
+        rustgis_tiles::status::record_outcome(&crate::tiles::spec(t), &Default::default());
         return Found::default();
     };
     // The system's units per pixel its tiles are fetched for: the map's pixmap's on a HiDPI
@@ -180,13 +183,14 @@ pub(crate) fn draw(pm: &mut Pixmap, n: &Native, t: &TileLayer, view: &View, flat
     // pixel's (#2390).
     let per_px = (b.x - a.x).hypot(b.y - a.y) / f64::from(rustgis_tiles::template::detail(k as f32));
     if !(lo.0 < hi.0 && lo.1 < hi.1 && per_px.is_finite() && per_px > 0.0) {
+        rustgis_tiles::status::record_outcome(&crate::tiles::spec(t), &Default::default());
         return Found::default();
     }
     let mut area = [lo.0, lo.1, hi.0, hi.1];
     if let Some(l) = n.area {
         area = [area[0].max(l[0]), area[1].max(l[1]), area[2].min(l[2]), area[3].min(l[3])];
         if !(area[0] < area[2] && area[1] < area[3]) {
-            rustgis_tiles::status::record_ready(&crate::tiles::spec(t));
+            rustgis_tiles::status::record_outcome(&crate::tiles::spec(t), &Default::default());
             return Found::default();
         }
     }
@@ -223,20 +227,17 @@ pub(crate) fn draw(pm: &mut Pixmap, n: &Native, t: &TileLayer, view: &View, flat
         let counts = on_screen(p.area);
         // A WMTS tile past the service's coverage is routine; a WMS picture (any area asked) isn't.
         let state = if matches!(n.how, How::Tiles(_)) { cache::get_tile(&p.url, Want::Image) } else { cache::get(&p.url, Want::Image) };
+        if counts {
+            outcome.record_picture(&p.url, &state, matches!(n.how, How::Tiles(_)));
+        }
         match state {
             State::Ready(payload) => {
-                if counts {
-                    outcome.ready += 1;
-                }
                 if let Payload::Image(img) = &*payload {
                     paint(pm, img, p.area, p.area, opacity, quality, &place);
                 }
             }
             State::Pending => {
                 pending = true;
-                if counts {
-                    outcome.pending += 1;
-                }
                 // The nearest coarser picture here already, over this one's area (the cache's,
                 // not a copy).
                 let stand_in = stand_ins(&n.base, &n.how, &p.at)
@@ -253,24 +254,9 @@ pub(crate) fn draw(pm: &mut Pixmap, n: &Native, t: &TileLayer, view: &View, flat
             // layer's error.
             State::Failed(e) if matches!(n.how, How::Tiles(_)) && rustgis_tiles::warp::missing(&e) => {
                 not_there += 1;
-                if counts {
-                    outcome.absent += 1;
-                }
                 first_status = first_status.or_else(|| cache::http_status(&e));
             }
-            State::Failed(e) if e == cache::DROPPED => {
-                if counts {
-                    outcome.pending += 1;
-                }
-                error = Some(e);
-            }
-            State::Failed(e) => {
-                if counts {
-                    outcome.failed += 1;
-                    outcome.first_error.get_or_insert_with(|| e.clone());
-                }
-                error = Some(e);
-            }
+            State::Failed(e) => error = Some(e),
         }
     }
     rustgis_tiles::status::record_outcome(&crate::tiles::spec(t), &outcome);
@@ -668,6 +654,21 @@ mod tests {
         let mut pm = Pixmap::new(400, 300).unwrap();
         let _ = draw(&mut pm, &native, &layer, &view, &flat);
         assert_eq!(crate::tiles::fetch_error(&layer), None);
+
+        // A centre with no place in the layer's system clears it too.
+        rustgis_tiles::status::record_tiles_failed(&crate::tiles::spec(&layer), "http status: 500", 1, 0);
+        let nowhere = View { camera: Camera { center: Coord::new(f64::NAN, f64::NAN), ..view.camera }, ..view };
+        let _ = draw(&mut pm, &native, &layer, &nowhere, &flat);
+        assert_eq!(crate::tiles::fetch_error(&layer), None);
+
+        // Nor does such a part of a frame clear what another part of it found.
+        let frame = rustgis_tiles::status::frame();
+        let mut failed = rustgis_tiles::FetchOutcome::default();
+        failed.record_picture("https://outside-coverage.test/1", &rustgis_tiles::cache::State::Failed("http status: 500".into()), true);
+        rustgis_tiles::status::record_outcome(&crate::tiles::spec(&layer), &failed);
+        let _ = draw(&mut pm, &native, &layer, &view, &flat);
+        drop(frame);
+        assert!(crate::tiles::fetch_error(&layer).is_some());
         rustgis_tiles::cache::forget(&layer.url);
     }
 }

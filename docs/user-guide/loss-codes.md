@@ -1207,6 +1207,14 @@ Marks of an imported style were put nearer than QGIS puts them: a point's or a m
 
 **What to do:** Check the layer's markers in RustGIS (its Symbology) and move them where the drawing matters.
 
+### `approximated.raster-turn` { #approximated.raster-turn }
+
+A raster layer with a rotation set (Style, Rotation) was drawn without it on the globe, where a raster lies as its file places it. The rotation is kept.
+
+**Where you see it:** a map on the globe, or an export or layout map frame of one, with a raster layer turned by **Rotation** or `raster.rotation`. One notice counts the layers and names them.
+
+**What to do:** Switch the map to a flat projection to see the raster turned, or set its rotation to 0.
+
 ### `approximated.terrain-tiles` { #approximated.terrain-tiles }
 
 A 3D terrain's elevation tiles couldn't be read, with no coarser tile to stand in for them, so the ground they cover has no known height and was drawn at 0 m. A lake with a level of its own keeps it.

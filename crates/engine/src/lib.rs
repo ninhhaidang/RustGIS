@@ -1245,6 +1245,9 @@ pub struct Session {
     pub(crate) landed_open_inputs: Vec<project_log::LandedOpenInput>,
     /// The reads of that kind still to land, by the open and the file ([`Session::note_open_reads`]).
     pub(crate) open_reads: std::collections::BTreeMap<(u64, String), project_log::OpenRead>,
+    /// Those whose layer has left the map since, for Undo to bring back: at most one for each of
+    /// the rasters the open project was opened with.
+    left_open_reads: Vec<project_log::LeftOpenRead>,
     /// Non-mark fingerprints already evicted past [`project_log::LOG_LIST_ITEMS`] for an open
     /// generation while deferred reads for that open are still outstanding, so a shared sidecar
     /// (e.g. `scene.wld` shared by `scene.tif` and `scene.tiff`) past the 100-item limit is
@@ -2400,6 +2403,7 @@ impl Session {
             log: project_log::SessionLog::default(),
             landed_open_inputs: Vec::new(),
             open_reads: std::collections::BTreeMap::new(),
+            left_open_reads: Vec::new(),
             open_read_seen: std::collections::BTreeMap::new(),
             opened_package: None,
             file_identity: 0,
@@ -6578,8 +6582,9 @@ impl Session {
     }
 
     /// After undo, redo or a rollback swaps the project: a streamed layer still on the same opening
-    /// of its source keeps what its reads have said ([`SourceLayer::keep_read_notes`]), so a note
-    /// isn't said again because a project from before it was said came back.
+    /// of its source keeps what its reads have said ([`SourceLayer::keep_read_notes`]), and a raster
+    /// the failure it has said, so neither is said again because a project from before it was said
+    /// came back; the session log follows the reads still to land ([`Session::follow_open_reads`]).
     ///
     /// [`SourceLayer::keep_read_notes`]: rustgis_map::source::SourceLayer::keep_read_notes
     fn keep_read_notes(&mut self, before: &Project) {
@@ -6588,7 +6593,11 @@ impl Session {
             if let (Some(source), Some(live)) = (l.source.as_mut(), live.and_then(|o| o.source.as_ref())) {
                 source.keep_read_notes(live);
             }
+            if let (Some(raster), Some(live)) = (l.raster.as_mut(), live.and_then(|o| o.raster.as_ref())) {
+                raster.keep_error_said(live);
+            }
         }
+        self.follow_open_reads(before);
     }
 
     fn open_layout_name(&self) -> Option<String> {

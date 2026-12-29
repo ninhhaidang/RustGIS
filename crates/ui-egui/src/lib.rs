@@ -623,6 +623,10 @@ struct DataLink {
     downloads: Vec<u64>,
     probes: Vec<std::sync::Weak<std::sync::Mutex<Option<Result<bool, String>>>>>,
     zoomed: bool,
+    /// The map (by instance) and its view when an archive of the link was added to be framed once
+    /// its header is read: a view changed since is the link's. One the user has moved meanwhile
+    /// counts too, so that the link's later files don't take the map away from where they went.
+    framing: Option<(u64, rustgis_engine::map::Camera)>,
 }
 
 /// What a bug RustGIS caught while doing `what` says, in the interface's language, with its
@@ -9557,6 +9561,35 @@ impl RustGisApp {
         self.ui.starting_link = None;
     }
 
+    /// Whether a file of the `link`-th web link has moved the map already, so another leaves it.
+    fn link_has_zoomed(&self, link: Option<usize>) -> bool {
+        let map = self.session.map();
+        link.and_then(|i| self.ui.data_links.get(i))
+            .is_some_and(|l| l.zoomed || l.framing.is_some_and(|(on, camera)| on == map.instance_id() && camera != map.camera))
+    }
+
+    /// The map in view (by instance) and its view.
+    fn view_now(&self) -> (u64, rustgis_engine::map::Camera) {
+        let map = self.session.map();
+        (map.instance_id(), map.camera)
+    }
+
+    /// Notes that a file of the `link`-th web link was added to be read in place with `zoom`, the
+    /// add answering `added` and the view being `before`: it moved the map, or may once its header
+    /// is read. A file may go on another map than the one in view, whose view is no sign of it.
+    fn link_file_in_place(&mut self, link: Option<usize>, zoom: bool, before: (u64, rustgis_engine::map::Camera), added: &Value) {
+        let now = self.view_now();
+        if zoom && let Some(link) = link.and_then(|i| self.ui.data_links.get_mut(i)) {
+            // An archive answers whether it zoomed; a raster was framed as it was added.
+            let zoomed = added.get("zoomed").and_then(Value::as_bool);
+            if zoomed.unwrap_or(now.0 != before.0) || (now.0 == before.0 && now.1 != before.1) {
+                link.zoomed = true;
+            } else {
+                link.framing = Some(now);
+            }
+        }
+    }
+
     fn start_url_download(&mut self) -> u64 {
         let id = self.session.download_started();
         if let Some(link) = self.ui.starting_link.and_then(|i| self.ui.data_links.get_mut(i)) {
@@ -9659,12 +9692,20 @@ impl RustGisApp {
             let window = p.get("bbox").is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
             if !window && url.to_ascii_lowercase().split(['?', '#']).next().is_some_and(|u| u.ends_with(".pmtiles")) {
                 let before = self.session.sources.changes();
+                let link = self.ui.starting_link;
+                let zoom = p.get("zoom").and_then(rustgis_engine::cmd::bool_value) == Some(true) && !self.link_has_zoomed(link);
+                let mut q = p.clone();
+                if link.is_some() {
+                    q["zoom"] = json!(zoom);
+                }
+                let view = self.view_now();
                 let result = if let Some(id) = claim {
-                    self.run_with_prepared("layer.addUrl", p.clone(), AppDispatch::InPlace(id))
+                    self.run_with_prepared("layer.addUrl", q, AppDispatch::InPlace(id))
                 } else {
-                    self.run("layer.addUrl", p.clone())
+                    self.run("layer.addUrl", q)
                 };
-                if result.is_ok() {
+                if let Ok(added) = &result {
+                    self.link_file_in_place(link, zoom, view, added);
                     connectiontree::name_recent(self, before, origin.as_deref());
                 } else if let Err(error) = &result {
                     self.session.request_failed(p, error);
@@ -9967,6 +10008,12 @@ impl RustGisApp {
                         p["cog"] = json!(true);
                     }
                     let before = self.session.sources.changes();
+                    let link = self.ui.data_links.iter().position(|link| link.probes.iter().any(|p| p.as_ptr() == Arc::as_ptr(&probe)));
+                    let zoom = p.get("zoom").and_then(rustgis_engine::cmd::bool_value) == Some(true) && !self.link_has_zoomed(link);
+                    if link.is_some() {
+                        p["zoom"] = json!(zoom);
+                    }
+                    let view = self.view_now();
                     let pending = p.clone();
                     let added = if let Some(id) = claim {
                         self.run_with_prepared("layer.addUrl", p, AppDispatch::InPlace(id))
@@ -9974,7 +10021,8 @@ impl RustGisApp {
                         self.run("layer.addUrl", p)
                     };
                     match added {
-                        Ok(_) => {
+                        Ok(added) => {
+                            self.link_file_in_place(link, zoom, view, &added);
                             connectiontree::name_recent(self, before, origin.as_deref());
                             self.map.invalidate();
                             self.landed_in_dialog(&pending, Ok(()));
@@ -10723,7 +10771,7 @@ impl RustGisApp {
         p["url"] = json!(url);
         let zoom = p.get("zoom").and_then(rustgis_engine::cmd::bool_value) == Some(true);
         let link = self.ui.data_links.iter().position(|link| link.downloads.contains(&id));
-        if zoom && link.is_some_and(|i| self.ui.data_links[i].zoomed) {
+        if zoom && self.link_has_zoomed(link) {
             p["zoom"] = json!(false);
         }
         let before = self.session.sources.changes();
@@ -10731,9 +10779,8 @@ impl RustGisApp {
         match self.run_with_prepared("layer.addDownload", p, AppDispatch::Download(id)) {
             Ok(r) => {
                 connectiontree::name_recent(self, before, origin.as_deref());
-                if let Some(i) = link
-                    && r.get("zoomed").and_then(Value::as_bool) == Some(true)
-                    && let Some(link) = self.ui.data_links.get_mut(i)
+                if r.get("zoomed").and_then(Value::as_bool) == Some(true)
+                    && let Some(link) = link.and_then(|i| self.ui.data_links.get_mut(i))
                 {
                     link.zoomed = true;
                 }

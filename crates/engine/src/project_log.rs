@@ -1031,6 +1031,20 @@ impl SessionLog {
         true
     }
 
+    /// The file at `path`, marked as one the open entry `seq` didn't read, is waited for again
+    /// (Undo brought its layer back): its mark says only that, until its read lands.
+    fn await_open_input(&mut self, seq: u64, path: &str) {
+        let Some(entry) = self.index_of_seq(seq).and_then(|at| self.entries.get_mut(at)).filter(|e| e.ok) else { return };
+        let failed = |i: &&mut rustgis_data::provenance::Fingerprint| {
+            i.path == path && i.incomplete.as_deref().is_some_and(|m| m != OPEN_READ_MARK && m.starts_with(OPEN_READ_MARK))
+        };
+        if let Some(input) = entry.inputs.iter_mut().find(failed) {
+            input.incomplete = Some(OPEN_READ_MARK.to_string());
+            entry.inputs.sort();
+            self.changes = self.changes.wrapping_add(1);
+        }
+    }
+
     /// Where the entry with this [`LogEntry::seq`] is, if the log still holds it: the sequence
     /// numbers rise from the oldest entry to the newest.
     fn index_of_seq(&self, seq: u64) -> Option<usize> {
@@ -1184,10 +1198,21 @@ pub(crate) struct OpenRead {
     /// Distinct reads of this file still to land (by [`rustgis_map::raster::RasterLayer::read_inputs_id`]):
     /// copies of the same layer (a duplicated map, a clipboard paste) share one id and consume it once.
     outstanding: std::collections::BTreeSet<u64>,
-    /// One of them didn't land.
-    failed: bool,
+    /// Those that didn't land.
+    failed: std::collections::BTreeSet<u64>,
     /// The log entry of the open, once it is written ([`LogEntry::seq`]).
     entry: Option<u64>,
+}
+
+/// A read still to land whose layer left the map ([`Session::settle_replaced_raster`]): noted again
+/// should Undo bring the layer back ([`Session::follow_open_reads`]).
+pub(crate) struct LeftOpenRead {
+    opened: u64,
+    read_id: u64,
+    path: String,
+    /// The other reads of its file that hadn't landed for good.
+    failed: std::collections::BTreeSet<u64>,
+    entry: u64,
 }
 
 /// A file as the log names it: absolute, and as redacted as an entry's inputs are.
@@ -1211,7 +1236,7 @@ impl Session {
             if let (Some(id), Some(path)) = (rl.read_inputs_id(), rl.path.as_deref()) {
                 self.open_reads
                     .entry((opened, logged_path(path)))
-                    .or_insert_with(|| OpenRead { outstanding: std::collections::BTreeSet::new(), failed: false, entry: None })
+                    .or_insert_with(|| OpenRead { outstanding: Default::default(), failed: Default::default(), entry: None })
                     .outstanding
                     .insert(id);
             }
@@ -1221,6 +1246,7 @@ impl Session {
     /// Lets go of the reads noted for the project opened as `opened`: the project is replaced.
     pub(crate) fn forget_open_reads(&mut self, opened: u64) {
         self.open_reads.retain(|(o, _), _| *o != opened);
+        self.left_open_reads.retain(|left| left.opened != opened);
         self.open_read_seen.remove(&opened);
         self.landed_open_inputs.retain(|item| item.opened != opened);
     }
@@ -1229,6 +1255,7 @@ impl Session {
     /// that opened them failed, and is rolled back to that one.
     pub(crate) fn forget_open_reads_after(&mut self, opened: u64) {
         self.open_reads.retain(|(o, _), _| *o <= opened);
+        self.left_open_reads.retain(|left| left.opened <= opened);
         self.open_read_seen.retain(|o, _| *o <= opened);
         self.landed_open_inputs.retain(|item| item.opened <= opened);
     }
@@ -1243,16 +1270,66 @@ impl Session {
             self.landed_open_inputs.push(LandedOpenInput::new(self.opened, read_id, path, landed));
             self.apply_landed_open_inputs(false);
         } else if let Some(read_id) = old.abandon_read_inputs() {
-            let shared = self
-                .project
-                .maps
-                .iter()
-                .flat_map(|m| m.layers.iter())
-                .filter_map(|l| l.raster.as_ref())
-                .any(|r| r.read_inputs_id() == Some(read_id));
-            if !shared {
-                self.landed_open_inputs.push(LandedOpenInput::new(self.opened, read_id, path, Err(why.to_string())));
-                self.apply_landed_open_inputs(false);
+            self.leave_open_read(read_id, path, why);
+        }
+    }
+
+    /// Settles the read `read_id` of the raster at `path`, still to land when its layer left the
+    /// map, with `why`, unless another raster of the project still holds it.
+    fn leave_open_read(&mut self, read_id: u64, path: String, why: &str) {
+        let mut rasters = self.project.maps.iter().flat_map(|m| m.layers.iter()).filter_map(|l| l.raster.as_ref());
+        if rasters.any(|r| r.read_inputs_id() == Some(read_id)) {
+            return;
+        }
+        let logged = logged_path(&path);
+        if let Some(read) = self.open_reads.get(&(self.opened, logged.clone()))
+            && read.outstanding.contains(&read_id)
+            && let Some(entry) = read.entry
+        {
+            self.left_open_reads.push(LeftOpenRead { opened: self.opened, read_id, path: logged, failed: read.failed.clone(), entry });
+        }
+        self.landed_open_inputs.push(LandedOpenInput::new(self.opened, read_id, path, Err(why.to_string())));
+        self.apply_landed_open_inputs(false);
+    }
+
+    /// After Undo, Redo or a rollback swaps the project (`before` is the one swapped out): the read
+    /// still to land of a raster it brought back is waited for again by the open's log entry, and
+    /// that of one it took away is settled as a removed layer's is.
+    pub(crate) fn follow_open_reads(&mut self, before: &crate::Project) {
+        if self.open_reads.is_empty() && self.left_open_reads.is_empty() {
+            return;
+        }
+        let pending = |project: &crate::Project| -> std::collections::BTreeMap<u64, String> {
+            let rasters = project.maps.iter().flat_map(|m| m.layers.iter()).filter_map(|l| l.raster.as_ref());
+            rasters.filter_map(|r| Some((r.read_inputs_id()?, r.path.clone()?))).collect()
+        };
+        let now = pending(&self.project);
+        // Those brought back no longer count as failed, in the reads still set aside either.
+        let back: std::collections::BTreeSet<u64> =
+            self.left_open_reads.iter().filter(|l| l.opened == self.opened && now.contains_key(&l.read_id)).map(|l| l.read_id).collect();
+        for left in &mut self.left_open_reads {
+            left.failed.retain(|id| !back.contains(id));
+        }
+        for left in std::mem::take(&mut self.left_open_reads) {
+            if left.opened != self.opened || !now.contains_key(&left.read_id) {
+                self.left_open_reads.push(left);
+                continue;
+            }
+            let LeftOpenRead { opened, read_id, path, failed, entry } = left;
+            let read = self.open_reads.entry((opened, path.clone())).or_insert_with(|| OpenRead {
+                outstanding: Default::default(),
+                failed,
+                entry: Some(entry),
+            });
+            read.outstanding.insert(read_id);
+            read.failed.remove(&read_id);
+            if read.failed.is_empty() {
+                self.log.await_open_input(entry, &path);
+            }
+        }
+        for (read_id, path) in pending(before) {
+            if !now.contains_key(&read_id) {
+                self.leave_open_read(read_id, path, "removed before it landed");
             }
         }
     }
@@ -1289,6 +1366,7 @@ impl Session {
         if !self.log.on() {
             self.landed_open_inputs.clear();
             self.open_reads.clear();
+            self.left_open_reads.clear();
             self.open_read_seen.clear();
             return;
         }
@@ -1326,9 +1404,15 @@ impl Session {
                 ),
                 Err(why) => (Vec::new(), Some(Session::redacted(&why).into_string())),
             };
-            read.failed |= why.is_some();
+            if why.is_some() {
+                read.failed.insert(item.read_id);
+                // Kept with the file's reads set aside too: one brought back finds it failed.
+                for left in self.left_open_reads.iter_mut().filter(|l| l.opened == item.opened && l.path == key.1) {
+                    left.failed.insert(item.read_id);
+                }
+            }
             let landing_finished = read.outstanding.is_empty();
-            let landing_failed = read.failed;
+            let landing_failed = !read.failed.is_empty();
             // Skip observations already evicted past the 100-item limit in an earlier step of this
             // open generation (including shared sidecars such as `.wld` read by distinct rasters)
             // so `inputs_omitted` counts each distinct file once (#4872).

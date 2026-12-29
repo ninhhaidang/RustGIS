@@ -593,6 +593,43 @@ fn selecting_the_active_layer_is_owned_before_each_archive_pause() {
     }
 }
 
+/// A layer the read worker's command adds is the agent's active layer for the rest of its message,
+/// and the user keeps the one they had selected (#5183).
+#[test]
+fn a_layer_added_by_the_read_worker_is_the_agents_not_the_users() {
+    use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
+    use rustgis_engine::geom::Coord;
+    let mut s = Session::new(Project::default());
+    let mut ids = Vec::new();
+    for name in ["Cities", "Towns"] {
+        let mut ds = Dataset::new(name, GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Cell::Text("Ouro".into())]);
+        ids.push(s.map_mut().add_dataset(ds));
+        s.run("labels.field", &json!({"layer": name, "field": "name"})).unwrap();
+    }
+    let relay = Relay::start(0).unwrap();
+    let grant = relay.grant(true).unwrap();
+    // The agent owns Cities, the user has Towns selected.
+    let (_, rx) = queue(&relay, &grant, command(1, "layer.select", json!({"layer": "Cities"})));
+    relay.poll(&mut s);
+    assert_eq!(reply(&rx)["result"]["isError"], false);
+    s.run("layer.select", &json!({"layer": "Towns"})).unwrap();
+    let batch = json!([command(2, "labels.convert", json!({"layer": "Cities"})), command(3, "layer.rename", json!({"name": "Mine"}))]);
+    let (_, rx) = queue(&relay, &grant, batch);
+    assert_eq!(relay.poll(&mut s), 0);
+    let done = worker(relay.take_archive_read().unwrap());
+    finish(&relay, &mut s, done);
+    let answer = reply(&rx);
+    assert!(answer.as_array().unwrap().iter().all(|r| r["result"]["isError"] == false), "{answer}");
+    assert_eq!(s.active_layer, Some(ids[1]), "the user keeps their layer");
+    assert!(s.actor.is_none());
+    let added = s.map().layer_by_name("Mine").expect("the rest of the message acts on the layer added").id;
+    assert!(!ids.contains(&added) && s.map().layer_by_name("Cities").is_some());
+    assert_eq!(lock(&relay.owner.shared.agents).get(&grant.token).unwrap().active, Some(added));
+    relay.stop();
+    drop(grant);
+}
+
 #[test]
 fn failed_or_unexecuted_selection_does_not_own_a_layer_at_archive_pause() {
     let (_root, mut s, _, _) = fixture();

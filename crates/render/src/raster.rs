@@ -385,7 +385,7 @@ const TURNED: &str = "turned, it is drawn from its overview, not at the resoluti
 
 /// Whether `rotation` (degrees) turns the raster: anything but a whole number of turns. A hair
 /// either side of none (`-1e-7` as much as `1e-7`) isn't one.
-fn turned(rotation: f64) -> bool {
+pub(crate) fn turned(rotation: f64) -> bool {
     let r = rotation.rem_euclid(360.0);
     r.min(360.0 - r) > 1e-6
 }
@@ -1163,6 +1163,12 @@ fn screen_bounds(r: &Raster, view: &View, place: Place, direct: Option<&Reprojec
             (view.to_screen(Coord::new(e.min_x, e.max_y)), view.to_screen(Coord::new(e.max_x, e.min_y)))
         }
     })
+}
+
+/// Whether any of `r`'s bounds falls in `view`: false off its sides, and on a globe's far side.
+pub(crate) fn reaches_view(r: &Raster, view: &View, place: Place) -> bool {
+    screen_bounds(r, view, place, direct_of(r, place).as_ref())
+        .is_some_and(|((ax, ay), (bx, by))| ax.min(bx) < view.width && ax.max(bx) > 0.0 && ay.min(by) < view.height && ay.max(by) > 0.0)
 }
 
 /// Fractional bounds in the sampled grid, with the right and bottom edges excluded.

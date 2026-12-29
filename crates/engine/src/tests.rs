@@ -20596,9 +20596,36 @@ fn pmtiles_archives_frame_the_map_on_their_bounds() {
     let c = center(&s);
     assert!((c.x + 19.0).abs() < 0.5 && (c.y - 65.0).abs() < 1.5, "{c:?}");
 
-    // A world archive leaves the map where it is.
+    // Asked to keep the view, an archive isn't framed (#5183).
     s.run("map.zoomToExtent", &json!({"extent": [0.0, 0.0, 10.0, 10.0]})).unwrap();
     let before = s.map().camera.center;
+    let path = iceland.display().to_string();
+    for (command, url) in [("map.addTiles", path.as_str()), ("layer.addUrl", "https://127.0.0.1:9/keep.pmtiles")] {
+        let r = s.run(command, &json!({"url": url, "zoom": false})).unwrap();
+        assert_eq!((&r["zoomed"], s.style_view.is_none()), (&json!(false), true), "{command}: {r}");
+        assert_eq!(s.map().camera.center, before, "{command}");
+    }
+    // Added again so while its header is on its way, it no longer waits to be framed; another does.
+    // (A server that takes the request and never answers: one that refuses it ends the wait.)
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = silent.local_addr().unwrap();
+    for (again, waits) in [("slow", false), ("other", true)] {
+        s.run("map.addTiles", &json!({"url": format!("http://{at}/slow.pmtiles")})).unwrap();
+        s.style_view = Some((s.map().tiles[0].clone(), s.map().camera, s.map().instance_id()));
+        s.run("map.addTiles", &json!({"url": format!("http://{at}/{again}.pmtiles"), "zoom": false})).unwrap();
+        assert_eq!(s.style_view.is_some(), waits, "{again}");
+        s.style_view = None;
+    }
+    // Nor does an overlay stop waiting when a basemap of the same archive is added beside it.
+    let url = format!("http://{at}/both.pmtiles");
+    s.run("map.addTiles", &json!({"url": url, "overlay": true})).unwrap();
+    assert!(s.style_view.is_some());
+    s.run("map.addTiles", &json!({"url": url, "zoom": false})).unwrap();
+    assert!(s.style_view.is_some(), "the overlay's");
+    s.run("map.addTiles", &json!({"url": url, "overlay": true, "zoom": false})).unwrap();
+    assert!(s.style_view.is_none());
+
+    // A world archive leaves the map where it is.
     s.run("map.addTiles", &json!({"url": world.display().to_string()})).unwrap();
     wait(&mut s);
     assert_eq!(s.map().camera.center, before);
@@ -20675,6 +20702,17 @@ fn mbtiles_archives_become_tile_layers() {
     u.run("layer.addDataBytes", &json!({"fileName": "uploaded.mbtiles", "data": b64})).unwrap();
     assert_eq!(u.map().tiles[0].url, "upload:uploaded.mbtiles");
     draws_red(&mut u);
+    // One downloaded keeps the view when asked to, as it says.
+    for (zoom, waits_or_zoomed) in [(json!(false), json!(false)), (Value::Null, json!(true))] {
+        let bounds = rusqlite::Connection::open(&path).unwrap();
+        bounds.execute_batch("DELETE FROM metadata WHERE name = 'bounds'; INSERT INTO metadata VALUES ('bounds', '5,40,10,45');").unwrap();
+        drop(bounds);
+        let bytes = std::sync::Arc::new(std::fs::read(&path).unwrap());
+        let p = json!({"name": "framed"});
+        let read = crate::cmd::raster::ByteRead::default();
+        let r = crate::cmd::raster::add_named_bytes_read(&mut u, &p, "framed.mbtiles".into(), bytes, zoom.as_bool(), read).unwrap();
+        assert_eq!(r["zoomed"], waits_or_zoomed, "{r}");
+    }
 
     // Added as data to a map with layers, it goes on top of them (#808), and draws there.
     let mut w = world();
@@ -33200,6 +33238,32 @@ fn s3_connections_listings_and_objects() {
     assert!(s.run("s3.disconnect", &json!({"name": "s3-test"})).is_err());
     // Plugins never connect (they'd choose where the user's credentials go).
     assert!(crate::cmd::plugins::user_only("s3.connect"));
+}
+
+/// A file added by its address and asked to be framed answers whether it was: one whose header has
+/// no extent isn't (#5183).
+#[test]
+fn a_streamed_file_says_whether_it_framed_the_map() {
+    use rustgis_data::{Dataset, Feature, Geometry, GeometryType};
+    let mut ds = Dataset::new("dots", GeometryType::Point, vec![]);
+    for i in 0..20u32 {
+        ds.features.push_row(Feature::new(u64::from(i) + 1, Some(Geometry::Point(rustgis_geom::Coord::new(f64::from(i), 45.0))), vec![]));
+    }
+    let whole = rustgis_data::source::fgb::write(&ds).unwrap();
+    // The header is a FlatBuffer after the 8 bytes of magic and its size: its table's list of
+    // fields has the extent second, and 0 there leaves it out.
+    let mut bare = whole.clone();
+    let int = |at: usize| i32::from_le_bytes(whole[at..at + 4].try_into().unwrap());
+    let table = 12 + int(12) as usize;
+    let fields = (table as i64 - i64::from(int(table))) as usize;
+    assert_ne!(whole[fields + 6..fields + 8], [0, 0]);
+    bare[fields + 6..fields + 8].fill(0);
+    for (file, framed) in [(whole.clone(), true), (bare, false)] {
+        let (base, _) = serve_ranges(file);
+        let mut s = Session::new(Project::default());
+        let r = s.run("layer.addUrl", &json!({"url": format!("{base}/dots.fgb"), "zoom": true})).unwrap();
+        assert_eq!((&r["streamed"], &r["zoomed"]), (&json!(true), &json!(framed)), "{r}");
+    }
 }
 
 /// A streamed layer outside its zoom range reads nothing for the view, as if hidden: it is not
@@ -59406,4 +59470,14 @@ fn rock_hachures_are_set_saved_and_refused_where_they_cant_be_drawn() {
         "{:?}",
         s.notices.iter().map(|n| &n.text).collect::<Vec<_>>()
     );
+}
+
+/// Data added by address while a drawing's map is in view goes on a map of its own, as data
+/// from a file does, rather than being refused as another map's (#5183).
+#[test]
+fn an_address_added_beside_a_drawing_goes_on_a_map_of_its_own() {
+    let mut s = world();
+    s.map_mut().projection = rustgis_map::Projection::Engineering;
+    s.run("layer.addUrl", &json!({"url": "https://example.invalid/tiles.pmtiles"})).unwrap();
+    assert_eq!((s.project.maps.len(), s.map().tiles.first().map(|t| t.kind.code())), (2, Some("pmtiles")));
 }
