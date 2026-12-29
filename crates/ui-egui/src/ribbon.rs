@@ -1654,6 +1654,17 @@ fn notebook_group(app: &mut RustGisApp, ui: &mut Ui) {
                 Value::Null,
                 app.ui.right == Some(RightPane::Notebook),
             );
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            small(
+                ui,
+                app,
+                "python",
+                "Open in JupyterLab",
+                "Python notebooks that work on this project: starts JupyterLab and lets it control RustGIS while it runs.",
+                "ui.jupyterLab",
+                Value::Null,
+                false,
+            );
         });
     });
 }

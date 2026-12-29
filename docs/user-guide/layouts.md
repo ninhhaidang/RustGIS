@@ -2014,3 +2014,6 @@ in Jupyter. RustGIS marks the `.ipynb` files it saves with the `rustgis` languag
 cells run when opened again. A notebook holds up to 1,000 cells of up to 200,000 characters each;
 a larger one is refused rather than opened in part. Notebooks opened from a file or an existing
 project cannot run commands that read or write files or run other scripts.
+
+For Python notebooks, **Analyze › Notebook › Open in JupyterLab** (desktop) starts JupyterLab with a
+notebook that works on the open project: see [Open in JupyterLab](../python.md#open-in-jupyterlab).

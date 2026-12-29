@@ -519,6 +519,59 @@ fn turn_on(app: &mut RustGisApp) {
     start_http(app);
 }
 
+/// Lets programs with this app's token in until [`let_in_as`], unless they are already, and gives the
+/// MCP over HTTP port: for the notebooks of a JupyterLab the user starts here. The remembered
+/// choice stays as it is.
+pub(crate) fn let_in_for_now(app: &mut RustGisApp) -> Result<u16, String> {
+    if app.relay.is_none() {
+        app.run("ui.mcpRelay", json!({}))?;
+    }
+    if app.connect.on != Some(true) {
+        app.connect.on = Some(true);
+        if let Some(relay) = &app.relay {
+            relay.set_connected_access(access(app));
+        }
+    }
+    start_http(app);
+    app.relay.as_ref().and_then(|relay| relay.http_port()).ok_or_else(|| {
+        let why = app.connect.error.clone().unwrap_or_else(|| tl!("its port didn't open").to_string());
+        crate::i18n::fmt("JupyterLab's notebooks couldn't reach RustGIS: {error}", &[("error", &why)])
+    })
+}
+
+/// Whether agents were in, and whether the relay and MCP over HTTP ran, before [`let_in_for_now`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Before {
+    pub on: Option<bool>,
+    pub relay: bool,
+    pub http: bool,
+}
+
+pub(crate) fn who_is_in(app: &RustGisApp) -> Before {
+    Before { on: app.connect.on, relay: app.relay.is_some(), http: app.relay.as_ref().is_some_and(|r| r.http_port().is_some()) }
+}
+
+/// Puts back who was let in before [`let_in_for_now`], and stops what it started of the relay and
+/// MCP over HTTP, unless the user let agents in for good, or turned them off, since.
+pub(crate) fn let_in_as(app: &mut RustGisApp, before: Before) {
+    let kept = app.services.load_pref.as_ref().and_then(|load| load(PREF)).as_deref() == Some("on");
+    // (With agents on before, a relay is what they were let in for, started or not.)
+    if kept || app.connect.on != Some(true) || before.on == Some(true) {
+        return;
+    }
+    app.connect.on = before.on;
+    if let Some(relay) = &app.relay {
+        relay.set_connected_access(relay_access(app));
+        if !before.http {
+            relay.stop_http();
+        }
+    }
+    if !before.relay {
+        // An agent's window may have come to use it meanwhile.
+        crate::agentthreads::hand_relay_back(app);
+    }
+}
+
 /// Agents can't connect here: why, what usually helps, and the way to try again.
 fn not_started(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, error: &str) {
     ui.add_space(4.0);

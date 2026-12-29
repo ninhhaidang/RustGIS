@@ -162,6 +162,22 @@ impl Relay {
         *lock(&self.owner.shared.http_port)
     }
 
+    /// Stops MCP over HTTP and leaves the relay running: no new connection is taken from here on, and
+    /// the port is free shortly after. A request being answered is still answered.
+    pub fn stop_http(&self) {
+        if lock(&self.owner.shared.http_port).take().is_some() {
+            self.publish_again();
+        }
+    }
+
+    /// An endpoint file already published names the HTTP address there is now, or none.
+    fn publish_again(&self) {
+        let published = lock(&self.owner.shared.endpoint).as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_string);
+        if let Some(name) = published {
+            let _ = self.publish_endpoint_as(&name);
+        }
+    }
+
     pub(super) fn serve_http_with(&self, port: u16, token: String) -> Result<u16, String> {
         self.serve_http_timed(port, token, IO_TIMEOUT)
     }
@@ -171,6 +187,14 @@ impl Relay {
         let shared = Arc::clone(&self.owner.shared);
         if let Some(port) = *lock(&shared.http_port) {
             return Ok(port);
+        }
+        // One just stopped frees its port at its next look, [`STOP_POLL`] away, or once it has
+        // turned away a caller that doesn't read, a second at most.
+        if let Some(ending) = lock(&shared.http_thread).take() {
+            let began = Instant::now();
+            while !ending.is_finished() && began.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let listener = TcpListener::bind(addr).map_err(|e| {
@@ -185,10 +209,12 @@ impl Relay {
         let token = Arc::new(token);
         let active = Arc::new(AtomicUsize::new(0));
         let in_flight = Arc::new(AtomicUsize::new(0));
-        std::thread::Builder::new()
+        // Set first: the listener runs while the port is its own.
+        *lock(&shared.http_port) = Some(port);
+        let listening = std::thread::Builder::new()
             .name("rustgis-mcp-http".into())
             .spawn(move || {
-                while !shared.stopped.load(SeqCst) {
+                while !shared.stopped.load(SeqCst) && *lock(&shared.http_port) == Some(port) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             if active.fetch_add(1, SeqCst) >= MAX_HTTP_CONNECTIONS {
@@ -231,13 +257,12 @@ impl Relay {
                     }
                 }
             })
-            .map_err(|e| format!("MCP over HTTP could not start: {e}"))?;
-        *lock(&self.owner.shared.http_port) = Some(port);
-        // An endpoint file already published now names the HTTP address too.
-        let published = lock(&self.owner.shared.endpoint).as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_string);
-        if let Some(name) = published {
-            let _ = self.publish_endpoint_as(&name);
-        }
+            .map_err(|e| {
+                *lock(&self.owner.shared.http_port) = None;
+                format!("MCP over HTTP could not start: {e}")
+            })?;
+        *lock(&self.owner.shared.http_thread) = Some(listening);
+        self.publish_again();
         Ok(port)
     }
 }
@@ -548,6 +573,29 @@ mod tests {
         let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
         let (status, body) = http(port, &post(&host, Some(&"a".repeat(32)), "", &note));
         assert_eq!((status, body.as_str()), (202, ""));
+        relay.stop();
+    }
+
+    /// MCP over HTTP stops by itself, leaving the relay, and starts again.
+    #[test]
+    fn http_stops_and_the_relay_goes_on() {
+        let relay = Relay::start(0).unwrap();
+        let first = relay.serve_http_with(0, "a".repeat(32)).unwrap();
+        relay.stop_http();
+        assert_eq!(relay.http_port(), None);
+        let until = Instant::now() + Duration::from_secs(10);
+        while TcpStream::connect(("127.0.0.1", first)).is_ok() {
+            assert!(Instant::now() < until, "still listening");
+            std::thread::sleep(STOP_POLL); // test-wait: the listener looks at whether it is stopped this often
+        }
+        assert!(TcpStream::connect(("127.0.0.1", relay.port())).is_ok(), "the relay runs");
+        let again = relay.serve_http_with(0, "a".repeat(32)).unwrap();
+        assert!(TcpStream::connect(("127.0.0.1", again)).is_ok());
+        // On the port it just had, asked for at once.
+        for _ in 0..5 {
+            relay.stop_http();
+            assert_eq!(relay.serve_http_with(again, "a".repeat(32)), Ok(again));
+        }
         relay.stop();
     }
 

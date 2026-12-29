@@ -196,6 +196,8 @@ struct Shared {
     run_id: String,
     /// The port of MCP over HTTP beside the relay, while it runs ([`Relay::serve_http`]).
     http_port: Mutex<Option<u16>>,
+    /// The HTTP listener's thread, which holds the port until it ends.
+    http_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Each agent (by the token it attached with): its name in the undo history and the layer
     /// it last made active, kept apart from the user's selection.
     agents: Mutex<HashMap<String, AgentState>>,
@@ -544,11 +546,11 @@ pub(crate) fn private_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// A fresh token for one relay run: 16 bytes from the operating system's random source, as 32
-/// hex characters.
-fn random_token() -> Result<String, String> {
+/// A new token no one can guess: 16 bytes from the operating system's random source, as 32 hex
+/// characters. For one relay run, and for a JupyterLab the app starts.
+pub fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|e| format!("the MCP relay could not read the operating system's random source: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| format!("could not read the operating system's random source: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -664,6 +666,7 @@ impl Relay {
             grant_ids: AtomicU64::new(0),
             run_id: random_token()?.chars().take(8).collect(),
             http_port: Mutex::new(None),
+            http_thread: Mutex::new(None),
             agents: Mutex::new(HashMap::new()),
             screen: AtomicBool::new(false),
             shot: Mutex::new(None),
@@ -933,6 +936,11 @@ impl Relay {
     /// Sets the app's policy for connected agents, independent of client flags and ACP grants.
     pub fn set_connected_access(&self, level: AssistantAccess) {
         *lock(&self.owner.shared.connected_access) = Some(level);
+    }
+
+    /// What [`Relay::set_connected_access`] set.
+    pub fn connected_access(&self) -> Option<AssistantAccess> {
+        *lock(&self.owner.shared.connected_access)
     }
 
     /// Requests using the desktop relay's token, excluding requests shown in agent windows.

@@ -392,6 +392,7 @@ mod tests {
             "ui.recover",
             "ui.autosave",
             "ui.startup",
+            "ui.jupyterLab",
             "ui.mcpRelay",
             "ui.dialog",
             "ui.pane.assistant",

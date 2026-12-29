@@ -350,6 +350,13 @@ fn stop(app: &mut RustGisApp, id: &str) {
     close(app, id);
 }
 
+/// The relay another part of the app started and is done with: stopped, or once the last agent
+/// using it ends.
+pub(crate) fn hand_relay_back(app: &mut RustGisApp) {
+    app.assistant.threads.relay_ours = app.relay.is_some();
+    stop_relay_if_unused(app);
+}
+
 fn stop_relay_if_unused(app: &mut RustGisApp) {
     if app.assistant.threads.count() == 0 && std::mem::take(&mut app.assistant.threads.relay_ours) && !crate::connectui::enabled(app) {
         // Started for the agents, not asked for: it stops without a notice, as `ui.mcpRelay`

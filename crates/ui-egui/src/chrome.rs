@@ -465,6 +465,17 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                     // its authenticated client count is shown and a click stops it. Desktop only.
                     #[cfg(not(target_arch = "wasm32"))]
                     {
+                        if let Some((text, running)) = crate::jupyterui::status(app) {
+                            let color = if running { t.accent_text } else { t.text_dim };
+                            let resp = ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).sense(Sense::click()));
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Stop JupyterLab and its kernels"))
+                            });
+                            if resp.on_hover_text(tl!("Stop JupyterLab and its kernels")).clicked() {
+                                let _ = app.run("ui.jupyterLab", json!({"stop": true}));
+                            }
+                            sep(ui, &t);
+                        }
                         if let Some((n, last, full)) = app.relay.as_ref().map(|r| (r.attached_clients(), r.last_action(), r.full_access())) {
                             // Full access is shown apart: agents may run anything then.
                             let (mut text, mut hover, mut color) = if full {

@@ -76,6 +76,8 @@ mod graphicformat;
 mod holdwatch;
 pub mod icons;
 mod inuse;
+#[cfg(not(target_arch = "wasm32"))]
+mod jupyterui;
 mod keymap;
 mod labelfonts;
 mod labelpane;
@@ -2512,6 +2514,9 @@ pub struct RustGisApp {
     /// to give its wake callback yet: `logic` installs the wake as soon as a context exists.
     #[cfg(not(target_arch = "wasm32"))]
     relay_wake_pending: bool,
+    /// The JupyterLab started from here (Open in JupyterLab).
+    #[cfg(not(target_arch = "wasm32"))]
+    jupyter: Option<jupyterui::Jupyter>,
     /// Whether session plugins' programs ask for a repaint when they send a line.
     #[cfg(not(target_arch = "wasm32"))]
     plugin_wake_set: bool,
@@ -2908,6 +2913,8 @@ impl RustGisApp {
             label_size_drag: None,
             #[cfg(not(target_arch = "wasm32"))]
             relay_wake_pending: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            jupyter: None,
             #[cfg(not(target_arch = "wasm32"))]
             plugin_wake_set: false,
             extra_fonts: Vec::new(),
@@ -5102,6 +5109,7 @@ impl RustGisApp {
     /// given a moment to stop, so it leaves no temporary file beside its destination.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn end_exports(&mut self) {
+        self.jupyter = None;
         exportjob::stop(self, std::time::Duration::from_secs(5));
         readjob::stop(self, std::time::Duration::from_secs(5));
     }
@@ -7642,6 +7650,8 @@ impl RustGisApp {
                 (None, None) => return Err(tl!("There is no touch interface to go back to: it is on phones.").into()),
             },
             "ui.checkUpdate" => self.update.check(),
+            #[cfg(not(target_arch = "wasm32"))]
+            "ui.jupyterLab" => return jupyterui::run(self, p),
             // The MCP relay for `rustgis-cli mcp --attach`: starts a loopback listener off until
             // asked. Running the command again reports its address; the app owns its lifetime.
             #[cfg(not(target_arch = "wasm32"))]
@@ -11148,6 +11158,7 @@ impl RustGisApp {
         {
             // Agents the user turned on last time: the relay starts with the app.
             connectui::resume(self);
+            jupyterui::poll(self);
             // The Earthdata token remembered on this computer is read now, off the frame, so a
             // command started later binds it instead of meeting it mid-run (#1626). This runs every
             // frame; after the first call it returns at once.

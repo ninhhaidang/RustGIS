@@ -20,7 +20,7 @@ use rustgis_assistant::{AssistantAccess, acp};
 
 /// Windows' flag for a console program started without a console window.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The most of an agent's error output kept, for a report when it fails without one.
 const MAX_STDERR: usize = 4096;
@@ -111,11 +111,15 @@ fn stamp() -> String {
     format!("{year:04}-{month:02}-{day:02}-{:02}{:02}{:02}", rest / 3600, rest / 60 % 60, rest % 60)
 }
 
+/// The user's Documents folder, or their home folder without one.
+pub(crate) fn documents() -> Result<PathBuf, String> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).ok_or("no home folder")?;
+    Ok(Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home))
+}
+
 /// A new folder for a task: `Documents/RustGIS/Agent work/<time>-<agent>`.
 pub fn work_folder(agent: &str) -> Result<PathBuf, String> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).ok_or("no home folder")?;
-    let docs = Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home);
-    work_folder_in(&docs.join("RustGIS").join("Agent work"), agent)
+    work_folder_in(&documents()?.join("RustGIS").join("Agent work"), agent)
 }
 
 /// A new folder in `base` for a task: `<time>-<agent>`, numbered when another task of the same

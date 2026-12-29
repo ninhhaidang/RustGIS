@@ -59,6 +59,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::listed("ui.pane.sources", "Data Sources", "Home › Add"),
     UiCommand::listed("ui.plugins", "Plugin Manager…", "Plugins"),
     UiCommand::listed("ui.extensions", "Extensions…", "Plugins › Extensions"),
+    UiCommand { web: false, ..UiCommand::listed("ui.jupyterLab", "Open in JupyterLab", "Analyze › Notebook") },
     UiCommand { web: false, ..UiCommand::listed("ui.mcpRelay", "MCP Relay", "Help › Help") },
     UiCommand::listed("ui.pane.geoprocessing", "Tools Pane", "View › Windows"),
     UiCommand::listed("ui.pane.symbology", "Symbology Pane", "Style › Drawing"),

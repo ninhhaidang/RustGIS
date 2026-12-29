@@ -172,6 +172,33 @@ minutes. No separate setup is needed: the address and token come from the app's 
 file, or from the `RUSTGIS_MCP_URL` and `RUSTGIS_MCP_TOKEN` environment variables. Only this
 computer's own addresses are taken.
 
+### Open in JupyterLab
+
+**Analyze › Notebook › Open in JupyterLab** does all of that for you (desktop only). It starts
+JupyterLab on this computer, tells its notebooks how to reach RustGIS, and opens *Welcome to
+RustGIS*, a notebook that draws on your map through `rustgis.connect()`, in your browser.
+
+- It runs the `jupyter-lab` on your PATH, or the one the `RUSTGIS_JUPYTER` environment variable
+  names. Install the package beside it, or bring it up to date:
+  `pip install -U "rustgis[jupyter,geopandas]"`. An app started from the Dock or the Start menu may
+  not have your shell's PATH.
+- Without one, it downloads uv, Python, JupyterLab and the `rustgis` package into RustGIS's own
+  folder the first time (about 1 GB on disk). A `RUSTGIS_UV` you set is used instead of its uv.
+- Notebooks are in `Documents/RustGIS/Notebooks`. The starter notebook is written there once; your
+  changes to it are kept.
+- While it runs, programs that have this app's token can control RustGIS, as with **Let your Agents
+  Control RustGIS** and under the same access level. When it stops, that goes back to what it was;
+  what RustGIS remembers for next time doesn't change.
+- JupyterLab listens on 127.0.0.1 only and needs a token made for the run, whatever your own Jupyter
+  settings say. The browser opens it through a page that is there while it runs: in your temporary
+  folder, or on Linux in `Documents/RustGIS`, where only you can read it. Clicking again opens
+  another browser tab on it. **JupyterLab** in the status bar stops it, and so does closing RustGIS:
+  save your notebooks first. If RustGIS is killed or crashes, JupyterLab may go on running: end
+  `jupyter-lab` yourself. On Windows, what JupyterLab started may also go on running if JupyterLab
+  ends by itself.
+
+### What it can do
+
 It has the methods of `Session`, with these differences:
 
 - `app.undo()` takes back only what was done through a connection, and `ui.*` commands are refused.
