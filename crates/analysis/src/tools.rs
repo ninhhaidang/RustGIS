@@ -1919,7 +1919,7 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "rasterToPmtiles",
         name: "Raster to PMTiles",
         toolbox: "Analyze › Tools",
-        summary: "Exports a styled raster layer as Web Mercator PNG tiles in a PMTiles archive.",
+        summary: "Exports a styled raster layer as Web Mercator PNG or lossless WebP tiles in a PMTiles archive.",
         params: &[
             P {
                 name: "input",
@@ -1944,6 +1944,14 @@ pub static TOOLS: &[ToolSpec] = &[
                 required: true,
                 default: "",
                 help: "Maximum tile zoom, an integer from minZoom to 16.",
+            },
+            P {
+                name: "format",
+                label: "Tile Format",
+                kind: K::Choice(&["PNG", "WebP"]),
+                required: false,
+                default: "\"PNG\"",
+                help: "PNG or lossless WebP. Both keep transparency.",
             },
             P {
                 name: "output",
@@ -2261,7 +2269,7 @@ fn raster_to_pmtiles(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let output = s(p, "output").trim();
     let default_name = name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("output");
     let file_name = if output.is_empty() { format!("{default_name}.pmtiles") } else { output.to_string() };
-    let bytes = inp.raster_to_pmtiles(name, min_zoom, max_zoom, &file_name)?;
+    let bytes = inp.raster_to_pmtiles(name, min_zoom, max_zoom, s(p, "format") == "WebP", &file_name)?;
     Ok(ToolResult { findings: None, losses: Vec::new(), output: Output::File { file_name, bytes }, messages: vec![] })
 }
 

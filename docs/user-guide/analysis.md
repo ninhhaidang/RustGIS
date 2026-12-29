@@ -695,8 +695,9 @@ are recorded in the vertical system of the layer they came from. Heights are not
 a tool such as Merge reads heights in different ones, the result's vertical system is unknown, with
 a notice.
 
-**Raster to PMTiles** (`rasterToPmtiles`) writes Web Mercator PNG tiles using the raster's current
-bands, colors, mask and resampling. Set the minimum and maximum zoom from 0 to 16 and choose a
+**Raster to PMTiles** (`rasterToPmtiles`) writes Web Mercator tiles using the raster's current
+bands, colors, mask and resampling. Choose **Tile Format**: PNG (the default) or lossless WebP
+(`"format": "WebP"`). Both keep transparency. Set the minimum and maximum zoom from 0 to 16 and choose a
 `.pmtiles` output; without one it uses the last component of the layer name. Layer and group
 transparency are included. The raster must be georeferenced and fit
 within one world. Turn off dynamic range adjustment and display rotation first. The in-memory

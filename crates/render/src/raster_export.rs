@@ -1,4 +1,4 @@
-//! Export a styled raster as Web Mercator PNG tiles in a PMTiles archive.
+//! Export a styled raster as Web Mercator PNG or lossless WebP tiles in a PMTiles archive.
 
 use rustgis_data::capped::Limit;
 use rustgis_geom::{Coord, MERCATOR_R, extent_to_merc};
@@ -28,7 +28,7 @@ fn tile_range(start: f64, end: f64, n: u32) -> (u32, u32) {
 
 /// Raster pixels are rendered with the same style and resampling as the map.
 pub fn export(layer: &RasterLayer, min_zoom: u8, max_zoom: u8, opacity: f32) -> Result<Vec<u8>, String> {
-    export_within(layer, layer.anonymous, None, min_zoom, max_zoom, opacity, &Limit::none())
+    export_within(layer, layer.anonymous, None, min_zoom..=max_zoom, opacity, false, &Limit::none())
 }
 
 /// Refuses for web tiles a layer whose `tone` is masked (#5200): a mask's edge fades over millimetres
@@ -40,7 +40,8 @@ pub fn whole_tone(tone: Option<&rustgis_map::effects::Tone>) -> Result<(), Strin
     ))
 }
 
-/// [`export`] with the archive held to `limit`: no tile is drawn after the one that passes it
+/// [`export`] with a choice of lossless WebP instead of PNG and the archive held to `limit`:
+/// no tile is drawn after the one that passes it
 /// ([`Limit::passed`] then says so). `anonymous` also honors the parent
 /// [`rustgis_map::Layer::anonymous`] flag so in-place COG reads match the map render path even
 /// when only the layer flag is set, and `tone` is the layer's own ([`rustgis_map::Layer::tone`]).
@@ -48,12 +49,12 @@ pub fn export_within(
     layer: &RasterLayer,
     anonymous: bool,
     tone: Option<&rustgis_map::effects::Tone>,
-    min_zoom: u8,
-    max_zoom: u8,
+    zooms: std::ops::RangeInclusive<u8>,
     opacity: f32,
+    webp: bool,
     limit: &Limit,
 ) -> Result<Vec<u8>, String> {
-    if min_zoom > max_zoom || max_zoom > 16 {
+    if zooms.is_empty() || *zooms.end() > 16 {
         return Err("zoom range must satisfy 0 <= minZoom <= maxZoom <= 16".into());
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -103,7 +104,7 @@ pub fn export_within(
     let half = std::f64::consts::PI * MERCATOR_R;
     let mut ranges = Vec::new();
     let mut count = 0u64;
-    for z in min_zoom..=max_zoom {
+    for z in zooms {
         let n = 1u32 << z;
         let (x0, x1) = tile_range((m.min_x + half) / (2.0 * half), (m.max_x + half) / (2.0 * half), n);
         let (y0, y1) = tile_range((half - m.max_y) / (2.0 * half), (half - m.min_y) / (2.0 * half), n);
@@ -217,12 +218,22 @@ pub fn export_within(
         if image.data().as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
             continue;
         }
-        let png = image.encode_png().map_err(|e| format!("couldn't encode a raster tile: {e}"))?;
-        bytes = bytes.checked_add(png.len()).ok_or("raster tile data is too large")?;
+        let tile = if webp {
+            // Like PNG, WebP takes straight alpha. Consume this one 256 × 256
+            // pixmap in place; the next tile checks Cancel before it draws.
+            let mut out = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+                .encode(&image.take_demultiplied(), TILE_SIZE, TILE_SIZE, image::ExtendedColorType::Rgba8)
+                .map_err(|e| format!("couldn't encode a WebP tile: {e}"))?;
+            out
+        } else {
+            image.encode_png().map_err(|e| format!("couldn't encode a raster tile: {e}"))?
+        };
+        bytes = bytes.checked_add(tile.len()).ok_or("raster tile data is too large")?;
         if bytes > MAX_BYTES {
             return Err("raster export exceeds 64 MiB of tile data; reduce the zoom range or raster extent".into());
         }
-        archive.push(z, x, y, &png)?;
+        archive.push(z, x, y, &tile)?;
     }
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
     if crate::cancel::requested() {
@@ -232,7 +243,7 @@ pub fn export_within(
         return Err(NO_VISIBLE_PIXELS.into());
     }
     archive.finish(&NewArchive {
-        tile_type: TileType::Png,
+        tile_type: if webp { TileType::Webp } else { TileType::Png },
         gzipped_tiles: false,
         bounds: [e.min_x, e.min_y, e.max_x, e.max_y],
         metadata: json!({"name": r.name}),
@@ -479,6 +490,21 @@ mod tests {
         let faded_alpha = faded.data().as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or_default();
         assert_eq!(original_alpha, 255);
         assert!((63..=64).contains(&faded_alpha), "faded alpha: {faded_alpha}");
+        // The archive reader and the tile decoder must agree with the format.
+        // Compare every pixel including transparent margins and partial alpha.
+        let webp_path = std::env::temp_dir().join(format!("rustgis-raster-tiles-webp-{}.pmtiles", std::process::id()));
+        let bytes = export_within(&layer, false, None, 0..=1, 0.25, true, &Limit::none()).unwrap();
+        std::fs::write(&webp_path, bytes).unwrap();
+        let webp = webp_path.to_string_lossy();
+        let info = pmtiles::info_blocking(&webp, std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!((info.tile_type, info.min_zoom, info.max_zoom), (TileType::Webp, 0, 1));
+        let url = format!("pmtiles:0/0/0@{webp}");
+        let _ = cache::get(&url, Want::Image);
+        cache::wait(web_time::Duration::from_secs(10));
+        let State::Ready(tile) = cache::get(&url, Want::Image) else { panic!("WebP tile did not load") };
+        let Payload::Image(webp) = tile.as_ref() else { panic!("WebP tile was not an image") };
+        assert!(webp.data() == faded.data(), "lossless WebP and PNG must display the same pixels");
+        let _ = std::fs::remove_file(webp_path);
         assert!(export(&layer, 3, 2, 1.0).is_err());
         assert!(export(&layer, 0, 16, 1.0).is_err());
         layer.style.mask.min = Some(100.0);

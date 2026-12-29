@@ -244,6 +244,8 @@ The same containers require `dggs-system` when Generate Tessellation or Aggregat
 (`a5Grid`, `a5Aggregate`) is given a `system` other than A5: those were A5's tools, and an older
 reader would make A5 cells, warning only that it ignored the key. A blank `system`, `A5` or none
 needs nothing.
+The same containers require `raster-pmtiles-format` for Raster to PMTiles with a non-default
+`format`, so older readers refuse the file rather than writing PNG tiles instead of WebP.
 
 The `model-layer-lists` capability protects array inputs on multi-layer step ports, wired
 names containing a semicolon and tool results feeding multi-layer ports. A result can inherit

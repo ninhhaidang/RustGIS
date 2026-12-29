@@ -444,7 +444,7 @@ pub trait Inputs {
 
     /// Builds a raster tile archive with the layer's existing display style, for the file
     /// `file_name`, which a refusal names.
-    fn raster_to_pmtiles(&self, _layer: &str, _min_zoom: u8, _max_zoom: u8, _file_name: &str) -> Result<Vec<u8>, String> {
+    fn raster_to_pmtiles(&self, _layer: &str, _min_zoom: u8, _max_zoom: u8, _webp: bool, _file_name: &str) -> Result<Vec<u8>, String> {
         Err("raster-to-PMTiles export is unavailable in this input provider".into())
     }
 }
@@ -1621,8 +1621,8 @@ impl Inputs for LoopsRead<'_> {
     ) -> Result<(Vec<u8>, Vec<String>), String> {
         self.inner.vector_to_pmtiles(dataset, rows, min_zoom, max_zoom, source_layer, file_name)
     }
-    fn raster_to_pmtiles(&self, layer: &str, min_zoom: u8, max_zoom: u8, file_name: &str) -> Result<Vec<u8>, String> {
-        self.inner.raster_to_pmtiles(layer, min_zoom, max_zoom, file_name)
+    fn raster_to_pmtiles(&self, layer: &str, min_zoom: u8, max_zoom: u8, webp: bool, file_name: &str) -> Result<Vec<u8>, String> {
+        self.inner.raster_to_pmtiles(layer, min_zoom, max_zoom, webp, file_name)
     }
 }
 

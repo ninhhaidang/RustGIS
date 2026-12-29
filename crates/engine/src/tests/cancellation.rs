@@ -1825,8 +1825,13 @@ fn tile_archive_tools_stop_when_cancelled() {
     let _ = std::fs::remove_dir_all(&dir.0);
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("out.pmtiles");
-    for (tool, input) in [("vectorToPmtiles", "Rivers"), ("rasterToPmtiles", dem.as_str())] {
-        let p = json!({"input": input, "minZoom": 6, "maxZoom": 8, "output": path.display().to_string()});
+    for (tool, input, webp) in
+        [("vectorToPmtiles", "Rivers", false), ("rasterToPmtiles", dem.as_str(), false), ("rasterToPmtiles", dem.as_str(), true)]
+    {
+        let mut p = json!({"input": input, "minZoom": 6, "maxZoom": 8, "output": path.display().to_string()});
+        if webp {
+            p["format"] = json!("WebP");
+        }
         let count = Control::cancelled_at_look(u64::MAX);
         Kind::Tool.run(&mut session(&fixture), tool, &p, &count).unwrap();
         assert!(path.exists(), "{tool}: no archive");

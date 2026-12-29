@@ -1215,9 +1215,19 @@ fn spots(files: &Files, browser: bool) -> Session {
 /// it is refused as it is made, nothing waits, and the history keeps the failed run.
 #[test]
 fn a_browser_tool_file_is_held_to_its_room_as_it_is_made() {
-    for (tool, input, file) in [("vectorToPmtiles", "Spots", "spots.pmtiles"), ("rasterToPmtiles", "Dem", "dem.pmtiles")] {
+    for (tool, input, file, webp) in [
+        ("vectorToPmtiles", "Spots", "spots.pmtiles", false),
+        ("rasterToPmtiles", "Dem", "dem.pmtiles", false),
+        ("rasterToPmtiles", "Dem", "webp.pmtiles", true),
+    ] {
         let files = Files::new();
-        let params = |output: &str| json!({"tool": tool, "params": {"input": input, "minZoom": 0, "maxZoom": 3, "output": output}});
+        let params = |output: &str| {
+            let mut p = json!({"input": input, "minZoom": 0, "maxZoom": 3, "output": output});
+            if webp {
+                p["format"] = json!("WebP");
+            }
+            json!({"tool": tool, "params": p})
+        };
         let mut desktop = spots(&files, false);
         let path = files.path().join(file);
         desktop.run("gp.run", &params(path.to_str().unwrap())).unwrap();

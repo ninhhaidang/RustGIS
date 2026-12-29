@@ -480,7 +480,7 @@ fn raster_tiles_are_written_in_the_layers_tone() {
     let (s, dem) = with_layers();
     let raster = s.map().layer(dem).unwrap().raster.as_ref().unwrap();
     let write = |t: Option<Tone>| {
-        crate::render::raster_export::export_within(raster, false, t.as_ref(), 14, 14, 1.0, &rustgis_data::capped::Limit::none())
+        crate::render::raster_export::export_within(raster, false, t.as_ref(), 14..=14, 1.0, false, &rustgis_data::capped::Limit::none())
     };
     assert_eq!(write(None).unwrap(), write(Some(Tone::default())).unwrap());
     assert_ne!(write(None).unwrap(), write(tone(0.0, 60.0, 0.0)).unwrap());

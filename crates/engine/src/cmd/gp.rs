@@ -4791,7 +4791,7 @@ impl Inputs for MapInputs<'_> {
         let out = self.file_within(file_name, |limit| export_within(dataset, rows, min_zoom, max_zoom, source_layer, limit))?;
         Ok((out.bytes, out.messages))
     }
-    fn raster_to_pmtiles(&self, layer: &str, min_zoom: u8, max_zoom: u8, file_name: &str) -> Result<Vec<u8>, String> {
+    fn raster_to_pmtiles(&self, layer: &str, min_zoom: u8, max_zoom: u8, webp: bool, file_name: &str) -> Result<Vec<u8>, String> {
         let map = &self.snap.map;
         let layer = map.layer_by_name(layer).ok_or_else(|| format!("no raster layer named '{layer}'"))?;
         let raster = layer.raster.as_ref().ok_or_else(|| format!("no raster layer named '{}'", layer.name))?;
@@ -4806,7 +4806,7 @@ impl Inputs for MapInputs<'_> {
         self.file_within(file_name, |limit| {
             raster.open_guard.with(|| {
                 let tone = layer.tone.as_ref();
-                crate::render::raster_export::export_within(raster, layer.anonymous, tone, min_zoom, max_zoom, opacity, limit)
+                crate::render::raster_export::export_within(raster, layer.anonymous, tone, min_zoom..=max_zoom, opacity, webp, limit)
             })
         })
     }
@@ -7175,6 +7175,17 @@ mod file_tests {
         assert_eq!(files[0].1, "Elevation.pmtiles");
         assert!(files[0].2.starts_with(b"PMTiles\x03"));
         assert_eq!(*files[0].2, expected, "layer and group transparency are both applied");
+        let params =
+            |format: &str| json!({"tool":"rasterToPmtiles","params":{"input":"Elevation","minZoom":0,"maxZoom":0,"format":format}});
+        s.run("gp.run", &params("PNG")).unwrap();
+        assert_eq!(*s.take_gp_files()[0].2, expected);
+        s.run("gp.run", &params(" webp ")).unwrap();
+        let webp = s.take_gp_files();
+        assert_eq!(webp[0].2[99], 4, "PMTiles v3 WebP tile type");
+        assert!(webp[0].2.windows(8).any(|w| w == b"WEBPVP8L"), "lossless WebP payload");
+        let error = s.run("gp.run", &params("JPEG")).unwrap_err();
+        assert!(error.contains("PNG, WebP"), "{error}");
+        assert!(s.take_gp_files().is_empty());
         assert_eq!(s.map().layers.len(), 1);
         assert!(
             s.run("gp.run", &json!({"tool": "rasterToPmtiles", "params": {"input": "Elevation", "minZoom": 2, "maxZoom": 1}})).is_err()
@@ -11410,7 +11421,7 @@ mod raster_input_tests {
         s.map_mut().add_raster("preview".to_string(), layer);
         let inputs = map_inputs(&s, None, &json!({}), Tiled::File).unwrap();
         let started = web_time::Instant::now();
-        let refused = inputs.raster_to_pmtiles("preview", 0, 1, "preview.pmtiles").unwrap_err();
+        let refused = inputs.raster_to_pmtiles("preview", 0, 1, false, "preview.pmtiles").unwrap_err();
         assert!(refused.contains("preview: the raster overview is still being read"), "{refused}");
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "waited {:?}", started.elapsed());
     }
