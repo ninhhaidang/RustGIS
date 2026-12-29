@@ -612,7 +612,7 @@ mod native {
             state,
         };
         let spawned = std::thread::Builder::new().name("rustgis-ee-sign-in".into()).spawn(move || {
-            let result = serve(&listener, &cancel, &pending);
+            let result = serve(listener, &cancel, &pending);
             tell(started, result.map(drop));
         });
         if let Err(e) = spawned {
@@ -654,7 +654,7 @@ mod native {
         f.cancel = None;
     }
 
-    fn serve(listener: &TcpListener, cancel: &AtomicBool, p: &Pending) -> Result<Info, String> {
+    fn serve(listener: TcpListener, cancel: &AtomicBool, p: &Pending) -> Result<Info, String> {
         let callback = Callback { path: super::CALLBACK, state: &p.state, who: "Google" };
         serve_callback(
             listener,

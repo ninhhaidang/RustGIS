@@ -11293,6 +11293,7 @@ impl RustGisApp {
         self.poll_service();
         serviceui::poll(self, ctx);
         serviceui::poll_pages(self, ctx);
+        arcgisui::poll_revocation(self, ctx);
         // Sources the AI Assistant or a background add brought in (not through `run`) are kept
         // too: a generation compared each frame. So is a default raster style it set.
         sourcespane::save(self);
