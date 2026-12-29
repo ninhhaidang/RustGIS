@@ -3435,10 +3435,11 @@ and a **Mann–Kendall** test of whether the trend is significant.
     again. A file's no-data value is skipped, from its header or from its asset's metadata
     (`raster:bands` `nodata`). Where two tiles' files overlap on a date (items without a tile
     name are told apart by footprint), a cell is the mean of their values, while the data cube on
-    the map shows one of them. This source is given as parameters (a script, the assistant, the
-    command line); on the desktop, `cube.trend` waits for the search and the reads with no Cancel,
-    the app with it, as for a Zarr store's address, so keep the area and period small there, or
-    run a large one from the command line (see **Long runs** below). The web app reads it too
+    the map shows one of them. This source is given as parameters (Command Search, a script, the
+    assistant, the command line). In the desktop app, one run from Command Search searches and
+    reads on a thread of its own, with progress and **Cancel**, as for a Zarr store's address; from
+    a script or the assistant the app waits for it with no Cancel, so keep the area and period
+    small there, or run a large one from the command line (see **Long runs** below). The web app reads it too
     (see **In the web app** below).
   - an entry of the catalog of data cubes (see [Web data](web-data.md)), by its id: `{"cube":
     "bdc-mod13q1-ndvi", "bbox": [-46, -10.95, -40.35, -2.7], "start": "2001", "end": "2025"}`
@@ -3489,8 +3490,9 @@ and a **Mann–Kendall** test of whether the trend is significant.
   million values a piece, 50 million pairs of dates for a trend), the summaries waiting to be
   added hold at most 512 MB together, and the files' servers have to allow the browser's requests
   (CORS). A layer, a raster's bands or a Zarr variable is worked out in the call, as before.
-- **Long runs:** in the desktop app, a trend run from the Script pane or the assistant waits with no
-  Cancel, so it takes a tenth of the panes' limit on pairs compared (2 billion), as Python does.
+- **Long runs:** in the desktop app, a trend run from Command Search takes the panes' limit on
+  pairs compared (20 billion). One run from the Script pane or the assistant waits with no Cancel,
+  so it takes a tenth of that (2 billion), as Python does.
   `rustgis-cli run`, where nothing but a shell waits on it, takes the panes' limit (20 billion):
   Piauí's 576 composites at about 1 km with the seasonal test (about 4.4 billion pairs)
   run in one call there, and `rustgis-cli run` prints its progress (`cube.trend: 42%`). There, a
@@ -3605,7 +3607,8 @@ and firstDate is the data cube summary's only.
   cell, and 4 more for the best date's rank).
   `rustgis-cli run` takes a STAC collection's search up to
   10,000 items, as for a trend (the app and Python 2,000), and prints a summary's progress
-  (`cube.reduce: 42%`). The layers
+  (`cube.reduce: 42%`). In the desktop app, one run from Command Search reads on a thread of its
+  own, with progress and **Cancel**. The layers
   are named after what they hold (`NDVI mean 2001`, `NDVI mean 2001–2025 month 03`, or the
   `"name"` given and the group) and kept in the project as GeoTIFFs.
 

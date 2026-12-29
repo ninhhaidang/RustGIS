@@ -223,7 +223,8 @@ impl Session {
         let original_params = params;
         // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
         // Symbology, tasks, notebooks, Feature Cache's fills, Prepare Plugin Environment and
-        // Summarise Zarr Over Time with null params read as `{}`; other reads still need an object.
+        // summaries and trends over time with null params read as `{}`; other reads still need an
+        // object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
             || matches!(
                 command,
@@ -236,6 +237,8 @@ impl Session {
                     | "cache.auto"
                     | "plugin.prepare"
                     | "zarr.reduce"
+                    | "cube.reduce"
+                    | "cube.trend"
             );
         let mut params = if null_as_empty && params.is_null() {
             Default::default()

@@ -2069,11 +2069,24 @@ pub struct ZarrCube {
     pub anonymous: bool,
 }
 
-/// The cube of a Zarr layer, or of the store and variable the parameters name.
+/// The cube of a Zarr layer, or of the store and variable the parameters name, asked for: read
+/// ([`CubeAsked::read`]) without the session.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn zarr_cube(s: &Session, p: &Value) -> Result<ZarrCube, String> {
-    let (src, anonymous) = cube_source(s, p)?;
-    cube_of(src, anonymous)
+pub(crate) struct CubeAsked {
+    src: SeriesSource,
+    anonymous: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cube_asked(s: &Session, p: &Value) -> Result<CubeAsked, String> {
+    cube_source(s, p).map(|(src, anonymous)| CubeAsked { src, anonymous })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CubeAsked {
+    pub(crate) fn read(self) -> Result<ZarrCube, String> {
+        cube_of(self.src, self.anonymous)
+    }
 }
 
 /// What a cube takes from the session: its store and variable, and whether to read it without a

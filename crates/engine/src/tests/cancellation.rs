@@ -810,8 +810,14 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         let _cache = super::zarr_cache_lock();
         let (dir, path) = super::zarr_store_over_time("cancel-reduce");
         read(&s, "zarr.reduce", &json!({"path": path, "variable": "t", "stat": "mean"}));
+        // And any data cube's summary and trend: a store's, and layers', a date each.
+        read(&s, "cube.reduce", &json!({"path": path, "variable": "t", "stat": "mean"}));
         let _ = std::fs::remove_dir_all(dir);
     }
+    let stack = json!([dem, "dem_later", dem, "dem_later"]);
+    let dates = json!(["2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01"]);
+    read(&s, "cube.reduce", &json!({"layers": stack, "dates": dates, "stat": "first", "order": "-date"}));
+    read(&s, "cube.trend", &json!({"layers": stack, "dates": dates}));
     // Every layer's geometry projected, looking at Cancel between layers (#2008).
     read(&s, "cache.fill", &Value::Null);
     read(&s, "cache.auto", &json!({"on": true}));

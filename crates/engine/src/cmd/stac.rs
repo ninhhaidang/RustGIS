@@ -645,6 +645,7 @@ impl CubeSearch {
             }
             SearchHow::Api(first) => {
                 let items = stac::pages::pages_blocking(first.clone(), self.max_items, MAX_CUBE_PAGES, move |url| {
+                    rustgis_data::progress::check().map_err(|e| e.to_string())?;
                     crate::render::rustgis_tiles::cache::download_blocking(&crate::service_logins::fetch_url(anonymous, url))
                 })?;
                 Ok((items, 0))
@@ -926,7 +927,7 @@ fn probe_bucket(url: &str) -> Result<(), crate::render::rustgis_tiles::failure::
 /// Where a bucket's files are read on the desktop: AWS's global endpoint, or the bucket's region's
 /// when the global one doesn't reach it (Digital Earth Africa's af-south-1), found by reading one
 /// byte of the bucket's first file with `probe`, anonymously: a connection given the bucket doesn't
-/// sign it (#5897). A build with callbacks gives its `stop`: once it
+/// sign it (#5897). A build with callbacks gives its `stop`: once it, or the run this is in,
 /// is cancelled, no other bucket is probed, nor another probe of the same bucket (its retry or
 /// its region's, #3883); a probe under way ends first.
 #[cfg(not(target_arch = "wasm32"))]
@@ -934,7 +935,13 @@ fn region_finder<'a>(
     stop: Option<&'a Stop>,
     probe: impl Fn(&str) -> Result<(), crate::render::rustgis_tiles::failure::Failure> + 'a,
 ) -> impl Fn(&str) -> Result<Option<String>, String> + 'a {
-    move |href| s3::public_region(href, |url| probe(&s3::anonymous_once(url)), || stop.is_some_and(Stop::is_stopped))
+    move |href| {
+        s3::public_region(
+            href,
+            |url| probe(&s3::anonymous_once(url)),
+            || stop.is_some_and(Stop::is_stopped) || rustgis_data::progress::check().is_err(),
+        )
+    }
 }
 
 /// Where a bucket's files are read in the browser, which can't wait for a probe (#3883): the region
@@ -1134,13 +1141,7 @@ fn cube_plan(s: &mut Session, p: &Value) -> Result<CubePlan, String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     let plan = cube_plan(s, p)?;
-    let found = plan.search.items_blocking();
-    let built = plan.built(found, &mut |why| s.warn(why), &region_finder(None, probe_bucket))?;
-    let (cube, notes) = read_waiting(BuildSteps { built, made: None }, &uncancelled())?;
-    for note in notes {
-        s.notify(note, false);
-    }
-    Ok(cube)
+    plan.build_waiting(&mut |text, warning| if warning { s.warn(text) } else { s.notify(text, false) })
 }
 
 /// A cube built, and what its build says: each notice's text and whether it is a warning.
@@ -1175,6 +1176,20 @@ pub(crate) fn stac_cube_asked(s: &mut Session, p: &Value) -> Result<CubePlan, St
 }
 
 impl CubePlan {
+    /// The cube, its search and first headers waited for here, the run's Cancel looked at between
+    /// its documents: what it says given to `say`, a warning or not.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn build_waiting(self, say: &mut dyn FnMut(String, bool)) -> Result<StacCube, String> {
+        let found = self.search.items_blocking();
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let built = self.built(found, &mut |why| say(why, true), &region_finder(None, probe_bucket))?;
+        let (cube, notes) = read_waiting(BuildSteps { built, made: None }, &uncancelled())?;
+        for note in notes {
+            say(note, false);
+        }
+        Ok(cube)
+    }
+
     /// The cube built with callbacks: its search, then its first headers, each asked for within
     /// the request context this is called in; `done` given the cube, its notices to say put in
     /// `said` as they are found, so a build that fails or is cancelled after keeps them (#4465).
@@ -1574,8 +1589,8 @@ fn values_header(
     crate::render::rustgis_tiles::cog::window_info_until(href, cancel)
 }
 
-/// The flag given [`values_header`] by a caller with no Cancel to hand: the first read of a
-/// file's header is one step Cancel doesn't interrupt there.
+/// The flag given [`values_header`] by a caller with none to hand: only the Cancel of the run it is
+/// in, if it has one, interrupts the first read of a file's header there.
 #[cfg(not(target_arch = "wasm32"))]
 fn uncancelled() -> std::sync::atomic::AtomicBool {
     std::sync::atomic::AtomicBool::new(false)
@@ -1824,8 +1839,8 @@ trait SliceReads {
     }
 }
 
-/// Reads waited for, as the desktop's readers wait: `stop` heard within each (a header's first
-/// read is a step it doesn't interrupt; see [`values_header`]).
+/// Reads waited for, as the desktop's readers wait: `stop` and the run's Cancel heard within each,
+/// and none asked for once the run is cancelled (a step may read several).
 #[cfg(not(target_arch = "wasm32"))]
 struct Waiting<'a> {
     stop: &'a std::sync::atomic::AtomicBool,
@@ -1834,6 +1849,7 @@ struct Waiting<'a> {
 #[cfg(not(target_arch = "wasm32"))]
 impl SliceReads for Waiting<'_> {
     fn header(&mut self, href: &str, anonymous: bool) -> Result<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, Miss> {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let fetch = crate::service_logins::fetch_url(anonymous, href);
         Ok(values_header(&fetch, self.stop)?)
     }
@@ -1846,6 +1862,7 @@ impl SliceReads for Waiting<'_> {
         cols: (u32, u32),
         rows: (u32, u32),
     ) -> Result<std::sync::Arc<Values>, Miss> {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let fetch = crate::service_logins::fetch_url(anonymous, href);
         let read = crate::render::rustgis_tiles::cog::read_values_counted_blocking(info, &fetch, level, 0, cols, rows, self.stop)?;
         Ok(std::sync::Arc::new(read))
@@ -1870,6 +1887,7 @@ trait ReadSteps: Send {
 fn read_waiting<T: ReadSteps>(mut steps: T, stop: &std::sync::atomic::AtomicBool) -> Result<T::Out, String> {
     let mut reads = Waiting { stop };
     for k in 0..steps.count() {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         match steps.step(k, &mut reads) {
             Ok(()) => {}
             Err(Miss::Failed(e)) => return Err(e),
@@ -3141,6 +3159,38 @@ enum Sample {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use rustgis_data::raster::GeoTransform;
+
+    /// Once the run is cancelled, no header or window is asked for: a step may read several.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn no_read_is_asked_for_once_the_run_is_cancelled() {
+        use super::{Miss, SliceReads as _, Waiting, uncancelled};
+        let _cancelled = rustgis_data::progress::also_stop_when(std::sync::Arc::new(true.into()));
+        let said = rustgis_data::progress::check().unwrap_err().to_string();
+        let stop = uncancelled();
+        let Err(Miss::Failed(e)) = (Waiting { stop: &stop }).header("https://headers.invalid/a.tif", true) else { panic!("read") };
+        // Not a wait given up, which names the file it asked for.
+        assert_eq!(e, said);
+    }
+
+    /// Nor is a bucket probed again, or another one, for a run cancelled during a probe.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn no_bucket_is_probed_once_the_run_is_cancelled() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let _run = rustgis_data::progress::also_stop_when(cancel.clone());
+        let probes = AtomicUsize::new(0);
+        let region_of = super::region_finder(None, |_| {
+            probes.fetch_add(1, Ordering::Relaxed);
+            cancel.store(true, Ordering::Relaxed);
+            Err("no answer".into())
+        });
+        for bucket in ["one", "two"] {
+            assert!(region_of(&format!("s3://{bucket}/a.tif")).is_err());
+        }
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+    }
 
     /// Only the Planetary Computer's own Azure files are signed, so only its cubes and trends are refused for it (#3752).
     #[cfg(not(target_arch = "wasm32"))]

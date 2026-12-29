@@ -5790,6 +5790,13 @@ impl RustGisApp {
             {
                 return readjob::run(self, command, params);
             }
+            // A data cube's trend or summary opens its store or searches its collection, then reads a
+            // slice a date (#2008). One the Workflows pane worked out (`ran`) only adds its layers.
+            if params.get("ran").is_none_or(Value::is_null)
+                && let Some(command) = ["cube.reduce", "cube.trend"].into_iter().find(|command| *command == id)
+            {
+                return readjob::run(self, command, params);
+            }
             // The ribbon's Cancel stops the fill it was pressed for as well as the automatic ones.
             if id == "cache.cancel" {
                 self.reads.cancel_fill();
