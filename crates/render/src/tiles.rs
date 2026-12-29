@@ -216,6 +216,7 @@ pub fn spec(t: &TileLayer) -> Spec {
 /// order, as [`source_layers::of_metadata`](rustgis_data::source_layers::of_metadata) keeps
 /// them. `None` for other tile layers, and while the archive's header is on its way.
 pub fn source_layers(t: &TileLayer) -> Option<Vec<String>> {
+    let _guard = t.open_guard.enter();
     let kind = match t.kind {
         TileKind::PmTiles => Kind::PmTiles,
         TileKind::MbTiles => Kind::MbTiles,
@@ -239,6 +240,7 @@ pub(crate) fn known_attributions(t: &TileLayer) -> rustgis_tiles::source::KnownA
 /// raster tiles and a cloud-optimised GeoTIFF do, vector tiles and a style don't, and an archive
 /// is known once its header is read (`None` until then; its error when it can't be).
 pub fn draws_pictures(t: &TileLayer) -> Result<Option<bool>, String> {
+    let _guard = t.open_guard.enter();
     let archive = |kind| rustgis_tiles::source::archive_holds_vectors(kind, &fetch_url(t)).map(|v| v.map(|vectors| !vectors));
     match t.kind {
         TileKind::Raster | TileKind::Cog => Ok(Some(true)),
@@ -292,6 +294,7 @@ pub fn labelled_tile_layers(map: &Map, camera: &Camera) -> Vec<(u64, String)> {
 /// Where a MapLibre style layer's root properties place the map; `Ok(None)` while the style is
 /// still loading (asking starts loading it). Other tile layers have no view of their own.
 pub fn style_view(t: &TileLayer) -> Result<Option<rustgis_tiles::style::StyleView>, String> {
+    let _guard = t.open_guard.enter();
     if t.kind != TileKind::Style {
         return Ok(Some(Default::default()));
     }
@@ -2856,6 +2859,43 @@ pub(crate) mod tests {
             Some("every tile in view failed: http status: 400 (1 tile)"),
             "margin-only Ready tile must not hide all-failed on-screen tiles"
         );
+    }
+
+    #[test]
+    fn tile_metadata_uses_the_layers_kept_guard() {
+        use rustgis_data::open_guard::{Guard, Kept, with_guard};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (name, kind, prime_sources) in [
+            ("style.json", TileKind::Style, false),
+            ("pictures.mbtiles", TileKind::MbTiles, false),
+            ("sources.mbtiles", TileKind::MbTiles, true),
+            ("pictures.pmtiles", TileKind::PmTiles, false),
+            ("sources.pmtiles", TileKind::PmTiles, true),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"{}").unwrap();
+            let guard = Guard::new(vec![root.clone()], std::slice::from_ref(&path), "guarded metadata");
+            let mut t = TileLayer::new(name, kind, path.to_string_lossy());
+            t.open_guard = with_guard(Some(guard), Kept::now);
+            if prime_sources {
+                super::source_layers(&t);
+            }
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30); // test-wait: bound the background file read
+            loop {
+                let result = if kind == TileKind::Style {
+                    super::style_view(&t).map(|v| v.is_some())
+                } else {
+                    super::draws_pictures(&t).map(|v| v.is_some())
+                };
+                if result != Ok(false) {
+                    assert!(matches!(&result, Err(e) if e.contains("guarded metadata")), "{name}: {result:?}");
+                    break;
+                }
+                assert!(std::time::Instant::now() < end);
+                std::thread::yield_now();
+            }
+        }
     }
 
     /// #4607: a style draws labels of its own only when it has a shown symbol layer: one of

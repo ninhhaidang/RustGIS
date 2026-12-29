@@ -606,6 +606,7 @@ pub fn coverage_in_tilejson(t: &TileLayer) -> bool {
 /// `None` while a header is still being read.
 fn extent_of(t: &TileLayer) -> Result<Option<rustgis_geom::Extent>, String> {
     use rustgis_render::rustgis_tiles::{mbtiles, pmtiles};
+    let _guard = t.open_guard.enter();
     let bounds = match (t.bounds, t.kind) {
         (Some(bounds), _) => Some(bounds),
         (None, TileKind::PmTiles) => {
@@ -1342,6 +1343,7 @@ fn takes_resampling(t: &TileLayer) -> Result<(), String> {
 /// Reads a local archive's header, waiting up to `wait`, so what it holds is known (natively; a
 /// web address and the browser's files are read as they draw).
 fn read_local_header(t: &TileLayer, wait: web_time::Duration) {
+    let _guard = t.open_guard.enter();
     #[cfg(not(target_arch = "wasm32"))]
     match t.kind {
         TileKind::PmTiles if rustgis_render::rustgis_tiles::pmtiles::is_local(&t.url) => {
@@ -1442,6 +1444,7 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     };
     let new_url = match look {
         Some(look) => {
+            let _guard = t.open_guard.enter();
             let fetch = crate::service_logins::fetch_url(t.reads_anonymously(&t.url), &t.url);
             let old = cog::split(&t.url).1;
             let dated = t.time_url.is_some() || t.time_urls.iter().any(|(_, u)| cog::split(u).0 != cog::split(&t.url).0);
@@ -1979,5 +1982,37 @@ mod tests {
         // An ignored parameter, not a loss: no code.
         let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
         assert_eq!(notices, [(format!("'Deep': ignored minZoom: {}", super::ZOOM_OF_ITS_OWN), None)]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn extent_of_uses_the_layers_kept_guard() {
+        use super::{TileKind, TileLayer};
+        use rustgis_data::open_guard::{Guard, Kept, with_guard};
+        let dir = std::env::temp_dir().join(format!("rustgis-tile-extent-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        for (name, kind) in [("extent.mbtiles", TileKind::MbTiles), ("extent.pmtiles", TileKind::PmTiles)] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"{}").unwrap();
+            let guard = Guard::new(vec![root.clone()], std::slice::from_ref(&path), "guarded extent");
+            let mut t = TileLayer::new(name, kind, path.to_string_lossy());
+            t.open_guard = with_guard(Some(guard), Kept::now);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30); // test-wait: bound the background file read
+            loop {
+                match super::extent_of(&t) {
+                    Ok(None) => {
+                        assert!(std::time::Instant::now() < end);
+                        std::thread::yield_now();
+                    }
+                    result => {
+                        assert!(matches!(&result, Err(e) if e.contains("guarded extent")), "{name}: {result:?}");
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
