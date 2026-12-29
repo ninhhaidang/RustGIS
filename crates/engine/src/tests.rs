@@ -14483,6 +14483,45 @@ fn a_warp_made_ahead_lands_what_the_command_makes_here() {
     assert_eq!(s.map().layer_by_name("scan").unwrap().extent(), s.map().layer_by_name("twin").unwrap().extent());
 }
 
+/// #6156: a warp made ahead counts its output in what RustGIS holds until it lands or is dropped, so a
+/// warp started meanwhile plans around it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_warp_waiting_to_land_is_counted_in_what_is_held() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::memory::held;
+    // Other tests hold memory meanwhile. Read exact totals in their own process.
+    const CHILD: &str = "RUSTGIS_TEST_WARP_HELD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_warp_waiting_to_land_is_counted_in_what_is_held"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && out.contains("1 passed"), "{out}");
+        return;
+    }
+    let mut s = world();
+    scan_layer(&mut s, "scan");
+    let map = |c: f64, r: f64| (500_000.0 + 10.0 * c + 2.0 * r, 4_000_000.0 - 10.0 * r + c);
+    let asked = |name: &str| json!({"layer": "scan", "transform": "affine", "pointsCrs": 32613, "crs": 32613, "points": points_of(map), "name": name});
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &asked("landed")).unwrap();
+    let before = held();
+    let read = ahead.run(&Control::new()).unwrap();
+    let waiting = held().saturating_sub(before);
+    let landed = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    let cells = |k: &str| landed[k].as_u64().unwrap();
+    assert_eq!(waiting, cells("width") * cells("height") * cells("bands") * 4);
+    // A result that never lands gives its part back.
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &asked("dropped")).unwrap();
+    let before = held();
+    let read = ahead.run(&Control::new()).unwrap();
+    assert!(held() > before);
+    drop(read);
+    assert_eq!(held(), before);
+}
+
 /// #4735: a warp that writes a file is made ahead too, with the file staged beside its place and put there as the layer
 /// lands: a Cancel, or a result that never lands, leaves the file there as it was and no stray one beside it.
 #[cfg(not(target_arch = "wasm32"))]

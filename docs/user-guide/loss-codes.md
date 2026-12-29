@@ -1239,6 +1239,14 @@ A scan turned over the map was made at a coarser grid than its file's pixels, be
 
 **What to do:** Crop the file, or turn a smaller scan, to keep its resolution; a computer with more free memory keeps more of it.
 
+### `approximated.warp-grid` { #approximated.warp-grid }
+
+A raster warped onto its control points was made on a coarser grid than its pixels, because the warped picture would hold more samples than this computer's limit for one raster.
+
+**Where you see it:** `raster.georeference` with a `transform` and no `cellSize` (the Georeference section's Apply and Generate Result), and opening a project whose fitted scan was saved with no `cellSize`, when the warped picture would pass the limit for one raster. The limit follows the computer's free memory, counting what a warp still under way holds. The notice gives the grid and how much wider its cells are.
+
+**What to do:** Crop the file to the part you need, add it, and place the control points on it again; a computer with more free memory keeps more of its resolution.
+
 ### `approximated.kriging-fallback` { #approximated.kriging-fallback }
 
 Ordinary Kriging could not solve the kriging equations of some cells or cross-validated points, so each of them took the inverse distance weighting of its nearest points instead, with the variogram's sill as its variance: a stand-in, not a kriging estimate or a measure of its uncertainty.

@@ -3128,8 +3128,11 @@ commands described here aren't on the tab or part of the extension, and run whet
   becomes grey with alpha; alpha is 0–255 in every pixel type). An image warped into a geographic
   `crs` gets square cells in degrees, and one that would span more than 180° of longitude is
   refused: give a projected `crs`. The cell is about the source pixel's size on the ground unless
-  `cellSize` (output units) says otherwise. The result replaces the layer's raster, or becomes a new
-  layer with `name`; `path` also writes it as a cloud-optimised GeoTIFF, which then is the layer's
+  `cellSize` (output units) says otherwise. Without `cellSize`, a warped picture past this computer's
+  limit for one raster is made with wider cells, and says so (`approximated.warp-grid`); with one, it
+  is refused. The limit follows the free memory, counting a warp still under way, so a second warp may
+  come out coarser than it would alone, or be refused. The result replaces the layer's raster, or
+  becomes a new layer with `name`; `path` also writes it as a cloud-optimised GeoTIFF, which then is the layer's
   file. A raster opened from an overview is warped at that reduced resolution, and the result says
   so. Class names are kept with `nearest`; under `bilinear` or `cubic` they are removed with a
   notice naming the affected bands, because the values can be mixed. Palette images use `nearest`.

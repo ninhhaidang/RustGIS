@@ -17,6 +17,8 @@
 
 use std::collections::HashMap;
 
+use rustgis_data::loss::{LossCode, Note};
+use rustgis_data::memory::Holding;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, SampleGrid, Transformer, max_samples};
 use rustgis_geom::Coord;
 
@@ -296,8 +298,20 @@ impl Sampler<'_> {
 /// `r` (in the full image's pixels, when `r` is an overview of it) and whose map coordinates are
 /// in `o.points_crs`. The grid covers the warped image's footprint. A colour or grey byte raster
 /// with neither alpha nor no-data gets an alpha band (0–255), so the cells outside the image are
-/// see-through. Geographic output cells are square in degrees.
+/// see-through. Geographic output cells are square in degrees. Without `o.cell`, a grid past the
+/// limit for one raster is made with wider cells, and the output's `lost` says so.
 pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
+    warp_holding(r, fit, o).map(|(out, _)| out)
+}
+
+/// [`warp`], with the output counted in [`rustgis_data::memory::held`] from before it is made until
+/// the caller drops the [`Holding`], so a job that plans meanwhile plans around it (#6156).
+pub fn warp_holding(r: &Raster, fit: &Fit, o: &Options) -> Result<(Raster, Holding), String> {
+    warp_within(r, fit, o, max_samples())
+}
+
+/// [`warp_holding`] within `max` samples.
+fn warp_within(r: &Raster, fit: &Fit, o: &Options, max: usize) -> Result<(Raster, Holding), String> {
     let re = Reproject::new(o.points_crs, o.crs)?;
     // A fit addresses file pixels. Keep its footprint and interpolation in
     // that grid, mapping each neighbour to the oriented bands only at lookup.
@@ -325,9 +339,9 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
     let cells = |cell: f64| -> (f64, f64) { cells_for(bounds, cell) };
     // The samples held, and the buffers a row needs (they add up on a long thin grid).
     let load = |(ow, oh): (f64, f64)| ow * (oh * out_bands as f64 + COLUMN_COST);
-    let max = max_samples();
     let too_many = |n: (f64, f64)| load(n) > max as f64;
-    let cell = match o.cell {
+    // With the image pixel's own cell, where the limit made a wider one.
+    let (cell, widened_from) = match o.cell {
         Some(c) if !(c.is_finite() && c > 0.0) => return Err("cellSize must be a positive number".into()),
         Some(c) => {
             if too_many(cells(c)) {
@@ -335,10 +349,11 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
                     "The output grid exceeds this operation's memory limit. Use a larger cell size.\n\nRequested cell size: {c}\nMemory limit: {max} samples"
                 )));
             }
-            c
+            (c, None)
         }
         None => {
-            let mut cell = pixel_size(w, h, &place).ok_or("the source pixel's size can't be worked out: give a cellSize")?;
+            let natural = pixel_size(w, h, &place).ok_or("the source pixel's size can't be worked out: give a cellSize")?;
+            let mut cell = natural;
             // Each step at least 1% coarser, so a grid rounded up past the limit still shrinks.
             for _ in 0..64 {
                 let n = cells(cell);
@@ -352,7 +367,7 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
                     "The warped image exceeds this operation's memory limit. Set cellSize to a larger value, or clip the source first.",
                 ));
             }
-            cell
+            (cell, (cell > natural).then_some(natural))
         }
     };
     let (ow, oh) = cells(cell);
@@ -364,7 +379,20 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
         let (c, row) = ((c - ox) / sx, (row - oy) / sy);
         (c.is_finite() && row.is_finite()).then_some((c, row))
     };
-    sampled(None, r, &g, canvas, o.resampling, &source, o.name.clone())
+    let held = Holding::of((g.width as u64).saturating_mul(g.height as u64).saturating_mul(out_bands as u64).saturating_mul(4));
+    let mut out = sampled(None, r, &g, canvas, o.resampling, &source, o.name.clone())?;
+    if let Some(natural) = widened_from {
+        out.lost.push(Note::loss(
+            LossCode::ApproximatedWarpGrid,
+            format!(
+                "warped as {} × {} cells, each {:.0}% wider than the image's pixels on the ground, to stay within this computer's limit for one raster",
+                g.width,
+                g.height,
+                (cell / natural - 1.0) * 100.0
+            ),
+        ));
+    }
+    Ok((out, held))
 }
 
 /// Output grid dimensions `(width, height)` for `bounds` (`[min x, min y, max x, max y]`) at `cell`.
@@ -1637,6 +1665,30 @@ mod tests {
             }
         }
         v
+    }
+
+    /// A grid made wider than the image's pixels to fit the limit says so (#6156); one within it, or
+    /// with a cell asked for, doesn't. The output is counted as held either way.
+    #[test]
+    fn a_warp_made_coarser_for_memory_says_so() {
+        let r = scan(40, 30, vec![vec![1.0; 1200]], ColorHint::Gray, "Float32");
+        let map = |c: f64, rw: f64| (500_000.0 + 10.0 * c, 4_000_000.0 - 10.0 * rw);
+        let fit = georef::fit(Kind::Affine, &gcps(40.0, 30.0, map)).unwrap();
+        let said = |out: &Raster| -> Vec<String> {
+            out.lost.iter().filter(|n| n.loss == Some(LossCode::ApproximatedWarpGrid)).map(|n| n.text.clone()).collect()
+        };
+        let (out, held) = warp_within(&r, &fit, &opts(None, Resampling::Nearest), 600).unwrap();
+        assert!(out.width < 40, "{}", out.width);
+        let notes = said(&out);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        let grid = format!("warped as {} × {} cells, each ", out.width, out.height);
+        assert!(notes[0].starts_with(&grid) && notes[0].contains("% wider than the image's pixels"), "{notes:?}");
+        assert_eq!(held.bytes(), u64::from(out.width) * u64::from(out.height) * 4);
+        for (cell, max) in [(None, 1_000_000), (Some(20.0), 600)] {
+            let (out, held) = warp_within(&r, &fit, &opts(cell, Resampling::Nearest), max).unwrap();
+            assert!(said(&out).is_empty(), "{cell:?} {max}");
+            assert_eq!(held.bytes(), u64::from(out.width) * u64::from(out.height) * 4);
+        }
     }
 
     #[test]
