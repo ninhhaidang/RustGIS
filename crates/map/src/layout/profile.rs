@@ -65,6 +65,21 @@ pub struct ProfileFills {
     pub labels: bool,
 }
 
+/// A stretch of a profile drawn highlighted (#5194), between two ground distances from its
+/// section's A end.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileHighlight {
+    /// Kilometres from A, `from` before `to`.
+    pub from: f64,
+    pub to: f64,
+    /// The colour of the area under the curve there, and of the curve.
+    #[serde(default = "highlight_colour")]
+    pub color: Rgba,
+    /// Written over the stretch; left out when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+}
+
 /// A profile element: the values of a raster's band along a section line of its map frame, drawn
 /// beside the frame (or, for a section over the ground (#5194), anywhere on the page) as a line,
 /// filled under it or not, with a value axis, a distance axis and the section's names at its ends.
@@ -102,6 +117,9 @@ pub struct Profile {
     /// Polygons colouring the area under the curve where the section crosses them, over `fill`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fills: Option<ProfileFills>,
+    /// A stretch drawn in a colour of its own, over the fill and the curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<ProfileHighlight>,
     /// The value axis' ends; none, the samples' own, out to round numbers. Two profiles given the
     /// same share a scale. A pair whose ends cross is dropped when read, counted as a repair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,12 +156,19 @@ pub const PROFILE_LINE_WIDTH: f64 = 1.0;
 pub const PROFILE_LINE_WIDTHS: (f64, f64) = (0.1, 10.0);
 pub const PROFILE_EXAGGERATIONS: (f64, f64) = (0.01, 10_000.0);
 pub const PROFILE_FILL: Rgba = Rgba::rgb(0xD8, 0xC8, 0xA8);
+/// A highlighted stretch's colour unless given one, and the farthest from A it may run (km).
+pub const HIGHLIGHT_COLOUR: Rgba = Rgba([0xD9, 0x48, 0x1C, 0x8C]);
+pub const MAX_HIGHLIGHT_KM: f64 = 100_000.0;
 /// The longest title and unit (characters), and the highest band a profile names.
 pub const MAX_PROFILE_TEXT: usize = 100;
 pub const MAX_PROFILE_BAND: u32 = 65_535;
 /// The most samples a profile reads along its section, as the `profile.*` commands and a raster
 /// profile in `rustgis-analysis`.
 pub use rustgis_data::raster::MAX_PROFILE_SAMPLES;
+
+fn highlight_colour() -> Rgba {
+    HIGHLIGHT_COLOUR
+}
 
 fn first_band() -> u32 {
     1
@@ -190,6 +215,7 @@ impl Profile {
             line_width: PROFILE_LINE_WIDTH,
             fill: Some(PROFILE_FILL),
             fills: None,
+            highlight: None,
             min: None,
             max: None,
             exaggeration: None,
@@ -245,6 +271,15 @@ impl Profile {
             (self.min, self.max) = self.given_range();
         }
         let mut cut = false;
+        if let Some(h) = &mut self.highlight {
+            let km = |v: f64| finite_or(v, 0.0).clamp(0.0, MAX_HIGHLIGHT_KM);
+            (h.from, h.to) = (km(h.from), km(h.to));
+            let one = h.label.replace("\r\n", " ").replace(['\n', '\r'], " ");
+            cut |= one.trim().chars().nth(MAX_PROFILE_TEXT).is_some();
+            h.label = one.trim().chars().take(MAX_PROFILE_TEXT).collect::<String>().trim_end().to_string();
+        }
+        // Ends that cross or meet hold no stretch: dropped, counted as a repair.
+        self.highlight = self.highlight.take().filter(|h| h.from < h.to);
         for (text, most) in [(&mut self.title, MAX_PROFILE_TEXT), (&mut self.unit, MAX_PROFILE_TEXT), (&mut self.section, MAX_SECTION_NAME)]
         {
             // One line: a break in a hand-edited file is a space.

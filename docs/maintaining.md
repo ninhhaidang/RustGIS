@@ -732,6 +732,10 @@ Projects with a section that has `ticks`, or a profile at its frame's scale (`sc
 `frame_scale`), require `layout-section-scale` (#5194), and so do the saved commands and layout
 files that give them.
 
+A profile with a `highlight` (#5194) requires `layout-profile-highlight`, and so do the saved
+commands and layout files that give one. A saved command that gives a path section its `points`
+requires `layout-section-points`; the section it saves is a path as any other.
+
 A profile with `fills` (#5194) requires `layout-profile-fills`, and so do the saved commands and
 layout files that give it one.
 

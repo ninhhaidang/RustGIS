@@ -678,6 +678,87 @@ fn dem(s: &Session, p: &Value) -> Result<std::sync::Arc<rustgis_data::raster::Ra
     })
 }
 
+/// Whether two longitude/latitude places are one, ±180° being the same meridian.
+pub(crate) fn same_place(a: &Coord, b: &Coord) -> bool {
+    rustgis_geom::fold_lon(b.x - a.x).abs() <= 1e-9 && (b.y - a.y).abs() <= 1e-9
+}
+
+/// The vertices of line `geometry` of layer `name`, in longitude/latitude by `to`, as the run a
+/// path section holds (#5194). `Err` says, of `what`, why it can't hold them.
+pub(crate) fn section_run(
+    to: &rustgis_data::raster::Reprojection,
+    geometry: &rustgis_data::Geometry,
+    name: &str,
+    what: &str,
+) -> Result<Vec<Coord>, String> {
+    let most = rustgis_map::layout::MAX_SECTION_VERTICES;
+    let not_a_line = || format!("{what} isn't a line");
+    // (Counted before the vertices are converted and copied.)
+    let Geometry::Line(parts) = geometry else { return Err(not_a_line()) };
+    let vertices: usize = parts.iter().map(Vec::len).sum();
+    if vertices > most {
+        return Err(too_many_vertices(what, vertices));
+    }
+    let lonlat =
+        rustgis_data::Dataset::converted_to_lonlat(to, geometry).ok_or_else(|| format!("{what} can't be given in longitude/latitude"))?;
+    let Geometry::Line(parts) = &*lonlat else { return Err(not_a_line()) };
+    // (Before parts are joined, which leaves out a vertex given twice.)
+    if parts.iter().flatten().any(|c| !c.is_finite() || c.x.abs() > 540.0 || c.y.abs() > 90.0) {
+        return Err(format!("{what}'s vertices aren't all longitude/latitude: check the coordinate system of {name}"));
+    }
+    joined_parts(parts).ok_or_else(|| format!("{what}'s parts don't join end to end in order, so it isn't one line: split it first"))
+}
+
+fn too_many_vertices(what: &str, n: usize) -> String {
+    let most = rustgis_map::layout::MAX_SECTION_VERTICES;
+    format!("{what} has {n} vertices, more than the {most} a path section holds: simplify it first (tool simplify)")
+}
+
+/// A line's parts as one run of vertices, each part starting where the last ended (±180° being one
+/// meridian); `None` when one doesn't.
+fn joined_parts(parts: &[Vec<Coord>]) -> Option<Vec<Coord>> {
+    let mut path: Vec<Coord> = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        let skip = match (path.last(), part.first()) {
+            (Some(a), Some(b)) if !same_place(a, b) => return None,
+            (Some(_), Some(_)) => 1,
+            _ => 0,
+        };
+        path.extend(part.iter().skip(skip).copied());
+    }
+    Some(path)
+}
+
+/// The vertices, in longitude/latitude, of the line profile `command` reads with `p` (#5194), for a
+/// path section to take: the points given, the line made of them, or the feature `row` of the line
+/// layer `lines`. `Err` says why a path section can't hold it.
+pub fn profiled_path(s: &Session, command: &str, p: &Value) -> Result<Vec<Coord>, String> {
+    let most = rustgis_map::layout::MAX_SECTION_VERTICES;
+    let path = match command {
+        "profile.create" => points(p)?,
+        "profile.autoComplete" => auto_complete_path(s, p)?.to_vec(),
+        "profile.crossSection" => cross_section_path(p)?.to_vec(),
+        "profile.alongLine" | "profile.alongSelected" => {
+            let name = profile_lines(p)?;
+            let l = s
+                .map()
+                .layer_by_name(name)
+                .filter(|l| l.geometry_type() == GeometryType::Polyline)
+                .ok_or_else(|| format!("no line layer '{name}'"))?;
+            let row = p.get("row").and_then(Value::as_u64).and_then(|r| usize::try_from(r).ok()).ok_or("no line was noted")?;
+            let feature = l.dataset.features.row(row);
+            let geometry = feature.as_ref().and_then(|f| f.geometry()).ok_or("the line profiled is gone")?;
+            let to = l.dataset.lonlat_conversion().map_err(|e| format!("{name}: {e}"))?;
+            section_run(&to, &geometry, name, "that line")?
+        }
+        _ => return Err(format!("{command} has no line to put on a layout")),
+    };
+    if path.len() > most {
+        return Err(too_many_vertices("that line", path.len()));
+    }
+    Ok(path)
+}
+
 /// `profile.autoComplete`'s line: from its first point through its second on to the raster's edge.
 fn auto_complete_path(s: &Session, p: &Value) -> Result<[Coord; 2], String> {
     let pts = points(p)?;

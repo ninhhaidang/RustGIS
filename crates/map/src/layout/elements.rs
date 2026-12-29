@@ -1170,7 +1170,7 @@ impl ElementKind {
             ) && matches!(key, "haloColor" | "haloWidth"))
             || (matches!(self, ElementKind::Text { .. }) && matches!(key, "outline" | "fill"))
             || (matches!(self, ElementKind::Table { .. }) && key == "sort")
-            || (matches!(self, ElementKind::Profile(_)) && key == "fills")
+            || (matches!(self, ElementKind::Profile(_)) && matches!(key, "fills" | "highlight"))
             || (matches!(self, ElementKind::MapFrame { .. }) && key == "theme")
             || (self.line_curves() && key == "points")
             || (matches!(self, ElementKind::NorthArrow { .. }) && key == "svg")

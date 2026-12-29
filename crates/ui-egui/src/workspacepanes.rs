@@ -49,6 +49,8 @@ pub struct WorkspaceState {
     pub profile_layer: String,
     pub profile_lines: String,
     pub profile: Option<Value>,
+    /// What [`Self::profile`] was asked of, which Add to Layout reads its line from (#5194).
+    pub(crate) profile_source: Option<crate::profilelayout::ProfileSource>,
     /// The Profile pane's latest profile asked for: only its answer may be shown there (#4740).
     pub profile_request: u64,
     /// The place of the profile sample the pointer is over on the Profile pane's chart, which the
@@ -106,6 +108,7 @@ fn run_profile(app: &mut RustGisApp, command: &'static str, p: Value) {
         return;
     }
     app.ws.profile_request = app.ws.profile_request.wrapping_add(1);
+    app.ws.profile_source = Some(crate::profilelayout::ProfileSource::of(app, command, &p));
     app.ws.profile = run(app, command, p).and_then(first_profile);
 }
 
@@ -114,6 +117,7 @@ fn run_profile(app: &mut RustGisApp, command: &'static str, p: Value) {
 pub(crate) fn start_profile_read(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Value, String> {
     app.ws.profile_request = app.ws.profile_request.wrapping_add(1);
     (app.ws.profile, app.ws.message) = (None, None);
+    app.ws.profile_source = Some(crate::profilelayout::ProfileSource::of(app, command, &p));
     crate::readjob::run_profile(app, command, p, app.ws.profile_request)
 }
 
@@ -688,6 +692,7 @@ fn profile_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ))
         .small(),
     );
+    crate::profilelayout::button(app, ui);
 }
 
 /// A summary over time running on a thread of its own: Cancel, the slices read, and the result.

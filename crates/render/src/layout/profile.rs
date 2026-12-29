@@ -287,6 +287,8 @@ pub struct ProfileNote {
     pub unscaled: Option<String>,
     /// Drawn, its section's ticks left off the curve, past [`MAX_SECTION_TICKS`].
     pub unticked: usize,
+    /// Drawn, what of its highlighted stretch or that stretch's label isn't drawn.
+    pub highlight: Option<String>,
 }
 
 /// What `layout`'s visible profiles say as the page is now: those not drawn, and why, those read
@@ -332,12 +334,13 @@ pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(Prof
         unprojected: 0,
         unscaled: None,
         unticked: 0,
+        highlight: None,
     };
     match read {
         Err(why) => Some(ProfileNote { why: Some(why.clone()), ..none }),
         Ok((s, section)) => {
             // Drawn as the placeholder when its box can't hold its axes and names.
-            let (mut over, mut unlabelled) = (0, (0, 0));
+            let (mut over, mut unlabelled, mut highlight) = (0, (0, 0), None);
             if let ElementKind::Profile(p) = &e.kind {
                 // A section over the ground runs along the box's width.
                 let horizontal = s.free || p.side.is_horizontal();
@@ -352,6 +355,7 @@ pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(Prof
                 if plot < 2.0 {
                     return Some(ProfileNote { why: Some("its box is too thin to hold its axes and names".into()), ..none });
                 }
+                highlight = highlight_gap(p, &fitted, (length, plot), horizontal);
                 if p.fills.as_ref().is_some_and(|f| f.labels) {
                     let side = if s.free { ProfileSide::Bottom } else { p.side };
                     let p = Profile { side, ..p.clone() };
@@ -383,6 +387,7 @@ pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(Prof
                 && unprojected == 0
                 && s.unscaled.is_none()
                 && unticked == 0
+                && highlight.is_none()
             {
                 return None;
             }
@@ -400,10 +405,55 @@ pub(super) fn profile_note(e: &rustgis_map::layout::Element, read: &Result<(Prof
                 unprojected,
                 unscaled: s.unscaled.clone(),
                 unticked,
+                highlight,
                 ..none
             })
         }
     }
+}
+
+/// Whether a highlight's `label`, written level at `k` pixels a point, has room in a profile
+/// `length` pixels long and `plot` high: its width along it and its height across it, or the
+/// other way round in one that lies beside its frame.
+fn highlight_label_fits(label: &str, k: f32, (length, plot): (f32, f32), horizontal: bool) -> bool {
+    let (wide, tall) = (text::measure(label, PROFILE_LABEL_PT * k, true), PROFILE_LABEL_PT * 1.33 * k * 1.2);
+    let (along, across) = if horizontal { (wide, tall) } else { (tall, wide) };
+    along <= length && across <= plot
+}
+
+/// What of profile `p`'s highlighted stretch, or of its label, the `samples` (laid along its box,
+/// `size` its length and the depth of its curve in points) don't let it draw.
+fn highlight_gap(p: &Profile, samples: &ProfileSamples, size: (f32, f32), horizontal: bool) -> Option<String> {
+    let h = p.highlight.as_ref()?;
+    let total = samples.metres.last().copied().unwrap_or(0.0);
+    let (from, to) = (h.from * 1000.0, h.to * 1000.0);
+    let km = total / 1000.0;
+    if from >= total {
+        return Some(format!("{} to {} km is past its section's {km:.3} km: not drawn", h.from, h.to));
+    }
+    let mut why = Vec::new();
+    if to > total * (1.0 + 1e-9) {
+        why.push(format!("it ends at {} km, past its section's {km:.3} km: drawn to the section's end", h.to));
+    }
+    let blank = samples.metres.iter().zip(&samples.values).filter(|(m, v)| (from..=to).contains(*m) && v.is_none()).count();
+    // A stretch between two samples can lie in a gap without holding either.
+    let in_gap = || {
+        samples
+            .metres
+            .windows(2)
+            .zip(samples.values.windows(2))
+            .any(|(m, v)| matches!((m, v), ([a, b], [x, y]) if (x.is_none() || y.is_none()) && *a < to && *b > from))
+    };
+    if blank > 0 {
+        why.push(format!("{blank} of its samples have no data"));
+    } else if in_gap() {
+        why.push("part of it lies in a gap in the data".to_string());
+    }
+    // (As `text_at` measures `PROFILE_LABEL_PT * 1.33` pixels a point.)
+    if !h.label.is_empty() && !highlight_label_fits(&h.label, 1.0, size, horizontal) {
+        why.push("its label doesn't fit the profile: left out".to_string());
+    }
+    (!why.is_empty()).then(|| why.join("; "))
 }
 
 /// What an export of `pages` pages says of its profiles ([`profiles_not_drawn`]): one notice of
@@ -440,6 +490,7 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
     let mut unprojected: BTreeMap<(&str, u32, &str), (usize, usize)> = BTreeMap::new();
     let mut unscaled: BTreeMap<(&str, u32, &str), Vec<String>> = BTreeMap::new();
     let mut unticked: BTreeMap<(&str, u32, &str), (usize, usize)> = BTreeMap::new();
+    let mut highlights: BTreeMap<(&str, u32, &str), Vec<String>> = BTreeMap::new();
     for (n, count) in notes {
         let key = (n.layout.as_str(), n.element, n.name.as_str());
         match &n.why {
@@ -488,6 +539,9 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
                 if n.unticked > 0 {
                     let (most, on) = unticked.entry(key).or_default();
                     (*most, *on) = ((*most).max(n.unticked), *on + count);
+                }
+                if let Some(why) = &n.highlight {
+                    highlights.entry(key).or_default().push(format!("{}: {why}", on(*count)));
                 }
                 if n.unprojected > 0 {
                     let (most, on) = unprojected.entry(key).or_default();
@@ -585,6 +639,11 @@ pub fn profiles_notice(notes: &BTreeMap<ProfileNote, usize>, pages: usize) -> Ve
             "{count} profile(s) with section ticks past the first {MAX_SECTION_TICKS} left off their curve: {}",
             list(items)
         )));
+    }
+    if !highlights.is_empty() {
+        let count = highlights.len();
+        let items = highlights.into_iter().map(|(key, why)| format!("{}{}", named(key), why.join(","))).collect();
+        out.push(dropped(format!("{count} profile(s) with their highlighted stretch not wholly drawn: {}", list(items))));
     }
     if !unprojected.is_empty() {
         let count = unprojected.len();
@@ -900,6 +959,12 @@ pub(super) fn draw_profile(
     // The curve, a run between gaps in the data at a time, filled down to the base or not: by
     // its polygons' colours where it has them, `fill` elsewhere.
     let parts = curve.parts(samples, k, Some(start));
+    // The highlighted stretch's ends in pixels along, held to the section's length.
+    let marked = p.highlight.as_ref().and_then(|h| {
+        let total = samples.metres.last().copied()?;
+        let u = |km: f64| along_at(samples, (km * 1000.0).min(total)).map(|a| a as f32 * k);
+        (h.from * 1000.0 < total).then(|| Some((u(h.from)?, u(h.to)?)))?
+    });
     for run in &curve.runs {
         let mut area = |u0: f32, u1: f32, colour: Rgba| {
             let top = clipped(run, u0, u1);
@@ -926,11 +991,19 @@ pub(super) fn draw_profile(
         if let Some(fill) = p.fill {
             area(from, f32::INFINITY, fill);
         }
+        if let (Some(h), Some((u0, u1))) = (&p.highlight, marked) {
+            area(u0, u1, h.color);
+        }
         // A sample alone between gaps has no line to draw: a dot, as wide as the line.
         if let [(u, v)] = run.as_slice() {
             let (x, y) = page(*u, *v);
-            if let Some(dot) = PathBuilder::from_circle(x, y, (p.line_width as f32 * k / 2.0).max(0.5)) {
-                pm.fill_path(&dot, &paint(p.line_color, 1.0), FillRule::Winding, Transform::identity(), None);
+            // In the highlighted stretch it takes that stretch's colour and width.
+            let (colour, wide) = match (&p.highlight, marked) {
+                (Some(h), Some((u0, u1))) if (u0..=u1).contains(u) => (h.color, p.line_width as f32 + 1.0),
+                _ => (p.line_color, p.line_width as f32),
+            };
+            if let Some(dot) = PathBuilder::from_circle(x, y, (wide * k / 2.0).max(0.5)) {
+                pm.fill_path(&dot, &paint(colour, 1.0), FillRule::Winding, Transform::identity(), None);
             }
         }
         if run.len() > 1
@@ -943,6 +1016,18 @@ pub(super) fn draw_profile(
                 ..Stroke::default()
             };
             pm.stroke_path(&path, &paint(p.line_color, 1.0), &stroke, Transform::identity(), None);
+        }
+        // The curve again over the highlighted stretch, in its colour and a point wider.
+        if let (Some(h), Some((u0, u1))) = (&p.highlight, marked)
+            && let Some(path) = line(&clipped(run, u0, u1))
+        {
+            let stroke = Stroke {
+                width: (p.line_width as f32 + 1.0) * k,
+                line_join: tiny_skia::LineJoin::Round,
+                line_cap: tiny_skia::LineCap::Round,
+                ..Stroke::default()
+            };
+            pm.stroke_path(&path, &paint(h.color, 1.0), &stroke, Transform::identity(), None);
         }
     }
     // The section's ticks on the curve too (#5194), where the frame marks them, in the same colour.
@@ -957,6 +1042,21 @@ pub(super) fn draw_profile(
             let (x, y) = page(u, v);
             text::text_at(pm, &label, x, y, label_px, on, false, text::Align::Center, false);
         }
+    }
+    // The highlighted stretch's label over it, above the curve where there is room, held inside
+    // the profile; one with no room is left out, which the profile's notice says.
+    if let (Some(h), Some((u0, u1))) = (&p.highlight, marked)
+        && !h.label.is_empty()
+        && highlight_label_fits(&h.label, k, (length, plot), horizontal)
+    {
+        let (wide, tall) = (width(&h.label, label_px, true) / 2.0 + k, label_px * 0.6);
+        // Half its box along the curve, and across it.
+        let (along, across) = if horizontal { (wide, tall) } else { (tall, wide) };
+        let high = curve.runs.iter().flat_map(|run| clipped(run, u0, u1)).map(|p| p.1).fold(0.0, f32::max);
+        let v = (high + across + 2.0 * k).min(plot - across).max(across);
+        let u = ((u0 + u1) / 2.0).clamp(along.min(length / 2.0), (length - along).max(length / 2.0));
+        let (x, y) = page(u, v);
+        text::text_at(pm, &h.label, x, y, label_px, ink, true, text::Align::Center, true);
     }
     // The base and the distance axis: a tick and a number at each round distance, the unit after
     // the last, each number clear of the one before and inside the element.

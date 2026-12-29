@@ -2,8 +2,8 @@
 //! `layout.update` read for one, and what they say of it.
 
 use rustgis_map::layout::{
-    MAX_PROFILE_BAND, MAX_PROFILE_TEXT, MIN_ELEMENT_MM, PROFILE_EXAGGERATIONS, PROFILE_GAP, PROFILE_GAPS, PROFILE_LINE_WIDTHS,
-    PROFILE_THICKNESS, PROFILE_THICKNESSES, Profile, ProfileFills, ProfileSide,
+    HIGHLIGHT_COLOUR, MAX_HIGHLIGHT_KM, MAX_PROFILE_BAND, MAX_PROFILE_TEXT, MIN_ELEMENT_MM, PROFILE_EXAGGERATIONS, PROFILE_GAP,
+    PROFILE_GAPS, PROFILE_LINE_WIDTHS, PROFILE_THICKNESS, PROFILE_THICKNESSES, Profile, ProfileFills, ProfileHighlight, ProfileSide,
 };
 
 use super::*;
@@ -22,6 +22,7 @@ const PROFILE_KEYS: &[&str] = &[
     "lineWidth",
     "fill",
     "fills",
+    "highlight",
     "min",
     "max",
     "units",
@@ -132,6 +133,36 @@ fn fills_param(map: &Map, v: &Value, base: Option<ProfileFills>) -> Result<Profi
         Some(_) => return Err(SHAPE.into()),
     }
     Ok(fills)
+}
+
+/// A profile's `highlight` as given in `v` over `base`'s, saying in `held` what was held.
+fn highlight_param(v: &Value, base: Option<ProfileHighlight>, held: &mut Vec<String>) -> Result<ProfileHighlight, String> {
+    const SHAPE: &str = "highlight is {\"from\": km from A, \"to\": km from A, \"color\"?: a colour, \"label\"?: text}, or null";
+    let given = v.as_object().ok_or(SHAPE)?;
+    if let Some(k) = given.keys().find(|k| !["from", "to", "color", "label"].contains(&k.as_str())) {
+        return Err(format!("highlight takes no \"{k}\": {SHAPE}"));
+    }
+    let mut km = |k: &str, kept: Option<f64>| -> Result<f64, String> {
+        let Some(n) = given_num(v, k, "a number of km from A")? else { return kept.ok_or_else(|| SHAPE.to_string()) };
+        let in_range = n.clamp(0.0, MAX_HIGHLIGHT_KM);
+        if in_range != n {
+            held.push(format!("highlight {k} {n} held to {in_range} (0 to {MAX_HIGHLIGHT_KM} km)"));
+        }
+        Ok(in_range)
+    };
+    let (from, to) = (km("from", base.as_ref().map(|h| h.from))?, km("to", base.as_ref().map(|h| h.to))?);
+    if from >= to {
+        return Err(format!("highlight from ({from} km) isn't before to ({to} km)"));
+    }
+    let (colour, mut label) = base.map_or((HIGHLIGHT_COLOUR, String::new()), |h| (h.color, h.label));
+    if let Some(t) = given_name(v, "label", "text")? {
+        let t = crate::cmd::within("label", "a highlight's label", t, MAX_PROFILE_TEXT)?;
+        if t.contains(['\n', '\r']) {
+            return Err("label is one line".into());
+        }
+        label = t.trim().to_string();
+    }
+    Ok(ProfileHighlight { from, to, color: color(v, "color", colour)?, label })
 }
 
 /// A number given as `k`, or null for none, when `p` has it: `Some(None)` for null.
@@ -245,6 +276,11 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
         None => {}
         Some(Value::Null) => base.fills = None,
         Some(v) => base.fills = Some(fills_param(map, v, base.fills.take())?),
+    }
+    match p.get("highlight") {
+        None => {}
+        Some(Value::Null) => base.highlight = None,
+        Some(v) => base.highlight = Some(highlight_param(v, base.highlight.take(), &mut held)?),
     }
     if let Some(v) = number_or_null(p, "min")? {
         base.min = v;
@@ -434,7 +470,10 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         }
     }
     // A change of its box or its base can cut a profile at its exaggeration's top.
-    let reread = ["section", "layer", "band", "side", "fills", "scale"].iter().any(|k| gives(p, k))
+    let reread = ["section", "layer", "band", "side", "fills", "highlight", "scale"].iter().any(|k| gives(p, k))
+        // A highlight's label can lose its room with what the profile's axes and names take.
+        || (new.highlight.as_ref().is_some_and(|h| !h.label.is_empty())
+            && (boxed || ["thickness", "title", "units"].iter().any(|k| gives(p, k))))
         // (Null too, which gives a `max` kept beside it back its reading.)
         || p.get("exaggeration").is_some()
         || (new.exaggeration.is_some() && (boxed || gives(p, "thickness") || p.get("min").is_some()))

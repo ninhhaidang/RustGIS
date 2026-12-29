@@ -1055,3 +1055,120 @@ fn section_scale_capability_follows_saved_layouts_and_commands() {
         assert_eq!(needs, required, "{command} {params}");
     }
 }
+
+#[test]
+fn a_path_section_takes_its_vertices_as_points() {
+    let (mut s, frame) = with_ground();
+    let points = json!([[8.0, 49.0], [10.0, 50.5], [12.0, 49.5]]);
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "path", "points": points})).unwrap();
+    let c = Coord::new;
+    assert_eq!(sections(&s, frame)[0].line, SectionLine::Path(vec![c(8.0, 49.0), c(10.0, 50.5), c(12.0, 49.5)]));
+    s.run("layout.update", &json!({"element": frame, "section": {"name": "A", "points": [[8, 49], [9, 49]]}})).unwrap();
+    assert_eq!(sections(&s, frame)[0].line, SectionLine::Path(vec![c(8.0, 49.0), c(9.0, 49.0)]));
+    let many: Vec<[f64; 2]> = (0..10_001).map(|i| [f64::from(i) * 1e-4, 0.0]).collect();
+    for (given, want) in [
+        (json!({"points": [[0, 0], [1, 1]], "layer": "Ridges"}), "not both"),
+        (json!({"points": [[0, 0], [0, 0]]}), "no length"),
+        (json!({"points": [[0, 0]]}), "two or more"),
+        (json!({"points": [[0, 0], [1, 91]]}), "points is"),
+        (json!({"points": many}), "more than the 10000"),
+        (json!({"direction": "horizontal", "points": [[0, 0], [1, 1]]}), "direction path"),
+    ] {
+        let mut p = given.clone();
+        p["kind"] = json!("section");
+        if p["direction"].is_null() {
+            p["direction"] = json!("path");
+        }
+        let err = s.run("layout.addElement", &p).unwrap_err();
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    assert_eq!(sections(&s, frame).len(), 1);
+}
+
+#[test]
+fn a_profiles_highlighted_stretch_is_kept_held_and_refused() {
+    let (mut s, _) = with_ground();
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "line", "from": [9, 49], "to": [11, 50.2]})).unwrap();
+    let (id, _) = profile_of(&mut s, "A");
+    let stretch = |s: &Session| match s.project.layouts[0].element(id).map(|e| &e.kind) {
+        Some(ElementKind::Profile(p)) => p.highlight.clone(),
+        _ => panic!("a profile"),
+    };
+    s.run("layout.update", &json!({"element": id, "highlight": {"from": 10, "to": 60, "color": "#22884480", "label": "Fault"}})).unwrap();
+    let h = stretch(&s).unwrap();
+    assert_eq!((h.from, h.to, h.color.0, h.label.as_str()), (10.0, 60.0, [0x22, 0x88, 0x44, 0x80], "Fault"));
+    // The keys not given keep theirs.
+    s.run("layout.update", &json!({"element": id, "highlight": {"to": 70}})).unwrap();
+    assert_eq!(stretch(&s).map(|h| (h.from, h.to, h.label)), Some((10.0, 70.0, "Fault".to_string())));
+    for (bad, want) in [
+        (json!({"from": 80}), "isn't before"),
+        (json!({"from": 5, "width": 2}), "takes no"),
+        (json!({"label": "a".repeat(101)}), "label"),
+        (json!(5), "highlight is"),
+    ] {
+        let err = s.run("layout.update", &json!({"element": id, "highlight": bad})).unwrap_err();
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "highlight": {"from": -3, "to": 70}})).unwrap();
+    assert!(said(&s, mark).iter().any(|t| t.contains("highlight from -3 held to 0")), "{:?}", said(&s, mark));
+    // Past the section's end: said.
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "highlight": {"to": 5000}})).unwrap();
+    assert!(said(&s, mark).iter().any(|t| t.contains("highlighted stretch") && t.contains("drawn to the section's end")));
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "highlight": {"from": 4000}})).unwrap();
+    assert!(said(&s, mark).iter().any(|t| t.contains("past its section's")), "{:?}", said(&s, mark));
+    // One beside its frame made too thin for its label, though not for its curve: said by the
+    // change that does it.
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "horizontal"})).unwrap();
+    let section = match s.project.layouts[0].first_frame().and_then(|f| s.project.layouts[0].element(f)).map(|e| &e.kind) {
+        Some(ElementKind::MapFrame { sections, .. }) => sections.last().unwrap().name.clone(),
+        _ => panic!("a map frame"),
+    };
+    let (beside, _) = profile_of(&mut s, &section);
+    s.run("layout.update", &json!({"element": beside, "highlight": {"from": 10, "to": 60, "label": "Fault"}})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": beside, "thickness": 11})).unwrap();
+    assert!(said(&s, mark).iter().any(|t| t.contains("label doesn't fit")), "{:?}", said(&s, mark));
+    // A locked profile keeps it, `null` included.
+    s.run("layout.update", &json!({"element": id, "locked": true})).unwrap();
+    assert!(s.run("layout.update", &json!({"element": id, "highlight": null})).unwrap_err().contains("locked"));
+    assert!(stretch(&s).is_some());
+    s.run("layout.update", &json!({"element": id, "locked": false, "highlight": null})).unwrap();
+    assert_eq!(stretch(&s), None);
+}
+
+#[test]
+fn profile_highlight_capability_follows_saved_layouts_and_a_bad_one_is_repaired() {
+    let text = include_str!("../../../../schema/fixtures/layout_profile_highlight.rgis");
+    let fixture = Project::from_json(text).unwrap();
+    let saved = serde_json::to_value(&fixture).unwrap();
+    assert!(saved["requires"].as_array().unwrap().contains(&json!("layout-profile-highlight")), "{}", saved["requires"]);
+    assert_eq!(Project::from_json(&saved.to_string()).unwrap().layouts, fixture.layouts);
+    // A saved command needs what it gives too.
+    let mut base = json!({"format": 2, "name": "p", "maps": saved["maps"], "active_map": 0});
+    for (params, needed) in [
+        (json!({"kind": "section", "direction": "path", "points": [[0, 0], [1, 1]]}), "layout-section-points"),
+        (json!({"kind": "profile", "highlight": {"from": 1, "to": 2}}), "layout-profile-highlight"),
+    ] {
+        base["tasks"] = json!([{"name": "Task", "steps": [{"title": "S", "command": "layout.addElement", "params": params}]}]);
+        let saved = serde_json::to_value(Project::from_json(&base.to_string()).unwrap()).unwrap();
+        assert!(saved["requires"].as_array().is_some_and(|r| r.contains(&json!(needed))), "{needed}: {}", saved["requires"]);
+    }
+    // Ends that cross hold no stretch: dropped as it is read, and counted.
+    let crossed = text.replace("\"to\": 8,", "\"to\": 1,");
+    let read = Project::from_json(&crossed).unwrap();
+    let kept = serde_json::to_value(&read).unwrap();
+    assert!(!kept["layouts"].to_string().contains("highlight"), "{}", kept["layouts"]);
+    let session = Session::new(read);
+    assert!(session.notices_since(0).iter().any(|n| n.text.contains("repaired")), "{:?}", said(&session, 0));
+    // A kilometre past the most, and a label too long, are held and counted too; a clean one isn't.
+    let long = format!("\"label\": \"{}\"", "a".repeat(101));
+    for (given, edited) in [("\"to\": 8,", "\"to\": 1e9,"), ("\"label\": \"Fault zone\"", long.as_str())] {
+        let session = Session::new(Project::from_json(&text.replace(given, edited)).unwrap());
+        assert!(!said(&session, 0).is_empty(), "{edited}");
+    }
+    let clean = Session::new(fixture);
+    assert!(said(&clean, 0).is_empty(), "{:?}", said(&clean, 0));
+}

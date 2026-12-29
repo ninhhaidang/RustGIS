@@ -142,6 +142,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("profile", include_str!("../../../../schema/fixtures/layout_profile.rgis")),
         ("section-line", include_str!("../../../../schema/fixtures/layout_section_line.rgis")),
         ("profile-fills", include_str!("../../../../schema/fixtures/layout_profile_fills.rgis")),
+        ("profile-highlight", include_str!("../../../../schema/fixtures/layout_profile_highlight.rgis")),
         ("bivariate", include_str!("../../../../schema/fixtures/layout_bivariate.rgis")),
         ("bivariate-shares", include_str!("../../../../schema/fixtures/layout_bivariate_shares.rgis")),
         ("legend-text", include_str!("../../../../schema/fixtures/layout_legend_text.rgis")),

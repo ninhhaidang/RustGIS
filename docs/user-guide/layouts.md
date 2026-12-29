@@ -556,7 +556,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   Commands also add a section over the ground (#5194): `"direction":"line"` with `"from"` and
   `"to"` (`[longitude, latitude]`), or `"direction":"path"` with `"layer"` (a line layer of the
   frame's map) and `"where"` (matching one feature):
-  `layout.addElement={"kind":"section","direction":"path","layer":"Ridges","where":"name = 'A'"}`.
+  `layout.addElement={"kind":"section","direction":"path","layer":"Ridges","where":"name = 'A'"}`;
+  or with `"points"`, the line's own `[longitude, latitude]` vertices.
   It runs straight in longitude/latitude between its places, and a path keeps a copy of the
   feature's vertices (up to 10,000), which editing the layer doesn't change. It is drawn only
   when all of it is inside the frame, and isn't dragged. Its two names are placed whole inside the
@@ -607,6 +608,15 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   draws there count (its definition query, filters and classes switched off), the layer shown or
   not. `"labels": true` writes each part's label where it fits: the value of `"field"`, by default
   the class's label in the legend. `"fills": null` removes them.
+  `"highlight": {"from": 2.5, "to": 4, "label": "Fault zone"}` marks the stretch between two
+  distances in km from the section's A end: its own colour (`"color"`, a translucent orange by
+  default) under the curve and on it, and the label over it. A stretch past the section's end is
+  drawn to the end or not at all, and a label with no room is left out; notices say each.
+  `"highlight": null` removes it. The frame's section line isn't marked.
+  The **Profile** pane's **Add to Layout** button puts the line it has profiled on a layout (the one
+  open, or one picked), on a frame of the map being shown: a path section of the line's vertices and
+  its profile under the frame, or over the frame's lower part where the page has no room under it (kept on the page, so it covers more of a short frame).
+  Both are added in one undo step. With imperial measurement units the profile's distances are in feet, or miles from 1 mile.
   The axes' numbers take the layout's decimal mark and have their thousands apart.
   `layout.update` changes them, the frame aside:
   `layout.update={"element":7,"section":"B","thickness":40,"min":null}`.
