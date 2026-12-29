@@ -210,7 +210,7 @@ SPEC
       cp -a "$p/usr" "$a/"
       cp "$root/packaging/linux/rustgis.desktop" "$a/"
       logo "$a/rustgis.png" 256
-      ln -s usr/bin/rustgis "$a/AppRun"
+      install -m755 "$root/packaging/linux/AppRun" "$a/AppRun"
       # Update information for AppImageUpdate and friends: the newest GitHub release's .zsync,
       # which appimagetool makes with its bundled zsyncmake. zsyncmake writes into the current
       # folder, so run it from dist/.

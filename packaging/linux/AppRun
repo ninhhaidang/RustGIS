@@ -1,0 +1,18 @@
+#!/bin/sh
+# The saved agent command must survive the temporary mount going away.
+set -eu
+case "$0" in
+    */*) dir="${0%/*}" ;;
+    *) dir="." ;;
+esac
+bin="$dir/usr/bin"
+case "${1-}:${2-}" in
+    mcp:--attach | mcp-register:*) exec "$bin/rustgis-cli" "$@" ;;
+esac
+app_real="$(cd -- "$dir" && pwd -P)"
+if [ -n "${APPIMAGE-}" ] && [ -n "${APPDIR-}" ] && [ -d "$APPDIR" ] && [ "$(cd -- "$APPDIR" && pwd -P)" = "$app_real" ]; then
+    export RUSTGIS_APPIMAGE="$APPIMAGE"
+else
+    unset RUSTGIS_APPIMAGE
+fi
+exec "$bin/rustgis" "$@"

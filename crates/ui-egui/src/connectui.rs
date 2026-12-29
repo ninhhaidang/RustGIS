@@ -242,9 +242,31 @@ fn shell_arg(text: &str) -> String {
     format!("'{escaped}'")
 }
 
-/// The installed CLI, or its name for the agent to look up in its environment.
+/// A saved agent must launch the AppImage again, never a file from its temporary mount.
+/// The connection test still uses the running app's sibling.
 fn cli() -> String {
-    installed_cli(std::env::current_exe().ok().as_deref()).map_or_else(|| CLI_NAME.to_string(), |p| p.display().to_string())
+    let exe = std::env::current_exe().ok();
+    #[cfg(target_os = "linux")]
+    {
+        cli_with(std::env::var_os("RUSTGIS_APPIMAGE").as_deref(), exe.as_deref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        installed_cli(exe.as_deref()).map_or_else(|| CLI_NAME.to_string(), |p| p.display().to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cli_with(appimage: Option<&std::ffi::OsStr>, app_exe: Option<&Path>) -> String {
+    if let Some(image) = appimage {
+        return appimage_command(Path::new(image)).to_owned();
+    }
+    installed_cli(app_exe).map_or_else(|| CLI_NAME.to_string(), |p| p.display().to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn appimage_command(image: &Path) -> &str {
+    image.to_str().filter(|_| image.is_absolute()).unwrap_or(CLI_NAME)
 }
 
 /// Checks the app's sibling and the fixed macOS installation paths. Only the copied instructions
@@ -881,7 +903,7 @@ fn cli_note(ui: &mut egui::Ui, found: bool) {
 /// lines. Nothing without a relay to attach to.
 fn setup_prompt(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     let Some(port) = app.relay.as_ref().map(|r| r.port()) else { return };
-    cli_note(ui, installed_cli(std::env::current_exe().ok().as_deref()).is_some());
+    cli_note(ui, cli() != CLI_NAME);
     let size = egui::vec2(0.0, 28.0);
     // The page's main button once the user has let agents in; until then that yes is (the relay
     // can also run by the MCP Relay command alone).
@@ -1769,6 +1791,80 @@ echo '{{"jsonrpc":"2.0","id":1,"result":{{}}}}'
         std::fs::create_dir_all(manual.parent().unwrap()).unwrap();
         std::fs::write(&manual, "").unwrap();
         assert_eq!(macos_cli(Some(&home), &brew), Some(manual));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn appimage_agent_commands_use_the_image_after_unmount() {
+        use std::os::unix::fs::PermissionsExt;
+        let mount = tempfile::tempdir().unwrap();
+        let run = mount.path().join("AppRun");
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/linux/AppRun"), &run).unwrap();
+        let bin = mount.path().join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, script) in [("rustgis", r#"printf '%s' "$RUSTGIS_APPIMAGE""#), ("rustgis-cli", r#"printf '%s' "$*""#)] {
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let launch = |appimage: Option<&str>, appdir: Option<&Path>, inherited_marker: Option<&str>, args: &[&str]| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg(&run).args(args);
+            match appimage {
+                Some(path) => {
+                    cmd.env("APPIMAGE", path);
+                }
+                None => {
+                    cmd.env_remove("APPIMAGE");
+                }
+            }
+            match appdir {
+                Some(path) => {
+                    cmd.env("APPDIR", path);
+                }
+                None => {
+                    cmd.env_remove("APPDIR");
+                }
+            }
+            match inherited_marker {
+                Some(path) => {
+                    cmd.env("RUSTGIS_APPIMAGE", path);
+                }
+                None => {
+                    cmd.env_remove("RUSTGIS_APPIMAGE");
+                }
+            }
+            let result = cmd.output().unwrap();
+            assert!(result.status.success());
+            String::from_utf8(result.stdout).unwrap()
+        };
+        let saved = launch(Some("/opt/My GIS/RustGIS.AppImage"), Some(mount.path()), None, &[]);
+        let image = cli_with(Some(std::ffi::OsStr::new(&saved)), Some(&bin.join("rustgis")));
+        assert_eq!(image, "/opt/My GIS/RustGIS.AppImage");
+        assert_eq!(
+            launch(Some("/opt/My GIS/RustGIS.AppImage"), Some(mount.path()), None, &["mcp", "--attach", "9000"]),
+            "mcp --attach 9000"
+        );
+        assert_eq!(
+            launch(Some("/opt/My GIS/RustGIS.AppImage"), Some(mount.path()), None, &["mcp-register", "--client", "claude"]),
+            "mcp-register --client claude"
+        );
+        // An extracted AppDir run without a matching APPDIR clears any foreign APPIMAGE or stale RUSTGIS_APPIMAGE.
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(launch(None, None, Some("/opt/Old/RustGIS.AppImage"), &[]), "");
+        assert_eq!(launch(Some("/opt/Other.AppImage"), None, Some("/opt/Old/RustGIS.AppImage"), &[]), "");
+        assert_eq!(launch(Some("/opt/Other.AppImage"), Some(other.path()), Some("/opt/Old/RustGIS.AppImage"), &[]), "");
+        assert_eq!(cli_with(None, Some(&bin.join("rustgis"))), bin.join("rustgis-cli").display().to_string());
+        // If RUSTGIS_APPIMAGE is set to an invalid or relative value, never leak a temporary mount sibling.
+        assert_eq!(cli_with(Some(std::ffi::OsStr::new("")), Some(&bin.join("rustgis"))), CLI_NAME);
+        assert_eq!(cli_with(Some(std::ffi::OsStr::new("relative/RustGIS.AppImage")), Some(&bin.join("rustgis"))), CLI_NAME);
+        drop(mount);
+        assert!(!run.exists(), "temporary AppImage mount must be gone before checking saved commands");
+        for line in register_commands(&image, &copied_attach_args(9000)) {
+            assert!(line.ends_with("'/opt/My GIS/RustGIS.AppImage' mcp --attach 9000"), "{line}");
+        }
+        assert_eq!(appimage_command(Path::new("")), CLI_NAME);
+        assert_eq!(appimage_command(Path::new("relative/RustGIS.AppImage")), CLI_NAME);
     }
 
     #[test]
