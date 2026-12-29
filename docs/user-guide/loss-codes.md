@@ -24,6 +24,14 @@ A map service offered legend pictures that RustGIS does not show, so they were l
 
 **What to do:** Use a service with short HTTP or HTTPS addresses for its legend pictures.
 
+### `dropped.tile-source-layers` { #dropped.tile-source-layers }
+
+Source layer names that a vector tile service listed were left out of its tile layer: those past the first 64, and blank ones, ones past 200 bytes or ones with control characters. Where the layer keeps names, the source layers left out are not drawn.
+
+**Where you see it:** adding a vector tile layer of an OGC API service with service.add.
+
+**What to do:** Set the tile layer's styleLayers with map.setTiles, with a style layer for each source layer to draw, those it kept included, as styleLayers replaces its layers.
+
 ### `dropped.ring` { #dropped.ring }
 
 A polygon ring was left out. Rings that could not be read, or that have no area, are skipped, and a format with no holes keeps only the outer edge of each polygon.

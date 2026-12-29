@@ -1910,11 +1910,19 @@ fn add_discovered(
             let template = advertised.template.as_deref().unwrap_or(template.as_str());
             let crossed_origin = capability_crossed || advertised.crossed_origin || crosses_origin(source, template);
             restrict(template);
+            // A service may name more than a tile layer keeps, or names it can't keep.
+            let named: Vec<&String> =
+                layers.iter().filter(|n| rustgis_map::tiles::valid_named_layer(n)).take(rustgis_map::tiles::MAX_NAMED_LAYERS).collect();
             let r = add_tiles(
                 s,
-                &json!({"url": template, "kind": "vector", "name": name, "layers": layers, "overlay": true, "bounds": layer.bbox, "connection":p.get("connection")}),
+                &json!({"url": template, "kind": "vector", "name": name, "layers": named, "overlay": true, "bounds": layer.bbox, "connection":p.get("connection")}),
                 crossed_origin,
             )?;
+            s.notify_counted(
+                Some(rustgis_data::loss::LossCode::DroppedTileSourceLayers),
+                "{n} source layer names of a vector tile service were left out: a tile layer keeps at most 64, each non-blank, of at most 200 bytes and without control characters",
+                u32::try_from(layers.len() - named.len()).unwrap_or(u32::MAX),
+            );
             zoom(s);
             Ok(r)
         }
