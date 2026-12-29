@@ -3892,6 +3892,7 @@ No layer has a field of dates.	날짜 필드가 있는 레이어가 없습니다
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	날짜 필드가 있는 레이어가 없습니다: 날짜 필드가 있는 레이어나 주소에 날짜가 있는 타일 레이어(map.addTiles)를 추가하세요
 No layer has labels on.	라벨이 켜진 레이어가 없습니다.
 No layer of the map has a coordinate system of its own	지도의 어떤 레이어에도 자체 좌표계가 없습니다
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	활성 지도에 이름이 '{name}'인 레이어는 없지만 같은 이름의 독립 테이블이 있습니다. 테이블을 사용하려면 '{table}'을(를) 다시 선택하세요.
 No layer selected	선택된 레이어 없음
 No layers match	일치하는 레이어 없음
 No layers match your search.	검색과 일치하는 레이어가 없습니다.

@@ -3941,6 +3941,7 @@ No layer has a field of dates.	কোনো layer-এ তারিখের fiel
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	কোনো layer-এ তারিখের field নেই: এমন একটি layer যোগ করুন, অথবা তারিখসহ address-যুক্ত tile layer যোগ করুন (map.addTiles)
 No layer has labels on.	কোনো লেয়ারে লেবেল চালু নেই।
 No layer of the map has a coordinate system of its own	মানচিত্রের কোনো লেয়ারের নিজস্ব স্থানাঙ্ক ব্যবস্থা নেই
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	সক্রিয় মানচিত্রে '{name}' নামে কোনো লেয়ার নেই, তবে এই নামে একটি স্বতন্ত্র টেবিল আছে। টেবিলটি ব্যবহার করতে '{table}' আবার নির্বাচন করুন।
 No layer selected	কোনো layer নির্বাচিত নেই
 No layers match	কোনো layer মেলে না
 No layers match your search.	আপনার অনুসন্ধানের সঙ্গে কোনো layer মেলেনি।

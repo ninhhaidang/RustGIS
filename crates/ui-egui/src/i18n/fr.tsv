@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Aucune couche n'a de champ de dates.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	aucune couche n'a de champ de dates : ajoutez-en une qui en a un, ou une couche de tuiles dont l'adresse contient une date (map.addTiles)
 No layer has labels on.	Aucune couche n'a d'étiquettes activées.
 No layer of the map has a coordinate system of its own	Aucune couche de la carte n'a de système de coordonnées propre
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Aucune couche de la carte active ne s'appelle « {name} », mais une table autonome porte ce nom. Sélectionnez à nouveau « {table} » pour utiliser la table.
 No layer selected	Aucune couche sélectionnée
 No layers match	Aucune couche ne correspond
 No layers match your search.	Aucune couche ne correspond à votre recherche.

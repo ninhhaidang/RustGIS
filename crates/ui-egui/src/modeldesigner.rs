@@ -2294,6 +2294,95 @@ mod tests {
     }
 
     #[test]
+    fn picking_a_table_settles_an_input_whose_layer_is_gone() {
+        // The layer goes from another map while the Designer is hidden, or from the map Run uses.
+        // The input gives the table's name, or its id, which the picker doesn't list.
+        for (local, name) in [(false, "People"), (true, "People"), (true, "09001")] {
+            let mut app = places_model();
+            app.run("map.duplicate", json!({"name":"Second"})).unwrap();
+            app.session.project.active_map = usize::from(!local);
+            app.run("layer.rename", json!({"layer":"Cities","name":name})).unwrap();
+            app.session.project.active_map = 0;
+            app.session.project.models.last_mut().unwrap().graph.as_mut().unwrap().nodes[0].layer = Some(name.into());
+            open(&mut app, Some("Places")).unwrap();
+            follow_layer_renames(&mut app);
+            let table = rustgis_engine::data::Dataset::new("People", GeometryType::Point, vec![]);
+            app.session.project.tables.push(rustgis_engine::project::Table::new(9001, table));
+            app.session.project.active_map = usize::from(!local);
+            let id = app.session.map().layer_by_name(name).unwrap().id;
+            app.run("layer.remove", json!({"layer":id})).unwrap();
+            app.session.project.active_map = 0;
+            follow_layer_renames(&mut app);
+            // It may have meant the layer, so the table isn't taken without a pick.
+            let check = |app: &RustGisApp| app.mb.bindings.check_run(&app.mb.graph, &app.session, |_, _| {});
+            let refused = check(&app).unwrap_err();
+            assert!(refused.contains("Select 'People' again to use the table"), "local={local}: {refused}");
+            pick_input(&mut app, 0, "People".into());
+            assert_eq!(check(&app), Ok(()), "local={local}: {:?}", app.mb.log.iter().map(|(l, _)| l).collect::<Vec<_>>());
+            assert_eq!(app.mb.graph.nodes[0].layer.as_deref(), Some("People"));
+            // Undoing the pick asks again.
+            app.mb.undo();
+            assert!(check(&app).is_err(), "local={local}");
+        }
+    }
+
+    #[test]
+    fn picking_a_table_that_came_back_settles_the_input() {
+        let mut app = places_model();
+        let table = || {
+            let people = rustgis_engine::data::Dataset::new("People", GeometryType::Point, vec![]);
+            rustgis_engine::project::Table::new(9001, people)
+        };
+        app.session.project.tables.push(table());
+        app.session.project.models.last_mut().unwrap().graph.as_mut().unwrap().nodes[0].layer = Some("People".into());
+        open(&mut app, Some("Places")).unwrap();
+        follow_layer_renames(&mut app);
+        app.run("table.remove", json!({"table":9001})).unwrap();
+        follow_layer_renames(&mut app);
+        app.session.project.tables.push(table());
+        pick_input(&mut app, 0, "People".into());
+        assert!(app.mb.log.is_empty(), "{:?}", app.mb.log.iter().map(|(l, _)| l).collect::<Vec<_>>());
+        assert_eq!(app.mb.graph.nodes[0].layer.as_deref(), Some("People"));
+    }
+
+    #[test]
+    fn a_table_a_layer_hides_is_not_offered_for_its_id() {
+        let mut app = places_model();
+        app.run("layer.rename", json!({"layer":"Rivers","name":"People"})).unwrap();
+        app.run("layer.rename", json!({"layer":"Cities","name":"09001"})).unwrap();
+        app.session.project.models.last_mut().unwrap().graph.as_mut().unwrap().nodes[0].layer = Some("09001".into());
+        open(&mut app, Some("Places")).unwrap();
+        follow_layer_renames(&mut app);
+        let people = rustgis_engine::data::Dataset::new("People", GeometryType::Point, vec![]);
+        app.session.project.tables.push(rustgis_engine::project::Table::new(9001, people));
+        let id = app.session.map().layer_by_name("09001").unwrap().id;
+        app.run("layer.remove", json!({"layer":id})).unwrap();
+        follow_layer_renames(&mut app);
+        // The picker's `People` is the layer's too, so the refusal doesn't say to pick it.
+        let refused = app.mb.bindings.check_run(&app.mb.graph, &app.session, |_, _| {}).unwrap_err();
+        assert!(refused.contains("Choose a different input"), "{refused}");
+    }
+
+    #[test]
+    fn a_duplicate_table_name_is_not_offered_for_a_later_id() {
+        let mut app = places_model();
+        app.run("layer.rename", json!({"layer":"Cities","name":"09001"})).unwrap();
+        app.session.project.models.last_mut().unwrap().graph.as_mut().unwrap().nodes[0].layer = Some("09001".into());
+        open(&mut app, Some("Places")).unwrap();
+        follow_layer_renames(&mut app);
+        let first = rustgis_engine::data::Dataset::new("People", GeometryType::Point, vec![]);
+        let second = rustgis_engine::data::Dataset::new("People", GeometryType::Point, vec![]);
+        app.session.project.tables.push(rustgis_engine::project::Table::new(9000, first));
+        app.session.project.tables.push(rustgis_engine::project::Table::new(9001, second));
+        let id = app.session.map().layer_by_name("09001").unwrap().id;
+        app.run("layer.remove", json!({"layer":id})).unwrap();
+        follow_layer_renames(&mut app);
+        // Selecting `People` would resolve to table 9000 instead of 9001, so do not offer it.
+        let refused = app.mb.bindings.check_run(&app.mb.graph, &app.session, |_, _| {}).unwrap_err();
+        assert!(refused.contains("Choose a different input"), "{refused}");
+    }
+
+    #[test]
     fn a_local_table_input_survives_a_temporary_namesake() {
         for name in ["People", "09001"] {
             let mut app = places_model();

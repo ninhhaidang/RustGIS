@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Ninguna capa tiene un campo de fechas.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	ninguna capa tiene un campo de fechas: añada una que lo tenga, o una capa de teselas cuya dirección tenga una fecha (map.addTiles)
 No layer has labels on.	Ninguna capa tiene las etiquetas activadas.
 No layer of the map has a coordinate system of its own	Ninguna capa del mapa tiene un sistema de coordenadas propio
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Ninguna capa del mapa activo se llama «{name}», pero sí una tabla independiente. Vuelva a seleccionar «{table}» para usar la tabla.
 No layer selected	Ninguna capa seleccionada
 No layers match	Ninguna capa coincide
 No layers match your search.	Ninguna capa coincide con su búsqueda.

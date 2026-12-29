@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Nessun layer ha un campo di date.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	nessun layer ha un campo di date: aggiungine uno che lo abbia, o un layer di tile il cui indirizzo contiene una data (map.addTiles)
 No layer has labels on.	Nessun layer ha le etichette attive.
 No layer of the map has a coordinate system of its own	Nessun layer della mappa ha un proprio sistema di coordinate
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Nessun layer della mappa attiva si chiama «{name}», ma una tabella autonoma sì. Seleziona di nuovo «{table}» per usare la tabella.
 No layer selected	Nessun layer selezionato
 No layers match	Nessun layer corrisponde
 No layers match your search.	Nessun layer corrisponde alla ricerca.

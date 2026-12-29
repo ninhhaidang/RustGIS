@@ -3904,6 +3904,7 @@ No layer has a field of dates.	没有图层包含日期字段。
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	没有图层包含日期字段：请添加一个包含日期字段的图层，或地址中含有日期的瓦片图层（map.addTiles）
 No layer has labels on.	没有启用标注的图层。
 No layer of the map has a coordinate system of its own	地图中没有图层具有自己的坐标系
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	活动地图上没有名为“{name}”的图层，但有一个同名的独立表。请重新选择“{table}”以使用该表。
 No layer selected	未选择图层
 No layers match	没有匹配的图层
 No layers match your search.	没有与搜索匹配的图层。

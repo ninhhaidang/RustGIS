@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Heç bir layda tarix sahəsi yoxdur.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	heç bir layda tarix sahəsi yoxdur: belə sahəsi olan lay və ya ünvanında tarix olan kafel layı əlavə edin (map.addTiles)
 No layer has labels on.	Etiketləri aktiv olan lay yoxdur.
 No layer of the map has a coordinate system of its own	Xəritənin heç bir layının öz koordinat sistemi yoxdur
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Aktiv xəritədə «{name}» adlı lay yoxdur, lakin bu adda müstəqil cədvəl var. Cədvəldən istifadə etmək üçün «{table}» adını yenidən seçin.
 No layer selected	Lay seçilməyib
 No layers match	Uyğun lay yoxdur
 No layers match your search.	Axtarışınıza uyğun lay yoxdur.

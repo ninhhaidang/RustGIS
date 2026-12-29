@@ -3899,6 +3899,7 @@ No layer has a field of dates.	沒有圖層包含日期欄位。
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	沒有圖層包含日期欄位：請新增一個包含日期欄位的圖層，或網址中含有日期的圖磚圖層（map.addTiles）
 No layer has labels on.	沒有開啟標註的圖層。
 No layer of the map has a coordinate system of its own	地圖中沒有圖層具有自己的坐標系統
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	使用中的地圖上沒有名為「{name}」的圖層，但有一個同名的獨立表。請重新選取「{table}」以使用該表。
 No layer selected	未選取圖層
 No layers match	沒有符合的圖層
 No layers match your search.	沒有符合搜尋條件的圖層。

@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Żadna warstwa nie ma pola z datami.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	żadna warstwa nie ma pola z datami: dodaj warstwę, która je ma, albo warstwę kafli z datą w adresie (map.addTiles)
 No layer has labels on.	Żadna warstwa nie ma włączonych etykiet.
 No layer of the map has a coordinate system of its own	Żadna warstwa mapy nie ma własnego układu współrzędnych
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Żadna warstwa aktywnej mapy nie ma nazwy „{name}”, ale ma ją samodzielna tabela. Wybierz ponownie „{table}”, aby użyć tabeli.
 No layer selected	Nie wybrano warstwy
 No layers match	Brak pasujących warstw
 No layers match your search.	Żadna warstwa nie pasuje do wyszukiwania.

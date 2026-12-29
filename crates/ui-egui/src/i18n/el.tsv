@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Κανένα επίπεδο δεν έχει πε�
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	κανένα επίπεδο δεν έχει πεδίο ημερομηνιών: προσθέστε ένα που έχει ή ένα επίπεδο tiles του οποίου η διεύθυνση περιέχει ημερομηνία (map.addTiles)
 No layer has labels on.	Κανένα επίπεδο δεν έχει ενεργές ετικέτες.
 No layer of the map has a coordinate system of its own	Κανένα επίπεδο του χάρτη δεν έχει δικό του σύστημα συντεταγμένων
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Κανένα επίπεδο στον ενεργό χάρτη δεν ονομάζεται «{name}», αλλά υπάρχει αυτόνομος πίνακας με αυτό το όνομα. Επιλέξτε ξανά το «{table}» για να χρησιμοποιήσετε τον πίνακα.
 No layer selected	Δεν έχει επιλεγεί επίπεδο
 No layers match	Κανένα επίπεδο δεν ταιριάζει
 No layers match your search.	Κανένα επίπεδο δεν ταιριάζει με την αναζήτησή σας.

@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Không có lớp nào có trường ngày.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	không có lớp nào có trường ngày: hãy thêm một lớp có trường đó, hoặc một lớp ô bản đồ có ngày trong địa chỉ (map.addTiles)
 No layer has labels on.	Không có lớp nào đang bật nhãn.
 No layer of the map has a coordinate system of its own	Không lớp nào của bản đồ có hệ tọa độ riêng
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Không có lớp nào trên bản đồ hiện hoạt tên là '{name}', nhưng có một bảng độc lập mang tên này. Hãy chọn lại '{table}' để dùng bảng.
 No layer selected	Chưa chọn lớp nào
 No layers match	Không có lớp nào khớp
 No layers match your search.	Không có lớp nào khớp với tìm kiếm của bạn.

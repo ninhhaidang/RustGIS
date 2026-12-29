@@ -3892,6 +3892,7 @@ No layer has a field of dates.	Nenhuma camada tem um campo de datas.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	nenhuma camada tem um campo de datas: adicione uma que tenha, ou uma camada de blocos cujo endereço tenha uma data (map.addTiles)
 No layer has labels on.	Nenhuma camada está com os rótulos ativados.
 No layer of the map has a coordinate system of its own	Nenhuma camada do mapa tem um sistema de coordenadas próprio
+No layer on the active map is named '{name}', but a standalone table is. Select '{table}' again to use the table.	Nenhuma camada do mapa ativo se chama «{name}», mas há uma tabela independente com esse nome. Selecione «{table}» novamente para usar a tabela.
 No layer selected	Nenhuma camada selecionada
 No layers match	Nenhuma camada corresponde
 No layers match your search.	Nenhuma camada corresponde à sua pesquisa.
