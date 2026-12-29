@@ -7433,6 +7433,7 @@ fn hostile_skips(id: &str) -> bool {
                     | "time.export"
                     | "map.exportOrbit"
                     | "map.exportBlock"
+                    | "map.extractTiles"
                     | "share.exportLayer"
                     | "share.exportTable"
                     | "share.exportRaster"
@@ -27127,6 +27128,26 @@ fn geocoding_skips_addresses_too_long_for_the_server() {
 /// the base address and the count of bytes sent.
 pub(crate) fn serve_ranges(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     serve_file(body, true)
+}
+
+/// A large, unselected western tile makes a whole-file read observable.
+fn extract_fixture() -> Vec<u8> {
+    use crate::render::rustgis_tiles::pmtiles::{self, NewArchive, TileType};
+    let archive = NewArchive {
+        tile_type: TileType::Png,
+        gzipped_tiles: false,
+        bounds: [-180.0, -85.0, 180.0, 85.0],
+        metadata: json!({"attribution":"Survey"}),
+    };
+    let png = crate::render::Pixmap::new(4, 4).unwrap().encode_png().unwrap();
+    pmtiles::write(vec![(1, 0, 0, vec![2; 64 << 10]), (1, 1, 0, png)], &archive).unwrap()
+}
+
+fn extract_session(mut s: Session, url: &str) -> Session {
+    // A catalog entry does not fetch the header to frame the map on Add.
+    // The requests counted here are only those made by the extract.
+    s.run("map.addTiles", &json!({"id":"atlas","name":"Atlas","url":format!("{url}/world.pmtiles")})).unwrap();
+    s
 }
 
 /// [`serve_ranges`], or (`ranges` false) a server that ignores `Range` and answers every request

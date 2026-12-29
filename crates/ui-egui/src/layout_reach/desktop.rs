@@ -525,6 +525,14 @@ fn surfaces() -> Vec<Surface> {
                 vec!["/home/user/maps/city.rgis".into(), format!("/home/user/{}/survey.rgis", "a-long-folder-name/".repeat(8))];
         }));
     }
+    all.push(Surface::new(
+        "dialog extractTiles",
+        vec![
+            ("map.addTiles", json!({"url":"https://tiles.invalid/world.pmtiles","id":"atlas","name":"Atlas","visible":false})),
+            ("ui.dialog", json!({"name":"extractTiles"})),
+        ],
+        |a, _| a.dialogs.open == Some("extractTiles"),
+    ));
     all
 }
 

@@ -527,6 +527,18 @@ loss_codes! {
         "Tiles of a raster-dem source drawn by a plain raster layer (not hillshade or color relief) couldn't be read (a server error, a timeout or a tile that isn't a picture), so their parts of the layer's picture were left out.",
         "Check the raster-dem source's tile address and that its server answers, then draw or export again. A map view says this once a project, with the count of the first view that had failures; an export says it again for its own. A tile that failed is asked for again after the tile cache's retry delay (60 seconds, or the delay the server asked for)."
     ),
+    DroppedPmtilesMetadata => (
+        "dropped.pmtiles-metadata",
+        Dropped,
+        "An offline PMTiles extract leaves out the original download addresses and whole-archive statistics when present. They would describe the wrong tiles.",
+        "Refer to the source archive for its addresses and statistics. The extract has its own bounds, centre and zoom range."
+    ),
+    DroppedPmtilesZooms => (
+        "dropped.pmtiles-zooms",
+        Dropped,
+        "An offline PMTiles extract skips requested zoom levels outside the source archive's zoom range.",
+        "Choose zoom levels within the source range, or use an archive that includes the missing levels."
+    ),
     DroppedElevationTiles => (
         "dropped.elevation-tiles",
         Dropped,

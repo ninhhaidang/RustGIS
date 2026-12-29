@@ -796,6 +796,18 @@ Tiles of a raster-dem source drawn by a plain raster layer (not hillshade or col
 
 **What to do:** Check the raster-dem source's tile address and that its server answers, then draw or export again. A map view says this once a project, with the count of the first view that had failures; an export says it again for its own. A tile that failed is asked for again after the tile cache's retry delay (60 seconds, or the delay the server asked for).
 
+### `dropped.pmtiles-metadata` { #dropped.pmtiles-metadata }
+
+An offline PMTiles extract leaves out the original download addresses and whole-archive statistics when present. They would describe the wrong tiles.
+
+**What to do:** Refer to the source archive for its addresses and statistics. The extract has its own bounds, centre and zoom range.
+
+### `dropped.pmtiles-zooms` { #dropped.pmtiles-zooms }
+
+An offline PMTiles extract skips requested zoom levels outside the source archive's zoom range.
+
+**What to do:** Choose zoom levels within the source range, or use an archive that includes the missing levels.
+
 ### `dropped.elevation-tiles` { #dropped.elevation-tiles }
 
 Elevation tiles that were asked for couldn't be read or were not heights, or held pixels that were not opaque, so their cells have no value in the elevation raster made from them.

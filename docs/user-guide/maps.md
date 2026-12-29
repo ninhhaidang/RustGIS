@@ -771,6 +771,34 @@ selectable or editable; a tile not yet loaded may need another click once it arr
 **Reload** in the Basemap gallery (`map.reloadWebLayers`) clears cached tiles and styles and
 fetches them again.
 
+### Taking a region offline
+
+Right-click a PMTiles layer added by web address and choose **Extract PMTiles…**.
+Use the map view or type west, south, east and north in degrees. Choose the first
+and last zoom (0–24). RustGIS requests whole tiles that intersect the box, including
+every source layer, not just visible features. Check that the provider allows
+downloads. Split a box at the antimeridian. For more than 4,096 tile addresses or
+a file too large for memory, take a smaller area or fewer zooms.
+RustGIS reports zoom levels outside the source range and saves only available
+tiles. If the selection has no tiles, it writes no file. The extract keeps the
+archive credit and source layer descriptions, not the original download URLs
+or whole-archive statistics, which would describe the wrong area.
+Use a stable archive URL. An extract compares each range with the header's strong
+ETag or, failing that, Last-Modified, and stops when they differ. If the file changed,
+reload the layer and try again. Drawing the map doesn't compare them. Without a visible validator it cannot detect in-place replacement;
+on the web the server must expose the ETag through CORS for that check.
+
+On desktop choose a `.pmtiles` file, then **Add as basemap**, **Add as overlay**
+or **Save only**. The online layer stays in the map: hide or remove it for offline use.
+Undo removes the added layer, not the file. The web app downloads `extract.pmtiles`;
+open it on desktop or serve it at a web address supporting byte ranges and CORS.
+The web app cannot open a local PMTiles file.
+
+For example, `map.extractTiles` with `{"name":"Atlas","bounds":[10,43,12,45],
+"minZoom":7,"maxZoom":10,"path":"/maps/area.pmtiles"}` writes the file. Add it with
+`map.addTiles` using the file path as `url` and `"overlay":true` for an overlay.
+In the browser give only the file name as `path`.
+
 ### Reloading a local tile archive (desktop)
 
 After changing a PMTiles or MBTiles file on disk,

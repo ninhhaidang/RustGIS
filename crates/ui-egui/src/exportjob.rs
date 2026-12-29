@@ -35,6 +35,8 @@ pub struct ExportJob {
     writes: Option<String>,
     /// Export Table's replayable parameters and active layer, captured before it runs.
     table_step: Option<TableStep>,
+    /// The map that asked for the archive, and whether to add it as an overlay.
+    extract_after: Option<(crate::dialogs::MapOwner, bool)>,
     /// A Download as mosaic or as point cloud request, until the download lands. Kept here rather
     /// than in the replaceable STAC pane state.
     list_after: Option<(MosaicFor, crate::stacui::ListFor)>,
@@ -230,8 +232,34 @@ pub fn start(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Va
             *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ExportDone { wrote, write, list_hash });
         })
         .map_err(|e| e.to_string())?;
-    app.export_job = Some(ExportJob { started, command, name, control, slot, writes, table_step, list_after: None, print: None });
+    app.export_job =
+        Some(ExportJob { started, command, name, control, slot, writes, table_step, list_after: None, extract_after: None, print: None });
     Ok(json!({"started": name}))
+}
+
+/// Cancel may arrive after the write was committed, before the next frame.
+fn land_extract(app: &mut RustGisApp, owner: crate::dialogs::MapOwner, overlay: bool, answer: &Value, cancelled: bool) {
+    if cancelled {
+        app.session.notify(tl!("The extract was saved but not added because the operation was cancelled."), false);
+    } else {
+        add_extract_after(app, owner, overlay, answer);
+    }
+}
+
+/// A user choice in the dialog, not a side effect of the export command.
+/// The ordinary Add gives the file its own Undo step.
+pub(crate) fn add_extract_after(app: &mut RustGisApp, owner: crate::dialogs::MapOwner, overlay: bool, answer: &Value) {
+    if let Some(job) = &mut app.export_job
+        && job.command == "map.extractTiles"
+    {
+        job.extract_after = Some((owner, overlay));
+    } else if owner.in_view(&app.session) {
+        // The writer resolved a project-relative path or ~. Add its actual file, not the text the user entered.
+        // `run` already reports a refusal through `command_failed`.
+        let _ = app.run("map.addTiles", json!({"url":answer.get("path"),"kind":"pmtiles","overlay":overlay}));
+    } else {
+        app.session.notify(tl!("The extract was saved but not added because the map changed."), false);
+    }
 }
 
 /// Marks an admitted STAC download as Download as mosaic or as point cloud, asked for in `to`. An
@@ -332,6 +360,7 @@ fn land_export(app: &mut RustGisApp) -> bool {
     let cancelled = job.control.is_cancelled();
     let table_step = job.table_step.take();
     let list_after = job.list_after.take();
+    let extract_after = job.extract_after.take();
     let print = job.print.take();
     // Read before delivery: replacing the project can refuse the answer after the worker has
     // already written the files and list.
@@ -372,6 +401,11 @@ fn land_export(app: &mut RustGisApp) -> bool {
         if let Some(write) = write {
             crate::diskwatch::wrote(app, write, answer);
         }
+    }
+    if let Ok(answer) = &landed
+        && let Some((owner, overlay)) = extract_after
+    {
+        land_extract(app, owner, overlay, answer, cancelled);
     }
     // A download asked to add its files as a mosaic or a point cloud does so now, from the list it
     // saved: another background step, so the window isn't held for the tiles. A download that failed
@@ -674,6 +708,45 @@ mod tests {
         assert!(app.workflow.job.is_some());
     }
 
+    #[test]
+    fn a_saved_extract_opens_as_requested_only_in_the_original_map() {
+        use rustgis_engine::render::rustgis_tiles::pmtiles::{self, NewArchive, TileType};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("region.pmtiles");
+        let archive = NewArchive { tile_type: TileType::Mvt, gzipped_tiles: false, bounds: [0.0, 0.0, 10.0, 10.0], metadata: json!({}) };
+        std::fs::write(&path, pmtiles::write(vec![(0, 0, 0, vec![1])], &archive).unwrap()).unwrap();
+        let mut app = RustGisApp::with_sample();
+        app.run("project.new", json!({})).unwrap();
+        let owner = crate::dialogs::MapOwner::of(&app.session);
+        for overlay in [true, false] {
+            add_extract_after(&mut app, owner.clone(), overlay, &json!({"path":path}));
+            assert_eq!(app.session.map().tiles[0].overlay, overlay);
+            assert_eq!(std::path::Path::new(&app.session.map().tiles[0].url), path);
+            app.run("edit.undo", Value::Null).unwrap();
+            assert!(app.session.map().tiles.is_empty());
+            assert!(path.is_file());
+        }
+        let mark = app.session.notice_mark();
+        land_extract(&mut app, owner.clone(), false, &json!({"path":path}), true);
+        assert!(app.session.map().tiles.is_empty() && path.is_file());
+        assert!(app.session.notices_since(mark).iter().any(|n| n.text.contains("saved but not added") && n.text.contains("cancelled")));
+        // A refused Add must still reach Messages, exactly once.
+        use rustgis_engine::map::tiles::{MAX_TILE_LAYERS, TileKind, TileLayer};
+        app.session
+            .map_mut()
+            .tiles
+            .resize_with(MAX_TILE_LAYERS, || TileLayer::new("Full", TileKind::Raster, "https://tiles.invalid/{z}/{x}/{y}"));
+        let mark = app.session.notice_mark();
+        land_extract(&mut app, owner.clone(), false, &json!({"path":path}), false);
+        assert_eq!(app.session.notices_since(mark).iter().filter(|n| n.error && n.text.contains("tile layers")).count(), 1);
+        assert_eq!(app.session.map().tiles.len(), MAX_TILE_LAYERS);
+        assert_eq!(pmtiles::read_info_local(path.to_str().unwrap()).unwrap().bounds, archive.bounds);
+        app.run("project.new", json!({})).unwrap();
+        add_extract_after(&mut app, owner, false, &json!({"path":path}));
+        assert!(app.session.map().tiles.is_empty());
+        assert!(app.session.notices.iter().any(|n| n.text.contains("not added because the map changed")));
+    }
+
     /// A written list is named when delivery cannot add it.
     #[test]
     fn a_failed_mosaic_delivery_names_the_list_already_on_disk() {
@@ -969,6 +1042,7 @@ mod tests {
                 writes: None,
                 table_step: Some(TableStep { params, active, recording_gen: app.ws.recording_gen }),
                 list_after: None,
+                extract_after: None,
                 print: None,
             });
             assert!(!land(&mut app));
@@ -1218,6 +1292,7 @@ mod tests {
             writes: None,
             table_step: None,
             list_after: None,
+            extract_after: None,
             print: None,
         });
         let mark = app.session.notice_mark();

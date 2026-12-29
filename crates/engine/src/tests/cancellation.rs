@@ -185,6 +185,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     }
 
     let stac = super::serve_stac_items(&["a", "b"]).0;
+    let atlas = super::extract_session(session(&s), &super::serve_ranges(super::extract_fixture()).0);
     let exports = [
         ("data.convert", json!({"layer": "Cities", "format": "geojson", "path": out("converted.geojson")})),
         ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.geojson")})),
@@ -203,6 +204,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("share.exportMap", json!({"path": out("map.pdf"), "width": 64, "height": 48})),
         ("map.exportOrbit", json!({"path": out("orbit.zip"), "frames": 3, "width": 64, "height": 64, "dpi": 48})),
         ("map.exportBlock", json!({"path": out("block.glb"), "texture": 256})),
+        ("map.extractTiles", json!({"name":"Atlas","bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":out("east.pmtiles")})),
         ("animation.export", json!({"path": out("animation.zip"), "fps": 2, "width": 64, "height": 64})),
         ("layout.export", json!({"path": out("layout.pdf"), "dpi": 36})),
         ("report.export", json!({"path": out("report.pdf"), "dpi": 36})),
@@ -321,7 +323,9 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         if block {
             s.run("map.terrain", &json!({"layer": dem, "block": {}})).unwrap();
         }
-        let input = if *command == "offline.package" {
+        let input = if *command == "map.extractTiles" {
+            &atlas
+        } else if *command == "offline.package" {
             &field
         } else if p["band"] == "all" {
             &bands

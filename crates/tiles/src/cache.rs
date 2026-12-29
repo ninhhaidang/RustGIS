@@ -62,13 +62,25 @@ pub struct Fetched {
     pub origin: crate::address::Origin,
 }
 /// Validators visible on one HTTP response. Browsers see ETag only when CORS exposes it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Validators {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
 }
 
 impl Validators {
+    /// Compare a later range with this file's first response. A missing validator
+    /// cannot confirm a previously visible one. With neither, the file is unchecked.
+    pub(crate) fn same_file(&self, later: &Self) -> bool {
+        if self.etag.is_some() {
+            self.etag == later.etag
+        } else if self.last_modified.is_some() {
+            self.last_modified == later.last_modified
+        } else {
+            true
+        }
+    }
+
     /// Weak ETags cannot establish byte identity. Last-Modified is the fallback, with the
     /// server's timestamp resolution; neither header is invented when it is absent or hidden.
     pub fn from_headers(etag: Option<&str>, last_modified: Option<&str>) -> Self {

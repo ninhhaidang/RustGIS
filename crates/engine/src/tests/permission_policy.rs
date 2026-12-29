@@ -4849,6 +4849,87 @@ fn agents_exports_are_written_off_the_window() {
     assert!(said.contains("countries.geojson"), "{said}");
 }
 
+/// `map.extractTiles` as the Assistant's or an MCP client's export: it reads the approved layer's
+/// archive and writes the approved file, nothing before the approval, nothing once revoked, and
+/// never over an archive the map reads. A plugin without the files and network permissions can't
+/// run it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_pmtiles_extract_reads_and_writes_only_what_was_approved() {
+    use crate::BackgroundCaller::{Assistant, Mcp};
+    use rustgis_analysis::control::Control;
+    if isolate_process_test("tests::permission_policy::a_scoped_pmtiles_extract_reads_and_writes_only_what_was_approved") {
+        return;
+    }
+    /// Revoked as soon as the server has answered something.
+    struct UntilServed(Arc<std::sync::atomic::AtomicUsize>);
+    impl Revocation for UntilServed {
+        fn allows(&self, _: Effects) -> bool {
+            self.0.load(Ordering::SeqCst) == 0
+        }
+    }
+    let folder = TempFolder::new("scoped-extract");
+    let (url, sent) = super::serve_ranges(super::extract_fixture());
+    let served = || sent.load(Ordering::SeqCst);
+    let mut s = super::extract_session(Session::new(Project::default()), &url);
+    let params = |path: &std::path::Path| json!({"name":"Atlas","bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":path});
+    let call = |path: &std::path::Path| Call::command("map.extractTiles", params(path));
+    let file = folder.0.join("east.pmtiles");
+    let extract = call(&file);
+    let mcp = Scope::agent(AgentAccess::Level(AssistantAccess::Ask), true, "relay", None, Arc::new(Live(AtomicBool::new(true))));
+    for caller in [Assistant, Mcp] {
+        assert!(s.starts_in_background("map.extractTiles", &json!({"path":file}), caller));
+    }
+    for scope in [assistant(557).0, mcp] {
+        let refused = s.start_scoped_archive_read(scope.clone(), &extract, None).err().expect("it asks first");
+        assert!(refused.contains("approval-required"), "{refused}");
+
+        // Another layer took the approved one's name and place: the approval was of its address.
+        let permit = pending(&s, &scope, &extract).allow();
+        let address = std::mem::replace(&mut s.map_mut().tiles[0].url, "https://tiles.invalid/other.pmtiles".into());
+        assert!(s.start_scoped_archive_read(scope.clone(), &extract, Some(permit)).is_err(), "the layer changed");
+        s.map_mut().tiles[0].url = address;
+
+        // The archive of a layer in the map, approved or not.
+        let open = folder.0.join("open.pmtiles");
+        std::fs::write(&open, super::extract_fixture()).unwrap();
+        s.run("map.addTiles", &json!({"id":"local","name":"Local","url":open})).unwrap();
+        let over = call(&open);
+        let permit = pending(&s, &scope, &over).allow();
+        let refused = s.start_scoped_archive_read(scope.clone(), &over, Some(permit)).err().expect("the map reads it");
+        assert!(refused.contains("the archive of tile layer 'Local'"), "{refused}");
+        assert_eq!(std::fs::read(&open).unwrap(), super::extract_fixture());
+        s.run("map.removeTiles", &json!({"name":"Local"})).unwrap();
+
+        let permit = pending(&s, &scope, &extract).allow();
+        let ahead = s.start_scoped_archive_read(scope.clone(), &extract, Some(permit)).unwrap();
+        assert!(!file.exists() && served() == 0, "nothing is read or written before its thread runs");
+        let read = ahead.run(&Control::new()).unwrap();
+        assert!(read.exported() && file.exists());
+        let answer = crate::cmd::reads::read_land(&mut s, read).unwrap();
+        assert_eq!((&answer["path"], &answer["tiles"]), (&json!(file), &json!(1)));
+        std::fs::remove_file(&file).unwrap();
+        crate::render::rustgis_tiles::cache::reload_archive(&s.map().tiles[0].url);
+        sent.store(0, Ordering::SeqCst);
+    }
+
+    // Revoked after the header: no tile is asked for and nothing is written.
+    let scope = Scope::assistant(558, Arc::new(UntilServed(sent.clone())));
+    let permit = pending(&s, &scope, &extract).allow();
+    let ahead = s.start_scoped_archive_read(scope, &extract, Some(permit)).unwrap();
+    let read = ahead.run(&Control::new());
+    assert!(!read.is_ok_and(|read| read.exported()) && !file.exists());
+    assert!((1..=16 << 10).contains(&served()), "only the header: {} bytes", served());
+
+    sent.store(0, Ordering::SeqCst);
+    let pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package("eng-extract", &["edit"])).unwrap();
+    let plugin = rustgis_plugins::load(pkg, "test").unwrap();
+    let refused = s.as_session_plugin(plugin, |s| s.run("map.extractTiles", &params(&file))).unwrap().unwrap_err();
+    assert!(refused.contains("map.extractTiles"), "{refused}");
+    assert!(served() == 0 && !file.exists());
+    rustgis_plugins::unload("eng-extract");
+}
+
 /// A bug while an export lands is said as one, with the file it wrote, and doesn't reach the
 /// window (#2008).
 #[cfg(not(target_arch = "wasm32"))]
@@ -4895,6 +4976,7 @@ fn scoped_background_read_declarations_have_the_reviewed_ids() {
             "layout.export",
             "map.exportBlock",
             "map.exportOrbit",
+            "map.extractTiles",
             "map.package",
             "map.save",
             "offline.package",

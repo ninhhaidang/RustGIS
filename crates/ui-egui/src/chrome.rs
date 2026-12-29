@@ -2043,6 +2043,7 @@ fn search_action(id: &str) -> Option<SearchAction> {
         "map.basemap" => Dialog("basemap"),
         "map.body" => Dialog("body"),
         "map.addTiles" => Dialog("addTiles"),
+        "map.extractTiles" => Dialog("extractTiles"),
         "map.repairTiles" => Dialog("repairTiles"),
         "bookmark.add" => Dialog("bookmark"),
         "bookmark.import" => OpenItem("bookmarks"),

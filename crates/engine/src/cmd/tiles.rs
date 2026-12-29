@@ -41,6 +41,12 @@ pub fn commands() -> Vec<C> {
         C::new("map.selectTiles", "Select Tile Layer", "Layers", select_tiles).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id} — picks a tile layer in the Layers pane, leaving no map layer active (picking one ends it): the Selected in Layers pop-up mode identifies it"#)
             .view(),
+        C::new("map.extractTiles", "Extract PMTiles", "Layers", super::gp::extract::run)
+            .roles(&[]).inputs(zoom_inputs)
+            .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files))
+            .export("Extract PMTiles", super::gp::extract::work)
+            .view()
+            .params(r#"{"index"?: number (0 = top) | "name"?: text | "id"?: catalog id, "bounds": [west, south, east, north] in degrees, "minZoom": number, "maxZoom": number (whole levels 0–24 inclusive), "path": absolute .pmtiles destination (replaced if present) or a download file name in the browser} — Extract whole tiles touching the area from a remote PMTiles layer by byte ranges (at most 4096 addresses). Open the result with map.addTiles on desktop; the browser queues a download and opens PMTiles by URL only."#),
         C::new("map.zoomToTiles", "Zoom To Tile Layer", "Home › Add", zoom_to).roles(&[]).effects(crate::policy::Effects::NONE).inputs(zoom_inputs)
             .params(r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id} (advertised service bounds, or the bounds in a PMTiles archive or cloud-optimised GeoTIFF header)"#)
             .view(),
@@ -615,8 +621,8 @@ fn above_max((min, min_from): (u8, &str), (max, max_from): (u8, &str)) -> String
     format!("minZoom ({min}{min_from}) is above maxZoom ({max}{max_from}): the layer would never be drawn")
 }
 
-/// A zoom level `map.setTiles` is given: a whole number from 0 to [`MAX_ZOOM`], or refused.
-fn zoom_level(p: &Value, key: &str) -> Result<Option<u8>, String> {
+/// A zoom level for setting or extracting tiles: a whole number from 0 to [`MAX_ZOOM`], or refused.
+pub(super) fn zoom_level(p: &Value, key: &str) -> Result<Option<u8>, String> {
     match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),
         Some(v) => v

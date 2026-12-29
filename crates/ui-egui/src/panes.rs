@@ -2148,6 +2148,10 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
             action = Some(("map.setTiles", json!({"index": i, "move": "down"})));
             ui.close();
         }
+        if crate::extracttiles::remote(tile) && ui.button(tl!("Extract PMTiles…")).clicked() {
+            action = Some(("ui.dialog", json!({"name":"extractTiles","index":i})));
+            ui.close();
+        }
         // Its raster tiles over the view, as a GeoTIFF placed on the ground.
         // Not a vector archive (one whose source layers its header names), and not in the web
         // app (which downloads), which has no thread to fetch the tiles on.
