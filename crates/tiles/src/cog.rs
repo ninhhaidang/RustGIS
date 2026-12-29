@@ -2989,18 +2989,19 @@ pub fn forget_dropped(url: &str) {
 }
 
 /// Whether the file at `url` is a cloud-optimised GeoTIFF, waiting for the answer (the command
-/// line): `Ok(false)` for any other file, read whole instead.
+/// line, or a run off the frame, whose Cancel gives it up): `Ok(false)` for any other file, read
+/// whole instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn probe_blocking(url: &str) -> Result<bool, String> {
     let (url, look) = split(url);
     ask_again_if_dropped(url);
     let (tx, rx) = std::sync::mpsc::channel();
     with_drawn_info(url, look.cube, Box::new(move |r| tx.send(r.map(|_| ())).unwrap_or_default()));
-    match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+    match wait_until(&rx, Duration::from_secs(60), &std::sync::atomic::AtomicBool::new(false)) {
         Ok(Ok(())) => Ok(true),
         Ok(Err(e)) if read_whole(&e) => Ok(false),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(message_with_address(url, "no answer in a minute")),
+        Err(stopped) => Err(stopped_or(stopped, url, "no answer in a minute")),
     }
 }
 

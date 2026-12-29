@@ -325,7 +325,9 @@ band of them as a data cube: a collection's cloud-optimised GeoTIFFs, with one f
 and band, such as INPE's [Brazil Data Cube](https://data.inpe.br/bdc/) or Sentinel-2 on Earth Search.
 
 - **Search:** the collection is searched over the area (the map's, or `"bbox"`) and the period
-  (`"start"`, `"end"`), page after page, up to 2,000 items.
+  (`"start"`, `"end"`), page after page, up to 2,000 items. In the desktop app the search, the range's
+  sample and the files' first headers are read on a thread of their own, with **Cancel**; the cube is
+  added once they are in.
 - **Grouping:** items go by the grid tile they cover (`grid:code`, `s2:mgrs_tile`, Landsat's WRS
   path and row, the Brazil Data Cube's `bdc:tiles`, else their bounding box), and by day.
 - **Layers:** each tile becomes a tile layer read in place, a file per date. The time slider shows

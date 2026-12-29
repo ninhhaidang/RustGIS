@@ -561,6 +561,10 @@ pub fn licence_blocking(collection: &str) -> Result<Licence, String> {
     }
     let asked = std::time::Instant::now();
     let l = crate::cache::download_blocking_limited(collection, MAX_COLLECTION_BYTES).and_then(|b| licence_of(&b));
+    // Cancelled, it says nothing of the server: asked for again at once.
+    if l.is_err() && rustgis_data::progress::check().is_err() {
+        return l;
+    }
     note_read(collection, l.is_err(), asked.elapsed());
     licences().lock().unwrap_or_else(|e| e.into_inner()).insert(collection.to_string(), Some(l.clone()));
     l
@@ -584,6 +588,21 @@ mod tests {
 
     /// A copy of JAXA's catalog as read on 2026-11-08 (updated by JAXA on 2026-07-01).
     const FIXTURE: &str = include_str!("../tests/data/jaxa_catalog.v2.md");
+
+    /// A licence whose read was cancelled isn't kept as one that failed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_cancelled_licence_is_not_kept() {
+        let collection = "http://127.0.0.1:9/cancelled/collection.json";
+        {
+            let _cancelled = rustgis_data::progress::also_stop_when(std::sync::Arc::new(true.into()));
+            assert!(licence_blocking(collection).is_err());
+        }
+        assert!(licence(collection).is_none());
+        // One that failed by itself is.
+        assert!(licence_blocking(collection).is_err());
+        assert!(licence(collection).is_some_and(|l| l.is_err()));
+    }
 
     /// Every dataset of the catalog is a cube a band, or said with why it isn't one.
     #[test]

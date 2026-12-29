@@ -221,6 +221,8 @@ enum Completion {
     Designer(Then, Vec<(String, u64)>),
     Arrived(crate::Slot<Landed>),
     ShapeConversion(Option<u64>),
+    #[cfg(not(target_arch = "wasm32"))]
+    StacCube(u64),
     WorkflowSimilar(u64),
     WorkflowRoute(u64),
     WorkflowSimulation(u64),
@@ -249,6 +251,8 @@ impl Completion {
                 *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
             }
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::StacCube(setup) => crate::stacui::cube_landed(app, setup, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
             Self::WorkflowRoute(request) => crate::analysispane::route_ran(app, request, result),
             Self::WorkflowSimulation(request) => crate::analysispane::simulation_ran(app, request, result),
@@ -308,6 +312,19 @@ pub fn run(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Valu
     run_then(app, command, p, None)
 }
 
+/// Runs `command` as [`run_then`] when the app reads off the frame, else here and now, `then` told
+/// either way.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_and_tell(app: &mut RustGisApp, command: &'static str, p: Value, then: Then) {
+    if app.reads_off_frame {
+        // An error starting it is given to `then` too.
+        let _ = run_then(app, command, p, Some(then));
+    } else {
+        let result = app.run(command, p);
+        then(app, Landed::Ran(result));
+    }
+}
+
 /// [`run`], then `then` with what the command answered once it ran, here or as it lands, or why
 /// it never ran.
 pub fn run_then(app: &mut RustGisApp, command: &'static str, p: Value, then: Option<Then>) -> Result<Value, String> {
@@ -328,6 +345,12 @@ pub(crate) fn run_with_reply(app: &mut RustGisApp, command: &'static str, p: Val
 pub(crate) fn run_shape_conversion(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
     let request = p.get("request").and_then(Value::as_u64);
     run_presented(app, "edit.previewShapeConversion", p, Some(Completion::ShapeConversion(request)), None, None)
+}
+
+/// Tells the STAC dialog as it was set up when it asked for a time series.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_stac_cube(app: &mut RustGisApp, p: Value, setup: u64) -> Result<Value, String> {
+    run_presented(app, "stac.addCube", p, Some(Completion::StacCube(setup)), None, None)
 }
 
 /// Gives the final ranking to the pane request that asked for it, rather than its queue receipt.
@@ -452,6 +475,13 @@ fn run_presented(
     let holds_after_open = then.is_none() || matches!(then, Some(Completion::DelimitedText(_)));
     if command == "layer.addData" && holds_after_open && presentation.is_none() && opening(app) {
         return hold_for_open_with(app, command, p, then);
+    }
+    // Their buttons ask here rather than through `RustGisApp::run`, which refuses what would go
+    // into the project the open replaces.
+    if matches!(command, "layer.addZarr" | "stac.addCube" | "cube.open") && opening(app) {
+        let why = app.refused_while_opening(command);
+        not_run(app, then, why.clone());
+        return Err(why);
     }
     #[cfg(test)]
     if let Some(answer) = app.probed_background_start(command) {
@@ -820,6 +850,9 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "zarr.reduce") => tl_raw!("Summarise Zarr Over Time"),
         (true, "cube.reduce") => tl_raw!("Summarise a Data Cube over Time"),
         (true, "cube.trend") => tl_raw!("Trend Analysis"),
+        (true, "layer.addZarr") => tl_raw!("Add Zarr Variable"),
+        (true, "stac.addCube") => tl_raw!("Add STAC Data Cube"),
+        (true, "cube.open") => tl_raw!("Open a Data Cube"),
         (true, "layer.zoomTo") => tl_raw!("Zoom To Layer"),
         (true, "map.zoomFull") => tl_raw!("Full Extent"),
         (true, "layout.frameZoom") => tl_raw!("Zoom Frame"),
@@ -3819,6 +3852,31 @@ mod tests {
         let steps = app.ws.recording.clone().unwrap();
         let named: Vec<_> = steps.iter().filter(|s| s.command == "zarr.reduce").map(|s| s.params.get("layer").cloned()).collect();
         assert_eq!(named, [Some(json!("rain")), None]);
+        // A variable added, a slice or one that follows the slider, is read there too; the slider
+        // moved meanwhile, the layer comes to its step. One that isn't there says why.
+        for time in [false, true] {
+            let name = if time { "followed" } else { "slice" };
+            app.run("time.set", json!({"dates": ["2001-01-01", "2001-02-01"], "date": "2001-01-01"})).unwrap();
+            app.run("layer.addZarr", json!({"path": store, "variable": "t", "name": name, "time": time})).unwrap();
+            assert!(app.reads.job.is_some() && app.session.map().layer_by_name(name).is_none(), "{name}: on its thread");
+            app.session.run("time.set", &json!({"date": "2001-02-01"})).unwrap();
+            landed(&mut app, 60);
+            assert!(app.session.map().layer_by_name(name).is_some(), "{:?}", app.session.notices.last().map(|n| &n.text));
+        }
+        let shown = |app: &RustGisApp| {
+            let layer = app.session.map().layer_by_name("followed").and_then(|l| l.raster.as_ref())?;
+            layer.time_zarr.as_ref()?.shown
+        };
+        let until = web_time::Instant::now() + std::time::Duration::from_secs(60);
+        while shown(&app) != Some(1) {
+            assert!(web_time::Instant::now() < until, "the slider's step, not the one read: {:?}", shown(&app));
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the step is read on a thread of its own
+            app.session.follow_time_landed();
+        }
+        let before = app.session.map().layers.len();
+        app.run("layer.addZarr", json!({"path": store, "variable": "gone"})).unwrap();
+        landed(&mut app, 60);
+        assert!(app.session.notices.last().is_some_and(|n| n.error) && app.session.map().layers.len() == before);
         // A data cube's summary too, of the layer active when it was asked, and one that fails says
         // why there; a run a pane worked out is added here and now.
         app.session.active_layer = layer.as_u64().map(|id| id as u32);
@@ -4283,6 +4341,27 @@ mod tests {
         assert_eq!(app.session.path.as_deref(), Some(dir.path().join("Towns.rgis").as_path()));
         assert!(app.session.notices.iter().any(|n| n.text == "Opened Towns"), "{:?}", app.session.notices);
         assert!(!app.session.dirty());
+    }
+
+    /// A cube or Zarr slice its pane asks for while a project opens is refused, as from anywhere
+    /// else, and the pane is told: it would land in the project that replaces this one (#2008).
+    #[test]
+    fn a_cube_asked_for_while_a_project_opens_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = saved_project(dir.path(), "Towns");
+        for command in ["layer.addZarr", "stac.addCube", "cube.open"] {
+            let mut app = RustGisApp::with_sample();
+            app.reads_off_frame = true;
+            app.run("project.open", params.clone()).unwrap();
+            run_and_tell(&mut app, command, json!({}), |app, landed| {
+                assert!(matches!(&landed, Landed::NotRun(why) if why.starts_with("A project is opening")));
+                app.session.notify("told", false);
+            });
+            assert!(app.session.notices.iter().any(|n| n.text == "told"), "{command}");
+            assert!(!app.reads.waiting.iter().any(|asked| asked.command == command), "{command}");
+            landed(&mut app, 60);
+            assert_eq!(app.session.project.name, "Towns");
+        }
     }
 
     /// A project changed while another is read to replace it isn't replaced: what was changed

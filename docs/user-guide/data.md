@@ -2721,9 +2721,10 @@ be read before it moves on, so every step shows. Scripts, models, notebooks, AI 
 line and **Export** wait for each step. The stretch is fixed at the first slice's range, so a
 colour means the same value at every step, and **Export** writes an animation of it. An axis longer
 than the slider's 20,000 steps (hourly ERA5) takes a period with `"start"` and `"end"`; given
-neither (as the dialog adds it), the layer takes 20,000 steps from the one picked. The project
-keeps such a layer by its store (a folder or a web address) and selection, not as a slice, and
-reads the slider's step again when it opens.
+neither (as the dialog adds it), the layer takes 20,000 steps from the one picked. In the desktop
+app, Add Zarr reads the first step (or a folder's slice) on a thread of its own, with **Cancel**.
+The project keeps such a layer by its store (a folder or a web address) and selection, not as a
+slice, and reads the slider's step again when it opens.
 
 ```sh
 rustgis-cli run --cmd 'layer.addZarr={"path":"air.zarr","variable":"t","time":true}' --cmd 'time.export={"path":"t.gif"}'

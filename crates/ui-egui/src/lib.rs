@@ -5841,6 +5841,14 @@ impl RustGisApp {
             {
                 return readjob::run(self, command, params);
             }
+            // A Zarr variable is read from its store, unless the dialog fetched the slice itself.
+            if id == "layer.addZarr" && params.get("ran").is_none_or(Value::is_null) {
+                return readjob::run(self, "layer.addZarr", params);
+            }
+            // A STAC cube's search, sample and first headers, and a catalogue entry's.
+            if let Some(command) = ["stac.addCube", "cube.open"].into_iter().find(|command| *command == id) {
+                return readjob::run(self, command, params);
+            }
             // The ribbon's Cancel stops the fill it was pressed for as well as the automatic ones.
             if id == "cache.cancel" {
                 self.reads.cancel_fill();
@@ -6013,7 +6021,7 @@ impl RustGisApp {
 
     /// `id` refused as it would change the project another replaces as it opens: said, as the
     /// controls that ask for it (the Format pane's) don't say what they're answered.
-    fn refused_while_opening(&mut self, id: &str) -> String {
+    pub(crate) fn refused_while_opening(&mut self, id: &str) -> String {
         let error = tl!("A project is opening: wait for it, or cancel it, then try again.").to_string();
         let mark = self.session.notice_mark();
         self.command_failed(id, &error, mark);

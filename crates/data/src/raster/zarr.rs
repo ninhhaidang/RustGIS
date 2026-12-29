@@ -3206,6 +3206,7 @@ pub fn read_dir_in(store: &Store, dir: &std::path::Path, selection: &str, crs: O
     let mut chunks = HashMap::new();
     let mut total = 0u64;
     for k in &p.keys {
+        crate::progress::check()?;
         let path = dir.join(k);
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,

@@ -473,6 +473,30 @@ pub fn picker(app: &mut RustGisApp, ui: &mut egui::Ui) {
     });
 }
 
+/// Runs a command that reads on a thread of its own where the app has them, `then` told what came
+/// of it.
+pub(crate) fn tell_when_run(app: &mut RustGisApp, command: &'static str, p: Value, then: fn(&mut RustGisApp, crate::Landed)) {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::readjob::run_and_tell(app, command, p, then);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let result = app.run(command, p);
+        then(app, crate::Landed::Ran(result));
+    }
+}
+
+/// Adds a variable the command reads itself, on a thread of its own: why it couldn't is said in the
+/// dialog as it lands.
+fn read_and_add(app: &mut RustGisApp, p: Value) {
+    fn added(app: &mut RustGisApp, result: crate::Landed) {
+        match result {
+            crate::Landed::Ran(Ok(_)) => app.map.invalidate(),
+            crate::Landed::Ran(Err(why)) | crate::Landed::NotRun(why) => app.ui.zarr.error = Some(why),
+        }
+    }
+    tell_when_run(app, "layer.addZarr", p, added);
+}
+
 /// Adds the slice: through the command for a folder, or fetches its chunks first for a web store.
 fn add(app: &mut RustGisApp, sel: zarr::Selection, labels: &[String]) {
     let owner = MapOwner::of(&app.session);
@@ -493,10 +517,7 @@ fn add(app: &mut RustGisApp, sel: zarr::Selection, labels: &[String]) {
         if !st.crs.trim().is_empty() {
             p["crs"] = json!(st.crs.trim());
         }
-        match app.run("layer.addZarr", p) {
-            Ok(_) => app.map.invalidate(),
-            Err(e) => app.ui.zarr.error = Some(e),
-        }
+        read_and_add(app, p);
         return;
     }
     if !st.web {
@@ -505,10 +526,7 @@ fn add(app: &mut RustGisApp, sel: zarr::Selection, labels: &[String]) {
         if !st.crs.trim().is_empty() {
             p["crs"] = json!(st.crs.trim());
         }
-        match app.run("layer.addZarr", p) {
-            Ok(_) => app.map.invalidate(),
-            Err(e) => app.ui.zarr.error = Some(e),
-        }
+        read_and_add(app, p);
         return;
     }
     let Some(store) = &st.store else { return };
