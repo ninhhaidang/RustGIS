@@ -440,6 +440,7 @@ pub(super) fn frame_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
         .response
         .labelled_by(input_label.id);
     ui.end_row();
+    frame_theme_row(app, ui, id, (map, e.kind.theme()), update);
     frame_shape_rows(app, ui, (li, id), map, shape, update);
     let input_label = ui.label(tl!("Scale 1:"));
     let mut sc = *scale;
@@ -479,6 +480,38 @@ pub(super) fn frame_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
     if r.changed() {
         update(app, json!({"mapGraticule": drawn}));
     }
+    ui.end_row();
+}
+
+/// The map theme a map frame follows (#4887), where its map has one to pick or it follows one.
+fn frame_theme_row(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    id: u32,
+    (map, theme): (&str, Option<&str>),
+    update: &dyn Fn(&mut RustGisApp, Value),
+) {
+    let map = app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map));
+    let themes: Vec<String> = map.map(|m| m.themes.iter().map(|t| t.name.clone()).collect()).unwrap_or_default();
+    if themes.is_empty() && theme.is_none() {
+        return;
+    }
+    let input_label = ui.label(tl!("Map theme"));
+    egui::ComboBox::from_id_salt(("frame_theme", id))
+        .selected_text(theme.map_or_else(|| tl!("None (as the map)").into(), crate::i18n::shaped))
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(theme.is_none(), tl!("None (as the map)")).clicked() {
+                update(app, json!({"theme": null}));
+            }
+            for t in &themes {
+                if ui.selectable_label(theme == Some(t), crate::i18n::shaped(t)).clicked() {
+                    update(app, json!({"theme": t}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("The frame shows the layers this theme records as shown, whatever the map view shows."));
     ui.end_row();
 }
 

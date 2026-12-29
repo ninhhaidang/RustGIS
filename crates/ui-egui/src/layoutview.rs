@@ -395,7 +395,7 @@ fn pan_pixmap(
     let kind = &layout.element(id)?.kind;
     let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = kind else { return None };
     let env = rustgis_engine::render::layout::series_env(layout, maps).ok()?;
-    let m = maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(map))?;
+    let m = maps.iter_mut().find(|m| m.is_called(map))?;
     let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
     without_graticule(m, kind.hides_graticule(), |m| frame_map_preview_with(m, cam, w, h, ppp, &env))
 }
@@ -706,7 +706,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         if !worker::start(app, ui.ctx(), &layout, key, dpi, &info, pictures) {
             worker::say_checks_here(app, &layout);
             let started = web_time::Instant::now();
-            match rustgis_engine::cmd::layout::draw_view_page(&layout, &mut app.session.project.maps, dpi, &info, pictures) {
+            let drawn =
+                app.session.on_page(&layout, |page, maps| rustgis_engine::cmd::layout::draw_view_page(page, maps, dpi, &info, pictures));
+            match drawn {
                 Ok(drawn) => show_page(app, ui.ctx(), li, key, landed, started, drawn),
                 Err(failed) => page_failed(app, ui.ctx(), (layout.instance_id(), &layout.name), key, landed, started.elapsed(), failed),
             }
@@ -729,7 +731,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                 if worker::start_pan(app, &ctx, &layout, id, size) {
                     return None;
                 }
-                pan_pixmap(&layout, &mut app.session.project.maps, id, size).map(|pm| pan_texture(&ctx, &pm))
+                app.session.on_page(&layout, |page, maps| pan_pixmap(page, maps, id, size)).map(|pm| pan_texture(&ctx, &pm))
             });
             app.layout.pan_preview = Some((id, map));
         }

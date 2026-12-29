@@ -46,6 +46,21 @@ fn layout_bytes_for(
     options: rustgis_render::pdf::Options,
     download: Option<(crate::cmd::exports::Room, &str)>,
 ) -> Result<Vec<u8>, String> {
+    s.on_pages(&[li], |s| layout_bytes_themed(s, li, pdf, dpi, all, georeference, options, download))
+}
+
+/// [`layout_bytes_for`], the layout's frames showing their map themes' layers.
+#[expect(clippy::too_many_arguments, reason = "the export's own settings")]
+fn layout_bytes_themed(
+    s: &mut Session,
+    li: usize,
+    pdf: bool,
+    dpi: f64,
+    all: bool,
+    georeference: bool,
+    options: rustgis_render::pdf::Options,
+    download: Option<(crate::cmd::exports::Room, &str)>,
+) -> Result<Vec<u8>, String> {
     let layout = s.project.layouts.get(li).ok_or("no layout")?;
     let revisions = rustgis_render::layout::archive_revisions(layout, &s.project.maps);
     let result = layout_bytes_inner(s, li, pdf, dpi, all, georeference, options, download);
@@ -74,6 +89,17 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
 /// `region`), and says in `s` what the drawing leaves out of it, for whoever the page is drawn
 /// for: [`layout_png`] and a publication preview.
 pub(super) fn layout_page(
+    s: &mut Session,
+    li: usize,
+    dpi: f64,
+    region: Option<[f64; 4]>,
+    draw: impl FnOnce(&Layout, &mut [Map], &rustgis_render::layout::PageInfo) -> Result<tiny_skia::Pixmap, String>,
+) -> Result<tiny_skia::Pixmap, String> {
+    s.on_pages(&[li], |s| layout_page_themed(s, li, dpi, region, draw))
+}
+
+/// [`layout_page`], the layout's frames showing their map themes' layers.
+fn layout_page_themed(
     s: &mut Session,
     li: usize,
     dpi: f64,
@@ -708,7 +734,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
         let written = (|| {
             let to = download.map(|room| (room, path.as_str()));
             let bytes = if svg {
-                layout_svg(&mut copy, li, dpi, to)?.into_bytes()
+                copy.on_pages(&[li], |copy| layout_svg(copy, li, dpi, to))?.into_bytes()
             } else {
                 layout_bytes_for(&mut copy, li, pdf, dpi, all, georeference, options, to)?
             };
@@ -726,7 +752,8 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
 
 /// The layout `li` as it is now (a map series at its current page) as SVG, kept as vectors with
 /// pictures at `dpi`; a frame too large for vectors is a picture, and the export says so. Where
-/// it is downloaded (`download`: its room and name), it is stopped as it passes the room.
+/// it is downloaded (`download`: its room and name), it is stopped as it passes the room. Its frames
+/// show their map themes' layers when `s` is that of [`Session::on_pages`].
 fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd::exports::Room, &str)>) -> Result<String, String> {
     let dpi = if dpi.is_finite() { dpi.clamp(36.0, 600.0) } else { 150.0 };
     let current = s.project.layouts.get(li).ok_or("no layout")?.series.as_ref().map_or(0, |sr| sr.page);

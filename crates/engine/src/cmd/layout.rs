@@ -1,6 +1,7 @@
 //! Home › Project (New Layout, Import Layout), Publish › Map Frames, Map Surrounds and Text, and
 //! Publish › Output (Export Layout) and Save As (Layout File): page layouts.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -230,7 +231,7 @@ pub fn commands() -> Vec<C> {
             r##"{"layout"?, "page"?: page id (including "slide-16x9"|"slide-4x3", landscape only when named; saved pages keep dimensions, so an orientation-only edit can turn any page), "orientation"?: "landscape"|"portrait", "width"?: mm, "height"?: mm, "decimal"?: "."|"," (the decimal mark of the numbers its surrounds print), "date"?: "yyyy-mm-dd"|"dd/mm/yyyy" (how its texts' {date} reads; left out: as it was), "color"?: "#RRGGBB" (the page's colour, painted under every element in the view and every export; opaque only; null or #FFFFFF: white, the default; left out: as it was)}"##,
         ),
         C::new("layout.addFrame", "Map Frame", "Publish › Map Frames", add_frame).inputs(add_frame_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layout"?, "shape"?: "rectangle"|"circle"|"ellipse"|"polygon"|"lasso"|{"layer": polygon layer of its map, "where"?: filter, "buffer"?: mm, -100 to 100} (the layer's polygons that the filter picks among those its definition query keeps, as the frame draws them, grown by the buffer on the page or shrunk when it is negative: cut to them, its border along them, the page showing outside them; drawn as its rectangle, and said, when they can't shape it), "points"?: [[u, v], …] (polygon/lasso, 0..1 across the frame), "map"?: name, "mapGraticule"?: bool (default true; false leaves the map's own graticule out of the frame, the map view keeping it), "x"?, "y"?, "w"?, "h"?: mm}"#,
+            r#"{"layout"?, "shape"?: "rectangle"|"circle"|"ellipse"|"polygon"|"lasso"|{"layer": polygon layer of its map, "where"?: filter, "buffer"?: mm, -100 to 100} (the layer's polygons that the filter picks among those its definition query keeps, as the frame draws them, grown by the buffer on the page or shrunk when it is negative: cut to them, its border along them, the page showing outside them; drawn as its rectangle, and said, when they can't shape it), "points"?: [[u, v], …] (polygon/lasso, 0..1 across the frame), "map"?: name, "theme"?: the name of one of the map's themes, whose layers the frame shows whatever the map view shows (default: those the map shows), "mapGraticule"?: bool (default true; false leaves the map's own graticule out of the frame, the map view keeping it), "x"?, "y"?, "w"?, "h"?: mm}"#,
         ),
         C::new("layout.addElement", "Add Element", "Publish › Map Surrounds", add_element).inputs(element_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
             concat!(
@@ -461,6 +462,7 @@ pub fn commands() -> Vec<C> {
                 r##""unitLabelPosition"?, "divisionValue"?, "##,
                 r##""fit"? (scaleBar or legend, as in layout.addElement, each by its own names; refused for other elements, a null unitLabel too), "##,
                 r##""map"?, "##,
+                r##""theme"?: the name of one of the frame's map's themes | null (map frame: shows the layers the theme records as shown, whatever the map view shows; null: those the map shows; refused for other elements), "##,
                 r##""scale"? (map frame: its N of 1:N; profile: "frame" or null, as in layout.addElement), "##,
                 r##""center"?: [lon, lat], "##,
                 r##""bearing"?: degrees clockwise from north, "##,
@@ -778,6 +780,7 @@ fn frame_kind(s: &Session, map: &str, w: f64, shape: FrameShape) -> ElementKind 
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing,

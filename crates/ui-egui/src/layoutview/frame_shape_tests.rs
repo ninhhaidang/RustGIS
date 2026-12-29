@@ -45,7 +45,12 @@ fn shape(h: &Harness, li: usize, id: u32) -> FrameShape {
 
 /// Picks `option` in the Shape box's list.
 fn pick(h: &mut Harness, option: &str) {
-    h.get_by_role_and_label(Role::ComboBox, "Shape").click();
+    pick_in(h, "Shape", option);
+}
+
+/// Picks `option` in the list of the box labelled `row`.
+fn pick_in(h: &mut Harness, row: &str, option: &str) {
+    h.get_by_role_and_label(Role::ComboBox, row).click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, option).click();
     h.run_steps(3);
@@ -84,6 +89,24 @@ fn a_frame_is_shaped_by_a_layer_from_its_format_pane() {
     pick(&mut h, "Rectangle");
     assert_eq!(shape(&h, li, id), FrameShape::Rectangle);
     assert_eq!(h.state().session.undo_depth(), depth + 4);
+}
+
+/// A frame's pane lists its map's themes once it has one (#4887): picking one makes the frame follow
+/// it, and the first choice brings the map's layers back, each one undo step.
+#[test]
+fn a_frame_follows_a_theme_picked_in_its_format_pane() {
+    let (mut h, li, id) = pane();
+    let theme = |h: &Harness| h.state().session.project.layouts[li].element(id).unwrap().kind.theme().map(str::to_string);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Map theme").is_none(), "nothing to pick");
+    h.state_mut().run("map.theme.add", json!({"name": "Dry"})).unwrap();
+    h.run_steps(3);
+    let depth = h.state().session.undo_depth();
+    pick_in(&mut h, "Map theme", "Dry");
+    assert_eq!(theme(&h).as_deref(), Some("Dry"));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Map theme").value().as_deref(), Some("Dry"));
+    pick_in(&mut h, "Map theme", "None (as the map)");
+    assert_eq!(theme(&h), None);
+    assert_eq!(h.state().session.undo_depth(), depth + 2);
 }
 
 /// Only layers a frame can take its shape from are offered: not points or lines.

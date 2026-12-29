@@ -100,7 +100,7 @@ fn bivariate_params(
         let map = frame_map(s, l, key.frame)?;
         let moved = gives(p, "layer");
         if new || moved {
-            key.layer = added_bivariate_layer(map, p)?;
+            key.layer = added_bivariate_layer(&*frame_shown(s, l, key.frame)?, p)?;
         }
         let layer = map.layer_by_name(&key.layer).ok_or_else(|| format!("no layer '{}' in {}: {BIVARIATE_SHOWS}", key.layer, map.name))?;
         bivariate_grid(layer, &[], &[])?;

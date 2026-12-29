@@ -875,7 +875,9 @@ whose widths, offsets, dash patterns or marker settings needed to be brought int
 a project or importing a map whose terrain exaggeration is outside 0 to 20, which is drawn at the
 nearest limit; opening a project, or importing a map, layer or style file, whose label settings
 were out of range or didn't read and were adjusted, read as off or dropped, or that dropped a
-label class with no name or the name of an earlier class.
+label class with no name or the name of an earlier class; opening or changing a project so that a
+layout's map frame follows a [map theme](maps.md#map-themes) its map doesn't have, as when the theme
+is removed.
 
 **What to do:** Check what the notice names, and correct it in the file or set it again.
 

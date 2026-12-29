@@ -72,6 +72,7 @@ fn frame_layout(center: Coord, shape: FrameShape, (border_color, border_width): 
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color,
         border_width,
         bearing: 0.0,

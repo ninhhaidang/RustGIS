@@ -54,6 +54,11 @@ pub enum ElementKind {
         /// Left out when not, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hide_graticule: bool,
+        /// The map theme it follows (#4887), by the name its map has it by: the frame shows what
+        /// that theme records, whatever the map view shows ([`super::Layout::with_themes`]). Left
+        /// out when none, so layouts saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme: Option<String>,
         /// The outline drawn round the frame, along its shape: its colour and width (points), 0
         /// for none (#2557). Dark grey and 0.8 unless set, and left out then, so layouts saved
         /// before keep their bytes.
@@ -1156,6 +1161,7 @@ impl ElementKind {
             || (matches!(self, ElementKind::Text { .. }) && matches!(key, "outline" | "fill"))
             || (matches!(self, ElementKind::Table { .. }) && key == "sort")
             || (matches!(self, ElementKind::Profile(_)) && key == "fills")
+            || (matches!(self, ElementKind::MapFrame { .. }) && key == "theme")
             || (self.line_curves() && key == "points")
             || (matches!(self, ElementKind::NorthArrow { .. }) && key == "svg")
             || (self.is_profile() && matches!(key, "fill" | "min" | "max" | "exaggeration" | "scale"))
@@ -1256,6 +1262,14 @@ impl ElementKind {
     /// Whether a map frame leaves out its map's own graticule (#3261).
     pub fn hides_graticule(&self) -> bool {
         matches!(self, ElementKind::MapFrame { hide_graticule: true, .. })
+    }
+
+    /// The map theme a map frame follows (#4887).
+    pub fn theme(&self) -> Option<&str> {
+        match self {
+            ElementKind::MapFrame { theme, .. } => theme.as_deref(),
+            _ => None,
+        }
     }
 
     /// Whether it is a map frame that numbers its extent indicators (#3394).

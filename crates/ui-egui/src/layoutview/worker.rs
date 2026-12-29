@@ -277,7 +277,8 @@ fn run(jobs: mpsc::Receiver<Option<Work>>) {
                 }
                 assert!(!panic, "a bug in drawing, said in {}", crate::i18n::current().code());
             }
-            draw_view_page(&layout, copy.maps_mut(), dpi, &info, pictures)
+            let (page, maps) = copy.for_page(&layout);
+            draw_view_page(&page, maps, dpi, &info, pictures)
         }));
         // After the page, which keeps what they read; one that can't be drawn still has them. Apart
         // from it, so that a bug in one is no reason to lose the other.
@@ -285,7 +286,8 @@ fn run(jobs: mpsc::Receiver<Option<Work>>) {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(test)]
                 assert!(!panic_checks, "a bug in a check");
-                check_elements(&layout, copy.maps_mut(), &checks)
+                let (page, maps) = copy.for_page(&layout);
+                check_elements(&page, maps, &checks)
             }))
             .map_err(|payload| crate::bug_raw(crate::tl_raw!("Layout view"), payload.as_ref()))
         });
@@ -344,7 +346,8 @@ fn pan(job: PanJob) {
             }
             assert!(!panic, "a bug in drawing a pan, said in {}", crate::i18n::current().code());
         }
-        pan_pixmap(&layout, copy.maps_mut(), id, size)
+        let (page, maps) = copy.for_page(&layout);
+        pan_pixmap(&page, maps, id, size)
     }));
     let crs_used = rustgis_engine::data::raster::crs::take_used();
     let _ = rustgis_engine::data::raster::crs::take_converted();
@@ -657,7 +660,7 @@ pub(crate) fn checks_with(app: &RustGisApp) -> Option<u64> {
 pub(super) fn say_checks_here(app: &mut RustGisApp, layout: &Layout) {
     let checks = app.session.take_element_checks(layout.instance_id());
     if !checks.is_empty() {
-        let said = check_elements(layout, &mut app.session.project.maps, &checks);
+        let said = app.session.on_page(layout, |page, maps| check_elements(page, maps, &checks));
         app.session.say_element_checks(said);
     }
 }

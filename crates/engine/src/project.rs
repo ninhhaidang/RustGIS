@@ -192,6 +192,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-extent-indicators",
     "layout-extent-numbers",
     "layout-map-graticule",
+    "layout-frame-theme",
     "layout-extent-fill",
     "layout-frame-layer-shape",
     "layout-frame-shape-buffer",
@@ -2554,6 +2555,9 @@ impl Project {
             notices.push((ReadPart::Maps, format!("{}{more}", added_fields.join("; ")).into()));
         }
         notices.extend(done.notices(&self.name, when));
+        // After the themes are repaired: a frame follows one its map has, or none (#4887).
+        let settled = crate::cmd::themes::settle_frame_themes(self);
+        notices.extend(settled.map(|text| (ReadPart::Layouts, ReadNotice::loss(LossCode::ChangedRepaired, text))));
         notices
     }
 
@@ -4099,8 +4103,13 @@ impl Tally {
         }
     }
 
+    /// How many repairs there were.
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
     /// Literal project names and a translatable count of places beyond the first three.
-    fn places(&self) -> NoticeText {
+    pub(crate) fn places(&self) -> NoticeText {
         let names: NoticeText = self.names.iter().map(|name| format!("\"{}\"", short_name(name))).collect::<Vec<_>>().join(", ").into();
         if self.places > 3 {
             NoticeText::format("{names} and {n} more", [("names", names), ("n", (self.places - 3).to_string().into())])

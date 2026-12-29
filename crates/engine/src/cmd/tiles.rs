@@ -924,6 +924,7 @@ pub(crate) fn set_reach(input: &super::InputContext<'_>, p: &Value) -> crate::po
 pub(crate) fn render_inputs(map: &rustgis_map::Map) -> super::Inputs {
     let mut inputs = super::Inputs::layers(map.layers.iter().map(|layer| (map, layer)));
     inputs.maps.push(map.instance_id());
+    inputs.reach = render_reach(map);
     inputs.state = json!({"map":map.instance_id(),"tiles":map.tiles.iter().map(tile_source_state).collect::<Vec<_>>()});
     for tile in map.tiles.iter().filter(|t| t.draws() && t.opacity > 0.0) {
         inputs.review_places.push(crate::sources::redact(&tile.url));

@@ -1959,9 +1959,9 @@ fn fill(pm: &mut Canvas, colour: Rgba, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
-/// The first case-insensitive frame-map name match; a missing reference renders no map.
+/// The first map a frame calls `name` ([`rustgis_map::Map::is_called`]); a missing reference renders no map.
 pub fn map_index(maps: &[rustgis_map::Map], name: &str) -> Option<usize> {
-    maps.iter().position(|map| map.name.eq_ignore_ascii_case(name))
+    maps.iter().position(|map| map.is_called(name))
 }
 
 /// Pages of one text each with none of the block settings, in the combinations main draws: each

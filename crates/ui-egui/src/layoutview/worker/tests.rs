@@ -68,6 +68,24 @@ fn the_first_page_is_drawn_on_the_thread_and_then_shown() {
     assert_eq!(super::super::tests::busy_marks(&h), 0);
 }
 
+/// A frame that follows a map theme (#4887) is drawn on the thread from a copy of its map, kept
+/// for the next drawing with the page's: the project's own maps get none.
+#[test]
+fn a_themed_frame_s_map_is_copied_on_the_thread_and_kept() {
+    let mut app = app();
+    app.run("map.theme.add", json!({"name": "Dry"})).unwrap();
+    app.run("layout.update", json!({"element": 1, "theme": "Dry"})).unwrap();
+    let mut h = view(app);
+    for _ in 0..2 {
+        settle(&mut h);
+        assert!(current(&h));
+        let kept = h.state_mut().layout.worker.copy.as_mut().map(|copy| copy.maps_mut().len());
+        let own = h.state().session.project.maps.len();
+        assert_eq!((kept, own), (Some(2), 1));
+        h.state_mut().layout.zoom = 2.0;
+    }
+}
+
 #[test]
 fn an_edit_during_a_drawing_is_drawn_after_it() {
     let mut h = view(app());

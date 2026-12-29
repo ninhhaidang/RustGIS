@@ -520,7 +520,7 @@ pub(in crate::cmd::layout) fn frame_dataset<'a>(s: &'a Session, l: &Layout, fram
 /// The layer `layer` in the map of the frame `frame`, with its symbology for a chart coloured by it.
 pub(in crate::cmd::layout) fn frame_layer<'a>(s: &'a Session, l: &Layout, frame: u32, layer: &str) -> Option<&'a rustgis_map::Layer> {
     let Some(ElementKind::MapFrame { map, .. }) = l.element(frame).map(|e| &e.kind) else { return None };
-    s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map))?.layer_by_name(layer)
+    s.project.maps.iter().find(|m| m.is_called(map))?.layer_by_name(layer)
 }
 
 pub(in crate::cmd::layout) fn is_chart(s: &Session, li: usize, id: u32) -> bool {

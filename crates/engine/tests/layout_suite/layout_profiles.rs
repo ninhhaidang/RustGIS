@@ -129,6 +129,19 @@ fn a_profiles_title_cut_from_a_long_layer_name_is_said() {
     assert_eq!(profile(&s, id).0.title.chars().count(), rustgis_map::layout::MAX_PROFILE_TEXT);
 }
 
+/// A map theme is a map frame's alone (#4887), even null: a profile refuses it as any other element.
+#[test]
+fn a_profile_takes_no_map_theme() {
+    let (mut s, frame) = with_dem();
+    s.run("layout.update", &json!({"element": frame, "scale": 5e6})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "section", "at": [10, 50]})).unwrap();
+    let id = s.run("layout.addElement", &json!({"kind": "profile"})).unwrap()["element"].as_u64().unwrap();
+    for theme in [Value::Null, json!("Relief")] {
+        let err = s.run("layout.update", &json!({"element": id, "theme": theme})).unwrap_err();
+        assert_eq!(err.to_string(), "only map frames follow a theme");
+    }
+}
+
 /// A profile is added along a section line of its frame (its first unless named), of the top
 /// raster shown unless named, beside the frame on the side the line runs along; it follows the
 /// frame when moved or resized, and goes with it; and all of it is undone.

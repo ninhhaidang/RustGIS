@@ -445,6 +445,7 @@ fn counts_page(all_classes: bool) -> rustgis_map::layout::Layout {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         },

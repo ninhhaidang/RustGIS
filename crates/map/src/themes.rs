@@ -1,12 +1,13 @@
 //! Map themes (#4887): named records of which of a map's layers, web tile layers and groups are
 //! visible, to switch a map between them.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Map;
-use crate::layout::numbered_within;
+use crate::layout::{ElementKind, Layout, numbered_within};
+use crate::{Map, TileLayer};
 
 /// Most themes a map keeps (files are hostile).
 pub const MAX_THEMES: usize = 200;
@@ -173,6 +174,32 @@ impl Map {
         Some(done)
     }
 
+    /// A copy to draw a page on, sharing this map's rows and pixels. Its streamed layers keep the
+    /// window they hold and read for themselves from then on ([`Map::detach_reads`]); what they
+    /// had still to say stays with this map.
+    pub fn page_copy(&self) -> Map {
+        let mut copy = self.clone();
+        copy.detach_reads();
+        for source in copy.layers.iter_mut().filter_map(|l| l.source.as_mut()) {
+            source.leave_unsaid();
+        }
+        copy
+    }
+
+    /// [`Map::page_copy`] showing what its theme `name` records. None when it has no such theme.
+    fn as_theme(&self, name: &str) -> Option<Map> {
+        let index = self.theme_index(name)?;
+        let mut copy = self.page_copy();
+        copy.apply_theme(index)?;
+        Some(copy)
+    }
+
+    /// Whether a layout's frame that names the map `name` shows this one: a map of the project by
+    /// its name, ignoring case, and a copy showing a theme by what [`Layout::with_themes`] calls it.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.drawn_as.as_deref().unwrap_or(&self.name).eq_ignore_ascii_case(name)
+    }
+
     /// Keeps each theme's record of tile layer `index`, just renamed from `old`, where no other
     /// tile layer has either name: a shared one doesn't say whose a record is, so none moves.
     pub fn follow_tile_rename(&mut self, index: usize, old: &str) {
@@ -273,10 +300,83 @@ impl Map {
     }
 }
 
+impl Layout {
+    /// This layout as its page is drawn, where frames follow a map theme (#4887): each such frame
+    /// shows a copy of its map with the theme applied, added to `maps` once for each different map
+    /// and theme (one a drawing before added is used again), and sharing the map's rows and pixels.
+    /// So whatever works on this layout and `maps` sees the layers each frame shows, and neither
+    /// the project's maps nor two frames of one map mix. None when no frame follows a theme.
+    ///
+    /// A theme its map doesn't have leaves the frame without a map, never with other layers.
+    pub fn with_themes(&self, maps: &mut Vec<Map>) -> Option<Layout> {
+        self.elements.iter().find(|e| e.kind.theme().is_some())?;
+        let mut page = self.clone();
+        for e in &mut page.elements {
+            if let ElementKind::MapFrame { map, theme, .. } = &mut e.kind
+                && let Some(theme) = theme.take()
+            {
+                *map = themed_copy(maps, map, &theme);
+            }
+        }
+        Some(page)
+    }
+
+    /// The map frame `frame` shows, its layers shown and hidden as the frame shows them: a copy
+    /// when it follows a theme ([`Layout::with_themes`]). None for another element, or a frame
+    /// whose map or theme isn't there.
+    pub fn frame_shows<'m>(&self, maps: &'m [Map], frame: u32) -> Option<Cow<'m, Map>> {
+        let ElementKind::MapFrame { map, theme, .. } = &self.element(frame)?.kind else { return None };
+        let map = maps.iter().find(|m| m.is_called(map))?;
+        match theme {
+            None => Some(Cow::Borrowed(map)),
+            Some(theme) => map.as_theme(theme).map(Cow::Owned),
+        }
+    }
+
+    /// The map of frame `frame` and its web tile layers, each with whether the frame shows it, as
+    /// in [`Layout::frame_shows`] but copying nothing: the window asks on each repaint while a
+    /// legend's pictures are on their way.
+    pub fn frame_tiles<'m>(&self, maps: &'m [Map], frame: u32) -> Option<(&'m Map, Vec<(&'m TileLayer, bool)>)> {
+        let ElementKind::MapFrame { map, theme, .. } = &self.element(frame)?.kind else { return None };
+        let map = maps.iter().find(|m| m.is_called(map))?;
+        let recorded = match theme {
+            None => Vec::new(),
+            Some(theme) => map.theme_state(map.theme_index(theme)?)?.tiles,
+        };
+        let recorded = recorded.into_iter().chain(std::iter::repeat(None));
+        Some((map, map.tiles.iter().zip(recorded).map(|(t, shown)| (t, shown.unwrap_or(t.visible))).collect()))
+    }
+}
+
+/// What frames call the copy of the map `map` showing its theme `theme`, added to `maps` unless
+/// there. A map that isn't there keeps its name, and one without that theme gives a name no map
+/// answers to, which says so where it is shown.
+fn themed_copy(maps: &mut Vec<Map>, map: &str, theme: &str) -> String {
+    let Some(own) = maps.iter().find(|m| m.is_called(map)) else { return map.to_string() };
+    let index = own.theme_index(theme);
+    // By the map's own number: two maps are told apart by more than their names' letters.
+    let mut called = match index {
+        Some(index) => format!("\u{1f}{}\u{1f}{index}", own.instance_id()),
+        None => format!("{map} (no theme '{theme}')"),
+    };
+    while let Some(taken) = maps.iter().find(|m| m.is_called(&called)) {
+        if taken.drawn_as.is_some() {
+            return called;
+        }
+        // A map of the project has that very name.
+        called.insert(0, '\u{1f}');
+    }
+    if let Some(mut copy) = own.as_theme(theme) {
+        copy.drawn_as = Some(called.clone());
+        maps.push(copy);
+    }
+    called
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LayerGroup, TileKind, TileLayer};
+    use crate::{LayerGroup, TileKind};
     use rustgis_data::{Dataset, GeometryType};
 
     fn layer(m: &mut Map, name: &str) -> u32 {
@@ -431,6 +531,86 @@ mod tests {
         let expected = "x".repeat(MAX_THEME_NAME - 1);
         assert_eq!(m.themes[0].name, expected);
         assert_eq!(m.theme_index(&expected), Some(0));
+    }
+
+    /// A map frame showing `map`, following `theme`.
+    fn frame(id: u32, map: &str, theme: Option<&str>) -> crate::layout::Element {
+        let kind = serde_json::json!({"MapFrame": {"map": map, "center": {"x": 0, "y": 0}, "scale": 1e6, "theme": theme}});
+        serde_json::from_value(serde_json::json!({"id": id, "name": "F", "x": 0, "y": 0, "w": 9, "h": 9, "kind": kind})).unwrap()
+    }
+
+    /// The copies drawn for frames that follow themes are one for each map and theme, whatever a map
+    /// of the project is named; a theme or map that isn't there gives a frame no map.
+    #[test]
+    fn frames_that_follow_themes_are_drawn_on_a_copy_for_each_map_and_theme() {
+        let mut m = Map::new("Map");
+        let a = layer(&mut m, "a");
+        m.themes.push(m.record_theme("On".into()).unwrap());
+        m.layer_mut(a).unwrap().visible = false;
+        m.themes.push(m.record_theme("Off".into()).unwrap());
+        // Project maps named as the first copy would be, and as a theme that isn't there is said.
+        let first = format!("\u{1f}{}\u{1f}0", m.instance_id());
+        let mut maps = vec![m, Map::new(&first), Map::new("Map (no theme 'Gone')")];
+        let mut layout = Layout::new("L", 100.0, 100.0);
+        assert!(layout.with_themes(&mut maps).is_none());
+        layout.elements = vec![
+            frame(1, "Map", Some("On")),
+            frame(2, "map", Some("ON")),
+            frame(3, "Map", Some("Off")),
+            frame(4, "Map", None),
+            frame(5, "Map", Some("Gone")),
+            frame(6, "Nowhere", Some("On")),
+        ];
+        for _ in 0..2 {
+            let page = layout.with_themes(&mut maps).unwrap();
+            assert_eq!(maps.len(), 5, "two copies, used again");
+            let shows = |l: &Layout, id| l.frame_shows(&maps, id).map(|m| m.layers.iter().map(|l| l.visible).collect::<Vec<_>>());
+            let wanted = [Some(vec![true]), Some(vec![true]), Some(vec![false]), Some(vec![false]), None, None];
+            assert_eq!([1, 2, 3, 4, 5, 6].map(|id| shows(&page, id)), wanted);
+            assert_eq!([1, 2, 3, 4, 5, 6].map(|id| shows(&layout, id)), wanted, "without the page's copies");
+        }
+    }
+
+    /// A frame's web tile layers, asked for alone, are those of the copy a page would draw.
+    #[test]
+    fn a_frame_s_tiles_are_told_without_a_copy_of_its_map() {
+        let mut m = Map::new("Map");
+        for name in ["On", "Off", "Twice", "Twice"] {
+            tile(&mut m, name, name == "On");
+        }
+        m.themes.push(m.record_theme("T".into()).unwrap());
+        for t in &mut m.tiles {
+            t.visible = !t.visible;
+        }
+        // One the theme doesn't record, and one whose record doesn't say which it is.
+        tile(&mut m, "New", true);
+        tile(&mut m, "Off", true);
+        let maps = [m];
+        let mut layout = Layout::new("L", 100.0, 100.0);
+        layout.elements = [Some("T"), None, Some("Gone")].iter().zip(1..).map(|(theme, id)| frame(id, "map", *theme)).collect();
+        let alone = |id: u32| Some(layout.frame_tiles(&maps, id)?.1.into_iter().map(|(_, shown)| shown).collect::<Vec<_>>());
+        for id in 1..=4 {
+            let copied = layout.frame_shows(&maps, id).map(|m| m.tiles.iter().map(|t| t.visible).collect::<Vec<_>>());
+            assert_eq!(alone(id), copied, "{id}");
+        }
+        assert_eq!(alone(1), Some(vec![true, true, false, false, true, true]));
+        assert_eq!((alone(2), alone(3)), (Some(vec![false, true, true, true, true, true]), None));
+    }
+
+    /// Maps whose names differ by the case of a letter past ASCII are told apart, and so are the
+    /// copies showing their themes.
+    #[test]
+    fn maps_told_apart_have_copies_of_their_own() {
+        let mut maps: Vec<Map> = ["ÁGUA", "água"].map(Map::new).into();
+        for (m, name) in maps.iter_mut().zip(["a", "b"]) {
+            layer(m, name);
+            m.themes.push(m.record_theme("T".into()).unwrap());
+        }
+        let mut layout = Layout::new("L", 100.0, 100.0);
+        layout.elements = [(1, "ÁGUA"), (2, "água")].map(|(id, map)| frame(id, map, Some("T"))).into();
+        let page = layout.with_themes(&mut maps).unwrap();
+        let shows = [1, 2].map(|id| page.frame_shows(&maps, id).unwrap().layers[0].name.clone());
+        assert_eq!(shows, ["a", "b"]);
     }
 
     #[test]

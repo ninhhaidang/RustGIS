@@ -962,6 +962,34 @@ fn a_profile_at_its_frames_scale_is_as_wide_as_its_section_at_one_to_n() {
     }
 }
 
+/// A page whose frame follows a map theme (#4887) draws a profile at its frame's scale as one that
+/// follows none does, on each page of a map series too.
+#[test]
+fn a_profile_at_its_frames_scale_follows_a_themed_frame() {
+    let (mut s, frame) = with_ground();
+    s.run("map.theme.add", &json!({"name": "T"})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "line", "from": [9, 49], "to": [11, 50.2]})).unwrap();
+    let added = s.run("layout.addElement", &json!({"kind": "profile", "section": "A", "layer": "DEM", "scale": "frame"})).unwrap();
+    let id = added["element"].as_u64().unwrap() as u32;
+    s.run("layout.series", &json!({"layer": "Ridges", "nameField": "n", "frame": frame})).unwrap();
+    let pages = |s: &mut Session| {
+        [0, 1, 2].map(|page| {
+            s.run("layout.seriesPage", &json!({"page": page})).unwrap();
+            let png = rustgis_engine::cmd::layout::layout_png(s, 0, 36.0, None).unwrap();
+            (s.project.layouts[0].element(id).map(|e| e.w).unwrap(), png)
+        })
+    };
+    let plain = pages(&mut s);
+    assert!(plain[0].0 != plain[2].0, "the frame's scale changes with the page");
+    s.run("layout.update", &json!({"element": frame, "theme": "T"})).unwrap();
+    for l in &mut s.map_mut().layers {
+        l.visible = false;
+    }
+    assert!(pages(&mut s) == plain, "each page as wide and as drawn as without the theme");
+    let pdf = crate::layout_frame_theme::written(&mut s, "layout.export", json!({}), "pdf");
+    assert_eq!(String::from_utf8_lossy(&pdf).matches("/Type /Page ").count(), 3);
+}
+
 /// A section's ticks are held to their limits, and those past what a line draws are counted (#5194).
 #[test]
 fn a_sections_ticks_are_held_and_those_left_out_counted() {

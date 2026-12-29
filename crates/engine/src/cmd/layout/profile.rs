@@ -49,7 +49,7 @@ fn frame_parts<'a>(s: &'a Session, l: &'a Layout, frame: u32) -> Result<(&'a Map
     let ElementKind::MapFrame { map, sections, .. } = &e.kind else {
         return Err(format!("element {frame} isn't a map frame"));
     };
-    let m = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)).ok_or_else(|| format!("no map '{map}'"))?;
+    let m = s.project.maps.iter().find(|m| m.is_called(map)).ok_or_else(|| format!("no map '{map}'"))?;
     Ok((m, sections, (e.x, e.y, e.w, e.h)))
 }
 
@@ -299,9 +299,9 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
     let li = index(s, p)?;
     let l = s.project.layouts.get(li).ok_or("no layout")?;
     let frame = frame_of(l, p)?;
-    let (map, sections, frame_box) = frame_parts(s, l, frame)?;
+    let (_, sections, frame_box) = frame_parts(s, l, frame)?;
     let first = sections.first().ok_or("the frame has no section line: add one first (layout.addElement with kind section)")?;
-    let layer = if gives(p, "layer") { String::new() } else { first_profile_layer(map)? };
+    let layer = if gives(p, "layer") { String::new() } else { first_profile_layer(&*frame_shown(s, l, frame)?)? };
     let base = Profile::new(frame, first.name.clone(), layer, ProfileSide::default_for(&first.line));
     let (mut new, mut held) = profile_params(s, l, p, base)?;
     // Titled with its layer's name unless given one ("" for none), as a colorbar is; a name

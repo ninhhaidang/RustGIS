@@ -933,7 +933,12 @@ pub(super) fn picture_size(p: &rustgis_tiles::cache::Payload) -> (f32, f32) {
 
 /// Whether a legend lists a WMS or WMTS layer: drawn, and with a legend.
 pub fn tile_listed(t: &rustgis_map::TileLayer) -> bool {
-    t.draws() && t.opacity > 0.0 && !t.legends.is_empty()
+    listed_as(t, t.visible)
+}
+
+/// [`tile_listed`] in a frame that shows the layer, or doesn't.
+fn listed_as(t: &rustgis_map::TileLayer, shown: bool) -> bool {
+    shown && t.draws_if_shown() && t.opacity > 0.0 && !t.legends.is_empty()
 }
 
 thread_local! {
@@ -992,8 +997,15 @@ pub(super) fn tile_legend(
 /// Whether a legend picture `map`'s WMS and WMTS layers show at 1:`scale` is still on its way
 /// (asking for those not yet asked for); those `exclude` names aren't listed, so aren't waited for.
 pub fn tile_legends_pending(map: &Map, scale: f64, exclude: &[String]) -> bool {
+    pictures_pending(map.tiles.iter().map(|t| (t, t.visible)), scale, exclude)
+}
+
+/// [`tile_legends_pending`] of these layers, each with whether the frame shows it.
+fn pictures_pending<'a>(tiles: impl IntoIterator<Item = (&'a rustgis_map::TileLayer, bool)>, scale: f64, exclude: &[String]) -> bool {
     let mut pending = false;
-    for t in map.tiles.iter().filter(|t| tile_listed(t) && !exclude.iter().any(|n| n.eq_ignore_ascii_case(&t.name))) {
+    let listed =
+        |(t, shown): &(&rustgis_map::TileLayer, bool)| listed_as(t, *shown) && !exclude.iter().any(|n| n.eq_ignore_ascii_case(&t.name));
+    for (t, _) in tiles.into_iter().filter(listed) {
         let _ = tile_legend(t, scale, &mut pending);
     }
     pending
@@ -1014,12 +1026,12 @@ pub fn legends_pending(layout: &Layout, maps: &[Map]) -> bool {
     let layout = &*super::anchored_page(layout, maps);
     layout.elements.iter().filter(|e| e.visible && on_page(layout, e)).any(|e| {
         let ElementKind::Legend { frame, exclude, .. } = &e.kind else { return false };
-        let Some(ElementKind::MapFrame { map, center, scale, bearing, pitch, .. }) = layout.element(*frame).map(|f| &f.kind) else {
+        let Some(ElementKind::MapFrame { center, scale, bearing, pitch, .. }) = layout.element(*frame).map(|f| &f.kind) else {
             return false;
         };
-        let Some(m) = maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)) else { return false };
+        let Some((m, tiles)) = layout.frame_tiles(maps, *frame) else { return false };
         let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
-        tile_legends_pending(m, m.ground_res_at(&cam) / rustgis_geom::PIXEL_M, exclude)
+        pictures_pending(tiles, m.ground_res_at(&cam) / rustgis_geom::PIXEL_M, exclude)
     })
 }
 

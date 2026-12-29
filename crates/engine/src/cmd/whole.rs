@@ -252,6 +252,9 @@ pub(super) fn drawn_file_places<'a>(
             }
         }
     }
+    // A layout's frames may show one map more than once (#4887), or two layers read one file.
+    let mut seen = std::collections::HashSet::new();
+    places.retain(|place| seen.insert(place.clone()));
     Ok(Some(places))
 }
 

@@ -2127,8 +2127,13 @@ fn info_with_archive_metadata(s: &mut Session, p: &Value, archive_metadata: bool
                 .elements
                 .iter()
                 .filter_map(|e| match &e.kind {
-                    rustgis_map::layout::ElementKind::MapFrame { map, scale, .. } => {
-                        Some(json!({"id": e.id, "name": e.name, "map": map, "scale": scale.round()}))
+                    rustgis_map::layout::ElementKind::MapFrame { map, scale, theme, .. } => {
+                        let mut frame = json!({"id": e.id, "name": e.name, "map": map, "scale": scale.round()});
+                        // The map theme it follows, when it follows one (#4887).
+                        if let Some(theme) = theme {
+                            frame["theme"] = json!(theme);
+                        }
+                        Some(frame)
                     }
                     _ => None,
                 })

@@ -2269,6 +2269,43 @@ fn permission_policy_labels_and_reports_read_whole_reach_their_source() {
     }
 }
 
+/// A report whose layout page draws web tiles, its own or an appended report's, by a frame's map or
+/// by the theme it follows, needs the network to be exported, as the layout itself does; one that
+/// draws none doesn't, though its map shows some.
+#[test]
+fn permission_policy_a_report_s_page_with_web_tiles_reaches_the_network() {
+    struct LocalOnly;
+    impl Revocation for LocalOnly {
+        fn allows(&self, effects: Effects) -> bool {
+            !effects.contains(crate::policy::Effect::Network)
+        }
+    }
+    let scope = Scope::agent(AgentAccess::Allow, false, "report-tiles", None, Arc::new(LocalOnly));
+    let mut s = world();
+    let tiles = |s: &mut Session, shown: bool| s.map_mut().tiles.iter_mut().for_each(|t| t.visible = shown);
+    s.map_mut().tiles.push(rustgis_map::TileLayer::new("Web", rustgis_map::TileKind::Raster, "https://example.com/{z}/{x}/{y}.png"));
+    s.run("map.theme.add", &json!({"name":"Web"})).unwrap();
+    s.run("layout.new", &json!({"name":"Page","template":"blank"})).unwrap();
+    let frame = s.run("layout.addFrame", &json!({})).unwrap()["element"].clone();
+    for name in ["Plain", "Paged", "Main"] {
+        s.run("report.new", &json!({"layer":"Cities","name":name})).unwrap();
+    }
+    s.run("report.existingTemplate", &json!({"report":"Paged","layout":"Page","end":false})).unwrap();
+    s.run("report.relatedReport", &json!({"report":"Main","related":"Paged"})).unwrap();
+    let refused = |s: &Session| {
+        let path = std::env::temp_dir().join("rustgis-never.pdf");
+        let layout = Call::command("layout.export", json!({"layout":"Page","path":path}));
+        let reports = ["Plain", "Paged", "Main"].map(|name| Call::command("report.export", json!({"report":name,"path":path})));
+        let refused = |call: &Call| matches!(s.review(&scope, call), Outcome::Refused(_));
+        (refused(&layout), reports.each_ref().map(refused))
+    };
+    assert_eq!(refused(&s), (true, [false, true, true]));
+    tiles(&mut s, false);
+    assert_eq!(refused(&s), (false, [false; 3]));
+    s.run("layout.update", &json!({"element":frame,"theme":"Web"})).unwrap();
+    assert_eq!(refused(&s), (true, [false, true, true]), "the theme's tiles");
+}
+
 /// In-memory range reads need Network, while local paths and external drivers retain Files.
 #[test]
 fn permission_policy_remote_range_reads_need_only_network() {

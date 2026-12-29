@@ -966,6 +966,7 @@ fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut Project
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
     };
     // Its background shows only where the map draws nothing: a frame draws its map's own.
     let white = Rgba::rgb(255, 255, 255);

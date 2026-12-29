@@ -1318,9 +1318,9 @@ pub fn preview(s: &mut Session, i: usize, page: usize, built: Option<std::sync::
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
     let (doc, pages) = &*built;
     let page = page.min(pages.len().saturating_sub(1));
-    let project = &mut s.project;
+    let layouts = page_layouts(pages.get(page).map_or(&[], std::slice::from_ref));
     let (drawn, shadows) = rustgis_render::shadows_said(|| {
-        rustgis_render::report::draw_page(doc, pages, page, PREVIEW_DPI, &project.layouts, &mut project.maps)
+        s.on_pages(&layouts, |s| rustgis_render::report::draw_page(doc, pages, page, PREVIEW_DPI, &s.project.layouts, &mut s.project.maps))
     });
     let (pixmap, _, _) = drawn?;
     Ok(ReportPreview { built, pixmap, page, shadows })
@@ -1502,9 +1502,25 @@ fn drawn_bytes(
             .max()
             .unwrap_or_default()
     };
-    let before = revision(s);
-    let result = super::share::saying_shadows(s, "The report", |s| report_pages_bytes(s, &doc, &pages, dpi, pdf, download));
-    before.finish_revision(revision(s), Some(result), "could not draw the report")?
+    s.on_pages(&page_layouts(&pages), |s| {
+        let before = revision(s);
+        let result = super::share::saying_shadows(s, "The report", |s| report_pages_bytes(s, &doc, &pages, dpi, pdf, download));
+        before.finish_revision(revision(s), Some(result), "could not draw the report")?
+    })
+}
+
+/// The layouts `pages` draw, each once, for [`Session::on_pages`].
+pub fn page_layouts(pages: &[rustgis_render::report::Page]) -> Vec<usize> {
+    let mut drawn: Vec<usize> = pages
+        .iter()
+        .filter_map(|page| match page {
+            rustgis_render::report::Page::Layout(li) => Some(*li),
+            _ => None,
+        })
+        .collect();
+    drawn.sort_unstable();
+    drawn.dedup();
+    drawn
 }
 
 fn report_pages_bytes(

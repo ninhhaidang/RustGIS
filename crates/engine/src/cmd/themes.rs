@@ -2,10 +2,12 @@
 //! and switch the map between such records.
 
 use rustgis_map::Map;
+use rustgis_map::layout::ElementKind;
 use rustgis_map::themes::{MAX_THEME_NAME, MAX_THEMES, MapTheme};
 use serde_json::{Value, json};
 
 use crate::notice_text::NoticeText;
+use crate::project::{Project, Tally, short_name};
 
 use super::navigate::map_at;
 use super::ps;
@@ -27,7 +29,7 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"name": string, "newName": string (at most 120 characters; a number is added when another theme of the map has it), "map"?: name}"#),
         C::new("map.theme.remove", "Remove Map Theme", "Layers", remove).inputs(theme_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
-            .params(r#"{"name": string, "map"?: name}"#),
+            .params(r#"{"name": string, "map"?: name} — a layout's map frame that follows it shows the map's layers again, and a notice names the frame"#),
         C::new("map.themes", "Map Themes", "Layers", list).inputs(map_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
             .params(r#"{"map"?: name (default: the active map)} → [{name, visible: [names it shows], hidden: [names it hides], uncovered: how many of the map's it doesn't record, shared: how many web tile layers its records can't tell apart by name, missing: how many it records that the map no longer has}], counting layers, web tile layers and groups"#),
@@ -175,7 +177,17 @@ fn rename(s: &mut Session, p: &Value) -> CmdResult {
     if theme.name == name {
         s.request_only = true;
     } else {
-        theme.name.clone_from(&name);
+        let old = std::mem::replace(&mut theme.name, name.clone());
+        let map = map.name.clone();
+        // The frames that follow it still do (#4887).
+        for e in s.project.layouts.iter_mut().flat_map(|l| &mut l.elements) {
+            if let ElementKind::MapFrame { map: shown, theme: Some(theme), .. } = &mut e.kind
+                && shown.eq_ignore_ascii_case(&map)
+                && theme.to_lowercase() == old.to_lowercase()
+            {
+                theme.clone_from(&name);
+            }
+        }
     }
     super::say_name_cut(s, "Rename Map Theme", "the name given", &new, &name);
     Ok(json!({"name": name}))
@@ -186,6 +198,57 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
     let map = s.project.maps.get_mut(mi).ok_or("no map")?;
     map.themes.remove(ti);
     Ok(Value::Null)
+}
+
+/// Says what the map theme that map frame `id` of layout `li` was just given leaves to its map
+/// (#4887): the items it doesn't record, and the web tile layers its names don't tell apart.
+pub(super) fn say_frame_theme(s: &mut Session, li: usize, id: u32) {
+    let Some(ElementKind::MapFrame { map, theme: Some(name), .. }) = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind)
+    else {
+        return;
+    };
+    let Some(mi) = s.project.maps.iter().position(|m| m.is_called(map)) else { return };
+    let Some(map) = s.project.maps.get(mi) else { return };
+    let Some(ti) = map.theme_index(name) else { return };
+    let Some(state) = map.theme_state(ti) else { return };
+    let unrecorded = state.layers.iter().chain(&state.groups).chain(&state.tiles).filter(|v| v.is_none()).count();
+    let uncovered = unrecorded.saturating_sub(state.shared);
+    if uncovered > 0 {
+        let text = "Theme '{name}' doesn't cover {uncovered} layer(s) or group(s) of this map: the frame shows them as the map does";
+        let args = [("name", name.clone().into()), ("uncovered", uncovered.to_string().into())];
+        s.notify_text(NoticeText::format(text, args), false);
+    }
+    say_shared_tile_names(s, mi, ti);
+}
+
+/// Takes the map theme from every map frame that follows one its map doesn't have (the theme
+/// removed, another map given, a layout file or a hand edit): it shows its map's layers again
+/// (#4887), and this says which frames. The others keep theirs, spelled as the map has it; so does
+/// a frame whose map isn't there, which draws no map until one of that name is. None when none
+/// changed.
+pub(crate) fn settle_frame_themes(project: &mut Project) -> Option<NoticeText> {
+    let mut gone = Tally::default();
+    let maps = &project.maps;
+    for l in &mut project.layouts {
+        for e in &mut l.elements {
+            let ElementKind::MapFrame { map, theme, .. } = &mut e.kind else { continue };
+            let Some(m) = maps.iter().find(|m| m.is_called(map)) else { continue };
+            let Some(name) = theme.take() else { continue };
+            // As a file's themes are cut, so the two still match ([`Map::repair_themes`]).
+            let cut: String = name.trim().chars().take(MAX_THEME_NAME).collect();
+            *theme = m.theme_index(cut.trim_end()).and_then(|i| m.themes.get(i)).map(|t| t.name.clone());
+            if theme.is_none() {
+                let frame = if e.name.trim().is_empty() { "Map Frame" } else { e.name.as_str() };
+                gone.add(1, &format!("{}: {}, {}", short_name(&l.name), short_name(frame), short_name(&cut)));
+            }
+        }
+    }
+    (gone.count() > 0).then(|| {
+        NoticeText::format(
+            "{n} map frame(s) followed a map theme their map doesn't have, and show the layers their map shows instead (layout, frame and theme: {places})",
+            [("n", gone.count().to_string().into()), ("places", gone.places())],
+        )
+    })
 }
 
 fn list(s: &mut Session, p: &Value) -> CmdResult {

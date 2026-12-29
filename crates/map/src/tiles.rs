@@ -580,7 +580,12 @@ impl TileLayer {
     /// Whether the layer draws now: shown, and with a date in the time slider's window when it
     /// follows one.
     pub fn draws(&self) -> bool {
-        self.visible && !self.time_hidden && self.error.is_none()
+        self.visible && self.draws_if_shown()
+    }
+
+    /// [`TileLayer::draws`], were the layer shown: a layout's frame may show what its map hides.
+    pub fn draws_if_shown(&self) -> bool {
+        !self.time_hidden && self.error.is_none()
     }
 
     /// The polygon layers its mask and its tone's name, as [`crate::Layer::mask_names`].

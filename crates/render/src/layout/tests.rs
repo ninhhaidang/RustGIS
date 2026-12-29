@@ -1482,6 +1482,30 @@ fn only_an_on_page_legend_is_waited_for_by_the_redraw() {
     fetch.recv_timeout(std::time::Duration::from_secs(5)).unwrap()(Ok(red_picture()));
 }
 
+/// The redraw waits for the pictures of the web tile layers the legend's frame shows by its theme
+/// (#4887), not of those the map shows.
+#[test]
+fn the_redraw_waits_for_the_pictures_of_the_frame_s_theme() {
+    let url = "https://tiles.test/waits/theme-legend.png";
+    let fetch = crate::tiles::tests::hold_fetch(url);
+    let (mut page, mut maps) = legend_page(url);
+    let shown = maps[0].record_theme("Shown".into()).unwrap();
+    maps[0].tiles.iter_mut().for_each(|t| t.visible = false);
+    let hidden = maps[0].record_theme("Hidden".into()).unwrap();
+    maps[0].themes = vec![shown, hidden];
+    let mut follow = |name: Option<&str>| {
+        let ElementKind::MapFrame { theme, .. } = &mut page.elements[0].kind else { panic!("the frame") };
+        *theme = name.map(Into::into);
+        page.clone()
+    };
+    assert!(!legends_pending(&follow(None), &maps), "the map hides it");
+    assert!(fetch.try_recv().is_err(), "nor is its picture asked for");
+    assert!(legends_pending(&follow(Some("Shown")), &maps), "the theme shows it");
+    maps[0].tiles.iter_mut().for_each(|t| t.visible = true);
+    assert!(!legends_pending(&follow(Some("Hidden")), &maps), "the theme hides it");
+    fetch.recv_timeout(std::time::Duration::from_secs(5)).unwrap()(Ok(red_picture()));
+}
+
 #[test]
 fn the_drawing_and_the_redraw_gate_agree_on_a_legend_at_the_pages_edge() {
     // The page is 120 mm wide: 0.01 mm of the legend on it counts; none does not, at whatever
@@ -3612,6 +3636,7 @@ fn colorbar_layout(map: &Map, orientation: Orientation, reverse: bool, title: &s
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -3878,6 +3903,7 @@ fn page_settles_with_suns(suns: &[f64]) {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -3966,6 +3992,7 @@ fn a_reliefs_shadow_softness_changes_its_page_only_off_the_default() {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -4082,6 +4109,7 @@ fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -4191,6 +4219,7 @@ fn a_reliefs_adjusted_z_factor_grows_with_layout_frame_scale_while_cast_shadows_
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -4385,6 +4414,7 @@ fn indicator_page(color: Rgba, width: f64) -> Pixmap {
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -5511,6 +5541,7 @@ fn a_map_frame_border_takes_its_colour_and_width_or_none() {
                 more_extents: Vec::new(),
                 extent_numbers: false,
                 hide_graticule: false,
+                theme: None,
                 border_color,
                 border_width,
                 bearing: 0.0,
@@ -5579,6 +5610,7 @@ fn an_extent_indicator_on_a_globe_lands_on_the_area() {
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -5634,6 +5666,7 @@ fn a_frame_on_the_globe_is_outlined_by_what_it_shows() {
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -5694,6 +5727,7 @@ fn a_frame_partly_off_the_globe_is_outlined_without_a_chord() {
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -5775,6 +5809,7 @@ fn a_globe_frame_across_the_antimeridian_is_outlined_in_one_piece() {
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -5825,6 +5860,7 @@ fn outline_on(map: Map, source: (Coord, f64, f64, f64), locator: Map, view: (Coo
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -6081,6 +6117,7 @@ fn a_flat_frame_wider_than_the_world_is_outlined_where_it_is() {
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
         border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -6819,6 +6856,7 @@ fn colorbars_draw_the_raster_colour_scale() {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -6956,6 +6994,7 @@ fn grid_page(grid: rustgis_map::layout::Grid) -> Pixmap {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -7003,6 +7042,7 @@ fn winterthur_page(grid: rustgis_map::layout::Grid, projection: rustgis_map::Pro
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -7311,6 +7351,7 @@ fn a_measured_grid_on_the_globe_seen_whole_is_drawn() {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -7351,6 +7392,7 @@ fn a_grid_on_the_globe_is_drawn_on_it() {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -8989,6 +9031,7 @@ fn colour_test_page() -> (Vec<Map>, Layout, u32) {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -11038,6 +11081,7 @@ fn frame_kind_with(center: Coord, scale: f64, shape: FrameShape, sections: Vec<S
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: FRAME_BORDER_COLOR,
         border_width: FRAME_BORDER_WIDTH,
         bearing: 0.0,
@@ -11180,6 +11224,7 @@ fn section_lines_are_drawn_over_their_frame() {
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: FRAME_BORDER_COLOR,
             border_width: FRAME_BORDER_WIDTH,
             bearing: 0.0,
@@ -12713,6 +12758,7 @@ fn a_page_takes_a_scaled_profiles_width_from_the_frames_scale_as_it_is() {
     let ground = line.ground_length_m().unwrap();
     let kind = ElementKind::MapFrame {
         map: "Map".into(),
+        theme: None,
         center: Coord::new(0.0, 0.0),
         scale: 1e6,
         shape: FrameShape::Rectangle,

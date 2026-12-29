@@ -113,6 +113,7 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
     if matches!(
         spec.id,
         "layout.export"
+            | "report.export"
             | "presentation.export"
             | "share.exportMap"
             | "animation.export"
@@ -124,11 +125,7 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
         && let Ok(inputs) = select(s, params)
     {
         // Reuse the export owner's actual frame/page selection, never every project map.
-        for id in inputs.maps {
-            if let Some(map) = s.project.maps.iter().find(|m| m.instance_id() == id) {
-                effects = effects.union(crate::cmd::tiles::render_reach(map));
-            }
-        }
+        effects = effects.union(inputs.reach);
     }
     // Identify reads an in-place raster's pixel at full resolution. In `selectable` mode it does
     // so only when the click finds no feature, which the policy can't know before the hit test,

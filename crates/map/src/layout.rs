@@ -830,7 +830,7 @@ impl Layout {
         let find = || {
             let series = self.series.as_ref()?;
             let ElementKind::MapFrame { map, .. } = &self.element(series.frame)?.kind else { return None };
-            let layer = maps.iter().find(|m| m.name.eq_ignore_ascii_case(map))?.layer_by_name(&series.layer)?;
+            let layer = maps.iter().find(|m| m.is_called(map))?.layer_by_name(&series.layer)?;
             Some((layer, layer.dataset.field_index(&series.name_field)))
         };
         let Some((layer, field)) = find() else { return Ok(None) };

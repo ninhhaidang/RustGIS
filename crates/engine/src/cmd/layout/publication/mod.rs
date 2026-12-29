@@ -1455,6 +1455,7 @@ fn publication_inner(
             more_extents: Vec::new(),
             extent_numbers: false,
             hide_graticule: false,
+            theme: None,
             border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
             // A map that runs to the page's edges has no border.
             border_width: if edge { 0.0 } else { rustgis_map::layout::FRAME_BORDER_WIDTH },
@@ -2450,6 +2451,7 @@ fn publication_inner(
                     more_extents: Vec::new(),
                     extent_numbers: false,
                     hide_graticule: false,
+                    theme: None,
                     border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
                     border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
                     bearing: 0.0,

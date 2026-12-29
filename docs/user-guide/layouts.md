@@ -448,6 +448,20 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `layout.update`, and on `layout.publication` for every frame of the sheet). Its north arrows turn
   with it. **Grid** draws a labelled graticule over a frame; **Section Lines** draws the traces of
   cross-sections; **Extent Indicator** outlines another frame's extent (an overview map).
+- **A frame that follows a map theme**: a frame shows the layers its map shows. To put two versions
+  of one map side by side, relief and land use, give each frame one of the map's
+  [themes](maps.md#map-themes): **Map theme** in the frame's properties (listed once the map has a
+  theme), or `"theme": "Land use"` on `layout.addFrame` or `layout.update` (`null` for none). The
+  frame, its legend and the other elements that read its layers then show the layers, groups and
+  web tile layers the theme records as shown, on the page and in every export, whatever the map
+  view shows, and drawing it changes nothing in the map. What the theme doesn't record follows the
+  map, and that is said when the theme is given. Renaming the theme renames it in the frame, and
+  updating it changes the frame. A frame whose map doesn't have its theme (the theme removed,
+  another map picked for the frame, a layout file read into a project without it) shows the layers
+  its map shows instead, and a notice names the layout, the frame and the theme. Undo takes the
+  whole change back: the theme or the frame's map returns and the frame follows the theme again; a
+  layout read from a file leaves the project. Another map with a theme of the same name keeps it. A
+  project or layout file with such a frame can't be opened by an older RustGIS.
 - **Frame borders**: the **Border** section of a frame's properties sets the line drawn round it,
   along its shape for a round or polygon frame: its **Color** and **Line width** (dark grey and
   0.8 pt to begin with, up to 20 pt). The line is centred on the frame's edge, as a rectangle's

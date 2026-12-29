@@ -1195,7 +1195,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let Some(ElementKind::MapFrame { sections, center, map, scale, .. }) = l.element(frame).map(|e| &e.kind) else {
                 return Err(format!("element {frame} isn't a map frame"));
             };
-            let on = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)).map(|m| (m, *scale));
+            let on = s.project.maps.iter().find(|m| m.is_called(map)).map(|m| (m, *scale));
             if sections.len() >= MAX_SECTIONS {
                 return Err(format!("a map frame holds at most {MAX_SECTIONS} section lines"));
             }

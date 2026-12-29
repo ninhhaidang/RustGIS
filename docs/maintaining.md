@@ -883,6 +883,14 @@ graticule and saving the frame again without the setting (#3261). Saved `layout.
 frame requires it as well, as does a saved `project.openText` whose project has one, and a layout
 file (`.rgislayout`) with one lists it in its header.
 
+Projects with a map frame that follows a map theme (`theme` on a map frame element) require
+`layout-frame-theme`, so an older reader refuses them instead of drawing the layers the map shows and
+saving the frame again without the theme (#4887). Saved `layout.addFrame` and `layout.update`
+commands that give a `theme` require it too (`null` doesn't). A saved `layout.import` or
+`report.existingTemplate` carrying such a frame requires it as well, as does a saved
+`project.openText` whose project has one, and a layout file (`.rgislayout`) with one lists it in its
+header.
+
 Projects with a map frame whose extent indicator is filled (`extent_fill` on a map frame element, or
 `fill` on one of its `more_extents`) require `layout-extent-fill`, so an older reader refuses them
 instead of drawing the outlines unfilled and saving the frame again without the fill (#4019). A saved

@@ -953,6 +953,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-extent-indicators", command_uses_extent_indicators),
     ("layout-extent-numbers", command_numbers_extents),
     ("layout-map-graticule", command_hides_graticule),
+    ("layout-frame-theme", command_themes_frames),
     ("layout-extent-fill", command_fills_extents),
     ("layout-frame-layer-shape", command_shapes_frames_by_layer),
     ("layout-frame-shape-buffer", command_buffers_frame_shapes),
@@ -2240,6 +2241,23 @@ fn command_hides_graticule(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a map frame that leaves out its map's graticule.
 fn hide_graticule_features(e: &rustgis_map::layout::Element) -> bool {
     e.kind.hides_graticule()
+}
+
+/// A layout command that gives a map frame a map theme to follow (#4887): an older reader ignores
+/// `theme`, and a frame saved with it, drawing what the map shows. Any value but `null` counts, as
+/// `null` asks for none.
+fn command_themes_frames(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addFrame" | "layout.update" => params.get("theme").is_some_and(|v| !v.is_null()),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"theme\""], frame_theme_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_themes_frames)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a map frame that follows a map theme.
+fn frame_theme_features(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.theme().is_some()
 }
 
 /// A layout command that fills an extent indicator (#4019): an older reader refuses the key (on
@@ -5102,6 +5120,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(extent_indicators_features), "layout-extent-indicators"),
         (elements().any(extent_numbers_features), "layout-extent-numbers"),
         (elements().any(hide_graticule_features), "layout-map-graticule"),
+        (elements().any(frame_theme_features), "layout-frame-theme"),
         (elements().any(extent_fill_features), "layout-extent-fill"),
         (elements().any(frame_layer_shape_features), "layout-frame-layer-shape"),
         (elements().any(frame_shape_buffer_features), "layout-frame-shape-buffer"),
@@ -6855,6 +6874,7 @@ mod tests {
             (&["layout-extent-indicators"], "layout.addElement", json!({"kind": "extentIndicator", "frame": 1, "of": 2})),
             (&["layout-extent-numbers"], "layout.update", json!({"element": 1, "extentNumbers": true})),
             (&["layout-map-graticule"], "layout.update", json!({"element": 1, "mapGraticule": false})),
+            (&["layout-frame-theme"], "layout.update", json!({"element": 1, "theme": "Dry"})),
             (
                 &["layout-extent-indicators", "layout-extent-fill"],
                 "layout.addElement",

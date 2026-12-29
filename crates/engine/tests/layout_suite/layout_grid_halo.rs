@@ -240,7 +240,7 @@ fn a_grids_halo_is_a_vector_in_pdf() {
 }
 
 /// The text of every stream of `pdf`, inflated where it is deflated.
-fn pdf_streams(pdf: &[u8]) -> String {
+pub(crate) fn pdf_streams(pdf: &[u8]) -> String {
     let find = |from: usize, needle: &[u8]| pdf[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from);
     let (mut out, mut at) = (String::new(), 0);
     while let Some(start) = find(at, b"\nstream\n") {

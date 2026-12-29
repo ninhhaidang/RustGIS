@@ -76,7 +76,7 @@ pub(crate) fn import(s: &mut Session, text: &str) -> CmdResult {
 pub(crate) fn unplaced_center(maps: &[rustgis_map::Map], l: &Layout, id: u32) -> Option<(String, Option<f64>)> {
     let e = l.element(id)?;
     let ElementKind::MapFrame { map, center, scale, .. } = &e.kind else { return None };
-    let m = maps.iter().find(|m| m.name.eq_ignore_ascii_case(map))?;
+    let m = maps.iter().find(|m| m.is_called(map))?;
     if rustgis_map::layout::frame_center_placed(m, *center) {
         return None;
     }

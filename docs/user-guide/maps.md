@@ -567,6 +567,9 @@ map.themes
 - **Apply** shows and hides what the theme records, as one undo step. A layer, group or tile layer
   of a new name added after the theme keeps its visibility, and a notice says how many it didn't cover, and how
   many it records that are no longer in the map. **Update** records the map as it is now.
+- A map frame of a layout can show a theme of its own, whatever the map view shows: see
+  [layouts](layouts.md#layouts). Renaming a theme renames it in the frames that follow it, and
+  removing it leaves them showing what the map shows, which is said.
 - A theme doesn't record the view (use a bookmark for that), the basemap set by `map.basemap`
   when it isn't a web tile layer, or styles.
 - Web tile layers have no saved id, so they are matched by name, and no order is guessed. Where

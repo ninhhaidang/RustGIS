@@ -4023,6 +4023,9 @@ impl Session {
         let archive_restores = self.archive_restores;
         let run_checked = |s: &mut Session| {
             let res = run(s);
+            if res.is_ok() && spec.mutates {
+                s.settle_frame_themes();
+            }
             if res.is_ok() && !s.request_only && s.restores == restores && s.archive_restores == archive_restores && !high_before.is_empty()
             {
                 reconcile_high_source_keys(&mut high_before, &mut s.project, &mut s.constructions)?;
@@ -4042,6 +4045,14 @@ impl Session {
         }
         self.keep_open_layout();
         res.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// After every command that may change the project, in its own undo step: a map frame doesn't
+    /// keep following a map theme its map no longer has ([`cmd::themes::settle_frame_themes`]).
+    fn settle_frame_themes(&mut self) {
+        if let Some(said) = cmd::themes::settle_frame_themes(&mut self.project) {
+            self.notify_loss(rustgis_data::loss::LossCode::ChangedRepaired, said);
+        }
     }
 
     fn restored(&self) -> Restored {
@@ -4123,7 +4134,14 @@ impl Session {
         // the enclosing command's after it (#3837).
         let landing = mutates.then(|| self.reliefs_landing.clone());
         let outer_said = std::mem::take(&mut self.reliefs_said_now);
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).unwrap_or_else(|payload| {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let res = f(self);
+            if res.is_ok() && mutates {
+                self.settle_frame_themes();
+            }
+            res
+        }))
+        .unwrap_or_else(|payload| {
             // A bug in RustGIS: said as one, with a reference to its details in Messages.
             let incident = rustgis_data::incident::caught(payload.as_ref());
             Err(rustgis_data::incident::message(label, mutates, &incident.id))
