@@ -847,6 +847,14 @@ Tables or views of a database file were left out because they have no geometry c
 
 **What to do:** Join the table to one with a geometry column in an SQL query (`layer.addSql`), or export it to CSV and add that as a table.
 
+### `dropped.table-limit` { #dropped.table-limit }
+
+Tables of a database added together were left out because they didn't fit in memory beside those loaded before them.
+
+**Where you see it:** adding several tables of a PostGIS, MySQL, MariaDB or SQL Server database, or a DuckDB file, whose rows are loaded into memory.
+
+**What to do:** Add a table left out by its name (`"layer"` in `layer.addDatabase` or `layer.addData`), read the tables in place with `"stream": true`, or raise the whole-read cap if one is set.
+
 ### `dropped.rock-hachures` { #dropped.rock-hachures }
 
 A Shaded Relief's rock hachures weren't drawn, as its raster is read in place or memory ran short.

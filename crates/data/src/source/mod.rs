@@ -2355,6 +2355,18 @@ pub(crate) enum Need {
     Judged { held: u64, fixed: u64, read: u64, of: u64 },
 }
 
+impl Need {
+    /// The bytes it comes to: all of what was read when that is the whole layer, which the refusal
+    /// doesn't say; `None` when nothing was read.
+    pub(crate) fn bytes(self) -> Option<u64> {
+        match self {
+            Need::AtLeast(bytes) => Some(bytes),
+            Need::Judged { held, fixed, read, of } if held > 0 && read > 0 && read >= of => Some(held.saturating_add(fixed)),
+            Need::Judged { held, fixed, read, of } => judged_total(held, fixed, read, of),
+        }
+    }
+}
+
 /// The bytes a partial read projects for the whole layer: `held` scaled from `read` to `of`,
 /// plus `fixed` counted once. `None` when nothing feature-dependent or all of it was read.
 pub(crate) fn judged_total(held: u64, fixed: u64, read: u64, of: u64) -> Option<u64> {
@@ -2368,6 +2380,9 @@ pub(crate) fn judged_total(held: u64, fixed: u64, read: u64, of: u64) -> Option<
 pub(crate) fn needing(e: DataError, need: Need) -> DataError {
     let DataError::Format(text) = e else { return e };
     let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+    if let Some(bytes) = need.bytes() {
+        read_budget::note_need(bytes);
+    }
     let said = match need {
         Need::AtLeast(bytes) => format!("{NEED_SAID}at least {} MiB.", mib(bytes)),
         Need::Judged { held, fixed, read, of } => match judged_total(held, fixed, read, of) {
@@ -2416,6 +2431,7 @@ fn whole_read_refusal(info: &SourceInfo, budget: u64, cap: Option<u64>) -> Strin
 /// [`whole_read_refusal`] of the layer `name`.
 pub(crate) fn whole_read_refusal_of(name: &str, budget: u64, cap: Option<u64>) -> String {
     let change = budget_setting();
+    let budget = read_budget::said(budget);
     let mib = 1 << 20;
     let limit = if budget.is_multiple_of(mib) { format!("{} MiB", budget / mib) } else { format!("{budget} bytes") };
     // A set cap the memory couldn't give in full says so, or the cap would seem ignored.

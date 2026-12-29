@@ -1030,6 +1030,9 @@ fn a_refused_whole_read_says_what_it_needs() {
     ] {
         assert_eq!(needing(refused(), need).to_string(), refused().to_string(), "{need:?}");
     }
+    // One refused with all of it read isn't said, but is known.
+    assert_eq!(Need::Judged { held: 5, fixed: 2, read: 4, of: 4 }.bytes(), Some(7));
+    assert_eq!(Need::Judged { held: 0, fixed: 2, read: 0, of: 4 }.bytes(), None);
     let said = needing(refused(), Need::Judged { held: 3 << 20, fixed: 0, read: 1, of: 4 }).to_string();
     assert!(said.ends_with("refused Read whole, it needs about 12 MiB, judged from the first 25% read."), "{said}");
     let with_fixed = needing(refused(), Need::Judged { held: 3 << 20, fixed: 2 << 20, read: 1, of: 4 }).to_string();

@@ -62,15 +62,128 @@ const FLOOR: u64 = 256 << 20;
 /// more than what is free less a margin, as an edit's copy is (#2431). The quarter left over is
 /// for drawing and the window. [`lowered`] says when that is less than the cap. With the memory
 /// unknown, the cap holds up to [`super::MAX_READ_BYTES`], the most Automatic gives there. Either
-/// way a cap of 256 MiB or less is never lowered.
+/// way a cap of 256 MiB or less is never lowered, but by an [`Allowance`] others have used.
 pub fn bytes() -> u64 {
-    match setting() {
+    within_left(match setting() {
         None if memory::physical().is_none() => super::MAX_READ_BYTES,
         None => {
             let ceiling = usize::try_from(super::MAX_READ_BYTES).unwrap_or(usize::MAX);
             memory::planned(FLOOR as usize, ceiling, 1) as u64
         }
         Some(mib) => explicit(u64::from(mib) << 20, memory::room_now()),
+    })
+}
+
+/// What the layers one job loads may hold together, such as the tables of a database added whole
+/// (#6242): each read gets its own budget ([`bytes`]), and no more than the layers kept before it
+/// leave. Without it many small tables have no limit, as a budget never goes below 256 MiB.
+#[derive(Clone, Copy, Debug)]
+pub struct Allowance {
+    total: u64,
+    alone: u64,
+    capped: bool,
+}
+
+impl Allowance {
+    /// The allowance of a job starting now: the memory RustGIS plans to hold less what it holds
+    /// ([`memory::room_now`]: it leaves the last quarter for drawing, and is what a set cap is given
+    /// up to, as Automatic's quarter is for one read and many small layers may fit in more), at
+    /// least 256 MiB, or the cap the user set when that is less. With
+    /// the memory unknown, up to [`super::MAX_READ_BYTES`].
+    pub fn now() -> Allowance {
+        let cap = setting().map(|mib| u64::from(mib) << 20);
+        let (total, alone) = match TEST_BYTES.with(std::cell::Cell::get) {
+            Some(bytes) => (bytes, bytes),
+            None => (explicit(cap.unwrap_or(u64::MAX), memory::room_now()), bytes()),
+        };
+        Allowance { total, alone, capped: cap == Some(total) }
+    }
+
+    /// The bytes the job's layers may hold together.
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// Whether the cap the user set is what limits it.
+    pub fn capped(&self) -> bool {
+        self.capped
+    }
+
+    /// Runs `read` with the budgets it takes on this thread within what `kept` bytes of layers
+    /// leave, and says what it went without for them ([`Short`]). With nothing kept it isn't
+    /// limited.
+    pub fn read<T>(&self, kept: u64, read: impl FnOnce() -> T) -> (T, Short) {
+        struct Restore(Option<Within>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                WITHIN.with(|within| within.set(self.0));
+            }
+        }
+        if kept == 0 {
+            return (read(), Short::default());
+        }
+        let within = Within { left: self.total.saturating_sub(kept), alone: self.alone, given: u64::MAX, need: None, split: None };
+        let _restore = Restore(WITHIN.with(|w| w.replace(Some(within))));
+        let out = read();
+        let within = WITHIN.with(std::cell::Cell::get).unwrap_or(within);
+        let less = |need: Option<u64>| within.given < self.alone && need.is_none_or(|need| need <= self.alone);
+        (out, Short { rows: less(within.need), split: within.split.is_some_and(less) })
+    }
+}
+
+/// What a read had less room for than on its own, only for what an [`Allowance`]'s other layers
+/// hold: its budget was under the one at the job's start, which the need its refusal said, if any,
+/// doesn't pass. That need can be a least one (the rows by their count), so the read may still not
+/// fit on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Short {
+    /// Its rows: a refusal for the budget is for the other layers.
+    pub rows: bool,
+    /// Its split by geometry type, refused for the budget before the ordinary read.
+    pub split: bool,
+}
+
+/// A read under an [`Allowance`].
+#[derive(Clone, Copy)]
+struct Within {
+    /// What is left of the allowance.
+    left: u64,
+    /// The budget at the job's start.
+    alone: u64,
+    /// The least budget the read was given.
+    given: u64,
+    /// What its last refusal said reading it whole needs.
+    need: Option<u64>,
+    /// Whether its split was refused, with the need said then.
+    split: Option<Option<u64>>,
+}
+
+/// `budget`, or what is left of the [`Allowance`] this thread reads under when that is less.
+fn within_left(budget: u64) -> u64 {
+    let Some(within) = WITHIN.with(std::cell::Cell::get) else { return budget };
+    let given = budget.min(within.left);
+    WITHIN.with(|w| w.set(Some(Within { given: given.min(within.given), ..within })));
+    given
+}
+
+/// The budget a refusal says: the job's at its start under an [`Allowance`], as a read refused for
+/// what is left of it is said with the others, and one said by itself is too large for that too.
+pub(crate) fn said(budget: u64) -> u64 {
+    WITHIN.with(std::cell::Cell::get).map_or(budget, |within| budget.max(within.alone))
+}
+
+/// Notes that a split by geometry type didn't fit, so the ordinary read follows, for
+/// [`Allowance::read`]: it needs `need` bytes, else what was said until now, which was the split's.
+pub(crate) fn note_split_refused(need: Option<u64>) {
+    if let Some(within) = WITHIN.with(std::cell::Cell::get) {
+        WITHIN.with(|w| w.set(Some(Within { split: Some(need.or(within.need)), need: None, ..within })));
+    }
+}
+
+/// Notes the bytes a refused read says it needs, for [`Allowance::read`].
+pub(crate) fn note_need(bytes: u64) {
+    if let Some(within) = WITHIN.with(std::cell::Cell::get) {
+        WITHIN.with(|w| w.set(Some(Within { need: Some(bytes), ..within })));
     }
 }
 
@@ -98,19 +211,21 @@ impl Reserved {
 /// left, not for the same three-quarters (Automatic's quarter already leaves room for a second).
 pub fn reserve() -> Reserved {
     if let Some(bytes) = TEST_BYTES.with(std::cell::Cell::get) {
-        return Reserved { bytes, cap: None, _holding: None };
+        return Reserved { bytes: within_left(bytes), cap: None, _holding: None };
     }
     let Some(mib) = setting() else { return Reserved { bytes: bytes(), cap: None, _holding: None } };
     let cap = u64::from(mib) << 20;
-    match memory::Holding::reserve_room(|room| explicit(cap, Some(room))) {
+    match memory::Holding::reserve_room(|room| within_left(explicit(cap, Some(room)))) {
         Some((holding, bytes)) => Reserved { bytes, cap: Some(cap), _holding: Some(holding) },
-        None => Reserved { bytes: explicit(cap, None), cap: Some(cap), _holding: None },
+        None => Reserved { bytes: within_left(explicit(cap, None)), cap: Some(cap), _holding: None },
     }
 }
 
 thread_local! {
     /// The budget [`reserve`] gives on this thread in a test ([`with_bytes_for_test`]).
     static TEST_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The [`Allowance`] this thread reads under, if any.
+    static WITHIN: std::cell::Cell<Option<Within>> = const { std::cell::Cell::new(None) };
 }
 
 /// Runs `f` with [`reserve`] giving `bytes` on this thread, as a smaller computer would. For tests,
@@ -166,6 +281,27 @@ mod tests {
     use super::*;
 
     const MIB: u64 = 1 << 20;
+
+    /// The reads of one job share its allowance: each budget is cut to what the layers kept before
+    /// leave, on the job's thread and while it reads only.
+    #[test]
+    fn the_reads_of_a_job_share_its_allowance() {
+        let (none, rows) = (Short::default(), Short { rows: true, split: false });
+        with_bytes_for_test(100, || {
+            let all = Allowance::now();
+            assert_eq!((all.total(), all.read(0, || reserve().bytes())), (100, (100, none)), "the first has its own budget");
+            assert_eq!(all.read(70, || reserve().bytes()), (30, rows));
+            assert_eq!(all.read(70, || ()), ((), none), "nothing read, nothing short");
+            let needs = |need: u64| all.read(70, || (reserve(), note_need(need)).0.bytes());
+            assert_eq!((needs(100), needs(101)), ((30, rows), (30, none)), "too large on its own too");
+            // The split's need isn't the ordinary read's.
+            let split = |need: u64| all.read(70, || (reserve(), note_split_refused(Some(need)))).1;
+            assert_eq!((split(100), split(101)), (Short { rows: true, split: true }, rows));
+            assert_eq!((said(30), all.read(70, || said(30)).0), (30, 100));
+            assert_eq!(reserve().bytes(), 100, "a read outside the job");
+            assert_eq!(all.read(u64::MAX, || reserve().bytes()), (0, rows));
+        });
+    }
 
     #[test]
     fn a_set_cap_is_honored_up_to_the_room() {

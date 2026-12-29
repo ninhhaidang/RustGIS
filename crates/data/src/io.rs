@@ -5225,7 +5225,7 @@ fn finish_geojson<'a>(
     let declared = declared_crs(root, &mut report.messages)?;
     let (mut ds, mut report) = settle_geojson(ds, report, declared, extra)?;
     if collections && mixed > 0 {
-        report.split = crate::source::split::split(&mut ds, left).map(|split| split.ok_or_else(too_large))??;
+        report.split = crate::source::split::split(&mut ds, left).map(|split| split.map_err(|_| too_large()))??;
         for layer in std::iter::once(&mut ds).chain(&mut report.split) {
             layer.zm_dropped =
                 crate::source::split::KINDS.iter().zip(extra_by_kind).any(|(kind, lost)| *kind == layer.geometry_type && lost);

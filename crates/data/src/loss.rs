@@ -557,6 +557,12 @@ loss_codes! {
         "Tables or views of a database file were left out because they have no geometry column.",
         "Join the table to one with a geometry column in an SQL query (`layer.addSql`), or export it to CSV and add that as a table.",
     ),
+    DroppedTableLimit => (
+        "dropped.table-limit",
+        Dropped,
+        "Tables of a database added together were left out because they didn't fit in memory beside those loaded before them.",
+        "Add a table left out by its name (`\"layer\"` in `layer.addDatabase` or `layer.addData`), read the tables in place with `\"stream\": true`, or raise the whole-read cap if one is set.",
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,
