@@ -278,26 +278,31 @@ fn first_kind(parts: Vec<Geometry>) -> (Option<Geometry>, bool) {
     (kept, others)
 }
 
-fn ellipse(x1: f64, y1: f64, x2: f64, y2: f64) -> Geometry {
-    let (cx, cy, rx, ry) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, (x2 - x1).abs() / 2.0, (y2 - y1).abs() / 2.0);
-    let ring: Vec<Coord> = (0..=72)
-        .map(|i| {
-            let a = f64::from(i) / 72.0 * std::f64::consts::TAU;
-            Coord::new(cx + rx * a.cos(), cy + ry * a.sin())
-        })
-        .collect();
+/// The point of the ellipse in a box at an angle (radians, counterclockwise from the right). The
+/// numbers are halved before they are added, and the point is kept in its box, so that it is finite
+/// for any finite box.
+fn on_ellipse([x1, y1, x2, y2]: [f64; 4], a: f64) -> Coord {
+    let along = |from: f64, to: f64, t: f64| {
+        let (middle, radius) = (from / 2.0 + to / 2.0, (to / 2.0 - from / 2.0).abs());
+        (middle + radius * t).clamp(from.min(to), from.max(to))
+    };
+    Coord::new(along(x1, x2, a.cos()), along(y1, y2, a.sin()))
+}
+
+fn ellipse(b: [f64; 4]) -> Geometry {
+    let mut ring: Vec<Coord> = (0..72).map(|i| on_ellipse(b, f64::from(i) / 72.0 * std::f64::consts::TAU)).collect();
+    // The first point itself: the sine of a whole turn isn't quite 0, which would leave the ring open.
+    ring.extend(ring.first().copied());
     Geometry::Polygon(vec![vec![ring]])
 }
 
 /// The part of the ellipse in a box from the angle `from` to `to` (degrees, counterclockwise from
 /// the right), as a line with a point every 5° at most, like [`ellipse`]. None when the two are
-/// equal, which leaves nothing to draw (a whole turn apart, they are a whole turn), and when its
-/// numbers are too large to work out.
-fn arc(x1: f64, y1: f64, x2: f64, y2: f64, from: f64, to: f64) -> Option<Geometry> {
+/// equal, which leaves nothing to draw (a whole turn apart, they are a whole turn).
+fn arc(b: [f64; 4], from: f64, to: f64) -> Option<Geometry> {
     if from == to {
         return None;
     }
-    let (cx, cy, rx, ry) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, (x2 - x1).abs() / 2.0, (y2 - y1).abs() / 2.0);
     // An end before the start is past the right side; whole turns (0 to 360) are all of it.
     let (start, end) = (from.rem_euclid(360.0), to.rem_euclid(360.0));
     let turn = (end - start).rem_euclid(360.0);
@@ -305,20 +310,14 @@ fn arc(x1: f64, y1: f64, x2: f64, y2: f64, from: f64, to: f64) -> Option<Geometr
     // without promoting a tiny forward arc (such as -1e-14 to 0 or 0 to 1e-14) to a whole turn.
     let turn = if (turn < 1e-9 || turn > 360.0 - 1e-9) && !(to > from && to - from < 180.0) { 360.0 } else { turn };
     let steps = (1..72).find(|n| f64::from(*n) * 5.0 >= turn).unwrap_or(72);
-    let mut line: Vec<Coord> = (0..=steps)
-        .map(|i| {
-            let a = (start + turn * f64::from(i) / f64::from(steps)).to_radians();
-            Coord::new(cx + rx * a.cos(), cy + ry * a.sin())
-        })
-        .collect();
+    let mut line: Vec<Coord> = (0..=steps).map(|i| on_ellipse(b, (start + turn * f64::from(i) / f64::from(steps)).to_radians())).collect();
     if turn == 360.0
         && let Some(&first) = line.first()
         && let Some(last) = line.last_mut()
     {
         *last = first;
     }
-    // The middle and the radii of a box near the largest number overflow.
-    line.iter().all(|c| c.is_finite()).then(|| Geometry::Line(vec![line]))
+    Some(Geometry::Line(vec![line]))
 }
 
 /// How many blank lines `text` holds at its start, from `at`: line endings with nothing before
@@ -531,10 +530,10 @@ pub fn read(mif: &str, mid: Option<&str>, name: &str) -> Result<(Dataset, ReadRe
                 let r = vec![Coord::new(x1, y1), Coord::new(x2, y1), Coord::new(x2, y2), Coord::new(x1, y2), Coord::new(x1, y1)];
                 Some((region(vec![r]), i + 5 + usize::from(kw == "ROUNDRECT")))
             })(),
-            "ELLIPSE" => (|| Some((Some(ellipse(num(i + 1)?, num(i + 2)?, num(i + 3)?, num(i + 4)?)), i + 5)))(),
+            "ELLIPSE" => (|| Some((Some(ellipse([num(i + 1)?, num(i + 2)?, num(i + 3)?, num(i + 4)?])), i + 5)))(),
             "ARC" => {
                 // One without two different angles stays a row without geometry.
-                let g = (|| arc(num(i + 1)?, num(i + 2)?, num(i + 3)?, num(i + 4)?, num(i + 5)?, num(i + 6)?))();
+                let g = (|| arc([num(i + 1)?, num(i + 2)?, num(i + 3)?, num(i + 4)?], num(i + 5)?, num(i + 6)?))();
                 arcs += usize::from(g.is_none());
                 Some((g, i + 7))
             }
@@ -814,12 +813,41 @@ mod tests {
             assert_eq!(ds.features[1].geometry, Some(Geometry::Point(Coord::new(9.0, 9.0))));
             assert!(report.messages.is_empty(), "{object}: {:?}", report.messages);
         }
-        // Numbers whose sums overflow are never drawn at infinity: a box keeps the row alone.
-        let far = "Columns 1\nid Integer\nData\nArc 1.7e308 0 1.7e308 0 0 90\nArc 0 0 4 2 -1e308 1e308\n";
-        let (ds, report) = read(far, Some("7\n8\n"), "far").unwrap();
-        assert_eq!((ds.features.len(), &ds.features[0].geometry), (2, &None));
-        assert!(matches!(&ds.features[1].geometry, Some(Geometry::Line(l)) if l[0].iter().all(|c| c.is_finite())));
-        assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 MapInfo arc object was kept as a row without geometry"]);
+    }
+
+    /// An ellipse's ring ends on the very point it starts at, wherever its middle is.
+    #[test]
+    fn an_ellipse_is_a_closed_ring() {
+        for object in ["Ellipse -4 -2 4 2", "Ellipse 0 0 4 2", "Ellipse -500000 -300000 500000 300001"] {
+            let mif = format!("Columns 1\nid Integer\nData\n{object}\n    Pen (1,2,0)\n    Brush (1,0)\n");
+            let (ds, report) = read(&mif, Some("7\n"), "ellipse").unwrap();
+            let Some(Geometry::Polygon(polys)) = &ds.features[0].geometry else {
+                panic!("{object}: {:?}", ds.features[0].geometry);
+            };
+            let ring = &polys[0][0];
+            assert_eq!(ring.len(), 73, "{object}");
+            assert_eq!(ring.first(), ring.last(), "{object}");
+            assert!(report.messages.is_empty(), "{object}: {:?}", report.messages);
+        }
+    }
+
+    /// Boxes near the largest number, whose corners' sum or difference is past it, are drawn in them.
+    #[test]
+    fn ellipses_and_arcs_of_large_boxes_are_finite() {
+        let mif = "Columns 1\nid Integer\nData\nEllipse 1.5e308 0 1.7e308 2\nEllipse -1.7e308 0 1.7e308 2\n\
+                   Arc 1.5e308 0 1.7e308 2 0 90\nArc 0 0 4 2 -1e308 1e308\n";
+        let (ds, report) = read(mif, Some("1\n2\n3\n4\n"), "far").unwrap();
+        let points = |i: usize| match &ds.features[i].geometry {
+            Some(Geometry::Polygon(polys)) => polys[0][0].clone(),
+            Some(Geometry::Line(parts)) => parts[0].clone(),
+            other => panic!("{i}: {other:?}"),
+        };
+        for (i, (left, right)) in [(1.5e308, 1.7e308), (-1.7e308, 1.7e308), (1.5e308, 1.7e308), (0.0, 4.0)].into_iter().enumerate() {
+            let points = points(i);
+            assert!(points.iter().all(|c| c.is_finite() && c.x >= left && c.x <= right), "{i}: {points:?}");
+        }
+        assert_eq!((points(0)[0], points(1)[36].x), (Coord::new(1.7e308, 1.0), -1.7e308));
+        assert!(report.messages.is_empty(), "{:?}", report.messages);
     }
 
     /// The retained object and MID row stay aligned when geometry or one component is omitted.
