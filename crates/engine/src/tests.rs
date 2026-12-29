@@ -42714,7 +42714,8 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
     use rustgis_data::source::{Family, duckdb};
     assert!(reads_database_ahead(&json!({"database": "/tmp/a.duckdb"})));
     assert!(reads_database_ahead(&json!({"database": "postgres:host=db dbname=gis"})));
-    assert!(!reads_database_ahead(&json!({"database": "mysql://me@db:3306/gis"})));
+    assert!(reads_database_ahead(&json!({"database": "mysql://me@db:3306/gis"})));
+    assert!(reads_database_ahead(&json!({"database": "mssql://me@db:1433/gis"})));
     assert!(!reads_database_ahead(&json!({"database": " "})));
     let dir = std::env::temp_dir().join(format!("rustgis-duckdb-ahead-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -55303,25 +55304,33 @@ fn an_animation_says_when_its_frames_cant_fit_the_view() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The desktop app connects to a PostGIS database and probes its tables on a thread of its own
-/// before `layer.addDatabase` runs: what fails there is the command's failure, said as it would
-/// be, without the password. Other databases are read where the command runs.
+/// The desktop app connects to a database on a server and probes its tables on a thread of its own
+/// before `layer.addDatabase` runs (#4605): what fails there is the command's failure, said as it
+/// would be, without the password.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn add_database_reads_postgis_ahead() {
+fn add_database_reads_servers_ahead() {
     use rustgis_analysis::control::Control;
     let mut s = Session::new(Project::default());
-    let p = json!({"database": "postgresql://u:s3cret@127.0.0.1:1/gis", "password": "pw"});
-    let read = crate::cmd::reads::read_ahead(&mut s, "layer.addDatabase", &p).unwrap();
-    assert!(read.reads());
-    let read = read.run(&Control::new()).unwrap();
-    let ahead = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
-    let here = s.run("layer.addDatabase", &p).unwrap_err();
-    assert_eq!(ahead, here);
-    assert!(ahead.starts_with("gis: ") && !ahead.contains("s3cret") && !ahead.contains(":pw"), "{ahead}");
-    assert!(s.map().layers.is_empty());
-    let mysql = json!({"database": "mysql://me@127.0.0.1:1/gis"});
-    assert!(!crate::cmd::reads::read_ahead(&mut s, "layer.addDatabase", &mysql).unwrap().reads());
+    for scheme in ["postgresql", "mysql", "mariadb", "mssql"] {
+        let p = json!({"database": format!("{scheme}://u:s3cret@127.0.0.1:1/gis"), "password": "pw"});
+        let read = crate::cmd::reads::read_ahead(&mut s, "layer.addDatabase", &p).unwrap();
+        assert!(read.reads(), "{scheme}");
+        let read = read.run(&Control::new()).unwrap();
+        // The password goes with the read, and isn't remembered before the command runs.
+        use rustgis_data::source::duckdb::{Database, has_explicit_password};
+        let (Database::Postgres(stored) | Database::Mysql(stored) | Database::Sqlserver(stored)) =
+            Database::parse_secret(p["database"].as_str().unwrap()).0
+        else {
+            panic!("a database on a server")
+        };
+        assert!(!has_explicit_password(&stored), "{scheme}");
+        let ahead = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+        let here = s.run("layer.addDatabase", &p).unwrap_err();
+        assert_eq!(ahead, here);
+        assert!(ahead.starts_with("gis: ") && !ahead.contains("s3cret") && !ahead.contains(":pw"), "{ahead}");
+        assert!(s.map().layers.is_empty());
+    }
 }
 
 /// A live PostGIS database added through the read the desktop app makes ahead: the same layers

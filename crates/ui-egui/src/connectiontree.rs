@@ -91,8 +91,15 @@ pub(crate) fn run_named(app: &mut RustGisApp, id: &str, params: Value, origin: O
     }
     let before = app.session.sources.changes();
     let r = app.run(id, params);
-    if r.is_ok() {
+    if let Ok(answer) = &r {
         name_recent(app, before, origin);
+        // A database is read off the frame, and noted as its layers land.
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == "layer.addDatabase" {
+            crate::readjob::keep_origin(app, answer, origin);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = answer;
     }
     r
 }

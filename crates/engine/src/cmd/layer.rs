@@ -7834,23 +7834,35 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
             ps(p, "crs").map(super::count_typed_crs).transpose()?;
         }
         // Probed on a thread of its own by the desktop app ([`add_database_ahead`]).
-        // A read placed for this add is a PostGIS probe or a DuckDB file's conversion, by its kind.
+        // A read placed for this add is a server's probe or a DuckDB file's conversion, by its kind.
         if matches!(db, rustgis_data::source::duckdb::Database::File(_)) {
             if let Some(converted) = super::reads::take::<PreparedFile>(s, &database_key(p)) {
                 return land_file_tables(s, p, &db, converted?);
             }
         } else if let Some(prepared) = super::reads::take::<PreparedDatabase>(s, &database_key(p)) {
-            let (live, listed, probed, _reservations) = prepared?;
-            return land_live(s, p, &db, &live, probed, listed);
+            let added = land_prepared(s, p, &db, prepared?)?;
+            // Only once added: a cancelled or failed add allows no later sign-in as the Windows user.
+            if let rustgis_data::source::duckdb::Database::Sqlserver(address) = &db {
+                rustgis_data::source::sqlserver::allow_integrated(address);
+            }
+            return Ok(added);
         }
         add_tables(s, p, &db)
     }
 }
 
-/// A PostGIS database's tables listed and probed ahead: the connection, the tables kept and
-/// each probed, or the add's error.
+/// What a database on a server gives an add, read ahead or where the command runs, or the add's
+/// error.
 #[cfg(not(target_arch = "wasm32"))]
-type PreparedDatabase = Result<(LiveDb, Listed, Vec<Probed>, Vec<crate::LivePostgisReservation>), String>;
+type PreparedDatabase = Result<Prepared, String>;
+
+#[cfg(not(target_arch = "wasm32"))]
+enum Prepared {
+    /// The connection, the tables kept and each probed, with PostGIS's reservations of them.
+    Layers { live: LiveDb, listed: Listed, probed: Vec<Probed>, _reservations: Vec<crate::LivePostgisReservation> },
+    /// A registered table of an enterprise geodatabase, read whole.
+    Table(Box<(rustgis_data::Dataset, rustgis_data::ReadReport)>),
+}
 
 /// A DuckDB file's tables converted ahead (#4605), or the add's error.
 #[cfg(not(target_arch = "wasm32"))]
@@ -7899,27 +7911,24 @@ fn database_key(p: &Value) -> String {
     format!("database:{}:{keyed:016x}", json!([shown, ps(p, "layer"), ps(p, "crs")]))
 }
 
-/// Whether the app runs `layer.addDatabase` with `p` on its read queue: a PostGIS database is
+/// Whether the app runs `layer.addDatabase` with `p` on its read queue: a database on a server is
 /// connected to and its tables probed there, and a DuckDB file's tables converted there
-/// ([`add_database_ahead`], #4605); MySQL, MariaDB and SQL Server where it runs. Only the address
-/// is read: nothing is remembered before the command is let run.
+/// ([`add_database_ahead`], #4605). Only that an address is given is looked at: nothing is
+/// remembered before the command is let run.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reads_database_ahead(p: &Value) -> bool {
-    let Some(d) = ps(p, "database").map(str::trim).filter(|d| !d.is_empty()) else { return false };
-    matches!(
-        rustgis_data::source::duckdb::Database::parse_secret(d).0,
-        rustgis_data::source::duckdb::Database::Postgres(_) | rustgis_data::source::duckdb::Database::File(_)
-    )
+    ps(p, "database").is_some_and(|d| !d.trim().is_empty())
 }
 
-/// What `layer.addDatabase` reads of a PostGIS database, made by the desktop app on a thread of
-/// its own: connecting, listing its tables and probing each (its geometry types, SRID, extent,
-/// count and columns), several tables at once; a database of many tables over a slow link held
-/// the window for as long (#4302). The layers are added where the command runs. Other
-/// databases, and a script or the command line, read where the command runs. Cancel is looked
-/// at after connecting, after listing and between tables; connecting (its timeout, 10 seconds
-/// unless the connection says) and listing (one statement, within the statement timeout) are
-/// single steps without a check. It connects with the password this add was given (kept with
+/// What `layer.addDatabase` reads of a PostGIS, MySQL, MariaDB or SQL Server database, made by the
+/// desktop app on a thread of its own: connecting, listing its tables and probing each (its
+/// geometry types, SRID, extent, count and columns), several PostGIS tables at once; a database of
+/// many tables over a slow link held the window for as long (#4302, #4605). The layers are added
+/// where the command runs. A script or the command line reads where the command runs. Cancel is looked
+/// at after connecting, after listing and between tables; connecting and listing are steps without a
+/// check, each held to the server's timeouts: 10 seconds to connect to PostGIS unless the connection
+/// says; signing in to MySQL and each statement (an enterprise geodatabase's listing makes several)
+/// up to about the statement timeout. It connects with the password this add was given (kept with
 /// the read, as another add of the database may be queued behind it), which the command then
 /// remembers for the session as it lands.
 #[cfg(not(target_arch = "wasm32"))]
@@ -7938,8 +7947,7 @@ fn add_database_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) 
         return Ok(Some(work).into());
     }
     ps(p, "crs").map(super::count_typed_crs).transpose()?;
-    let Some((db @ Database::Postgres(_), inline)) = ps(p, "database").map(str::trim).filter(|d| !d.is_empty()).map(Database::parse_secret)
-    else {
+    let Some((db, inline)) = ps(p, "database").map(str::trim).filter(|d| !d.is_empty()).map(Database::parse_secret) else {
         return Ok(super::reads::Preparation::default());
     };
     // As `database_param` takes them: the `password` given over one in the address.
@@ -7949,31 +7957,10 @@ fn add_database_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) 
     let live_postgis = s.live_postgis.clone();
     let work = super::reads::ahead("Add Data From Database", database_key(p), move || -> PreparedDatabase {
         let label = db.short();
-        let original = db.label();
-        let err = |e: rustgis_data::DataError| e.with_context(&label);
-        let Database::Postgres(dsn) = &db else { return Err(format!("{label}: not a database read live")) };
-        let live = LiveDb::Postgis(rustgis_data::source::postgis::connect_given(dsn, password.as_deref()).map_err(err)?);
-        rustgis_data::progress::check().map_err(err)?;
-        let tables = list_live(&live, wanted.as_deref()).map_err(err)?;
-        rustgis_data::progress::check().map_err(err)?;
-        let mut listed = Listed::new(tables, 0, Vec::new(), &label)?;
-        // Reserve every PostGIS table fail-closed (`server_id: None`) before `probe_live` opens
-        // its source so a concurrent `pg.exportLayer(replace: true)` cannot slip between probe and
-        // `land_live` (#4975).
-        let reservations: Vec<_> = listed
-            .tables
-            .iter()
-            .map(|t| {
-                crate::LivePostgisReservation::new(
-                    live_postgis.clone(),
-                    t.label(),
-                    rustgis_map::source::PostgisOrigin { database: original.clone(), table: t.label(), family: None, crs: crs.clone() },
-                    None,
-                )
-            })
-            .collect();
-        let probed = probe_live(&live, std::mem::take(&mut listed.tables), crs.as_deref()).map_err(err)?;
-        Ok((live, listed, probed, reservations))
+        let live = LiveDb::connect_given(&db, password.as_deref())
+            .ok_or_else(|| format!("{label}: not a database read live"))?
+            .map_err(|e| e.with_context(&label))?;
+        prepare_live(&db, live, wanted.as_deref(), crs.as_deref(), &live_postgis)
     });
     Ok(Some(work).into())
 }
@@ -8164,6 +8151,17 @@ impl LiveDb {
             Database::Postgres(dsn) => Some(postgis::connect(dsn, true).map(LiveDb::Postgis)),
             Database::Mysql(address) => Some(mysql::connect(address, true).map(LiveDb::Mysql)),
             Database::Sqlserver(address) => Some(sqlserver::connect(address, true).map(LiveDb::Sqlserver)),
+            Database::File(_) => None,
+        }
+    }
+
+    /// [`LiveDb::connect`], with the `password` typed for this add when one was.
+    fn connect_given(db: &rustgis_data::source::duckdb::Database, password: Option<&str>) -> Option<rustgis_data::Result<LiveDb>> {
+        use rustgis_data::source::{duckdb::Database, mysql, postgis, sqlserver};
+        match db {
+            Database::Postgres(dsn) => Some(postgis::connect_given(dsn, password).map(LiveDb::Postgis)),
+            Database::Mysql(address) => Some(mysql::connect_given(address, password).map(LiveDb::Mysql)),
+            Database::Sqlserver(address) => Some(sqlserver::connect_given(address, password).map(LiveDb::Sqlserver)),
             Database::File(_) => None,
         }
     }
@@ -8408,25 +8406,6 @@ fn table_rows() -> usize {
     rustgis_data::memory::planned(TABLE_ROWS_FLOOR, rustgis_data::source::sqlserver::MAX_EDITABLE, TABLE_ROW_BYTES)
 }
 
-/// Adds a registered non-spatial table of an enterprise geodatabase as a standalone table,
-/// loaded whole (through its versioned view when it has one), up to [`table_rows`]: one copy of
-/// its rows, as any loaded table holds. It runs on the calling thread as the rest of
-/// `layer.addDatabase` does: the work is one bounded statement the server answers or times out,
-/// with no loop of its own between whose items Cancel could be looked at.
-#[cfg(not(target_arch = "wasm32"))]
-fn add_geodatabase_table(
-    s: &mut Session,
-    p: &Value,
-    conn: &rustgis_data::source::sqlserver::Conn,
-    item: &rustgis_data::source::geodatabase::Item,
-    label: &str,
-) -> CmdResult {
-    let read = rustgis_data::source::sqlserver::read_table(conn, item, table_rows()).map_err(|e| e.with_context(label))?;
-    let rows = read.0.features.len();
-    let added = add_read(s, p, read, None)?;
-    Ok(table_result(&added["id"], rows))
-}
-
 /// What adding a registered table answers with: no layer, the table's id, and the rows read as
 /// its `features`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -8451,11 +8430,46 @@ fn named_fallback(
 /// whole. A column of mixed geometry types becomes a layer per type.
 #[cfg(not(target_arch = "wasm32"))]
 fn add_live(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Database, live: rustgis_data::Result<LiveDb>) -> CmdResult {
+    let given = |key: &str| ps(p, key).map(str::trim).filter(|v| !v.is_empty());
+    let live = live.map_err(|e| e.with_context(db.short()))?;
+    let prepared = prepare_live(db, live, given("layer"), given("crs"), &s.live_postgis)?;
+    land_prepared(s, p, db, prepared)
+}
+
+/// Adds what [`prepare_live`] read, where the command runs: the window's thread in the desktop
+/// app, as the session's layers change here. It doesn't look at Cancel. The rows of a table small
+/// enough to load are still read here, as its layer is added; reading those ahead too is left for
+/// a change of its own (#4605).
+#[cfg(not(target_arch = "wasm32"))]
+fn land_prepared(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Database, prepared: Prepared) -> CmdResult {
+    match prepared {
+        Prepared::Layers { live, listed, probed, _reservations } => land_live(s, p, db, &live, probed, listed),
+        Prepared::Table(read) => {
+            let rows = read.0.features.len();
+            let added = add_read(s, p, *read, None)?;
+            Ok(table_result(&added["id"], rows))
+        }
+    }
+}
+
+/// Lists the tables of `live` to add (the one `wanted` names, or all with a geometry column) and
+/// probes each, without the session: where the command runs, or on the desktop's read thread
+/// ([`add_database_ahead`]).
+///
+/// A registered non-spatial table of an enterprise geodatabase is read whole instead (through its
+/// versioned view when it has one), up to [`table_rows`]: one copy of its rows, as any loaded table
+/// holds. Cancel is looked at as its rows are made, not while the server answers or times out.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_live(
+    db: &rustgis_data::source::duckdb::Database,
+    live: LiveDb,
+    wanted: Option<&str>,
+    crs: Option<&str>,
+    live_postgis: &std::sync::Arc<std::sync::Mutex<Vec<crate::LivePostgisLayer>>>,
+) -> PreparedDatabase {
     let label = db.short();
     let err = |e: rustgis_data::DataError| e.with_context(&label);
-    let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
-    let live = live.map_err(err)?;
-    let wanted = ps(p, "layer").map(str::trim).filter(|l| !l.is_empty());
+    rustgis_data::progress::check().map_err(err)?;
     // An enterprise geodatabase: a registered table is added whole, as a standalone table; all
     // its classes are added without a name, and the tables it registers are left to be named.
     // A class that can't be read, or is read from another column than its shape column, is said.
@@ -8466,7 +8480,9 @@ fn add_live(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Datab
             let table = rustgis_data::source::sqlserver::geodatabase(conn)
                 .and_then(|catalog| catalog.find(l).filter(|i| i.kind == rustgis_data::source::geodatabase::ItemKind::Table).cloned());
             if let Some(item) = table {
-                return add_geodatabase_table(s, p, conn, &item, &label);
+                let read = rustgis_data::source::sqlserver::read_table(conn, &item, table_rows()).map_err(err)?;
+                super::missing_codes::look_through([&read]);
+                return Ok(Prepared::Table(Box::new(read)));
             }
             let found = live.find(l).map_err(err)?;
             // A column asked for by name is the one wanted, so only the class's own choice is said.
@@ -8491,30 +8507,25 @@ fn add_live(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Datab
         },
         _ => list_live(&live, wanted).map_err(err)?,
     };
+    rustgis_data::progress::check().map_err(err)?;
     let mut listed = Listed::new(tables, unadded, said, &label)?;
+    // Reserve every PostGIS table fail-closed (`server_id: None`) before `probe_live` opens its
+    // source so a concurrent `pg.exportLayer(replace: true)` cannot slip between probe and
+    // `land_live` (#4975).
     let _reservations: Vec<_> = if matches!(live, LiveDb::Postgis(_)) {
         let original = db.label();
-        listed
-            .tables
-            .iter()
-            .map(|t| {
-                s.reserve_live_postgis(
-                    t.label(),
-                    rustgis_map::source::PostgisOrigin {
-                        database: original.clone(),
-                        table: t.label(),
-                        family: None,
-                        crs: crs.map(str::to_string),
-                    },
-                    None,
-                )
-            })
-            .collect()
+        let origin = |t: &LiveTable| rustgis_map::source::PostgisOrigin {
+            database: original.clone(),
+            table: t.label(),
+            family: None,
+            crs: crs.map(str::to_string),
+        };
+        listed.tables.iter().map(|t| crate::LivePostgisReservation::new(live_postgis.clone(), t.label(), origin(t), None)).collect()
     } else {
         Vec::new()
     };
     let probed = probe_live(&live, std::mem::take(&mut listed.tables), crs).map_err(err)?;
-    land_live(s, p, db, &live, probed, listed)
+    Ok(Prepared::Layers { live, listed, probed, _reservations })
 }
 
 /// The tables of a database named `wanted`, or all of them with a geometry column.

@@ -5691,8 +5691,8 @@ impl RustGisApp {
             if id == "layer.addPhotos" {
                 return readjob::run(self, "layer.addPhotos", params);
             }
-            // A PostGIS database is connected to and its tables probed off the frame, and a DuckDB
-            // file's tables converted there (#4605).
+            // A database on a server is connected to and its tables probed off the frame, and a
+            // DuckDB file's tables converted there (#4605).
             if id == "layer.addDatabase" && rustgis_engine::cmd::layer::reads_database_ahead(&params) {
                 return readjob::run(self, "layer.addDatabase", params);
             }

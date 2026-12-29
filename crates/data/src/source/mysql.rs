@@ -543,9 +543,19 @@ fn finish_live(live: &mut Vec<Live>, address: &str, password: Option<String>, co
 /// database), the MySQL client's `MYSQL_PWD` serves too; a project opening never hands it to the
 /// server it names.
 pub fn connect(address: &str, ask: bool) -> Result<Arc<Conn>> {
+    connect_with(address, ask, None)
+}
+
+/// Connects to a database as the user adding it ([`connect`] with `ask`), with `password` when
+/// given: one typed for this add, not whatever was remembered for the address since (another
+/// add of it may have been asked for meanwhile).
+pub fn connect_given(address: &str, password: Option<&str>) -> Result<Arc<Conn>> {
+    connect_with(address, true, password)
+}
+
+fn connect_with(address: &str, ask: bool, given: Option<&str>) -> Result<Arc<Conn>> {
     let config = config(address)?;
-    let password =
-        super::duckdb::remembered_password(address).or_else(|| if ask { super::duckdb::ambient_password("mysql") } else { None });
+    let password = super::duckdb::password_for("mysql", address, ask, given);
     if let Some(c) = find_live(&mut live().lock().unwrap_or_else(|e| e.into_inner()), address, &password) {
         return Ok(c);
     }

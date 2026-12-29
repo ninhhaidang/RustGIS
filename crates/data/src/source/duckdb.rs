@@ -316,6 +316,13 @@ pub fn ambient_password(kind: &str) -> Option<String> {
     ambient_password_in(kind, |name| std::env::var(name).ok())
 }
 
+/// The password a MySQL or SQL Server connection to `address` signs in with: the one `given` for
+/// this add, else the one remembered for the address this session, else, when `ask` (the user is
+/// adding the database), the client's own ([`ambient_password`]).
+pub(super) fn password_for(kind: &str, address: &str, ask: bool, given: Option<&str>) -> Option<String> {
+    given.map(str::to_string).or_else(|| remembered_password(address)).or_else(|| if ask { ambient_password(kind) } else { None })
+}
+
 fn ambient_password_in(kind: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
     let variable = match kind {
         "postgres" => "PGPASSWORD",
@@ -1660,6 +1667,18 @@ mod tests {
         assert!(missing_text("").contains("install it"));
         let phone = missing_text("a phone");
         assert!(phone.contains("a phone can't run") && !phone.contains("install"), "{phone}");
+    }
+
+    /// The password typed for an add serves it, whatever is remembered for the address, and isn't
+    /// remembered by that.
+    #[test]
+    fn the_password_given_for_an_add_is_the_one_used() {
+        let address = "mysql://me@password-for.test:3306/gis";
+        assert_eq!(password_for("mysql", address, false, Some("typed")).as_deref(), Some("typed"));
+        assert_eq!(password_for("mysql", address, false, None), None);
+        remember_password(address, "remembered");
+        assert_eq!(password_for("mysql", address, true, Some("typed")).as_deref(), Some("typed"));
+        assert_eq!(password_for("mysql", address, true, None).as_deref(), Some("remembered"));
     }
 
     /// Each kind reads only its own client's variable, and an empty one is none (a fake

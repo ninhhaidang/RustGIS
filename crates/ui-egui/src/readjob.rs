@@ -395,6 +395,26 @@ pub(crate) fn run_service(app: &mut RustGisApp, p: Value, name: &str, origin: Op
     run_presented(app, "service.add", p, None, Some((name.to_string(), origin.map(str::to_string))), None)
 }
 
+/// Keeps the connection a database was just asked for from with its read (`answer` is what
+/// [`run`] said of it), for Recent to name it by as it lands.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn keep_origin(app: &mut RustGisApp, answer: &Value, origin: Option<&str>) {
+    // Held for the project being opened: it isn't among the reads yet.
+    if opening(app) {
+        return;
+    }
+    let asked = if answer.get("waiting").is_some() {
+        app.reads.waiting.back_mut()
+    } else if answer.get("started").is_some() {
+        app.reads.job.as_mut().map(|job| &mut job.asked)
+    } else {
+        None
+    };
+    if let Some(asked) = asked.filter(|asked| asked.command == "layer.addDatabase") {
+        asked.origin = origin.map(str::to_string);
+    }
+}
+
 /// Runs one step from the Tasks pane off the window thread when it prepares SQL work, updating
 /// the pane's current step and message once it lands if that task and request still own it (#4846).
 #[cfg(not(target_arch = "wasm32"))]
@@ -1782,18 +1802,32 @@ mod tests {
         assert!(app.reads.job.is_none());
     }
 
-    /// Adding a PostGIS database in the app connects and probes its tables on the read thread, not
-    /// on the frame, and a DuckDB file's tables are converted there (#4605); MySQL, MariaDB and
-    /// SQL Server are added where the command runs.
+    /// Adding a database on a server in the app connects and probes its tables on the read thread,
+    /// not on the frame, and a DuckDB file's tables are converted there (#4605).
     #[test]
-    fn a_postgis_database_is_added_off_the_frame() {
+    fn a_database_is_added_off_the_frame() {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.reads_off_frame = true;
         // Nothing listens on port 1: the read fails, after the command has returned.
-        app.run("layer.addDatabase", json!({"database": "postgresql://u@127.0.0.1:1/gis"})).unwrap();
-        assert!(app.reads.job.is_some(), "read on a thread of its own");
+        for scheme in ["postgresql", "mysql", "mssql"] {
+            let database = format!("{scheme}://u:pw@127.0.0.1:1/gis_{scheme}");
+            app.run("layer.addDatabase", json!({"database": database})).unwrap();
+            assert!(app.reads.job.is_some(), "{scheme}: read on a thread of its own");
+            landed(&mut app, 60);
+            assert!(app.session.map().layers.is_empty());
+            let named = format!("gis_{scheme}: ");
+            assert!(app.session.notices.iter().any(|n| n.error && n.text.contains(&named)), "said: {:?}", app.session.notices.last());
+        }
+        // One asked for from a saved connection keeps its name for Recent, read at once or waiting.
+        for name in ["City", "County"] {
+            let p = json!({"database": "mysql://u:pw@127.0.0.1:1/gis"});
+            crate::connectiontree::run_named(&mut app, "layer.addDatabase", p, Some(name)).unwrap();
+        }
+        assert_eq!(app.reads.job.as_ref().and_then(|job| job.asked.origin.as_deref()), Some("City"));
+        assert_eq!(app.reads.waiting.iter().map(|asked| asked.origin.as_deref()).collect::<Vec<_>>(), [Some("County")]);
         landed(&mut app, 60);
-        assert!(app.session.map().layers.is_empty());
+        landed(&mut app, 60);
+        assert!(app.reads.job.is_none() && app.reads.waiting.is_empty());
         // A DuckDB file that isn't there: converted on the read thread, so it fails after the
         // command has returned, as the PostGIS read above does.
         let missing = std::env::temp_dir().join(format!("rustgis-missing-{}.duckdb", std::process::id()));
@@ -1803,8 +1837,6 @@ mod tests {
         assert!(app.session.map().layers.is_empty());
         let named = missing.display().to_string();
         assert!(app.session.notices.iter().any(|n| n.error && n.text.contains(&named)), "said: {:?}", app.session.notices.last());
-        assert!(app.run("layer.addDatabase", json!({"database": "mysql://u@127.0.0.1:1/gis"})).is_err());
-        assert!(app.reads.job.is_none());
         // A read whose thread can't start isn't made on the frame instead: refused, to retry,
         // without connecting (nothing listens there, so connecting would say so).
         // The password in its address isn't remembered either.

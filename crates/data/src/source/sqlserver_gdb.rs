@@ -403,9 +403,13 @@ fn left_out_note(columns: &[String]) -> Option<crate::loss::Note> {
     Some(crate::loss::Note::loss(crate::loss::LossCode::DroppedColumn, text))
 }
 
+/// How many rows of a table [`read_table`] makes between looks at Cancel.
+const CHECK_EVERY: u64 = 4096;
+
 /// A registered non-spatial table loaded whole (through its versioned view when versioned), at
 /// most `limit` rows, its fields carrying their geodatabase aliases. The report says when there
-/// are more rows than were read.
+/// are more rows than were read. Cancel is looked at before the rows are asked for and as they are
+/// made into features, not while the server answers a statement.
 pub fn read_table(conn: &Conn, item: &Item, limit: usize) -> Result<(Dataset, ReadReport)> {
     let limit = clamp_limit(limit);
     let columns = columns_of(conn, &item.schema, &item.table)?;
@@ -426,19 +430,23 @@ pub fn read_table(conn: &Conn, item: &Item, limit: usize) -> Result<(Dataset, Re
     };
     let reading = reading_of(plan, &base, item, None)?;
     let (fields, sql, left_out) = table_select(&reading, &columns, limit);
+    crate::progress::check()?;
     let rows = conn.query(&sql, &[])?;
     let mut unread = Vec::new();
-    let features: Features = rows
+    let features = rows
         .iter()
         .zip(1u64..)
         .map(|(r, n)| {
-            Feature::new(
+            if n.is_multiple_of(CHECK_EVERY) {
+                crate::progress::check()?;
+            }
+            Ok(Feature::new(
                 id_of(at(r, 0)).unwrap_or(n),
                 None,
                 fields.iter().enumerate().map(|(k, f)| attr_of(f.ty, at(r, k + 1), &mut unread, k)).collect(),
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<Features>>()?;
     let unread_dates = crate::source::unread_dates_note(&fields, &unread);
     let mut report = ReadReport { messages: reading.notes.clone().into(), unread_dates: unread_dates.clone(), ..Default::default() };
     report.messages.extend(unread_dates);

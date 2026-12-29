@@ -613,9 +613,32 @@ fn integrated_ok() -> &'static Mutex<HashSet<String>> {
 /// Shares a live connection. Project reopening sends only credentials supplied this session,
 /// never SQLCMDPASSWORD or the Windows identity to an address not explicitly added this session.
 pub fn connect(address: &str, ask: bool) -> Result<Arc<Conn>> {
+    let conn = connect_with(address, ask, None)?;
+    if ask {
+        allow_integrated(address);
+    }
+    Ok(conn)
+}
+
+/// Lets projects opened later this session sign in to `address` as the Windows user, when that is
+/// how it signs in: the user has added the database.
+pub fn allow_integrated(address: &str) {
+    if config(address).is_ok_and(|c| c.login == Login::Integrated) {
+        integrated_ok().lock().unwrap_or_else(|e| e.into_inner()).insert(address.to_string());
+    }
+}
+
+/// Connects to a database as the user adding it ([`connect`] with `ask`), with `password` when
+/// given: one typed for this add, not whatever was remembered for the address since (another
+/// add of it may have been asked for meanwhile). The add can still be cancelled, so signing in as
+/// the Windows user isn't allowed for later opens until it lands ([`allow_integrated`]).
+pub fn connect_given(address: &str, password: Option<&str>) -> Result<Arc<Conn>> {
+    connect_with(address, true, password)
+}
+
+fn connect_with(address: &str, ask: bool, given: Option<&str>) -> Result<Arc<Conn>> {
     let config = config(address)?;
-    let password =
-        super::duckdb::remembered_password(address).or_else(|| if ask { super::duckdb::ambient_password("sqlserver") } else { None });
+    let password = super::duckdb::password_for("sqlserver", address, ask, given);
     let _ = auth_method(&config.login, password.as_deref())?;
     if config.login == Login::Integrated && !ask && !integrated_ok().lock().unwrap_or_else(|e| e.into_inner()).contains(address) {
         return Err(DataError::Format("signing in as the Windows user needs the database added this session".into()));
@@ -628,9 +651,6 @@ pub fn connect(address: &str, ask: bool) -> Result<Arc<Conn>> {
         return Ok(c);
     }
     let (rt, client, major, schema, compatibility) = connect_blocking(&config, password.as_deref())?;
-    if config.login == Login::Integrated && ask {
-        integrated_ok().lock().unwrap_or_else(|e| e.into_inner()).insert(address.to_string());
-    }
     let mut live = live().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = find(&mut live) {
         return Ok(c);
@@ -1741,6 +1761,21 @@ mod tests {
             assert!(shared_res.is_err());
             assert!(walked.is_err());
         });
+    }
+
+    /// Only an address that signs in as the Windows user is kept as one projects may sign in to,
+    /// and connecting for an add that hasn't landed doesn't keep it.
+    #[test]
+    fn only_a_windows_sign_in_is_allowed_for_the_session() {
+        let allowed = |address: &str| integrated_ok().lock().unwrap_or_else(|e| e.into_inner()).contains(address);
+        let (windows, login) = ("mssql://allowed.test/gis", "mssql://sa@allowed.test/gis");
+        // Nothing listens on port 1.
+        let unlanded = "mssql://127.0.0.1:1/gis?connect-timeout=2";
+        assert!(connect_given(unlanded, None).is_err() && !allowed(unlanded));
+        assert!(!allowed(windows));
+        allow_integrated(windows);
+        allow_integrated(login);
+        assert!(allowed(windows) && !allowed(login));
     }
 
     #[test]
