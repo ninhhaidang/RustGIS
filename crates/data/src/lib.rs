@@ -930,6 +930,8 @@ struct WholeLayer {
     /// and the datum grids' generation it was found for, once a pass that converts each of them
     /// has found it ([`Features::keep_lonlat_extent`]).
     lonlat_extent: std::sync::RwLock<Option<(raster::Crs, u64, Extent)>>,
+    /// The box around the geometry, in its own coordinates ([`Dataset::extent`]).
+    extent: std::sync::OnceLock<Extent>,
     /// How many of the features have heights, and measures ([`Features::layer_zm`]).
     zm: std::sync::OnceLock<LayerZm>,
 }
@@ -3203,9 +3205,11 @@ impl Dataset {
 
     /// The box around its features' geometry, in its own coordinates ([`Dataset::coord_crs`]), as
     /// a file in that system would hold it. [`Dataset::lonlat_extent`] gives it in
-    /// longitude/latitude, for zooming and for what the map and the notices take.
+    /// longitude/latitude, for zooming and for what the map and the notices take. Looked for once
+    /// for its geometry, as the Source pane asks on each frame.
     pub fn extent(&self) -> Extent {
-        self.features.rows().filter_map(RowRef::geometry).fold(Extent::EMPTY, |e, g| e.union(&g.extent()))
+        let look = || self.features.rows().filter_map(RowRef::geometry).fold(Extent::EMPTY, |e, g| e.union(&g.extent()));
+        *self.features.whole.extent.get_or_init(look)
     }
 
     /// The box in longitude/latitude already kept for this dataset's current geometry and system,
@@ -4227,6 +4231,38 @@ mod tests {
         rows.features.remove_row(2);
         assert_eq!(rows.features.kept_lonlat_extent(utm), None, "a row removed drops it");
         assert_eq!(rows.lonlat_extent(), fresh_lonlat_extent(&rows));
+    }
+
+    /// The box in the layer's own coordinates is looked for once, and again after a change to its
+    /// geometry or rows. A copy from before the change keeps its own.
+    #[test]
+    fn a_layers_own_box_is_kept_until_its_geometry_changes() {
+        let at = |x: f64, y: f64| Some(Geometry::Point(Coord::new(x, y)));
+        let kept = |ds: &Dataset| ds.features.whole.extent.get().copied();
+        let mut ds = Dataset::new("own", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        ds.held_in = raster::Crs::Epsg(32631);
+        assert_eq!(ds.extent(), Extent::EMPTY);
+        ds.push(at(1.0, 2.0), vec![Value::Int(1)]);
+        ds.push(at(3.0, 4.0), vec![Value::Int(2)]);
+        assert_eq!(kept(&ds), None);
+        let first = Extent::new(1.0, 2.0, 3.0, 4.0);
+        assert_eq!((ds.extent(), kept(&ds)), (first, Some(first)));
+
+        // The one kept is what is given, with no other look: a box no geometry has shows it.
+        let mut marked = ds.clone();
+        let mark = Extent::new(0.0, 0.0, 9.0, 9.0);
+        marked.features.whole = std::sync::Arc::new(WholeLayer { extent: mark.into(), ..WholeLayer::default() });
+        assert_eq!(marked.extent(), mark);
+        marked.features.set_geometry(0, at(5.0, 5.0), &mut crate::ZmDrops::default());
+        assert_eq!(marked.extent(), Extent::new(3.0, 4.0, 5.0, 5.0));
+
+        let copy = ds.clone();
+        ds.features.set_geometry(1, at(7.0, 8.0), &mut crate::ZmDrops::default());
+        assert_eq!((ds.extent(), copy.extent()), (Extent::new(1.0, 2.0, 7.0, 8.0), first));
+        ds.push(at(-1.0, 0.0), vec![Value::Int(3)]);
+        assert_eq!(ds.extent(), Extent::new(-1.0, 0.0, 7.0, 8.0));
+        ds.features.remove_row(1);
+        assert_eq!(ds.extent(), Extent::new(-1.0, 0.0, 1.0, 2.0));
     }
 
     /// A Shapefile and a GeoPackage read back held in UTM keep the box their read's pass found,
