@@ -16,7 +16,8 @@ pub struct GpkgMemSource {
     table: Table,
     /// `None` for an attribute table.
     geom_col: Option<usize>,
-    /// For an attribute table with a single integer primary key, the column holding each row's id.
+    /// The single integer primary key, whose value is each row's id as on the desktop, whether it is
+    /// the rowid (`INTEGER PRIMARY KEY`) or apart from it (`INT PRIMARY KEY`).
     id_col: Option<usize>,
     /// True when a rowid table has no integer key and columns take all three rowid aliases
     /// (`rowid`, `_rowid_`, `oid`), so rows are numbered 1..=n in table order to match desktop.
@@ -297,7 +298,7 @@ impl GpkgMemSource {
             ),
             None => None,
         };
-        let id_col = if geom_col.is_none() { table.int_pk } else { None };
+        let id_col = table.int_pk;
         let rowid_shadowed =
             ["rowid", "_rowid_", "oid"].iter().all(|alias| table.columns.iter().any(|c| c.name.eq_ignore_ascii_case(alias)));
         let number_rows = table.int_pk.is_none() && table.stored_order.is_none() && rowid_shadowed;
@@ -308,9 +309,9 @@ impl GpkgMemSource {
         // Nor are the values the file computes rather than stores.
         let mut generated = Vec::new();
         for (i, c) in table.columns.iter().enumerate() {
-            // An attribute table's key, which others join to, is a field unless it is named `fid`.
-            let id_alone =
-                if geom_col.is_some() { Some(i) == table.rowid_column } else { Some(i) == id_col && c.name.eq_ignore_ascii_case("fid") };
+            // A feature table's key is its id, never a field. An attribute table's key, which others
+            // join to, is a field unless it is named `fid`.
+            let id_alone = Some(i) == id_col && (geom_col.is_some() || c.name.eq_ignore_ascii_case("fid"));
             if Some(i) == geom_col || id_alone {
                 continue;
             }
@@ -760,9 +761,8 @@ impl GpkgMemSource {
         Ok(out)
     }
 
-    /// Each row's id: the declared integer primary key for an attribute table that has one (matching
-    /// the desktop reader), else the scan's rowid or sequential row number. `None` skips a row whose
-    /// key is NULL; a non-integer key is an error.
+    /// Each row's id: the declared integer primary key when there is one, else the scan's rowid or
+    /// sequential row number. `None` skips a row whose key is NULL; a non-integer key is an error.
     fn row_id(&self, rowid: i64, r: &[Val]) -> Result<Option<u64>> {
         let Some(col) = self.id_col else { return Ok(Some(rowid as u64)) };
         match r.get(col) {

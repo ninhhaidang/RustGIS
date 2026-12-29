@@ -3155,6 +3155,55 @@ mod tests {
         }
     }
 
+    /// A feature table's integer key gives the ids and isn't a field in either reader, also where
+    /// its type isn't the `INTEGER` that SQLite makes the rowid (#6298).
+    #[test]
+    fn a_feature_tables_integer_key_gives_the_ids_in_both_readers() {
+        use super::*;
+        use crate::source::gpkg_mem::GpkgMemSource;
+        use crate::source::{Shared, materialize};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.gpkg");
+        let mut ds = crate::Dataset::new("pts", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        for i in 0..3 {
+            ds.push_next(Some(crate::Geometry::Point(crate::Coord::new(f64::from(i), 1.0))), vec![Value::Int(i64::from(i))]);
+        }
+        write(&ds, &path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let tables = [("alias", "INTEGER", ""), ("apart", "INT", ""), ("big", "BIGINT", ""), ("unrowed", "INTEGER", " WITHOUT ROWID")];
+        for (table, decl, without) in tables {
+            db.execute_batch(&format!(
+                "CREATE TABLE {table} (fid {decl} PRIMARY KEY, geom BLOB, n INTEGER){without};
+                 INSERT INTO {table} SELECT 7 + 2 * n, CASE WHEN n = 1 THEN NULL ELSE geom END, n FROM pts;
+                 INSERT INTO gpkg_contents (table_name, data_type, srs_id) VALUES ('{table}', 'features', 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('{table}', 'geom', 'POINT', 4326, 0, 0);"
+            ))
+            .unwrap();
+        }
+        // SQLite allows a key that isn't the rowid to be empty: such a row has no id.
+        db.execute_batch("INSERT INTO apart SELECT NULL, geom, n FROM pts WHERE n = 2").unwrap();
+        drop(db);
+        let bytes = Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        for (table, ..) in tables {
+            let desktop = GpkgSource::open(&path, Some(table)).unwrap();
+            let memory = GpkgMemSource::open_shared(bytes.clone(), Some(table)).unwrap();
+            for (kind, source) in [("desktop", &desktop as &dyn FeatureSource), ("memory", &memory as &dyn FeatureSource)] {
+                assert_eq!(source.info().fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["n"], "{table} ({kind})");
+                let (read, report) = materialize(source).unwrap();
+                assert_eq!(report.skipped, usize::from(table == "apart"), "{table} ({kind})");
+                let rows: Vec<_> = read.features.iter().enumerate().map(|(r, f)| (f.id, read.value(r, 0).to_string())).collect();
+                assert_eq!(rows, [(7, "0".to_string()), (9, "1".to_string()), (11, "2".to_string())], "{table} ({kind})");
+                let ids = |extent| {
+                    let batch = source.read(&Request { extent, limit: 10, own: None }).unwrap();
+                    batch.features.iter().map(|f| f.id).collect::<Vec<_>>()
+                };
+                assert_eq!(ids(None), [7, 9, 11], "{table} ({kind})");
+                assert_eq!(ids(Some(Extent::new(1.5, 0.0, 3.0, 2.0))), [11], "{table} ({kind})");
+            }
+        }
+    }
+
     /// The count GDAL keeps can be past a table's rows: a table that fits the budget is read, and
     /// one whose rows don't is still refused.
     #[test]
