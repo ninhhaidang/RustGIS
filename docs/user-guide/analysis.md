@@ -2488,7 +2488,7 @@ click them on the map:
 | Data Engineering | Counts, nulls, distinct values, min, max and mean of every field |
 | Exploratory Analysis | Histograms and correlations of numeric fields |
 | Embeddings | The features most like the selected one, by their numeric attributes |
-| Data Interop | KML, GPX, CSV with WKT, GeoJSON or CSV |
+| Data Interop | KML, GPX, CSV with WKT (including heights and measures), GeoJSON or CSV |
 
 Data Engineering uses every resident row, independently of the layer's selection and map filters.
 Its min, max and mean of a numeric field leave out values that aren't finite numbers (NaN,

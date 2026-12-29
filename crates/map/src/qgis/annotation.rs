@@ -100,6 +100,8 @@ struct Reading {
     expressions: usize,
     reference_scale: usize,
     along_lines: usize,
+    ordinates: usize,
+    collection_members: usize,
     rect_aligned: usize,
     fixed_size: usize,
     relative: usize,
@@ -140,6 +142,26 @@ impl Reading {
                     self.arrows,
                     "an annotation's symbol with an arrow line, drawn as one plain line in its top layer's colour and width (an arrow as wide as its body), without heads, outline, offset, dashes, markers or the layers under it",
                     "annotations' symbols with an arrow line, drawn as one plain line in their top layer's colour and width (an arrow as wide as its body), without heads, outline, offset, dashes, markers or the layers under it",
+                ),
+            );
+        }
+        if self.ordinates > 0 {
+            report.lost(
+                layer,
+                NoteKind::Skipped,
+                LossCode::DroppedZm,
+                n(self.ordinates, "an annotation's vertex heights or measures", "annotations' vertex heights or measures"),
+            );
+        }
+        if self.collection_members > 0 {
+            report.lost(
+                layer,
+                NoteKind::Skipped,
+                LossCode::DroppedGeometry,
+                n(
+                    self.collection_members,
+                    "1 annotation geometry collection member beyond the first was left out",
+                    "annotation geometry collection members beyond the first were left out",
                 ),
             );
         }
@@ -316,7 +338,12 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
         read.callouts += 1;
     }
     let point = || Some(Geometry::Point(Coord::new(num(item, "x")?, num(item, "y")?)));
-    let wkt = || item.attribute("wkt").and_then(|w| rustgis_data::interop::parse_wkt(w).ok()).and_then(|(g, _)| g);
+    let wkt = || {
+        let (shape, _, losses) = rustgis_data::interop::parse_wkt_zm(item.attribute("wkt")?).ok()?;
+        let (g, zm) = shape?.into_parts();
+        let has_values = zm.is_some_and(|values| [values.z(), values.m()].into_iter().flatten().flatten().any(|v| v.is_finite()));
+        Some((g, losses.ordinates || has_values, losses.collection_members))
+    };
     let one = |g: Graphic| vec![Annotation { graphic: g, picture: None, keep_aspect: false }];
     let symbol_of = |want: &str, report: &mut Report| {
         item.children()
@@ -326,8 +353,8 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
     };
     match kind {
         "marker" | "linestring" | "polygon" => {
-            let geometry = if kind == "marker" { point() } else { wkt() };
-            let Some(geometry) = geometry else {
+            let geometry = if kind == "marker" { point().map(|g| (g, false, 0)) } else { wkt() };
+            let Some((geometry, ordinates, collection_members)) = geometry else {
                 read.bad_geometry += 1;
                 return Vec::new();
             };
@@ -344,6 +371,8 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
                 "linestring" => ("line", "line"),
                 _ => ("polygon", "fill"),
             };
+            read.ordinates += usize::from(ordinates);
+            read.collection_members += collection_members;
             let mut g = Graphic::new(shape, geometry);
             if let Some(c) = symbol_of(want, report) {
                 let s = c.symbol;
@@ -389,7 +418,7 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
             text.map_or_else(Vec::new, one)
         }
         "linetext" => {
-            let Some(Geometry::Line(parts)) = wkt() else {
+            let Some((Geometry::Line(parts), ordinates, collection_members)) = wkt() else {
                 read.bad_geometry += 1;
                 return Vec::new();
             };
@@ -398,7 +427,12 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
                 return Vec::new();
             };
             read.along_lines += 1;
-            text_graphic(item, Geometry::Point(middle), TextAlign::Center, layer, read, report).map_or_else(Vec::new, one)
+            let graphic = text_graphic(item, Geometry::Point(middle), TextAlign::Center, layer, read, report);
+            if graphic.is_some() {
+                read.ordinates += usize::from(ordinates);
+                read.collection_members += collection_members;
+            }
+            graphic.map_or_else(Vec::new, one)
         }
         "recttext" | "picture" => boxed(item, kind, dir, layer, read, report),
         other => {
@@ -749,6 +783,53 @@ fn middle(parts: &[Vec<Coord>]) -> Option<Coord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_annotation_counts_the_members_it_leaves_out() {
+        let read = |wkt| {
+            let xml = format!(r#"<maplayer><items><item type="linestring" wkt="{wkt}"/></items></maplayer>"#);
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let mut report = Report::default();
+            let kept = read_capped(doc.root_element(), "", "Annotations", 5, &mut report);
+            assert_eq!(kept.len(), 1);
+            report.notes.into_iter().map(|n| (n.text, n.loss)).collect::<Vec<_>>()
+        };
+        assert!(read("GEOMETRYCOLLECTION (LINESTRING (1 2,3 4),POINT EMPTY)").is_empty());
+        assert_eq!(
+            read("GEOMETRYCOLLECTION (LINESTRING (1 2,3 4),GEOMETRYCOLLECTION (POINT (1 2),POINT (3 4)))"),
+            vec![("2 annotation geometry collection members beyond the first were left out".to_string(), Some(LossCode::DroppedGeometry))]
+        );
+    }
+
+    #[test]
+    fn annotation_reports_dropped_vertex_ordinates_both_ways() {
+        let read = |items: &[&str]| {
+            let mut xml = String::from("<maplayer><items>");
+            for wkt in items {
+                xml.push_str(&format!(r#"<item type="linestring" wkt="{wkt}"/>"#));
+            }
+            xml.push_str("</items></maplayer>");
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let mut report = Report::default();
+            let kept = read_capped(doc.root_element(), "", "Annotations", 5, &mut report);
+            assert_eq!(kept.len(), items.len());
+            report.notes.into_iter().map(|n| (n.text, n.loss)).collect::<Vec<_>>()
+        };
+        assert!(read(&["LINESTRING (1 2, 3 4)"]).is_empty());
+        assert!(read(&["LINESTRING Z (1 2 NaN, 3 4 NaN)"]).is_empty());
+        assert_eq!(
+            read(&["LINESTRING Z (1 2 3, 4 5 6)"]),
+            vec![("an annotation's vertex heights or measures".to_string(), Some(LossCode::DroppedZm))]
+        );
+        assert_eq!(
+            read(&["LINESTRING Z (1 2 1e999, 3 4 NaN)"]),
+            vec![("an annotation's vertex heights or measures".to_string(), Some(LossCode::DroppedZm))]
+        );
+        assert_eq!(
+            read(&["LINESTRING Z (1 2 3, 4 5 6)", "LINESTRING M (1 2 7, 4 5 8)"]),
+            vec![("2 annotations' vertex heights or measures".to_string(), Some(LossCode::DroppedZm))]
+        );
+    }
 
     /// Annotations past the cap are left out as a coded `dropped.over-limit` loss; an annotation
     /// layer within the cap says nothing of it (#4599).

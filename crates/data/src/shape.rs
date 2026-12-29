@@ -632,6 +632,11 @@ impl Shape {
     pub(crate) fn held_bytes(&self) -> usize {
         self.heap_bytes(&|bytes| bytes)
     }
+
+    /// The allocator block taken by the boxed [`Tall`] entry of a shape with heights or measures.
+    pub(crate) fn tall_bytes(block: &impl Fn(usize) -> usize) -> usize {
+        block(size_of::<Tall>())
+    }
 }
 
 impl CellBytes for Shape {

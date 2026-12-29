@@ -362,21 +362,28 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.csv",
             "wkt,id\n\"POINT(1 2)\",1\n",
             "wkt,id\n\"POINT Z(1 2 3)\",1\n",
-            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+            Expect::Kept,
         ),
         case(
             "CSV: a measure in WKT",
             "a.csv",
             "wkt,id\n\"POINT(1 2)\",1\n",
             "wkt,id\n\"POINT M(1 2 4)\",1\n",
-            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+            Expect::Kept,
         ),
         case(
             "CSV: a measure on a WKT line",
             "a.csv",
             "wkt,id\n\"LINESTRING(0 0,1 1)\",1\n",
             "wkt,id\n\"LINESTRING M(0 0 7,1 1 8)\",1\n",
-            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+            Expect::Kept,
+        ),
+        case(
+            "CSV: an infinite height in WKT",
+            "a.csv",
+            "wkt,id\n\"POINT(1 2)\",1\n",
+            "wkt,id\n\"POINT Z(1 2 1e999)\",1\n",
+            Expect::Classified(LossCode::DroppedZm, "infinite Z or M"),
         ),
         case(
             "CSV: an unreadable coordinate",
@@ -390,7 +397,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.csv",
             "wkt,id\n\"GEOMETRYCOLLECTION(POINT(1 2))\",1\n",
             "wkt,id\n\"GEOMETRYCOLLECTION(POINT(1 2),POINT(3 4))\",1\n",
-            Imported("1 WKT value in 'wkt' lost later non-empty geometry-collection members; only the first non-empty member is kept"),
+            Expect::Kept,
         ),
         case(
             "CSV: cells past the header",
@@ -810,14 +817,14 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.xlsx",
             include_bytes!("../../testdata/reading-losses/book-clean.xlsx"),
             include_bytes!("../../testdata/reading-losses/book-z.xlsx"),
-            Imported("Z or M"),
+            Expect::Kept,
         ),
         case(
             "XLSX: a WKT geometry collection's later members",
             "a.xlsx",
             include_bytes!("../../testdata/reading-losses/book-clean.xlsx"),
             include_bytes!("../../testdata/reading-losses/book-collection.xlsx"),
-            Imported("1 WKT value in 'wkt' lost later non-empty geometry-collection members; only the first non-empty member is kept"),
+            Expect::Kept,
         ),
         case(
             "XLSX: an error-valued attribute cell",
@@ -834,14 +841,14 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.ods",
             include_bytes!("../../testdata/reading-losses/book-clean.ods"),
             include_bytes!("../../testdata/reading-losses/book-z.ods"),
-            Imported("Z or M"),
+            Expect::Kept,
         ),
         case(
             "ODS: a WKT geometry collection's later members",
             "a.ods",
             include_bytes!("../../testdata/reading-losses/book-clean.ods"),
             include_bytes!("../../testdata/reading-losses/book-collection.ods"),
-            Imported("1 WKT value in 'wkt' lost later non-empty geometry-collection members; only the first non-empty member is kept"),
+            Expect::Kept,
         ),
     ]);
 
@@ -851,21 +858,21 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.xls",
             include_bytes!("../../testdata/reading-losses/book-clean.xls"),
             include_bytes!("../../testdata/reading-losses/book-z.xls"),
-            Imported("Z or M"),
+            Expect::Kept,
         ),
         case(
             "XLS: a WKT geometry collection's later members",
             "a.xls",
             include_bytes!("../../testdata/reading-losses/book-clean.xls"),
             include_bytes!("../../testdata/reading-losses/book-collection.xls"),
-            Imported("1 WKT value in 'wkt' lost later non-empty geometry-collection members; only the first non-empty member is kept"),
+            Expect::Kept,
         ),
         case(
             "XLSB: a height in WKT",
             "a.xlsb",
             include_bytes!("../../testdata/reading-losses/book-clean.xlsb"),
             include_bytes!("../../testdata/reading-losses/book-z.xlsb"),
-            Imported("Z or M"),
+            Expect::Kept,
         ),
         case(
             "XLSB: short cell records lose attribute fields and values",
@@ -879,7 +886,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.xlsb",
             include_bytes!("../../testdata/reading-losses/book-clean.xlsb"),
             include_bytes!("../../testdata/reading-losses/book-collection.xlsb"),
-            Imported("1 WKT value in 'wkt' lost later non-empty geometry-collection members; only the first non-empty member is kept"),
+            Expect::Kept,
         ),
     ]);
 
@@ -1347,14 +1354,21 @@ fn check_shapefile_xy(ds: &rustgis_engine::data::Dataset, shape_type: Option<u8>
 }
 
 /// Workbooks which import retain the point and two attributes; unsupported short cells are refused.
-fn check_workbook(ds: &rustgis_engine::data::Dataset) -> std::io::Result<()> {
+fn check_workbook(ds: &rustgis_engine::data::Dataset, collection: bool, height: bool) -> std::io::Result<()> {
     use rustgis_engine::data::{Field, FieldType, Geometry, Value};
     use rustgis_engine::geom::Coord;
     let fields = vec![Field::new("id", FieldType::Integer), Field::new("note", FieldType::Text)];
     let attrs = vec![Value::Int(7), Value::Null];
-    if ds.fields != fields
+    let geometry = if collection {
+        Geometry::MultiPoint(vec![Coord::new(1.0, 2.0), Coord::new(3.0, 4.0)])
+    } else {
+        Geometry::Point(Coord::new(1.0, 2.0))
+    };
+    let z = ds.features.zm(0);
+    if z.as_deref().and_then(rustgis_engine::data::Zm::z) != height.then_some([3.0].as_slice())
+        || ds.fields != fields
         || ds.features.len() != 1
-        || ds.features[0].geometry != Some(Geometry::Point(Coord::new(1.0, 2.0)))
+        || ds.features[0].geometry != Some(geometry)
         || ds.features[0].attrs != attrs
     {
         return Err(std::io::Error::other(format!(
@@ -1513,16 +1527,20 @@ pub(super) fn read_keeping(
         || content == include_bytes!("../../testdata/reading-losses/book-collection.ods")
         || content == include_bytes!("../../testdata/reading-losses/book-collection.xls")
         || content == include_bytes!("../../testdata/reading-losses/book-collection.xlsb");
-    let collection_note = "1 WKT value in 'wkt' lost later non-empty geometry-collection members; only the first non-empty member is kept";
     let csv_collection = file.ends_with(".csv") && (collection || content == b"wkt,id\n\"GEOMETRYCOLLECTION(POINT(1 2))\",1\n");
     if csv_collection {
         let (native, report) = rustgis_engine::data::io::read_path(&path).map_err(std::io::Error::other)?;
+        use rustgis_engine::data::{Coord, Geometry};
+        let geometry = if collection {
+            Geometry::MultiPoint(vec![Coord::new(1.0, 2.0), Coord::new(3.0, 4.0)])
+        } else {
+            Geometry::Point(Coord::new(1.0, 2.0))
+        };
         if native.features.len() != 1
-            || native.features[0].geometry != Some(rustgis_engine::data::Geometry::Point(rustgis_engine::geom::Coord::new(1.0, 2.0)))
+            || native.features[0].geometry != Some(geometry)
             || native.features[0].attrs != [rustgis_engine::data::Value::Int(1)]
             || report.skipped != 0
-            || report.messages.texts().collect::<Vec<_>>() != if collection { vec![collection_note] } else { vec![] }
-            || report.messages.iter().any(|m| m.loss != Some(LossCode::DroppedGeometry))
+            || !report.messages.is_empty()
         {
             return Err(std::io::Error::other(format!("CSV collection retained data or notice differs: {native:?}, {report:?}")));
         }
@@ -1561,32 +1579,19 @@ pub(super) fn read_keeping(
     if rustgis_engine::data::sheets::is_sheet_name(file) && !short_cells {
         let (native, report) = rustgis_engine::data::sheets::read(content, "a", None, &Default::default())
             .map_err(|e| std::io::Error::other(format!("native spreadsheet fixture: {e}")))?;
-        check_workbook(&native)?;
         let height = content == include_bytes!("../../testdata/reading-losses/book-z.xlsx")
             || content == include_bytes!("../../testdata/reading-losses/book-z.ods")
             || content == include_bytes!("../../testdata/reading-losses/book-z.xls")
             || content == include_bytes!("../../testdata/reading-losses/book-z.xlsb");
         let errors = content == include_bytes!("../../testdata/reading-losses/book-error.xlsx");
-        if collection
-            && (report.messages.texts().collect::<Vec<_>>() != [collection_note]
-                || report.messages[0].loss != Some(LossCode::DroppedGeometry))
-        {
-            return Err(std::io::Error::other(format!("native spreadsheet collection notice: {report:?}")));
-        }
+        check_workbook(&native, collection, height)?;
         if errors
             && (report.messages.texts().collect::<Vec<_>>() != ["1 spreadsheet error cell was read as empty, in 'note'"]
                 || report.messages[0].loss != Some(LossCode::DroppedValue))
         {
             return Err(std::io::Error::other(format!("native spreadsheet error notice: {report:?}")));
         }
-        if report.skipped != 0
-            || native.zm_dropped != height
-            || if height {
-                report.messages.len() != 1 || !report.messages[0].contains("Z or M")
-            } else {
-                !errors && !collection && !report.messages.is_empty()
-            }
-        {
+        if report.skipped != 0 || native.zm_dropped || (!errors && !report.messages.is_empty()) {
             return Err(std::io::Error::other(format!("native spreadsheet fixture has the wrong loss report: {report:?}")));
         }
     }
@@ -1665,7 +1670,11 @@ pub(super) fn read_keeping(
         if s.map().layers.len() != 1 || !s.project.tables.is_empty() {
             return Err(std::io::Error::other("spreadsheet fixture didn't add exactly one layer"));
         }
-        check_workbook(&s.map().layers[0].dataset)?;
+        let height = content == include_bytes!("../../testdata/reading-losses/book-z.xlsx")
+            || content == include_bytes!("../../testdata/reading-losses/book-z.ods")
+            || content == include_bytes!("../../testdata/reading-losses/book-z.xls")
+            || content == include_bytes!("../../testdata/reading-losses/book-z.xlsb");
+        check_workbook(&s.map().layers[0].dataset, collection, height)?;
         if (content == include_bytes!("../../testdata/reading-losses/book-clean.xlsx")
             || content == include_bytes!("../../testdata/reading-losses/book-clean.ods")
             || content == include_bytes!("../../testdata/reading-losses/book-clean.xls")
@@ -1677,7 +1686,7 @@ pub(super) fn read_keeping(
     }
     if collection || csv_collection {
         let notices = s.notices_since(mark);
-        if notices.iter().map(|n| n.text.as_str()).collect::<Vec<_>>() != if collection { vec![collection_note] } else { vec![] } {
+        if !notices.is_empty() {
             return Err(std::io::Error::other(format!("collection command notice: {notices:?}")));
         }
         if csv_collection {
@@ -1687,10 +1696,12 @@ pub(super) fn read_keeping(
             use rustgis_engine::data::{Geometry, Value};
             use rustgis_engine::geom::Coord;
             let ds = &s.map().layers[0].dataset;
-            if ds.features.len() != 1
-                || ds.features[0].geometry != Some(Geometry::Point(Coord::new(1.0, 2.0)))
-                || ds.features[0].attrs != [Value::Int(1)]
-            {
+            let geometry = if collection {
+                Geometry::MultiPoint(vec![Coord::new(1.0, 2.0), Coord::new(3.0, 4.0)])
+            } else {
+                Geometry::Point(Coord::new(1.0, 2.0))
+            };
+            if ds.features.len() != 1 || ds.features[0].geometry != Some(geometry) || ds.features[0].attrs != [Value::Int(1)] {
                 return Err(std::io::Error::other("CSV command lost retained point or ID"));
             }
         }

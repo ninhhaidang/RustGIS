@@ -109,7 +109,7 @@ fn an_export_counts_the_heights_and_measures_it_leaves_out() {
     let notes = |layers: &[&Dataset], format: &str| {
         crate::export_notes_holding(layers.iter().map(|ds| (*ds, ds.extent())), "out", Crs::LonLat, ZmHeld::of(format))
     };
-    for format in ["csv", "kml", "gpx", "wkt"] {
+    for format in ["csv", "kml", "gpx"] {
         let said = notes(&[&mixed], format);
         assert_eq!(said.len(), 1, "{format}: {said:?}");
         assert_eq!(said[0].loss, Some(LossCode::DroppedZm));
@@ -125,8 +125,8 @@ fn an_export_counts_the_heights_and_measures_it_leaves_out() {
         crate::zm_left_out_note([&mixed, &heights, &flat], "out", ZmHeld::Neither).unwrap().text,
         "out: 3 feature(s) of 2 layers (wells, spots) have Z or M values (heights or measures), which are left out: it holds x and y only"
     );
-    // A GeoPackage, a FlatGeobuf and a Shapefile, zipped or not, hold both.
-    for format in ["gpkg", "fgb", "shp", "zip"] {
+    // GeoPackage, FlatGeobuf, Shapefile (zipped or not), and CSV with WKT hold both.
+    for format in ["gpkg", "fgb", "shp", "zip", "wkt"] {
         assert!(notes(&[&mixed, &heights], format).is_empty(), "{format}");
     }
     // GeoJSON holds the heights, under either extension, and so does GeoParquet 1.1: only measures

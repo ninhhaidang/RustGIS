@@ -1022,10 +1022,12 @@ one, as some programs may not take it. GDAL, and programs that read through it, 
 measures only when its first shape has one, unless opened with `ADJUST_GEOM_TYPE=ALL_SHAPES`.
 GeoJSON and GeoParquet 1.1, which exports write unless 2.0 is asked for, have no place for measures,
 and the other formats are written in x and y: the export says how many features had values it left
-out. File Geodatabase multipatches, GeoJSON, KML (altitudes other than 0), GML and CSV WKT columns
-are checked, and a SQL Server table's curves; sources read through GDAL or DuckDB aren't yet. GPX
-elevations and LiDAR heights are kept as fields, and a File Geodatabase multipatch's heights as
-`z_min` and `z_max`.
+out. CSV and workbooks keep WKT heights and measures. Collection members of one kind become one
+geometry in source order. A collection with several kinds gives each kind its own layer with the
+same attributes. Data Interop writes CSV with WKT Z, M or ZM and uses NaN for missing ordinates.
+File Geodatabase multipatches, GeoJSON, KML (altitudes other than 0) and GML are checked, and a
+SQL Server table's curves; sources read through GDAL or DuckDB aren't yet. GPX elevations and LiDAR
+heights are kept as fields, and a File Geodatabase multipatch's heights as `z_min` and `z_max`.
 
 An ArcGIS layer keeps the heights and measures its service gives, added whole or read by view.
 
