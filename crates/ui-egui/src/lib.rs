@@ -1835,6 +1835,9 @@ pub struct UiState {
     /// Add From Service's list: its filter, a time-enabled layer's date, and the directories
     /// opened on the way to the service shown (Back returns to them).
     pub service_browse: ServiceBrowse,
+    /// The form with an Address box shown last, and which opening of a dialog that was. Kept
+    /// here as a dialog replaced starts afresh ([`move_token::forget_closed`]).
+    pub(crate) address_form: Option<(&'static str, u64)>,
     /// Service layers added from the dialog or the Connections tree that wait on a document
     /// (a tileset list, a coverage's description) before they are added.
     pub service_steps: Vec<ServiceStep>,
@@ -2124,6 +2127,7 @@ impl Default for UiState {
             starting_link: None,
             service: None,
             service_browse: ServiceBrowse::default(),
+            address_form: None,
             service_steps: Vec::new(),
             web_services: Default::default(),
             service_import: None,

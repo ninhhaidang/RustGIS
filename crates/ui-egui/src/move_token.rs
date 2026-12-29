@@ -14,7 +14,33 @@ pub(crate) struct Choice {
 }
 
 pub(crate) fn address_id(app: &RustGisApp) -> egui::Id {
-    egui::Id::unique(("layer_address", app.dialogs.open))
+    box_id(app.dialogs.open)
+}
+
+fn box_id(form: Option<&'static str>) -> egui::Id {
+    egui::Id::unique(("layer_address", form))
+}
+
+/// egui keeps what was typed into a box for Undo by the box's id, the same each time a form opens.
+/// Forgotten for the Address box, which may have held a token, once its form is closed, however
+/// that came about, and before one opened anew is drawn (#6240). One that stays open, as after an
+/// add refused, keeps it.
+pub(crate) fn forget_closed(app: &mut RustGisApp, ctx: &egui::Context) {
+    let opened = app.dialogs.opened;
+    let form = app.dialogs.open.filter(|form| matches!(*form, "addUrl" | "addTiles" | "addService")).map(|form| (form, opened));
+    let shown = std::mem::replace(&mut app.ui.address_form, form);
+    if shown != form {
+        for (form, _) in [shown, form].into_iter().flatten() {
+            forget_undo(ctx, box_id(Some(form)));
+        }
+    }
+}
+
+fn forget_undo(ctx: &egui::Context, editor: egui::Id) {
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, editor) {
+        state.clear_undoer();
+        state.store(ctx, editor);
+    }
 }
 
 pub(crate) fn address_box(app: &mut RustGisApp) -> egui::TextEdit<'_> {
@@ -121,11 +147,7 @@ pub(crate) fn prepare(app: &mut RustGisApp, ctx: &egui::Context, params: &mut Va
     app.dialogs.text.clone_from(&offer.address);
     // TextEdit remembers typed addresses even across reopenings. Once the login has
     // moved, Undo must not put it back, even if the subsequent layer add fails.
-    let editor = address_id(app);
-    if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, editor) {
-        state.clear_undoer();
-        state.store(ctx, editor);
-    }
+    forget_undo(ctx, address_id(app));
     app.dialogs.connection = Some(id.clone());
     params["url"] = Value::String(offer.address);
     params["connection"] = Value::String(id);

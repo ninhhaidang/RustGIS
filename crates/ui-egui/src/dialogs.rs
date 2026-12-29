@@ -729,6 +729,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // From the app's first frame, so a dialog's first frame has the focus it began with.
     record_focus_at_pass_start(ctx);
     crate::crsexplorer::show_for(app, ctx, explorer_center(app.session.map()));
+    crate::move_token::forget_closed(app, ctx);
     let Some(which) = app.dialogs.open else {
         app.dialogs.cancel = None;
         app.dialogs.raise_in = 0;
@@ -7883,6 +7884,60 @@ mod tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         h.run_steps(2);
         assert_eq!(h.state().dialogs.text, expected);
+    }
+
+    /// An address typed and dropped isn't brought back by Undo when its form is opened again
+    /// (#6240): cancelled, or opened anew before a frame showed it closed. While the form stays
+    /// open, after an add that was refused too, Undo works.
+    #[test]
+    fn an_address_dropped_with_its_form_is_not_undone_into_the_next() {
+        use egui_kittest::kittest::Queryable;
+        let url = "https://move-ui757.example/a?token=RGSYNTH_dropped6240";
+        for which in ["addUrl", "addTiles", "addService"] {
+            for cancelled in [true, false] {
+                let mut h = type_move_address(which, url);
+                if cancelled {
+                    // Add From Service has no Cancel button: closed as Escape asks.
+                    if which == "addService" {
+                        h.state_mut().dialogs.cancel = Some(which);
+                    } else {
+                        h.get_by_label("Cancel").click();
+                    }
+                    h.run_steps(3);
+                    assert!(h.state().dialogs.open.is_none(), "{which}");
+                }
+                h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
+                h.run_steps(3);
+                undo_address(&mut h, "");
+            }
+            // Closed and opened again between two frames, as a download that failed does.
+            let mut h = type_move_address(which, url);
+            let d = &mut h.state_mut().dialogs;
+            d.opened = d.opened.wrapping_add(1);
+            d.text.clear();
+            h.run_steps(3);
+            undo_address(&mut h, "");
+            // Another dialog in its place: forgotten then, not only as the form is next opened.
+            let mut h = type_move_address(which, url);
+            let id = crate::move_token::address_id(h.state());
+            let can_undo = |h: &egui_kittest::Harness<'static, RustGisApp>| {
+                let state = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap();
+                state.undoer().has_undo(&(state.cursor.char_range().unwrap_or_default(), String::new()))
+            };
+            assert!(can_undo(&h), "{which}");
+            h.state_mut().run("ui.dialog", json!({"name": "bookmark"})).unwrap();
+            h.run_steps(3);
+            assert!(!can_undo(&h), "{which}");
+            let mut h = type_move_address(which, url);
+            h.state_mut().dialogs.error = Some("refused".into());
+            h.run_steps(3);
+            undo_address(&mut h, "");
+            let id = crate::move_token::address_id(h.state());
+            assert!(h.ctx.memory(|m| m.has_focus(id)));
+            h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+            h.run_steps(2);
+            assert_eq!(h.state().dialogs.text, url, "{which}: its history is kept");
+        }
     }
 
     fn choose_move(h: &mut egui_kittest::Harness<'static, RustGisApp>) {
