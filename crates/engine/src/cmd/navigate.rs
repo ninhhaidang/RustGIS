@@ -89,7 +89,9 @@ pub fn commands() -> Vec<C> {
             Ok(json!({"generation": crate::render::rustgis_tiles::cache::generation()}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view(),
-        C::new("map.projection", "Globe", "View › View", |s, p| {
+        // Named for what it changes, in Undo and errors: the Globe button and command search keep
+        // the button's name for running it without parameters.
+        C::new("map.projection", "Projection", "View › View", |s, p| {
             // A preset's parameters, over those of `type` or of the map's own preset.
             let mut given: Vec<(&str, f64)> = Vec::new();
             for k in ["lon_0", "lat_1", "lat_2"] {

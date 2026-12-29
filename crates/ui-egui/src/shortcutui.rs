@@ -396,7 +396,7 @@ fn rows(app: &RustGisApp, web: bool) -> Vec<(String, Value, String)> {
     let mut rows = Vec::new();
     for c in &app.session.registry.commands {
         if !c.needs_input() && !matches!(c.id, "edit.copy" | "edit.cut" | "edit.paste") {
-            rows.push((c.id.to_string(), Value::Null, tl!(c.label).to_string()));
+            rows.push((c.id.to_string(), Value::Null, tl!(crate::keymap::run_name(c.id, c.label)).to_string()));
         }
     }
     for command in uicmds::UI_COMMANDS.iter().filter(|command| command.shortcut == Shortcut::Customizable) {

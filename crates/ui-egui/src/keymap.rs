@@ -469,6 +469,13 @@ pub fn shortcut_text(ctx: &egui::Context, app: &RustGisApp, command: &str, param
     app.ui.keymap.keys_for(command, params).next().or_else(clipboard).map(|c| c.shown(ctx)).unwrap_or_default()
 }
 
+/// The name a command goes by where it is picked to run without parameters (command search,
+/// keyboard shortcuts). `map.projection` then switches between the globe and the flat map, as the
+/// Globe button does, while Undo and errors name it for every projection it sets (#6289).
+pub(crate) fn run_name<'a>(command: &str, label: &'a str) -> &'a str {
+    if command == "map.projection" { "Globe" } else { label }
+}
+
 /// What a binding runs, translated: the command's label, or the map tool it picks.
 pub fn label(app: &RustGisApp, command: &str, params: &Value) -> String {
     if command == "tool.set"
@@ -478,7 +485,9 @@ pub fn label(app: &RustGisApp, command: &str, params: &Value) -> String {
         return crate::i18n::fmt("Map Tool: {tool}", &[("tool", name)]);
     }
     if let Some(spec) = app.session.registry.get(command) {
-        return tl!(spec.label).to_string();
+        // A binding with parameters does what they say, not what the bare command does.
+        let bare = params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty);
+        return tl!(if bare { run_name(spec.id, spec.label) } else { spec.label }).to_string();
     }
     if let Some(c) = rustgis_engine::plugins::command(command) {
         return c.plugin.manifest.translate(app.lang().code(), &c.decl.label).to_string();

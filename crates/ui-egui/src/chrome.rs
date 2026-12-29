@@ -2484,12 +2484,13 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
             }
         }
         for c in &app.session.registry.commands {
+            let label = crate::keymap::run_name(c.id, c.label);
             // A command of an extension that is off isn't offered (#1752).
             if command_available(c.id, cfg!(target_arch = "wasm32"))
                 && app.session.extensions().blocks(c.id).is_none()
-                && command_matches(c.id, c.label, c.location, &ql)
+                && command_matches(c.id, label, c.location, &ql)
             {
-                hits.push((c.id.to_string(), tl!(c.label).to_string(), crate::i18n::location(c.location)));
+                hits.push((c.id.to_string(), tl!(label).to_string(), crate::i18n::location(c.location)));
             }
         }
         let lang = app.lang().code();
@@ -3606,6 +3607,32 @@ mod tests {
         let failed = uncoded.failed.as_ref().unwrap();
         assert_eq!((uncoded.code, crate::diagnosticlog::outcome_line(failed.outcome)), (None, None));
         assert_eq!(crate::diagnosticlog::fix(&app.session, uncoded.code, failed), None);
+    }
+
+    /// #6289: Undo and a refusal name `map.projection` for what it changes, whichever projection
+    /// was picked, while command search and shortcuts keep the Globe button's name for running it.
+    #[test]
+    fn a_projection_change_is_not_named_globe() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        app.run("map.projection", json!({"type": "robinson"})).unwrap();
+        assert_eq!(app.session.undo_label(), Some("Projection"));
+        app.run("map.projection", json!({"type": "nowhere"})).unwrap_err();
+        toast_new_notices(&mut app, 0.0);
+        let titles: Vec<_> = app.map.toasts.iter().filter_map(|toast| toast.title.as_deref()).collect();
+        assert!(titles.contains(&"Couldn't run Projection."), "{titles:?}");
+        assert_eq!(crate::keymap::label(&app, "map.projection", &json!({})), "Globe");
+        assert_eq!(crate::keymap::label(&app, "map.projection", &json!({"type": "robinson"})), "Projection");
+
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(800.0, 600.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| command_search(app, ui.ctx()), app);
+        for query in ["globe", "map.projection"] {
+            h.state_mut().ui.command_search = Some(query.into());
+            h.run_steps(3);
+            assert!(h.query_by_label_contains("Globe").is_some(), "{query:?}");
+        }
     }
 
     /// A tool's failure is named by its tool, in the toast's heading and in the status bar's line;
