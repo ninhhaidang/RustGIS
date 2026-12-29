@@ -4,7 +4,7 @@
 use super::{CmdResult, Connection, Reopened, Session, Value, arcgis_token, finished_login, insecure_flag, remember_flag, web};
 use crate::connections::{Connections, login_origin};
 use crate::render::rustgis_tiles::logins;
-use rustgis_data::address::{NameClass, Public, QueryNames, form_decode, name_class, normalized_name, public_web_address};
+use rustgis_data::address::{NameClass, Public, QueryNames, form_decode, name_class, normalized_name, percent_decode, public_web_address};
 use rustgis_data::secrets::Secret;
 
 /// The public parts of an offer. Never print the input or pass it to the layer command.
@@ -97,10 +97,31 @@ pub fn token_offer(url: &str) -> Option<TokenOffer> {
     // The usual redactor must agree about exactly what is being taken out, and the layer
     // must not carry a second copy under a public name.
     let Public::Changed { address, removed: 1 } = public_web_address(url) else { return None };
-    if address != logins::without_query_parameter(url, &name) || address.contains(raw) || form_decode(&address).contains(&decoded) {
+    if address != logins::without_query_parameter(url, &name) || leaves_copy(&address, raw, &decoded) {
         return None;
     }
     Some(TokenOffer { address, origin, name, value: Secret::new(decoded) })
+}
+
+/// A whole host label can coincide with the key (#6258): the chosen connection already
+/// names that host. `origin` has ruled out user info and escaped hosts. Only label characters
+/// can take this exception, so a match can't straddle a delimiter or hide in the port.
+fn leaves_copy(address: &str, raw: &str, decoded: &str) -> bool {
+    let mut check = address;
+    if decoded.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && let Some((scheme, rest)) = address.split_once("://")
+        && let Some(host) = rest.split([':', '/', '?']).next()
+        && host.split('.').any(|label| label == decoded)
+    {
+        if scheme.contains(decoded) || host.split('.').any(|label| label != decoded && label.contains(decoded)) {
+            return true;
+        }
+        check = rest.strip_prefix(host).unwrap_or(address);
+    }
+    check.contains(raw)
+        || form_decode(check).contains(decoded)
+        // A literal plus in a path is not a form space.
+        || (decoded.contains('+') && check.contains('+') && percent_decode(check).contains(decoded))
 }
 
 const INVALID: &str = "Give a layer address with one reusable token and choose a saved connection without a login at the same origin.";

@@ -7909,15 +7909,19 @@ mod tests {
     }
 
     fn move_token_dialog(which: &str, url: &str) -> egui_kittest::Harness<'static, RustGisApp> {
+        move_token_dialog_at(which, url, "move-ui757.example")
+    }
+
+    fn move_token_dialog_at(which: &str, url: &str, host: &str) -> egui_kittest::Harness<'static, RustGisApp> {
         let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
         let scheme = if url.starts_with("http://") { "http" } else { "https" };
         for (name, path) in [("First", "/one"), ("Second", "/two"), ("Other port", ":444/other")] {
-            let address = format!("{scheme}://move-ui757.example{path}");
+            let address = format!("{scheme}://{host}{path}");
             app.run("connection.new", json!({"kind":"wms","name":name,"address":address})).unwrap();
         }
         app.run(
             "connection.new",
-            json!({"kind":"wms","name":"Already configured","address":"https://move-ui757.example/three","auth":"query","keyName":"key"}),
+            json!({"kind":"wms","name":"Already configured","address":format!("https://{host}/three"),"auth":"query","keyName":"key"}),
         )
         .unwrap();
         app.run("ui.dialog", json!({"name":which})).unwrap();
@@ -8051,6 +8055,35 @@ mod tests {
         assert!(tile.connection.is_empty());
         assert_eq!(h.state().session.connections, before);
         assert!(!h.state_mut().session.project.saved_text(None).unwrap().0.contains("RGSYNTH_decline"));
+    }
+
+    #[test]
+    fn move_token_accepts_a_tile_host_label_only_when_the_rest_of_the_address_is_clean() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = move_token_dialog_at("addTiles", "", "tiles.example");
+        for url in [
+            "https://tiles.example/pretilespost/{z}/{x}/{y}.png?key=tiles",
+            "https://tiles.example/pre%74ilespost/{z}/{x}/{y}.png?key=tiles",
+            "https://tiles.example/{z}/{x}/{y}.png?key=tiles&style=pretilespost",
+            "https://tiles.example/{z}/{x}/{y}.png?style=pret%69lespost&key=tiles",
+            "https://tiles@tiles.example/{z}/{x}/{y}.png?key=tiles",
+            "https://tiles.example:bad/{z}/{x}/{y}.png?key=tiles",
+        ] {
+            h.state_mut().dialogs.text = url.into();
+            h.run_steps(3);
+            assert!(h.query_by_label("Move token to a saved connection").is_none());
+        }
+        let clean = "https://tiles.example/{z}/{x}/{y}.png";
+        h.state_mut().dialogs.text = format!("{clean}?key=tiles");
+        h.run_steps(3);
+        choose_move(&mut h);
+        h.get_by_label("Move and Add").click();
+        h.run_steps(3);
+        let app = h.state();
+        assert!(app.dialogs.open.is_none());
+        let tile = &app.session.map().tiles[0];
+        assert_eq!(tile.connection, app.session.connections.find("Second").unwrap().id);
+        assert_eq!(rustgis_engine::data::login_address::inner(&tile.url), clean);
     }
 
     #[test]

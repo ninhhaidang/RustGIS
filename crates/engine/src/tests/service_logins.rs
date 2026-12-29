@@ -770,6 +770,43 @@ fn move_token_requires_one_reusable_credential_and_an_explicit_empty_matching_co
 }
 
 #[test]
+fn move_token_allows_a_host_label_but_not_a_second_copy_in_the_layer_address() {
+    use crate::cmd::connections::token_offer;
+    let mut s = session(None);
+    let id = new(&mut s, json!({"kind":"service","address":"https://tiles.example/wms"}));
+    for url in [
+        "https://tiles.example/pretilespost/a?key=tiles",
+        "https://tiles.example/pret%69lespost/a?key=tiles",
+        "https://tiles.example/a?key=tiles&style=pretilespost",
+        "https://tiles.example/a?style=pre%74ilespost&key=t%69les",
+        "https://tiles.example/prea+%62post/a?key=a%2Bb",
+        "https://tiles.example/a?key=https",
+        "https://tiles.example:443/a?key=443",
+        "https://tiles.example/a?key=iles",
+        "https://tiles.example/a?key=example%2Fa",
+        "https://tiles@tiles.example/a?key=tiles",
+        "https://tiles.example:bad/a?key=tiles",
+    ] {
+        assert!(token_offer(url).is_none());
+        let err = s.run("connection.login", &json!({"id":id,"moveToken":url})).unwrap_err();
+        assert!(!err.contains("tiles") && !err.contains("a%2Bb"));
+    }
+    assert!(s.connections.find(&id).unwrap().auth.is_empty());
+    let clean = "https://tiles.example/{z}/{x}/{y}.png";
+    let url = format!("{clean}?key=tiles");
+    assert_eq!(token_offer(&url).unwrap().address, clean);
+    assert_eq!(token_offer(&format!("{clean}?key=%74iles")).unwrap().address, clean);
+    s.run("connection.login", &json!({"id":id,"moveToken":url})).unwrap();
+    s.run("map.addTiles", &json!({"url":clean,"connection":id})).unwrap();
+    let tile = &s.map().tiles[0];
+    assert_eq!(rustgis_data::login_address::inner(&tile.url), clean);
+    assert_eq!(logins::apply(&tile.url).unwrap().unwrap().url, url);
+    let project = s.project.saved_text(None).unwrap().0;
+    assert!(project.contains(clean));
+    assert!(!project.contains("key=tiles"));
+}
+
+#[test]
 fn move_token_keeps_public_options_and_reopens_a_remembered_layer_without_recording_the_key() {
     use rustgis_data::diagnostics::{Filter, History};
     let history = History::default();
