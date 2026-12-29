@@ -113,8 +113,8 @@ features build on.
   [#726](https://github.com/opengeos/RustGIS/issues/726) (projects, GeoPackage, FlatGeobuf,
   GeoParquet, Shapefile, File Geodatabase, PostGIS, SQL Server, ArcGIS layers and several tools keep
   both today, GeoJSON and TopoJSON heights only, and [Data formats](docs/user-guide/data-formats.md)
-  names the exceptions, such as multipatch measures and SQL Server curves; heights above the
-  ellipsoid are converted when a layer goes to another datum).
+  names the exceptions, such as measures in a GeoParquet 1.1 export, multipatch measures and SQL
+  Server curves; heights above the ellipsoid are converted when a layer goes to another datum).
 - Persistent attribute joins and virtual fields. _Decide first_ (they change `Feature`; needs an
   issue).
 
