@@ -100,7 +100,7 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("analysis.viewshed", "Visibility Analysis", "Analyze › Workflows", viewshed).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Viewshed", viewshed_work)
-            .params(r#"{"layer": elevation raster name|id, "lon", "lat", "band"?: 1-based, "height"?: observer metres, 0 to 10,000 (default 1.7), "radius"?: metres (default: the whole raster), "heights"?: "nearest" (default) | "bilinear" (the ground along each ray), "name"?: output, "ran"?: (internal: a viewshed the app has worked out)}"#),
+            .params(r#"{"layer": elevation raster name|id, "lon", "lat", "band"?: 1-based, "height"?: observer metres, 0 to 10,000 (default 1.7), "radius"?: metres (default: the whole raster), "heights"?: "bilinear" (default) | "nearest" (the ground along each ray), "name"?: output, "ran"?: (internal: a viewshed the app has worked out)}"#),
         C::new("analysis.lineOfSight", "Line Of Sight", "Analyze › Workflows", line_of_sight)
             .read_ahead("Line Of Sight", true, |s, p, _| Ok(line_of_sight_ahead(s, p).into()))
             .roles(&[])
@@ -4571,7 +4571,7 @@ fn viewshed_work(s: &Session, p: &Value) -> Result<Work, String> {
     };
     // How the ground along each ray is read: the cell a point falls in, or between cells.
     let heights = match p.get("heights") {
-        None | Some(Value::Null) => rasterops::Heights::Nearest,
+        None | Some(Value::Null) => rasterops::Heights::default(),
         Some(Value::String(h)) => {
             rasterops::Heights::named(h).ok_or_else(|| format!("heights must be \"nearest\" or \"bilinear\", not \"{h}\""))?
         }

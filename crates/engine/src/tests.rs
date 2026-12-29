@@ -13439,19 +13439,21 @@ fn analysis_workflows_models_scripts_and_raster_functions() {
     assert!(r["layer"].as_u64().is_some());
     // Viewshed and line of sight: the wall at column 30 hides what's beyond it.
     // On the flat northern edge: everything west of the wall is in view.
+    // Bilinear heights are the default: on this hill and wall they see at least what the nearest
+    // cells do (a cell nearer the top no longer stands in for the ground), and little more. Any
+    // other name, or a value that isn't one, is refused, saying which there are.
+    let mark = s.notice_mark();
     let v = s.run("analysis.viewshed", &json!({"layer": dem, "lon": 10.0055, "lat": 45.0395, "height": 2})).unwrap();
     assert!(v["visibleCells"].as_u64().unwrap() > 100, "{v}");
-    // Bilinear heights read the ground between cells: on this hill and wall they see at least
-    // what the nearest cells do (a cell nearer the top no longer stands in for the ground), and
-    // little more. Any other name, or a value that isn't one, is refused, saying which there are.
-    let mark = s.notice_mark();
     let b = s.run("analysis.viewshed", &json!({"layer": dem, "lon": 10.0055, "lat": 45.0395, "height": 2, "heights": "Bilinear"})).unwrap();
-    let (near, bil) = (v["visibleCells"].as_u64().unwrap(), b["visibleCells"].as_u64().unwrap());
+    let n = s.run("analysis.viewshed", &json!({"layer": dem, "lon": 10.0055, "lat": 45.0395, "height": 2, "heights": "nearest"})).unwrap();
+    let (def, bil, near) = (v["visibleCells"].as_u64().unwrap(), b["visibleCells"].as_u64().unwrap(), n["visibleCells"].as_u64().unwrap());
+    assert_eq!(def, bil, "default viewshed should use bilinear heights");
     assert!(bil >= near && bil <= near + near / 10, "nearest {near}, bilinear {bil}");
     // A DEM with every cell holding data: nothing to say about ground with none, and the answer
     // says none.
     assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark).iter().map(|n| &n.text).collect::<Vec<_>>());
-    for a in [&v, &b] {
+    for a in [&v, &b, &n] {
         assert_eq!((&a["acrossNoData"], &a["readNearest"]), (&json!(0), &json!(0)), "{a}");
     }
     for bad in [json!("cubic"), json!(1)] {

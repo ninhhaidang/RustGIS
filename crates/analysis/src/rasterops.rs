@@ -1173,12 +1173,12 @@ pub enum Heights {
     /// a cell's centre line, which can change a cell at a tie). On ground that bulges
     /// (a hill seen from its top), a cell nearer the observer than the point stands in for it and
     /// can hide cells just inside the horizon.
-    #[default]
     Nearest,
     /// Between the cells' centres, in proportion to how near the point is to each (bilinear):
     /// smoother, and closer on bulging ground, though still an estimate. Where one of those cells
     /// has no data, the cell the point falls in, as [`Heights::Nearest`] reads it (counted:
     /// [`Viewshed::read_nearest`]).
+    #[default]
     Bilinear,
 }
 
@@ -6863,6 +6863,11 @@ mod tests {
         assert!(past(&idw(&clean, &ext, 0.5, 2.0, 0, "idw", Crs::LonLat).unwrap()).is_empty());
         let vp = crate::kriging::auto_variogram(&clean, &ext, crate::kriging::VariogramModel::Spherical);
         assert!(past(&crate::kriging::kriging(&clean, &ext, 0.5, &vp, 2, "krig", Crs::LonLat).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn viewshed_default_heights_is_bilinear() {
+        assert_eq!(Heights::default(), Heights::Bilinear);
     }
 
     #[test]

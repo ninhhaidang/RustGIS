@@ -78,8 +78,8 @@ pub struct Workflow {
     pub field: String,
     pub number: String,
     pub number2: String,
-    /// The viewshed reads the ground between cells (bilinear heights), not the nearest cell.
-    pub bilinear: bool,
+    /// The viewshed reads the nearest cell's height instead of the default between cells (bilinear).
+    pub nearest_heights: bool,
     /// A route's lines join only where both end, not at any vertex they share.
     pub route_ends: bool,
     /// The field a route takes each line's level from (empty: none).
@@ -2658,8 +2658,8 @@ fn viewshed_params(w: &Workflow, at: rustgis_engine::geom::Coord) -> Value {
             params[key] = v;
         }
     }
-    if w.bilinear {
-        params["heights"] = json!("bilinear");
+    if w.nearest_heights {
+        params["heights"] = json!("nearest");
     }
     params
 }
@@ -3074,17 +3074,19 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui.add(egui::TextEdit::singleline(&mut app.workflow.number2).hint_text(tl!("radius m")).desired_width(80.0));
             });
             // How the ground along each ray is read.
-            ui.horizontal(|ui| {
-                ui.label(tl!("Ground heights"));
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label(tl!("Ground heights"));
                 let (nearest, between) = (tl!("Nearest cell"), tl!("Between cells (bilinear)"));
                 egui::ComboBox::from_id_salt("wf_v_heights")
-                    .selected_text(if app.workflow.bilinear { between } else { nearest })
-                    .width(170.0)
+                    .selected_text(if app.workflow.nearest_heights { nearest } else { between })
+                    .width(crate::widgets::fit(ui, 180.0))
+                    .truncate()
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut app.workflow.bilinear, false, nearest);
-                        ui.selectable_value(&mut app.workflow.bilinear, true, between);
+                        ui.selectable_value(&mut app.workflow.nearest_heights, false, between);
+                        ui.selectable_value(&mut app.workflow.nearest_heights, true, nearest);
                     })
                     .response
+                    .labelled_by(label.id)
                     .on_hover_text(tl!(
                         "How the ground between the observer and a cell is read: the cell each point falls in, or between the cells' centres. Between cells is an estimate too, but closer on ground that bulges, a hill seen from its top, where the nearest cell can hide cells just inside the horizon."
                     ));
@@ -7738,6 +7740,11 @@ mod tests {
             assert!(got.starts_with("height must be a number of metres from 0 to 10,000") && got.ends_with(e), "{got}");
         }
         assert!(viewshed_params(&Workflow { layer: layer.clone(), ..Default::default() }, at).get("height").is_none());
+        assert!(viewshed_params(&Workflow { layer: layer.clone(), ..Default::default() }, at).get("heights").is_none());
+        assert_eq!(
+            viewshed_params(&Workflow { layer: layer.clone(), nearest_heights: true, ..Default::default() }, at)["heights"],
+            json!("nearest")
+        );
         for text in ["500km", "inf", "NaN", "1e400", "-infinity"] {
             let workflow = Workflow { layer: layer.clone(), number2: text.into(), ..Default::default() };
             let e = app.session.run("analysis.viewshed", &viewshed_params(&workflow, at)).unwrap_err();
