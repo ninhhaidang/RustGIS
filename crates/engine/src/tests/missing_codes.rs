@@ -141,15 +141,19 @@ fn a_file_read_ahead_is_looked_through_before_it_lands() {
         home.run("share.exportLayer", &json!({"layer": "cbs", "path": dir.join(name)})).unwrap();
     }
     home.run("share.exportLayer", &json!({"layer": "cbs", "path": dir.join("areas.parquet")})).unwrap();
-    let uploaded = {
+    // A GeoPackage's attribute table, a standalone table when added.
+    home.run("layer.addDataText", &json!({"fileName": "rows.csv", "text": "name,v\na,-99997\nb,-99997\nc,-99997\nd,7\n"})).unwrap();
+    home.run("share.exportTable", &json!({"table": "rows", "path": dir.join("rows.gpkg")})).unwrap();
+    let uploaded = |name: &str| {
         use base64::Engine;
-        base64::engine::general_purpose::STANDARD.encode(std::fs::read(dir.join("areas.parquet")).unwrap())
+        base64::engine::general_purpose::STANDARD.encode(std::fs::read(dir.join(name)).unwrap())
     };
-    for name in ["areas.csv", "areas.geojson", "areas.gpkg", "areas.shp", "areas.parquet", "uploaded"] {
+    for name in ["areas.csv", "areas.geojson", "areas.gpkg", "areas.shp", "areas.parquet", "rows.gpkg", "uploaded", "uploaded table"] {
         let mut s = Session::new(Project::default());
         let mark = s.notice_mark();
         let (command, params) = match name {
-            "uploaded" => ("layer.addDataBytes", json!({"fileName": "areas.parquet", "data": uploaded, "stream": false})),
+            "uploaded" => ("layer.addDataBytes", json!({"fileName": "areas.parquet", "data": uploaded("areas.parquet"), "stream": false})),
+            "uploaded table" => ("layer.addDataBytes", json!({"fileName": "rows.gpkg", "data": uploaded("rows.gpkg")})),
             _ => ("layer.addData", json!({"path": dir.join(name), "stream": false})),
         };
         let read = read_ahead(&mut s, command, &params).unwrap();
@@ -157,6 +161,7 @@ fn a_file_read_ahead_is_looked_through_before_it_lands() {
         let read = read.run(&Control::new()).unwrap();
         let looks = rustgis_data::missing_codes::looks();
         read_land(&mut s, read).unwrap();
+        assert_eq!(s.project.tables.len(), usize::from(matches!(name, "rows.gpkg" | "uploaded table")), "{name}");
         assert_eq!(rustgis_data::missing_codes::looks(), looks, "{name} was looked through as it landed");
         let said = codes(&s, mark);
         assert!(said.len() == 1 && said[0].contains("-99997 in 'v' (3 rows)"), "{name}: {said:?}");

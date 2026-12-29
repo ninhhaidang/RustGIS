@@ -29,7 +29,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("layer.addData", "Add Data", "Home › Add", add_data).inputs(add_data_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Data", false, add_data_prepare)
-            .params(r#"{"path": "string; an Arc/Info binary grid (a folder holding hdr.adf, or that hdr.adf; integer cells, no CCITT blocks, read as WGS 84 longitude/latitude) is a raster layer; a File Geodatabase (a .gdb folder; not in the browser) added whole puts the layers of each feature dataset in a group of its name, and leaves out its network datasets' internal tables; an ArcGIS package (.ppkx, .mpkx, .lpkx, .mpk, .lpk; not in the browser) is unpacked to the packages folder (RustGIS/Packages among the documents, or RUSTGIS_PACKAGES_DIR), or the folder an earlier open unpacked it to is reused, and the data in its commondata/ and its newest version folder (p30, v107) is added, what isn't data said; in the desktop and phone apps a large tiled GeoTIFF on this computer can answer before its overview is read, with \"pending\": true and null width and height, while the map draws its tiles (the command line and Python wait for it)", "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a GeoParquet of several geometry columns, one of them, as info.fileLayers lists them (the main one when left out; needed when that one can't be read), read as a layer named after the file and the column, its other geometry columns left out as for the main one; for an ArcGIS package, a dataset by its path inside it (p30/chile.gdb) or one of its layers (p30/chile.gdb/roads), as info.fileLayers lists them (every dataset when left out); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "layers"?: "[strings]: several layers by those names (as \"layer\" takes them), added in one request, so one Undo step takes them all away; one that isn't found or fails is said and the others are added; not together with \"layer\". Not in the browser, which takes one \"layer\" at a time. For a GeoPackage, File Geodatabase, DuckDB database, GeoParquet of several geometry columns or file GDAL reads, and for datasets or layers of an ArcGIS package, which is looked through once, the datasets named sized together (each file once, as every dataset of a package is; one dataset named by itself isn't)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count; a zipped Shapefile linked in a zip past 8 MiB (desktop) is unpacked once to a private cache folder and read there, the project keeping the zip's path", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo with a GPS position, a GeoTIFF (whatever its GeoTIFF tags say, one whose system can't be placed too) or a GeoPDF, as a picture with no coordinates; a JPEG with no GPS position and no world file opens as a scan with no coordinates), "crs"?: "EPSG:… (or WKT, or ENGINEERING for a local engineering drawing in metres, which goes in a map of its own) for Shapefile coordinates (overrides .prj), an ESRI ASCII grid (.asc: overrides its .prj, said when that names another system; kept when the project reopens), LAS or LAZ coordinates (overrides the file's CRS; for a virtual point cloud (.vpc) of LAS or LAZ tiles, every tile's), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), a GeoTIFF (.tif, also uploaded) that names no coordinate system or only a local one (LOCAL_CS) that can't be placed (read in it, said; a file naming its own usable system keeps it, and the one given is said set aside; kept when the project reopens; not with \"as\": \"scan\"), a GeoParquet (its coordinates read in it whatever the file declares, a system the file declares that differs said set aside; kept when the project reopens), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "columns"?: "[paths]: of a GeoParquet, nested columns read as fields too, kept with the layer: a struct's field by its dotted path (names.primary), and a list, map or struct by its path (address_levels) as one Text field holding the value's JSON text; a path the file hasn't, or a column that can't be read, is said", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs", "undef"?: "bool: a GrADS descriptor's (.ctl) cells equal to its UNDEF are no data, true by default; false keeps them as values, the grid then having no no-data value, and the notice counting them says they are kept. The layer keeps the choice when any cell was UNDEF, so a saved project reads them so again. Said ignored for any other file", "ctl"?: "a GrADS descriptor's text (what a .ctl file holds, at most 1 MiB) for a data file published without one (.bin, .dat, .grd…): the file is read with it whole at its first variable, level and time, its DSET line and OPTIONS template set aside (said), \"undef\" applying as to a .ctl, and kept in the project as a GeoTIFF (the file and the text aren't kept); null is the same as left out; refused for a .ctl, a file of another format RustGIS reads (GDAL's rasters too; .dat and .grd are read with it), or with any of \"as\", \"bbox\", \"bytes\", \"cog\", \"cube\", \"dates\", \"service\", \"allPages\", \"coverage\", \"layers\" or \"stream\" given (and not false); \"x\", \"y\", \"wkt\", \"delimiter\", \"where\", \"cellSize\", \"paperSpace\", \"blocks\", \"pdfLayers\", \"start\", \"end\", \"unit\", \"interval\", \"format\", \"bounds\" and \"coverageCrs\" given are said ignored, as are \"layer\", \"crs\" and \"scaled\""}"#),
+            .params(r#"{"path": "string; an Arc/Info binary grid (a folder holding hdr.adf, or that hdr.adf; integer cells, no CCITT blocks, read as WGS 84 longitude/latitude) is a raster layer; a File Geodatabase (a .gdb folder; not in the browser) added whole puts the layers of each feature dataset in a group of its name, and leaves out its network datasets' internal tables; an ArcGIS package (.ppkx, .mpkx, .lpkx, .mpk, .lpk; not in the browser) is unpacked to the packages folder (RustGIS/Packages among the documents, or RUSTGIS_PACKAGES_DIR), or the folder an earlier open unpacked it to is reused, and the data in its commondata/ and its newest version folder (p30, v107) is added, what isn't data said; in the desktop and phone apps a large tiled GeoTIFF on this computer can answer before its overview is read, with \"pending\": true and null width and height, while the map draws its tiles (the command line and Python wait for it)", "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage layer or table (a raster or attribute table too), GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a GeoParquet of several geometry columns, one of them, as info.fileLayers lists them (the main one when left out; needed when that one can't be read), read as a layer named after the file and the column, its other geometry columns left out as for the main one; for an ArcGIS package, a dataset by its path inside it (p30/chile.gdb) or one of its layers (p30/chile.gdb/roads), as info.fileLayers lists them (every dataset when left out); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "layers"?: "[strings]: several layers by those names (as \"layer\" takes them), added in one request, so one Undo step takes them all away; one that isn't found or fails is said and the others are added; not together with \"layer\". Not in the browser, which takes one \"layer\" at a time. For a GeoPackage, File Geodatabase, DuckDB database, GeoParquet of several geometry columns or file GDAL reads, and for datasets or layers of an ArcGIS package, which is looked through once, the datasets named sized together (each file once, as every dataset of a package is; one dataset named by itself isn't)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count; a zipped Shapefile linked in a zip past 8 MiB (desktop) is unpacked once to a private cache folder and read there, the project keeping the zip's path", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo with a GPS position, a GeoTIFF (whatever its GeoTIFF tags say, one whose system can't be placed too) or a GeoPDF, as a picture with no coordinates; a JPEG with no GPS position and no world file opens as a scan with no coordinates), "crs"?: "EPSG:… (or WKT, or ENGINEERING for a local engineering drawing in metres, which goes in a map of its own) for Shapefile coordinates (overrides .prj), an ESRI ASCII grid (.asc: overrides its .prj, said when that names another system; kept when the project reopens), LAS or LAZ coordinates (overrides the file's CRS; for a virtual point cloud (.vpc) of LAS or LAZ tiles, every tile's), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), a GeoTIFF (.tif, also uploaded) that names no coordinate system or only a local one (LOCAL_CS) that can't be placed (read in it, said; a file naming its own usable system keeps it, and the one given is said set aside; kept when the project reopens; not with \"as\": \"scan\"), a GeoParquet (its coordinates read in it whatever the file declares, a system the file declares that differs said set aside; kept when the project reopens), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "columns"?: "[paths]: of a GeoParquet, nested columns read as fields too, kept with the layer: a struct's field by its dotted path (names.primary), and a list, map or struct by its path (address_levels) as one Text field holding the value's JSON text; a path the file hasn't, or a column that can't be read, is said", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs", "undef"?: "bool: a GrADS descriptor's (.ctl) cells equal to its UNDEF are no data, true by default; false keeps them as values, the grid then having no no-data value, and the notice counting them says they are kept. The layer keeps the choice when any cell was UNDEF, so a saved project reads them so again. Said ignored for any other file", "ctl"?: "a GrADS descriptor's text (what a .ctl file holds, at most 1 MiB) for a data file published without one (.bin, .dat, .grd…): the file is read with it whole at its first variable, level and time, its DSET line and OPTIONS template set aside (said), \"undef\" applying as to a .ctl, and kept in the project as a GeoTIFF (the file and the text aren't kept); null is the same as left out; refused for a .ctl, a file of another format RustGIS reads (GDAL's rasters too; .dat and .grd are read with it), or with any of \"as\", \"bbox\", \"bytes\", \"cog\", \"cube\", \"dates\", \"service\", \"allPages\", \"coverage\", \"layers\" or \"stream\" given (and not false); \"x\", \"y\", \"wkt\", \"delimiter\", \"where\", \"cellSize\", \"paperSpace\", \"blocks\", \"pdfLayers\", \"start\", \"end\", \"unit\", \"interval\", \"format\", \"bounds\" and \"coverageCrs\" given are said ignored, as are \"layer\", \"crs\" and \"scaled\""}"#),
         C::new("layer.addPhotos", "Add Photos", "Home › Add", add_photos).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Photos", true, prepare_add_photos)
             .params(
@@ -4690,7 +4690,7 @@ fn copied_read(
     path: Option<&str>,
 ) -> Option<rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>> {
     use rustgis_data::source;
-    let table = src.info().format == source::parquet::TABLE_FORMAT;
+    let table = [source::parquet::TABLE_FORMAT, source::GPKG_TABLE_FORMAT].contains(&src.info().format);
     let copy = fields.is_none() && streams_source(src, p).is_some_and(|(stream, _)| !stream);
     let asked = columns_asked(p);
     // A copied GeoParquet is read with its `columns` here, off the frame as without them (#3889).
@@ -6433,6 +6433,8 @@ pub(crate) fn listed_layers(s: &mut Session, p: &Value) -> CmdResult {
                         layers.push(rt.table_name);
                     }
                 }
+                let tables = rustgis_data::source::gpkg::attribute_tables(Path::new(path)).map_err(err)?;
+                layers.extend(tables.into_iter().filter(|t| !rustgis_data::source::is_gpkg_style_table(t)));
                 layers.sort();
             }
             layers
@@ -6601,29 +6603,36 @@ pub(super) struct WholeGpkg {
     pub(super) features: Vec<String>,
     /// Its raster tables, in the order its catalog lists them, as far as the room those leave.
     pub(super) rasters: Vec<(String, rustgis_data::raster::gpkg::RasterDataType)>,
+    /// Its attribute tables and views, standalone tables, as far as the room those two leave.
+    pub(super) tables: Vec<String>,
+    /// Attribute tables left out of a whole-file add (such as QGIS's `layer_styles`), still open by
+    /// name.
+    pub(super) hidden: Vec<String>,
     /// The tables it leaves out, with the number of all the tables when that is over the most.
     pub(super) skipped: Vec<String>,
     pub(super) total: Option<usize>,
 }
 
 /// What adding the GeoPackage at `path` whole brings: feature tables to [`MAX_TABLES`], then raster
-/// tables while there is room. The add and what finds a layer brought by it (a package's selection)
-/// share this, so they can't differ.
+/// tables and then attribute tables while there is room, so a file's standalone tables displace
+/// none of its layers. The add and what finds a layer brought by it (a package's selection) share
+/// this, so they can't differ.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn gpkg_whole_tables(path: &Path) -> rustgis_data::Result<WholeGpkg> {
     let mut features = rustgis_data::source::layers(path)?;
     let rasters = rustgis_data::raster::gpkg::list_tables(path)?;
-    let all_count = features.len() + rasters.len();
+    let (hidden, mut tables): (Vec<_>, Vec<_>) =
+        rustgis_data::source::gpkg::attribute_tables(path)?.into_iter().partition(|t| rustgis_data::source::is_gpkg_style_table(t));
+    let all_count = features.len() + rasters.len() + tables.len();
     let total = (all_count > MAX_TABLES).then_some(all_count);
-    if features.len() > MAX_TABLES {
-        let mut skipped = features.split_off(MAX_TABLES);
-        skipped.extend(rasters.into_iter().map(|r| r.table_name));
-        return Ok(WholeGpkg { features, rasters: Vec::new(), skipped, total });
-    }
-    let room = MAX_TABLES - features.len();
+    let mut skipped = features.split_off(features.len().min(MAX_TABLES));
+    let mut room = MAX_TABLES - features.len();
     let mut left = rasters.into_iter();
-    let brought = left.by_ref().take(room).map(|rt| (rt.table_name, rt.data_type)).collect();
-    Ok(WholeGpkg { features, rasters: brought, skipped: left.map(|r| r.table_name).collect(), total })
+    let brought: Vec<_> = left.by_ref().take(room).map(|rt| (rt.table_name, rt.data_type)).collect();
+    room -= brought.len();
+    skipped.extend(left.map(|r| r.table_name));
+    skipped.extend(tables.split_off(tables.len().min(room)));
+    Ok(WholeGpkg { features, rasters: brought, tables, hidden, skipped, total })
 }
 
 /// The raster tables of a GeoPackage on disk read ahead of Add Data on the read thread
@@ -6644,14 +6653,21 @@ struct GpkgAhead {
     features: Vec<(String, rustgis_data::Result<OpenedRead>)>,
 }
 
-/// The feature tables Add Data adds from a GeoPackage on disk, as [`add_source_read`] picks them:
-/// the one `selected` names, or, with none selected, the first [`MAX_TABLES`].
+/// The feature and attribute tables Add Data adds from a GeoPackage on disk, as [`add_source_read`]
+/// picks them: the one `selected` names, or, with none selected, those of [`gpkg_whole_tables`].
 #[cfg(not(target_arch = "wasm32"))]
 fn gpkg_feature_plan(path: &str, selected: Option<&str>) -> rustgis_data::Result<Vec<String>> {
-    let features = rustgis_data::source::layers(Path::new(path))?;
+    let path = Path::new(path);
     Ok(match selected {
-        Some(wanted) => features.into_iter().filter(|t| t.eq_ignore_ascii_case(wanted)).take(1).collect(),
-        None => features.into_iter().take(MAX_TABLES).collect(),
+        Some(wanted) => {
+            let features = rustgis_data::source::layers(path)?;
+            let tables = rustgis_data::source::gpkg::attribute_tables(path)?;
+            features.into_iter().chain(tables).filter(|t| t.eq_ignore_ascii_case(wanted)).take(1).collect()
+        }
+        None => {
+            let whole = gpkg_whole_tables(path)?;
+            whole.features.into_iter().chain(whole.tables).collect()
+        }
     })
 }
 
@@ -6796,8 +6812,15 @@ pub struct GpkgBytesRead {
     contents: Vec<(String, u64)>,
     total: Option<usize>,
     skipped: Vec<String>,
+    /// QGIS's table of layer styles was left out of a whole-file import.
+    styles_left: bool,
     feature: Option<OpenedRead>,
+    /// Why opening the feature tables of a whole-file upload failed while rasters or attribute
+    /// tables are still there to add.
+    feature_error: Option<String>,
     rasters: Vec<GpkgRaster<rustgis_data::Result<rustgis_data::raster::Raster>>>,
+    /// The attribute tables of a whole-file import, read, by name.
+    tables: Vec<(String, rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -6810,46 +6833,97 @@ pub(super) fn read_gpkg_bytes(label: &str, bytes: &[u8], p: &Value, ahead: bool)
     let upload = GpkgUpload::new(bytes).map_err(err)?;
     let selected = ps(p, "layer").map(str::trim).filter(|t| !t.is_empty());
     let features = upload.feature_tables().map_err(err)?;
-    let mut read =
-        GpkgBytesRead { selected_raster: None, contents: Vec::new(), total: None, skipped: Vec::new(), feature: None, rasters: Vec::new() };
+    let attributes = upload.attribute_tables().map_err(err)?;
+    let mut read = GpkgBytesRead {
+        selected_raster: None,
+        contents: Vec::new(),
+        total: None,
+        skipped: Vec::new(),
+        styles_left: false,
+        feature: None,
+        feature_error: None,
+        rasters: Vec::new(),
+        tables: Vec::new(),
+    };
+    let mut picked_table = false;
     if let Some(wanted) = selected {
-        if !features.iter().any(|t| t.eq_ignore_ascii_case(wanted)) {
+        picked_table = attributes.iter().any(|t| t.eq_ignore_ascii_case(wanted));
+        if !picked_table && !features.iter().any(|t| t.eq_ignore_ascii_case(wanted)) {
             let rasters = upload.raster_tables().map_err(err)?;
             if let Some(rt) = rasters.iter().find(|t| t.table_name.eq_ignore_ascii_case(wanted)) {
                 let raster = upload.read_raster(&rt.table_name).map_err(err)?;
                 read.selected_raster = Some((rt.table_name.clone(), rt.data_type, raster));
                 return Ok(read);
             }
-            let mut names: Vec<&str> = features.iter().map(String::as_str).chain(rasters.iter().map(|r| r.table_name.as_str())).collect();
+            let mut names: Vec<&str> =
+                features.iter().chain(&attributes).map(String::as_str).chain(rasters.iter().map(|r| r.table_name.as_str())).collect();
             names.sort();
-            return Err(format!("{label}: no feature or raster table '{wanted}' (tables: {})", names.join(", ")));
+            return Err(format!("{label}: no feature, raster or attribute table '{wanted}' (tables: {})", names.join(", ")));
         }
     } else {
         read.contents = upload.unsupported_table_counts().map_err(err)?;
         let rasters = upload.raster_tables().map_err(err)?;
-        // Desktop byte imports add the first feature table and as many rasters as there is room for.
+        let (styles, attributes): (Vec<_>, Vec<_>) = attributes.into_iter().partition(|t| rustgis_data::source::is_gpkg_style_table(t));
+        read.styles_left = !styles.is_empty();
+        // Desktop byte imports add the first feature table, then as many rasters and then
+        // attribute tables as there is room for.
         let room = MAX_TABLES.saturating_sub(usize::from(!features.is_empty()));
-        if rasters.len() > room {
-            read.total = Some(features.len() + rasters.len());
+        let table_room = room.saturating_sub(rasters.len());
+        if rasters.len() + attributes.len() > room {
+            read.total = Some(features.len() + rasters.len() + attributes.len());
             read.skipped.extend(rasters.iter().skip(room).map(|r| r.table_name.clone()));
+            read.skipped.extend(attributes.iter().skip(table_room).cloned());
         }
         for rt in rasters.into_iter().take(room) {
             rustgis_data::progress::check().map_err(err)?;
             let result = upload.read_raster(&rt.table_name);
             read.rasters.push((rt.table_name, rt.data_type, result));
         }
-    }
-    if !features.is_empty() {
-        let mut src = upload.open(selected).map_err(|e| match gpkg_contents_note(&read.contents) {
-            Some(note) => format!("{}; {note}", err(e)),
-            None => err(e),
-        })?;
-        let whole = if ahead { copied_read(&mut src, None, p, None) } else { None };
-        // Here, so that saying its codes as it lands reads no column on the window thread.
-        if let Some(Ok(rows)) = &whole {
-            super::missing_codes::look_through([rows]);
+        // Bound all attribute tables materialized up front against one shared read budget.
+        let reserved = rustgis_data::source::read_budget::reserve();
+        let mut left = reserved.bytes();
+        for name in attributes.into_iter().take(table_room) {
+            rustgis_data::progress::check().map_err(err)?;
+            let refusal = format!("{label}: '{name}' exceeds the remaining memory budget ({left} bytes)");
+            let result = upload.read_table_up_to(&name, left, &refusal);
+            if let Ok((ds, _)) = &result {
+                left = left.saturating_sub(ds.features.held_bytes() as u64);
+            }
+            // Here too, for the codes said as the table lands.
+            super::missing_codes::look_through(result.as_ref().ok());
+            read.tables.push((name, result));
         }
-        read.feature = Some((Box::new(src), whole));
+    }
+    if !features.is_empty() || picked_table {
+        match upload.open(selected) {
+            Ok(mut src) => {
+                let whole = if ahead { copied_read(&mut src, None, p, None) } else { None };
+                // Here, so that saying its codes as it lands reads no column on the window thread.
+                if let Some(Ok(rows)) = &whole {
+                    super::missing_codes::look_through([rows]);
+                }
+                read.feature = Some((Box::new(src), whole));
+            }
+            // In a whole-file upload, a feature view that can't open doesn't throw away readable
+            // attribute or raster tables: record the failure so those still land with a notice.
+            Err(e)
+                if selected.is_none()
+                    && !matches!(e, rustgis_data::DataError::Cancelled)
+                    && (!read.tables.is_empty() || !read.rasters.is_empty()) =>
+            {
+                read.feature_error = Some(if features.len() == 1 {
+                    format!("1 feature table(s) not added: '{}' ({e})", features.first().map_or("", String::as_str))
+                } else {
+                    format!("{} feature table(s) not added: {e}", features.len())
+                });
+            }
+            Err(e) => {
+                return Err(match gpkg_contents_note(&read.contents) {
+                    Some(note) => format!("{}; {note}", err(e)),
+                    None => err(e),
+                });
+            }
+        }
     }
     Ok(read)
 }
@@ -6859,9 +6933,7 @@ fn gpkg_contents_note(contents: &[(String, u64)]) -> Option<String> {
     let omitted: Vec<String> = contents
         .iter()
         .map(|(kind, count)| {
-            if kind == "attributes" {
-                format!("{count} attribute-only table(s) not added: GeoPackage attribute tables are not supported")
-            } else if kind == "features" {
+            if kind == "features" {
                 format!("{count} feature table(s) not added: no geometry column is registered")
             } else if kind == "tiles" || kind == "2d-gridded-coverage" {
                 format!("{count} {kind} table(s) not added: {}", rustgis_data::raster::GPKG_RASTER_DESKTOP_ONLY)
@@ -6871,6 +6943,12 @@ fn gpkg_contents_note(contents: &[(String, u64)]) -> Option<String> {
         })
         .collect();
     (!omitted.is_empty()).then(|| omitted.join("; "))
+}
+
+/// Adds to what a whole-file add omitted that QGIS's table of layer styles is among it.
+fn say_styles_left_out(note: &mut Option<String>) {
+    let styles = rustgis_data::source::GPKG_STYLES_LEFT_OUT;
+    *note = Some(note.take().map_or_else(|| styles.to_string(), |said| format!("{said}; {styles}")));
 }
 
 /// Says a `"crs"` given with a GeoPackage's raster tables was ignored: their coordinate system is
@@ -7029,7 +7107,8 @@ fn add_source_prepared(
         // The feature tables first: a feature table named is opened as before, without the raster
         // catalog being looked at.
         let feature_tables = source::layers(Path::new(path)).map_err(err)?;
-        if !feature_tables.iter().any(|t| t.eq_ignore_ascii_case(wanted)) {
+        let attribute_tables = source::gpkg::attribute_tables(Path::new(path)).map_err(err)?;
+        if !feature_tables.iter().chain(&attribute_tables).any(|t| t.eq_ignore_ascii_case(wanted)) {
             let raster_tables = rustgis_data::raster::gpkg::list_tables(Path::new(path)).map_err(err)?;
             if let Some(rt) = raster_tables.iter().find(|t| t.table_name.eq_ignore_ascii_case(wanted)) {
                 let r = gpkg_raster_read(&mut gpkg_ahead, path, &rt.table_name).map_err(err)?;
@@ -7042,10 +7121,14 @@ fn add_source_prepared(
                 gpkg_scaled_ignored(s, p, true, rt.data_type == RasterDataType::GriddedCoverage);
                 return Ok(added);
             }
-            let mut all_names: Vec<&str> =
-                feature_tables.iter().map(String::as_str).chain(raster_tables.iter().map(|r| r.table_name.as_str())).collect();
+            let mut all_names: Vec<&str> = feature_tables
+                .iter()
+                .chain(&attribute_tables)
+                .map(String::as_str)
+                .chain(raster_tables.iter().map(|r| r.table_name.as_str()))
+                .collect();
             all_names.sort();
-            return Err(format!("{label}: no feature or raster table '{wanted}' (tables: {})", all_names.join(", ")));
+            return Err(format!("{label}: no feature, raster or attribute table '{wanted}' (tables: {})", all_names.join(", ")));
         }
     }
     // In the browser, refuse a "layer" naming a GeoPackage raster table with a clear message.
@@ -7074,17 +7157,29 @@ fn add_source_prepared(
         }
         _ => Vec::new(),
     };
-    let attribute_note = gpkg_contents_note(&contents);
+    let mut attribute_note = gpkg_contents_note(&contents);
     #[cfg(not(target_arch = "wasm32"))]
     let mut gpkg_raster_paths: Vec<(String, RasterDataType)> = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     let mut gpkg_raster_uploads = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     let mut gpkg_bytes_has_features = true;
+    // The attribute tables of a desktop upload, read with it; those of other origins are opened
+    // below, their names kept to say which of the two kinds failed.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut uploaded_tables: Vec<(String, rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>)> = Vec::new();
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut uploaded_feature_error: Option<String> = None;
+    let mut attribute_names: Vec<String> = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(read) = gpkg_bytes {
+        uploaded_tables = read.tables;
+        uploaded_feature_error = read.feature_error;
         total = read.total;
         skipped = read.skipped;
+        if read.styles_left {
+            say_styles_left_out(&mut attribute_note);
+        }
         gpkg_raster_uploads = read.rasters;
         gpkg_bytes_has_features = read.feature.is_some();
         if let Some((source, rows)) = read.feature {
@@ -7099,8 +7194,12 @@ fn add_source_prepared(
             let whole = gpkg_whole_tables(Path::new(path)).map_err(err)?;
             total = whole.total;
             skipped = whole.skipped;
+            if !whole.hidden.is_empty() {
+                say_styles_left_out(&mut attribute_note);
+            }
             gpkg_raster_paths.extend(whole.rasters);
-            whole.features.into_iter().map(Some).collect()
+            attribute_names.clone_from(&whole.tables);
+            whole.features.into_iter().chain(whole.tables).map(Some).collect()
         }
         #[cfg(not(target_arch = "wasm32"))]
         (None, Origin::Bytes(name, _)) if rustgis_data::raster::is_gpkg_name(name) && !gpkg_bytes_has_features => Vec::new(),
@@ -7110,6 +7209,13 @@ fn add_source_prepared(
         #[cfg(target_arch = "wasm32")]
         (None, Origin::Bytes(name, bytes)) if rustgis_data::raster::is_gpkg_name(name) => {
             let mut all = source::gpkg_mem::layers(source::Shared(bytes.clone())).map_err(err)?;
+            attribute_names = source::gpkg_mem::attribute_tables(source::Shared(bytes.clone())).map_err(err)?;
+            let listed = attribute_names.len();
+            attribute_names.retain(|t| !source::is_gpkg_style_table(t));
+            if attribute_names.len() < listed {
+                say_styles_left_out(&mut attribute_note);
+            }
+            all.extend(attribute_names.iter().cloned());
             if all.len() > MAX_TABLES {
                 total = Some(all.len());
                 skipped = all.split_off(MAX_TABLES);
@@ -7122,11 +7228,11 @@ fn add_source_prepared(
     let has_rasters = !gpkg_raster_paths.is_empty() || !gpkg_raster_uploads.is_empty();
     #[cfg(target_arch = "wasm32")]
     let has_rasters = false;
-    if tables.is_empty() && !has_rasters {
+    if tables.is_empty() && !has_rasters && uploaded_tables.is_empty() {
         #[cfg(not(target_arch = "wasm32"))]
-        let noun = if is_gpkg { "no feature or raster tables" } else { "no feature tables" };
+        let noun = if is_gpkg { "no feature, raster or attribute tables" } else { "no feature tables" };
         #[cfg(target_arch = "wasm32")]
-        let noun = "no feature tables";
+        let noun = if is_gpkg { "no feature or attribute tables" } else { "no feature tables" };
         return Err(match &attribute_note {
             Some(note) => format!("{label}: {noun}; {note}"),
             None => format!("{label}: {noun}"),
@@ -7145,6 +7251,9 @@ fn add_source_prepared(
     let columns = chosen_columns(p)?;
     // The tables of a whole GeoPackage that couldn't be opened, which the others are added without.
     let mut table_failures: Vec<String> = Vec::new();
+    // Its attribute tables, added as standalone tables, and those of them that couldn't be.
+    let mut table_ids: Vec<Value> = Vec::new();
+    let mut unread_tables: Vec<String> = Vec::new();
     let skips_unopened = is_gpkg && selected.is_none();
     for table in tables {
         let mut table_whole = whole.take();
@@ -7182,7 +7291,9 @@ fn add_source_prepared(
         let mut src = match src {
             Ok(src) => src,
             Err(e) if skips_unopened && !matches!(e, rustgis_data::DataError::Cancelled) => {
-                table_failures.push(format!("'{}' ({e})", table.as_deref().unwrap_or_default()));
+                let name = table.unwrap_or_default();
+                let failed = if attribute_names.contains(&name) { &mut unread_tables } else { &mut table_failures };
+                failed.push(format!("'{name}' ({e})"));
                 continue;
             }
             Err(e) => {
@@ -7215,6 +7326,25 @@ fn add_source_prepared(
                 s.notify(format!("{label}: \"crs\" ignored: a Parquet table has no geometry to read in it"), false);
             }
             return add_read(s, p, (ds, report), zoom);
+        }
+        // A GeoPackage attribute table or view has no geometry: a standalone table, read whole.
+        if info.format == source::GPKG_TABLE_FORMAT {
+            let read = table_whole.take().unwrap_or_else(|| source::materialize(src.as_ref()));
+            match read {
+                Ok((ds, mut report)) => {
+                    source::say_skipped(src.as_ref(), &mut report);
+                    // A name given goes to a table only when it is all that is added.
+                    let params = if ids.is_empty() && table_ids.is_empty() && !has_rasters { p } else { &Value::Null };
+                    let rows = add_gpkg_table(s, params, &label, (ds, report), &mut table_ids)?;
+                    features = features.saturating_add(rows);
+                    tables_added += 1;
+                }
+                Err(e) if skips_unopened && !matches!(e, rustgis_data::DataError::Cancelled) => {
+                    unread_tables.push(format!("'{}' ({e})", info.name));
+                }
+                Err(e) => return Err(err(e)),
+            }
+            continue;
         }
         // A GeoParquet's coordinates are read in the system given, which must be one.
         if let Err(crs) = &parquet_crs_given {
@@ -7302,16 +7432,21 @@ fn add_source_prepared(
                 false,
             );
         } else {
-            let (ds, mut report) = table_whole
-                .take()
-                .unwrap_or_else(|| {
-                    let path = match &origin {
-                        Origin::Path(path) => Some(*path),
-                        _ => None,
-                    };
-                    materialize_copy(src.as_ref(), p, path)
-                })
-                .map_err(err)?;
+            let read = table_whole.take().unwrap_or_else(|| {
+                let path = match &origin {
+                    Origin::Path(path) => Some(*path),
+                    _ => None,
+                };
+                materialize_copy(src.as_ref(), p, path)
+            });
+            let (ds, mut report) = match read {
+                Ok(read) => read,
+                Err(e) if skips_unopened && !matches!(e, rustgis_data::DataError::Cancelled) => {
+                    table_failures.push(format!("'{}' ({e})", info.name));
+                    continue;
+                }
+                Err(e) => return Err(err(e)),
+            };
             // The rows skipped while it was read, said as its other messages are: read here, or
             // ahead of the command (the desktop app's way), from the source opened with it.
             source::say_skipped(src.as_ref(), &mut report);
@@ -7370,22 +7505,45 @@ fn add_source_prepared(
         }
         tables_added += 1;
     }
-    if !table_failures.is_empty() {
-        // One notice for them all, naming the first few.
-        const NAMED: usize = 5;
-        let count = table_failures.len();
-        let more = if count > NAMED { format!("; and {} more", count - NAMED) } else { String::new() };
-        let reason = format!(
-            "{count} feature table(s) not added: {}{more}",
-            table_failures.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join("; ")
-        );
-        if ids.is_empty() && !has_rasters {
-            return Err(match &attribute_note {
-                Some(note) => format!("{label}: {reason}; {note}"),
-                None => format!("{label}: {reason}"),
-            });
+    for (name, read) in uploaded_tables {
+        match read {
+            Ok(read) => {
+                let params = if ids.is_empty() && table_ids.is_empty() && !has_rasters { p } else { &Value::Null };
+                let rows = add_gpkg_table(s, params, &label, read, &mut table_ids)?;
+                features = features.saturating_add(rows);
+                tables_added += 1;
+            }
+            // Cancel stops the whole add, as it does between feature tables.
+            Err(e @ rustgis_data::DataError::Cancelled) => return Err(err(e)),
+            Err(e) => unread_tables.push(format!("'{name}' ({e})")),
         }
+    }
+    // One notice for each kind, naming the first few.
+    let mut reasons: Vec<String> = uploaded_feature_error.into_iter().collect();
+    reasons.extend([("feature", &table_failures), ("attribute", &unread_tables)].into_iter().filter(|(_, failed)| !failed.is_empty()).map(
+        |(kind, failed)| {
+            const NAMED: usize = 5;
+            let count = failed.len();
+            let more = if count > NAMED { format!("; and {} more", count - NAMED) } else { String::new() };
+            let named = failed.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join("; ");
+            format!("{count} {kind} table(s) not added: {named}{more}")
+        },
+    ));
+    if ids.is_empty() && table_ids.is_empty() && !has_rasters && !reasons.is_empty() {
+        let reason = reasons.join("; ");
+        return Err(match &attribute_note {
+            Some(note) => format!("{label}: {reason}; {note}"),
+            None => format!("{label}: {reason}"),
+        });
+    }
+    for reason in reasons {
         s.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedFeature, format!("{label}: {reason}")));
+    }
+    if b(p, "stream") == Some(true) && !table_ids.is_empty() {
+        s.notify(
+            format!("{label}: \"stream\" ignored for its attribute tables: a standalone table is always copied into the project"),
+            false,
+        );
     }
     #[cfg(not(target_arch = "wasm32"))]
     let added_coverage = if has_rasters {
@@ -7447,7 +7605,7 @@ fn add_source_prepared(
                 "{count} raster table(s) not added: {}{more}",
                 raster_failures.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join("; ")
             );
-            if ids.is_empty() {
+            if ids.is_empty() && table_ids.is_empty() {
                 return Err(match &attribute_note {
                     Some(note) => format!("{label}: {reason}; {note}"),
                     None => format!("{label}: {reason}"),
@@ -7490,6 +7648,10 @@ fn add_source_prepared(
     if !elsewhere.is_empty() {
         out["onOtherMaps"] = Value::Array(elsewhere);
     }
+    // The standalone tables' ids, as a geodatabase's are given; past the cap, "tables" is the total.
+    if !table_ids.is_empty() {
+        out["tables"] = Value::Array(table_ids);
+    }
     // Said once the tables are in: a failure above is the error instead.
     if let Some(total) = total {
         // Fewer than the cap when some of the first tables couldn't be read (said above).
@@ -7505,6 +7667,22 @@ fn add_source_prepared(
         out["skipped"] = json!(skipped.iter().take(MAX_SKIPPED_NAMED).collect::<Vec<_>>());
     }
     Ok(out)
+}
+
+/// Adds a GeoPackage attribute table as read, keeping the file it came from, so a tool's output
+/// can't write over it. Its id goes to `ids`; gives its number of rows.
+fn add_gpkg_table(
+    s: &mut Session,
+    p: &Value,
+    label: &str,
+    (mut ds, report): (rustgis_data::Dataset, rustgis_data::ReadReport),
+    ids: &mut Vec<Value>,
+) -> Result<u64, String> {
+    ds.source = Some(label.to_string());
+    let rows = ds.features.len() as u64;
+    let added = add_read(s, p, (ds, report), None)?;
+    ids.push(added["id"].clone());
+    Ok(rows)
 }
 
 pub(super) fn lidar_crs_text(p: &Value) -> Option<&str> {

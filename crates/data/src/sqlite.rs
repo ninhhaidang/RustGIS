@@ -90,6 +90,9 @@ pub struct Table {
     pub columns: Vec<Column>,
     /// The `INTEGER PRIMARY KEY` column, which is the rowid (stored as NULL in the rows).
     pub rowid_column: Option<usize>,
+    /// A single-column primary key declared with an integer type (`INT`, `INTEGER`, …), on a
+    /// rowid or `WITHOUT ROWID` table alike.
+    pub int_pk: Option<usize>,
     /// For a `WITHOUT ROWID` table (stored as an index b-tree, primary key first), the column of
     /// each value in a stored row.
     pub stored_order: Option<Vec<usize>>,
@@ -489,6 +492,7 @@ impl<B: AsRef<[u8]>> Db<B> {
                             root,
                             columns: p.columns,
                             rowid_column: p.rowid_column,
+                            int_pk: p.int_pk,
                             stored_order: p.stored_order,
                         }),
                         Err(_) => err = Some(bad("a table's root page")),
@@ -685,6 +689,7 @@ pub fn parse_create_table(sql: &str) -> Result<(Vec<Column>, Option<usize>), Str
 struct Parsed {
     columns: Vec<Column>,
     rowid_column: Option<usize>,
+    int_pk: Option<usize>,
     stored_order: Option<Vec<usize>>,
 }
 
@@ -753,24 +758,31 @@ fn parse_table(sql: &str) -> Result<Parsed, String> {
         let words: Vec<String> = toks.iter().filter(|t| !t.quoted).map(|t| up(&t.text)).collect();
         let has = |w: &str| words.iter().any(|x| x == w);
         // A generated column: `GENERATED ALWAYS AS (…)` or `AS (…)` after the name, outside any
-        // parentheses (a CHECK's `CAST(x AS INT)` isn't one); stored only when declared STORED.
+        // parentheses (a CHECK's `CAST(x AS INT)` isn't one); stored only when `STORED` follows
+        // that expression's parentheses: anywhere else the word is a name.
         let mut depth = 0usize;
         let mut generated_kw = false;
+        let mut in_expression = false;
+        let mut stored = false;
         for (k, t) in toks.iter().enumerate().skip(1) {
             match (t.quoted, t.text.as_str()) {
                 (false, "(") => depth += 1,
-                (false, ")") => depth = depth.saturating_sub(1),
+                (false, ")") => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && std::mem::take(&mut in_expression) {
+                        stored = toks.get(k + 1).is_some_and(|n| !n.quoted && n.text.eq_ignore_ascii_case("STORED"));
+                    }
+                }
                 (false, w) if depth == 0 => {
                     let w = up(w);
-                    let next_open = toks.get(k + 1).is_some_and(|n| !n.quoted && n.text == "(");
-                    if w == "GENERATED" || (w == "AS" && next_open) {
-                        generated_kw = true;
-                    }
+                    let expression = w == "AS" && toks.get(k + 1).is_some_and(|n| !n.quoted && n.text == "(");
+                    in_expression |= expression;
+                    generated_kw |= expression || w == "GENERATED";
                 }
                 _ => {}
             }
         }
-        let generated = generated_kw && !has("STORED");
+        let generated = generated_kw && !stored;
         if has("PRIMARY") {
             column_pk = Some(columns.len());
         }
@@ -782,6 +794,14 @@ fn parse_table(sql: &str) -> Result<Parsed, String> {
     if columns.is_empty() {
         return Err("no columns".into());
     }
+    let single_pk = match &table_pk {
+        Some(names) => match names.as_slice() {
+            [name] => columns.iter().position(|c| c.name.eq_ignore_ascii_case(name)),
+            _ => None,
+        },
+        None => column_pk,
+    };
+    let int_pk = single_pk.filter(|&i| columns.get(i).is_some_and(|c| c.decl.to_ascii_uppercase().contains("INT")));
     if without_rowid {
         // Stored primary key first (in its order), then the other columns as declared; virtual
         // generated columns aren't stored.
@@ -792,14 +812,14 @@ fn parse_table(sql: &str) -> Result<Parsed, String> {
         .ok_or("a WITHOUT ROWID table without a readable primary key")?;
         let mut order = pk.clone();
         order.extend((0..columns.len()).filter(|i| !pk.contains(i) && columns.get(*i).is_some_and(|c| !c.generated)));
-        return Ok(Parsed { columns, rowid_column: None, stored_order: Some(order) });
+        return Ok(Parsed { columns, rowid_column: None, int_pk, stored_order: Some(order) });
     }
     if rowid_column.is_none()
         && let Some([pk]) = table_pk.as_deref()
     {
         rowid_column = columns.iter().position(|c| c.name.eq_ignore_ascii_case(pk) && c.decl.eq_ignore_ascii_case("INTEGER"));
     }
-    Ok(Parsed { columns, rowid_column, stored_order: None })
+    Ok(Parsed { columns, rowid_column, int_pk, stored_order: None })
 }
 
 /// The byte offsets of the parentheses around a statement's column list: the first `(` outside
@@ -1130,6 +1150,38 @@ mod tests {
         let p = parse_table("CREATE TABLE shallow (data BLOB, z INTEGER, x INTEGER, y INTEGER, PRIMARY KEY (z ASC, x, y)) WITHOUT ROWID")
             .unwrap();
         assert_eq!(p.stored_order.as_deref(), Some(&[1, 2, 3, 0][..]));
+    }
+
+    /// `STORED` says how a generated column is kept only right after its `AS (…)`; anywhere else
+    /// it is a name or text, as a column called `stored` is.
+    #[test]
+    fn only_the_word_after_a_generated_expression_says_it_is_stored() {
+        let generated = |column: &str| {
+            let (cols, _) = parse_create_table(&format!("CREATE TABLE t (stored INT, {column})")).unwrap();
+            cols[1].generated
+        };
+        for column in [
+            "v INT AS (stored * 2) VIRTUAL",
+            "v INT AS (stored * 2)",
+            "v INT GENERATED ALWAYS AS (coalesce(stored, (0))) NOT NULL",
+            "v INT AS (stored) VIRTUAL CHECK (stored > 0)",
+            "v INT AS (stored) CONSTRAINT stored CHECK (v > 0)",
+            "v INT AS (stored) REFERENCES stored (id)",
+            "v TEXT AS (stored || ') STORED') VIRTUAL",
+        ] {
+            assert!(generated(column), "{column}");
+        }
+        for column in [
+            "v INT AS (stored * 2) STORED",
+            "v INT GENERATED ALWAYS AS (max(stored, (1))) stored NOT NULL",
+            "v INT AS (stored) /* kept */ STORED",
+            "v INT NOT NULL AS (stored) STORED CHECK (v > 0)",
+            "v TEXT DEFAULT 'AS (1)'",
+            "v TEXT DEFAULT 'stored'",
+            "v INT CHECK (stored > 0)",
+        ] {
+            assert!(!generated(column), "{column}");
+        }
     }
 
     #[test]

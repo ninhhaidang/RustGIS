@@ -106,9 +106,15 @@ fn layers_of(dataset: &Path, p: &Value) -> Result<Listed, String> {
     if rustgis_data::raster::is_gpkg_name(&dataset.to_string_lossy())
         && let Ok(whole) = super::layer::gpkg_whole_tables(dataset)
     {
-        let brought: std::collections::HashSet<String> =
-            whole.features.iter().chain(whole.rasters.iter().map(|(name, _)| name)).map(|n| n.to_ascii_lowercase()).collect();
-        let names = whole.features.into_iter().chain(whole.rasters.into_iter().map(|(name, _)| name)).chain(whole.skipped).collect();
+        let brought: std::collections::HashSet<String> = whole
+            .features
+            .iter()
+            .chain(whole.rasters.iter().map(|(name, _)| name))
+            .chain(&whole.tables)
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        let rasters = whole.rasters.into_iter().map(|(name, _)| name);
+        let names = whole.features.into_iter().chain(rasters).chain(whole.tables).chain(whole.skipped).chain(whole.hidden).collect();
         return Ok(Listed { names: Some(names), whole: brought });
     }
     // A geodatabase's tables, and a network dataset's internal ones, which aren't listed but
@@ -1621,6 +1627,32 @@ mod tests {
         add(&mut s, &json!({"path": paths[1]})).unwrap();
         assert_eq!(s.map().layers.len(), 4);
         PLANNED.with(|planned| planned.set(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A GeoPackage's `layer_styles` is excluded from a whole-file add (`whole`) but stays in
+    /// `names` so explicit package selection (`p30/data.gpkg/layer_styles`) resolves it (#6072).
+    #[test]
+    fn package_geopackage_resolves_layer_styles_by_name() {
+        let dir = std::env::temp_dir().join(format!("rustgis-package-layer-styles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.gpkg");
+        let towns = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+        let dataset = rustgis_data::io::read_bytes("towns.geojson", towns).unwrap().0;
+        rustgis_data::source::gpkg::write(&dataset, &file).unwrap();
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE layer_styles (id INTEGER PRIMARY KEY, f_table_name TEXT);
+                 INSERT INTO layer_styles VALUES (1, 'towns');
+                 INSERT INTO gpkg_contents (table_name, data_type) VALUES ('layer_styles', 'attributes');",
+            )
+            .unwrap();
+        let listed = layers_of(&file, &json!({})).unwrap();
+        let names = listed.names.expect("GeoPackage names");
+        assert!(names.iter().any(|n| n.eq_ignore_ascii_case("layer_styles")), "{names:?}");
+        assert!(!listed.whole.contains("layer_styles"), "{:?}", listed.whole);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

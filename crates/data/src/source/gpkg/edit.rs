@@ -114,6 +114,11 @@ pub struct EditTable {
 impl EditTable {
     pub fn open(path: &Path, table: &str) -> Result<Self> {
         let src = GpkgSource::open(path, Some(table))?;
+        // Only a feature table is edited as a layer.
+        if src.info.format == crate::source::GPKG_TABLE_FORMAT {
+            let features = super::layers(path)?.join(", ");
+            return Err(DataError::Format(format!("no feature table '{table}' (tables: {features})")));
+        }
         let (columns, geometry_type, srs_id, z, m) = {
             let guard = src.conn.lock().map_err(|_| DataError::Format("GeoPackage connection poisoned".into()))?;
             let conn = guard.as_ref().ok_or_else(|| DataError::Format("GeoPackage connection closed".into()))?;
@@ -158,7 +163,7 @@ impl EditTable {
     }
 
     pub fn geometry_column(&self) -> &str {
-        &self.src.geom
+        self.src.geom.as_deref().unwrap_or_default()
     }
 
     pub fn srs_id(&self) -> i64 {

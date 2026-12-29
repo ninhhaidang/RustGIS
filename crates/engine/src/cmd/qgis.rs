@@ -343,6 +343,9 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     // Bottom first, so each is added on top of the ones below it; the main annotation layer
     // over them all, as QGIS draws it.
     let mut added = Vec::new();
+    // Layers without geometry that came in as standalone tables (counted in the summary notice,
+    // kept out of `layers`).
+    let mut tables_imported = 0usize;
     // The project layer each of `added` came from (none for the main annotations).
     let mut added_from: Vec<Option<usize>> = Vec::new();
     let crs = project.crs.as_deref();
@@ -378,7 +381,7 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
                 add_annotations(s, layer, crs, canvas.as_ref(), dir.as_deref(), &mut pictures, &mut report)
                     .map(|(name, d)| Some((name, Some(d))))
             } else {
-                add_layer(s, layer, dir.is_some(), view, &mut landed_on, &mut connections, &mut report)
+                add_layer(s, layer, dir.is_some(), view, &mut landed_on, &mut connections, &mut tables_imported, &mut report)
                     .map(|name| name.map(|name| (name, None)))
             }
         });
@@ -439,7 +442,7 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
         s.notify(
             format!(
                 "Imported {} of {} QGIS layers; {} things drawn differently, {left} left out (see Messages)",
-                added.len(),
+                added.len() + tables_imported,
                 project.layers.len() + usize::from(project.main_annotations.is_some()),
                 report.notes.len() - left
             ),
@@ -587,10 +590,11 @@ fn add_layer(
     view: Option<Extent>,
     tile: &mut Option<(String, rustgis_map::tiles::TileKind)>,
     connections: &mut usize,
+    tables_imported: &mut usize,
     report: &mut Report,
 ) -> Result<Option<String>, String> {
     let before = s.active_layer;
-    let added = add_styled_layer(s, layer, has_dir, view, tile, connections, report);
+    let added = add_styled_layer(s, layer, has_dir, view, tile, connections, tables_imported, report);
     // A 2.5D renderer's notes on how the layer is raised stand only for a layer that was raised
     // (not a raster, tiles, a layer left out or one lying flat). Tiles leave the active layer as
     // it was, perhaps a layer raised before: only one this added counts.
@@ -661,6 +665,7 @@ fn add_styled_layer(
     view: Option<Extent>,
     tile: &mut Option<(String, rustgis_map::tiles::TileKind)>,
     connections: &mut usize,
+    tables_imported: &mut usize,
     report: &mut Report,
 ) -> Result<Option<String>, String> {
     let name = layer.name.as_str();
@@ -742,7 +747,10 @@ fn add_styled_layer(
                     return Ok(None);
                 }
             }
-            s.run_part("layer.addData", &q)?;
+            if only_tables(&s.run_part("layer.addData", &q)?, layer, report) {
+                *tables_imported += 1;
+                return Ok(None);
+            }
             if let Some((notes, reader_notifies)) = crs_notes_to_report {
                 report_crs_note_with(report, name, "its coordinate system", &notes, reader_notifies);
             }
@@ -781,7 +789,10 @@ fn add_styled_layer(
             } else if let Some(c) = crs.as_deref() {
                 q["crs"] = json!(c);
             }
-            s.run_part("layer.addData", &q)?;
+            if only_tables(&s.run_part("layer.addData", &q)?, layer, report) {
+                *tables_imported += 1;
+                return Ok(None);
+            }
         }
         Source::Xyz { url, zmin, zmax, vector, style } => {
             // An overlay, as a WMS layer is, so web layers keep the tree's order between them.
@@ -1141,6 +1152,23 @@ fn add_styled_layer(
     layer.style.check_merged(l, name, report);
     bind_time(l, name, layer.style.time.as_deref(), report);
     Ok(Some(added_name))
+}
+
+/// Whether `layer.addData`'s answer is standalone tables and no map layer (data without
+/// geometry), said under the layer's name: its settings then go on no layer.
+fn only_tables(added: &Value, layer: &qgis::ProjectLayer, report: &mut Report) -> bool {
+    let only =
+        added["layer"].is_null() && added.get("onOtherMaps").is_none() && (added.get("table").is_some() || added.get("tables").is_some());
+    if only {
+        report.approximated(&layer.name, "the layer: it has no geometry, so it is a standalone table");
+        if let Some(q) = &layer.definition_query {
+            report.skipped(
+                &layer.name,
+                format!("its filter `{q}`: not applied to the standalone table (set one with layer.definitionQuery and \"table\")"),
+            );
+        }
+    }
+    only
 }
 
 /// That `service.add` added a map layer (now the active one), which the layer's settings go on:
@@ -4088,8 +4116,8 @@ mod tests {
                 annotations: Vec::new(),
             };
             let mut s = Session::new(crate::Project::default());
-            let (mut tile, mut connections, mut report) = (None, 0, Report::default());
-            add_layer(&mut s, &layer, false, None, &mut tile, &mut connections, &mut report).unwrap();
+            let (mut tile, mut connections, mut tables, mut report) = (None, 0, 0, Report::default());
+            add_layer(&mut s, &layer, false, None, &mut tile, &mut connections, &mut tables, &mut report).unwrap();
             let t = s.map().tiles.first().unwrap();
             assert_eq!((t.min_zoom, t.max_zoom), kept, "{vector} {zmin}");
             // A loss with its code, so --strict sees it; nothing said for a range kept as given.
@@ -4127,8 +4155,8 @@ mod tests {
             annotations: Vec::new(),
         };
         let mut s = Session::new(crate::Project::default());
-        let (mut tile, mut connections, mut report) = (None, 0, Report::default());
-        add_layer(&mut s, &layer, false, None, &mut tile, &mut connections, &mut report).unwrap();
+        let (mut tile, mut connections, mut tables, mut report) = (None, 0, 0, Report::default());
+        add_layer(&mut s, &layer, false, None, &mut tile, &mut connections, &mut tables, &mut report).unwrap();
         assert!(tile.is_some());
         assert!(
             report.notes.iter().any(|n| n.text == "its heat map renderer: the layer is drawn as tiles, which take none"

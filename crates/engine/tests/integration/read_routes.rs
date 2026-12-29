@@ -120,12 +120,15 @@ fn read(dir: &std::path::Path, route: Route, file: &str, content: &[u8], beside:
         return Some(Err(e));
     }
     let notices = s.notices_since(mark);
-    // Linking in place says so, and so does a small zip read whole instead; that is the route, not
-    // the file.
+    // Linking in place says so, and so do a small zip read whole instead and standalone tables
+    // always copied into the project; that is the route, not the file.
     let notices: Vec<_> = notices
         .iter()
         .filter(|n| {
-            route != Route::Stream || !(n.text.contains("read in place a view at a time") || n.text.contains("read whole, not linked"))
+            route != Route::Stream
+                || !(n.text.contains("read in place a view at a time")
+                    || n.text.contains("read whole, not linked")
+                    || n.text.contains("always copied into the project"))
         })
         .collect();
     let codes: HashSet<LossCode> = notices.iter().filter_map(|n| n.loss()).collect();

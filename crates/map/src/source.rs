@@ -1618,6 +1618,9 @@ fn unservable(src: &dyn FeatureSource) -> Option<&'static str> {
             "the file is a local engineering drawing, with no place on the globe, which is read whole, not in place: add it again with Add Data",
         );
     }
+    if src.info().format == rustgis_data::source::GPKG_TABLE_FORMAT {
+        return Some("the table has no geometry column, so it is a standalone table: add it again with Add Data");
+    }
     (src.info().format == rustgis_data::source::parquet::TABLE_FORMAT)
         .then_some("the file has no geometry column any more, so it is a table: add it again with Add Data")
 }

@@ -556,8 +556,8 @@ class _Api:
 
         A file of several layers (the tables of a GeoPackage, a GDAL file split by geometry
         type) reports the first as ``"layer"`` and every one as ``"layers"``, so ``"layers"``
-        decides. Any standalone tables that were actually added are in :meth:`info`, not
-        returned. GeoPackage attribute-only tables are not imported when adding a whole file.
+        decides. Any standalone tables that were actually added, a GeoPackage's attribute tables
+        among them, are in :meth:`info`, not returned.
 
         Args:
             result: The command's result.

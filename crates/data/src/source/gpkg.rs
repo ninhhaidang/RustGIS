@@ -41,13 +41,14 @@ enum RowOrder {
     Scan,
 }
 
-/// A feature table in a GeoPackage.
+/// A feature table in a GeoPackage, or an attribute table or view ([`super::GPKG_TABLE_FORMAT`]).
 pub struct GpkgSource {
     info: SourceInfo,
     /// `None` only while the source is dropped.
     conn: Mutex<Option<Connection>>,
     table: String,
-    geom: String,
+    /// `None` for an attribute table.
+    geom: Option<String>,
     pk: Option<String>,
     row_order: RowOrder,
     rtree: Option<String>,
@@ -88,7 +89,36 @@ pub fn layers(path: &Path) -> Result<Vec<String>> {
     feature_tables(&conn)
 }
 
-/// Unsupported contents omitted when the GeoPackage is added as feature layers, by type.
+/// The attribute tables and views of a GeoPackage, which are standalone tables (#6072).
+pub fn attribute_tables(path: &Path) -> Result<Vec<String>> {
+    attribute_table_names(&open_db(path)?)
+}
+
+/// By name, with the entries the database holds nothing for last, so they take no table's room when
+/// a file lists more than are added at once.
+fn attribute_table_names(conn: &Connection) -> Result<Vec<String>> {
+    if !has_table(conn, "gpkg_contents")? {
+        return Ok(Vec::new());
+    }
+    // One registered with a geometry column is a feature table, whatever its type says.
+    let without_geometry = if has_geometry_columns(conn)? {
+        " AND lower(table_name) NOT IN (SELECT lower(table_name) FROM gpkg_geometry_columns WHERE table_name IS NOT NULL)"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT table_name FROM gpkg_contents WHERE typeof(table_name) = 'text' AND lower(data_type) = 'attributes'{without_geometry}
+         ORDER BY lower(table_name) NOT IN (SELECT lower(name) FROM sqlite_master WHERE type IN ('table', 'view')), table_name"
+    );
+    let mut st = conn.prepare(&sql).map_err(not_gpkg)?;
+    // A name that isn't UTF-8 is listed with U+FFFD, as the in-memory reader lists it: no table has
+    // that name, so it is said when it can't be opened, and the file's other tables are still read.
+    let name = |r: &rusqlite::Row<'_>| Ok(String::from_utf8_lossy(r.get_ref(0)?.as_bytes()?).into_owned());
+    let rows = st.query_map([], name).map_err(err)?;
+    rows.collect::<std::result::Result<Vec<String>, _>>().map_err(err)
+}
+
+/// Unsupported contents omitted when the GeoPackage is added whole, by type.
 pub fn unsupported_table_counts(path: &Path) -> Result<Vec<(String, u64)>> {
     unsupported_counts(&open_db(path)?)
 }
@@ -106,12 +136,12 @@ fn unsupported_counts(conn: &Connection) -> Result<Vec<(String, u64)>> {
         )));
     }
     let where_clause = if has_geometry_columns(conn)? {
-        "WHERE lower(data_type) NOT IN ('tiles','2d-gridded-coverage') AND lower(table_name) NOT IN (SELECT lower(table_name) FROM gpkg_geometry_columns WHERE table_name IS NOT NULL)"
+        "WHERE lower(data_type) NOT IN ('attributes','tiles','2d-gridded-coverage') AND lower(table_name) NOT IN (SELECT lower(table_name) FROM gpkg_geometry_columns WHERE table_name IS NOT NULL)"
     } else {
-        "WHERE lower(data_type) NOT IN ('tiles','2d-gridded-coverage')"
+        "WHERE lower(data_type) NOT IN ('attributes','tiles','2d-gridded-coverage')"
     };
     let query = format!(
-        "SELECT CASE WHEN data_type COLLATE NOCASE IN ('attributes','features') THEN lower(data_type) ELSE 'other' END AS kind, count(*) FROM gpkg_contents {where_clause} GROUP BY 1 ORDER BY 1"
+        "SELECT CASE WHEN data_type COLLATE NOCASE = 'features' THEN 'features' ELSE 'other' END AS kind, count(*) FROM gpkg_contents {where_clause} GROUP BY 1 ORDER BY 1"
     );
     let mut st = conn.prepare(&query).map_err(not_gpkg)?;
     st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
@@ -160,6 +190,22 @@ impl GpkgUpload {
 
     pub fn feature_tables(&self) -> Result<Vec<String>> {
         feature_tables(&self.conn)
+    }
+
+    /// As [`attribute_tables`].
+    pub fn attribute_tables(&self) -> Result<Vec<String>> {
+        attribute_table_names(&self.conn)
+    }
+
+    /// The table or view `name`, read whole from the private copy, or refused with `refusal` when
+    /// its rows exceed `budget` bytes.
+    pub fn read_table_up_to(&self, name: &str, budget: u64, refusal: &str) -> Result<(crate::Dataset, crate::ReadReport)> {
+        crate::provenance::without(|| {
+            let source = GpkgSource::open(self.copy.path(), Some(name))?;
+            let (dataset, mut report) = super::materialize_up_to(&source, budget, refusal)?;
+            super::say_skipped(&source, &mut report);
+            Ok((dataset, report))
+        })
     }
 
     pub fn raster_tables(&self) -> Result<Vec<crate::raster::gpkg::RasterTableInfo>> {
@@ -340,7 +386,7 @@ impl GpkgSource {
         GpkgUpload::new(bytes)?.open(layer)
     }
 
-    /// Opens a feature table (`layer`, else the first) on an open database from its metadata,
+    /// Opens a feature table (`layer`, else the first), or the attribute table `layer` names, on an open database from its metadata,
     /// noting what reading changes: an unknown coordinate system, other tables. `id` identifies the
     /// file for later traversals. On-disk sources capture it before opening; an upload identifies
     /// its private copy.
@@ -348,6 +394,11 @@ impl GpkgSource {
     /// (macOS's temporary folder `/var` is `/private/var`), so it isn't the path to record.
     fn open_conn(mut conn: Connection, path: &Path, layer: Option<&str>, id: Option<(u64, u64)>) -> Result<Self> {
         let tables = feature_tables(&conn)?;
+        if let Some(name) = layer.filter(|l| !tables.iter().any(|t| t.eq_ignore_ascii_case(l)))
+            && let Some(table) = attribute_table_names(&conn)?.into_iter().find(|t| t.eq_ignore_ascii_case(name))
+        {
+            return Self::open_attribute_table(conn, path, table, id);
+        }
         let mut notes = crate::loss::Notes::new();
         let (table, view_key) = match layer {
             Some(l) => {
@@ -402,35 +453,16 @@ impl GpkgSource {
         let row = read_srs_row(&conn, srs_id);
         let reproject = super::gpkg_reproject(srs_id, row, &mut notes)?;
 
-        // Columns: the primary key, the geometry and the attribute fields.
-        let mut pk = None;
-        let mut key_columns = 0usize;
-        let mut fields = Vec::new();
-        // The columns with no field type (BLOB), which reading leaves out.
-        let mut left_out = Vec::new();
-        {
-            let mut st = conn.prepare(&format!("PRAGMA table_info({})", quote(&table))).map_err(err)?;
-            let cols = st
-                .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), r.get::<_, i64>(5)?)))
-                .map_err(err)?;
-            for c in cols.filter_map(std::result::Result::ok) {
-                let (name, decl, is_pk) = c;
-                key_columns += usize::from(is_pk > 0);
-                if name.eq_ignore_ascii_case(&geom) {
-                    continue;
-                }
-                if view_key.as_ref() == Some(&name) || is_pk == 1 && pk.is_none() && decl.to_ascii_uppercase().contains("INT") {
-                    pk = Some(name);
-                    continue;
-                }
-                match field_type(&decl) {
-                    Some(ty) => fields.push(Field::new(name, ty)),
-                    None => left_out.push((name, "binary".to_string())),
-                }
-            }
-        }
-        // A view keyed by its first column is read by a scan: nothing indexes that column.
-        let row_order = if view_key.is_some() { RowOrder::Scan } else { row_order(&conn, &table).map_err(err)? };
+        let Columns { pk, key_columns, fields, left_out, generated } = read_columns(&conn, &table, Some(&geom), view_key.as_deref())?;
+        // A view keyed by its first column is read by a scan: nothing indexes that column; a view
+        // with a `rowid` column reads it by that name.
+        let row_order = if view_key.is_some() {
+            RowOrder::Scan
+        } else if is_view(&conn, &table)? {
+            RowOrder::Key
+        } else {
+            row_order(&conn, &table, pk.is_some()).map_err(err)?
+        };
         // Looked up without regard to case, as SQLite names are; the real name is kept.
         let rtree_name = format!("rtree_{table}_{geom}");
         let rtree: Option<String> = conn
@@ -489,12 +521,13 @@ impl GpkgSource {
             crs_block: reproject.vertical(),
         };
         info.note_columns(&left_out, super::NO_FIELD_FOR);
+        info.note_columns(&generated, super::GENERATED_LEFT_OUT);
         let file = Some((path.to_path_buf(), id));
         let mut src = GpkgSource {
             info,
             conn: Mutex::new(Some(conn)),
             table,
-            geom,
+            geom: Some(geom),
             pk,
             row_order,
             rtree,
@@ -512,12 +545,74 @@ impl GpkgSource {
         Ok(src)
     }
 
+    /// Opens the attribute table or view `table`: its rows have no geometry. Its key, which others
+    /// join to, stays a field, unless it is named `fid`, which only numbers the rows.
+    fn open_attribute_table(mut conn: Connection, path: &Path, table: String, id: Option<(u64, u64)>) -> Result<Self> {
+        if !has_table(&conn, &table)? {
+            return Err(DataError::Format(format!("GeoPackage: table '{table}' is listed in gpkg_contents but isn't in the database")));
+        }
+        let view_key = view_key(&mut conn, &table)?;
+        let view = is_view(&conn, &table)?;
+        let Columns { pk, fields, left_out, generated, .. } = read_columns(&conn, &table, None, view_key.as_deref())?;
+        let row_order = if view_key.is_some() {
+            RowOrder::Scan
+        } else if view {
+            RowOrder::Key
+        } else {
+            row_order(&conn, &table, pk.is_some()).map_err(err)?
+        };
+        let kept = kept_count(&conn, &table);
+        // A view isn't counted: that would compute all its rows once more.
+        let count = kept
+            .or_else(|| {
+                let sql = format!("SELECT COUNT(*) FROM {}", quote(&table));
+                (!view).then(|| conn.query_row(&sql, [], |r| r.get::<_, i64>(0)).ok()).flatten()
+            })
+            .and_then(|n| u64::try_from(n).ok());
+        let mut notes = crate::loss::Notes::new();
+        let reproject = Reproject::from_crs(Crs::LonLat, &mut notes);
+        let mut info = SourceInfo {
+            name: table.clone(),
+            format: super::GPKG_TABLE_FORMAT,
+            geometry_type: GeometryType::None,
+            fields,
+            extent: Extent::EMPTY,
+            count,
+            crs: reproject.info_crs(),
+            indexed: false,
+            notes,
+            zm_dropped: false,
+            crs_block: None,
+        };
+        info.note_columns(
+            &left_out,
+            ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
+        );
+        info.note_columns(&generated, super::GENERATED_LEFT_OUT);
+        Ok(GpkgSource {
+            info,
+            conn: Mutex::new(Some(conn)),
+            table,
+            geom: None,
+            pk,
+            row_order,
+            rtree: None,
+            complete_bounds: None,
+            reproject,
+            temp: None,
+            file: Some((path.to_path_buf(), id)),
+            count_kept: kept.is_some(),
+            guard: crate::open_guard::Kept::now(),
+            coverage: Mutex::new(None),
+        })
+    }
+
     /// The geometry type of a table declared as plain `GEOMETRY`, from its first few rows (a
     /// query that stops there, rather than a read of the table).
     fn peek_kind(&self) -> GeometryType {
         let Ok(guard) = self.conn.lock() else { return GeometryType::None };
         let Some(conn) = guard.as_ref() else { return GeometryType::None };
-        let sql = format!("SELECT {g} FROM {t} WHERE {g} IS NOT NULL LIMIT 16", g = quote(&self.geom), t = quote(&self.table));
+        let sql = format!("SELECT {g} FROM {t} WHERE {g} IS NOT NULL LIMIT 16", g = self.geometry_sql(), t = quote(&self.table));
         let Ok(mut st) = conn.prepare(&sql) else { return GeometryType::None };
         let Ok(mut rows) = st.query([]) else { return GeometryType::None };
         while let Ok(Some(r)) = rows.next() {
@@ -821,8 +916,12 @@ impl GpkgSource {
             .as_deref()
             .filter(|_| !matches!(self.row_order, RowOrder::Key))
             .into_iter()
-            .chain([self.geom.as_str()])
+            .chain(self.geom.as_deref())
             .chain(fields.iter().map(|f| f.name.as_str()));
+        // An attribute table of its `fid` alone has no cell to measure.
+        if cols.clone().next().is_none() {
+            return "1".into();
+        }
         let mut sql = format!(
             "CASE WHEN rustgis_file_fits() THEN 1 WHEN rustgis_row_has_room({} + {copies} * (",
             32usize.saturating_mul(width.saturating_add(2))
@@ -858,9 +957,33 @@ impl GpkgSource {
         self.select_list_of(&self.info.fields)
     }
 
+    /// The geometry column as a statement names it; `NULL` for an attribute table, which has none.
+    fn geometry_sql(&self) -> String {
+        self.geom.as_deref().map_or_else(|| "NULL".into(), quote)
+    }
+
+    /// The table as a `FROM` names it. Rows numbered as they are read come in the order of the
+    /// table itself (its primary key), as the in-memory reader numbers them, never in that of an
+    /// index covering the columns.
+    fn table_ref(&self) -> String {
+        let numbered = self.pk.is_none() && matches!(self.row_order, RowOrder::Scan);
+        let hint = if numbered { " NOT INDEXED" } else { "" };
+        format!("{}{hint}", quote(&self.table))
+    }
+
     /// The key, the geometry and `fields`.
     fn select_list_of(&self, fields: &[Field]) -> String {
-        let mut cols = vec![self.pk.as_deref().map(quote).unwrap_or_else(|| "rowid".into()), quote(&self.geom)];
+        let id = match (&self.pk, self.row_order) {
+            (Some(pk), _) => quote(pk),
+            // A table without one key column: an unshadowed rowid, or, without rowids (or when
+            // columns take all three rowid names), its rows numbered as they are read, as the
+            // in-memory reader numbers them.
+            (None, RowOrder::Rowid(rowid)) => rowid.into(),
+            (None, RowOrder::Scan) => "row_number() OVER ()".into(),
+            // A view read by its column named `rowid`.
+            (None, RowOrder::Key) => "rowid".into(),
+        };
+        let mut cols = vec![id, self.geometry_sql()];
         cols.extend(fields.iter().map(|f| quote(&f.name)));
         cols.join(", ")
     }
@@ -1104,7 +1227,7 @@ impl FeatureSource for GpkgSource {
             }
             _ => {
                 // A scan: the envelope in each geometry's header tests the extent before decoding.
-                let sql = format!("SELECT {} FROM {}{}", self.select_list(), quote(&self.table), self.order_by());
+                let sql = format!("SELECT {} FROM {}{}", self.select_list(), self.table_ref(), self.order_by());
                 let mut st = conn.prepare(&sql).map_err(err)?;
                 let mut rows = st.query([]).map_err(err)?;
                 // A whole read knows its count, unless the file's own; an extent, bounded natively
@@ -1312,11 +1435,16 @@ impl GpkgSource {
     ) -> Result<(Batch, usize)> {
         let keep_geometry = only.is_none();
         let fields = only.unwrap_or(&self.info.fields);
-        let owned;
+        let mut owned;
         let conn = match scope.conn {
             Some(conn) => conn,
             None => {
                 owned = self.traversal_connection()?;
+                // A view query can work hard inside SQLite before yielding a row: check Cancel
+                // while SQLite evaluates the statement, not only between returned rows.
+                if let Some(probe) = crate::progress::current() {
+                    owned.progress_handler(4096, Some(move || probe.cancelled())).map_err(err)?;
+                }
                 &owned
             }
         };
@@ -1362,12 +1490,14 @@ impl GpkgSource {
         let width = fields.len();
         let mut out = Batch { complete: true, ..Batch::default() };
         let counts = sink.reserve_counts(width, [&mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8], cache_bytes)?;
-        let guarded = workspace.is_some() && can_guard_row_lengths(conn, &self.table, &self.geom)?;
+        // An attribute table has no geometry column to check, and no column is named "".
+        let guarded = workspace.is_some() && can_guard_row_lengths(conn, &self.table, self.geom.as_deref().unwrap_or_default())?;
         if let Some(check) = workspace {
             let names = fields
                 .iter()
                 .map(|f| f.name.as_str())
-                .chain([self.table.as_str(), self.geom.as_str()])
+                .chain([self.table.as_str()])
+                .chain(self.geom.as_deref())
                 .chain(self.pk.as_deref())
                 .fold(32usize, |n, name| n.saturating_add(name.len().saturating_mul(2)).saturating_add(4));
             // Quoted identifiers, the joined select list and the completed SQL overlap
@@ -1379,7 +1509,7 @@ impl GpkgSource {
                 if guarded { block(names.saturating_mul(7).saturating_add(width.saturating_add(2).saturating_mul(320))) } else { 0 };
             check(cache_bytes.saturating_add(counts).saturating_add(sql_bytes).saturating_add(guard_bytes))?;
         }
-        let mut sql = format!("SELECT {} FROM {}", self.select_list_of(fields), quote(&self.table));
+        let mut sql = format!("SELECT {} FROM {}", self.select_list_of(fields), self.table_ref());
         let (keys, bounds) = scope.keys.filter(self.split_key().as_deref())?;
         sql.push_str(&keys);
         let mut row_bound = 0;
@@ -1406,7 +1536,11 @@ impl GpkgSource {
         // Bound that small workspace separately from actual column payloads.
         let lengths = if guarded { 128usize.saturating_mul(width.saturating_add(2)) } else { 0 };
         let fixed = cache_bytes.saturating_add(counts).saturating_add(prepared_bytes).saturating_add(lengths);
-        let mut rows = st.query(rusqlite::params_from_iter(bounds)).map_err(err)?;
+        let query_err = |error: rusqlite::Error| match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::OperationInterrupted) => DataError::Cancelled,
+            _ => err(error),
+        };
+        let mut rows = st.query(rusqlite::params_from_iter(bounds)).map_err(query_err)?;
         // A whole read of a table the guard can't measure (a view, a generated geometry, a REAL
         // column) can't see a value's size before SQLite holds it, so SQLite is told the largest
         // value it may hold. It refuses a longer one (SQLITE_TOOBIG) before allocating it.
@@ -1473,7 +1607,7 @@ impl GpkgSource {
                             preflight(bytes)?;
                         }
                     }
-                    return Err(err(error));
+                    return Err(query_err(error));
                 }
             };
             crate::progress::step(1)?;
@@ -1679,6 +1813,61 @@ fn cell_cap(room: usize) -> i32 {
     i32::try_from(room).unwrap_or(SQLITE_LENGTH_MAX)
 }
 
+/// A table's columns as they are read.
+struct Columns {
+    /// The column whose value is each row's id.
+    pk: Option<String>,
+    /// How many columns the primary key has.
+    key_columns: usize,
+    fields: Vec<Field>,
+    /// The columns with no field type (BLOB), which reading leaves out.
+    left_out: Vec<(String, String)>,
+    /// The generated columns, which reading leaves out too.
+    generated: Vec<(String, String)>,
+}
+
+/// The columns of `table` but its geometry column `geom` (`None` for an attribute table): the key,
+/// which is also a field of an attribute table unless it is named `fid`, and the attribute fields.
+fn read_columns(conn: &Connection, table: &str, geom: Option<&str>, view_key: Option<&str>) -> Result<Columns> {
+    let mut read = Columns { pk: None, key_columns: 0, fields: Vec::new(), left_out: Vec::new(), generated: Vec::new() };
+    let mut st = conn.prepare(&format!("PRAGMA table_info({})", quote(table))).map_err(err)?;
+    let cols: Vec<_> = st
+        .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), r.get::<_, i64>(5)?)))
+        .map_err(err)?
+        .filter_map(std::result::Result::ok)
+        .collect();
+    read.key_columns = cols.iter().filter(|c| c.2 > 0).count();
+    // A part of a longer key repeats, so it can't number an attribute table's rows.
+    let single_key = geom.is_some() || read.key_columns == 1;
+    for (name, decl, is_pk) in cols {
+        if geom.is_some_and(|g| name.eq_ignore_ascii_case(g)) {
+            continue;
+        }
+        let key =
+            view_key == Some(name.as_str()) || single_key && is_pk == 1 && read.pk.is_none() && decl.to_ascii_uppercase().contains("INT");
+        if key {
+            read.pk = Some(name.clone());
+            if geom.is_some() || name.eq_ignore_ascii_case("fid") {
+                continue;
+            }
+        }
+        // A view's computed key declares no type; it was checked to hold integers.
+        match if key { Some(FieldType::Integer) } else { field_type(&decl) } {
+            Some(ty) => read.fields.push(Field::new(name, ty)),
+            None => read.left_out.push((name, "binary".to_string())),
+        }
+    }
+    // `table_info` doesn't list these.
+    let mut st = conn.prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden IN (2, 3)").map_err(err)?;
+    for name in st.query_map([table], |r| r.get::<_, String>(0)).map_err(err)? {
+        let name = name.map_err(err)?;
+        if !geom.is_some_and(|g| name.eq_ignore_ascii_case(g)) {
+            read.generated.push((name, "generated".to_string()));
+        }
+    }
+    Ok(read)
+}
+
 /// The key of a feature view that has no `rowid` column to be read by: its first column, which
 /// GeoPackage Requirement 150 makes an integer with a value of its own in every row, under any
 /// name. `None` for a table, or a view with a `rowid` column. A view whose first column isn't such
@@ -1703,7 +1892,8 @@ fn view_key(conn: &mut Connection, table: &str) -> Result<Option<String>> {
     let Some(first) = columns.first() else { return Err(unusable("")) };
     // The geometry can't be the key, also where no row is there to show it.
     let geometry = "SELECT 1 FROM gpkg_geometry_columns WHERE table_name = ?1 AND lower(column_name) = lower(?2)";
-    if conn.query_row(geometry, [table, first], |_| Ok(())).optional().map_err(err)?.is_some() {
+    // A file of attribute tables alone need not have the geometry catalog.
+    if has_geometry_columns(conn)? && conn.query_row(geometry, [table, first], |_| Ok(())).optional().map_err(err)?.is_some() {
         return Err(unusable(first));
     }
     let key = quote(first);
@@ -1725,11 +1915,19 @@ fn view_key(conn: &mut Connection, table: &str) -> Result<Option<String>> {
     Ok(Some(first.clone()))
 }
 
+fn is_view(conn: &Connection, table: &str) -> Result<bool> {
+    conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'view' AND lower(name) = lower(?1)", [table], |_| Ok(()))
+        .optional()
+        .map_err(err)
+        .map(|r| r.is_some())
+}
+
 /// How to fetch rows of `table` in a scan's order ([`RowOrder`]). Only "no such row" answers a
 /// question here; a statement that fails fails the open, rather than picking an order unseen.
-fn row_order(conn: &Connection, table: &str) -> rusqlite::Result<RowOrder> {
-    // SQLite indexes a primary key that isn't the rowid itself.
-    if conn.query_row("SELECT 1 FROM pragma_index_list(?1) WHERE origin = 'pk'", [table], |_| Ok(())).optional()?.is_none() {
+fn row_order(conn: &Connection, table: &str, has_pk: bool) -> rusqlite::Result<RowOrder> {
+    // SQLite indexes a primary key that isn't the rowid itself; without a key, check for an
+    // unshadowed rowid alias instead of assuming `rowid` is free.
+    if has_pk && conn.query_row("SELECT 1 FROM pragma_index_list(?1) WHERE origin = 'pk'", [table], |_| Ok(())).optional()?.is_none() {
         return Ok(RowOrder::Key);
     }
     // A column takes a rowid's name from it; a table without rowids has none of them, and a query
@@ -2722,6 +2920,321 @@ mod zm_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attribute_tables_open_by_name_as_tables_from_a_file_and_from_memory() {
+        use super::*;
+        use crate::source::gpkg_mem::{self, GpkgMemSource};
+        use crate::source::{GPKG_TABLE_FORMAT, Shared, materialize};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tables.gpkg");
+        let mut ds = crate::Dataset::new("ours", GeometryType::None, vec![Field::new("name", FieldType::Text)]);
+        ds.push_next(None, vec![Value::Text("a".into())]);
+        write(&ds, &path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE keyless (name TEXT);
+             INSERT INTO keyless VALUES ('k'), (NULL);
+             CREATE TABLE owners (owner_id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO owners VALUES (-3, 'Ann'), (9, 'Bo');
+             INSERT INTO gpkg_contents (table_name, data_type) VALUES ('keyless', 'attributes'), ('owners', 'Attributes'), ('gone', 'attributes');",
+        )
+        .unwrap();
+        drop(db);
+        let shared = || Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+
+        assert_eq!(attribute_tables(&path).unwrap(), ["keyless", "ours", "owners", "gone"]);
+        assert_eq!(gpkg_mem::attribute_tables(shared()).unwrap(), ["keyless", "ours", "owners", "gone"]);
+        {
+            let _cancel = crate::progress::install(Some(crate::progress::tests::Counted::cancelling_after(0)));
+            assert!(matches!(gpkg_mem::attribute_tables(shared()), Err(DataError::Cancelled)));
+        }
+        // None of them is a feature table, nor counted as something left out.
+        assert!(crate::source::layers(&path).unwrap().is_empty());
+        assert!(unsupported_table_counts(&path).unwrap().is_empty());
+        assert!(gpkg_mem::unsupported_table_counts(shared()).unwrap().is_empty());
+        assert!(GpkgSource::open(&path, None).is_err());
+        let gone = GpkgSource::open(&path, Some("gone")).err().unwrap().to_string();
+        assert!(gone.contains("table 'gone' is listed in gpkg_contents but isn't in the database"), "{gone}");
+
+        type Expected<'a> = (&'a str, &'a [&'a str], &'a [u64]);
+        let tables: [Expected; 3] =
+            [("ours", &["name"], &[1]), ("keyless", &["name"], &[1, 2]), ("OWNERS", &["owner_id", "name"], &[-3i64 as u64, 9])];
+        for (name, fields, ids) in tables {
+            let desktop = GpkgSource::open(&path, Some(name)).unwrap();
+            let memory = GpkgMemSource::open_shared(shared(), Some(name)).unwrap();
+            let sources: [&dyn FeatureSource; 2] = [&desktop, &memory];
+            let mut rows = Vec::new();
+            for source in sources {
+                let info = source.info();
+                assert_eq!((info.format, info.geometry_type), (GPKG_TABLE_FORMAT, GeometryType::None), "{name}");
+                assert_eq!(info.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), fields, "{name}");
+                assert!(info.extent.is_empty(), "{name}");
+                let (table, _) = materialize(source).unwrap();
+                assert_eq!(table.features.iter().map(|f| f.id).collect::<Vec<_>>(), ids, "{name}");
+                rows.push(format!("{:?}", (0..table.features.len()).map(|r| table.value(r, 0)).collect::<Vec<_>>()));
+            }
+            assert_eq!(rows[0], rows[1], "{name}");
+        }
+        // Only a feature table is edited as a layer.
+        let refused = edit::EditTable::open(&path, "owners").err().unwrap().to_string();
+        assert!(refused.contains("no feature table 'owners'"), "{refused}");
+    }
+
+    #[test]
+    fn attribute_tables_keyed_by_several_columns_give_each_row_its_own_id() {
+        use super::*;
+        use crate::source::gpkg_mem::GpkgMemSource;
+        use crate::source::{Shared, materialize};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.gpkg");
+        let ds = crate::Dataset::new("ours", GeometryType::None, vec![Field::new("name", FieldType::Text)]);
+        write(&ds, &path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        // `fid` as part of a longer key is data, not the rows' numbers.
+        db.execute_batch(
+            "CREATE TABLE pairs (fid INTEGER, b TEXT, PRIMARY KEY (fid, b));
+             INSERT INTO pairs VALUES (1, 'x'), (1, 'y'), (2, 'x');
+             CREATE TABLE tight (a INTEGER, b INTEGER, PRIMARY KEY (a, b)) WITHOUT ROWID;
+             INSERT INTO tight VALUES (1, 1), (1, 2), (2, 1);
+             CREATE TABLE words (word TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID;
+             INSERT INTO words VALUES ('a', 1), ('b', 2), ('c', 3);
+             -- An index covering every column gives another order than the key's.
+             CREATE TABLE indexed (k TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID;
+             CREATE INDEX indexed_n ON indexed (n);
+             INSERT INTO indexed VALUES ('a', 3), ('b', 2), ('c', 1);
+             INSERT INTO gpkg_contents (table_name, data_type) VALUES
+                 ('pairs', 'attributes'), ('tight', 'attributes'), ('words', 'attributes'), ('indexed', 'attributes');",
+        )
+        .unwrap();
+        drop(db);
+        let shared = || Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        for (name, fields) in [("pairs", ["fid", "b"]), ("tight", ["a", "b"]), ("words", ["word", "n"]), ("indexed", ["k", "n"])] {
+            let desktop = GpkgSource::open(&path, Some(name)).unwrap();
+            let memory = GpkgMemSource::open_shared(shared(), Some(name)).unwrap();
+            let sources: [&dyn FeatureSource; 2] = [&desktop, &memory];
+            let mut rows = Vec::new();
+            for source in sources {
+                assert_eq!(source.info().fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), fields, "{name}");
+                let (table, _) = materialize(source).unwrap();
+                let mut ids = table.features.iter().map(|f| f.id).collect::<Vec<_>>();
+                let numbered = ids.clone();
+                assert_eq!(ids.len(), 3, "{name}");
+                ids.sort_unstable();
+                ids.dedup();
+                assert_eq!(ids.len(), 3, "{name}: each row its own id");
+                let cells = (0..3).map(|r| (table.value(r, 0), table.value(r, 1))).collect::<Vec<_>>();
+                rows.push(format!("{numbered:?} {cells:?}"));
+            }
+            assert_eq!(rows[0], rows[1], "{name}");
+        }
+    }
+
+    #[test]
+    fn keyless_tables_with_rowid_columns_and_integer_key_variants_match_desktop_and_memory() {
+        use super::*;
+        use crate::source::gpkg_mem::GpkgMemSource;
+        use crate::source::{Shared, materialize};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("variants.gpkg");
+        let ds = crate::Dataset::new("ours", GeometryType::None, vec![Field::new("name", FieldType::Text)]);
+        write(&ds, &path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE shadow_int (rowid INTEGER, n TEXT);
+             INSERT INTO shadow_int VALUES (5, 'a'), (5, 'b');
+             CREATE TABLE shadow_text (rowid TEXT, n TEXT);
+             INSERT INTO shadow_text VALUES ('x', 'a'), ('y', 'b');
+             CREATE TABLE shadow_all (rowid TEXT, _rowid_ TEXT, oid TEXT, n TEXT);
+             INSERT INTO shadow_all VALUES ('r1', 'u1', 'o1', 'a'), ('r2', 'u2', 'o2', 'drop'), ('r3', 'u3', 'o3', 'b');
+             DELETE FROM shadow_all WHERE rowid = 'r2';
+             CREATE TABLE wor_fid (fid INTEGER PRIMARY KEY, n TEXT) WITHOUT ROWID;
+             INSERT INTO wor_fid VALUES (7, 'a'), (9, 'b');
+             CREATE TABLE int_fid (fid INT PRIMARY KEY, n TEXT);
+             INSERT INTO int_fid VALUES (7, 'a'), (9, 'b');
+             CREATE TABLE int_owner (owner_id INT PRIMARY KEY, n TEXT);
+             INSERT INTO int_owner VALUES (7, 'a'), (9, 'b');
+             INSERT INTO gpkg_contents (table_name, data_type) VALUES
+                 ('shadow_int', 'attributes'), ('shadow_text', 'attributes'), ('shadow_all', 'attributes'),
+                 ('wor_fid', 'attributes'), ('int_fid', 'attributes'), ('int_owner', 'attributes');",
+        )
+        .unwrap();
+        drop(db);
+        let shared = || Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        let cases: [(&str, &[&str], &[u64]); 6] = [
+            ("shadow_int", &["rowid", "n"], &[1, 2]),
+            ("shadow_text", &["rowid", "n"], &[1, 2]),
+            ("shadow_all", &["rowid", "_rowid_", "oid", "n"], &[1, 2]),
+            ("wor_fid", &["n"], &[7, 9]),
+            ("int_fid", &["n"], &[7, 9]),
+            ("int_owner", &["owner_id", "n"], &[7, 9]),
+        ];
+        for (name, fields, ids) in cases {
+            let desktop = GpkgSource::open(&path, Some(name)).unwrap();
+            let memory = GpkgMemSource::open_shared(shared(), Some(name)).unwrap();
+            for (kind, source) in [("desktop", &desktop as &dyn FeatureSource), ("memory", &memory as &dyn FeatureSource)] {
+                assert_eq!(source.info().fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), fields, "{name} ({kind})");
+                let (table, _) = materialize(source).unwrap();
+                assert_eq!(table.features.iter().map(|f| f.id).collect::<Vec<_>>(), ids, "{name} ({kind})");
+            }
+        }
+    }
+
+    /// A feature table without a key, whose columns take all three rowid names, has its rows
+    /// numbered in both readers: its `rowid` column is data.
+    #[test]
+    fn a_keyless_feature_table_with_columns_named_as_its_rowid_numbers_its_rows() {
+        use super::*;
+        use crate::source::gpkg_mem::GpkgMemSource;
+        use crate::source::{Shared, materialize};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyless.gpkg");
+        let mut ds = crate::Dataset::new("pts", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        for i in 0..3 {
+            ds.push_next(Some(crate::Geometry::Point(crate::Coord::new(f64::from(i), 1.0))), vec![Value::Int(i64::from(i))]);
+        }
+        write(&ds, &path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        for (table, decl, value) in [("ints", "INTEGER", "5"), ("texts", "TEXT", "'x'")] {
+            db.execute_batch(&format!(
+                "CREATE TABLE {table} (rowid {decl}, _rowid_ {decl}, oid {decl}, geom BLOB, n INTEGER);
+                 INSERT INTO {table} SELECT {value}, {value}, {value}, geom, n FROM pts;
+                 INSERT INTO {table} VALUES ({value}, {value}, {value}, NULL, 3);
+                 DELETE FROM {table} WHERE n = 1;
+                 INSERT INTO gpkg_contents (table_name, data_type, srs_id) VALUES ('{table}', 'features', 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('{table}', 'geom', 'POINT', 4326, 0, 0);"
+            ))
+            .unwrap();
+        }
+        drop(db);
+        let bytes = Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        for table in ["ints", "texts"] {
+            let desktop = GpkgSource::open(&path, Some(table)).unwrap();
+            let memory = GpkgMemSource::open_shared(bytes.clone(), Some(table)).unwrap();
+            for (kind, source) in [("desktop", &desktop as &dyn FeatureSource), ("memory", &memory as &dyn FeatureSource)] {
+                let (read, _) = materialize(source).unwrap();
+                let rows: Vec<_> = read.features.iter().enumerate().map(|(r, f)| (f.id, read.value(r, 3).to_string())).collect();
+                assert_eq!(rows, [(1, "0".to_string()), (2, "2".to_string()), (3, "3".to_string())], "{table} ({kind})");
+                let sample = source.read(&Request { extent: None, limit: 10, own: None }).unwrap();
+                assert_eq!(sample.features.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2, 3], "{table} ({kind})");
+            }
+        }
+    }
+
+    /// The count GDAL keeps can be past a table's rows: a table that fits the budget is read, and
+    /// one whose rows don't is still refused.
+    #[test]
+    fn a_kept_count_past_the_rows_refuses_no_table_that_fits() {
+        use super::*;
+        use crate::source::materialize_up_to;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept.gpkg");
+        let mut ds = crate::Dataset::new("owners", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+        ds.push_next(None, vec![Value::Int(7)]);
+        write(&ds, &path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE IF EXISTS gpkg_ogr_contents;
+             CREATE TABLE gpkg_ogr_contents (table_name TEXT NOT NULL PRIMARY KEY, feature_count INTEGER DEFAULT NULL);
+             CREATE TRIGGER trigger_insert_feature_count_owners AFTER INSERT ON owners BEGIN UPDATE gpkg_ogr_contents SET feature_count = feature_count + 1 WHERE lower(table_name) = lower('owners'); END;
+             CREATE TRIGGER trigger_delete_feature_count_owners AFTER DELETE ON owners BEGIN UPDATE gpkg_ogr_contents SET feature_count = feature_count - 1 WHERE lower(table_name) = lower('owners'); END;
+             INSERT INTO gpkg_ogr_contents VALUES ('owners', 1000000000);",
+        )
+        .unwrap();
+        let budget = 32 << 20;
+        let read = || materialize_up_to(&GpkgSource::open(&path, Some("owners")).unwrap(), budget, "too large");
+        assert_eq!(GpkgSource::open(&path, Some("owners")).unwrap().info().count, Some(1_000_000_000));
+        assert_eq!(read().unwrap().0.features.len(), 1);
+        db.execute_batch(
+            "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM i WHERE n < 1000000) INSERT INTO owners (n) SELECT n FROM i;",
+        )
+        .unwrap();
+        let error = read().unwrap_err().to_string();
+        assert!(error.contains("too large"), "{error}");
+    }
+
+    /// A generated column is left out of both readers and said, never read as empty cells.
+    #[test]
+    fn a_generated_column_is_said_left_out_by_both_readers() {
+        use super::*;
+        use crate::source::gpkg_mem::GpkgMemSource;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("generated.gpkg");
+        write(&crate::Dataset::new("ours", GeometryType::None, vec![Field::new("n", FieldType::Integer)]), &path).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, twice INTEGER AS (n * 2) VIRTUAL);
+                 INSERT INTO t (n) VALUES (7);
+                 INSERT INTO gpkg_contents (table_name, data_type) VALUES ('t', 'attributes');",
+            )
+            .unwrap();
+        let shared = crate::source::Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        let desktop = |table| GpkgSource::open(&path, Some(table)).unwrap().info().clone();
+        let memory = |table| GpkgMemSource::open_shared(shared.clone(), Some(table)).unwrap().info().clone();
+        for (kind, info) in [("desktop", desktop("t")), ("memory", memory("t"))] {
+            assert_eq!(info.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["id", "n"], "{kind}");
+            let said: Vec<_> = info.notes.iter().filter(|n| n.contains("twice (generated)")).collect();
+            assert_eq!(said.len(), 1, "{kind}: {:?}", info.notes);
+        }
+        for info in [desktop("ours"), memory("ours")] {
+            assert!(info.notes.iter().all(|n| !n.contains("generated")), "{:?}", info.notes);
+        }
+    }
+
+    /// A virtual column computed from a column named `stored` is still virtual: the values after
+    /// it stay in their own fields.
+    #[test]
+    fn a_column_named_stored_doesnt_make_a_virtual_column_stored() {
+        use super::*;
+        use crate::source::gpkg_mem::GpkgMemSource;
+        use crate::source::materialize;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stored.gpkg");
+        write(&crate::Dataset::new("ours", GeometryType::None, vec![]), &path).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, stored INTEGER, twice INTEGER AS (stored * 2) VIRTUAL, label TEXT);
+                 INSERT INTO t (stored, label) VALUES (7, 'kept');
+                 INSERT INTO gpkg_contents (table_name, data_type) VALUES ('t', 'attributes');",
+            )
+            .unwrap();
+        let shared = crate::source::Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        let desktop = GpkgSource::open(&path, Some("t")).unwrap();
+        let memory = GpkgMemSource::open_shared(shared, Some("t")).unwrap();
+        for (kind, source) in [("desktop", &desktop as &dyn FeatureSource), ("memory", &memory as &dyn FeatureSource)] {
+            let (read, _) = materialize(source).unwrap();
+            assert_eq!(read.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["id", "stored", "label"], "{kind}");
+            assert_eq!(read.value(0, 2).to_string(), "kept", "{kind}");
+        }
+    }
+
+    /// A catalog name that isn't UTF-8 names no table: it is listed, so its loss is said, and
+    /// doesn't stop the file's other tables being read.
+    #[test]
+    fn a_catalog_name_that_is_not_utf8_leaves_the_other_tables() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("names.gpkg");
+        let mut ds = crate::Dataset::new("owners", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+        ds.push_next(None, vec![Value::Int(7)]);
+        write(&ds, &path).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("INSERT INTO gpkg_contents (table_name, data_type) VALUES (CAST(x'7AFF' AS TEXT), 'attributes');")
+            .unwrap();
+        assert_eq!(attribute_tables(&path).unwrap(), ["owners", "z\u{FFFD}"]);
+        let shared = crate::source::Shared(std::sync::Arc::new(std::fs::read(&path).unwrap()));
+        assert_eq!(crate::source::gpkg_mem::attribute_tables(shared).unwrap(), ["owners", "z\u{FFFD}"]);
+        assert!(GpkgSource::open(&path, Some("owners")).is_ok());
+        assert!(GpkgSource::open(&path, Some("z\u{FFFD}")).is_err());
+    }
+
     #[test]
     fn gpkg_clip_area_keeps_unlocated_rows_and_row_diagnostics() {
         use super::*;

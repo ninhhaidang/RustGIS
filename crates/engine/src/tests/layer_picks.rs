@@ -111,7 +111,7 @@ fn a_layer_that_fails_is_said_and_the_others_are_added() {
         let text = &said[0].0;
         assert!(text.contains("2 of the 4 layers weren't added"), "{text}");
         assert!(text.contains("nope: ") && text.contains("also-nope: "), "{text}");
-        assert!(text.contains("no feature or raster table 'nope'"), "with why: {text}");
+        assert!(text.contains("no feature, raster or attribute table 'nope'"), "with why: {text}");
         // Said once: not also as each layer's own error.
         assert!(s.notices_since(mark).iter().all(|n| !n.error), "{:?}", s.notices_since(mark));
         assert_eq!(s.undo_depth(), 1);

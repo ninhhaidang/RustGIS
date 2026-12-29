@@ -4465,6 +4465,14 @@ fn tables_listed(app: &mut RustGisApp, path: &str, listed: Result<Value, String>
     match listed {
         Ok(v) => {
             app.dialogs.list = v["layers"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
+            // A GeoPackage's attribute and raster tables are listed too, but only its feature
+            // tables are edited (`gpkg.addLayer`).
+            #[cfg(not(target_arch = "wasm32"))]
+            if rustgis_engine::data::raster::is_gpkg_name(path)
+                && let Ok(features) = rustgis_engine::data::source::layers(std::path::Path::new(path))
+            {
+                app.dialogs.list.retain(|t| features.contains(t));
+            }
             app.dialogs.listed = Some(path.to_string());
             app.dialogs.error = None;
             app.dialogs.info = Some(crate::i18n::fmt("{n} tables with geometry", &[("n", &app.dialogs.list.len().to_string())]));
@@ -4501,6 +4509,31 @@ fn tables_landed(app: &mut RustGisApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Edit GeoPackage Table's List Tables offers the tables it can load: feature tables, not the
+    /// attribute tables Add Data adds (#6072).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn list_tables_for_editing_offers_feature_tables_only() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value, io, raster::Crs, source::gpkg};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mixed.gpkg");
+        for (name, geometry) in [("places", Some(Geometry::Point(Coord::new(1.0, 2.0)))), ("owners", None)] {
+            let kind = if geometry.is_some() { GeometryType::Point } else { GeometryType::None };
+            let mut ds = Dataset::new(name, kind, vec![Field::new("n", FieldType::Integer)]);
+            ds.push(geometry, vec![Value::Int(1)]);
+            let target = io::GpkgTable { mode: io::GpkgMode::AddTable, name: Some(name.into()) };
+            gpkg::write_table_in(&ds, &path, Crs::LonLat, &target).unwrap();
+        }
+        let path = path.display().to_string();
+        let mut app = RustGisApp::with_sample();
+        let listed = app.run("info.fileLayers", json!({"path": path}));
+        assert_eq!(listed.as_ref().unwrap()["layers"], json!(["owners", "places"]));
+        app.dialogs.a = path.clone();
+        tables_listed(&mut app, &path, listed);
+        assert_eq!(app.dialogs.list, ["places"]);
+        assert_eq!(app.dialogs.info.as_deref(), Some("1 tables with geometry"));
+    }
 
     /// List Tables' package listing lands off the frame (#4650): it fills the list for the package
     /// it was asked for, says why when it failed, and an older listing's answer is dropped when a

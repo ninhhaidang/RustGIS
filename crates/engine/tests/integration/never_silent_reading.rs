@@ -1023,6 +1023,20 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             Expect::Classified(LossCode::DroppedFeature, "Requirement 150"),
         ),
         case(
+            "GeoPackage: an attribute view that can't be read",
+            "a.gpkg",
+            gpkg_attribute_view(fixture_dir, false),
+            gpkg_attribute_view(fixture_dir, true),
+            Expect::Classified(LossCode::DroppedFeature, "Requirement 150"),
+        ),
+        case(
+            "GeoPackage: a generated column",
+            "a.gpkg",
+            gpkg_generated(fixture_dir, false),
+            gpkg_generated(fixture_dir, true),
+            Expect::Classified(LossCode::DroppedColumn, "twice (generated)"),
+        ),
+        case(
             "GeoPackage: the undefined Cartesian system",
             "a.gpkg",
             gpkg_in(fixture_dir, 4326),
@@ -1236,6 +1250,43 @@ fn gpkg_view(dir: &std::path::Path, bad_view: bool) -> Vec<u8> {
         .unwrap();
         c.close().unwrap();
     }
+    std::fs::read(path).unwrap()
+}
+
+/// A GeoPackage of one feature table; with `generated`, one of its columns is computed.
+fn gpkg_generated(dir: &std::path::Path, generated: bool) -> Vec<u8> {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(if generated { "generated.gpkg" } else { "stored.gpkg" });
+    rustgis_engine::data::source::gpkg::write(&rows(true), &path).unwrap();
+    if generated {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch("ALTER TABLE a ADD COLUMN twice INTEGER AS (fid * 2) VIRTUAL;").unwrap();
+        c.close().unwrap();
+    }
+    std::fs::read(path).unwrap()
+}
+
+/// A GeoPackage of one feature table and an attribute table; with `bad_view`, also an attribute
+/// view whose first column is text, so it has no key.
+fn gpkg_attribute_view(dir: &std::path::Path, bad_view: bool) -> Vec<u8> {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(if bad_view { "bad-attributes.gpkg" } else { "attributes.gpkg" });
+    rustgis_engine::data::source::gpkg::write(&rows(true), &path).unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT);
+         INSERT INTO t VALUES (1, 'one');
+         INSERT INTO gpkg_contents (table_name, data_type, identifier) VALUES ('t', 'attributes', 't');",
+    )
+    .unwrap();
+    if bad_view {
+        c.execute_batch(
+            "CREATE VIEW Bad AS SELECT name, id FROM t;
+             INSERT INTO gpkg_contents (table_name, data_type, identifier) VALUES ('Bad', 'attributes', 'Bad');",
+        )
+        .unwrap();
+    }
+    c.close().unwrap();
     std::fs::read(path).unwrap()
 }
 

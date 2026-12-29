@@ -10,7 +10,7 @@ Formats](data-formats.md).
 | GeoJSON (`.geojson`, `.json`) | Yes | Yes |
 | Delimited text (`.csv`, `.tsv`, `.txt`, recognised `.dat`; also UTF-8 gzip-compressed text) with x/y columns in a supported coordinate system, or WKT geometry | Yes | CSV |
 | Shapefile (`.shp` + `.dbf`, or zipped in a `.zip`) | Yes (the web app also accepts sidecar files picked or dropped together) | Yes (`share.exportLayer`) |
-| GeoPackage (`.gpkg`, feature tables) | Yes | Yes (desktop) |
+| GeoPackage (`.gpkg`, feature and attribute tables) | Yes | Yes (desktop) |
 | GeoParquet (`.parquet`, `.geoparquet`, WKB geometry) | Yes | Yes |
 | FlatGeobuf (`.fgb`) | Yes | Yes (`share.exportLayer`) |
 | KML/KMZ (with their styles), GPX | Yes | Yes |
@@ -66,18 +66,24 @@ Geodatabase that RustGIS reads itself, with layers of several geometry types, ad
 first and its points last, so its points are drawn on top (in a geodatabase with feature
 datasets, within each dataset), and a KML's ground overlays go under them. A name given goes to the
 first map layer added, the bottom one (a standalone table only gets it when the file has no map
-layer). A GeoPackage adds its tables in name order, and a file read
+layer). A GeoPackage adds its feature tables, then its rasters and
+attribute tables, each in name order, and a file read
 through GDAL keeps its layers in the file's order and orders only the types within each layer.
-GeoPackage attribute-only tables are not supported. Adding a whole file reports their count in one
-notice. Tile and other unsupported GeoPackage contents are also counted by type. The omission counts
-cover catalog entries without a registered geometry column; unknown content types are combined into
-one counted "other" group. Only contents registered in `gpkg_contents` are considered; arbitrary
-unregistered SQLite tables are ignored. Desktop uploads add their first feature table, with the
-existing note naming how many feature tables the file contains. Browser uploads with virtual
+GeoPackage attribute tables and views (`attributes` in `gpkg_contents`) are added as standalone
+tables, after the feature and raster tables and within the same 32. One that can't be read is left
+out with a notice, and the rest are added. QGIS's `layer_styles` table, which holds its layer styles
+rather than data, is neither listed nor added with the file, which a notice says; `"layer"` still
+picks it. Tile and
+other unsupported GeoPackage contents are counted by type in one notice. The omission counts cover
+catalog entries without a registered geometry column; unknown content types are combined into one
+counted "other" group. Only contents registered in `gpkg_contents` are considered; arbitrary
+unregistered SQLite tables are ignored. Desktop uploads add their first feature table (with the
+existing note naming how many feature tables the file contains), then raster and attribute tables
+within the 32-table limit. Browser uploads with virtual
 generated `table_name` or `data_type` catalog columns cannot be evaluated and are refused with an
-explanation; materialize these columns or select a feature table explicitly. A file containing only
-attribute or tile tables is refused with the count. Selecting a feature table explicitly adds only
-that table.
+explanation; materialize these columns or select a table explicitly. A file containing only tile
+tables that can't be read is refused with the count. Selecting a table explicitly adds only that
+table.
 
 One layer of a GPX, KML, KMZ or GeoRSS file picked with `"layer"` brings the notices of what that
 layer lost, and of what no layer holds, such as a feed's items with no place. What the other layers
