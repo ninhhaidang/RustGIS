@@ -1165,6 +1165,21 @@ fn make_sql_step_specs(params: &[&serde_json::Value], first_index: usize) -> Vec
     params.iter().enumerate().map(|(i, p)| (i + first_index, crate::cmd::layer::sql_spec_from_params(p).unwrap())).collect()
 }
 
+/// The rows of a query read ahead are counted in what the process holds until they land, so other
+/// work's limits plan for them; those of one read in place aren't (#6242).
+#[test]
+fn add_sql_rows_waiting_to_land_are_counted() {
+    let (dir, output, one_bytes) = make_sql_budget_fixture("held");
+    for (stream, counted) in [(false, one_bytes as u64), (true, 0)] {
+        let p = json!({"sql": SAMPLE_SQL, "name": "Q", "stream": stream});
+        let spec = crate::cmd::layer::sql_spec_from_params(&p).unwrap();
+        let waiting = crate::cmd::layer::finish_sql_spec_for_test(spec, output.clone());
+        assert!(!waiting.is_err());
+        assert_eq!(waiting.counted_bytes(), counted, "stream={stream}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A `"stream": true` step queued after a budget-reaching non-streamed step still prepares ahead
 /// and lands streamed, while any later `"stream": false` step is refused before running (#5201).
 #[test]

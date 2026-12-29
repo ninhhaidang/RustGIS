@@ -9326,6 +9326,8 @@ pub(crate) struct PreparedSql {
     /// into [`Converted::replayed_dataset`] at landing so row materialization stays off the
     /// window thread (`None` per entry when that part streams in place, #5201).
     materialized_parts: Vec<PreparedSqlPart>,
+    /// Those parts' rows, counted in what the process holds until they land (#6242).
+    held: HeldRows,
     /// Worker-created layers from copy-ahead recording:
     /// `(map_instance, layer_id, layer_instance, features, materialized_dataset_and_report)`.
     /// Both `features` and the materialized dataset share the worker's `Arc`-backed row storage
@@ -9354,6 +9356,7 @@ impl PreparedSql {
             stream: Some(spec.stream),
             result: Err(err),
             materialized_parts: Vec::new(),
+            held: HeldRows::default(),
             created_layers: Vec::new(),
         }
     }
@@ -9399,8 +9402,15 @@ impl PreparedSql {
             stream: None,
             result: Ok(out),
             materialized_parts: Vec::new(),
+            held: HeldRows::default(),
             created_layers: Vec::new(),
         }
+    }
+
+    /// The bytes counted in what the process holds while this waits to land.
+    #[cfg(test)]
+    pub(crate) fn counted_bytes(&self) -> u64 {
+        self.held.held.bytes()
     }
 
     #[cfg(test)]
@@ -9419,6 +9429,7 @@ impl PreparedSql {
             stream: Some(spec.stream),
             result: Ok(out),
             materialized_parts,
+            held: HeldRows::default(),
             created_layers: Vec::new(),
         }
     }
@@ -9511,20 +9522,21 @@ fn finish_sql_spec(spec: SqlSpec, mut out: rustgis_data::source::duckdb::Output)
     let SqlSpec { sql, database, crs, name, stream, .. } = spec;
     let full = database.as_ref().map(|d| d.label());
     let mut materialized_parts = Vec::new();
-    let result =
-        match materialize_sql_parts(&mut out, &name, database.as_ref(), stream.map(|s| json!(s)).as_ref(), &mut HeldRows::default()) {
-            Ok(parts) => {
-                materialized_parts = parts;
-                Ok(out)
+    let mut held = HeldRows::default();
+    let result = match materialize_sql_parts(&mut out, &name, database.as_ref(), stream.map(|s| json!(s)).as_ref(), &mut held) {
+        Ok(parts) => {
+            materialized_parts = parts;
+            Ok(out)
+        }
+        Err(e) => {
+            held = HeldRows::default();
+            for part in &out.parts {
+                let _ = std::fs::remove_file(&part.path);
             }
-            Err(e) => {
-                for part in &out.parts {
-                    let _ = std::fs::remove_file(&part.path);
-                }
-                Err(e)
-            }
-        };
-    PreparedSql { sql, database: full, crs, stream: Some(stream), result, materialized_parts, created_layers: Vec::new() }
+            Err(e)
+        }
+    };
+    PreparedSql { sql, database: full, crs, stream: Some(stream), result, materialized_parts, held, created_layers: Vec::new() }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -9653,6 +9665,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
         let full = database.as_ref().map(|d| d.label());
         let ran = p.get("ran").and_then(Value::as_u64);
         let mut prepared_parts: Vec<PreparedSqlPart> = Vec::new();
+        let mut prepared_held = None;
         let mut worker_created: Vec<(u64, u32, u64, rustgis_data::Features, Option<(rustgis_data::Dataset, rustgis_data::ReadReport)>)> =
             Vec::new();
         let out = match ran {
@@ -9679,6 +9692,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
                             return Err("the SQL query changed since it was prepared: run it again".into());
                         }
                         prepared_parts = ready.materialized_parts;
+                        prepared_held = Some(ready.held);
                         worker_created = ready.created_layers;
                         ready.result?
                     }
@@ -9710,6 +9724,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
                                             stream: Some(b(p, "stream")),
                                             result: Err(err.clone()),
                                             materialized_parts: Vec::new(),
+                                            held: HeldRows::default(),
                                             created_layers: Vec::new(),
                                         },
                                     );
@@ -9753,6 +9768,8 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
             0,
             recorded_out.is_some().then_some(&mut recorded_reports),
         )?;
+        // The layers have the rows now.
+        drop(prepared_held);
         // A "may": DuckDB doesn't say what its KML reader left out, so this isn't a counted loss.
         if duckdb::reads_kml(sql) {
             s.notify_text(
@@ -9809,6 +9826,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
                     stream: Some(b(p, "stream")),
                     result: Ok(out),
                     materialized_parts: Vec::new(),
+                    held: HeldRows::default(),
                     created_layers: live_layers,
                 },
                 created,
