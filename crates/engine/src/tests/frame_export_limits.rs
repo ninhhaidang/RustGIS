@@ -435,3 +435,41 @@ fn a_view_says_unread_numbers_are_numbers() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A number a streamed view rounds is said as a number, not as a date-time with digits past the
+/// microsecond, which `Batch::rounded_dates` counts too. One the field holds says nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_view_says_rounded_numbers_are_numbers() {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    let dir = folder("rounded-number-notice");
+    let mut ds = Dataset::new("areas", GeometryType::Point, vec![Field::new("ha", FieldType::Integer)]);
+    ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![V::Int(1)]);
+    let lost = "areas: so far, 1 number was rounded to the nearest decimal number, changing digits before the point, as a decimal field doesn't keep more than 15 or 16 digits, in 'big' (Load All Features counts them all)";
+    // A NUMERIC column is read as a decimal field, which holds 2^53 but not 2^53 + 1.
+    for (folder, big, expected) in
+        [("clean", 9_007_199_254_740_992_i64, vec![]), ("lossy", 9_007_199_254_740_993, vec![(lost, Some(LossCode::ChangedRounded))])]
+    {
+        std::fs::create_dir(dir.join(folder)).unwrap();
+        let path = dir.join(folder).join("areas.gpkg");
+        rustgis_data::io::write_path(&ds, &path).unwrap();
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(&format!("ALTER TABLE areas ADD COLUMN big NUMERIC DEFAULT {big}")).unwrap();
+        drop(c);
+
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap();
+        let mark = s.notice_mark();
+        s.map_mut().sync_sources(&rustgis_geom::Extent::new(-1.0, -1.0, 1.0, 1.0), 1000.0, true);
+        s.notice_landed_rasters();
+        let said: Vec<_> = s
+            .notices_since(mark)
+            .iter()
+            .filter(|notice| notice.text.contains("rounded"))
+            .map(|notice| (notice.text.as_str(), notice.loss()))
+            .collect();
+        assert_eq!(said, expected, "{folder}");
+        // The session ends here, closing the file: Windows can't remove one still open.
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

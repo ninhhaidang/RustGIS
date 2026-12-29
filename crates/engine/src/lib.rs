@@ -4726,12 +4726,8 @@ impl Session {
                     dates.push(note.map_text(|note| format!("{}: {lead} (Load All Features counts them all); so far, {note}", layer.name)));
                 }
                 if let Some(note) = rounded {
-                    dates.push(note.map_text(|note| {
-                        format!(
-                            "{}: some date-times in it have digits past the microsecond and are rounded (Load All Features counts them all); so far, {note}",
-                            layer.name
-                        )
-                    }));
+                    // The note says whether they are date-times or numbers.
+                    dates.push(note.map_text(|note| format!("{}: so far, {note} (Load All Features counts them all)", layer.name)));
                 }
                 if let Some(note) = layer.source.as_mut().and_then(|source| source.take_null_text()) {
                     dates.push(note.map_text(|note| {
