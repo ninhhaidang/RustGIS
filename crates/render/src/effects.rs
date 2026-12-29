@@ -1323,7 +1323,7 @@ pub fn tilted_shadow_sides(cam: &rustgis_map::Camera, h: f64, rings: &[Vec<(f64,
 /// walls are lit by the way they face the light and shade darker toward their base, and
 /// features fade into `fog` with distance as the ground does.
 ///
-/// When `opacity < 1.0`, draws onto an offscreen pixmap sized to the layer's clamped screen box
+/// When `opacity < 1.0`, or with another blend, draws onto an offscreen pixmap sized to the layer's clamped screen box
 /// instead of the full viewport, so back walls do not show through roofs without paying for a
 /// full-viewport buffer (#2640).
 #[expect(clippy::too_many_arguments, reason = "matches extrude_tilted render inputs plus layer opacity")]
@@ -1336,7 +1336,7 @@ pub(crate) fn extrude_tilted_with_opacity(
     x: &Extrusion,
     m_per_unit: impl Fn(rustgis_geom::Coord) -> f64,
     fog: Rgba,
-    opacity: f32,
+    (opacity, blend): (f32, tiny_skia::BlendMode),
     symbol: impl Fn(usize) -> Symbol,
 ) {
     let cam = view.camera;
@@ -1418,7 +1418,7 @@ pub(crate) fn extrude_tilted_with_opacity(
     let px = |p: (f64, f64)| (p.0 as f32 * ppp, p.1 as f32 * ppp);
     // Compute a tight clamped screen pixel box when an offscreen translucent buffer is needed so
     // we allocate only the pixels this extruded layer can touch, not the entire viewport.
-    let (mut own_pm, origin_x, origin_y) = if opacity < 1.0 {
+    let (mut own_pm, origin_x, origin_y) = if opacity < 1.0 || blend != tiny_skia::BlendMode::SourceOver {
         let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         let mut grow_pt = |p: (f32, f32)| {
             if p.0.is_finite() && p.1.is_finite() {
@@ -1572,7 +1572,7 @@ pub(crate) fn extrude_tilted_with_opacity(
         }
     }
     if let Some(own) = own_pm {
-        let over = PixmapPaint { opacity, ..PixmapPaint::default() };
+        let over = PixmapPaint { opacity, blend_mode: blend, ..PixmapPaint::default() };
         pm.draw_pixmap(origin_x, origin_y, own.as_ref(), &over, Transform::identity(), None);
     }
 }
@@ -1590,7 +1590,7 @@ pub(crate) fn extrude_tilted(
     fog: Rgba,
     symbol: impl Fn(usize) -> Symbol,
 ) {
-    extrude_tilted_with_opacity(pm, view, ds, geoms, rows, x, m_per_unit, fog, 1.0, symbol);
+    extrude_tilted_with_opacity(pm, view, ds, geoms, rows, x, m_per_unit, fog, (1.0, tiny_skia::BlendMode::SourceOver), symbol);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1930,7 +1930,7 @@ mod spool_tests {
             &x,
             |_| 1.0,
             Rgba::rgb(255, 255, 255),
-            0.5,
+            (0.5, tiny_skia::BlendMode::SourceOver),
             |_| symbol,
         );
 
@@ -1972,7 +1972,7 @@ mod spool_tests {
             &x,
             |_| 1.0,
             Rgba::rgb(255, 255, 255),
-            0.5,
+            (0.5, tiny_skia::BlendMode::SourceOver),
             |_| symbol,
         );
         assert!(off_pm.pixels().iter().all(|px| px.alpha() == 0), "offscreen polygon must not paint pixels");

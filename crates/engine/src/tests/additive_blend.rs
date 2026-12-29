@@ -1,0 +1,145 @@
+//! The additive blend of layers and tile layers (#2521): the commands, the saved project, and what
+//! a PDF says of it.
+
+use rustgis_data::loss::LossCode;
+use rustgis_map::effects::Blend;
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::project::Project;
+
+const TILES: &str = "https://tiles.example/{z}/{x}/{y}.png";
+
+fn requires(s: &Session) -> Value {
+    serde_json::to_value(&s.project).unwrap().get("requires").cloned().unwrap_or(json!([]))
+}
+
+/// `layer.blend` takes it on a feature layer and a raster, `map.addTiles` and `map.setTiles` on a
+/// tile layer; each undoes, and the project saved names it only while something uses it.
+#[test]
+fn the_commands_set_the_additive_blend() {
+    let mut s = super::world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().id;
+    let cities = s.map().layer_by_name("Cities").unwrap().id;
+    for id in [cities, dem] {
+        s.run("layer.blend", &json!({"layer": id, "mode": "add"})).unwrap();
+        assert_eq!((s.map().layer(id).unwrap().blend, requires(&s)), (Blend::Add, json!(["blend-add"])));
+        for (mode, why) in [(json!(null), "mode is required"), (json!(4), "mode is required"), (json!("plus"), "unknown blend mode 'plus'")]
+        {
+            assert_eq!(s.run("layer.blend", &json!({"layer": id, "mode": mode})).unwrap_err(), why);
+        }
+        assert_eq!(s.map().layer(id).unwrap().blend, Blend::Add, "a refused mode changes nothing");
+        s.run("edit.undo", &Value::Null).unwrap();
+        assert_eq!((s.map().layer(id).unwrap().blend, requires(&s)), (Blend::Normal, json!([])));
+    }
+    s.run("map.addTiles", &json!({"url": TILES, "name": "Lights", "kind": "raster", "blend": " Add "})).unwrap();
+    assert_eq!((s.map().tiles[0].blend, requires(&s)), (Blend::Add, json!(["blend-add"])));
+    assert_eq!(s.run("map.tiles", &Value::Null).unwrap()[0]["blend"], "add");
+    s.run("map.setTiles", &json!({"index": 0, "blend": "screen"})).unwrap();
+    assert_eq!(requires(&s), json!([]), "the other modes need nothing new");
+    s.run("map.setTiles", &json!({"index": 0, "blend": "add"})).unwrap();
+    assert_eq!(s.map().tiles[0].blend, Blend::Add);
+}
+
+/// The fixture opens with its additive feature layer and tile layer and saves as it was; either
+/// alone names `blend-add`, and a layer file of the one does too.
+#[test]
+fn a_saved_additive_blend_opens() {
+    let p = Project::from_json(include_str!("../../../../schema/fixtures/blend_add.rgis")).unwrap();
+    assert_eq!((p.maps[0].layers[0].blend, p.maps[0].tiles[0].blend), (Blend::Add, Blend::Add));
+    let saved = serde_json::to_value(&p).unwrap();
+    assert_eq!(saved["requires"], json!(["blend-add"]));
+    let again = Project::from_json(&saved.to_string()).unwrap();
+    assert_eq!((again.maps[0].layers[0].blend, again.maps[0].tiles[0].blend), (Blend::Add, Blend::Add));
+    let file: Value = serde_json::from_slice(&crate::project::layer_file_bytes(&p.maps[0].layers[0]).unwrap()).unwrap();
+    assert_eq!(file["requires"], json!(["blend-add"]));
+    let mut s = Session::new(p);
+    s.map_mut().layers[0].blend = Blend::Normal;
+    assert_eq!(requires(&s), json!(["blend-add"]), "the tile layer's");
+    s.map_mut().tiles[0].blend = Blend::Normal;
+    s.map_mut().layers[0].blend = Blend::Add;
+    assert_eq!(requires(&s), json!(["blend-add"]), "the layer's");
+}
+
+/// A web item draws each layer on its own: it says once which lose their blend, and an additive
+/// raster's picture and tiles are the raster, not the white it was added to.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_web_item_says_the_blends_it_leaves_out() {
+    let dir = std::env::temp_dir().join(format!("rustgis-web-blend-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = super::world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let made = |s: &mut Session, command: &str, layer: &str, file: &str| {
+        let mark = s.notice_mark();
+        s.run(command, &json!({"layer": layer, "path": dir.join(file)})).unwrap_or_else(|e| panic!("{command}: {e}"));
+        let said = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedWebBlend)).map(|n| n.text.clone());
+        (said.collect::<Vec<_>>(), std::fs::read(dir.join(file)).unwrap())
+    };
+    let routes = [
+        ("share.webMap", "Countries", "map.html", "dem, Countries: drawn in the web map"),
+        ("share.webLayer", "Countries", "layer.zip", "Countries: drawn in the web layer"),
+        ("share.webStyle", "Countries", "style.json", "Countries: drawn in the web style"),
+        // (It has no rasters.)
+        ("share.webScene", "Countries", "scene.glb", "Countries: drawn in the web scene"),
+        ("imagery.hostedImagery", "dem", "tiles.zip", "dem: drawn in the web tiles"),
+    ];
+    let plain = routes.map(|(command, layer, file, _)| {
+        let (said, bytes) = made(&mut s, command, layer, file);
+        assert!(said.is_empty(), "{command}: {said:?}");
+        bytes
+    });
+    for layer in ["Countries", "dem"] {
+        s.run("layer.blend", &json!({"layer": layer, "mode": "add"})).unwrap();
+    }
+    for ((command, layer, file, what), plain) in routes.into_iter().zip(plain) {
+        let (said, bytes) = made(&mut s, command, layer, file);
+        assert_eq!(said, [format!("{what} without the blend mode set on the map")], "{command}");
+        assert!(bytes == plain, "{command}: the item itself is as without the blend");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every PDF says once which layer it blends with Screen instead, its code with it: the map's, a
+/// layout's, a report's and a presentation's. A PNG or SVG, and a PDF of any other blend, don't.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn each_pdf_export_says_the_additive_layer_it_screens() {
+    let dir = std::env::temp_dir().join(format!("rustgis-additive-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = super::world();
+    let mut shops = rustgis_data::Dataset::new("Shops", rustgis_data::GeometryType::Point, Vec::new());
+    shops.push(Some(rustgis_data::Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), Vec::new());
+    s.map_mut().add_dataset(shops);
+    s.run("layout.new", &json!({"name": "Sheet", "template": "map", "width": 120, "height": 90})).unwrap();
+    s.run("report.new", &json!({"layer": "Shops", "name": "R"})).unwrap();
+    s.run("report.existingTemplate", &json!({"report": "R", "layout": "Sheet", "end": true})).unwrap();
+    s.run("presentation.new", &json!({})).unwrap();
+    s.run("presentation.mapPage", &json!({})).unwrap();
+    let said = |s: &mut Session, command: &str, file: &str| -> Vec<String> {
+        let mark = s.notice_mark();
+        let mut p = json!({"path": dir.join(file), "dpi": 72});
+        if command == "report.export" {
+            p["report"] = json!("R");
+        }
+        s.run(command, &p).unwrap_or_else(|e| panic!("{command}: {e}"));
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::ApproximatedPdfBlend)).map(|n| n.text.clone()).collect()
+    };
+    let routes = ["share.exportMap", "layout.export", "report.export", "presentation.export"];
+    for mode in ["screen", "add"] {
+        s.run("layer.blend", &json!({"layer": "Countries", "mode": mode})).unwrap();
+        for command in routes {
+            let got = said(&mut s, command, "out.pdf");
+            let want = usize::from(mode == "add");
+            assert_eq!(got.len(), want, "{command}, {mode}: {got:?}");
+            let text = "'Countries': a PDF has no additive blend mode, so what is blended so is drawn with Screen, which can be darker";
+            assert!(got.iter().all(|t| t.ends_with(text)), "{command}: {got:?}");
+        }
+    }
+    for (command, file) in [("share.exportMap", "out.png"), ("layout.export", "page.png"), ("layout.export", "page.svg")] {
+        assert_eq!(said(&mut s, command, file), Vec::<String>::new(), "{file}");
+    }
+    assert!(std::fs::read_to_string(dir.join("page.svg")).unwrap().contains("mix-blend-mode:plus-lighter"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

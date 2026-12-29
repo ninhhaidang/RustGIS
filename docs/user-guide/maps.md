@@ -752,7 +752,7 @@ the south. Use `"tms": true` in `map.addTiles` for a direct template. RustGIS re
 it ignores that option on adding a layer, opening a project or importing a map. A GeoLibre
 layer's TMS setting does not override a TileJSON. Without a scheme, the default is XYZ.
 
-A blend mode (Multiply, Screen, Overlay, Darken, Lighten, Difference) combines a tile layer with
+A blend mode (Multiply, Screen, Additive, Overlay, Darken, Lighten, Difference) combines a tile layer with
 what is drawn beneath it (tile layers, the basemap, and map layers when it's placed over them): stack imagery over a hillshade and set it to Multiply to
 let the terrain show through. Overlays stay over the basemaps; choosing a built-in basemap
 removes the web basemaps but keeps the overlays. Tile layers are saved with the project, and
@@ -1334,11 +1334,12 @@ Mode** switches it by hand.
 **View › Display › GPU Rendering** (beta) draws supported parts of the flat map on the GPU
 for smoother navigation on large datasets. Unsupported geometry and layer effects fall back
 to the CPU. Raster tiles and opaque vector tile styles can be drawn directly on the GPU on a
-north-up Web Mercator map; translucent or blended tiles use cached pictures during navigation.
+north-up Web Mercator map; translucent tiles use cached pictures during navigation.
 
 GPU Rendering is off by default and remembered across sessions (`ui.map.gpu` is the command;
 `RUSTGIS_GPU=1` forces it on for development). The globe, view effects and colour-vision
-simulation stay on the CPU, and exports are unaffected. A rotated or tilted map uses the GPU
+simulation stay on the CPU, as does a map showing a layer or tile layer with a blend mode other than
+Normal, and exports are unaffected. A rotated or tilted map uses the GPU
 only when every visible layer can be drawn there: tiles, rasters, terrain, transparency,
 masking, swipe, blending, aggregation, graphics, stacked strokes, fills or labels with icons keep it
 on the CPU. Extrusions use the GPU only on a tilted map. In the desktop app, if the graphics

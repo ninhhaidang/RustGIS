@@ -476,8 +476,11 @@ pub(super) fn hosted_within(s: &mut Session, p: &Value, out: super::exports::Out
     let mut layer = s.map().layer_by_name(&lname).cloned().ok_or("no such layer")?;
     super::effects::whole_for_tiles(s.map(), &layer)?;
     rustgis_render::raster_export::whole_tone(layer.tone.as_ref())?;
-    // Tiled even when hidden on the map.
+    // Tiled even when hidden on the map, and of its own colours: a blend would mix them with the
+    // blank map's white.
     layer.visible = true;
+    super::sharing::say_unblended(s, "the web tiles", [&layer]);
+    layer.blend = rustgis_map::effects::Blend::Normal;
     // The raster's extent in longitude/latitude, from its corners and edges.
     let mut e = rustgis_geom::Extent::EMPTY;
     let tr = r.transformer();

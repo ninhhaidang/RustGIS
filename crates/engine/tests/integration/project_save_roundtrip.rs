@@ -106,7 +106,7 @@ fn step() -> impl Strategy<Value = (&'static str, Value)> {
             .prop_map(|(l, c, n)| ("layer.marker", json!({"layer": l, "char": c, "size": n}))),
         (layer.clone(), prop::sample::select(vec!["pop > 10", "name = 'é'", "", "day >= '2000-01-01'", "seen < '2026-03-05T08:00Z'"]))
             .prop_map(|(l, w)| ("layer.definitionQuery", json!({"layer": l, "where": w}))),
-        (layer.clone(), prop::sample::select(vec!["multiply", "screen", "normal"]))
+        (layer.clone(), prop::sample::select(vec!["multiply", "screen", "add", "normal"]))
             .prop_map(|(l, m)| ("layer.blend", json!({"layer": l, "mode": m}))),
         (layer.clone(), name()).prop_map(|(l, n)| (
             "layer.displayFilters",

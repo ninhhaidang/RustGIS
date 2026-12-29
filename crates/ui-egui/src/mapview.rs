@@ -1525,7 +1525,8 @@ fn paint_split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect,
         && m.camera.bearing == 0.0
         && m.camera.pitch == 0.0
         && m.view.effects.is_none()
-        && m.view.color_vision == rustgis_engine::map::view::ColorVision::Normal;
+        && m.view.color_vision == rustgis_engine::map::view::ColorVision::Normal
+        && !rustgis_engine::render::blends(m, &view);
     // Fresh GPU scene? Keep it. Stale? Rebuild. Either way `rendered_gpu` tracks whether the
     // split map draws from `split_gpu` this frame.
     let unlocked = m.label_lock.is_none();
@@ -1701,7 +1702,8 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         && ((cam.bearing == 0.0 && cam.pitch == 0.0)
             || (app.map.gpu_turn_declined != Some(rev) && rustgis_engine::render::gpu_may_turn(app.session.map(), &turned_view)))
         && app.session.map().view.effects.is_none()
-        && app.session.map().view.color_vision == rustgis_engine::map::view::ColorVision::Normal;
+        && app.session.map().view.color_vision == rustgis_engine::map::view::ColorVision::Normal
+        && !rustgis_engine::render::blends(app.session.map(), &turned_view);
     let mut draped = if globe_view && moving {
         let (key, tiles) = drape_state(app);
         app.map.drape.prepare(ui.ctx(), app.session.map_mut(), key, tiles, w, h, ppp, time)

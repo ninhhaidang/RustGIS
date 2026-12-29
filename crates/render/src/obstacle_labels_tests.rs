@@ -719,7 +719,7 @@ fn rows_far_from_the_view_are_skipped_before_they_are_projected() {
     assert_eq!(OBSTACLE_ROWS.with(std::cell::Cell::get), 1);
 }
 
-/// In a GPU frame, a layer the GPU doesn't draw (a blended one) is drawn on the CPU, so its plain
+/// In a GPU frame, a layer the GPU doesn't draw (a see-through one) is drawn on the CPU, so its plain
 /// markers count where the CPU's cull has their point, not the wider one of the GPU's meshes.
 #[test]
 fn a_gpu_frames_cpu_layer_is_culled_as_the_cpu_does() {
@@ -733,7 +733,7 @@ fn a_gpu_frames_cpu_layer_is_culled_as_the_cpu_does() {
     let id = obstacle(&mut m, at(&v, (-42.0, 300.0)), 10);
     let l = m.layer_mut(id).unwrap();
     l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { size: 60.0, ..l.symbol(0) });
-    l.blend = rustgis_map::effects::Blend::Multiply;
+    l.transparency = 50.0;
     let Some(RenderOutput::Gpu(scene)) = render_backend(&mut m, &v, Backend::Gpu) else { panic!("a gpu scene") };
     assert!(scene.labels.iter().any(|l| l.text == "Town"), "{:?}", scene.labels);
 }

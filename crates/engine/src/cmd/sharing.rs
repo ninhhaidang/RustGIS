@@ -492,6 +492,16 @@ impl Unplaced {
     }
 }
 
+/// Says which of `layers` `what` (a web item) draws without the blend mode set on the map.
+pub(super) fn say_unblended<'a>(s: &mut Session, what: &str, layers: impl IntoIterator<Item = &'a Layer>) {
+    let blended = |l: &&Layer| l.blend != rustgis_map::effects::Blend::Normal;
+    let names: Vec<&str> = layers.into_iter().filter(blended).map(|l| l.name.as_str()).collect();
+    if !names.is_empty() {
+        let text = format!("{}: drawn in {what} without the blend mode set on the map", names.join(", "));
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedWebBlend, text.into());
+    }
+}
+
 /// Build the saved payload for each share kind; web tools carry capabilities of their steps.
 fn share_bytes_inner(
     s: &mut Session,
@@ -522,6 +532,7 @@ fn share_bytes_inner(
                 let text = format!("{}: drawn or toned whole in the web map, which takes no masks", names.join(", "));
                 s.notify_loss(LossCode::DroppedMask, text.into());
             }
+            say_unblended(s, "the web map", m.layers.iter().filter(|l| l.visible));
             if let Some(note) = renames.geojson_note("The web map") {
                 s.say(note);
             }
@@ -540,6 +551,7 @@ fn share_bytes_inner(
             let mut limited = 0usize;
             let zip = web_layer_zip(s, &l, &mut unplaced, &mut limited, out, feature_limit)?;
             unplaced.say(s, "The web layer");
+            say_unblended(s, "the web layer", [&l]);
             if let Some(note) = rustgis_data::io::geojson_names_note(&l.dataset, &l.name) {
                 s.say(note);
             }
@@ -555,6 +567,7 @@ fn share_bytes_inner(
         "webStyle" => {
             let l = layer_of(s, p)?;
             let style = web_style(&l);
+            say_unblended(s, "the web style", [&l]);
             Ok((l.name.clone(), out.json_pretty(&style)?, l.name.clone()))
         }
         "locator" => {
@@ -612,6 +625,7 @@ fn share_bytes_inner(
             for note in scene.notes() {
                 s.say(note);
             }
+            say_unblended(s, "the web scene", m.layers.iter().filter(|l| shared_layer("webScene", l)));
             Ok((m.name.clone(), scene.bytes, m.name.clone()))
         }
         "linkChart" => {
@@ -1740,7 +1754,10 @@ const L=["#,
             let mut only = Map::new("raster");
             only.basemap = rustgis_map::Basemap::Blank;
             only.graticule = false;
-            only.layers = vec![l.clone()];
+            // Of its own colours: a blend would mix them with the blank map's white.
+            let mut own = l.clone();
+            own.blend = rustgis_map::effects::Blend::Normal;
+            only.layers = vec![own];
             let (a, b) = (
                 rustgis_geom::lonlat_to_merc(Coord::new(e.min_x, e.min_y.max(-85.0))),
                 rustgis_geom::lonlat_to_merc(Coord::new(e.max_x, e.max_y.min(85.0))),

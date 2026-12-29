@@ -342,7 +342,7 @@ fn source(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     });
 }
 
-/// When and how the layer draws: its visibility range, transparency, masking, a raster's blend and
+/// When and how the layer draws: its visibility range, transparency, blend, masking, a raster's
 /// tone or a feature layer's reference scale, its depth priority and, for a polygon layer, its extrusion.
 fn display(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     heading(ui, "Visibility Range", t);
@@ -354,8 +354,8 @@ fn display(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     }
     heading(ui, "Effects", t);
     crate::panes::transparency_row(app, ui, l);
+    blend_row(app, ui, l);
     if l.is_raster() {
-        blend_row(app, ui, l);
         egui::CollapsingHeader::new(tl!("Tone")).id_salt(("layer_properties_tone", l.id)).default_open(l.tone.is_some()).show(ui, |ui| {
             if let Some(mut p) = crate::ribbon::tone_rows(ui, ("properties", l.instance_id()), l.tone.clone()) {
                 p["layer"] = json!(l.id);
@@ -477,7 +477,7 @@ fn priority_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
     });
 }
 
-/// How a raster's colours combine with what's beneath (`layer.blend`), as the ribbon's Layer
+/// How the layer's colours combine with what's beneath (`layer.blend`), as the ribbon's Layer
 /// Blend menu offers it.
 fn blend_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
     ui.horizontal(|ui| {
@@ -974,6 +974,21 @@ mod tests {
         assert_eq!(x.height, 200.0, "the height is kept: {kind} {x:?}");
     }
 
+    /// A feature layer's blend is set here too, the additive one by its own name (#2521): "Add" is
+    /// what the interface says of adding something.
+    #[test]
+    fn a_feature_layers_blend_is_set_in_the_pane() {
+        let mut h = harness(with_cities());
+        h.run();
+        open_tab(&mut h, "Display");
+        h.get_by_role_and_label(Role::ComboBox, "Layer Blend").click();
+        h.run();
+        h.get_by_label("Additive").click();
+        h.run();
+        let cities = layer_id(h.state(), "Cities");
+        assert_eq!(h.state().session.map().layer(cities).unwrap().blend, rustgis_engine::map::effects::Blend::Add);
+    }
+
     /// Each tab's inputs are reachable by their row labels.
     #[test]
     fn inputs_are_reachable_by_their_row_labels() {
@@ -983,11 +998,10 @@ mod tests {
         assert!(h.query_by_role_and_label(Role::CheckBox, "Visible").is_some());
         assert!(h.query_by_role_and_label(Role::CheckBox, "Selectable").is_some());
         open_tab(&mut h, "Display");
-        for label in ["Out Beyond", "In Beyond", "Masking", "Reference scale"] {
+        for label in ["Out Beyond", "In Beyond", "Layer Blend", "Masking", "Reference scale"] {
             assert!(h.query_by_role_and_label(Role::ComboBox, label).is_some(), "missing input: {label}");
         }
         assert!(h.query_by_role_and_label(Role::SpinButton, "Depth priority").is_some());
-        assert!(h.query_by_role_and_label(Role::ComboBox, "Layer Blend").is_none(), "blend is a raster's");
         open_tab(&mut h, "Source");
         assert!(h.query_by_label("Geometry").is_some(), "the Details rows");
         assert!(h.query_by_role_and_label(Role::Button, "Define Projection…").is_some(), "here, not in the layer menu");

@@ -295,7 +295,11 @@ pub const CAPABILITIES: &[&str] = &[
     TABLE_DEFINITION_QUERY,
     "shaded-relief-tones",
     "layout-picture-clip",
+    BLEND_ADD,
 ];
+/// A layer or tile layer of additive blend (`Blend::Add`, #2521): an older reader doesn't know the
+/// mode, so it can't read the layer.
+pub(crate) const BLEND_ADD: &str = "blend-add";
 /// A standalone table with a definition query (`Table::definition_query`, #4075): an older reader
 /// would open the table without it and save the project again without the query.
 pub(crate) const TABLE_DEFINITION_QUERY: &str = "table-definition-query";

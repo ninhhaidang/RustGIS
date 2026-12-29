@@ -110,6 +110,17 @@ fn unique_values_on_points_read_back_as_written() {
     assert!(near(back.min_scale, 250_000.0) && near(back.max_scale, 5_000.0), "{:?} {:?}", back.min_scale, back.max_scale);
 }
 
+/// Every blend is written as the number that reads back as it, with nothing to say (#2521).
+#[test]
+fn every_blend_reads_back_as_written() {
+    for blend in crate::effects::Blend::ALL {
+        let mut l = layer(GeometryType::Point);
+        l.blend = blend;
+        let (back, report) = round_trip(&l);
+        assert_eq!((back.blend, report.notes.len()), (blend, 0), "{:?}", report.notes);
+    }
+}
+
 /// A line of stacked strokes in levels: a casing under a dashed, shifted core, each with its cap,
 /// join and level; one taking the class's colour and width.
 #[test]

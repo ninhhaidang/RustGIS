@@ -762,6 +762,7 @@ fn blend_of(mode: BlendMode) -> Option<Blend> {
         BlendMode::SourceOver => Blend::Normal,
         BlendMode::Multiply => Blend::Multiply,
         BlendMode::Screen => Blend::Screen,
+        BlendMode::Plus => Blend::Add,
         BlendMode::Overlay => Blend::Overlay,
         BlendMode::Darken => Blend::Darken,
         BlendMode::Lighten => Blend::Lighten,
@@ -938,6 +939,15 @@ mod tests {
         assert_eq!(alpha(22), Some(255), "the child inside the clip");
         assert_eq!(alpha(17), Some(0), "the child outside the clip");
         assert_eq!(alpha(27), Some(0), "the clip past the child");
+    }
+
+    /// Every blend a layer can have is kept by a recording: one it couldn't would draw a picture as
+    /// if nothing were beneath it.
+    #[test]
+    fn a_recording_keeps_every_blend() {
+        for b in Blend::ALL {
+            assert_eq!(blend_of(crate::blend_mode(b)), Some(b), "{b:?}");
+        }
     }
 
     /// A halo of no width, or of one that isn't a number, draws nothing (#1815): not a copy of

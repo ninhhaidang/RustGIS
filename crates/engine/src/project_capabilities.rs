@@ -1,7 +1,7 @@
 //! Required capabilities at saved-document boundaries. The derived Project fields stay the
 //! serialization source of truth; the header is computed from the payload, never cached.
 
-use rustgis_map::{Layer, Map, raster::RasterRenderer};
+use rustgis_map::{Layer, Map, effects::Blend, raster::RasterRenderer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::{Borrow, Cow};
@@ -1065,6 +1065,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::FRAME_PICTURE_TEXT_SHADOW, command_shadows_frame_picture_text),
     (super::TABLE_DEFINITION_QUERY, command_sets_table_definition_query),
     ("layout-picture-clip", command_clips_picture),
+    (super::BLEND_ADD, command_blends_additively),
 ];
 
 /// A saved `layer.definitionQuery` targeting a standalone table via `"table"` (#4075): an older
@@ -1525,6 +1526,18 @@ fn command_uses_themes(id: &str, params: &Value) -> bool {
     match id {
         "map.theme.add" | "map.theme.apply" | "map.theme.update" | "map.theme.rename" | "map.theme.remove" | "map.themes" => true,
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_themes)),
+        _ => false,
+    }
+}
+
+/// A saved `layer.blend`, `map.addTiles` or `map.setTiles` asking for the additive blend (#2521), read
+/// as the commands read it: an older reader refuses the mode, so the step would fail where it runs.
+fn command_blends_additively(id: &str, params: &Value) -> bool {
+    let adds = |key: &str| crate::cmd::ps(params, key).and_then(Blend::from_code) == Some(Blend::Add);
+    match id {
+        "layer.blend" => adds("mode"),
+        "map.addTiles" | "map.setTiles" => adds("blend"),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_blends_additively)),
         _ => false,
     }
 }
@@ -4672,6 +4685,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.tone.is_some(), "layer-tone"),
         // Only inside or outside a polygon layer's shapes: an older reader would tone it whole.
         (layer.tone.as_ref().is_some_and(|t| t.mask.is_some()), "layer-tone-mask"),
+        // Blended additively (#2521): an older reader doesn't know the mode.
+        (layer.blend == Blend::Add, super::BLEND_ADD),
         // A credit of its own: an older reader would show the file's, or none, and save it so.
         (layer.credit.is_some(), "layer-credit"),
         // Exclusions from Needs attention: an older reader would drop them on saving.
@@ -4775,6 +4790,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
     let mut tile_mask = false;
+    let mut additive = false;
     let mut earth_engine = false;
     let mut ascii_crs = false;
     let mut tiff_crs = false;
@@ -4831,6 +4847,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
         // A tile layer masked by a polygon layer (#2530), which an older reader would draw whole.
         tile_mask |= map.tiles.iter().any(|t| t.mask.is_some());
+        additive |= map.layers.iter().map(|l| l.blend).chain(map.tiles.iter().map(|t| t.blend)).any(|b| b == Blend::Add);
         // What an Earth Engine layer shows (#5550), which an older reader would save it without:
         // once its map expired nothing could make it again, nor say where a raster's cells came from.
         earth_engine |= map.tiles.iter().any(|t| t.earth_engine.is_some()) || map.layers.iter().any(earth_engine_source);
@@ -4986,6 +5003,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (callout_lines, "label-callout-line"),
         (crisp, "tile-resampling"),
         (tile_mask, "tile-mask"),
+        (additive, super::BLEND_ADD),
         (earth_engine, "earth-engine-source"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
@@ -7134,6 +7152,15 @@ mod tests {
             (&[], "labels.placement", json!({"lineStyle": "simple"})),
             (&[], "labels.placement", json!({"lineStyle": null})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
+            // Read in any case, as the commands read it; the modes before it need nothing.
+            (&["blend-add"], "layer.blend", json!({"layer": "Cities", "mode": "Add"})),
+            (&["blend-add"], "map.addTiles", json!({"blend": "add"})),
+            (&["blend-add"], "map.setTiles", json!({"index": 0, "blend": "add"})),
+            (&[], "layer.blend", json!({"mode": "screen"})),
+            (&[], "layer.blend", json!({"mode": null})),
+            (&[], "layer.blend", json!({"mode": 4})),
+            (&[], "layer.blend", json!({"blend": "add"})),
+            (&[], "map.setTiles", json!({"index": 0, "blend": "multiply"})),
             (&["tile-source-style"], "map.setTiles", json!({"layers": ["roads"]})),
             (&["tile-source-style"], "map.setTiles", json!({"styleLayers": null})),
             (&[], "map.addTiles", json!({"layers": ["roads"]})),

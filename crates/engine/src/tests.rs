@@ -18,6 +18,8 @@ mod layout_extent_fill;
 #[path = "tests/layout_removed_layer.rs"]
 mod layout_removed_layer;
 
+#[path = "tests/additive_blend.rs"]
+mod additive_blend;
 #[path = "tests/drop_shadow.rs"]
 mod drop_shadow;
 #[path = "tests/empty_group_order.rs"]

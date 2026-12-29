@@ -613,7 +613,7 @@ pub fn commands() -> Vec<C> {
         .roles(&[])
         .effects(crate::policy::Effects::NONE)
         .when(need_layer)
-        .params(r#"{"layer"?, "mode": "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference"}"#),
+        .params(r#"{"layer"?, "mode": "normal"|"multiply"|"screen"|"add"|"overlay"|"darken"|"lighten"|"difference"} (how a raster or feature layer's colours combine with what is beneath it; "add" sums them, as Plus, Addition or Linear Dodge in other programs)"#),
         C::new("layer.tone", "Layer Tone", "Style › Effects", set_tone)
             .inputs(tone_inputs)
             .roles(&[])

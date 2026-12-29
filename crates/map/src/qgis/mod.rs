@@ -2289,6 +2289,7 @@ fn blend_of(mode: i32) -> Option<Blend> {
         0 => Blend::Normal,
         1 => Blend::Lighten,
         2 => Blend::Screen,
+        4 => Blend::Add,
         5 => Blend::Darken,
         6 => Blend::Multiply,
         8 => Blend::Overlay,

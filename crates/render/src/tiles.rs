@@ -2677,12 +2677,10 @@ pub(crate) mod tests {
             DrawCmd::Image { .. } => false,
             _ => true,
         }));
-        // Blended, or a style that draws more than raster tiles: still a picture.
+        // Blended, the frame is the CPU's; a style that draws more than raster tiles is a picture.
         m.tiles[0].opacity = 1.0;
         m.tiles[0].blend = rustgis_map::effects::Blend::Multiply;
-        let Some(RenderOutput::Gpu(scene)) = crate::render_backend(&mut m, &view, Backend::Gpu) else { panic!("a gpu scene") };
-        assert!(scene.cmds.iter().any(|c| matches!(c, DrawCmd::Image { .. })));
-        assert!(!scene.cmds.iter().any(|c| matches!(c, DrawCmd::Tiles { .. })));
+        assert!(matches!(crate::render_backend(&mut m, &view, Backend::Gpu), Some(RenderOutput::Cpu(_))));
         m.tiles[0].blend = rustgis_map::effects::Blend::Normal;
         m.tiles.insert(0, TileLayer::new("Blue", TileKind::Style, "https://tiles.test/style.json"));
         crate::render_complete(&mut m, &view).unwrap();
@@ -2758,11 +2756,39 @@ pub(crate) mod tests {
         m.tiles[0].blend = rustgis_map::effects::Blend::Screen;
         let p = pixel(&mut m);
         assert!(p[0] > 220 && p[1] > 80 && p[2] > 0xE0, "{p:?}");
+        // Added: the red alone and the blue alone, summed.
+        m.tiles[0].blend = rustgis_map::effects::Blend::Normal;
+        let blue = pixel(&mut m);
+        let over = m.tiles.remove(0);
+        let red = pixel(&mut m);
+        m.tiles.insert(0, over);
+        m.tiles[0].blend = rustgis_map::effects::Blend::Add;
+        let p = pixel(&mut m);
+        assert!((0..3).all(|c| p[c].abs_diff(red[c].saturating_add(blue[c])) <= 1) && p != blue, "{red:?} + {blue:?}: {p:?}");
         // And in the mosaic warped onto another projection (the globe shades it a little).
         m.tiles[0].blend = rustgis_map::effects::Blend::Multiply;
         m.projection = Projection::Globe;
         let p = pixel(&mut m);
         assert!(p[0] < 60 && p[1] < 40 && p[2] < 60, "{p:?}");
+    }
+
+    /// With no other tile layer beneath it, one blends with the basemap (#2521): added to a white
+    /// one it leaves it white, on the globe and in another projection too, where it is warped.
+    #[test]
+    fn a_blended_tile_layer_alone_blends_with_the_basemap() {
+        serve();
+        for projection in [Projection::WebMercator, Projection::Globe, Projection::Custom("EPSG:3035".into())] {
+            let mut m = Map::new("Map");
+            (m.graticule, m.basemap) = (false, rustgis_map::Basemap::Blank);
+            m.set_projection(projection.clone());
+            let paper = pixel(&mut m);
+            m.tiles.push(TileLayer::new("Blue", TileKind::Style, "https://tiles.test/style.json"));
+            let blue = pixel(&mut m);
+            assert!(blue[0] < 100, "{projection:?}: {blue:?}");
+            m.tiles[0].blend = rustgis_map::effects::Blend::Add;
+            let p = pixel(&mut m);
+            assert!((0..4).all(|c| p[c] >= paper[c]), "{projection:?}: {p:?} on {paper:?}");
+        }
     }
 
     /// A layout page drawn while a map frame's tiles are still on their way says so, for the

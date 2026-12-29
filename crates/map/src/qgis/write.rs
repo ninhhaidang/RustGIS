@@ -1291,6 +1291,7 @@ fn blend_mode(b: Blend) -> u8 {
         Blend::Normal => 0,
         Blend::Lighten => 1,
         Blend::Screen => 2,
+        Blend::Add => 4,
         Blend::Darken => 5,
         Blend::Multiply => 6,
         Blend::Overlay => 8,

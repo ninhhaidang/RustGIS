@@ -1432,7 +1432,7 @@ mod tests {
 
     #[test]
     fn a_see_through_layer_on_the_gpu_is_placed_again_at_its_new_transparency() {
-        let (mut map, view, below, above) = over_a_raster();
+        let (mut map, view, below, _) = over_a_raster();
         let set = |map: &mut Map, t: f32| map.layer_mut(below).map(|l| l.transparency = t);
         let opacities = |s: &crate::gpu_scene::GpuScene| {
             s.cmds
@@ -1467,27 +1467,16 @@ mod tests {
         assert!(!RECOMBINED.get());
         let (was, now) = (pictures(&last), pictures(&scene));
         assert!(was.first() == now.first() && was.get(1) != now.get(1), "the raster's kept, the squares' drawn again");
-        // Blended, the layer is composited into the picture under it on the CPU, as before; its
-        // transparency changed alone still composites the layer kept, not drawn again.
+        // Blended, the frame is the CPU's ([`crate::blends`]); its transparency changed alone still
+        // composites the layer kept, not drawn again.
         if let Some(l) = map.layer_mut(below) {
             l.blend = rustgis_map::effects::Blend::Multiply;
         }
         for t in [50.0, 60.0, 70.0] {
             set(&mut map, t);
-            let (_, scene) = draw_gpu(&mut map, &view);
-            assert_eq!(opacities(&scene), vec![100], "one picture");
+            assert!(matches!(crate::render_backend(&mut map, &view, Backend::Gpu), Some(crate::RenderOutput::Cpu(_))));
         }
         assert!(RECOMBINED.get());
-        // Of normal blend under a blended layer, which blends with the picture under it: still
-        // composited into it, so the blended layer sees what the see-through one drew.
-        if let Some(l) = map.layer_mut(below) {
-            l.blend = rustgis_map::effects::Blend::Normal;
-        }
-        if let Some(l) = map.layer_mut(above) {
-            l.blend = rustgis_map::effects::Blend::Multiply;
-        }
-        let (_, scene) = draw_gpu(&mut map, &view);
-        assert_eq!(opacities(&scene), vec![100], "the raster, the squares and the points in one picture");
     }
 
     #[test]

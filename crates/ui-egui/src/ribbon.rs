@@ -5370,6 +5370,7 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
         }
         let (id, shadow, glow) = (layer.id, layer.shadow, layer.glow);
         col(ui, |ui| {
+            blend_menu(ui, app, layer);
             small_form_menu(ui, app, "drop_shadow", "Drop Shadow", "A soft shadow under the layer's features.", move |ui, app| {
                 shadow_controls(app, ui, id, shadow)
             });
@@ -5464,6 +5465,19 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
             });
         }
     }
+}
+
+/// How the active layer, a raster or feature layer, blends with what is beneath it (`layer.blend`).
+fn blend_menu(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Layer) {
+    let cur = layer.blend;
+    small_menu(ui, app, "transparency", "Layer Blend", "How the layer's colours combine with what's beneath.", move |ui, app| {
+        for b in rustgis_engine::map::effects::Blend::ALL {
+            if choice_row(ui, cur == b, tl!(b.label())).clicked() {
+                let _ = app.run("layer.blend", json!({"mode": b.code()}));
+                ui.close();
+            }
+        }
+    });
 }
 
 /// A feature layer's drop shadow (#3734): on or off, then its offset, blur, opacity and colour,
@@ -6477,15 +6491,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
     });
     group(ui, "Raster Effects", |ui| {
         col(ui, |ui| {
-            let cur = layer.blend;
-            small_menu(ui, app, "transparency", "Layer Blend", "How the layer's colours combine with what's beneath.", move |ui, app| {
-                for b in rustgis_engine::map::effects::Blend::ALL {
-                    if choice_row(ui, cur == b, tl!(b.label())).clicked() {
-                        let _ = app.run("layer.blend", json!({"mode": b.code()}));
-                        ui.close();
-                    }
-                }
-            });
+            blend_menu(ui, app, &layer);
             mask_menu(ui, app, &layer);
             let mut a = style.rotation;
             ui.horizontal(|ui| {

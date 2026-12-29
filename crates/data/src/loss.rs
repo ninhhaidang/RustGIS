@@ -551,6 +551,12 @@ loss_codes! {
         "Display filters that could not be read on a layer's reloaded fields were removed, or, after a cut-short answer, kept but not applied.",
         "Add the display filters again (Style › Drawing › Display Filters) once the fields return, or rewrite them for the current fields.",
     ),
+    DroppedWebBlend => (
+        "dropped.web-blend",
+        Dropped,
+        "A layer's blend mode was left out of a web map, web scene, web layer, web style or web tiles, which draw each layer in the Normal blend.",
+        "Set the blend again in the program that shows the item, if it has one, or share a picture of the map, which keeps it.",
+    ),
     DroppedExclusion => (
         "dropped.exclusion",
         Dropped,
@@ -730,6 +736,12 @@ loss_codes! {
         Approximated,
         "Letters hatched with lines were drawn filled instead, as a line of text would take more than 50 000 lines at the hatch's spacing.",
         "Hatch the text with a wider spacing, make its letters smaller, or break it into shorter lines.",
+    ),
+    ApproximatedPdfBlend => (
+        "approximated.pdf-blend",
+        Approximated,
+        "A PDF blends a layer set to the Additive blend with Screen, as PDF has no blend mode that sums colours: it looks the same over black, and can be darker elsewhere.",
+        "Export a PNG, or an SVG to open in a web browser, where the colours are summed; or set the layer's blend to Screen, so that the map and the PDF look alike.",
     ),
     ApproximatedLabelRepel => (
         "approximated.label-repel",

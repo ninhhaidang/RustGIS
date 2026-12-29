@@ -800,12 +800,13 @@ fn function(stops: &[(f32, Color)], alpha: bool) -> String {
     format!("<< /FunctionType 3 /Domain [0 1] /Functions [{}] /Bounds [{}] /Encode [{encode}] >>", pieces.join(" "), bounds.join(" "))
 }
 
-/// The PDF name of a blend mode.
+/// The PDF name of a blend mode. PDF has none that sums colours: Screen is the nearest, and
+/// can be darker ([`super::say_additive`] says so).
 fn blend_name(b: Blend) -> &'static str {
     match b {
         Blend::Normal => "Normal",
         Blend::Multiply => "Multiply",
-        Blend::Screen => "Screen",
+        Blend::Screen | Blend::Add => "Screen",
         Blend::Overlay => "Overlay",
         Blend::Darken => "Darken",
         Blend::Lighten => "Lighten",

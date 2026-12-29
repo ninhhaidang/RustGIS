@@ -1430,7 +1430,7 @@ ribbon and the layer's right-click menu. A tab per topic shows one part at a tim
   empty, the layer shows none, and **Use the File's Credit** goes back to the file's
   (`layer.credit`).
 - **Display**: the visibility range (**Out Beyond**, **In Beyond**, **Clear Limits**),
-  **Transparency**, **Masking**, a raster's **Layer Blend** and **Tone** or a feature layer's
+  **Transparency**, **Layer Blend**, **Masking**, a raster's **Tone** or a feature layer's
   **Reference scale**, and the **Depth priority** that View › Scene › Raise and Lower Priority change (a
   higher one draws on top, whatever the layer order). A polygon layer also has its
   **Extrusion**, as Style › Extrusion, Faces and Light and Shadow set it: the **Type** (None,
@@ -1644,9 +1644,24 @@ for the same. A layer that isn't polygons, a field that one of them lacks, or (f
 that isn't extruded yet refuses the whole list and changes none; the message names those layers
 (a list whose first layer isn't polygons is refused as that one layer would be).
 
-For a raster layer, the **Style** tab also has **Layer Blend** (multiply, screen, overlay,
-darken, lighten, difference), **Swipe** (the layer shows only left of a divider you slide, to
-compare it with what's beneath), **Masking**, **Rotation** and **Tone**.
+**Layer Blend** sets how a raster or feature layer's colours combine with what is beneath it:
+**Normal**, **Multiply**, **Screen**, **Additive**, **Overlay**, **Darken**, **Lighten** or
+**Difference**. For a raster it is in **Style › Raster Effects**, for a feature layer in **Style ›
+Drawing Effects**, and for both on the Layer Properties pane's Display tab (`layer.blend`, with
+`"mode": "add"` for Additive). It is the whole layer that blends, as one picture: its own features
+cover one another as they do in Normal.
+
+**Additive** sums the layer's colours and those beneath, up to white, so bright points or lines light
+up a dark basemap, and light it more where another additive layer crosses them. Other programs call
+it Addition (QGIS, whose layers are read and written so), Plus or Linear Dodge. Over white or a
+light basemap it shows little or nothing: use Multiply there. A PDF has no such mode, so it uses
+Screen, which can be darker, and the export says so
+([`approximated.pdf-blend`](loss-codes.md#approximated.pdf-blend)). An SVG has it as
+`plus-lighter`, which current web browsers draw; a program that doesn't know that mode may draw
+Screen or no blend.
+
+For a raster layer, the **Style** tab also has **Swipe** (the layer shows only left of a divider you
+slide, to compare it with what's beneath), **Masking**, **Rotation** and **Tone**.
 
 **Tone** changes the colours of one raster or tile layer and of nothing above or below it:
 **Saturation** (-100 is grey), **Brightness** (-100 is black, 100 white) and **Contrast**, each 0 as

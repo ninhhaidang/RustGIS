@@ -8,7 +8,7 @@ const GREY: Tone = Tone { saturation: -100.0, brightness: 0.0, contrast: 0.0, ma
 
 /// A colour raster of 4 x 2 pixels, 10 degrees each, from (`west`, 10): columns red, green, blue
 /// and one of no colour (transparent).
-fn photo(m: &mut Map, name: &str, west: f64) -> u32 {
+pub(super) fn photo(m: &mut Map, name: &str, west: f64) -> u32 {
     let columns = [[200.0, 60.0, 40.0, 255.0], [40.0, 180.0, 90.0, 255.0], [30.0, 70.0, 220.0, 255.0], [0.0; 4]];
     let bands = (0..4).map(|b| columns.iter().chain(&columns).map(|c| c[b] as f32).collect()).collect();
     let gt = GeoTransform { origin_x: west, origin_y: 10.0, pixel_width: 10.0, pixel_height: -10.0 };
@@ -19,7 +19,7 @@ fn photo(m: &mut Map, name: &str, west: f64) -> u32 {
 }
 
 /// Two photos side by side, the first from 40 degrees west, the second from the middle.
-fn photos() -> (Map, u32, u32) {
+pub(super) fn photos() -> (Map, u32, u32) {
     let mut m = Map::new("Map");
     m.basemap = rustgis_map::Basemap::Blank;
     m.graticule = false;
@@ -28,17 +28,17 @@ fn photos() -> (Map, u32, u32) {
 }
 
 /// The view in which a degree of longitude is 5 pixels: 400 by 80, the photos across it.
-fn view() -> View {
+pub(super) fn view() -> View {
     let camera = Camera::new(Coord::new(0.0, 0.0), rustgis_geom::MERCATOR_R.to_radians() / 5.0);
     View { width: 400.0, height: 80.0, pixels_per_point: 1.0, camera, sky: false }
 }
 
 /// The colours at the middle of the eight columns, west to east.
-fn columns(pm: &Pixmap) -> Vec<[u8; 4]> {
+pub(super) fn columns(pm: &Pixmap) -> Vec<[u8; 4]> {
     (0..8).map(|i| pm.pixel(25 + i * 50, 30).map(|p| [p.red(), p.green(), p.blue(), p.alpha()]).unwrap()).collect()
 }
 
-fn drawn(m: &mut Map) -> Vec<[u8; 4]> {
+pub(super) fn drawn(m: &mut Map) -> Vec<[u8; 4]> {
     columns(&render(m, &view()).unwrap().pixmap)
 }
 
@@ -153,7 +153,7 @@ fn a_large_picture_is_toned_alike_on_every_thread() {
 }
 
 /// A hidden polygon layer over the longitudes `west` to `east`.
-fn area(m: &mut Map, west: f64, east: f64) -> u32 {
+pub(super) fn area(m: &mut Map, west: f64, east: f64) -> u32 {
     let mut d = Dataset::new("Area", GeometryType::Polygon, vec![]);
     d.push(Some(square(west, east)), vec![]);
     let id = m.add_dataset(d);

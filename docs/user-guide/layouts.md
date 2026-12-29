@@ -1832,7 +1832,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   A PDF keeps the page as vectors: text, shapes, surrounds and map frames (their features, labels
   and grids, turned with the frame) stay sharp at any zoom or print size, and linear and radial
   gradient fills are PDF gradients. What is pixels by nature is a picture in it at the export's
-  `dpi`, keeping its layer's opacity and blend mode: rasters, web tile layers, pictures, legend
+  `dpi`, keeping its layer's opacity and blend mode (Additive as Screen, which the export says): rasters, web tile layers, pictures, legend
   images from map services, a masked layer, and a frame that is tilted, on the globe or with view
   effects. Hatch and dot fills, shapeburst fills, and sweeping, repeating or reflected gradients
   are pictures cut to their shape. The `dpi` also sets how fine the vectors' detail is kept, as a

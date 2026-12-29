@@ -106,7 +106,7 @@ impl CmdClip {
 }
 
 /// One draw command. `Image` is a CPU-rasterized run (basemap, tiles, rasters, and layers
-/// that need tiny-skia: masks, blend modes, transparency, aggregation, extrusion) at its
+/// that need tiny-skia: masks, transparency, aggregation, extrusion) at its
 /// exact z-position; `Mesh`/`Points` are lyon-tessellated vector layers.
 pub enum DrawCmd {
     /// Screen-sized premultiplied RGBA, drawn covering the whole map view at `opacity` (the

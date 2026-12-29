@@ -6,9 +6,11 @@
 //! drawing's layers (layout elements, map layers, their labels) become optional content groups,
 //! which vector editors open as layers ([`Options::layers`]).
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
 use rustgis_data::capped::Limit;
+use rustgis_map::effects::Blend;
 use tiny_skia::Pixmap;
 
 use crate::vector::{Drawing, Item, deflate_rows};
@@ -374,6 +376,46 @@ fn has_layer(items: &[Item]) -> bool {
     items.iter().any(|i| matches!(i, Item::Group(g) if g.layer.is_some() || has_layer(&g.items)))
 }
 
+/// What is blended additively: the layer (a map layer, a layout element) it is in, by its id, if it
+/// has one, and its name; None for the web tile layers of a map alone, which a recording doesn't name.
+type Blended<'a> = Option<(Option<u64>, &'a str)>;
+
+/// What in `items`, themselves in `layer`, is blended additively, added to `found`.
+fn additive<'a>(items: &'a [Item], layer: Blended<'a>, found: &mut BTreeSet<Blended<'a>>) {
+    for item in items {
+        let Item::Group(g) = item else { continue };
+        let layer = g.layer.as_deref().map(|name| (g.layer_id, name)).or(layer);
+        if g.blend == Blend::Add {
+            found.insert(layer);
+        }
+        additive(&g.items, layer, found);
+    }
+}
+
+/// Says what the pages' vectors blend additively, as a PDF has no such blend mode and
+/// [`content`] writes Screen for it: one notice, however many layers and pages.
+fn say_additive(pages: &[Page]) {
+    let mut found = BTreeSet::new();
+    for p in pages {
+        if let Content::Vector { items, .. } = &p.content {
+            additive(items, None, &mut found);
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    let mut named: Vec<String> =
+        found.iter().take(10).map(|l| l.map_or("web tile layers".to_string(), |(_, name)| format!("'{name}'"))).collect();
+    if found.len() > 10 {
+        named.push(format!("{} more", found.len() - 10));
+    }
+    crate::approximations::note_loss(
+        "\0pdf additive blend".to_string(),
+        rustgis_data::loss::LossCode::ApproximatedPdfBlend,
+        format!("{}: a PDF has no additive blend mode, so what is blended so is drawn with Screen, which can be darker", named.join(", ")),
+    );
+}
+
 /// Writes the pages as a PDF document, with their layers, its text in outlines
 /// ([`Text::Outlines`]).
 pub fn write(pages: &[Page], title: &str) -> Vec<u8> {
@@ -415,6 +457,7 @@ pub fn write_with_within(pages: &[Page], title: &str, options: Options, limit: &
 
 /// [`write_with`]'s document written to `out` as it is made, up to the first write refused.
 fn write_to(out: &mut dyn Write, pages: &[Page], title: &str, options: Options) -> std::io::Result<Vec<Outlined>> {
+    say_additive(pages);
     // Every face's glyphs, gathered before any is written: a face is embedded or not as a whole,
     // and its glyphs' codes are the subset's.
     let mut used: Vec<(&'static ab_glyph::FontRef<'static>, Vec<ab_glyph::GlyphId>)> = Vec::new();

@@ -407,12 +407,14 @@ fn group(out: &mut String, defs: &mut Defs, g: &Group) -> Option<()> {
     Some(())
 }
 
-/// The CSS `mix-blend-mode` of a blend mode.
+/// The CSS `mix-blend-mode` of a blend mode. Additive is `plus-lighter`, newer than the others:
+/// a reader of CSS that doesn't know it drops that declaration and keeps the Screen before it.
 fn blend_name(b: Blend) -> &'static str {
     match b {
         Blend::Normal => "normal",
         Blend::Multiply => "multiply",
         Blend::Screen => "screen",
+        Blend::Add => "screen;mix-blend-mode:plus-lighter",
         Blend::Overlay => "overlay",
         Blend::Darken => "darken",
         Blend::Lighten => "lighten",
@@ -653,6 +655,20 @@ mod tests {
         assert!(svg.contains(r#"style="mix-blend-mode:multiply;isolation:isolate""#), "{svg}");
         // The multiply's group sits right beside the layer beneath, in the frame's group.
         assert_eq!(svg, draw(false));
+    }
+
+    /// An additive group is `plus-lighter`, after a Screen for what doesn't know that mode (#2521).
+    #[test]
+    fn an_additive_group_is_plus_lighter_or_else_screen() {
+        let mut d = Drawing::new(40.0, 40.0);
+        d.begin_group(1.0, Blend::Add, None);
+        let square = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, 10.0, 10.0).unwrap());
+        d.fill(square, Brush::Solid(Color::from_rgba8(200, 0, 0, 255)), FillRule::Winding, Transform::identity());
+        d.end_group();
+        let (_, _, list) = d.finish();
+        let (mut svg, mut defs) = (String::new(), Defs::default());
+        items(&mut svg, &mut defs, &list).unwrap();
+        assert!(svg.contains(r#"<g style="mix-blend-mode:screen;mix-blend-mode:plus-lighter;isolation:isolate">"#), "{svg}");
     }
 
     /// Pixels drawn in many places (a picture marker at each point) are one `<image>` in the defs,

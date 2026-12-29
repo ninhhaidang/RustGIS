@@ -1606,7 +1606,8 @@
           "map-themes",
           "table-definition-query",
           "shaded-relief-tones",
-          "layout-picture-clip"
+          "layout-picture-clip",
+          "blend-add"
         ],
         "type": "string"
       },
@@ -1883,7 +1884,8 @@
     "map-themes",
     "table-definition-query",
     "shaded-relief-tones",
-    "layout-picture-clip"
+    "layout-picture-clip",
+    "blend-add"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2
