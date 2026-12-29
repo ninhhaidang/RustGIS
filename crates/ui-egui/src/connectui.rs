@@ -227,19 +227,50 @@ pub(crate) fn stopped(app: &mut RustGisApp) {
     }
 }
 
-/// Literal argument syntax for the shell named beside the copyable command.
-fn shell_arg(text: &str) -> String {
+/// PowerShell treats typographic single quotes as verbatim string delimiters and typographic
+/// double quotes as expandable string delimiters.
+#[cfg(any(windows, test))]
+const PS_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+#[cfg(any(windows, test))]
+const PS_DOUBLE_QUOTES: [char; 4] = ['"', '\u{201C}', '\u{201D}', '\u{201E}'];
+
+/// Literal argument syntax for Windows PowerShell (and Git Bash when safe double quotes apply).
+#[cfg(any(windows, test))]
+fn shell_arg_windows(text: &str) -> String {
     // An agent on Windows may run the line in Git Bash, where '' is lost: double quotes keep an
-    // apostrophe in both shells, unless something else in the path means more in them.
-    #[cfg(windows)]
-    if text.contains('\'') && !text.contains(['$', '`', '"']) && !text.contains("\\\\") {
+    // apostrophe (ASCII or typographic) in both shells, unless something else in the path means
+    // more in them.
+    if text.contains(PS_SINGLE_QUOTES)
+        && !text.contains(['$', '`'])
+        && !text.contains(PS_DOUBLE_QUOTES)
+        && !text.contains("\\\\")
+        && !text.ends_with('\\')
+    {
         return format!("\"{text}\"");
     }
+    let mut escaped = String::with_capacity(text.len() + 2);
+    escaped.push('\'');
+    for ch in text.chars() {
+        if PS_SINGLE_QUOTES.contains(&ch) {
+            escaped.push(ch);
+        }
+        escaped.push(ch);
+    }
+    escaped.push('\'');
+    escaped
+}
+
+/// Literal argument syntax for the shell named beside the copyable command.
+fn shell_arg(text: &str) -> String {
     #[cfg(windows)]
-    let escaped = text.replace('\'', "''");
+    {
+        shell_arg_windows(text)
+    }
     #[cfg(not(windows))]
-    let escaped = text.replace('\'', "'\\''");
-    format!("'{escaped}'")
+    {
+        let escaped = text.replace('\'', "'\\''");
+        format!("'{escaped}'")
+    }
 }
 
 /// A saved agent must launch the AppImage again, never a file from its temporary mount.
@@ -1883,6 +1914,20 @@ echo '{{"jsonrpc":"2.0","id":1,"result":{{}}}}'
             // The same in PowerShell and in Git Bash.
             assert_eq!(shell_arg("C:\\O'Brien\\a b.exe"), "\"C:\\O'Brien\\a b.exe\"");
             assert_eq!(shell_arg("\\\\server\\O'Brien\\a.exe"), "'\\\\server\\O''Brien\\a.exe'");
+        }
+        // PowerShell treats typographic single and double quotes as string delimiters too.
+        assert_eq!(shell_arg_windows("C:\\a'b\\$file.exe"), "'C:\\a''b\\$file.exe'");
+        assert_eq!(shell_arg_windows("C:\\O'Brien\\a b.exe"), "\"C:\\O'Brien\\a b.exe\"");
+        assert_eq!(shell_arg_windows("C:\\O\u{2019}Brien\\a b.exe"), "\"C:\\O\u{2019}Brien\\a b.exe\"");
+        assert_eq!(shell_arg_windows("\\\\server\\O'Brien\\a.exe"), "'\\\\server\\O''Brien\\a.exe'");
+        assert_eq!(shell_arg_windows("C:\\O'Brien\\"), "'C:\\O''Brien\\'");
+        for sq in PS_SINGLE_QUOTES {
+            let with_dollar = format!("C:\\a{sq}b\\$file.exe");
+            assert_eq!(shell_arg_windows(&with_dollar), format!("'C:\\a{sq}{sq}b\\$file.exe'"));
+            for dq in PS_DOUBLE_QUOTES {
+                let both = format!("C:\\a{sq}b\\{dq}c{dq}\\cli.exe");
+                assert_eq!(shell_arg_windows(&both), format!("'C:\\a{sq}{sq}b\\{dq}c{dq}\\cli.exe'"));
+            }
         }
     }
 }
