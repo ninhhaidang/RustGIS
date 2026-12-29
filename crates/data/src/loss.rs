@@ -201,12 +201,12 @@ loss_codes! {
         "dropped.zm",
         Dropped,
         "Z (height) or M (measure) values were not kept.",
-        "Keep the source file where heights or measures matter: only those of a GeoPackage, Shapefile, FlatGeobuf, GeoParquet, File Geodatabase, PostGIS or SQL Server table, an ArcGIS layer, a CSV or workbook WKT column or a source read through GDAL or DuckDB, and the heights of GeoJSON and TopoJSON, are kept so far (not those of a SQL Server table's curves, or its geographies larger than a hemisphere, nor the measures and some heights of layers with curves read through GDAL). To export features with them, write a GeoPackage, Shapefile, FlatGeobuf, GeoParquet 2.0, PostGIS table or CSV with WKT, or GeoJSON or GeoParquet 1.1 for heights alone."
+        "Keep the source file where heights or measures matter. GeoPackage, Shapefile, FlatGeobuf, GeoParquet, File Geodatabase, PostGIS or SQL Server tables, ArcGIS layers, CSV and workbook WKT columns, and sources read through GDAL or DuckDB keep both where the geometry supports them. Exceptions include File Geodatabase multipatches, SQL Server curves and geographies larger than a hemisphere, and the measures and some heights of layers with curves read through GDAL. GeoJSON and TopoJSON keep heights. LandXML, supported DXF entities and city-model lines also keep vertex heights. To export features with both, write a GeoPackage, Shapefile, FlatGeobuf, GeoParquet 2.0, PostGIS table or CSV with WKT. GeoJSON and GeoParquet 1.1 keep heights on export."
     ),
     DroppedUnreadableZ => (
         "dropped.unreadable-z",
         Dropped,
-        "A supplied height on an entity could not be read and was replaced with zero. This differs from a readable height dropped when keeping only XY coordinates. An unreadable block or INSERT placement height is not replaced: the import stops and names the block.",
+        "A supplied height on an entity could not be read. Vertex heights are left missing. Some entities that supply only an elevation field use zero there. An unreadable block or INSERT placement height stops the import and names the block.",
         "Correct the unreadable height in the source drawing, or remove it if zero is intended."
     ),
     DroppedCrsName => (

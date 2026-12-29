@@ -73,7 +73,7 @@ A result is right, or RustGIS says what it lost or assumed
   remaining distinct loss families and parser paths (see the finite
   [coverage inventory](crates/engine/testdata/reading-losses/README.md#coverage-boundaries)). It covers GeoJSON, TopoJSON, CSV,
   KML, KMZ, GPX, GML, GeoRSS,
-  DXF, LandXML and MapInfo, with height-loss cases for CityJSON, CityGML, GeoPackage,
+  DXF, LandXML and MapInfo, with retained line-height cases for CityJSON and CityGML and height-loss cases for GeoPackage,
   FlatGeobuf, GeoParquet and FileGDB, Z/M-loss and non-UTF-8 text cases for Shapefile, and
   ring-loss cases for OSM PBF, separate Z- and M-loss cases for feature-service PBF, and WKT
   height and collection retention cases for XLSX, ODS, XLS and XLSB, and
@@ -111,10 +111,11 @@ features build on.
 - Heights and measures in the formats and tools that still leave them out, and a way to convert a
   layer's heights to another vertical system, the rest of Phase 1 of
   [#726](https://github.com/opengeos/RustGIS/issues/726) (projects, GeoPackage, FlatGeobuf,
-  GeoParquet, Shapefile, File Geodatabase, PostGIS, SQL Server, ArcGIS layers, sources read through
-  GDAL or DuckDB and several tools keep both today, GeoJSON and TopoJSON heights only, and
-  [Data formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in a
-  GeoParquet 1.1 export, multipatch measures and the curves of SQL Server or GDAL; heights above the
+  GeoParquet, Shapefile, File Geodatabase, PostGIS, SQL Server, ArcGIS layers, CSV and workbook
+  WKT columns, sources read through GDAL or DuckDB and several tools keep both today. GeoJSON and
+  TopoJSON, LandXML, supported DXF entities and city-model lines keep heights. [Data
+  formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in a GeoParquet
+  1.1 export, multipatch measures and the curves of SQL Server or GDAL. Heights above the
   ellipsoid are converted when a layer goes to another datum).
 - Persistent attribute joins and virtual fields. _Decide first_ (they change `Feature`; needs an
   issue).

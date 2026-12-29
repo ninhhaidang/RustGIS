@@ -730,7 +730,14 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.dxf",
             dxf(&["0 LINE 8 0 10 0 20 0 30 5 11 1 21 1 31 5"]),
             dxf(&["0 LINE 8 0 10 0 20 0 30 5 11 1 21 1 31 9"]),
-            Imported("1 feature lost varying Z coordinates; only the elevation attribute is kept"),
+            Expect::Kept,
+        ),
+        case(
+            "DXF: heights calculated along a bulged polyline",
+            "a.dxf",
+            dxf(&["0 POLYLINE 70 8 0 VERTEX 10 0 20 0 30 5 42 1 0 VERTEX 10 1 20 1 30 5 0 SEQEND"]),
+            dxf(&["0 POLYLINE 70 8 0 VERTEX 10 0 20 0 30 5 42 1 0 VERTEX 10 1 20 1 30 9 0 SEQEND"]),
+            Expect::Classified(LossCode::ApproximatedZm, "35 heights were calculated at vertices inserted along bulged segments"),
         ),
         case(
             "DXF: an unreadable polyline vertex",
@@ -759,7 +766,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.xml",
             landxml(&irregular_line("<PntList2D>5 12</PntList2D>")),
             landxml(&irregular_line("<PntList3D>5 12 30</PntList3D>")),
-            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+            Expect::Kept,
         ),
         case(
             "LandXML: an unreadable point of an irregular line",
@@ -997,8 +1004,8 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
         .collect::<Vec<_>>();
     out.extend(kmz);
     out.extend([
-        case("CityJSON: varying line heights", "a.city.json", cityjson(0), cityjson(5), Expect::Classified(LossCode::DroppedZm, "Z or M")),
-        case("CityGML: varying line heights", "a.gml", citygml(0), citygml(5), Expect::Classified(LossCode::DroppedZm, "Z or M")),
+        case("CityJSON: varying line heights", "a.city.json", cityjson(0), cityjson(5), Expect::Kept),
+        case("CityGML: varying line heights", "a.gml", citygml(0), citygml(5), Expect::Kept),
         case("GeoPackage: a height", "a.gpkg", gpkg(fixture_dir, false), gpkg(fixture_dir, true), Expect::Kept),
         case(
             "FlatGeobuf: a height",
@@ -1111,7 +1118,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
     out
 }
 
-/// A line's uniform height is retained in city-model attributes; a varying one is lost.
+/// The same city-model line with two different vertex-height sequences.
 fn cityjson(z: i32) -> String {
     json!({
         "type": "CityJSON", "version": "2.0",
@@ -1379,14 +1386,15 @@ fn check_workbook(ds: &rustgis_engine::data::Dataset, collection: bool, height: 
     Ok(())
 }
 
-/// The height pair keeps the same XY and all ten DXF attributes; only the second Z is lost.
-fn check_dxf_height(ds: &rustgis_engine::data::Dataset) -> std::io::Result<()> {
+/// Checks attributes and both heights of the DXF line.
+fn check_dxf_height(ds: &rustgis_engine::data::Dataset, end_z: f64) -> std::io::Result<()> {
     use rustgis_engine::data::{Geometry, Value};
     use rustgis_engine::geom::Coord;
     let names: Vec<&str> = ds.fields.iter().map(|f| f.name.as_str()).collect();
     if names != ["layer", "entity", "color", "linetype", "text", "height", "rotation", "block", "elevation", "paperspace"]
         || ds.features.len() != 1
         || ds.features[0].geometry != Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]]))
+        || ds.features.zm(0).as_deref().and_then(rustgis_engine::data::Zm::z) != Some([5.0, end_z].as_slice())
         || ds.features[0].attrs
             != [
                 Value::Text("0".into()),
@@ -1620,9 +1628,6 @@ pub(super) fn read_keeping(
         }
         check_dxf_vertex(&native[0].0, dxf_vertex_lossy)?;
     }
-    if dxf_lossy {
-        dxf_messages.push("1 feature lost varying Z coordinates; only the elevation attribute is kept".into());
-    }
     if dxf_height {
         let native = rustgis_engine::data::dxf::read(file, content, &Default::default()).map_err(std::io::Error::other)?;
         let expected: Vec<Option<LossCode>> = dxf_messages.iter().map(|m| dxf_code(m)).collect();
@@ -1633,7 +1638,7 @@ pub(super) fn read_keeping(
         {
             return Err(std::io::Error::other(format!("DXF height native report: {native:?}")));
         }
-        check_dxf_height(&native[0].0)?;
+        check_dxf_height(&native[0].0, if dxf_lossy { 9.0 } else { 5.0 })?;
     }
     let mut s = Session::new(Project::default());
     // Layers and standalone tables (what a file without geometry adds).
@@ -1730,7 +1735,7 @@ pub(super) fn read_keeping(
         if s.map().layers.len() != 1 || !s.project.tables.is_empty() {
             return Err(std::io::Error::other("DXF height fixture didn't add exactly one layer"));
         }
-        check_dxf_height(&s.map().layers[0].dataset)?;
+        check_dxf_height(&s.map().layers[0].dataset, if dxf_lossy { 9.0 } else { 5.0 })?;
         let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         let codes: Vec<Option<LossCode>> = s.notices_since(mark).iter().map(|n| n.loss()).collect();
         let expected: Vec<Option<LossCode>> = dxf_messages.iter().map(|m| dxf_code(m)).collect();

@@ -1869,6 +1869,56 @@ fn reference(x: f64, y: f64, z: f64) -> String {
     format!("<core:referencePoint><gml:Point><gml:pos>{x} {y} {z}</gml:pos></gml:Point></core:referencePoint>")
 }
 
+#[test]
+fn a_placed_line_keeps_missing_prototype_heights() {
+    let prototype = r#"<core:relativeGMLGeometry><gml:LineString>
+        <gml:pos srsDimension="2">0 0</gml:pos><gml:pos srsDimension="3">1 1 -5</gml:pos>
+        </gml:LineString></core:relativeGMLGeometry>"#;
+    let member = furniture("mixed", &format!("{prototype}{}", reference(10.0, 20.0, 5.0)));
+    let out = read("model.gml", &model("EPSG:4979", &member), None).unwrap();
+    let lines = of_type(&out, GeometryType::Polyline);
+    let row = row_of(lines, "mixed");
+    let zm = lines.features.zm(row).unwrap();
+    assert!(zm.z().unwrap()[0].is_nan());
+    assert_eq!(zm.z().unwrap()[1], 0.0);
+    assert_eq!(lines.crs_block, Some(crate::crs_block::CrsBlock::ellipsoidal()));
+    assert_eq!(
+        lines.features[row].geometry,
+        Some(Geometry::Line(vec![vec![crate::Coord::new(10.0, 20.0), crate::Coord::new(11.0, 21.0)]]))
+    );
+}
+
+#[test]
+fn tilted_matrix_with_missing_prototype_height_falls_back_to_reference_point() {
+    // Row 0 takes Z into X (0, 0, 1, 0): a 2D prototype vertex has no Z to place its X from.
+    let prototype = r#"<core:transformationMatrix>1 0 1 0 0 1 0 0 0 0 1 0 0 0 0 1</core:transformationMatrix>
+        <core:relativeGMLGeometry><gml:LineString>
+        <gml:pos srsDimension="2">0 0</gml:pos><gml:pos srsDimension="3">1 1 2</gml:pos>
+        </gml:LineString></core:relativeGMLGeometry>"#;
+    let member = furniture("tilted", &format!("{prototype}{}", reference(10.0, 20.0, 5.0)));
+    let out = read("model.gml", &model("EPSG:4979", &member), None).unwrap();
+    assert!(out.iter().all(|(ds, _)| ds.geometry_type != GeometryType::Polyline));
+    let points = of_type(&out, GeometryType::Point);
+    assert_eq!(points.features[row_of(points, "tilted")].geometry, Some(Geometry::Point(crate::Coord::new(10.0, 20.0))));
+}
+
+#[test]
+fn implicit_line_uses_reference_point_vertical_without_model_envelope() {
+    let xml = br#"<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"
+        xmlns:frn="http://www.opengis.net/citygml/cityfurniture/2.0" xmlns:gml="http://www.opengis.net/gml">
+        <core:cityObjectMember><frn:CityFurniture gml:id="f1"><frn:lod1ImplicitRepresentation>
+        <core:ImplicitGeometry>
+            <core:relativeGMLGeometry><gml:LineString>
+                <gml:pos srsDimension="3">0 0 0</gml:pos><gml:pos srsDimension="3">1 1 2</gml:pos>
+            </gml:LineString></core:relativeGMLGeometry>
+            <core:referencePoint><gml:Point srsName="EPSG:4979"><gml:pos>10 20 5</gml:pos></gml:Point></core:referencePoint>
+        </core:ImplicitGeometry></frn:lod1ImplicitRepresentation></frn:CityFurniture></core:cityObjectMember>
+    </core:CityModel>"#;
+    let out = read("model.gml", xml, None).unwrap();
+    let lines = of_type(&out, GeometryType::Polyline);
+    assert_eq!(lines.crs_block, Some(crate::crs_block::CrsBlock::ellipsoidal()));
+}
+
 /// An implicit geometry is its prototype placed by its matrix at its reference point, with its
 /// heights: written in place (its own `srsName`, a local system, refuses nothing) or linked from
 /// another member. One whose matrix can't be read is its reference point, and said.

@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
 use serde_json::{Value as Json, value::RawValue};
 
 use crate::citymodel::*;
@@ -52,7 +52,7 @@ struct Doc<'a> {
     ty: Option<String>,
     version: Option<Json>,
     transform: Option<Transform>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_vertices")]
     vertices: Vec<P3>,
     #[serde(rename = "CityObjects", borrow)]
     objects: Option<BTreeMap<String, &'a RawValue>>,
@@ -62,6 +62,37 @@ struct Doc<'a> {
     /// The shapes geometry instances place, read apart so a malformed one costs only the instances.
     #[serde(rename = "geometry-templates", borrow)]
     templates: Option<&'a RawValue>,
+}
+
+/// Reads each number from its token so an overflowing Z does not reject the document.
+fn read_vertices<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Vec<P3>, D::Error> {
+    struct Vertices;
+
+    impl<'de> Visitor<'de> for Vertices {
+        type Value = Vec<P3>;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("a list of three-number vertices")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Vec<P3>, A::Error> {
+            let number = |token: &RawValue| token.get().trim().parse::<f64>().map_err(A::Error::custom);
+            let mut vertices = Vec::new();
+            while let Some([x, y, z]) = seq.next_element::<[&'de RawValue; 3]>()? {
+                if vertices.len().is_multiple_of(4096) {
+                    crate::progress::check().map_err(A::Error::custom)?;
+                }
+                let (x, y, z) = (number(x)?, number(y)?, number(z)?);
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(A::Error::custom("a CityJSON vertex's X or Y is out of range"));
+                }
+                vertices.push([x, y, z]);
+            }
+            Ok(vertices)
+        }
+    }
+
+    de.deserialize_seq(Vertices)
 }
 
 #[derive(Deserialize)]
@@ -115,7 +146,7 @@ impl Templates {
         struct Raw {
             #[serde(default)]
             templates: Vec<Json>,
-            #[serde(rename = "vertices-templates", default)]
+            #[serde(rename = "vertices-templates", default, deserialize_with = "read_vertices")]
             vertices: Vec<P3>,
         }
         // A block that can't be read leaves every instance at its reference point, said with them;
@@ -292,7 +323,9 @@ fn read_with(file_name: &str, bytes: &[u8], given: Option<Crs>, keep_named: bool
     let leaf = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let stem = if leaf.to_ascii_lowercase().ends_with(".city") { leaf.get(..leaf.len() - 5).unwrap_or(leaf) } else { leaf };
     let stem = if stem.is_empty() { "city model" } else { stem };
-    let doc: Doc = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| DataError::Format(format!("{file_name}: {e}")))?;
+    let parsed = serde_json::from_str(text.trim_start_matches('\u{feff}'));
+    crate::progress::check()?;
+    let doc: Doc = parsed.map_err(|e| DataError::Format(format!("{file_name}: {e}")))?;
     if doc.ty.as_deref() != Some("CityJSON") {
         return Err(DataError::Format(format!("{file_name}: not a CityJSON document")));
     }
@@ -308,7 +341,8 @@ fn read_with(file_name: &str, bytes: &[u8], given: Option<Crs>, keep_named: bool
     let mut vertices = doc.vertices;
     let (s, t) = (&transform.scale, &transform.translate);
     for v in &mut vertices {
-        *v = [v[0] * s[0] + t[0], v[1] * s[1] + t[1], v[2] * s[2] + t[2]];
+        let z = if v[2].is_infinite() { v[2] } else { v[2] * s[2] + t[2] };
+        *v = [v[0] * s[0] + t[0], v[1] * s[1] + t[1], z];
     }
     let mut notes = crate::loss::Notes::new();
     // A compound URN is read by its horizontal part; its vertical part, said when its heights
@@ -328,6 +362,7 @@ fn read_with(file_name: &str, bytes: &[u8], given: Option<Crs>, keep_named: bool
 
     let mut counts = Counts::default();
     let templates = Templates::of(doc.templates, &mut counts);
+    crate::progress::check()?;
     // Placing an instance reads its template's vertices again: all of them together are as many as
     // the file could write out ([`POINT_BYTES`]).
     let mut placing = text.len() / POINT_BYTES;
@@ -358,7 +393,7 @@ fn read_with(file_name: &str, bytes: &[u8], given: Option<Crs>, keep_named: bool
             }
         };
         let parts = object_parts(&object.geometry, &vertices, templates.as_ref(), &mut placing, &mut counts);
-        let made = object_rows(parts, at_row, &mut counts, &mut budget);
+        let made = object_rows(parts, at_row, &mut counts, &mut budget)?;
         if made.rows.is_empty() {
             // Its attributes stay: its children, in their own rows, are where it is drawn.
             counts.no_geometry += 1;
@@ -375,7 +410,8 @@ fn read_with(file_name: &str, bytes: &[u8], given: Option<Crs>, keep_named: bool
             attributes,
         });
     }
-    finish(file_name, stem, rows, built, counts, notes, crs)
+    let vertical = line_vertical_in(system.and_then(line_vertical), named, crs, &rows, &mut notes);
+    finish(file_name, stem, rows, built, counts, notes, crs, vertical)
 }
 
 /// An object's surfaces, lines, points and heights, from its geometries. An instance is its
@@ -430,7 +466,10 @@ fn place(
         return false;
     }
     *placing -= size;
-    let vertex = |k: usize| t.vertices.get(k).and_then(|v| placement.place(v));
+    let vertex = |k: usize| {
+        let v = t.vertices.get(k)?;
+        if shape.ty == "MultiLineString" { placement.place_line_vertex(v) } else { placement.place(v) }
+    };
     // The template was read once already, and its rings of no area said then: not again for each
     // instance. Placing may flatten others (a matrix that scales an axis to nothing): those are said
     // for each instance. A ring of no area keeps none once placed, so the placed rings left out are

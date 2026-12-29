@@ -469,7 +469,7 @@ fn hostile_geometry_is_left_out_and_counted() {
     assert!(says(&out, "2 city objects couldn't be read"), "{:?}", messages_of(&out));
     assert!(says(&out, "1 city objects have attributes that aren't names and values"), "{:?}", messages_of(&out));
     assert!(says(&out, "geometries of unknown types are left out: Blob"), "{:?}", messages_of(&out));
-    // Vertices that aren't three numbers, or a number past what a float holds: the file is broken.
+    // Vertices must have three numbers, with X and Y in range.
     let e = read("m.city.json", &doc(json!([[0, 0]]), json!({})), None).unwrap_err().to_string();
     assert!(e.contains("invalid length"), "{e}");
     let far = br#"{"type":"CityJSON","version":"2.0","transform":{"scale":[1,1,1],"translate":[0,0,0]},"vertices":[[1e999,0,0]],"CityObjects":{}}"#;
@@ -587,10 +587,9 @@ fn a_lone_face_nearly_on_edge_is_a_wall() {
     assert!(messages_of(&out).is_empty(), "{:?}", messages_of(&out));
 }
 
-/// Lines and points show the level of detail they came from, not the footprint's. Their own heights
-/// differing is more than `z_min` and `z_max` keep, which is said; all at one height, it isn't.
+/// Lines and points show their own level of detail, and lines retain each vertex height.
 #[test]
-fn lines_and_points_keep_their_level_and_say_when_heights_go() {
+fn lines_and_points_keep_their_level() {
     let line = |ring: Json| json!({"type": "MultiLineString", "lod": "0", "boundaries": [ring]});
     let surface = json!({"type": "MultiSurface", "lod": "1", "boundaries": [[[0, 1, 2, 3]]]});
     let bytes = doc(box_vertices(), json!({"a": {"type": "Road", "geometry": [line(json!([0, 1, 5])), surface]}}));
@@ -598,8 +597,8 @@ fn lines_and_points_keep_their_level_and_say_when_heights_go() {
     assert_eq!(out.iter().map(|(d, _)| d.name.as_str()).collect::<Vec<_>>(), ["m Road", "m Road lines"]);
     assert_eq!(value(&out[0].0, 0, "lod"), crate::Value::Text("1".into()));
     assert_eq!(value(&out[1].0, 0, "lod"), crate::Value::Text("0".into()));
-    assert!(out[1].0.zm_dropped);
-    assert!(out[1].1.messages.iter().any(|m| m.contains("1 feature had Z or M values")), "{:?}", out[1].1);
+    assert!(!out[1].0.zm_dropped);
+    assert_eq!(out[1].0.features.zm(0).as_deref().and_then(crate::Zm::z), Some([0.0, 0.0, 5.0].as_slice()));
 
     let bytes = doc(
         box_vertices(),
@@ -1551,7 +1550,7 @@ fn a_line_starting_at_nan_is_said_when_lost() {
     parts.lines.add_lines(1.0, || Some("1".into()), vec![vec![[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]]);
     parts.lines.add_lines(2.0, || Some("2".into()), vec![vec![[0.0, 0.0, 0.0]]]);
     let (mut counts, mut budget) = (Counts::default(), MAX_FILE_FACES);
-    let made = object_rows(parts, 0, &mut counts, &mut budget);
+    let made = object_rows(parts, 0, &mut counts, &mut budget).unwrap();
     assert_eq!(made.rows.first().and_then(|r| r.lod.as_deref()), Some("2"));
     assert_eq!((counts.unusable_lost, counts.no_footprint), (1, 0));
     // With NaN and one point that is a number, it has no two points to draw from: nothing is lost.
@@ -1559,7 +1558,7 @@ fn a_line_starting_at_nan_is_said_when_lost() {
     parts.lines.add_lines(1.0, || Some("1".into()), vec![vec![[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [f64::NAN, 5.0, 0.0]]]);
     parts.lines.add_lines(2.0, || Some("2".into()), vec![vec![[0.0, 0.0, 0.0]]]);
     let mut counts = Counts::default();
-    let made = object_rows(parts, 0, &mut counts, &mut budget);
+    let made = object_rows(parts, 0, &mut counts, &mut budget).unwrap();
     assert_eq!(made.rows.first().and_then(|r| r.lod.as_deref()), Some("2"));
     assert_eq!(counts.unusable_lost, 0);
 }
