@@ -169,6 +169,14 @@ pub(crate) fn waits_for_the_open(path: &str) -> bool {
         && !rustgis_engine::data::dxf::is_dxf_name(path)
 }
 
+/// Whether `path` can be added as part of a multi-file Add Data selection: projects, templates,
+/// connection files and DXF drawings replace the project or open a separate import form, so they
+/// must be chosen individually.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn adds_in_batch(path: &str) -> bool {
+    waits_for_the_open(path)
+}
+
 /// Adds a file the user dropped, picked or double-clicked: a project opens, and a file with
 /// several layers asks which first (when the setting says to).
 pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {

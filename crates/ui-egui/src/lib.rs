@@ -4282,7 +4282,7 @@ impl RustGisApp {
                 if georef_asking && !save_asking && !model_asking {
                     georef_held += paths.len();
                 } else {
-                    held += 1;
+                    held += paths.len();
                 }
                 continue;
             }
@@ -4320,6 +4320,34 @@ impl RustGisApp {
             } else {
                 let names = paths.iter().map(|p| p.display().to_string()).collect();
                 assistantpictures::attach_paths(self, names);
+            }
+            return Ok(Value::Null);
+        }
+        if purpose == "data" && paths.len() > 1 {
+            // A Shapefile reads its companions itself; the picker worker already drops
+            // filesystem-matched companions off the UI thread, and this catches exact-stem
+            // companions for paths arriving directly in tests or other pickers.
+            let paths = filedialog::drop_picked_shapefile_companions(paths.to_vec(), false);
+            let mut skipped = Vec::new();
+            for path in paths {
+                let path = path.display().to_string();
+                let mark = self.session.notice_mark();
+                // Imports that open a separate form or replace the project must be picked alone.
+                if !layerchooser::adds_in_batch(&path) {
+                    skipped.push(path);
+                } else if let Err(error) = layerchooser::add_file(self, &path) {
+                    let text = Session::redacted(&error);
+                    if !self.session.notices_since(mark).iter().any(|notice| notice.error && notice.text == text.as_str()) {
+                        self.session.notify_redacted(text, true);
+                    }
+                }
+            }
+            if skipped.len() == 1 {
+                let text = i18n::fmt("{file} wasn't opened. Choose it on its own.", &[("file", &skipped[0])]);
+                self.session.notify(text, true);
+            } else if skipped.len() > 1 {
+                let text = i18n::fmt("{n} files weren't opened. Choose them one at a time.", &[("n", &skipped.len().to_string())]);
+                self.session.notify(text, true);
             }
             return Ok(Value::Null);
         }
@@ -18094,15 +18122,62 @@ mod desktop_path_picker_tests {
     #[test]
     fn data_paths_open_through_add_data() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("points.csv");
+        let first = dir.path().join("points.csv");
+        let second = dir.path().join("more-points.csv");
+        let project = dir.path().join("other.rgis");
+        let drawing = dir.path().join("plan.dxf");
         let points = "name,lon,lat\nA,1,2\n";
-        std::fs::write(&path, points).unwrap();
+        std::fs::write(&first, points).unwrap();
+        std::fs::write(&second, points).unwrap();
         let (mut app, inbox, asked) = app_with_path_picker();
         app.run("ui.addData", Value::Null).unwrap();
         assert_eq!(*asked.lock().unwrap(), ["data"]);
-        inbox.lock().unwrap().push(PickedPaths::new("data", vec![path]));
-        app.take_picked_paths(&egui::Context::default());
-        assert!(app.session.map().layers.iter().any(|layer| layer.name == "points"), "{:?}", app.session.notices);
+        inbox.lock().unwrap().push(PickedPaths::new("data", vec![first, project.clone(), second]));
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| app.logic(ui.ctx()));
+        output.textures_delta.clear();
+        for name in ["points", "more-points"] {
+            assert!(app.session.map().layers.iter().any(|layer| layer.name == name), "{name}: {:?}", app.session.notices);
+        }
+        assert!(app.session.notices.iter().any(|notice| notice.error && notice.text.contains("other.rgis")));
+        assert_eq!(app.session.project.name, "World Atlas");
+
+        // Several files that must be picked alone produce one counted notice.
+        let mark = app.session.notice_mark();
+        inbox.lock().unwrap().push(PickedPaths::new("data", vec![project, drawing]));
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| app.logic(ui.ctx()));
+        output.textures_delta.clear();
+        let notices: Vec<_> = app.session.notices_since(mark).iter().filter(|n| n.error).collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].text.contains("2 files weren't opened"), "{notices:?}");
+    }
+
+    #[test]
+    fn a_data_pick_queues_one_shapefile_chooser_skips_companions_and_keeps_standalone_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let shape = dir.path().join("places.shp");
+        let index = dir.path().join("places.shx");
+        let attributes = dir.path().join("places.dbf");
+        let spatial_index = dir.path().join("places.sbn");
+        let metadata = dir.path().join("places.shp.xml");
+        let table = dir.path().join("table.dbf");
+        const ROW: &[u8] = include_bytes!("../../engine/testdata/reading-losses/shp-row.dbf");
+        std::fs::write(&shape, include_bytes!("../../engine/testdata/reading-losses/shp-point-xy.shp")).unwrap();
+        std::fs::write(&index, include_bytes!("../../engine/testdata/reading-losses/shp-point-xy.shx")).unwrap();
+        std::fs::write(&attributes, ROW).unwrap();
+        std::fs::write(&spatial_index, b"").unwrap();
+        std::fs::write(&metadata, b"<metadata/>").unwrap();
+        std::fs::write(&table, ROW).unwrap();
+        let (mut app, inbox, _) = app_with_path_picker();
+        app.run("ui.addData", Value::Null).unwrap();
+        inbox.lock().unwrap().push(PickedPaths::new("data", vec![attributes, index, spatial_index, metadata, shape.clone(), table]));
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| app.logic(ui.ctx()));
+        output.textures_delta.clear();
+        assert_eq!(app.ui.choosing.len(), 1);
+        assert_eq!(std::path::Path::new(app.ui.choosing[0].path()).file_name(), shape.file_name());
+        assert!(!app.session.map().layers.iter().any(|layer| layer.name == "places"));
+        assert!(!app.session.project.tables.iter().any(|table| table.name == "places"));
+        assert!(app.session.project.tables.iter().any(|table| table.name == "table"), "{:?}", app.session.notices);
+        assert!(!app.session.notices.iter().any(|notice| notice.error), "{:?}", app.session.notices);
     }
 
     #[test]
@@ -18247,6 +18322,10 @@ mod desktop_path_picker_tests {
         app.take_picked_paths(&egui::Context::default());
         assert_eq!(app.session.project.name, before, "the project path waits for the model question");
         assert!(app.session.notices.iter().any(|notice| notice.text.contains("Another file wasn't opened")), "{:?}", app.session.notices);
+        let files = vec!["a.csv".into(), "b.csv".into(), "c.csv".into()];
+        inbox.lock().unwrap().push(PickedPaths::new("data", files));
+        app.take_picked_paths(&egui::Context::default());
+        assert!(app.session.notices.iter().any(|notice| notice.text.contains("3 other files weren't opened")), "{:?}", app.session.notices);
     }
 
     #[test]

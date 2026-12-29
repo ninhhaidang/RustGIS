@@ -17,6 +17,171 @@ pub(crate) use desktop::{Prompt, folder_purpose, open_file_purpose, purpose_id, 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub use phone::{FileDialog, take_refused};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use companions::drop_picked_shapefile_companions;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod companions {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    /// Splits a Shapefile companion path into `(base, suffix)`, where `suffix` includes its
+    /// leading `.` (such as `.dbf` or `.shp.xml`).
+    fn shapefile_companion_parts(path: &Path) -> Option<(PathBuf, String)> {
+        let companions = rustgis_engine::data::formats::by_extension("shp").map_or(&[][..], |format| format.companions);
+        if let Some(ext) = path.extension().and_then(|ext| ext.to_str())
+            && companions.iter().any(|part| ext.eq_ignore_ascii_case(part))
+        {
+            return Some((path.with_extension(""), format!(".{ext}")));
+        }
+        let name = path.file_name()?.to_str()?;
+        let base = rustgis_engine::data::formats::unread_shapefile_part(name)?;
+        if base.is_empty() {
+            return None;
+        }
+        let suffix = name.get(base.len()..)?.to_string();
+        Some((path.with_file_name(base), suffix))
+    }
+
+    /// Appends `suffix` (including its leading `.`) to a base path without disturbing dots already
+    /// in its file stem.
+    fn append_suffix(base: &Path, suffix: &str) -> PathBuf {
+        let mut path = base.as_os_str().to_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
+    }
+
+    /// What tells two paths to one file apart from two distinct files on disk.
+    #[derive(Eq, Hash, PartialEq)]
+    enum FileIdentity {
+        #[cfg(unix)]
+        Inode(u64, u64),
+        #[cfg(not(unix))]
+        Path(PathBuf),
+    }
+
+    fn file_identity(path: &Path) -> Option<FileIdentity> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(path).ok()?;
+            Some(FileIdentity::Inode(meta.dev(), meta.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::canonicalize(path).ok().map(FileIdentity::Path)
+        }
+    }
+
+    /// Drops Shapefile companions whose `.shp` is also in `paths`, keeping standalone `.dbf`
+    /// tables. When `check_disk` is true (on the picker's worker thread), companions whose stem
+    /// differs only in case from a picked `.shp` are matched by filesystem identity for both the
+    /// `.shp` and the companion file itself, so case-insensitive volumes group `ROADS.shp` with
+    /// `roads.dbf` while case-sensitive volumes keep distinct datasets (including aliased `.shp`
+    /// files with separate `.dbf` attributes) separate.
+    pub(crate) fn drop_picked_shapefile_companions(paths: Vec<PathBuf>, check_disk: bool) -> Vec<PathBuf> {
+        if paths.len() <= 1 {
+            return paths;
+        }
+        let shape_paths: Vec<(&PathBuf, PathBuf)> = paths
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("shp")))
+            .map(|path| (path, path.with_extension("")))
+            .collect();
+        if shape_paths.is_empty() {
+            return paths;
+        }
+        let shapes: HashSet<&Path> = shape_paths.iter().map(|(_, base)| base.as_path()).collect();
+        let mut shape_ids: Option<Vec<(FileIdentity, &Path)>> = None;
+        let mut kept = Vec::with_capacity(paths.len());
+        for path in &paths {
+            if let Some((base, suffix)) = shapefile_companion_parts(path) {
+                if shapes.contains(base.as_path()) {
+                    continue;
+                }
+                if check_disk {
+                    let ids = shape_ids.get_or_insert_with(|| {
+                        shape_paths.iter().filter_map(|(shp, shp_base)| file_identity(shp).map(|id| (id, shp_base.as_path()))).collect()
+                    });
+                    if let Some(shp_id) = file_identity(&append_suffix(&base, ".shp"))
+                        && let Some(part_id) = file_identity(path)
+                        && ids.iter().any(|(id, shp_base)| {
+                            *id == shp_id && file_identity(&append_suffix(shp_base, &suffix)).as_ref() == Some(&part_id)
+                        })
+                    {
+                        continue;
+                    }
+                }
+            }
+            kept.push(path.clone());
+        }
+        kept
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn drops_all_shapefile_companions_and_keeps_standalone_dbf() {
+            let dir = tempfile::tempdir().unwrap();
+            let shape = dir.path().join("my.places.shp");
+            let standalone = dir.path().join("table.dbf");
+            let plain_xml = dir.path().join("my.places.xml");
+            let companions = [
+                "my.places.dbf",
+                "my.places.shx",
+                "my.places.prj",
+                "my.places.cpg",
+                "my.places.cst",
+                "my.places.sbn",
+                "my.places.sbx",
+                "my.places.qix",
+                "my.places.qpj",
+                "my.places.qmd",
+                "my.places.shp.xml",
+                "my.places.shp.iso.xml",
+                "my.places.shp.ea.iso.xml",
+            ];
+            let mut picked = vec![shape.clone(), standalone.clone(), plain_xml.clone()];
+            picked.extend(companions.iter().map(|name| dir.path().join(name)));
+            let kept = drop_picked_shapefile_companions(picked, false);
+            assert_eq!(kept, vec![shape, standalone, plain_xml]);
+        }
+
+        #[test]
+        fn case_mismatched_companion_follows_filesystem_identity() {
+            let dir = tempfile::tempdir().unwrap();
+            let shape = dir.path().join("ROADS.shp");
+            let dbf = dir.path().join("roads.dbf");
+            let sbn = dir.path().join("roads.sbn");
+            std::fs::write(&shape, b"").unwrap();
+            std::fs::write(&dbf, b"").unwrap();
+            std::fs::write(&sbn, b"").unwrap();
+            let same_on_disk = file_identity(&dir.path().join("roads.shp")) == file_identity(&shape);
+            let kept = drop_picked_shapefile_companions(vec![shape.clone(), dbf.clone(), sbn.clone()], true);
+            if same_on_disk {
+                assert_eq!(kept, vec![shape]);
+            } else {
+                assert_eq!(kept, vec![shape.clone(), dbf.clone(), sbn.clone()]);
+                #[cfg(unix)]
+                {
+                    // An aliased .shp with its own separate .dbf is a distinct dataset and stays.
+                    std::os::unix::fs::symlink(&shape, dir.path().join("roads.shp")).unwrap();
+                    let aliased_only_shp = drop_picked_shapefile_companions(vec![shape.clone(), dbf.clone(), sbn.clone()], true);
+                    assert_eq!(aliased_only_shp, vec![shape.clone(), dbf.clone(), sbn.clone()]);
+
+                    // When both the .shp and the companion resolve to the same files on disk, drop it.
+                    std::os::unix::fs::symlink(&dbf, dir.path().join("ROADS.dbf")).unwrap();
+                    std::os::unix::fs::symlink(&sbn, dir.path().join("ROADS.sbn")).unwrap();
+                    let linked_both = drop_picked_shapefile_companions(vec![shape.clone(), dbf, sbn], true);
+                    assert_eq!(linked_both, vec![shape]);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use std::path::PathBuf;
@@ -153,7 +318,7 @@ mod desktop {
         match word {
             "project" => (with_filter(dialog, &crate::open_filter(), &crate::open_extensions()), false),
             "startupProject" => (with_filter(dialog, crate::tl!("RustGIS project"), &["rgis", "rgisx"]), false),
-            "data" => (with_filter(dialog, crate::tl!("Vector and raster data"), &crate::add_data_extensions()), false),
+            "data" => (with_filter(dialog, crate::tl!("Vector and raster data"), &crate::add_data_extensions()), true),
             "shapefile" => (with_filter(dialog, crate::tl!("Shapefile"), SHAPEFILE), false),
             "text" => (with_filter(dialog, crate::tl!("Delimited text and spreadsheets"), DELIMITED), false),
             "dxf" => (with_filter(dialog, crate::tl!("DXF drawing"), DXF), false),
@@ -187,6 +352,12 @@ mod desktop {
             }
             _ => (with_filter(dialog, crate::tl!("Vector and raster data"), &crate::add_data_extensions()), false),
         }
+    }
+
+    #[test]
+    fn add_data_picker_allows_several_files() {
+        assert!(async_dialog("data").1);
+        assert!(!async_dialog("project").1);
     }
 
     fn dialog_with(prompt: &Prompt, all_files: bool) -> rfd::AsyncFileDialog {
@@ -263,6 +434,7 @@ mod desktop {
     /// thread; the caller wakes the window there.
     pub fn open_async(purpose: &str, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
         let future = pick_paths(purpose);
+        let is_data = purpose == "data";
         let done = Arc::new(Mutex::new(Some(done)));
         let worker_done = done.clone();
         let spawned = std::thread::Builder::new().name("rustgis-file-picker".into()).spawn(move || {
@@ -273,6 +445,10 @@ mod desktop {
                     Vec::new()
                 }
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            let paths = if is_data { super::drop_picked_shapefile_companions(paths, true) } else { paths };
+            #[cfg(target_arch = "wasm32")]
+            let _ = is_data;
             if let Some(done) = worker_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 done(paths);
             }
