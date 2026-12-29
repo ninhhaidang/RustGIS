@@ -519,10 +519,12 @@ pub fn show(app: &mut RustGisApp, ctx: &Context) {
             }
             let filter = editor.filter.to_lowercase();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let mut listed = false;
                 for (command, params, label) in &rows {
                     if !filter.is_empty() && !label.to_lowercase().contains(&filter) && !command.to_lowercase().contains(&filter) {
                         continue;
                     }
+                    listed = true;
                     ui.horizontal_wrapped(|ui| {
                         ui.label(label);
                         for chord in app.ui.keymap.keys_for(command, params).collect::<Vec<_>>() {
@@ -548,6 +550,9 @@ pub fn show(app: &mut RustGisApp, ctx: &Context) {
                         }
                     });
                     ui.separator();
+                }
+                if !listed {
+                    ui.label(egui::RichText::new(tl!("No command matches")).weak());
                 }
             });
         });
@@ -725,6 +730,23 @@ mod tests {
         assert_eq!(captured_chord(&press(egui::Modifiers::COMMAND)), Chord::parse("Mod+T"));
         // On a Mac, Ctrl+T is Ctrl alone: it is skipped, not stored as a bare T.
         assert_eq!(captured_chord(&press(egui::Modifiers::CTRL)), None);
+    }
+
+    /// #6159: a filter nothing matches says so instead of leaving the list blank.
+    #[test]
+    fn a_filter_with_no_match_says_so() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::new(Session::new(Project::default()));
+        app.ui.shortcut_editor.open = true;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 700.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| show(app, ui.ctx()), app);
+        for (filter, says) in [("chatbot", true), ("ui.theme", false), ("", false)] {
+            h.state_mut().ui.shortcut_editor.filter = filter.into();
+            h.run_steps(3);
+            assert_eq!(h.query_by_label("No command matches").is_some(), says, "{filter:?}");
+        }
     }
 
     #[test]

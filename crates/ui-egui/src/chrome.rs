@@ -2552,6 +2552,9 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
                 .fold(0.0, f32::max);
             // Enter runs the picked row: the first that is available now until an arrow moves it.
             let mut position = 0;
+            if shown.is_empty() {
+                ui.label(egui::RichText::new(tl!("No command matches")).weak());
+            }
             for ((id, label, loc), why) in shown {
                 let on = why.is_none();
                 let picked = on && position == row;
@@ -3289,6 +3292,21 @@ mod tests {
             h.state_mut().ui.command_search = Some(query.into());
             h.run_steps(3);
             h.get_by_label_contains("开关基准转换格网下载");
+        }
+    }
+
+    /// #6159: a query nothing matches says so instead of leaving the box blank.
+    #[test]
+    fn command_search_says_when_nothing_matches() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(800.0, 600.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| command_search(app, ui.ctx()), RustGisApp::with_sample());
+        for (query, says) in [("chatbot", true), ("zoom in", false), ("", false)] {
+            h.state_mut().ui.command_search = Some(query.into());
+            h.run_steps(3);
+            assert_eq!(h.query_by_label("No command matches").is_some(), says, "{query:?}");
         }
     }
 
