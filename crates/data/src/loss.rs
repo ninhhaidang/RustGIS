@@ -572,8 +572,8 @@ loss_codes! {
     DroppedTableLimit => (
         "dropped.table-limit",
         Dropped,
-        "Tables of a database added together were left out because they didn't fit in memory beside those loaded before them.",
-        "Add a table left out by its name (`\"layer\"` in `layer.addDatabase` or `layer.addData`), read the tables in place with `\"stream\": true`, or raise the whole-read cap if one is set.",
+        "Tables of a database or a GeoPackage added together were left out because they didn't fit in memory beside those loaded before them.",
+        "Add a table left out by its name (`\"layer\"` in `layer.addDatabase` or `layer.addData`), read the tables in place with `\"stream\": true` (a GeoPackage's attribute tables and local engineering drawings are always copied), or raise the whole-read cap if one is set.",
     ),
     ChangedRepaired => (
         "changed.repaired",

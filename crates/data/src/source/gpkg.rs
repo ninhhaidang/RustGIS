@@ -55,8 +55,9 @@ pub struct GpkgSource {
     /// Native bounds for an index on a single integer key, with a usable table order.
     complete_bounds: Option<Extent>,
     reproject: Reproject,
-    /// A copy written for a file opened from memory, removed when the source is dropped.
-    temp: Option<tempfile::NamedTempFile>,
+    /// A copy written for a file opened from memory, removed when the last source sharing it is
+    /// dropped.
+    temp: Option<std::sync::Arc<tempfile::NamedTempFile>>,
     /// The database file and its identity when opened ([`file_identity`]), for a traversal on a
     /// connection of its own to check it reads the same file.
     file: Option<(PathBuf, Option<(u64, u64)>)>,
@@ -162,7 +163,7 @@ pub fn unsupported_table_counts_bytes(bytes: &[u8]) -> Result<Vec<(String, u64)>
 /// The connection closes before the temporary file is removed, including on Windows.
 pub struct GpkgUpload {
     conn: Connection,
-    copy: tempfile::NamedTempFile,
+    copy: std::sync::Arc<tempfile::NamedTempFile>,
 }
 
 impl GpkgUpload {
@@ -177,7 +178,7 @@ impl GpkgUpload {
         }
         copy.flush()?;
         let conn = crate::provenance::without(|| open_db(copy.path()))?;
-        Ok(Self { conn, copy })
+        Ok(Self { conn, copy: std::sync::Arc::new(copy) })
     }
 
     pub fn unsupported_table_counts(&self) -> Result<Vec<(String, u64)>> {
@@ -205,6 +206,23 @@ impl GpkgUpload {
             let (dataset, mut report) = super::materialize_up_to(&source, budget, refusal)?;
             super::say_skipped(&source, &mut report);
             Ok((dataset, report))
+        })
+    }
+
+    /// The table or view `name`, read whole from the private copy within the whole-read budget.
+    pub fn read_table(&self, name: &str) -> Result<(crate::Dataset, crate::ReadReport)> {
+        let source = self.open_beside(Some(name))?;
+        let (dataset, mut report) = super::materialize(&source)?;
+        super::say_skipped(&source, &mut report);
+        Ok((dataset, report))
+    }
+
+    /// [`GpkgUpload::open`] on a connection of its own, with the other tables still to be read.
+    pub fn open_beside(&self, layer: Option<&str>) -> Result<GpkgSource> {
+        crate::provenance::without(|| {
+            let mut source = GpkgSource::open(self.copy.path(), layer)?;
+            source.temp = Some(self.copy.clone());
+            Ok(source)
         })
     }
 

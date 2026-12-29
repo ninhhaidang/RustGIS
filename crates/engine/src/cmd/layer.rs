@@ -6651,6 +6651,8 @@ struct GpkgAhead {
     /// copies them into the project, by table name (#4901). Carrying the opened source avoids
     /// reopening and rescanning the table (such as mandatory Z/M count scans) on the window thread.
     features: Vec<(String, rustgis_data::Result<OpenedRead>)>,
+    /// The rows of those tables, within the one allowance of a whole add (#6150).
+    held: HeldRows,
 }
 
 /// The feature and attribute tables Add Data adds from a GeoPackage on disk, as [`add_source_read`]
@@ -6776,10 +6778,11 @@ fn gpkg_tables_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
             rasters.push((name, read));
             if cancelled {
                 let stamp = gpkg_read_stamp(before, gpkg_stamp(&path));
-                return GpkgAhead { stamp, rasters, features: Vec::new() };
+                return GpkgAhead { stamp, rasters, ..GpkgAhead::default() };
             }
         }
         let mut features = Vec::new();
+        let mut held = HeldRows::sharing(tables.len());
         for table in tables {
             if rustgis_data::progress::check().is_err() {
                 break;
@@ -6793,7 +6796,8 @@ fn gpkg_tables_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
                     continue;
                 }
             };
-            let whole = copied_read(src.as_mut(), None, &q, Some(&path));
+            held.next_table();
+            let whole = held.read(|| copied_read(src.as_mut(), None, &q, Some(&path)));
             let cancelled = matches!(whole, Some(Err(rustgis_data::DataError::Cancelled)));
             features.push((table, Ok((src, whole))));
             if cancelled {
@@ -6801,7 +6805,7 @@ fn gpkg_tables_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
             }
         }
         let stamp = gpkg_read_stamp(before, gpkg_stamp(&path));
-        GpkgAhead { stamp, rasters, features }
+        GpkgAhead { stamp, rasters, features, held }
     }))
 }
 
@@ -6821,13 +6825,15 @@ pub struct GpkgBytesRead {
     rasters: Vec<GpkgRaster<rustgis_data::Result<rustgis_data::raster::Raster>>>,
     /// The attribute tables of a whole-file import, read, by name.
     tables: Vec<(String, rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>)>,
+    /// The rows of the feature table and those, within the one allowance of a whole add (#6150).
+    held: HeldRows,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 type GpkgRaster<T> = (String, rustgis_data::raster::gpkg::RasterDataType, T);
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn read_gpkg_bytes(label: &str, bytes: &[u8], p: &Value, ahead: bool) -> Result<GpkgBytesRead, String> {
+pub(super) fn read_gpkg_bytes(label: &str, bytes: &[u8], p: &Value) -> Result<GpkgBytesRead, String> {
     use rustgis_data::source::gpkg::GpkgUpload;
     let err = |e: rustgis_data::DataError| e.with_context(label);
     let upload = GpkgUpload::new(bytes).map_err(err)?;
@@ -6844,8 +6850,10 @@ pub(super) fn read_gpkg_bytes(label: &str, bytes: &[u8], p: &Value, ahead: bool)
         feature_error: None,
         rasters: Vec::new(),
         tables: Vec::new(),
+        held: HeldRows::default(),
     };
     let mut picked_table = false;
+    let mut to_read: Vec<String> = Vec::new();
     if let Some(wanted) = selected {
         picked_table = attributes.iter().any(|t| t.eq_ignore_ascii_case(wanted));
         if !picked_table && !features.iter().any(|t| t.eq_ignore_ascii_case(wanted)) {
@@ -6879,31 +6887,34 @@ pub(super) fn read_gpkg_bytes(label: &str, bytes: &[u8], p: &Value, ahead: bool)
             let result = upload.read_raster(&rt.table_name);
             read.rasters.push((rt.table_name, rt.data_type, result));
         }
-        // Bound all attribute tables materialized up front against one shared read budget.
-        let reserved = rustgis_data::source::read_budget::reserve();
-        let mut left = reserved.bytes();
-        for name in attributes.into_iter().take(table_room) {
-            rustgis_data::progress::check().map_err(err)?;
-            let refusal = format!("{label}: '{name}' exceeds the remaining memory budget ({left} bytes)");
-            let result = upload.read_table_up_to(&name, left, &refusal);
-            if let Ok((ds, _)) = &result {
-                left = left.saturating_sub(ds.features.held_bytes() as u64);
-            }
-            // Here too, for the codes said as the table lands.
-            super::missing_codes::look_through(result.as_ref().ok());
-            read.tables.push((name, result));
-        }
+        to_read.extend(attributes.into_iter().take(table_room));
     }
-    if !features.is_empty() || picked_table {
-        match upload.open(selected) {
-            Ok(mut src) => {
-                let whole = if ahead { copied_read(&mut src, None, p, None) } else { None };
-                // Here, so that saying its codes as it lands reads no column on the window thread.
-                if let Some(Ok(rows)) = &whole {
-                    super::missing_codes::look_through([rows]);
-                }
-                read.feature = Some((Box::new(src), whole));
+    // The feature table is read first, so the attribute tables, which share its allowance, don't
+    // displace it.
+    let opens = !features.is_empty() || picked_table;
+    read.held = HeldRows::sharing(to_read.len() + usize::from(opens));
+    let opened = opens.then(|| upload.open_beside(selected));
+    let opened = opened.map(|src| {
+        src.map(|mut src| {
+            read.held.next_table();
+            let whole = read.held.read(|| copied_read(&mut src, None, p, None));
+            // Here, so that saying its codes as it lands reads no column on the window thread.
+            if let Some(Ok(rows)) = &whole {
+                super::missing_codes::look_through([rows]);
             }
+            (src, whole)
+        })
+    });
+    for name in to_read {
+        rustgis_data::progress::check().map_err(err)?;
+        let result = read.held.read_ahead(|| upload.read_table(&name));
+        // Here too, for the codes said as the table lands.
+        super::missing_codes::look_through(result.as_ref().ok());
+        read.tables.push((name, result));
+    }
+    if let Some(opened) = opened {
+        match opened {
+            Ok((src, whole)) => read.feature = Some((Box::new(src), whole)),
             // In a whole-file upload, a feature view that can't open doesn't throw away readable
             // attribute or raster tables: record the failure so those still land with a notice.
             Err(e)
@@ -7075,7 +7086,7 @@ fn add_source_prepared(
     #[cfg(not(target_arch = "wasm32"))]
     let mut gpkg_bytes = match (&origin, gpkg_bytes) {
         (_, Some(read)) => Some(read),
-        (Origin::Bytes(name, bytes), None) if is_gpkg => Some(read_gpkg_bytes(name, bytes, p, false)?),
+        (Origin::Bytes(name, bytes), None) if is_gpkg => Some(read_gpkg_bytes(name, bytes, p)?),
         _ => None,
     };
     // A desktop byte import that explicitly names one raster adds it directly, as on disk.
@@ -7094,7 +7105,7 @@ fn add_source_prepared(
     // A GeoPackage's tables read ahead on the read thread ([`gpkg_tables_ahead`]), while the file
     // is as it was then.
     #[cfg(not(target_arch = "wasm32"))]
-    let GpkgAhead { rasters: mut gpkg_ahead, features: mut gpkg_features, .. } = match &origin {
+    let GpkgAhead { rasters: mut gpkg_ahead, features: mut gpkg_features, mut held, .. } = match &origin {
         Origin::Path(path) if is_gpkg => super::reads::take::<GpkgAhead>(s, &gpkg_tables_key(path, selected))
             .filter(|ahead| ahead.stamp.is_some() && ahead.stamp == gpkg_stamp(path))
             .unwrap_or_default(),
@@ -7174,6 +7185,7 @@ fn add_source_prepared(
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(read) = gpkg_bytes {
         uploaded_tables = read.tables;
+        held = read.held;
         uploaded_feature_error = read.feature_error;
         total = read.total;
         skipped = read.skipped;
@@ -7238,6 +7250,14 @@ fn add_source_prepared(
             None => format!("{label}: {noun}"),
         });
     }
+    // The tables read here share the allowance of those read ahead, or have one of their own.
+    #[cfg(target_arch = "wasm32")]
+    let mut held = HeldRows::default();
+    held.share(tables.len());
+    // Those left out for want of room beside the others, and whether they can all be read in place
+    // instead: attribute tables and local engineering drawings are always copied.
+    let mut past: Vec<String> = Vec::new();
+    let mut past_in_place = true;
     let (start_map, maps_before) = (s.project.active_map, s.project.maps.len());
     let empty_before = super::map_is_empty(s);
     let mut ids = Vec::new();
@@ -7329,7 +7349,7 @@ fn add_source_prepared(
         }
         // A GeoPackage attribute table or view has no geometry: a standalone table, read whole.
         if info.format == source::GPKG_TABLE_FORMAT {
-            let read = table_whole.take().unwrap_or_else(|| source::materialize(src.as_ref()));
+            let read = table_whole.take().unwrap_or_else(|| held.read_here(|| source::materialize(src.as_ref())));
             match read {
                 Ok((ds, mut report)) => {
                     source::say_skipped(src.as_ref(), &mut report);
@@ -7338,6 +7358,10 @@ fn add_source_prepared(
                     let rows = add_gpkg_table(s, params, &label, (ds, report), &mut table_ids)?;
                     features = features.saturating_add(rows);
                     tables_added += 1;
+                }
+                Err(e) if past_allowance(&e) => {
+                    past.push(info.name);
+                    past_in_place = false;
                 }
                 Err(e) if skips_unopened && !matches!(e, rustgis_data::DataError::Cancelled) => {
                     unread_tables.push(format!("'{}' ({e})", info.name));
@@ -7437,10 +7461,15 @@ fn add_source_prepared(
                     Origin::Path(path) => Some(*path),
                     _ => None,
                 };
-                materialize_copy(src.as_ref(), p, path)
+                held.read_here(|| materialize_copy(src.as_ref(), p, path))
             });
             let (ds, mut report) = match read {
                 Ok(read) => read,
+                Err(e) if past_allowance(&e) => {
+                    past.push(info.name);
+                    past_in_place &= !engineering;
+                    continue;
+                }
                 Err(e) if skips_unopened && !matches!(e, rustgis_data::DataError::Cancelled) => {
                     table_failures.push(format!("'{}' ({e})", info.name));
                     continue;
@@ -7515,6 +7544,10 @@ fn add_source_prepared(
             }
             // Cancel stops the whole add, as it does between feature tables.
             Err(e @ rustgis_data::DataError::Cancelled) => return Err(err(e)),
+            Err(e) if past_allowance(&e) => {
+                past.push(name);
+                past_in_place = false;
+            }
             Err(e) => unread_tables.push(format!("'{name}' ({e})")),
         }
     }
@@ -7662,9 +7695,15 @@ fn add_source_prepared(
             false,
         );
         out["tables"] = json!(total);
-        out["skippedCount"] = json!(skipped.len());
+    }
+    if let Some(note) = held.past_note(&label, &past, past_in_place) {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedTableLimit, note);
+    }
+    let left = past.len() + skipped.len();
+    if left > 0 {
+        out["skippedCount"] = json!(left);
         // Named up to a bound, so a file of thousands of tables can't flood an agent's context.
-        out["skipped"] = json!(skipped.iter().take(MAX_SKIPPED_NAMED).collect::<Vec<_>>());
+        out["skipped"] = json!(past.iter().chain(&skipped).take(MAX_SKIPPED_NAMED).collect::<Vec<_>>());
     }
     Ok(out)
 }
@@ -8057,44 +8096,53 @@ pub(crate) struct ConvertedFile {
 #[cfg(not(target_arch = "wasm32"))]
 type ConvertedTable = (rustgis_data::source::duckdb::Output, Vec<PreparedSqlPart>);
 
-/// The rows read of a database's tables that haven't landed yet, counted in what the process holds
-/// ([`rustgis_data::memory::held`]), as other work's limits plan for meanwhile. The tables of one
-/// add share an allowance ([`HeldRows::sharing`]).
-#[cfg(not(target_arch = "wasm32"))]
+/// The rows read of a database's or a GeoPackage's tables, counted in what the process holds
+/// ([`rustgis_data::memory::held`]) until the add that read them ends, as other work's limits plan
+/// for. The tables of one add share an allowance ([`HeldRows::sharing`]).
 #[derive(Default)]
 pub(crate) struct HeldRows {
     held: rustgis_data::memory::Holding,
     allowance: Option<rustgis_data::source::read_budget::Allowance>,
     /// Whether the table being read is limited: not the first, whatever its geometry types.
+    #[cfg(not(target_arch = "wasm32"))]
     limited: bool,
 }
 
 /// The error of a table refused for what the tables added with it hold ([`HeldRows::read`]), said
 /// for all of them at once ([`HeldRows::past_note`]).
-#[cfg(not(target_arch = "wasm32"))]
 const PAST_ALLOWANCE: &str = "past what the tables added together may hold";
 
 /// Whether `error` is [`PAST_ALLOWANCE`].
-#[cfg(not(target_arch = "wasm32"))]
 fn past_allowance(error: &rustgis_data::DataError) -> bool {
     matches!(error, rustgis_data::DataError::Format(text) if text == PAST_ALLOWANCE)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl HeldRows {
     /// For an add of `tables` tables: together they hold what one allowance gives (#6242). A table
     /// added by itself has none, as adding it so is the way out for one left out.
+    #[cfg(not(target_arch = "wasm32"))]
     fn sharing(tables: usize) -> Self {
-        let allowance = (tables > 1).then(rustgis_data::source::read_budget::Allowance::now);
-        Self { allowance, ..Self::default() }
+        let mut held = Self::default();
+        held.share(tables);
+        held
     }
 
+    /// Gives `tables` tables an allowance to share, unless there is one, keeping the count of what
+    /// was read before.
+    fn share(&mut self, tables: usize) {
+        if self.allowance.is_none() && tables > 1 {
+            self.allowance = Some(rustgis_data::source::read_budget::Allowance::now());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     /// Starts the next table: gives what those before it hold, for [`HeldRows::settle`].
     fn next_table(&mut self) -> u64 {
         self.limited = self.held.bytes() > 0;
         self.held.bytes()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// The error of a table one of whose reads gave [`PAST_ALLOWANCE`], from the errors of its
     /// reads, if one did: all of it is left out and holds nothing, so it comes in whole when added
     /// by name. A read that failed for its own sake is said instead, as it would fail then too.
@@ -8110,35 +8158,65 @@ impl HeldRows {
     /// Reads the rows of a table, or of its features of one geometry type, with `read` and counts
     /// them. Those refused the budget for what the tables before them hold give
     /// [`PAST_ALLOWANCE`], as do those whose split by geometry type was, so read with parts missing.
+    #[cfg(not(target_arch = "wasm32"))]
     fn read(&mut self, read: impl FnOnce() -> Option<MaterializedDataset>) -> Option<MaterializedDataset> {
         let (rows, short) = match &self.allowance {
             Some(allowance) => allowance.read(if self.limited { self.held.bytes() } else { 0 }, read),
             None => (read(), Default::default()),
         };
+        rows.map(|rows| self.keep(rows, short))
+    }
+
+    /// Reads a whole table with `read` where the add runs, as [`HeldRows::read`] does; one added by
+    /// itself lands at once, so it isn't counted.
+    fn read_here(&mut self, read: impl FnOnce() -> MaterializedDataset) -> MaterializedDataset {
+        let Some(allowance) = &self.allowance else { return read() };
+        let (rows, short) = allowance.read(self.held.bytes(), read);
+        self.keep(rows, short)
+    }
+
+    /// [`HeldRows::read_here`] of a table that waits to land, so one added by itself is counted too.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_ahead(&mut self, read: impl FnOnce() -> MaterializedDataset) -> MaterializedDataset {
+        if self.allowance.is_some() { self.read_here(read) } else { self.keep(read(), Default::default()) }
+    }
+
+    /// Counts the rows read, or gives [`PAST_ALLOWANCE`] for those `short` of room.
+    fn keep(&mut self, rows: MaterializedDataset, short: rustgis_data::source::read_budget::Short) -> MaterializedDataset {
         let past = match &rows {
-            Some(Ok((_, report))) => {
+            Ok((_, report)) => {
                 let lost = Some(rustgis_data::loss::LossCode::DroppedGeometry);
                 short.split && report.messages.iter().any(|note| note.loss == lost)
             }
-            Some(Err(rustgis_data::DataError::Format(text))) => short.rows && text.contains(rustgis_data::source::WHOLE_READ_ADVICE),
+            Err(rustgis_data::DataError::Format(text)) => short.rows && text.contains(rustgis_data::source::WHOLE_READ_ADVICE),
             _ => false,
         };
         if past {
-            return Some(Err(rustgis_data::DataError::Format(PAST_ALLOWANCE.into())));
+            return Err(rustgis_data::DataError::Format(PAST_ALLOWANCE.into()));
         }
-        if let Some(Ok(rows)) = &rows {
+        if let Ok(rows) = &rows {
             self.add(rows);
         }
         rows
     }
 
-    /// The notice for the `tables` of `db` left out for want of room, if any.
-    fn past_note(&self, db: &str, tables: &[String]) -> Option<NoticeText> {
+    /// The notice for the `tables` of `db` left out for want of room, if any; `in_place` when they can
+    /// be read in place.
+    fn past_note(&self, db: &str, tables: &[String], in_place: bool) -> Option<NoticeText> {
         let allowance = self.allowance.filter(|_| !tables.is_empty())?;
-        let text = if allowance.capped() {
-            "{db}: {n} table(s) not added, as the tables loaded at once may hold {mib} MiB together: {names}. Add one by name with \"layer\", read them in place with \"stream\": true, or raise the whole-read cap"
-        } else {
-            "{db}: {n} table(s) not added, as the tables loaded at once may hold {mib} MiB together: {names}. Add one by name with \"layer\", or read them in place with \"stream\": true"
+        let text = match (allowance.capped(), in_place) {
+            (true, true) => {
+                "{db}: {n} table(s) not added, as the tables loaded at once may hold {mib} MiB together: {names}. Add one by name with \"layer\", read them in place with \"stream\": true, or raise the whole-read cap"
+            }
+            (false, true) => {
+                "{db}: {n} table(s) not added, as the tables loaded at once may hold {mib} MiB together: {names}. Add one by name with \"layer\", or read them in place with \"stream\": true"
+            }
+            (true, false) => {
+                "{db}: {n} table(s) not added, as the tables loaded at once may hold {mib} MiB together: {names}. Add one by name with \"layer\", or raise the whole-read cap"
+            }
+            (false, false) => {
+                "{db}: {n} table(s) not added, as the tables loaded at once may hold {mib} MiB together: {names}. Add one by name with \"layer\""
+            }
         };
         let args = [
             ("db", db.to_string().into()),
@@ -8416,7 +8494,7 @@ pub(crate) fn land_file_tables(s: &mut Session, p: &Value, db: &rustgis_data::so
         place_read_parts(&mut layers, read);
         parts.extend(layers);
     }
-    let note = held.past_note(path, &past);
+    let note = held.past_note(path, &past, true);
     if parts.is_empty() && empty > 0 && past.is_empty() {
         return Err(format!("{path}: the tables with a geometry column are empty"));
     }
@@ -9187,7 +9265,7 @@ fn land_live(
             empty += 1;
         }
     }
-    let note = held.past_note(&label, &past);
+    let note = held.past_note(&label, &past, true);
     if ids.is_empty() {
         let error = if empty > 0 && single {
             format!("{label}: the table is empty")
@@ -9261,7 +9339,6 @@ impl SqlSpec {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type MaterializedDataset = rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -19495,6 +19572,125 @@ mod geodatabase_tests {
         assert_eq!(notices2.len(), 1, "{notices2:?}");
         assert_eq!(notices2[0].1, Some(LossCode::DroppedFeature));
         assert!(notices2[0].0.contains("2 raster datasets (int8, dem) couldn't be read"), "{notices2:?}");
+    }
+
+    /// The tables of a GeoPackage added whole share one allowance, feature tables first, however it
+    /// is read (#6150); one past it is said, listed in the result and added by name.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_geopackages_tables_share_one_allowance() {
+        use rustgis_analysis::control::Control;
+        use rustgis_data::loss::LossCode;
+        use rustgis_data::source::read_budget::with_bytes_for_test;
+        use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("rustgis-gpkg-allowance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("many.gpkg");
+        let mut ds = Dataset::new("f0", GeometryType::Point, vec![Field::new("note", FieldType::Text)]);
+        for i in 0..5_000 {
+            ds.push(Some(Geometry::Point(Coord::new(f64::from(i) / 100.0, 1.0))), vec![V::Text(format!("{i:0400}"))]);
+        }
+        rustgis_data::io::write_path(&ds, &path).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let mut sql = String::from("BEGIN;");
+            for i in 0..12 {
+                sql += &format!(
+                    "CREATE TABLE t{i:02} (id INTEGER PRIMARY KEY, note TEXT);
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+                     INSERT INTO t{i:02} SELECT i, printf('%0400d', i) FROM n;
+                     INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) VALUES ('t{i:02}', 'attributes', 't{i:02}', 0);"
+                );
+            }
+            conn.execute_batch(&(sql + "COMMIT;")).unwrap();
+        }
+        let at = path.display().to_string();
+        let limit = LossCode::DroppedTableLimit;
+        // Adds it with `p` read as `how` says: the result, the layers, the tables and the notices of the limit.
+        let add = |budget: u64, how: &str, p: serde_json::Value| {
+            with_bytes_for_test(budget, || {
+                let mut s = crate::Session::new(crate::Project::default());
+                let mark = s.notice_mark();
+                let mut p = p;
+                let out = match how {
+                    "upload" => {
+                        super::add_source(&mut s, &p, super::Origin::Bytes(&at, std::sync::Arc::new(std::fs::read(&path).unwrap())), None)
+                    }
+                    "ahead" => {
+                        p["path"] = json!(at);
+                        let ahead = super::super::reads::read_ahead(&mut s, "layer.addData", &p).unwrap();
+                        assert!(ahead.reads());
+                        let done = ahead.run(&Control::new()).unwrap();
+                        super::super::reads::read_land(&mut s, done)
+                    }
+                    _ => super::add_source(&mut s, &p, super::Origin::Path(&at), None),
+                };
+                let said: Vec<String> =
+                    s.notices_since(mark).iter().filter(|n| n.loss() == Some(limit)).map(|n| n.text.to_string()).collect();
+                (out.unwrap(), s.map().layers.len(), s.project.tables.len(), said)
+            })
+        };
+        let mut added = Vec::new();
+        for how in ["path", "ahead", "upload"] {
+            let (out, layers, tables, said) = add(1 << 30, how, json!({}));
+            assert_eq!((layers, tables, said.len()), (1, 12, 0), "{how}: they fit");
+            assert!(out.get("skipped").is_none(), "{how}: {out}");
+            let (out, layers, tables, said) = add(12 << 20, how, json!({}));
+            assert_eq!(layers, 1, "{how}: the features come first");
+            assert!((1..12).contains(&tables), "{how}: {tables} tables, {said:?}");
+            assert_eq!(said.len(), 1, "{how}: {said:?}");
+            added.push(tables);
+            let left = 12 - tables;
+            let expected = format!("{at}: {left} table(s) not added, as the tables loaded at once may hold 12 MiB together: t{tables:02}");
+            assert!(said[0].starts_with(&expected), "{how}: {said:?}");
+            // An attribute table isn't read in place.
+            assert!(said[0].ends_with("Add one by name with \"layer\""), "{how}: {said:?}");
+            assert_eq!((&out["skippedCount"], &out["skipped"][0]), (&json!(left), &json!(format!("t{tables:02}"))), "{how}");
+            let (_, _, tables, said) = add(12 << 20, how, json!({"layer": "t11"}));
+            assert_eq!((tables, said.len()), (1, 0), "{how}: by name");
+        }
+        assert!(added.iter().all(|n| Some(n) == added.first()), "every way adds as many: {added:?}");
+        // An upload's only table is counted while it waits to land.
+        let mut one = Dataset::new("one", GeometryType::None, vec![Field::new("note", FieldType::Text)]);
+        one.push(None, vec![V::Text("a".repeat(400))]);
+        let lone = dir.join("lone.gpkg");
+        rustgis_data::io::write_path(&one, &lone).unwrap();
+        let waiting = super::read_gpkg_bytes("lone.gpkg", &std::fs::read(&lone).unwrap(), &json!({})).unwrap();
+        assert_eq!(waiting.tables.len(), 1);
+        let mut held = waiting.held;
+        let counted = held.held.bytes();
+        assert!(counted > 0);
+        // As it lands beside no other, and beside others: still counted.
+        for tables in [1, 2] {
+            held.share(tables);
+            assert_eq!((held.held.bytes(), held.allowance.is_some()), (counted, tables > 1));
+        }
+        // Two feature tables: the second is past what the first leaves, but can be read in place.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let schema: String = conn.query_row("SELECT sql FROM sqlite_master WHERE name = 'f0'", [], |r| r.get(0)).unwrap();
+            let sql = format!(
+                "{};
+                 INSERT INTO f1 SELECT * FROM f0;
+                 INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) SELECT 'f1', data_type, 'f1', srs_id FROM gpkg_contents WHERE table_name = 'f0';
+                 INSERT INTO gpkg_geometry_columns SELECT 'f1', column_name, geometry_type_name, srs_id, z, m FROM gpkg_geometry_columns WHERE table_name = 'f0';
+                 DELETE FROM gpkg_contents WHERE data_type = 'attributes';",
+                schema.replacen("f0", "f1", 1)
+            );
+            conn.execute_batch(&sql).unwrap();
+        }
+        for how in ["path", "ahead"] {
+            let (_, layers, _, said) = add(1 << 30, how, json!({}));
+            assert_eq!((layers, said.len()), (2, 0), "{how}");
+            let (out, layers, _, said) = add(4 << 20, how, json!({}));
+            assert_eq!((layers, said.len(), &out["skipped"]), (1, 1, &json!(["f1"])), "{how}: {said:?}");
+            assert!(said[0].ends_with("or read them in place with \"stream\": true"), "{how}: {said:?}");
+            let (_, layers, _, said) = add(4 << 20, how, json!({"stream": true}));
+            assert_eq!((layers, said.len()), (2, 0), "{how}: in place");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

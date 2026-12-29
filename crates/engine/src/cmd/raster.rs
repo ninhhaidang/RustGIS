@@ -1774,7 +1774,7 @@ pub fn read_download_rows(name: &str, bytes: Arc<Vec<u8>>, p: &Value) -> Result<
     bytes_source_options(p, name)?;
     let fields = super::layer::chosen_fields(p)?;
     if raster::is_gpkg_name(name) {
-        return super::layer::read_gpkg_bytes(name, &bytes, p, true).map(|read| DownloadRead::Gpkg(Box::new(read)));
+        return super::layer::read_gpkg_bytes(name, &bytes, p).map(|read| DownloadRead::Gpkg(Box::new(read)));
     }
     let opened = if rustgis_data::lidar::is_lidar_name(name) {
         open_cloud(name, bytes, super::layer::parse_lidar_crs(p)?, b(p, "stream"))
@@ -2648,7 +2648,7 @@ pub(crate) fn add_bytes_ahead(p: &Value) -> Option<super::reads::ReadWork> {
             use base64::Engine;
             let bytes = Arc::new(base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| format!("data: {e}"))?);
             drop(data);
-            let tables = super::layer::read_gpkg_bytes(&name, &bytes, &asked, true)?;
+            let tables = super::layer::read_gpkg_bytes(&name, &bytes, &asked)?;
             Ok((bytes, tables))
         }));
     }
