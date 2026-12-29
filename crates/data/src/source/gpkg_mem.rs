@@ -310,8 +310,8 @@ impl GpkgMemSource {
         let mut generated = Vec::new();
         for (i, c) in table.columns.iter().enumerate() {
             // A feature table's key is its id, never a field. An attribute table's key, which others
-            // join to, is a field unless it is named `fid`.
-            let id_alone = Some(i) == id_col && (geom_col.is_some() || c.name.eq_ignore_ascii_case("fid"));
+            // join to, is a field.
+            let id_alone = geom_col.is_some() && Some(i) == id_col;
             if Some(i) == geom_col || id_alone {
                 continue;
             }

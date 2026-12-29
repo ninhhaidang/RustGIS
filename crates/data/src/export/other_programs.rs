@@ -460,6 +460,43 @@ fn duckdb_reads_every_shape_of_our_exports_in_place() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// GDAL takes a table's whole-number `fid` field as its key, with each row's value; one that can't be
+/// the key is a field beside the new one (#6293).
+#[test]
+fn gdal_reads_the_key_of_our_geopackage_tables() {
+    if !crate::source::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (keys, key, fields) in [([9, -2], "fid", vec!["name"]), ([7, 7], "fid_1", vec!["name", "fid"])] {
+        let mut ds =
+            Dataset::new("owners", GeometryType::None, vec![Field::new("name", FieldType::Text), Field::new("fid", FieldType::Integer)]);
+        for (name, fid) in ["Ann", "Bo"].into_iter().zip(keys) {
+            ds.push_next(None, vec![Value::Text(name.into()), Value::Int(fid)]);
+        }
+        let path = dir.path().join(format!("{key}.gpkg"));
+        crate::io::write_path(&ds, &path).unwrap();
+        let out =
+            Command::new(crate::source::gdal::program("ogrinfo").unwrap()).args(["-json", "-features", "-ro"]).arg(&path).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let read: Json = serde_json::from_slice(&out.stdout).unwrap();
+        let layer = &read["layers"][0];
+        assert_eq!(layer["fidColumnName"], key);
+        assert_eq!(layer["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), fields);
+        let mut rows: Vec<_> = layer["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let fid = if key == "fid" { &f["fid"] } else { &f["properties"]["fid"] };
+                (f["properties"]["name"].as_str().unwrap().to_string(), fid.as_i64().unwrap())
+            })
+            .collect();
+        rows.sort();
+        assert_eq!(rows, [("Ann".to_string(), keys[0]), ("Bo".to_string(), keys[1])]);
+    }
+}
+
 /// GDAL finds each height of a GeoJSON at its own vertex: of several parts, of a hole, of 0 and of
 /// vertices at one place. A vertex without a height is written with two numbers and keeps its
 /// place; GDAL has no way to say one of a line's heights is missing, and reads 0 there.

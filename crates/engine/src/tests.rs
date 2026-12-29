@@ -24275,6 +24275,36 @@ fn geopackage_bytes_keeps_attribute_tables_when_feature_view_fails() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A layer joins to a GeoPackage table on its key when that is named `fid`, the name GDAL gives
+/// it, and the table keeps its columns however often it is exported and added (#6293).
+#[test]
+fn a_geopackage_table_is_joined_on_a_key_named_fid() {
+    let dir = std::env::temp_dir().join(format!("rustgis-gpkg-fid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("owners.csv"), "fid,owner\n7,Ann\n9,Bo\n").unwrap();
+    std::fs::write(
+        dir.join("parcels.geojson"),
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"owner_id":9},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#,
+    )
+    .unwrap();
+    let mut from = dir.join("owners.csv");
+    for n in 0..3 {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": from})).unwrap();
+        let table = s.project.tables[0].clone();
+        assert_eq!(table.dataset.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["fid", "owner"], "{from:?}");
+        s.run("layer.addData", &json!({"path": dir.join("parcels.geojson")})).unwrap();
+        let join = json!({"target": "parcels", "targetField": "owner_id", "joinTable": table.name, "joinField": "fid"});
+        s.run("gp.run", &json!({"tool": "joinField", "params": join})).unwrap();
+        let joined = &s.map().layers.iter().find(|l| l.dataset.field_index("owner").is_some()).unwrap().dataset;
+        assert_eq!(joined.value(0, joined.field_index("owner").unwrap()).to_string(), "Bo", "{from:?}");
+        from = dir.join(format!("owners{n}.gpkg"));
+        s.run("share.exportTable", &json!({"table": table.name, "path": from})).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An attribute view without an integer key is added with its rows numbered, every column kept, from
 /// a file, an upload and a zip alike; one with a key is still told apart by it (#6292).
 #[test]

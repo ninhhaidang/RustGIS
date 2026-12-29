@@ -1,7 +1,7 @@
 //! Exports into an existing GeoPackage: one table added, or one of its feature or attribute
 //! tables replaced, in a single transaction that leaves the file's other tables as they were.
 
-use super::{FEATURE_METADATA, GpkgWritten, Redo, WGS84_WKT, create_table, err, fill, plan, quote, register};
+use super::{FEATURE_METADATA, GpkgWritten, MAX_KEY_FIELDS, Redo, WGS84_WKT, create_table, err, fill, key_fields, plan, quote, register};
 use crate::file_crs::FileCrs;
 use crate::io::GpkgDropped;
 use crate::{DataError, Field, GeometryType, Result};
@@ -44,8 +44,9 @@ pub(super) fn write_features(
     conn.execute_batch("PRAGMA foreign_keys = OFF").map_err(err)?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(err)?;
     let (mut multi_points, mut mixed, mut keep_ids) = (None, false, true);
+    let mut keys = key_fields(geometry_type, fields);
     // Each choice changes at most once; an export starting again rolls back what it wrote.
-    for _ in 0..4 {
+    for _ in 0..4 + MAX_KEY_FIELDS {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
         check_geopackage(&tx, &file)?;
         // An attribute table has no spatial reference system.
@@ -55,7 +56,7 @@ pub(super) fn write_features(
         // The replaced table's `last_change`, which the new one's moves past.
         let replaced_stamp = Cell::new(None);
         let mut make = |multi, mixed, _: &[crate::Feature]| {
-            let layout = plan(name, geometry_type, fields, multi, mixed, srs_id);
+            let layout = plan(name, geometry_type, fields, keys.first().copied(), multi, mixed, srs_id);
             if let Some(t) = stamp(&tx, &layout.table)? {
                 replaced_stamp.set(Some(t));
             }
@@ -77,6 +78,7 @@ pub(super) fn write_features(
             Err(Redo::MultiPoints) => multi_points = Some(true),
             Err(Redo::Mixed) => mixed = true,
             Err(Redo::Renumber) => keep_ids = false,
+            Err(Redo::OwnKey) => drop(keys.drain(..1)),
             Ok((layout, held)) => {
                 register(&tx, &layout, &held, pinned, replaced_stamp.take().as_deref())?;
                 let previous = replaced.take();
