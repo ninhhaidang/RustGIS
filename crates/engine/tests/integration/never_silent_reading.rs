@@ -1034,7 +1034,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.gpkg",
             gpkg_attribute_view(fixture_dir, false),
             gpkg_attribute_view(fixture_dir, true),
-            Expect::Classified(LossCode::DroppedFeature, "Requirement 150"),
+            Expect::Classified(LossCode::DroppedFeature, "no such table"),
         ),
         case(
             "GeoPackage: a generated column",
@@ -1288,7 +1288,7 @@ fn gpkg_attribute_view(dir: &std::path::Path, bad_view: bool) -> Vec<u8> {
     .unwrap();
     if bad_view {
         c.execute_batch(
-            "CREATE VIEW Bad AS SELECT name, id FROM t;
+            "CREATE VIEW Bad AS SELECT name FROM missing;
              INSERT INTO gpkg_contents (table_name, data_type, identifier) VALUES ('Bad', 'attributes', 'Bad');",
         )
         .unwrap();

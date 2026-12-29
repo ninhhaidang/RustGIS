@@ -70,10 +70,11 @@ layer). A GeoPackage adds its feature tables, then its rasters and
 attribute tables, each in name order, and a file read
 through GDAL keeps its layers in the file's order and orders only the types within each layer.
 GeoPackage attribute tables and views (`attributes` in `gpkg_contents`) are added as standalone
-tables, after the feature and raster tables and within the same 32. One that can't be read is left
-out with a notice, and the rest are added. QGIS's `layer_styles` table, which holds its layer styles
-rather than data, is neither listed nor added with the file, which a notice says; `"layer"` still
-picks it. Tile and
+tables, after the feature and raster tables and within the same 32 (the web app reads tables,
+not views). An attribute view needs no column of different integers: without one, its rows are
+numbered as they are read. One that can't be read is left out with a notice, and
+the rest are added. QGIS's `layer_styles` table, which holds its layer styles rather than data, is
+neither listed nor added with the file, which a notice says; `"layer"` still picks it. Tile and
 other unsupported GeoPackage contents are counted by type in one notice. The omission counts cover
 catalog entries without a registered geometry column; unknown content types are combined into one
 counted "other" group. Only contents registered in `gpkg_contents` are considered; arbitrary

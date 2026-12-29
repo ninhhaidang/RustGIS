@@ -24294,7 +24294,7 @@ fn geopackage_bytes_keeps_attribute_tables_when_feature_view_fails() {
          INSERT INTO owners VALUES (7, 'Ann');
          CREATE TABLE layer_styles (id INTEGER PRIMARY KEY, f_table_name TEXT);
          INSERT INTO layer_styles VALUES (1, 'places');
-         CREATE VIEW bad_attr AS SELECT name, owner_id FROM owners;
+         CREATE VIEW bad_attr AS SELECT name FROM missing;
          INSERT INTO gpkg_contents (table_name, data_type) VALUES
              ('owners', 'attributes'), ('layer_styles', 'attributes'), ('bad_attr', 'attributes');",
     )
@@ -24308,6 +24308,61 @@ fn geopackage_bytes_keeps_attribute_tables_when_feature_view_fails() {
     assert_eq!(zs.map().layers.len(), 1);
     assert_eq!(zs.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["owners"]);
     assert!(zs.notices.iter().any(|n| n.loss() == Some(LossCode::DroppedFeature) && n.text.contains("bad_attr")), "{:?}", zs.notices);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An attribute view without an integer key is added with its rows numbered, every column kept, from
+/// a file, an upload and a zip alike; one with a key is still told apart by it (#6292).
+#[test]
+fn geopackage_attribute_views_without_a_key_are_numbered() {
+    let dir = std::env::temp_dir().join(format!("rustgis-gpkg-keyless-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("all.gpkg");
+    world().run("share.exportLayer", &json!({"layer":"Cities", "path":path, "tableName":"places"})).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE parcels (id INTEGER PRIMARY KEY, land_use TEXT, owner INTEGER);
+         INSERT INTO parcels VALUES (4, 'farm', 1), (5, 'farm', 1), (6, 'home', 2);
+         CREATE VIEW use_totals AS SELECT land_use, count(*) AS parcels FROM parcels GROUP BY land_use;
+         CREATE VIEW per_owner AS SELECT owner, land_use FROM parcels;
+         CREATE VIEW same_rowid AS SELECT owner AS rowid, land_use FROM parcels;
+         CREATE VIEW keyed AS SELECT id, owner FROM parcels WHERE id > 4;
+         INSERT INTO gpkg_contents (table_name, data_type) VALUES
+             ('use_totals', 'attributes'), ('per_owner', 'attributes'), ('same_rowid', 'attributes'), ('keyed', 'attributes');",
+    )
+    .unwrap();
+    drop(conn);
+    let bytes = std::fs::read(&path).unwrap();
+    let zipped = dir.join("all.zip");
+    std::fs::write(&zipped, rustgis_data::zip::write(&[("all.gpkg".to_string(), bytes.clone())]).unwrap()).unwrap();
+    let check = |s: &Session, name: &str, fields: &[&str], ids: &[u64], from: &str| {
+        let ds = &s.project.tables.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{from}: {name}: {:?}", s.notices)).dataset;
+        assert_eq!(ds.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), fields, "{from}: {name}");
+        assert_eq!(ds.features.rows().map(|r| r.id()).collect::<Vec<_>>(), ids, "{from}: {name}");
+    };
+    for from in ["file", "upload", "zip"] {
+        let mut s = Session::new(Project::default());
+        match from {
+            "upload" => {
+                let data = std::sync::Arc::new(bytes.clone());
+                crate::cmd::layer::add_source(&mut s, &json!({}), crate::cmd::layer::Origin::Bytes("all.gpkg", data), None).unwrap();
+            }
+            _ => {
+                s.run("layer.addData", &json!({"path": if from == "zip" { &zipped } else { &path }})).unwrap();
+            }
+        }
+        check(&s, "use_totals", &["land_use", "parcels"], &[1, 2], from);
+        check(&s, "per_owner", &["owner", "land_use"], &[1, 2, 3], from);
+        check(&s, "same_rowid", &["rowid", "land_use"], &[1, 2, 3], from);
+        check(&s, "keyed", &["id", "owner"], &[5, 6], from);
+        let totals = &s.project.tables.iter().find(|t| t.name == "use_totals").unwrap().dataset;
+        assert_eq!((totals.value(0, 0).to_string(), totals.value(0, 1).as_f64()), ("farm".to_string(), Some(2.0)), "{from}");
+        assert!(s.notices.iter().all(|n| n.loss().is_none()), "{from}: nothing is lost: {:?}", s.notices);
+    }
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path, "layer": "use_totals"})).unwrap();
+    check(&s, "use_totals", &["land_use", "parcels"], &[1, 2], "picked");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -24325,7 +24380,7 @@ fn geopackage_attribute_tables_and_views_are_added_as_standalone_tables() {
         "CREATE TABLE owners (owner_id INTEGER PRIMARY KEY, name TEXT);
          INSERT INTO owners VALUES (7, 'Ann'), (9, 'Bo');
          CREATE VIEW owner_names AS SELECT owner_id, name FROM owners WHERE owner_id > 7;
-         CREATE VIEW bad AS SELECT name, owner_id FROM owners;
+         CREATE VIEW bad AS SELECT name FROM missing;
          INSERT INTO gpkg_contents (table_name, data_type) VALUES
              ('owners', 'attributes'), ('owner_names', 'ATTRIBUTES'), ('bad', 'attributes');",
     )
@@ -24358,11 +24413,7 @@ fn geopackage_attribute_tables_and_views_are_added_as_standalone_tables() {
         assert_eq!((owners.value(0, 0).as_f64(), owners.value(1, 0).as_f64()), (Some(7.0), Some(9.0)));
         let lost: Vec<_> = s.notices.iter().filter(|n| n.text.contains("attribute table(s) not added")).collect();
         assert_eq!(lost.len(), 1, "bytes={bytes}: {:?}", s.notices);
-        assert!(
-            lost[0].text.contains("1 attribute table(s) not added: 'bad'") && lost[0].text.contains("Requirement 150"),
-            "{}",
-            lost[0].text
-        );
+        assert!(lost[0].text.contains("1 attribute table(s) not added: 'bad'") && lost[0].text.contains("missing"), "{}", lost[0].text);
         assert_eq!(lost[0].loss(), Some(LossCode::DroppedFeature));
 
         // One by name, whatever its case: a table and no layer, under the name given.
@@ -24391,7 +24442,7 @@ fn geopackage_attribute_tables_and_views_are_added_as_standalone_tables() {
     assert_eq!((s.map().layers.len(), tables(&s).len()), (0, 0), "one Undo takes a whole add away");
     // Picked by name, one that can't be read is the error.
     let error = s.run("layer.addData", &json!({"path": path, "layer": "bad"})).unwrap_err().to_string();
-    assert!(error.contains("Requirement 150"), "{error}");
+    assert!(error.contains("missing"), "{error}");
     let error = s.run("layer.addData", &json!({"path": path, "layer": "nope"})).unwrap_err().to_string();
     assert!(error.contains("no feature, raster or attribute table 'nope' (tables: A, bad, owner_names, owners)"), "{error}");
     // Nothing but attribute tables, with and without the geometry catalog.
