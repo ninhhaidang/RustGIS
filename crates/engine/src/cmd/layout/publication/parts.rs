@@ -290,6 +290,7 @@ impl PublicationLegend {
                     show_counts: false,
                     sizes: Default::default(),
                     patch: (rustgis_map::layout::LEGEND_PATCH_WIDTH_PT, rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT),
+                    scaling: Default::default(),
                     font: Default::default(),
                     styles: Default::default(),
                     wrap: None,

@@ -1089,6 +1089,94 @@ impl<'de> Deserialize<'de> for LegendLinePatch {
     }
 }
 
+/// How many times their size a legend may draw its point symbols (#3736).
+pub const LEGEND_POINT_SCALE: std::ops::RangeInclusive<f64> = 0.5..=4.0;
+
+/// How many times the usual space a legend may leave between its rows (#3736).
+pub const LEGEND_ROW_GAP: std::ops::RangeInclusive<f64> = 0.5..=3.0;
+
+/// How large a legend draws its point symbols and how far apart its rows are (#3736).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LegendScaling {
+    /// Its point symbols grow with its text, by its text size over [`LEGEND_TEXT_PT`]; else they
+    /// keep the size the map draws them at.
+    #[serde(skip_serializing_if = "is_default")]
+    pub points_with_text: bool,
+    /// How many times that size its point symbols are drawn at, within [`LEGEND_POINT_SCALE`].
+    #[serde(skip_serializing_if = "is_once")]
+    pub point_scale: f64,
+    /// How many times the usual space its rows take, within [`LEGEND_ROW_GAP`].
+    #[serde(skip_serializing_if = "is_once")]
+    pub row_gap: f64,
+    /// A value read from a file could not be read and was left as usual: [`Layout::clamp`] clears
+    /// this, which counts the element as repaired.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub damaged: bool,
+}
+
+fn is_once(times: &f64) -> bool {
+    *times == 1.0
+}
+
+impl LegendScaling {
+    pub const USUAL: LegendScaling = LegendScaling { points_with_text: false, point_scale: 1.0, row_gap: 1.0, damaged: false };
+
+    /// These within their ranges, a value that is no number as usual.
+    pub fn kept(self) -> LegendScaling {
+        let within = |v: f64, r: std::ops::RangeInclusive<f64>| finite_or(v, 1.0).clamp(*r.start(), *r.end());
+        LegendScaling {
+            point_scale: within(self.point_scale, LEGEND_POINT_SCALE),
+            row_gap: within(self.row_gap, LEGEND_ROW_GAP),
+            damaged: false,
+            ..self
+        }
+    }
+
+    /// Whether a save leaves it out: it draws a legend as legends always were.
+    pub fn is_usual(&self) -> bool {
+        self.kept() == LegendScaling::USUAL
+    }
+
+    /// How many times the size the map draws them at its point symbols are drawn, in a legend whose
+    /// text is `size` times the default.
+    pub fn points(self, size: f32) -> f32 {
+        self.point_scale as f32 * if self.points_with_text { size } else { 1.0 }
+    }
+}
+
+impl Default for LegendScaling {
+    fn default() -> Self {
+        LegendScaling::USUAL
+    }
+}
+
+/// A legend's scaling as a file holds it. What can't be read (a damaged file's) is as usual, so the
+/// project opens, and marks it [`LegendScaling::damaged`].
+pub(super) fn de_legend_scaling<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LegendScaling, D::Error> {
+    use serde_json::Value;
+    let mut scaling = LegendScaling::USUAL;
+    let mut values = match Value::deserialize(d)? {
+        Value::Null => return Ok(scaling),
+        Value::Object(values) => values,
+        _ => return Ok(LegendScaling { damaged: true, ..scaling }),
+    };
+    match values.remove("points_with_text") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(with)) => scaling.points_with_text = with,
+        Some(_) => scaling.damaged = true,
+    }
+    for (key, times) in [("point_scale", &mut scaling.point_scale), ("row_gap", &mut scaling.row_gap)] {
+        match values.remove(key).filter(|v| !v.is_null()).map(|v| v.as_f64()) {
+            None => {}
+            Some(Some(v)) => *times = v,
+            Some(None) => scaling.damaged = true,
+        }
+    }
+    scaling.damaged |= !values.is_empty();
+    Ok(scaling)
+}
+
 /// Whether a legend shows each layer's name over the layer's classes.
 ///
 /// `Invalid` is what a file's value that is not `true` or `false` is read as; it is never kept:

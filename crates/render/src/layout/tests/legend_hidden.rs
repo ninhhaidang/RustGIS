@@ -74,6 +74,7 @@ fn a_hidden_class_is_not_measured() {
             show_counts: false,
             sizes: Default::default(),
             patch: (16.0, 9.0),
+            scaling: Default::default(),
             font: Default::default(),
             styles: Default::default(),
             wrap: None,

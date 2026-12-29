@@ -149,6 +149,7 @@ fn the_size_a_legend_is_asked_for_follows_its_names() {
             show_counts: false,
             sizes: Default::default(),
             patch: (16.0, 9.0),
+            scaling: Default::default(),
             font: Default::default(),
             styles: Default::default(),
             wrap: None,

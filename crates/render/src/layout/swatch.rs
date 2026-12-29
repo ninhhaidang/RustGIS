@@ -26,25 +26,24 @@ pub(super) fn swatch(
     scale: f64,
     room: (f32, PatchSize, (f32, f32)),
 ) {
-    swatch_as(pm, cell, (l, l.geometry_type()), sym, opacity, scale, room);
+    swatch_as(pm, cell, (l, l.geometry_type()), sym, opacity, l.size_factor(scale), room);
 }
 
 /// [`swatch`] drawn as a feature of the shape `gt`, which a legend's own patch can give a line or
-/// polygon layer's row (#3735).
+/// polygon layer's row (#3735), at `k` times its symbol's size ([`LegendOptions::size_factor`]).
 pub(super) fn swatch_as(
     pm: &mut Canvas,
     (x, y, w, h): (f32, f32, f32, f32),
     (l, gt): (&rustgis_map::Layer, GeometryType),
     (s, strokes, fills): (&rustgis_map::Symbol, &[rustgis_map::LineStroke], &[rustgis_map::fills::FillLayer]),
     opacity: f32,
-    scale: f64,
+    k: f32,
     (ppp, across, (lead, gap)): (f32, PatchSize, (f32, f32)),
 ) {
     // A layer of no opacity shows nothing, so it needs no picture and says nothing.
     if opacity <= 0.0 || opacity.is_nan() {
         return;
     }
-    let k = l.size_factor(scale);
     // A line drawn as a box has its strokes on the box's edge.
     let edge = if gt == GeometryType::Polygon && l.geometry_type() == GeometryType::Polyline {
         in_levels(l, strokes)

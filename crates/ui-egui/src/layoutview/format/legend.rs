@@ -8,8 +8,9 @@ use crate::points::Unit;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
-    Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, LEGEND_WRAP_RANGE, LayerPatches,
-    Layout, LegendFit, LegendLevel, LegendLinePatch, LegendPatch, LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
+    Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, LEGEND_POINT_SCALE, LEGEND_ROW_GAP,
+    LEGEND_WRAP_RANGE, LayerPatches, Layout, LegendFit, LegendLevel, LegendLinePatch, LegendPatch, LegendPatchShape, LegendSizes,
+    MAX_LEGEND_COLUMNS,
 };
 use rustgis_engine::map::{Drawn, Rgba};
 use rustgis_engine::render::layout::{
@@ -40,6 +41,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         patch_height,
         patch_shape,
         line_patch,
+        scaling,
         wrap_width,
         font,
         font_name,
@@ -259,6 +261,52 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         .labelled_by(input_label.id)
         .on_hover_text(tl!("How the patches of lines are drawn: a zigzag, or one straight line across the patch"));
     ui.end_row();
+    // Its point symbols' size and the space between its rows (#3736).
+    let scaling = scaling.kept();
+    let input_label = ui.label(tl!("Point symbols"));
+    let sizes = [(false, tl!("Map's size")), (true, tl!("With the text"))];
+    let shown = if scaling.points_with_text { sizes[1].1 } else { sizes[0].1 };
+    egui::ComboBox::from_id_salt(("legend_point_symbols", id))
+        .selected_text(shown)
+        .width(crate::widgets::fit(ui, ui.spacing().combo_width))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (with_text, name) in sizes {
+                if ui.selectable_label(scaling.points_with_text == with_text, name).clicked() && scaling.points_with_text != with_text {
+                    update(app, json!({"pointSymbols": if with_text { "text" } else { "map" }}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("Whether point symbols keep the size the map draws them at, or grow and shrink with the legend's text"));
+    ui.end_row();
+    let percents = [
+        (
+            tl!("Point scale"),
+            "pointScale",
+            scaling.point_scale,
+            LEGEND_POINT_SCALE,
+            tl!("How large point symbols are drawn, in percent of that size"),
+        ),
+        (tl!("Row spacing"), "rowGap", scaling.row_gap, LEGEND_ROW_GAP, tl!("How far apart the rows are, in percent of the usual")),
+    ];
+    for (label, field, times, range, hover) in percents {
+        let input_label = ui.label(label);
+        let current = times * 100.0;
+        let mut percent = current;
+        let drag = Dragged::lend(ui, drag_key(field), &mut percent);
+        let range = range.start() * 100.0..=range.end() * 100.0;
+        let r = ui
+            .add(egui::DragValue::new(&mut percent).update_while_editing(false).range(range).max_decimals(1).suffix(" %"))
+            .labelled_by(input_label.id)
+            .on_hover_text(hover);
+        if drag.settled(ui, &r, &mut percent) && (percent - current).abs() > 1e-6 {
+            // To the decimal the box shows.
+            update(app, json!({field: (percent * 10.0).round() / 1000.0}));
+        }
+        ui.end_row();
+    }
     // Long names and labels broken into lines (#3854); on, it starts at the room a class label has in
     // its column, so what runs past the box breaks at once.
     let input_label = ui.label(tl!("Wrap names"));

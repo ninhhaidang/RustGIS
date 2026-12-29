@@ -9,8 +9,14 @@ const RED: Rgba = Rgba::rgb(255, 0, 0);
 const BLUE: Rgba = Rgba::rgb(0, 0, 255);
 const WHITE: Rgba = Rgba::rgb(255, 255, 255);
 const CLEAR: Rgba = Rgba::new(0, 0, 0, 0);
-const STRAIGHT: Patch =
-    Patch { width: 40.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: LegendLinePatch::Straight, paper: WHITE };
+const STRAIGHT: Patch = Patch {
+    width: 40.0,
+    height: 9.0,
+    shape: LegendPatchShape::Rectangle,
+    line: LegendLinePatch::Straight,
+    scaling: rustgis_map::layout::LegendScaling::USUAL,
+    paper: WHITE,
+};
 const ZIGZAG: Patch = Patch { line: LegendLinePatch::Zigzag, ..STRAIGHT };
 const BOX: LegendPatch = LegendPatch { fill: None, outline: None, width: None, shape: Some(PatchForm::Box) };
 

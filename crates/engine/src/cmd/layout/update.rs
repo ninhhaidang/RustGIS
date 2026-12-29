@@ -1042,9 +1042,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     let new_line_patch = legend_line_patch_param(p)?.or_else(|| p.get("linePatch").map(|_| LegendLinePatch::default()));
     let new_patch = (legend_patch_width_param(p)?, legend_patch_height_param(p)?);
     if !is_legend {
+        only_legend_scaling(p)?;
         only_legend_levels(p)?;
     }
     // Checked before anything changes; read again over the legend's own below.
+    legend_scaling_param(p, Default::default())?;
     legend_styles_param(p, Default::default())?;
     if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table && !is_colorbar && new_key.is_none() {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
@@ -1317,6 +1319,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             patch_height,
             patch_shape,
             line_patch,
+            scaling,
             wrap_width,
             font,
             font_name,
@@ -1325,6 +1328,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             ..
         } => {
             *styles = legend_styles_param(p, *styles)?;
+            *scaling = legend_scaling_param(p, *scaling)?;
             if let Some(h) = new_halo {
                 *halo = h;
             }

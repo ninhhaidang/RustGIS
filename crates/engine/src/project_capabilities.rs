@@ -972,6 +972,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-patch-size", command_uses_legend_patch_size),
     ("layout-legend-patch-shape", command_uses_legend_patch_shape),
     ("layout-legend-line-patch", command_uses_legend_line_patch),
+    ("layout-legend-scaling", command_uses_legend_scaling),
     ("layout-legend-wrap", command_uses_legend_wrap),
     ("layout-legend-font", command_uses_legend_font),
     ("layout-legend-level-style", command_uses_legend_level_style),
@@ -2213,6 +2214,20 @@ fn command_uses_legend_line_patch(id: &str, params: &Value) -> bool {
     }
 }
 
+/// A layout command that sizes a legend's point symbols or spaces its rows (#3736): an older reader
+/// ignores the keys and saves the legend again without them. Their defaults and `null` ask for what
+/// it draws.
+fn command_uses_legend_scaling(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => {
+            crate::cmd::layout::legend_scaling_param(params, Default::default()).is_ok_and(|s| !s.is_usual())
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"scaling\""], legend_scaling_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_scaling)),
+        _ => false,
+    }
+}
+
 /// A layout command that gives a legend a width to break its names and labels at (#3854): an
 /// older reader ignores `wrapWidth` and saves the legend again without it, drawing one line each. 0
 /// and `null` ask for what it draws.
@@ -2238,6 +2253,11 @@ fn legend_patch_shape_features(e: &rustgis_map::layout::Element) -> bool {
 /// Whether a layout element is a legend whose line rows aren't zigzags.
 fn legend_line_patch_features(e: &rustgis_map::layout::Element) -> bool {
     e.kind.legend_line_patch_features()
+}
+
+/// Whether a layout element is a legend whose point symbols or rows aren't sized and spaced as usual.
+fn legend_scaling_features(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_scaling_features()
 }
 
 /// Whether a layout element is a legend whose patches aren't at the default size.
@@ -5233,6 +5253,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_patch_features), "layout-legend-patch-size"),
         (elements().any(legend_patch_shape_features), "layout-legend-patch-shape"),
         (elements().any(legend_line_patch_features), "layout-legend-line-patch"),
+        (elements().any(legend_scaling_features), "layout-legend-scaling"),
         (elements().any(legend_wrap_features), "layout-legend-wrap"),
         (elements().any(legends_with_font), "layout-legend-font"),
         (elements().any(legends_with_styles), "layout-legend-level-style"),
@@ -5942,6 +5963,9 @@ mod tests {
             "layout-legend-line-patch" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "legend", "linePatch": "straight"})).unwrap();
             }
+            "layout-legend-scaling" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "legend", "rowGap": 2})).unwrap();
+            }
             "layout-legend-wrap" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "legend", "wrapWidth": 30})).unwrap();
             }
@@ -6025,6 +6049,7 @@ mod tests {
             "layout-legend-patch-size",
             "layout-legend-patch-shape",
             "layout-legend-line-patch",
+            "layout-legend-scaling",
             "layout-legend-wrap",
             "layout-legend-font",
             "layout-legend-level-style",
@@ -7026,6 +7051,7 @@ mod tests {
             (&["layout-legend-patch-size"], "layout.update", json!({"element": 1, "patchWidth": 20})),
             (&["layout-legend-patch-shape"], "layout.update", json!({"element": 1, "patchShape": "rounded"})),
             (&["layout-legend-line-patch"], "layout.update", json!({"element": 1, "linePatch": "straight"})),
+            (&["layout-legend-scaling"], "layout.update", json!({"element": 1, "pointScale": 2})),
             (&["layout-legend-wrap"], "layout.update", json!({"element": 1, "wrapWidth": 30})),
             (&["layout-legend-font"], "layout.addElement", json!({"kind": "legend", "font": "serif"})),
             (&["layout-legend-level-style"], "layout.update", json!({"element": 1, "labelBold": true})),

@@ -319,6 +319,7 @@ fn a_block_split_in_the_room_is_measured_as_drawn() {
         show_counts: false,
         sizes: Default::default(),
         patch: (16.0, 9.0),
+        scaling: Default::default(),
         font: Default::default(),
         styles: Default::default(),
         wrap: None,

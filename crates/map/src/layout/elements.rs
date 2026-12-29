@@ -211,9 +211,9 @@ pub enum ElementKind {
         color: Option<Rgba>,
         /// The size of its layers' names, in points, within [`LAYOUT_TEXT_SIZE`] (#2581); its
         /// classes' labels and subtitle are drawn at 17/18 of it (#4210). Its title, rows, swatches
-        /// and gaps follow in proportion,
-        /// a point symbol keeping the size the map draws it at. [`LEGEND_TEXT_PT`] unless set,
-        /// and left out then, so layouts saved before keep their bytes.
+        /// and gaps follow in proportion, a point symbol keeping the size the map draws it at unless
+        /// `scaling` says otherwise. [`LEGEND_TEXT_PT`] unless set, and left out then, so layouts
+        /// saved before keep their bytes.
         #[serde(default = "legend_text_pt", skip_serializing_if = "is_legend_text_pt")]
         text_size: f64,
         /// How its rows are fitted into its box: in its columns and at its text size as set
@@ -261,9 +261,9 @@ pub enum ElementKind {
         sizes: LegendSizes,
         /// How wide and how tall the patch of a line or polygon row is (#3559), in points at the
         /// default text size within [`LEGEND_PATCH_WIDTH_RANGE`] and [`LEGEND_PATCH_HEIGHT_RANGE`]:
-        /// they grow with `text_size`, a point symbol keeps the size the map draws it at, and its
-        /// column is as wide as the widest. Each is left out at its default, so layouts saved
-        /// before keep their bytes.
+        /// they grow with `text_size`, a point symbol keeps the size the map draws it at unless
+        /// `scaling` says otherwise, and its column is as wide as the widest. Each is left out at
+        /// its default, so layouts saved before keep their bytes.
         #[serde(default = "legend_patch_width", skip_serializing_if = "is_legend_patch_width")]
         patch_width: f64,
         #[serde(default = "legend_patch_height", skip_serializing_if = "is_legend_patch_height")]
@@ -276,6 +276,10 @@ pub enum ElementKind {
         /// their bytes.
         #[serde(default, skip_serializing_if = "LegendLinePatch::is_zigzag")]
         line_patch: LegendLinePatch,
+        /// How large its point symbols are drawn and how far apart its rows are (#3736); left out as
+        /// usual, so layouts saved before keep their bytes.
+        #[serde(default, deserialize_with = "de_legend_scaling", skip_serializing_if = "LegendScaling::is_usual")]
+        scaling: LegendScaling,
         /// The width in mm its layer names and class labels are broken to (#3854), within
         /// [`LEGEND_WRAP_RANGE`]; left out when none, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1004,6 +1008,12 @@ impl ElementKind {
         matches!(self, ElementKind::Legend { line_patch, .. } if !line_patch.is_zigzag())
     }
 
+    /// Whether this is a legend whose point symbols or rows aren't sized and spaced as usual: what a
+    /// layout file needs a newer reader for (#3736).
+    pub fn legend_scaling_features(&self) -> bool {
+        matches!(self, ElementKind::Legend { scaling, .. } if !scaling.is_usual())
+    }
+
     /// Whether this is a legend whose names and labels are broken at a width: what a layout file
     /// needs a newer reader for (#3854).
     pub fn legend_wrap_features(&self) -> bool {
@@ -1149,7 +1159,8 @@ impl ElementKind {
     /// own drawing, the built-in arrow back), and a profile's
     /// `fill` (none), `min` and `max` (its samples' own) and `scale` (its box's own width, #5194), a bivariate key's `xClasses` and `yClasses`
     /// (the order its classes are found in, #5197), a curved line's `points` (straight, #5199),
-    /// a legend's `linePatch` (a zigzag, #3736) and the weight, colour and size of each of
+    /// a legend's `linePatch` (a zigzag), `pointSymbols`, `pointScale` and `rowGap` (the map's size
+    /// and the usual space, #3736) and the weight, colour and size of each of
     /// its levels (#3676).
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
@@ -1180,6 +1191,9 @@ impl ElementKind {
                 && matches!(
                     key,
                     "linePatch"
+                        | "pointSymbols"
+                        | "pointScale"
+                        | "rowGap"
                         | "titleBold"
                         | "titleColor"
                         | "titleSizeFactor"

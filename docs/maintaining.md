@@ -840,6 +840,13 @@ the legend again without it (#3736). Saved `layout.addElement` and `layout.updat
 `layout.import` or `report.existingTemplate` carrying such a legend requires it as well, and a
 layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend whose point symbols or rows aren't sized and spaced as usual (`scaling` on a
+legend element) require `layout-legend-scaling`, so an older reader refuses them instead of saving
+the legend again without it (#3736). Saved `layout.addElement` and `layout.update` commands whose
+`pointSymbols` is `text`, or whose `pointScale` or `rowGap` isn't 1, require it too; `null` needs
+nothing. A saved `layout.import` or `report.existingTemplate` carrying such a legend requires it as
+well, and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend whose names and labels are broken at a width (`wrap_width` on a legend
 element) require `layout-legend-wrap`, so an older reader refuses them instead of drawing one line
 each and saving the legend again without the width (#3854). Saved `layout.addElement` and

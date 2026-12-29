@@ -140,6 +140,7 @@ pub(in crate::cmd::layout) fn tells_legend_fit(s: &Session, li: usize, id: u32, 
         || given("patchWidth")
         || given("patchHeight")
         || given("wrapWidth")
+        || LEGEND_SCALING_KEYS.iter().any(|k| p.get(*k).is_some())
         // A weight changes how wide the rows are, a size how tall too; `null` too, which gives a level
         // its own.
         || LEGEND_LEVEL_KEYS.iter().any(|(bold, _, size)| p.get(*bold).is_some() || p.get(*size).is_some())
@@ -241,6 +242,7 @@ fn check_legend_held(l: &Layout, maps: &mut [Map], id: u32, whole: bool, say: &m
         sizes,
         patch_width,
         patch_height,
+        scaling,
         wrap_width,
         font,
         font_name,
@@ -274,7 +276,7 @@ fn check_legend_held(l: &Layout, maps: &mut [Map], id: u32, whole: bool, say: &m
     let layer_order = layer_order.clone();
     let column_breaks = column_breaks.clone();
     let sizes = *sizes;
-    let patch = (*patch_width, *patch_height);
+    let (patch, scaling) = ((*patch_width, *patch_height), *scaling);
     let (font, font_name) = (*font, font_name.clone());
     let styles = *styles;
     let wrap = *wrap_width;
@@ -311,6 +313,7 @@ fn check_legend_held(l: &Layout, maps: &mut [Map], id: u32, whole: bool, say: &m
         show_counts,
         sizes,
         patch,
+        scaling,
         font: (font, font_name.as_deref()),
         styles,
         wrap,
@@ -586,6 +589,39 @@ pub(in crate::cmd::layout) const ONLY_LEGEND_LINE_PATCH: &str = "only legends ta
 /// commands and the `layout-legend-line-patch` capability check share.
 pub(crate) fn legend_line_patch_param(p: &Value) -> Result<Option<LegendLinePatch>, String> {
     given_choice(p, "linePatch", LegendLinePatch::from_name, "zigzag or straight")
+}
+
+/// What sizes a legend's point symbols and spaces its rows (#3736).
+pub(crate) const LEGEND_SCALING_KEYS: [&str; 3] = ["pointSymbols", "pointScale", "rowGap"];
+
+/// The refusal for the first of [`LEGEND_SCALING_KEYS`] given to an element other than a legend.
+pub(in crate::cmd::layout) fn only_legend_scaling(p: &Value) -> Result<(), String> {
+    LEGEND_SCALING_KEYS.iter().find(|k| gives(p, k)).map_or(Ok(()), |k| Err(format!("only legends take {k}")))
+}
+
+/// A legend's scaling from [`LEGEND_SCALING_KEYS`] in `p` over `current`, `null` giving a key's
+/// default back: the one reader the commands and the `layout-legend-scaling` capability check share.
+pub(crate) fn legend_scaling_param(p: &Value, current: LegendScaling) -> Result<LegendScaling, String> {
+    let times = |key: &str, of: &str, range: std::ops::RangeInclusive<f64>, current: f64| match p.get(key) {
+        None => Ok(current),
+        Some(Value::Null) => Ok(1.0),
+        Some(v) => v
+            .as_f64()
+            .filter(|v| range.contains(v))
+            .ok_or_else(|| format!("{key} is a number of times {of}, {} to {}", range.start(), range.end())),
+    };
+    let from = |name: &str| match name.trim().to_ascii_lowercase().as_str() {
+        "map" => Some(false),
+        "text" => Some(true),
+        _ => None,
+    };
+    let with_text = given_choice(p, "pointSymbols", from, "map or text")?;
+    Ok(LegendScaling {
+        points_with_text: with_text.unwrap_or(p.get("pointSymbols").is_none() && current.points_with_text),
+        point_scale: times("pointScale", "the point symbols' size", LEGEND_POINT_SCALE, current.point_scale)?,
+        row_gap: times("rowGap", "the usual row spacing", LEGEND_ROW_GAP, current.row_gap)?,
+        ..current
+    })
 }
 
 /// The refusal for `wrapWidth` on an element other than a legend.

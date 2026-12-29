@@ -27,6 +27,7 @@ mod layout_legend_line_patch;
 mod layout_legend_patch;
 mod layout_legend_patch_shape;
 mod layout_legend_row;
+mod layout_legend_scaling;
 mod layout_legend_sizes;
 mod layout_legend_subtitle;
 mod layout_line_length;

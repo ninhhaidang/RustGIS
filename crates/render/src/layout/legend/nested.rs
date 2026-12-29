@@ -4,8 +4,8 @@
 use super::*;
 use std::borrow::Cow;
 
-/// The width in points of the line that edges a bare marker, which keeps it as the marker keeps
-/// its size, and of the leaders at the default size, which follow the legend's.
+/// The width in points of the line that edges a bare marker, which grows only as the marker does,
+/// and of the leaders at the default size, which follow the legend's.
 const EDGE: f32 = 0.5;
 /// The least two labels' middles are apart in a block, in points at the default size: a line of
 /// their text, closer than rows are.
@@ -30,6 +30,15 @@ impl Ink {
     /// From the marker's top to its bottom, which stands on the block's base.
     pub(super) fn height(self) -> f32 {
         self.up + self.down
+    }
+
+    /// What it takes `points` times as large ([`grown`]).
+    fn times(self, points: f32) -> Ink {
+        let side = grown(self.side, points);
+        let (up, down) = (self.up * points, self.down * points);
+        // One past the largest a legend draws is cut to its square.
+        let (up, down) = if up + down > MAX_LEGEND_SIDE as f32 { (side / 2.0, side / 2.0) } else { (up, down) };
+        Ink { up, down, side, ..self }
     }
 }
 
@@ -78,10 +87,7 @@ fn ink_of(l: &rustgis_map::Layer, s: &rustgis_map::Symbol, strokes: &[rustgis_ma
     let Some((up, down)) = point_marks::ink_reach(&symbol, &stack) else {
         return Ink { up: 0.0, down: 0.0, side: 0.0, plain: false, no_edge: false, detailed: false };
     };
-    let (up, down) = (up * k, down * k);
-    // One past the largest a legend draws is cut to its square.
-    let (up, down) = if up + down > MAX_LEGEND_SIDE as f32 { (side / 2.0, side / 2.0) } else { (up, down) };
-    Ink { up, down, side, plain: false, no_edge, detailed: false }
+    Ink { up: up * k, down: down * k, side, plain: false, no_edge, detailed: false }
 }
 
 /// The row of the sizes `entries` of the point layer `l` at 1:`scale`: the tallest marker first.
@@ -110,9 +116,9 @@ pub(super) fn block<'a>(l: &'a rustgis_map::Layer, entries: Vec<(LegendEntry, su
     LegendRow::Sizes(l, block)
 }
 
-/// The heights of a block's markers, in its order.
-pub(super) fn heights(block: &[(LegendEntry, Ink)]) -> Vec<f32> {
-    block.iter().map(|(_, ink)| ink.height()).collect()
+/// The heights of a block's markers drawn `points` times as large, in its order.
+pub(super) fn heights(block: &[(LegendEntry, Ink)], points: f32) -> Vec<f32> {
+    block.iter().map(|(_, ink)| ink.times(points).height()).collect()
 }
 
 /// Where a block's parts go, in points from its top, its labels' lines `line` high, its
@@ -138,29 +144,31 @@ pub(super) fn places(sides: &[f32], line: f32) -> (f32, Vec<f32>, f32) {
 /// layer is see-through (`opacity`) or casts a drop shadow or outer glow ([`beneath`]), which are
 /// cut to the block's rows, from `lead` pixels left of its column; then each one's leader, from its
 /// top to its label at `text_x`, in `label_ink` and `face`. A marker with no edge of its own gets
-/// one in the legend's `ink`, so that nested markers of one fill can be told apart. `size` times the default, `ppp`
-/// pixels a point; in the legend's halo pass, its labels' halos alone.
+/// one in the legend's `ink`, so that nested markers of one fill can be told apart. The layer's
+/// markers are `k` times their size at the frame's scale, and drawn `points` times that, edges
+/// included. `size` times the default, `ppp` pixels a point; in the legend's halo pass, its labels'
+/// halos alone.
 pub(super) fn draw(
     pm: &mut Canvas,
     (x, y, column, lead): (f32, f32, f32, f32),
     (l, block): (&rustgis_map::Layer, &[(LegendEntry, Ink)]),
-    (opacity, scale): (f32, f64),
+    (opacity, k, points): (f32, f32, f32),
     (size, text): (f32, (super::Pass, rustgis_map::layout::TextHalo, f32)),
     (text_x, ink, label_ink, face, label): (f32, Rgba, Rgba, crate::text::Face, rustgis_map::layout::LegendLevel),
 ) {
     let (pass, _, ppp) = text;
-    let (base, middles, height) = places(&heights(block), LINE * size * label.row_factor());
+    let (base, middles, height) = places(&heights(block, points), LINE * size * label.row_factor());
     let (cx, base) = (x + column / 2.0, y + base * ppp);
-    let max_side = block.iter().map(|(_, ink)| ink.side * ppp).fold(0.0, f32::max);
+    let inks: Vec<Ink> = block.iter().map(|(_, ink)| ink.times(points)).collect();
+    let max_side = inks.iter().map(|ink| ink.side * ppp).fold(0.0, f32::max);
     // Its markers and leaders take no halo. A block whose markers show no ink needs no picture.
     if pass == super::Pass::Ink && max_side > 0.0 {
-        let k = l.size_factor(scale);
         // Room round each marker's box for an edge it didn't have.
-        let room = EDGE * ppp;
+        let room = EDGE * points * ppp;
         let widest = max_side + 2.0 * room;
         let markers = |c: &mut Canvas, (left, top): (f32, f32)| {
             let mut missed = false;
-            for (en, ink_box) in block {
+            for ((en, _), ink_box) in block.iter().zip(&inks) {
                 // A marker sized zero has no ink to edge or to draw.
                 if ink_box.side <= 0.0 {
                     continue;
@@ -172,7 +180,7 @@ pub(super) fn draw(
                 // Its point as far above the base as its ink reaches below it.
                 let cy = base - ink_box.down * ppp;
                 let cell = (cx - across / 2.0 - left, cy - across / 2.0 - top, across, across);
-                missed |= !point_swatch(c, cell, (&symbol, &in_levels(l, &strokes)), 1.0, ppp * k);
+                missed |= !point_swatch(c, cell, (&symbol, &in_levels(l, &strokes)), 1.0, ppp * k * points);
             }
             if missed {
                 crate::approximations::legend_swatch_left_out(&l.name);
@@ -183,14 +191,14 @@ pub(super) fn draw(
         let cast = beneath(l, opacity).is_some_and(|b| {
             let cut = (x - lead, y, text_x - x + lead, height * ppp);
             // Its markers' ink, which stands on the base.
-            let tallest = block.iter().map(|(_, ink)| ink.height()).fold(0.0, f32::max) * ppp;
+            let tallest = inks.iter().map(|ink| ink.height()).fold(0.0, f32::max) * ppp;
             // A block whose markers show no ink ([`ink_of`]) casts no shadow: none of it is cut off.
             let ink = Rect::from_ltrb(cx - widest / 2.0 + room, base - tallest, cx + widest / 2.0 - room, base).filter(|_| tallest > 0.0);
             let drawn = composited(pm, cut, opacity, |c, at| {
                 // Said only of a block that shows.
-                say_past_row(l, b, ink, cut, ppp * k);
+                say_past_row(l, b, ink, cut, ppp * k * points);
                 markers(c, at);
-                cast_beneath(c, l, b, ppp * k);
+                cast_beneath(c, l, b, ppp * k * points);
             });
             if !drawn {
                 // No picture to cast them in: the markers alone, as without them, and said.
@@ -205,7 +213,7 @@ pub(super) fn draw(
         }
     }
     let stroke = Stroke { width: EDGE * size * ppp, ..Stroke::default() };
-    for ((en, ink_box), middle) in block.iter().zip(middles) {
+    for (((en, _), ink_box), middle) in block.iter().zip(&inks).zip(middles) {
         let (top, middle) = (base - ink_box.height() * ppp, y + middle * ppp);
         if pass == super::Pass::Ink {
             let mut leader = PathBuilder::new();
