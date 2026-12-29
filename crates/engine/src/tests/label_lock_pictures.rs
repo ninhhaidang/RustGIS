@@ -107,16 +107,25 @@ fn an_export_with_a_live_view_leaves_its_lock_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Printing a map PDF draws a detached copy and leaves the live map's label lock alone.
+/// The map's PDF ([`share.exportMap`] to a `.pdf`), written beside the test.
+fn map_pdf(s: &mut Session) -> Vec<u8> {
+    let path = std::env::temp_dir().join(format!("rustgis-lock-{}-{}.pdf", std::process::id(), s.map().instance_id()));
+    s.run("share.exportMap", &json!({"path": path, "dpi": 96})).unwrap();
+    let pdf = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(path);
+    pdf
+}
+
+/// A map's PDF is drawn on a detached copy: where a front end draws the map its label lock is left
+/// alone, and elsewhere the first export takes its own, as a PNG's does.
 #[test]
-fn map_pdf_leaves_the_live_maps_lock_alone() {
+fn a_map_pdf_takes_the_first_lock_only_where_no_view_draws_the_map() {
     for live_view in [false, true] {
         let mut s = locked();
         s.live_view = live_view;
-        let pdf = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+        let pdf = map_pdf(&mut s);
         assert!(!pdf.is_empty());
-        assert!(s.map().label_lock.is_none(), "live_view {live_view}: map_pdf took the live map's lock");
-        assert!(s.map().label_lock_line_anchors.is_empty(), "live_view {live_view}: map_pdf kept anchors");
+        assert_eq!(s.map().label_lock.is_none(), live_view, "live_view {live_view}");
     }
 }
 
@@ -438,21 +447,16 @@ fn headless_first_export_lock_names_incomplete_streamed_layers() {
         };
         let src = SourceLayer::from_path("sites.gpkg", None, Box::new(NotedSource { info, rows: ds.features.to_vec() }));
         let mut s = make_session(src);
-        let pdf = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+        let pdf = map_pdf(&mut s);
         assert!(!pdf.is_empty());
-        assert!(s.map().label_lock.is_none(), "map_pdf must leave label_lock alone");
-        let live_src = s.map().layer_by_name("Sites").unwrap().source.as_ref().unwrap();
-        assert!(
-            live_src.read_notes().iter().any(|n| n.loss == Some(LossCode::DroppedGeometry)),
-            "live source retains read-loss notes after map_pdf"
-        );
+        // Drawn on a copy, as a PNG is: what its read lost is said of the export.
+        assert!(s.notices.iter().any(|n| n.loss() == Some(LossCode::DroppedGeometry)), "{:?}", s.notices);
 
         let mut s = make_session(mock_source(Mode::Failed));
-        let pdf = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+        let pdf = map_pdf(&mut s);
         assert!(!pdf.is_empty());
-        assert!(s.map().label_lock.is_none(), "failed-read map_pdf must leave label_lock alone");
-        let live_src = s.map().layer_by_name("Sites").unwrap().source.as_ref().unwrap();
-        assert!(live_src.error.is_some(), "live source retains failed read error after map_pdf");
+        let failed = |n: &crate::Notice| n.text.contains("Sites") && n.text.contains("the server went away");
+        assert!(s.notices.iter().any(failed), "the failed read is said: {:?}", s.notices);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

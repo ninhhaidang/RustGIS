@@ -36,7 +36,7 @@ enum Use {
 const READ: &[&str] =
     &["csv", "dat", "fgb", "geojson", "geoparquet", "gpkg", "gpx", "json", "parquet", "shp", "tif", "tiff", "tsv", "txt", "xlsx"];
 /// What Export Map writes.
-const PICTURES: &[&str] = &["png", "tif", "tiff"];
+const MAPS: &[&str] = &["png", "tif", "tiff", "pdf"];
 /// What Export Features and Export Table write.
 const DATA: &[&str] = &["csv", "fgb", "geojson", "gpkg", "gpx", "kml", "kmz", "parquet", "zip"];
 /// The most entries of a folder looked through for files of the same name; a fuller one asks.
@@ -47,7 +47,7 @@ const MOST_ENTRIES: usize = 100_000;
 fn file_command(id: &str) -> Option<(Use, &'static [&'static str])> {
     Some(match id {
         "layer.addData" | "info.fileLayers" | "info.fileColumns" => (Use::Read, READ),
-        "share.exportMap" => (Use::Create, PICTURES),
+        "share.exportMap" => (Use::Create, MAPS),
         "share.exportLayer" | "share.exportTable" => (Use::Create, DATA),
         "gp.historyScript" | "gp.historyCode" | "project.sessionScript" => (Use::Create, crate::cmd::history::CODE_FILES),
         _ => return None,

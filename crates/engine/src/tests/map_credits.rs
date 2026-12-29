@@ -69,7 +69,7 @@ fn the_map_pdf_that_holds_its_credit_says_nothing() {
     let mut s = credited(&dir);
     s.view_size = (800.0, 100.0);
     let mark = s.notice_mark();
-    crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+    s.run("share.exportMap", &json!({"path": dir.0.join("map.pdf")})).unwrap();
     assert_eq!(credits_said(&s, mark), Vec::<String>::new());
 }
 
@@ -86,8 +86,9 @@ fn the_map_pdf_narrower_than_its_credit_says_so() {
     let mut s = credited(&dir);
     s.view_size = (100.0, 100.0);
     let mark = s.notice_mark();
-    crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
-    assert_eq!(credits_said(&s, mark), [format!("The map PDF: {SAID}")]);
+    let path = dir.0.join("map.pdf").display().to_string();
+    s.run("share.exportMap", &json!({"path": path})).unwrap();
+    assert_eq!(credits_said(&s, mark), [format!("{path}: {SAID}")]);
 }
 
 #[test]

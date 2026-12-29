@@ -166,6 +166,8 @@ pub(crate) struct Doc<'a> {
     at: usize,
     /// Why a write was refused, as by a file passing its limit: nothing more is written then.
     failed: Option<std::io::Error>,
+    /// How often [`Doc::refused`] was asked, so that it looks at Cancel now and then.
+    asked: u32,
     offsets: Vec<Option<usize>>,
     /// Shared pictures' image objects, by their pixels' address and whether smoothed (see
     /// [`crate::vector::Image::shared`]): written once, placed wherever drawn. The pixels are
@@ -182,7 +184,7 @@ impl<'a> Doc<'a> {
 
     /// A document of PDF version `version` with only its header written to `out`.
     fn of_version(out: &'a mut dyn Write, version: &str) -> Doc<'a> {
-        let mut doc = Doc { out, at: 0, failed: None, offsets: Vec::new(), images: std::collections::HashMap::new() };
+        let mut doc = Doc { out, at: 0, failed: None, asked: 0, offsets: Vec::new(), images: std::collections::HashMap::new() };
         doc.write(format!("%PDF-{version}\n").as_bytes());
         doc.write(b"%\xE2\xE3\xCF\xD3\n");
         doc
@@ -198,8 +200,17 @@ impl<'a> Doc<'a> {
         }
     }
 
-    /// Whether a write was refused, so that nothing more is written.
-    pub(crate) fn refused(&self) -> bool {
+    /// Whether a write was refused, or the export cancelled, so that nothing more is written.
+    pub(crate) fn refused(&mut self) -> bool {
+        self.asked = self.asked.wrapping_add(1);
+        if self.asked % 64 == 1 { self.stopped() } else { self.failed.is_some() }
+    }
+
+    /// [`Doc::refused`], looking at Cancel each time.
+    fn stopped(&mut self) -> bool {
+        if self.failed.is_none() {
+            self.failed = rustgis_data::progress::check().err().map(|e| std::io::Error::other(e.to_string()));
+        }
         self.failed.is_some()
     }
 
@@ -228,8 +239,9 @@ impl<'a> Doc<'a> {
     /// Writes object `id` as a stream of `data`, its dictionary's other entries `dict`,
     /// compressed unless it already is (`deflated`).
     pub(crate) fn stream(&mut self, id: usize, dict: &str, data: &[u8], deflated: bool) {
-        // Nothing more is written, so nothing is compressed for it.
-        if self.refused() {
+        // Nothing more is written, so nothing is compressed for it. Cancel is looked at before
+        // each stream, as compressing one (a page's drawing, at most) runs to its end.
+        if self.stopped() {
             return;
         }
         let z;
@@ -378,12 +390,15 @@ const OUTLINED: Options = Options { layers: true, text: Text::Outlines };
 
 /// Writes the pages as a PDF document, as `options` say, and the faces set in outlines though
 /// fonts were asked for. Each face is subset in one step; between faces it looks at Cancel
-/// (`rustgis_data::progress`), and once cancelled sets the faces left in outlines, unsaid: a
-/// cancelled export writes nothing.
+/// (`rustgis_data::progress`), and once cancelled sets the faces left in outlines, unsaid; as it
+/// writes the pages' items it looks too, and stops there: a cancelled export writes nothing.
 pub fn write_with(pages: &[Page], title: &str, options: Options) -> (Vec<u8>, Vec<Outlined>) {
     let mut out = Vec::new();
-    // Writing into memory isn't refused.
-    let outlined = write_to(&mut out, pages, title, options).unwrap_or_default();
+    // Writing into memory is refused only once cancelled: part of a document is no document.
+    let outlined = write_to(&mut out, pages, title, options).unwrap_or_else(|_| {
+        out.clear();
+        Vec::new()
+    });
     (out, outlined)
 }
 

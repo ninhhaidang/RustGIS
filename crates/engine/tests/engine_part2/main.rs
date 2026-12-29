@@ -1139,20 +1139,24 @@ fn zipped_shapefiles_add_as_layers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The Print Map PDF keeps a map within the vector budget as vectors and says nothing, a
+/// Export Map's PDF, which Print Map prints, keeps a map within the vector budget as vectors and says nothing, a
 /// colour-vision view too (exports don't simulate it, so it needn't be a picture).
 #[test]
 fn the_map_pdf_keeps_vectors_and_says_nothing_with_or_without_colour_vision() {
     let mut s = new_session(rustgis_engine::sample::world_project());
+    let path = std::env::temp_dir().join(format!("rustgis-map-vectors-{}.pdf", std::process::id()));
     for mode in ["normal", "deuteranopia"] {
         s.run("map.colorVision", &json!({"mode": mode})).unwrap();
         let mark = s.notice_mark();
-        let pdf = rustgis_engine::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+        s.run("share.exportMap", &json!({"path": path, "dpi": 96})).unwrap();
+        let pdf = std::fs::read(&path).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
         let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert!(!said.iter().any(|t| t.contains("one picture")), "{mode}: {said:?}");
         let text = String::from_utf8_lossy(&pdf);
         assert!(!text.contains("/Subtype /Image"), "{mode}: the map as vectors, not a picture");
     }
+    let _ = std::fs::remove_file(path);
 }
 
 /// Status is per source row, including duplicate, empty and unfound addresses; colliding input
@@ -11554,8 +11558,11 @@ fn export_map_to_geotiff_places_the_view_on_the_ground() {
     let fitted = |s: &mut Session, file: &str| {
         let n = s.notices.len();
         let out = s.run("share.exportMap", &json!({"path": dir.join(file).display().to_string(), "dpi": 192, "fit": true})).unwrap();
-        let said =
-            s.notices[n..].iter().find_map(|x| x.text.split("drawn at ").nth(1).and_then(|t| t.split(' ').next()).map(str::to_string));
+        let lowered = |x: &&rustgis_engine::Notice| x.loss() == Some(rustgis_engine::data::loss::LossCode::ApproximatedResolution);
+        let said = s.notices[n..]
+            .iter()
+            .filter(lowered)
+            .find_map(|x| x.text.split("drawn at ").nth(1).and_then(|t| t.split(' ').next()).map(str::to_string));
         (out, said)
     };
     // The fit follows the long side: the views below are a few points high, so the pictures that
@@ -11591,11 +11598,12 @@ fn export_map_to_geotiff_places_the_view_on_the_ground() {
     let n = s.notices.len();
     let png = rustgis_engine::cmd::share::map_png_fitted(&mut s, 192.0).unwrap();
     assert_eq!(rustgis_render::decode_png(&png).map(|p| p.width()), Some(8177));
-    assert!(s.notices[n..].iter().any(|x| x.text.contains("drawn at 157 DPI")));
+    let lowered = s.notices[n..].iter().find(|x| x.text.contains("drawn at 157 DPI")).unwrap();
+    assert_eq!(lowered.loss(), Some(rustgis_engine::data::loss::LossCode::ApproximatedResolution));
     let n = s.notices.len();
     s.view_size = (400.0, 300.0);
     rustgis_engine::cmd::share::map_png_fitted(&mut s, 192.0).unwrap();
-    assert!(!s.notices[n..].iter().any(|x| x.text.contains("DPI") || x.text.contains("cut")));
+    assert!(!s.notices[n..].iter().any(|x| x.loss().is_some() || x.text.contains("DPI") || x.text.contains("cut")));
     // A view past 8000 points is cut to its middle, and said.
     s.view_size = (9000.0, 300.0);
     let n = s.notices.len();

@@ -25,6 +25,12 @@ its middle; a `width` or `height` past 8000 is drawn at 8000, holding less groun
 view still fits). Either way the
 export says so.
 
+Export Map to a `.pdf` path writes the view as one PDF page of the view's size, as **Print Map**
+prints it: the layers and labels as vectors, each a layer of the PDF, with rasters and tiles at the
+`dpi`. A map with too much in it to keep as vectors is drawn as one picture, and the export says so.
+A view too large for its `dpi` is always drawn at the most that fits, as with `"fit": true`, and the
+export says so.
+
 Every export (a PNG, a GeoTIFF, a map PDF or a layout) warns about a layer it couldn't draw in full,
 such as a raster tile layer whose server has none of the tiles in view. Vector tiles don't say yet
 that their server has none. A plain raster layer backed by a `raster-dem` source says how many of

@@ -137,6 +137,7 @@ fn a_browser_export_by_path_downloads_the_desktops_file_and_says_the_same() {
         ("share.exportRaster", json!({"layer": "Dem"}), "dem.tif", true),
         ("share.exportRaster", json!({"layer": "Dem", "cog": true}), "cog.tif", true),
         ("share.exportMap", json!({"width": 64, "height": 64}), "map.png", false),
+        ("share.exportMap", json!({"width": 64, "height": 64}), "map.pdf", false),
         ("share.exportMap", json!({"width": 64, "height": 64}), "map.tif", true),
         ("share.exportMap", json!({"width": 64, "height": 64, "cog": true}), "mapcog.tif", true),
         ("layout.export", json!({"layout": "Page", "dpi": 72}), "page.pdf", false),
@@ -961,24 +962,29 @@ fn a_read_for_a_download_without_a_limit_has_none() {
     }
 }
 
-/// Print Map's PDF, which the interface downloads itself, is held to the room a download has.
+/// A map's PDF, which Print Map downloads, is held to the room a download has.
 #[test]
 fn a_browsers_printed_map_is_held_to_its_room() {
     let files = Files::new();
     let mut s = session(&files, true);
+    let params = json!({"path": "map.pdf"});
     s.download_cap = Some(100);
-    let e = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap_err();
+    let e = s.run("share.exportMap", &params).unwrap_err();
     assert!(e.contains(".pdf: stopped once the file passed"), "{e}");
     s.download_cap = None;
-    let whole = crate::cmd::share::map_pdf(&mut s, 96.0).unwrap();
+    let pending = s.run("share.exportMap", &params).unwrap();
+    let (_, whole, _) = deliver(&mut s, &pending, None);
     s.download_cap = Some(whole.len() - 1);
-    assert!(crate::cmd::share::map_pdf(&mut s, 96.0).is_err());
+    assert!(s.run("share.exportMap", &params).is_err());
     // By the file's own size, not the drawing's, which is compressed as it is written.
     s.download_cap = Some(whole.len());
-    assert_eq!(crate::cmd::share::map_pdf(&mut s, 96.0).unwrap(), whole);
+    let pending = s.run("share.exportMap", &params).unwrap();
+    assert_eq!(deliver(&mut s, &pending, None).1, whole);
     // Written, nothing holds it, and it is the same file.
-    s.queue_gp_files = false;
-    assert_eq!(crate::cmd::share::map_pdf(&mut s, 96.0).unwrap(), whole);
+    let mut s = session(&files, false);
+    let path = files.path().join("written.pdf");
+    s.run("share.exportMap", &json!({"path": path})).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), whole);
 }
 
 /// An STL's room is for the triangles it keeps: zero-area ones, which it leaves out, take none of

@@ -27,3 +27,16 @@ pub fn mantiqueira(z: impl Fn(f64, f64) -> f64) -> Result<Raster, String> {
     let (x0, y0) = (((mid.x - 24_000.0) / cell).round() * cell, ((mid.y + 15_000.0) / cell).round() * cell);
     grid(crs, (x0, y0), cell, (1600, 1000), z)
 }
+
+/// Runs `run` with drawings on this thread held to `bytes` rather than to
+/// [`crate::vector::MAX_COST`], which a test's map doesn't reach.
+pub fn with_drawing_limit<T>(bytes: usize, run: impl FnOnce() -> T) -> T {
+    struct Back(Option<usize>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            crate::vector::TEST_MAX_COST.with(|limit| limit.set(self.0));
+        }
+    }
+    let _back = Back(crate::vector::TEST_MAX_COST.with(|limit| limit.replace(Some(bytes))));
+    run()
+}

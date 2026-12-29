@@ -67,7 +67,7 @@ pub fn commands() -> Vec<C> {
         }).inputs(map_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .export("Export Map", map_work)
         .view()
-            .params(r#"{"path": "*.png|*.tif|*.tiff", "width"?: "points (pixels at 96 dpi), the view fitted in it", "height"?: "points (pixels at 96 dpi)", "dpi"?: "48..600 (default 96)", "fit"?: "true to lower the dpi until a side fits 8192 pixels, saying so", "cog"?: "true for a cloud-optimised GeoTIFF"}"#),
+            .params(r#"{"path": "*.png|*.tif|*.tiff|*.pdf (one page of the view's size, as vectors, with rasters and tiles at the dpi)", "width"?: "points (pixels at 96 dpi), the view fitted in it", "height"?: "points (pixels at 96 dpi)", "dpi"?: "48..600 (default 96)", "fit"?: "true to lower the dpi until a side fits 8192 pixels, saying so (a PDF always does)", "cog"?: "true for a cloud-optimised GeoTIFF"}"#),
         C::new("share.exportLayer", "Export Features", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportLayer")).inputs(layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .export("Export Features", layer_work)
             .view()
@@ -389,10 +389,10 @@ pub fn map_png_fitted(s: &mut Session, dpi: f64) -> Result<Vec<u8>, String> {
         );
     }
     if let Some(lower) = fitted {
-        s.notify(
+        s.say(Note::loss(
+            LossCode::ApproximatedResolution,
             format!("The map is drawn at {lower} DPI, the most an image of this view holds ({} pixels a side)", rustgis_render::MAX_SIDE),
-            false,
-        );
+        ));
     }
     Ok(png)
 }
@@ -678,38 +678,38 @@ fn export_view(
     View { width: w, height: h, pixels_per_point: ppp, camera, sky: false }
 }
 
-/// The map view on one PDF page (for printing): the page is the view's shape at 96 points per
-/// inch of screen, kept as vectors with what is pixels by nature drawn at `dpi`.
-pub fn map_pdf(s: &mut Session, dpi: f64) -> Result<Vec<u8>, String> {
-    let revisions = rustgis_render::archive_revisions([s.map()]);
-    let name = format!("{}.pdf", s.map().name);
-    let out = super::exports::Output::here(s, &name)?;
-    let result = keeping_label_lock(s, |s| saying_shadows(s, "The map PDF", |s| map_pdf_inner(s, dpi, out)));
-    revisions.finish_revision(rustgis_render::archive_revisions([s.map()]), Some(result), "could not draw the map")?
-}
-
-fn map_pdf_inner(s: &mut Session, dpi: f64, out: super::exports::Output<'_>) -> Result<Vec<u8>, String> {
-    let (vw, vh) = s.view_size;
-    let ppp = (dpi / 96.0).clamp(0.5, 6.0);
-    let view =
-        View { width: vw.clamp(16.0, 8000.0), height: vh.clamp(16.0, 8000.0), pixels_per_point: ppp, camera: s.map().camera, sky: false };
-    let drawing = rustgis_render::render_drawing(s.map_mut(), &view)?;
+/// `view` of `map` on one PDF page named after the map: the page is the view's shape at 96 points per
+/// inch of screen, kept as vectors with what is pixels by nature drawn at the view's resolution.
+/// With what it couldn't keep so, to say of the file at `path`.
+fn pdf_of(map: &mut rustgis_map::Map, view: &View, path: &str, limit: &Limit) -> Result<(Vec<u8>, Option<Note>), String> {
+    // Snapshot the lock before recording so an overflowed fallback draws with the same lock state
+    // (preserving tile labels on a first headless locked export).
+    let had_lock = (map.label_lock.clone(), map.label_lock_line_anchors.clone());
+    let drawing = rustgis_render::render_drawing(map, view)?;
     let mm = |pt: f64| pt * 25.4 / 96.0;
     let (w, h) = (mm(view.width), mm(view.height));
+    let mut said = None;
     let page = if drawing.overflowed() {
         // Too large for vectors: the map as one picture, as it is drawn on screen.
-        let pm = rustgis_render::render_pixmap(s.map_mut(), &view)?;
+        drop(drawing);
+        (map.label_lock, map.label_lock_line_anchors) = had_lock;
+        let pm = rustgis_render::render_pixmap(map, view)?;
         // Said once the picture is drawn. The budget counts the drawing's pictures (rasters,
         // tiles) as well as its shapes.
         let (mb, items) = (rustgis_render::vector::MAX_COST >> 20, rustgis_render::vector::MAX_ITEMS / 1_000_000);
-        s.warn(format!(
-            "The map is drawn as one picture, not vectors: kept as vectors, it would pass the drawing limit ({mb} MB or {items} million items)"
+        said = Some(Note::loss(
+            LossCode::ApproximatedPictured,
+            format!(
+                "{path}: the map is drawn as one picture at {:.0} dpi, not vectors: kept as vectors, it would pass the drawing limit ({mb} MB or {items} million items)",
+                view.pixels_per_point * 96.0
+            ),
         ));
         rustgis_render::pdf::Page::new(&pm, w, h)
     } else {
         rustgis_render::pdf::Page::drawing(drawing, w, h)
     };
-    out.held_to(|limit| rustgis_render::pdf::write_within(&[page], &s.map().name, limit))
+    let bytes = rustgis_render::pdf::write_within(&[page], &map.name, limit).map_err(|e| e.to_string())?;
+    Ok((bytes, said))
 }
 
 /// The live map as an export that may keep its label lock found it.
@@ -766,8 +766,8 @@ fn keeping_first_lock(
     wrote
 }
 
-/// `share.exportMap`: draws the active map as it is now to a PNG, or a GeoTIFF for a `.tif` or
-/// `.tiff` path ([`geotiff_work`]). It draws a copy of the map, so
+/// `share.exportMap`: draws the active map as it is now to a PNG, a GeoTIFF for a `.tif` or
+/// `.tiff` path ([`geotiff_work`]), or a PDF page for a `.pdf` one ([`pdf_of`]). It draws a copy of the map, so
 /// the map can move meanwhile; a cancelled export stops waiting for tiles and writes nothing.
 pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
     let path = ps(p, "path").ok_or("path is required")?.to_string();
@@ -778,6 +778,7 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
         Some(v) => v.as_bool().ok_or("cog must be true or false")?,
     };
     let tif = matches!(ext.as_str(), "tif" | "tiff");
+    let pdf = ext == "pdf";
     let fit = match p.get("fit") {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or("fit must be true or false")?,
@@ -786,16 +787,23 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
     sized.extend(dpi_note(&path, dpi));
     // `fit`: a view too large for the DPI asked is drawn at the most that fits, and says so.
     let asked = dpi.filter(|d| d.is_finite()).unwrap_or(96.0).clamp(DPI_RANGE.0, DPI_RANGE.1);
-    let dpi = match fit.then(|| fitted_dpi(&export_view(s.map().camera, s.view_size, width, height, Some(asked)), asked, tif)).flatten() {
-        Some(lower) => {
-            sized.push((
-                rustgis_data::diagnostics::Severity::Info,
-                format!("{path}: drawn at {lower} DPI, the most an export of this view holds ({} pixels a side)", rustgis_render::MAX_SIDE),
-            ));
-            Some(lower)
-        }
-        None => dpi,
-    };
+    // A PDF is always fitted: its page is recorded at that size too, and past it would be cut off.
+    let mut lowered = None;
+    let dpi =
+        match (fit || pdf).then(|| fitted_dpi(&export_view(s.map().camera, s.view_size, width, height, Some(asked)), asked, tif)).flatten()
+        {
+            Some(lower) => {
+                let most = format!("the most a view of this size holds ({} pixels a side)", rustgis_render::MAX_SIDE);
+                let text = if pdf {
+                    format!("{path}: its rasters, tiles and the detail of its vectors are drawn at {lower} dpi, not {asked}, {most}")
+                } else {
+                    format!("{path}: drawn at {lower} dpi, not {asked}, {most}")
+                };
+                lowered = Some(Note::loss(LossCode::ApproximatedResolution, text));
+                Some(lower)
+            }
+            None => dpi,
+        };
     // A size too small for the map's farthest zoom holds only the middle of the view (#4600).
     let middle = {
         let (vw, vh) = s.view_size;
@@ -809,7 +817,13 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
         }
     };
     if tif {
-        return geotiff_work(s, path, export_view(s.map().camera, s.view_size, width, height, dpi), cog, (sized, middle));
+        return geotiff_work(
+            s,
+            path,
+            export_view(s.map().camera, s.view_size, width, height, dpi),
+            cog,
+            (sized, lowered.into_iter().chain(middle).collect()),
+        );
     }
     if cog {
         return Err("cog is for a GeoTIFF (.tif or .tiff) export".into());
@@ -822,17 +836,26 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
         let mut shadows = Vec::new();
         let mut held = None;
         let written = (|| {
-            let (png, said) = rustgis_render::shadows_said(|| {
+            let mut as_picture = None;
+            let (drawn, said) = rustgis_render::shadows_said(|| {
                 super::exports::held_to(download.map(|room| (room, path.as_str())), |limit| {
-                    png_of(&mut map, view_size, width, height, dpi, limit)
+                    if pdf {
+                        let (bytes, note) = pdf_of(&mut map, &export, &path, limit)?;
+                        as_picture = note;
+                        Ok(bytes)
+                    } else {
+                        png_of(&mut map, view_size, width, height, dpi, limit)
+                    }
                 })
             });
-            let png = png?;
+            let drawn = drawn?;
             shadows = shadow_warnings(&path, said);
+            shadows.extend(lowered);
+            shadows.extend(as_picture);
             shadows.extend(middle);
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let bytes = png.len();
-            held = super::exports::place(download.is_some(), &path, png)?;
+            let bytes = drawn.len();
+            held = super::exports::place(download.is_some(), &path, drawn)?;
             Ok(json!({"path": path, "bytes": bytes}))
         })();
         // What the size limit did, and layers drawn without their cast shadows, are said of a
@@ -847,7 +870,7 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
 /// scale bar and credits, which sit on the screen), RGB (a drawn view is opaque), placed on the
 /// ground in the map's projection, the credits in its Copyright tag. What may have left gaps in
 /// it (tiles still on their way, tile layers that failed) is said: on the ground a gap looks like
-/// data; so is a size that holds only the middle of the view (`middle`, #4600). A turned view is
+/// data; so is a size that holds only the middle of the view (`middle`, #4600), or a lowered dpi. A turned view is
 /// drawn north up over the box around it, and says so; a tilted view, the globe and a map of
 /// another body are refused, as no grid of square pixels in one coordinate system holds them.
 fn geotiff_work(
@@ -855,7 +878,7 @@ fn geotiff_work(
     path: String,
     view: View,
     cog: bool,
-    (sized, middle): (Vec<(rustgis_data::diagnostics::Severity, String)>, Option<Note>),
+    (sized, middle): (Vec<(rustgis_data::diagnostics::Severity, String)>, Vec<Note>),
 ) -> Result<Work, String> {
     let m = s.map();
     let crs = map_crs(m)?;

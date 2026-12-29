@@ -630,19 +630,27 @@ pub(crate) fn pictured_notices(s: &mut Session, frames: &[(u32, String)], pages:
     let names: Vec<String> = elements.into_iter().map(|(_, name)| name).collect();
     if !names.is_empty() {
         let n = names.len();
-        s.warn(format!(
-            "The export draws {n} layout element{} as pictures, not vectors: their vectors would pass {mb} MB ({})",
-            if n == 1 { "" } else { "s" },
-            listed(names, 10)
-        ));
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedPictured,
+            format!(
+                "The export draws {n} layout element{} as pictures, not vectors: their vectors would pass {mb} MB ({})",
+                if n == 1 { "" } else { "s" },
+                listed(names, 10)
+            )
+            .into(),
+        );
     }
     if !pages.is_empty() {
         let n = pages.len();
-        s.warn(format!(
-            "The export draws {n} page{} as pictures, not vectors: their vectors would pass {mb} MB (page {})",
-            if n == 1 { "" } else { "s" },
-            listed(pages.iter().map(usize::to_string).collect(), 20)
-        ));
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedPictured,
+            format!(
+                "The export draws {n} page{} as pictures, not vectors: their vectors would pass {mb} MB (page {})",
+                if n == 1 { "" } else { "s" },
+                listed(pages.iter().map(usize::to_string).collect(), 20)
+            )
+            .into(),
+        );
     }
 }
 

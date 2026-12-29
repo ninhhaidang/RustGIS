@@ -18,7 +18,7 @@ pub const MAX_ITEMS: usize = 20_000_000;
 /// way (as a picture) and say so.
 pub const MAX_COST: usize = if cfg!(target_arch = "wasm32") { 64 << 20 } else { 256 << 20 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// A smaller [`MAX_COST`] for a test to reach.
     pub(crate) static TEST_MAX_COST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -26,7 +26,7 @@ thread_local! {
 
 /// [`MAX_COST`] (in tests, any smaller limit set for them).
 pub(crate) fn max_cost() -> usize {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if let Some(limit) = TEST_MAX_COST.with(std::cell::Cell::get) {
         return limit;
     }

@@ -6627,7 +6627,7 @@ fn every_drawing_of_the_map_says_a_layer_drawn_without_its_cast_shadows() {
     let path = |name: &str| dir.0.join(name).display().to_string();
     let draws: Vec<(&str, Box<dyn Fn(&mut Session)>)> = vec![
         ("map image", Box::new(|s| drop(crate::cmd::share::map_png(s, Some(200.0), Some(150.0), None).unwrap()))),
-        ("map PDF", Box::new(|s| drop(crate::cmd::share::map_pdf(s, 72.0).unwrap()))),
+        ("map PDF", Box::new(|s| drop(s.run("share.exportMap", &json!({"path": path("map.pdf"), "dpi": 72})).unwrap()))),
         (
             "map export",
             Box::new(|s| drop(s.run("share.exportMap", &json!({"path": path("map.png"), "width": 200, "height": 150})).unwrap())),
@@ -45930,6 +45930,42 @@ fn a_pdf_says_which_faces_it_sets_in_outlines() {
     assert!(eleven[0].contains("Face 10 (") && !eleven[0].contains("Face 11") && eleven[0].ends_with(", and 1 more"), "{eleven:?}");
 }
 
+/// A map's PDF holds the whole view: one too large for its dpi is drawn at the most that fits,
+/// said with its code, as is a map too large to keep as vectors, drawn as one picture. One within
+/// both limits says nothing (#2008).
+#[test]
+fn a_map_pdf_past_its_limits_holds_the_whole_view_and_says_so() {
+    use rustgis_data::loss::LossCode::{ApproximatedPictured, ApproximatedResolution};
+    let mut s = world();
+    let path = std::env::temp_dir().join(format!("rustgis-map-limits-{}.pdf", std::process::id()));
+    let mut export = |width: u32, bytes: Option<usize>| {
+        let p = json!({"path": path, "width": width, "height": 100, "dpi": 300});
+        let mark = s.notice_mark();
+        match bytes {
+            Some(bytes) => rustgis_render::testing::with_drawing_limit(bytes, || s.run("share.exportMap", &p)),
+            None => s.run("share.exportMap", &p),
+        }
+        .unwrap();
+        let said = s.notices_since(mark).iter().filter(|n| matches!(n.loss(), Some(ApproximatedPictured | ApproximatedResolution)));
+        let said: Vec<_> = said.map(|n| (n.loss().unwrap(), n.text.clone())).collect();
+        (said, String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned())
+    };
+    assert_eq!(export(1000, None).0, []);
+
+    // 3000 points at 300 dpi would be 9375 pixels, past what a side holds: 262 dpi is within it.
+    let (said, _) = export(3000, None);
+    assert!(matches!(&said[..], [(ApproximatedResolution, text)] if text.contains("at 262 dpi, not 300")), "{said:?}");
+    // As a picture it has as many pixels, both sides at one scale.
+    let (said, pdf) = export(3000, Some(200));
+    assert!(
+        matches!(&said[..], [(ApproximatedResolution, _), (ApproximatedPictured, text)] if text.contains("one picture at 262 dpi")),
+        "{said:?}"
+    );
+    let side = |key: &str| pdf.split(key).nth(1).and_then(|t| t.split_whitespace().next()?.parse::<u32>().ok()).unwrap();
+    assert_eq!((side("/Width "), side("/Height ")), (8188, 273));
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn a_pdf_says_which_frames_and_pages_it_draws_as_pictures() {
     let mut s = Session::new(Project::default());
@@ -45939,6 +45975,8 @@ fn a_pdf_says_which_frames_and_pages_it_draws_as_pictures() {
     // "Main" pictured on two pages is one element; another element named "Main" is a second.
     let frames = [(3, "Inset".to_string()), (1, "Main".to_string()), (1, "Main".to_string()), (7, "Main".to_string())];
     crate::cmd::layout::pictured_notices(&mut s, &frames, &[2, 5]);
+    let coded = |n: &crate::Notice| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedPictured);
+    assert!(s.notices_since(mark).iter().all(coded));
     let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
     assert_eq!(said.len(), 2, "one notice for each kind: {said:?}");
     // Each frame once, however many pages it was pictured on.
