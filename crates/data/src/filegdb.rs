@@ -1119,8 +1119,6 @@ fn read_table_sharing(
         return Ok(None);
     }
     let mut ds = Dataset::new(layer_name, layer_type, fields);
-    // A multipatch's heights are kept as fields and noted below; its measures aren't kept.
-    let patch_measures = patches && table.geometry.is_some() && table.has_m;
     ds.crs = crs;
     // Held as the file holds its coordinates, in its own system, when RustGIS converts it.
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
@@ -1131,8 +1129,9 @@ fn read_table_sharing(
     let generation = crate::raster::crs::grid_generation();
     // Multipatches with points but no footprint: too few, all on one line, or not finite numbers.
     let mut no_footprint = 0usize;
-    // Multipatches with measures (theirs go even when one has no footprint).
-    let mut measured_patches = 0usize;
+    // Multipatches whose measures aren't kept, or whose heights have no fields to go in (also when
+    // one has no footprint).
+    let mut lossy_patches = 0usize;
     // Shapes whose heights or measures can't be read, or are infinite.
     let (mut unread_zm, mut infinite_zm, mut flat_rings) = (0usize, 0u64, 0usize);
     // Multipatches drawn as a footprint or the outline of their points.
@@ -1175,7 +1174,9 @@ fn read_table_sharing(
                     shape = Some(read.shape);
                 }
                 Ok(Decoded::Patch(patch)) => {
-                    measured_patches += usize::from(patch_measures);
+                    // A table of another type has no fields for its heights.
+                    let lost = table.has_m || (z_at.is_none() && patch.z.is_some());
+                    lossy_patches += usize::from(lost && patch.has_points);
                     unread_zm += usize::from(patch.unread_z);
                     infinite_zm += u64::from(patch.infinite_z);
                     if let (Some((lo, hi)), Some(at)) = (patch.z, z_at) {
@@ -1230,9 +1231,9 @@ fn read_table_sharing(
             .messages
             .extend(crate::io::kept_unplaced_note("features", counted.unplaced, counted.placed == 0, c).map(|n| n.prefixed(name)));
     }
-    // A multipatch table declares its measures for every shape.
+    // A table declares its measures for every shape.
     let from = report.messages.len();
-    ds.drop_zm(&mut report, measured_patches);
+    ds.drop_zm(&mut report, lossy_patches);
     if unread_zm > 0 {
         ds.zm_dropped = true;
         let features = if unread_zm == 1 { "1 feature".to_string() } else { format!("{unread_zm} features") };
@@ -1856,7 +1857,7 @@ struct Decode {
     shape: crate::Shape,
     /// How many curved segments it draws straight.
     curves: usize,
-    /// It has heights or measures that can't be read, so it is kept in x and y alone.
+    /// It has heights or measures that can't be read: those are left out, and any others are kept.
     unread_zm: bool,
     /// One of its heights or measures is infinite, which is read as missing.
     infinite_zm: bool,

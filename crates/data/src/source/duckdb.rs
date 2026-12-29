@@ -45,15 +45,12 @@ const KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600)
 
 /// The column added to sort rows into geometry families; never in a result.
 const DIM: &str = "__rustgis_dim";
-/// The column added to count the rows whose geometry had Z or M values, which the conversion
-/// drops; never in a result.
-const ZM: &str = "__rustgis_zm";
 
 /// What a converted table is written as: raised when that changes (dates as dates in 2, nanosecond
-/// timestamps as timestamps in 3, the rows that lost Z or M values counted in 4, kept in its own
-/// coordinate system in 5, that system on the geometry column's Parquet type too in 6), so a table
-/// converted before is converted again rather than kept as it was.
-const CONVERSION: u32 = 6;
+/// timestamps as timestamps in 3, kept in its own coordinate system in 5, that system on the
+/// geometry column's Parquet type too in 6, heights and measures kept in 7), so a table converted
+/// before is converted again rather than kept as it was.
+const CONVERSION: u32 = 7;
 
 /// A database named by commands: DuckDB files, PostgreSQL connections (also queryable through
 /// DuckDB's `postgres` extension), or live-only MySQL, MariaDB and SQL Server connections.
@@ -424,8 +421,6 @@ pub struct Part {
     pub path: PathBuf,
     pub family: Family,
     pub count: u64,
-    /// Its rows whose geometry had Z or M values, written with x and y only.
-    pub zm_dropped: u64,
 }
 
 /// A result: a part per geometry family it holds.
@@ -837,9 +832,9 @@ fn own_system(columns: &[Column], crs: Option<&str>) -> Option<crate::raster::Cr
 }
 
 /// The SELECT that turns a result into what is written: the first geometry column in
-/// longitude/latitude, or kept in its own system when `own` ([`own_system`]), x and y only, other
-/// geometry columns as WKT, types the provider doesn't read as text, each row's geometry family and
-/// whether its geometry had Z or M values; and the geometry column's name.
+/// longitude/latitude, or kept in its own system when `own` ([`own_system`]), with its heights and measures
+/// (unchanged by a conversion), other geometry columns as WKT, types the provider doesn't read as
+/// text, and each row's geometry family; and the geometry column's name.
 fn select(columns: &[Column], crs: Option<&str>, from: &str, own: bool) -> Result<(String, String)> {
     let geom = columns
         .iter()
@@ -856,12 +851,12 @@ fn select(columns: &[Column], crs: Option<&str>, from: &str, own: bool) -> Resul
         (None, Some(_)) => format!("ST_Transform({g}, 'EPSG:4326')"),
         (None, None) => g.clone(),
     };
-    let mut list: Vec<String> = columns
+    let list: Vec<String> = columns
         .iter()
         .map(|c| {
             let n = ident(&c.name);
             if std::ptr::eq(c, geom) {
-                format!("ST_Force2D({geom_expr}) AS {n}")
+                format!("{geom_expr} AS {n}")
             } else if is_geometry(&c.ty) {
                 format!("ST_AsText({n}) AS {n}")
             } else if kept_as_is(&c.ty) {
@@ -874,7 +869,6 @@ fn select(columns: &[Column], crs: Option<&str>, from: &str, own: bool) -> Resul
             }
         })
         .collect();
-    list.push(format!("(ST_HasZ({g}::GEOMETRY) OR ST_HasM({g}::GEOMETRY)) AS {ZM}"));
     Ok((format!("SELECT *, ST_Dimension({g}) AS {DIM} FROM (SELECT {} FROM {from})", list.join(", ")), geom.name.clone()))
 }
 
@@ -1203,7 +1197,7 @@ fn run_kept_in(dir: &Path, q: &Query<'_>, confined: bool, selected: Option<Famil
         .flatten()
         .filter_map(|c| Some(Column { name: c.get("column_name")?.as_str()?.to_string(), ty: c.get("column_type")?.as_str()?.to_string() }))
         .collect();
-    if let Some(c) = columns.iter().find(|c| c.name.eq_ignore_ascii_case(DIM) || c.name.eq_ignore_ascii_case(ZM)) {
+    if let Some(c) = columns.iter().find(|c| c.name.eq_ignore_ascii_case(DIM)) {
         return Err(DataError::Format(format!("the query returns a column named {}", c.name)));
     }
     let own = if keep { own_system(&columns, q.crs) } else { None };
@@ -1236,7 +1230,7 @@ fn run_kept_in(dir: &Path, q: &Query<'_>, confined: bool, selected: Option<Famil
     };
     for f in Family::ALL {
         script.push_str(&format!(
-            " COPY (SELECT * EXCLUDE ({DIM}, {ZM}){bbox} FROM r WHERE {DIM} = {} ORDER BY ST_Hilbert({g}, {hilbert})) TO {} (FORMAT parquet, ROW_GROUP_SIZE 16384, GEOPARQUET_VERSION 'BOTH');",
+            " COPY (SELECT * EXCLUDE ({DIM}){bbox} FROM r WHERE {DIM} = {} ORDER BY ST_Hilbert({g}, {hilbert})) TO {} (FORMAT parquet, ROW_GROUP_SIZE 16384, GEOPARQUET_VERSION 'BOTH');",
             dimension(f),
             literal(&tmp(f).display().to_string())
         ));
@@ -1245,7 +1239,7 @@ fn run_kept_in(dir: &Path, q: &Query<'_>, confined: bool, selected: Option<Famil
         dir,
         &script,
         q.database,
-        &format!("SELECT {DIM} AS dim, count(*)::BIGINT AS n, count_if({ZM})::BIGINT AS zm FROM r GROUP BY {DIM}"),
+        &format!("SELECT {DIM} AS dim, count(*)::BIGINT AS n FROM r GROUP BY {DIM}"),
         QUERY_TIMEOUT,
     ) {
         Ok(counts) => counts,
@@ -1262,11 +1256,10 @@ fn run_kept_in(dir: &Path, q: &Query<'_>, confined: bool, selected: Option<Famil
     let mut out = Output::default();
     for row in counts.as_array().into_iter().flatten() {
         let count = row.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
-        let zm_dropped = row.get("zm").and_then(|v| v.as_u64()).unwrap_or(0);
         match row.get("dim").and_then(|v| v.as_i64()).and_then(|d| Family::ALL.into_iter().find(|f| dimension(*f) == d)) {
             Some(family) if count > 0 => {
                 let path = dir.join(format!("{run_tag}.{}.parquet", family.label()));
-                out.parts.push(Part { path, family, count, zm_dropped });
+                out.parts.push(Part { path, family, count });
             }
             Some(_) => {}
             None => out.skipped = out.skipped.saturating_add(count),
@@ -1284,7 +1277,7 @@ fn run_kept_in(dir: &Path, q: &Query<'_>, confined: bool, selected: Option<Famil
         if out.parts.is_empty() && (out.other_family > 0 || out.skipped == 0) {
             // COPY wrote a valid empty GeoParquet for every family, even when the selected
             // family disappeared while rows of another family remain.
-            out.parts.push(Part { path: dir.join(format!("{run_tag}.{}.parquet", family.label())), family, count: 0, zm_dropped: 0 });
+            out.parts.push(Part { path: dir.join(format!("{run_tag}.{}.parquet", family.label())), family, count: 0 });
         }
     }
     if out.parts.is_empty() {
@@ -1461,11 +1454,11 @@ fn convert_table_in(dir: &Path, database: &Path, table: &Table, crs: Option<&str
     // A database is hostile input: its tables are read confined to the cache.
     let out = run_in(dir, &Query { sql: &table.sql(), database: Some(&Database::File(full.clone())), crs }, true)?;
     // The key goes last, vouching for the parts written before it: the key, then a line per part
-    // (its family, rows, file and rows that lost Z or M values) and the rows left out.
+    // (its family, rows and file) and the rows left out.
     let mut text = key.clone();
     for p in &out.parts {
         let file = p.path.file_name().and_then(|f| f.to_str()).unwrap_or_default();
-        text.push_str(&format!("\npart {} {} {file} {}", p.family.label(), p.count, p.zm_dropped));
+        text.push_str(&format!("\npart {} {} {file}", p.family.label(), p.count));
     }
     text.push_str(&format!("\nskipped {}", out.skipped));
     std::fs::write(&keyfile, text)?;
@@ -1478,17 +1471,17 @@ fn cached(dir: &Path, key: &str, stored: &str) -> Option<Output> {
     let mut out = Output::default();
     for line in rest.lines() {
         let mut w = line.split(' ');
-        match (w.next(), w.next(), w.next(), w.next(), w.next(), w.next()) {
+        match (w.next(), w.next(), w.next(), w.next(), w.next()) {
             // Only a file of this module's, in the cache folder.
-            (Some("part"), Some(f), Some(n), Some(file), Some(zm), None) if ours(file) && file.ends_with(&format!(".{f}.parquet")) => {
+            (Some("part"), Some(f), Some(n), Some(file), None) if ours(file) && file.ends_with(&format!(".{f}.parquet")) => {
                 let family = Family::ALL.into_iter().find(|x| x.label() == f)?;
                 let path = dir.join(file);
                 if !path.is_file() {
                     return None;
                 }
-                out.parts.push(Part { path, family, count: n.parse().ok()?, zm_dropped: zm.parse().ok()? });
+                out.parts.push(Part { path, family, count: n.parse().ok()? });
             }
-            (Some("skipped"), Some(n), None, None, None, None) => out.skipped = n.parse().ok()?,
+            (Some("skipped"), Some(n), None, None, None) => out.skipped = n.parse().ok()?,
             _ => return None,
         }
     }
@@ -1905,18 +1898,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(g, "geom");
-        assert!(s.contains("(SELECT \"d\", ") && s.contains(", \"t\", ") && s.contains("ST_Force2D(\"geom\") AS \"geom\""), "{s}");
+        assert!(s.contains("(SELECT \"d\", ") && s.contains(", \"t\", ") && s.contains("\"geom\" AS \"geom\""), "{s}");
         assert!(s.contains("\"ns\",") && !s.contains("CAST(\"ns\""), "{s}");
         assert!(s.contains("CAST(\"l\" AS VARCHAR)"), "{s}");
         assert!(s.contains("CAST(\"s\" AS TIMESTAMP) AS \"s\""), "{s}");
         assert!(s.contains(", \"n\",") && s.contains("ST_AsText(\"g2\")"), "{s}");
-        assert!(s.contains(&format!("(ST_HasZ(\"geom\"::GEOMETRY) OR ST_HasM(\"geom\"::GEOMETRY)) AS {ZM}")), "{s}");
         // A geometry that says its coordinate system is kept in it when RustGIS reads it, and
         // converted when not; one given is given to it, or converted from.
         let typed = cols(&[("g", "GEOMETRY('EPSG:3857')")]);
         assert_eq!(own_system(&typed, None), Some(crate::raster::Crs::WebMercator));
         let (s, _) = select(&typed, None, "x", true).unwrap();
-        assert!(!s.contains("ST_Transform") && s.contains("ST_Force2D(\"g\")"), "{s}");
+        assert!(!s.contains("ST_Transform") && s.contains("SELECT \"g\" AS \"g\""), "{s}");
         let (s, _) = select(&typed, None, "x", false).unwrap();
         assert!(s.contains("ST_Transform(\"g\", 'EPSG:4326')"), "{s}");
         let (s, _) = select(&cols(&[("g", "GEOMETRY('OGC:CRS84')")]), None, "x", false).unwrap();
@@ -2008,13 +2000,27 @@ mod tests {
         let lines = out.parts.iter().find(|p| p.family == Family::Lines).unwrap();
         assert_eq!(points.count, 2);
         assert_eq!(lines.count, 1);
-        assert_eq!((points.zm_dropped, lines.zm_dropped), (0, 0), "x and y only: nothing dropped");
-        // Rows with Z or M values are counted, as their values are dropped (#1505).
+        // Heights and measures are kept, each row's own: one without them has none (#726).
         let sql = "SELECT ST_GeomFromText('POINT Z (1 2 3)') AS geom UNION ALL SELECT ST_GeomFromText('POINT M (1 2 4)') \
             UNION ALL SELECT ST_Point(5, 6) UNION ALL SELECT ST_GeomFromText('LINESTRING Z (0 0 1, 1 1 2)')";
         let zm = run_in(&cache, &Query { sql, ..Query::default() }, false).unwrap();
-        let dropped = |f: Family| zm.parts.iter().find(|p| p.family == f).map(|p| (p.count, p.zm_dropped));
-        assert_eq!((dropped(Family::Points), dropped(Family::Lines)), (Some((3, 2)), Some((1, 1))));
+        let kept = |f: Family| {
+            let part = zm.parts.iter().find(|p| p.family == f).unwrap();
+            let (ds, report) = crate::source::materialize(open(&part.path).as_ref()).unwrap();
+            assert!(!ds.zm_dropped && !report.messages.iter().any(|n| n.loss.is_some()), "{:?}", report.messages);
+            let mut rows: Vec<_> = (0..ds.features.len())
+                .map(|k| {
+                    let zm = ds.features.zm(k);
+                    let list = |v: Option<&[f64]>| v.map(<[f64]>::to_vec);
+                    let x = ds.features.geometry(k).unwrap().extent().min_x;
+                    (x, list(zm.as_deref().and_then(crate::Zm::z)), list(zm.as_deref().and_then(crate::Zm::m)))
+                })
+                .collect();
+            rows.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            rows
+        };
+        assert_eq!(kept(Family::Points), [(1.0, None, Some(vec![4.0])), (1.0, Some(vec![3.0]), None), (5.0, None, None)]);
+        assert_eq!(kept(Family::Lines), [(0.0, Some(vec![1.0, 2.0]), None)]);
         let line_source = open(&lines.path);
         let line_batch = line_source.read(&crate::source::Request { extent: None, limit: 10, own: None }).unwrap();
         assert_eq!(line_batch.features.len(), 1);

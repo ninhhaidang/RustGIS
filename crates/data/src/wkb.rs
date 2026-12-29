@@ -358,7 +358,7 @@ pub fn has_zm(bytes: &[u8]) -> bool {
     header_type(bytes).is_some_and(|ty| {
         ty & 0xC000_0000 != 0
             || (ty & 0x0FFF_FFFF) / 1000 > 0
-            || matches!(ty & 0x0FFF_FFFF, 4..=7) && Reader::new(bytes).any_zm(0) == Some(true)
+            || matches!(ty & 0x0FFF_FFFF, 4..=7 | 15 | 16) && Reader::new(bytes).any_zm(0) == Some(true)
     })
 }
 
@@ -550,7 +550,12 @@ impl<'a> Reader<'a> {
             3 => (z, m) = (true, true),
             _ => return None,
         }
-        ty %= 1000;
+        ty = match ty % 1000 {
+            // A polyhedral surface or a TIN is laid out as a multipolygon, and a triangle as a polygon.
+            15 | 16 => 6,
+            17 => 3,
+            ty => ty,
+        };
         Some(Head { little, ty, dims: 2 + usize::from(z) + usize::from(m), z, m })
     }
 
@@ -973,6 +978,40 @@ pub(crate) fn merge(mut parts: Vec<Geometry>) -> Option<Geometry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A TIN and a polyhedral surface read as a multipolygon, and a triangle as a polygon, with their
+    /// heights and measures.
+    #[test]
+    fn surfaces_of_faces_are_polygons() {
+        let face = |ty: u32| {
+            let mut b = vec![1];
+            b.extend((3000 + ty).to_le_bytes());
+            b.extend([1u32, 4].map(u32::to_le_bytes).concat());
+            for [x, y, z, m] in [[0.0, 0.0, 0.0, 9.0], [0.0, 1.0, -2.0, 8.0], [1.0, 1.0, 3.0, 7.0], [0.0, 0.0, 0.0, 9.0]] {
+                b.extend([x, y, z, m].map(f64::to_le_bytes).concat());
+            }
+            b
+        };
+        let of_faces = |ty: u32, face: Vec<u8>| {
+            let mut b = vec![1];
+            b.extend((3000 + ty).to_le_bytes());
+            b.extend(1u32.to_le_bytes());
+            b.extend(face);
+            b
+        };
+        // One whose own header says x and y alone, as a multipolygon's may.
+        let mut flat_header = of_faces(16, face(17));
+        flat_header[1..5].copy_from_slice(&16u32.to_le_bytes());
+        // A TIN's faces are triangles, a polyhedral surface's polygons.
+        for bytes in [face(17), of_faces(16, face(17)), of_faces(15, face(3)), flat_header] {
+            let geometry = decode(&bytes).unwrap();
+            assert_eq!(geometry, decode(&face(3)).unwrap());
+            let (shape, infinite) = shape(geometry, &bytes).unwrap();
+            let zm = shape.zm().unwrap();
+            assert_eq!(zm.z(), Some(&[0.0, -2.0, 3.0, 0.0][..]));
+            assert_eq!((zm.m(), infinite), (Some(&[9.0, 8.0, 7.0, 9.0][..]), false));
+        }
+    }
 
     /// A fingerprint streamed into the hasher is the digest of the canonical WKB hashed at once,
     /// for geometries smaller than the hasher's buffer and many times larger than the stream's.

@@ -202,9 +202,10 @@ These are known limits. Where RustGIS can tell one applies, it says so:
 
 - **Heights and measures.** Z and M values of vector coordinates are dropped on import
   ([`dropped.zm`](loss-codes.md#dropped.zm)), except those of a GeoPackage, Shapefile, FlatGeobuf,
-  GeoParquet, File Geodatabase, PostGIS or SQL Server table, ArcGIS layer or WKT column (but not
-  those of a SQL Server table's curves) and the heights of GeoJSON and TopoJSON; city models keep
-  heights as fields. A compound system places data by its horizontal part.
+  GeoParquet, File Geodatabase, PostGIS or SQL Server table, ArcGIS layer, WKT column or source read
+  through GDAL or DuckDB (but not those of a SQL Server table's curves, nor the measures and some
+  heights of [layers with curves read through GDAL](data-formats.md)) and the heights of GeoJSON and
+  TopoJSON; city models keep heights as fields. A compound system places data by its horizontal part.
   Layer Properties › Source shows whether none, some or all of a layer's features have heights
   and measures. Features without a geometry aren't counted, and a layer read in place answers for
   the features loaded.

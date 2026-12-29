@@ -7814,59 +7814,19 @@ fn add_gdal(s: &mut Session, p: &Value, path: &str) -> CmdResult {
     for f in failed {
         s.notify(format!("{path}: {f}"), true);
     }
-    // What the conversion dropped of the parts' Z or M values, as a fresh conversion says it.
-    let (lost, unknown) = zm_notices(path, &converted);
-    if let Some(text) = lost {
-        s.notify_loss(rustgis_data::loss::LossCode::DroppedZm, text.into());
-    }
-    if let Some(text) = unknown {
-        s.notify(text, false);
+    for note in lost_notes(path, &converted) {
+        s.say(note);
     }
     let original = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
     let parts = gdal_parts(converted, &original, crs);
     add_converted(s, p, path, &original, parts)
 }
 
-/// What GDAL's conversion of `path` says of its parts' Z or M values, once for each kind: the
-/// parts that had some, with their total (a loss), and the parts that couldn't be counted. A part
-/// alone is named in a fresh conversion's words; several are counted and named, the first ten.
+/// What the features of `path` lost as GDAL converted its layers, once for each kind, with their total.
 #[cfg(not(target_arch = "wasm32"))]
-fn zm_notices(path: &str, converted: &[rustgis_data::source::gdal::Converted]) -> (Option<String>, Option<String>) {
-    let named = |parts: &[&rustgis_data::source::gdal::Converted]| {
-        let mut names: Vec<String> = parts.iter().take(10).map(|c| format!("'{}'", c.name)).collect();
-        if parts.len() > 10 {
-            names.push(format!("{} more", parts.len() - 10));
-        }
-        names.join(", ")
-    };
-    let lost: Vec<_> = converted.iter().filter(|c| c.zm_dropped > 0).collect();
-    let unknown: Vec<_> = converted.iter().filter(|c| c.zm_dropped == 0 && c.zm_unknown).collect();
-    let lost = match lost.as_slice() {
-        [] => None,
-        [one] => Some(format!(
-            "{path}: GDAL: '{}' contains Z or M coordinates on {} source feature(s); conversion keeps only XY coordinates",
-            one.name, one.zm_dropped
-        )),
-        many => Some(format!(
-            "{path}: GDAL: {} layers ({}) contain Z or M coordinates on {} source feature(s); conversion keeps only XY coordinates",
-            many.len(),
-            named(many),
-            many.iter().map(|c| c.zm_dropped).fold(0u64, u64::saturating_add)
-        )),
-    };
-    let unknown = match unknown.as_slice() {
-        [] => None,
-        [one] => Some(format!(
-            "{path}: GDAL: '{}': an unknown number of source feature(s) may have had Z or M coordinates dropped; conversion keeps only XY coordinates",
-            one.name
-        )),
-        many => Some(format!(
-            "{path}: GDAL: {} layers ({}): an unknown number of source feature(s) may have had Z or M coordinates dropped; conversion keeps only XY coordinates",
-            many.len(),
-            named(many)
-        )),
-    };
-    (lost, unknown)
+fn lost_notes(path: &str, converted: &[rustgis_data::source::gdal::Converted]) -> Vec<rustgis_data::loss::Note> {
+    let lost = converted.iter().map(|c| (c.name.clone(), c.lost.clone())).collect();
+    crate::cmd::project::conversion_notices(lost).into_iter().map(|note| note.prefixed(path)).collect()
 }
 
 /// GDAL's conversions of the file `original` as the layers to add: the layers in the file's order,
@@ -7884,9 +7844,7 @@ pub(crate) fn gdal_parts(mut converted: Vec<rustgis_data::source::gdal::Converte
             name: c.name,
             unprojected: c.unprojected,
             in_lonlat: c.in_lonlat,
-            // A declared layer whose count failed is taken as having lost them, as a fresh
-            // conversion takes it.
-            zm_dropped: c.zm_dropped > 0 || (c.zm_unknown && c.zm_declared),
+            zm_dropped: c.lost.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedZm)),
             origin: ConvertedOrigin::Gdal(rustgis_map::source::GdalOrigin {
                 path: original.to_string(),
                 layer: c.layer,
@@ -9869,11 +9827,6 @@ pub(crate) fn duckdb_parts(
             format!("{name}: {} rows without a geometry were left out", out.skipped),
         ));
     }
-    // Z and M values are dropped as DuckDB writes the result: one notice for all its parts.
-    let zm = out.parts.iter().fold(0u64, |n, p| n.saturating_add(p.zm_dropped));
-    if zm > 0 {
-        s.notify_loss(rustgis_data::loss::LossCode::DroppedZm, format!("{name}: {}", rustgis_data::zm_note(Some(zm))).into());
-    }
     let mixed = out.parts.len() > 1;
     out.parts.sort_by_key(|p| bottom_first(p.family));
     out.parts
@@ -9885,7 +9838,7 @@ pub(crate) fn duckdb_parts(
             // coordinates past it are pointed out (in add_converted).
             unprojected: false,
             in_lonlat: false,
-            zm_dropped: part.zm_dropped > 0,
+            zm_dropped: false,
             origin: ConvertedOrigin::Duckdb(origin(part.family)),
             replayed_dataset: None,
         })
@@ -9901,7 +9854,7 @@ pub(crate) struct Converted {
     unprojected: bool,
     /// Its coordinate system is one RustGIS can't read, so it was converted to longitude/latitude.
     in_lonlat: bool,
-    /// The conversion dropped Z or M values (said as it ran), kept with the layer so an export
+    /// The conversion lost Z or M values (said as it was added), kept with the layer so an export
     /// says so too.
     zm_dropped: bool,
     origin: ConvertedOrigin,
@@ -16851,6 +16804,34 @@ mod tests {
     use crate::Session;
     use serde_json::json;
 
+    /// What GDAL's conversions lost is said once for each kind, with its total; layers that lost
+    /// nothing say nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn what_conversions_lost_is_said_once_for_each_kind() {
+        use rustgis_data::loss::{Counted, Finder, LossCode, Note, Tally};
+        let part = |name: &str, lost: &[(Counted, u64)]| rustgis_data::source::gdal::Converted {
+            path: std::path::PathBuf::new(),
+            name: name.into(),
+            layer: "roads".into(),
+            family: None,
+            unprojected: false,
+            in_lonlat: false,
+            lost: lost
+                .iter()
+                .map(|(counted, n)| Note::tallied(Some(LossCode::DroppedZm), Tally::new(Finder::Gdal, counted.clone(), Some(*n))))
+                .collect(),
+        };
+        let curves = |n| (Counted::CurveZm, n);
+        let parts = [part("a", &[]), part("b", &[curves(1)]), part("c", &[curves(2), (Counted::CollectionZm, 4)])];
+        let said = super::lost_notes("f.dwg", &parts);
+        assert!(said.iter().all(|n| n.loss == Some(LossCode::DroppedZm) && n.text.starts_with("f.dwg: ")), "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].text.contains("2 layers: ") && said[0].text.contains("3 features with curves"), "{said:?}");
+        assert!(said[1].text.contains("c: ") && said[1].text.contains("4 features lost Z or M values"), "{said:?}");
+        assert!(super::lost_notes("f.dwg", &parts[..1]).is_empty());
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     use super::{LiveOpened, LiveTable, Probed, read_rows};
     #[cfg(not(target_arch = "wasm32"))]
@@ -16958,7 +16939,7 @@ mod tests {
         let part = |name: &str, family| {
             let path = dir.join(name);
             std::fs::write(&path, rustgis_data::source::parquet::write(&ds).unwrap()).unwrap();
-            duckdb::Part { path, family, count: 20, zm_dropped: 0 }
+            duckdb::Part { path, family, count: 20 }
         };
         let parts = vec![part("a.parquet", Family::Points), part("b.parquet", Family::Lines)];
         let mut out = duckdb::Output { parts, skipped: 0, other_family: 0 };
@@ -16992,10 +16973,10 @@ mod tests {
             }
             let path = dir.join(name);
             std::fs::write(&path, rustgis_data::source::parquet::write(&ds).unwrap()).unwrap();
-            duckdb::Part { path, family: Family::Points, count: u64::from(rows), zm_dropped: 0 }
+            duckdb::Part { path, family: Family::Points, count: u64::from(rows) }
         };
         let (small, large) = (write("t.parquet", 5_000, 400), write("large.parquet", 20_000, 1_500));
-        let part = |of: &duckdb::Part, family| duckdb::Part { path: of.path.clone(), family, count: of.count, zm_dropped: 0 };
+        let part = |of: &duckdb::Part, family| duckdb::Part { path: of.path.clone(), family, count: of.count };
         let db = duckdb::Database::File(dir.join("many.duckdb"));
         let label = dir.join("many.duckdb").display().to_string();
         // Adds `kinds` (`s`mall, `l`arge or `m`ixed: small points and lines) as t0, t1 and so on.
@@ -17629,41 +17610,6 @@ mod tests {
         std::fs::write(&shp, "x").unwrap();
         assert_eq!(super::read_file_places(&shp), Err(crate::cmd::Unlisted::LargeFolder(dir.clone())));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A GDAL conversion's parts say their Z or M values once for each kind: a part alone in a
-    /// fresh conversion's words, several counted together; parts without any say nothing.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_conversion_says_its_parts_z_and_m_once_for_each_kind() {
-        let part = |name: &str, zm_dropped: u64, zm_unknown: bool| rustgis_data::source::gdal::Converted {
-            path: std::path::PathBuf::new(),
-            name: name.into(),
-            layer: "roads".into(),
-            family: None,
-            unprojected: false,
-            in_lonlat: false,
-            zm_dropped,
-            zm_unknown,
-            zm_declared: false,
-        };
-        let (lost, unknown) = super::zm_notices("f.kml", &[part("roads (Point)", 2, false), part("roads (Line)", 3, false)]);
-        assert_eq!(
-            lost.as_deref(),
-            Some(
-                "f.kml: GDAL: 2 layers ('roads (Point)', 'roads (Line)') contain Z or M coordinates on 5 source feature(s); conversion keeps only XY coordinates"
-            )
-        );
-        assert_eq!(unknown, None);
-        let (lost, unknown) =
-            super::zm_notices("f.kml", &[part("a", 1, false), part("b", 0, true), part("c", 0, true), part("d", 0, false)]);
-        assert!(lost.is_some_and(|t| t.starts_with("f.kml: GDAL: 'a' contains Z or M coordinates on 1 source feature(s)")));
-        assert!(unknown.is_some_and(|t| t.starts_with("f.kml: GDAL: 2 layers ('b', 'c'): an unknown number")));
-        assert_eq!(super::zm_notices("f.kml", &[part("d", 0, false)]), (None, None));
-        // A part whose count failed is taken as having lost them when its layer declares them.
-        let declared = rustgis_data::source::gdal::Converted { zm_declared: true, ..part("e", 0, true) };
-        let parts = super::gdal_parts(vec![declared, part("f", 0, true), part("g", 4, false)], "f.kml", None);
-        assert_eq!(parts.iter().map(|p| p.zm_dropped).collect::<Vec<_>>(), [true, false, true]);
     }
 
     /// A payload can start beyond the sniff budget; only root keys decide the route.

@@ -294,11 +294,8 @@ fn add_sql_prepared_result_is_used_only_for_matching_sql_and_database() {
     ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Attr::Int(42)]);
     std::fs::write(&pq, parquet::write(&ds).unwrap()).unwrap();
 
-    let output = duckdb::Output {
-        parts: vec![duckdb::Part { path: pq.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let output =
+        duckdb::Output { parts: vec![duckdb::Part { path: pq.clone(), family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
 
     // 1. Exact SQL + database match consumes the prepared result without running DuckDB.
     let mut s = Session::new(Project::default());
@@ -551,11 +548,8 @@ fn add_sql_background_materializes_non_streamed_before_landing() {
     );
     std::fs::write(&pq_poly, parquet::write(&ds_poly).unwrap()).unwrap();
 
-    let single_output = duckdb::Output {
-        parts: vec![duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let single_output =
+        duckdb::Output { parts: vec![duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
 
     // 1. Direct `"stream": false` offline: prepared result carries the materialized dataset before
     // landing, and landing reuses the exact same `Arc<Table>` allocation (moved, not re-read/cloned).
@@ -582,8 +576,8 @@ fn add_sql_background_materializes_non_streamed_before_landing() {
     // (`Polygons` then `Points`) so each materialized dataset lands in the right layer.
     let mixed_output = duckdb::Output {
         parts: vec![
-            duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1, zm_dropped: 0 },
-            duckdb::Part { path: pq_poly.clone(), family: Family::Polygons, count: 1, zm_dropped: 0 },
+            duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1 },
+            duckdb::Part { path: pq_poly.clone(), family: Family::Polygons, count: 1 },
         ],
         skipped: 0,
         other_family: 0,
@@ -792,11 +786,8 @@ fn add_sql_background_keeps_streamed_result_unchanged() {
     ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Attr::Int(1)]);
     std::fs::write(&pq, parquet::write(&ds).unwrap()).unwrap();
 
-    let output = duckdb::Output {
-        parts: vec![duckdb::Part { path: pq.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let output =
+        duckdb::Output { parts: vec![duckdb::Part { path: pq.clone(), family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
 
     let stream_params = json!({"sql": SAMPLE_SQL, "name": "StreamPts", "stream": true});
     let spec = crate::cmd::layer::sql_spec_from_params(&stream_params).unwrap();
@@ -852,11 +843,8 @@ fn add_sql_background_materialization_stops_on_cancel() {
     ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Attr::Int(1)]);
     let pq_bytes = parquet::write(&ds).unwrap();
 
-    let output = duckdb::Output {
-        parts: vec![duckdb::Part { path: pq.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let output =
+        duckdb::Output { parts: vec![duckdb::Part { path: pq.clone(), family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
 
     let params = json!({"sql": SAMPLE_SQL, "name": "CancelPts", "stream": false});
     let mut cancelled_checks = 0u64;
@@ -932,11 +920,8 @@ fn add_sql_worker_open_error_does_not_materialize_at_landing() {
     // 1. Single-part: corrupt during worker preparation, replaced with a valid Parquet before
     // landing. Landing must fail with the worker's open error and never materialize rows.
     std::fs::write(&pq_pt, b"not a parquet file").unwrap();
-    let single_output = duckdb::Output {
-        parts: vec![duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let single_output =
+        duckdb::Output { parts: vec![duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
     let single_params = json!({"sql": SAMPLE_SQL, "name": "BadSingle", "stream": false});
     let spec = crate::cmd::layer::sql_spec_from_params(&single_params).unwrap();
     let prepared = crate::cmd::layer::finish_sql_spec_for_test(spec, single_output);
@@ -955,8 +940,8 @@ fn add_sql_worker_open_error_does_not_materialize_at_landing() {
     std::fs::write(&pq_pt, b"not a parquet file").unwrap();
     let mixed_output = duckdb::Output {
         parts: vec![
-            duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1, zm_dropped: 0 },
-            duckdb::Part { path: pq_poly.clone(), family: Family::Polygons, count: 1, zm_dropped: 0 },
+            duckdb::Part { path: pq_pt.clone(), family: Family::Points, count: 1 },
+            duckdb::Part { path: pq_poly.clone(), family: Family::Polygons, count: 1 },
         ],
         skipped: 0,
         other_family: 0,
@@ -1147,11 +1132,7 @@ fn make_sql_budget_fixture(tag: &str) -> (std::path::PathBuf, rustgis_data::sour
     ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Attr::Int(1)]);
     std::fs::write(&pq, parquet::write(&ds).unwrap()).unwrap();
 
-    let output = duckdb::Output {
-        parts: vec![duckdb::Part { path: pq, family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let output = duckdb::Output { parts: vec![duckdb::Part { path: pq, family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
     let probe_params = json!({"sql": SAMPLE_SQL, "name": "Probe", "stream": false});
     let probe =
         crate::cmd::layer::finish_sql_spec_for_test(crate::cmd::layer::sql_spec_from_params(&probe_params).unwrap(), output.clone());
@@ -1404,11 +1385,7 @@ fn add_sql_says_that_st_read_of_a_kml_may_leave_out_extended_data() {
     let mut ds = Dataset::new("Kml", GeometryType::Point, vec![]);
     ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![]);
     std::fs::write(&pq, parquet::write(&ds).unwrap()).unwrap();
-    let output = duckdb::Output {
-        parts: vec![duckdb::Part { path: pq, family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let output = duckdb::Output { parts: vec![duckdb::Part { path: pq, family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
 
     for (sql, said) in [("SELECT * FROM ST_Read('big.kml')", true), ("SELECT * FROM ST_Read('big.gpkg')", false)] {
         let mut s = Session::new(Project::default());

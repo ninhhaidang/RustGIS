@@ -20476,39 +20476,6 @@ fn any_command_editing_a_streamed_layer_is_undone() {
     let _ = std::fs::remove_file(path);
 }
 
-/// A DuckDB result whose rows had Z or M values, which its conversion drops, says how many, once,
-/// and its layer keeps the loss for an export to say; one with x and y only says nothing (#1505).
-/// DuckDB isn't needed: the part is a GeoParquet file as DuckDB writes one.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_duckdb_result_says_the_z_and_m_values_it_dropped() {
-    use crate::cmd::layer::{add_converted, duckdb_parts};
-    use rustgis_data::source::{Family, duckdb};
-    let dir = std::env::temp_dir().join(format!("rustgis-duckdb-zm-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let json = r#"{"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [10, 50]}}]}"#;
-    let (ds, _) = rustgis_data::io::read_bytes("part.geojson", json.as_bytes()).unwrap();
-    let origin =
-        |family| rustgis_map::source::DuckdbOrigin { sql: Some("SELECT 1".into()), database: None, table: None, crs: None, family };
-    for (zm, said) in [(2u64, true), (0, false)] {
-        let path = dir.join(format!("zm-{zm}.parquet"));
-        rustgis_data::io::write_path(&ds, &path).unwrap();
-        let mut s = Session::new(Project::default());
-        let parts = vec![duckdb::Part { path, family: Family::Points, count: 1, zm_dropped: zm }];
-        let parts = duckdb_parts(&mut s, "Trip", duckdb::Output { parts, ..Default::default() }, origin);
-        add_converted(&mut s, &json!({}), "the query", "DuckDB query", parts).unwrap();
-        let notes: Vec<_> = s.notices.iter().filter(|n| n.text.contains("Z or M")).collect();
-        if said {
-            assert_eq!(notes.len(), 1, "{notes:?}");
-            assert_eq!(notes[0].text, format!("Trip: {}", rustgis_data::zm_note(Some(2))));
-        } else {
-            assert!(notes.is_empty(), "{notes:?}");
-        }
-        assert_eq!(s.map().layers.first().map(|l| l.dataset.zm_dropped), Some(said));
-    }
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 /// A source split by geometry type is added polygons first, so its points end on top and none hides
 /// under its own polygons, whether DuckDB or GDAL split it (#1488). Neither program is needed: the
 /// parts use each program's conversion format: GeoParquet for DuckDB, FlatGeobuf for GDAL.
@@ -20537,8 +20504,7 @@ fn split_sources_keep_their_points_on_top() {
 
     // A DuckDB query.
     let mut s = Session::new(Project::default());
-    let parts =
-        Family::ALL.iter().map(|f| duckdb::Part { path: write("query", *f, "parquet"), family: *f, count: 1, zm_dropped: 0 }).collect();
+    let parts = Family::ALL.iter().map(|f| duckdb::Part { path: write("query", *f, "parquet"), family: *f, count: 1 }).collect();
     let origin =
         |family| rustgis_map::source::DuckdbOrigin { sql: Some("SELECT 1".into()), database: None, table: None, crs: None, family };
     let parts = duckdb_parts(&mut s, "Trip", duckdb::Output { parts, skipped: 0, other_family: 0 }, origin);
@@ -20563,9 +20529,7 @@ fn split_sources_keep_their_points_on_top() {
             family: Some(f),
             unprojected: false,
             in_lonlat: false,
-            zm_dropped: 0,
-            zm_unknown: false,
-            zm_declared: false,
+            lost: Default::default(),
         })
         .collect();
     let original = dir.join("file.gpx").display().to_string();
@@ -20575,7 +20539,7 @@ fn split_sources_keep_their_points_on_top() {
     assert!(!s.notices.iter().any(|n| n.text.contains("converted layer parts keep their generated names")), "no ignored name was supplied");
     let mut single = Session::new(Project::default());
     let output = duckdb::Output {
-        parts: vec![duckdb::Part { path: write("single", Family::Points, "parquet"), family: Family::Points, count: 1, zm_dropped: 0 }],
+        parts: vec![duckdb::Part { path: write("single", Family::Points, "parquet"), family: Family::Points, count: 1 }],
         skipped: 0,
         other_family: 0,
     };
@@ -43525,11 +43489,8 @@ fn a_duckdb_files_tables_converted_ahead_land_as_the_inline_add() {
     let mut s = world();
     rustgis_data::io::write_path(&s.map().layer_by_name("Cities").unwrap().dataset, &cache).unwrap();
     let table = |name: &str| duckdb::Table { schema: "main".into(), name: name.into() };
-    let out = duckdb::Output {
-        parts: vec![duckdb::Part { path: cache.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let out =
+        duckdb::Output { parts: vec![duckdb::Part { path: cache.clone(), family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
     // What the read's own thread noted of coordinate systems comes with it.
     let system = |name: &str| (name.to_string(), name.to_string());
     // The rows read of it ahead: fewer than the file holds, to tell which were added.
@@ -43608,11 +43569,8 @@ fn add_data_lands_a_duckdb_files_tables_converted_ahead() {
     // One the command refuses isn't converted: `fields`, or `columns`, are for Parquet files.
     assert!(add_data_ahead(&json!({"path": path, "fields": ["name"]}), false).is_none());
     assert!(add_data_ahead(&json!({"path": path, "columns": ["name"]}), false).is_none());
-    let out = duckdb::Output {
-        parts: vec![duckdb::Part { path: cache.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
-        skipped: 0,
-        other_family: 0,
-    };
+    let out =
+        duckdb::Output { parts: vec![duckdb::Part { path: cache.clone(), family: Family::Points, count: 1 }], skipped: 0, other_family: 0 };
     let table = duckdb::Table { schema: "main".into(), name: "cities".into() };
     let converted: Result<ConvertedFile, String> = Ok(ConvertedFile {
         stamp: None,
@@ -43650,7 +43608,7 @@ fn session_log_duckdb_inputs_exclude_conversion_cache() {
     let added = s
         .command_epilogue("layer.addSql", &params, |s| {
             let out = duckdb::Output {
-                parts: vec![duckdb::Part { path: cache.clone(), family: Family::Points, count: 1, zm_dropped: 0 }],
+                parts: vec![duckdb::Part { path: cache.clone(), family: Family::Points, count: 1 }],
                 skipped: 0,
                 other_family: 0,
             };

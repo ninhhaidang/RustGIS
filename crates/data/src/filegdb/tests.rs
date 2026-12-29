@@ -480,6 +480,19 @@ fn other_shapes_in_a_multipatch_table_are_counted_too() {
     }
 }
 
+/// A multipatch in a table of another type has no fields for its heights, so they are said to be
+/// lost; one without points has nothing to lose.
+#[test]
+fn a_multipatch_says_what_it_loses_and_an_empty_one_nothing() {
+    let floor = multipatch(&[(2, vec![(0.0, 0.0, 3.0), (0.0, 10.0, 4.0), (10.0, 10.0, 4.0), (0.0, 0.0, 3.0)])]);
+    // Polygons with heights alone, and multipatches with measures too.
+    for (kind, blob, lost) in [(4 | HAS_Z, &floor, 1), (9 | HAS_Z | HAS_M, &floor, 1), (9 | HAS_Z | HAS_M, &multipatch(&[]), 0)] {
+        let made = table(kind as u32, &[F::Oid, F::ShapeZm(LONLAT)], &[vec![V::Blob(blob.clone())]]);
+        let (ds, report) = read_files(&geodatabase(vec![("Survey", made)])).unwrap().remove(0);
+        assert_eq!((lost_zm(&report), ds.zm_dropped), (lost, lost == 1), "{kind:x}: {:?}", report.messages);
+    }
+}
+
 /// What `n` features with values that can't be read say.
 fn unread(n: usize) -> String {
     let features = if n == 1 { "1 feature".to_string() } else { format!("{n} features") };
