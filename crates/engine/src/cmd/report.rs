@@ -2054,6 +2054,16 @@ fn first_page_layout(project: &crate::project::Project, i: usize) -> Option<usiz
         })
         .flatten()
 }
+
+/// Report `i`'s first page's width and height in millimetres, without building it: a layout's own
+/// where the report starts with one.
+pub fn first_page_size(project: &crate::project::Project, i: usize) -> Option<(f64, f64)> {
+    match first_page_layout(project, i) {
+        Some(li) => project.layouts.get(li).map(|l| (l.width, l.height)),
+        None => project.reports.get(i).map(|r| (r.width, r.height)),
+    }
+}
+
 /// The same bounded related-report graph as blocks, without building rows or reading pictures.
 /// `layouts`: with what every layout page draws.
 fn report_dependencies(

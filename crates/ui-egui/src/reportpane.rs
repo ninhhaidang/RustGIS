@@ -628,10 +628,10 @@ fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     let Some(shown) = &app.reports.preview else {
-        if drawing && let Some(r) = app.session.project.reports.get(i) {
+        if drawing && let Some((width, height)) = report::first_page_size(&app.session.project, i) {
             // The room its page and buttons take, so the boxes below keep their place as it lands.
             let w = ui.available_width().min(300.0);
-            let h = w * (r.height / r.width.max(1.0)) as f32;
+            let h = w * (height / width.max(1.0)) as f32;
             let frame = egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.border)).show(ui, |ui| {
                 ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
             });
@@ -921,8 +921,14 @@ mod tests {
     /// The pane alone, on a report of Cities, its preview drawn off the frame; the first drawing
     /// waits for what is sent.
     fn held_pane() -> (egui_kittest::Harness<'static, RustGisApp>, mpsc::Sender<()>) {
+        held_pane_with(|_| {})
+    }
+
+    /// [`held_pane`], the report changed by `set_up` before the pane is shown.
+    fn held_pane_with(set_up: impl FnOnce(&mut RustGisApp)) -> (egui_kittest::Harness<'static, RustGisApp>, mpsc::Sender<()>) {
         let mut app = RustGisApp::with_sample();
         app.run("report.new", json!({"layer": "Cities"})).unwrap();
+        set_up(&mut app);
         app.reads_off_frame = true;
         let (go, hold) = mpsc::channel();
         app.reports.hold = Some(hold);
@@ -1025,6 +1031,31 @@ mod tests {
         settle(&mut h);
         settle(&mut h);
         assert_eq!(h.state().session.project.reports[0].title, typed);
+    }
+
+    /// A portrait report that starts with a landscape layout: what is below the preview keeps its
+    /// place as that page lands too (#6194).
+    #[test]
+    fn a_first_layout_page_lands_in_the_room_kept_for_it() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, go) = held_pane_with(|app| {
+            app.run("layout.new", json!({"name": "Wide", "template": "blank", "orientation": "landscape"})).unwrap();
+            app.run("report.existingTemplate", json!({"report": 0, "layout": "Wide", "end": false})).unwrap();
+            let p = &app.session.project;
+            assert!(p.layouts[0].width > p.layouts[0].height && p.reports[0].width < p.reports[0].height);
+        });
+        let title = |h: &egui_kittest::Harness<'static, RustGisApp>| h.get_by_role_and_label(Role::TextInput, "Title").rect();
+        h.step();
+        h.step();
+        h.get_by_label("Page still loading");
+        let before = title(&h);
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert!(h.state().reports.preview.is_some());
+        let at = title(&h);
+        // Within a point: the page drawn is whole pixels.
+        assert!((before.top() - at.top()).abs() <= 1.0, "{before} {at}");
     }
 
     /// A project that changes while a page is drawn: that page is shown as the page before, and the
