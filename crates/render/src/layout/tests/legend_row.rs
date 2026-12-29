@@ -30,6 +30,7 @@ fn layers(b_name: &str, classes: usize) -> Map {
                     keep_order: false,
                     off: Default::default(),
                     other_off: false,
+                    heading: None,
                 };
             }
         }

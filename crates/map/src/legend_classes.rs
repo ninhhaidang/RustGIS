@@ -264,6 +264,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let env = Env::default();
         let rows = ds.features.allocation_key();

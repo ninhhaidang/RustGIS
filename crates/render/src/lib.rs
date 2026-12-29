@@ -24943,6 +24943,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         l.line_strokes = vec![stroke(green, 3.0)];
         // 0.3° is about 22 px from the centre at this resolution.

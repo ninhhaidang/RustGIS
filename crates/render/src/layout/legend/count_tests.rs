@@ -120,6 +120,7 @@ fn unique(classes: Vec<String>, symbol: Symbol, expression: Option<String>) -> R
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     }
 }
 

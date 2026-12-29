@@ -1376,6 +1376,7 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
         keep_order: false,
         off,
         other_off,
+        heading: None,
     };
     style.renderer = Some(unique);
     // Its boolean categories, matched to the layer's field or the expression's value where the
@@ -1700,6 +1701,7 @@ fn unique(
         off: Default::default(),
         // With no rule for the rest, QGIS draws it not.
         other_off: other.is_none(),
+        heading: None,
     });
 }
 

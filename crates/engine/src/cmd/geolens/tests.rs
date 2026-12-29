@@ -119,11 +119,23 @@ fn unique_values_are_categories_with_their_labels_and_a_null_branch() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let (st, loss) = styled(l);
     let want = case("polygon_categorized");
     assert_eq!((paint(&st), st.style_config.clone().unwrap()), (want["paint"].clone(), want["style_config"].clone()));
     assert!(loss.is_empty(), "{loss:?}");
+
+    // A heading over the classes (#2549) has no place in GeoLens's style: said, the rest the same.
+    let headed = |l: &mut rustgis_map::Layer, text: Option<&str>| {
+        let Renderer::Unique { heading, .. } = &mut l.renderer else { panic!() };
+        *heading = text.map(str::to_string);
+    };
+    headed(l, Some("Land use"));
+    let (with_heading, loss) = styled(l);
+    assert_eq!((paint(&with_heading), with_heading.style_config), (paint(&st), st.style_config));
+    assert_eq!(kinds(&loss), [("symbol_style", "the heading over its classes is left out")]);
+    headed(l, None);
 
     // A null class of its own is the null branch's colour; a decimal value can't be matched.
     if let Renderer::Unique { classes, .. } = &mut l.renderer {
@@ -160,6 +172,9 @@ fn unique_values_are_categories_with_their_labels_and_a_null_branch() {
         kinds(&loss),
         [("rule_style", "6 classes by the expression upper(land_use) are drawn in one colour: GeoLens matches classes on a field")]
     );
+    headed(l, Some("Land use"));
+    let (_, loss) = styled(l);
+    assert_eq!(kinds(&loss).get(1), Some(&("symbol_style", "the heading over its classes is left out")));
 }
 
 #[test]

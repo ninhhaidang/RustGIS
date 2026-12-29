@@ -3932,6 +3932,7 @@ mod tests {
                 keep_order: false,
                 off: Default::default(),
                 other_off: false,
+                heading: None,
             };
         }
         if let Some(block) = m.view.terrain.as_mut().and_then(|t| t.block.as_mut()) {

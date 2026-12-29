@@ -398,6 +398,10 @@ mod layout_off_page;
 #[path = "tests/layout_element_names.rs"]
 mod layout_element_names;
 
+/// The heading over Unique Values' classes (#2549).
+#[path = "tests/unique_heading.rs"]
+mod unique_heading;
+
 /// A raster's stretch and enhancement past their ranges in a file (#4577).
 #[path = "tests/raster_ranges.rs"]
 mod raster_ranges;

@@ -3972,6 +3972,7 @@ fn a_categorized_renderer_by_an_expression_classes_by_it() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     assert!(!rename_class(&mut r, "true", "x") && !rename_class(&mut r, "nosuch", "y"));
     assert!(rename_class(&mut r, "true", "True"));

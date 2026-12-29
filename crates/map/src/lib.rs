@@ -7314,6 +7314,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let rect = |x0: f64, x1: f64| {
             ground::Ground::from_lonlat(&[(x0, -1.0), (x1, -1.0), (x1, 1.0), (x0, 1.0), (x0, -1.0)].map(|(x, y)| Some(Coord::new(x, y))))
@@ -8245,6 +8246,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let back: Layer = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         let Renderer::Unique { class_strokes, other_strokes, .. } = &back.renderer else { panic!("unique renderer expected") };
@@ -10219,6 +10221,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let labels = |l: &Layer, scale| l.shown_legend(scale).map(|v| v.into_iter().map(|e| e.label).collect::<Vec<_>>());
         assert_eq!(labels(l, 1e6), Some(vec!["1".to_string(), "2".to_string()]), "no 9, no <all other values>");
@@ -10443,6 +10446,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let walks = || legend_classes::WALKS.with(|w| w.get());
         let mut before: Vec<String> = Vec::new();

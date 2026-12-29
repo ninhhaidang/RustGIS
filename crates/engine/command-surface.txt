@@ -303,7 +303,7 @@ layer.sizeBy layer? field? min? max? minSize? maxSize? scaling?
 layer.strokeLevels layer? on? outlineLevel?
 layer.swipe layer? position? off?
 layer.symbolBy layer? size? fill? stroke? strokeWidth? angle?
-layer.symbology layer? type field? expression? classes? maxClasses? method? breaks? ramp? min? max? minSize? maxSize?
+layer.symbology layer? type field? expression? classes? maxClasses? heading? method? breaks? ramp? min? max? minSize? maxSize?
 layer.template template name?
 layer.tone layer? index? saturation? brightness? contrast? mask? reset?
 layer.transparency layer? value

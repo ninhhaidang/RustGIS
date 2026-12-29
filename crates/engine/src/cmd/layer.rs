@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rustgis_data::{Dataset, GeometryType, photo};
 use rustgis_geom::Extent;
-use rustgis_map::symbology::{ClassRef, ClassStyle, LABEL_SIZE, MAX_LABEL, MAX_MARKER_SIZE, MAX_STROKES, MIN_MARKER_SIZE};
+use rustgis_map::symbology::{ClassRef, ClassStyle, LABEL_SIZE, MAX_LABEL, MAX_MARKER_SIZE, MAX_STROKES, MIN_MARKER_SIZE, one_line};
 use rustgis_map::{
     ClassMethod, Glyph, HiddenFills, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, Marker, NoFill, Picture, Placements, Ramp,
     Renderer, Rgba,
@@ -189,7 +189,7 @@ pub fn commands() -> Vec<C> {
         .when(need_layer),
         C::new("layer.symbology", "Symbology", "Style › Drawing", symbology).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_feature_layer)
-            .params(r#"{"layer"?, "type": "single"|"unique"|"graduated"|"proportional", "field"?, "expression"?: expression|null (unique: class by this expression's values instead of a field; blank or null: by a field; with neither key, Unique Values keep the layer's expression), "classes"?: 1..12 (graduated automatic methods, or manual with no bounds to keep: a whole number; outside, refused; default 5; manual bounds set their own count), "maxClasses"?: 1..1000 (unique: how many values become classes, the rest drawn as <all other values>; default 64, or when applied again by the layer's own expression as many as its classes, from 64 to 1000), "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (manual: the classes' upper bounds, closed by the field's largest value; on a layer read in place, closed by the whole file's smallest and largest values when it states them (GeoParquet column statistics; a definition query doesn't narrow them), else the first class takes every value up to its bound and one more class every value past the last; other methods and unique values on a layer read in place class the features of the view read so far, and say so), "ramp"?: string, "min"?: number (proportional: the value drawn smallest; default the layer's on the same field, else the field's smallest), "max"?: number (proportional: the value drawn largest, above min; default the layer's on the same field, else the field's largest), "minSize"?: points (1/96 inch; proportional: the smallest marker; default the layer's on the same field, else 4), "maxSize"?: points (1/96 inch; proportional: the largest marker, above minSize; default the layer's on the same field, else 28; at most 400)} (proportional: a marker's area grows with its value; values past min or max take the end's size; layer.sizeBy changes them later)"#),
+            .params(r#"{"layer"?, "type": "single"|"unique"|"graduated"|"proportional", "field"?, "expression"?: expression|null (unique: class by this expression's values instead of a field; blank or null: by a field; with neither key, Unique Values keep the layer's expression), "classes"?: 1..12 (graduated automatic methods, or manual with no bounds to keep: a whole number; outside, refused; default 5; manual bounds set their own count), "maxClasses"?: 1..1000 (unique: how many values become classes, the rest drawn as <all other values>; default 64, or when applied again by the layer's own expression as many as its classes, from 64 to 1000), "heading"?: string|null (unique: the text over the classes in the Layers pane, in place of the field's name or the expression, at most 200 characters; blank or null removes it; not given, it stays while the field or expression does; given with no other setting to a layer already of Unique Values, its classes stay as they are), "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (manual: the classes' upper bounds, closed by the field's largest value; on a layer read in place, closed by the whole file's smallest and largest values when it states them (GeoParquet column statistics; a definition query doesn't narrow them), else the first class takes every value up to its bound and one more class every value past the last; other methods and unique values on a layer read in place class the features of the view read so far, and say so), "ramp"?: string, "min"?: number (proportional: the value drawn smallest; default the layer's on the same field, else the field's smallest), "max"?: number (proportional: the value drawn largest, above min; default the layer's on the same field, else the field's largest), "minSize"?: points (1/96 inch; proportional: the smallest marker; default the layer's on the same field, else 4), "maxSize"?: points (1/96 inch; proportional: the largest marker, above minSize; default the layer's on the same field, else 28; at most 400)} (proportional: a marker's area grows with its value; values past min or max take the end's size; layer.sizeBy changes them later)"#),
         C::new("layer.ramp", "Color Scheme", "Style › Drawing", |s, p| {
             let r = s.ramp(s_req(p, "ramp")?)?;
             let mut dropped = None;
@@ -6294,6 +6294,7 @@ fn apply_styles(s: &mut Session, id: u32, styles: &[(String, rustgis_data::kml::
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
 }
 
@@ -16045,6 +16046,19 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     if expression.is_some() && !matches!(kind.as_str(), "unique" | "uniquevalues") {
         return Err("only Unique Values class by an expression".into());
     }
+    let heading = heading_param(p)?;
+    if matches!(heading, Some(Some(_))) && !symbology_is_unique(p) {
+        return Err("heading goes with Unique Values (type unique)".into());
+    }
+    // The heading alone leaves the classes as they are: made again from the rows, they would lose
+    // those an expression gives only at some map scales.
+    if let (Some(heading), Renderer::Unique { .. }, true) = (&heading, &l.renderer, heading_alone(p)) {
+        return with(s, p, |l| {
+            if let Renderer::Unique { heading: h, .. } = &mut l.renderer {
+                h.clone_from(heading);
+            }
+        });
+    }
     let max_classes = max_classes(p)?;
     if max_classes.is_some() && !matches!(kind.as_str(), "unique" | "uniquevalues") {
         return Err("maxClasses goes with Unique Values (type unique)".into());
@@ -16200,6 +16214,9 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         _ => closed_at.and_then(|hi| l.renderer.with_ends_of(&r, hi)),
     };
     r.carry_edits_from(opened.as_ref().unwrap_or(&l.renderer), g);
+    if let (Some(given), Renderer::Unique { heading: h, .. }) = (heading, &mut r) {
+        *h = given;
+    }
     // The same field and scheme again carry the classes' alpha, which No Fill made 0.
     if hidden == Some(NoFill::Symbols) {
         r.map_symbols(show_fill);
@@ -16270,6 +16287,38 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         );
     }
     Ok(out)
+}
+
+/// Whether a `layer.symbology` asks for Unique Values.
+pub(crate) fn symbology_is_unique(p: &Value) -> bool {
+    ps(p, "type").is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "unique" | "uniquevalues"))
+}
+
+/// `layer.symbology`'s `heading` (#2549): `None` when it isn't given, `Some(None)` when it is null
+/// or blank (none), else the text on one line, as a legend label is kept.
+fn heading_param(p: &Value) -> Result<Option<Option<String>>, String> {
+    match p.get("heading") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(t)) => {
+            let t = one_line(t);
+            match t.chars().count() {
+                0 => Ok(Some(None)),
+                n if n > MAX_LABEL => Err(format!("heading is at most {MAX_LABEL} characters; this one has {n}")),
+                _ => Ok(Some(Some(t))),
+            }
+        }
+        Some(_) => Err("heading is text".into()),
+    }
+}
+
+/// Whether a `layer.symbology` for Unique Values gives nothing but its heading: a null says as
+/// little as a key left out, but for `expression`, whose null goes back to a field.
+fn heading_alone(p: &Value) -> bool {
+    symbology_is_unique(p)
+        && p.as_object().is_some_and(|o| {
+            o.iter().all(|(k, v)| matches!(k.as_str(), "layer" | "type" | "heading") || (v.is_null() && k != "expression"))
+        })
 }
 
 /// `layer.symbology`'s `maxClasses`: how many values Unique Values keep as classes, or `None`
@@ -16363,6 +16412,7 @@ pub(super) fn ensure_unique_class(l: &mut rustgis_map::Layer, field: &str, value
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
     let Renderer::Unique { classes, other, .. } = &mut l.renderer else { return Err("no Unique Values renderer".into()) };

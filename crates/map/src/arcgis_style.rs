@@ -267,6 +267,7 @@ fn unique(layer: &mut Layer, r: &Value, g: GeometryType, pictures: &mut Pictures
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     layer.line_strokes = Vec::new();
 }

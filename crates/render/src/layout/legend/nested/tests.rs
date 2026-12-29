@@ -172,6 +172,7 @@ fn classes_stay_rows_over_a_size_block() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     l.size_by = Some(rustgis_map::symbol_by::SizeBy {
         field: "n".into(),
@@ -222,6 +223,7 @@ fn a_size_of_zero_takes_no_ink_and_gets_no_edge() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     l.size_by = Some(rustgis_map::symbol_by::SizeBy {
         field: "n".into(),

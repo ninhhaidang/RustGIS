@@ -47,7 +47,14 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   every feature for a legend, past 2,000,000 features × classes, all its classes). Clearing the
   box goes back to a field. A layer classed by expression is drawn on the CPU, and a web style
   shared from it draws every feature with one symbol, which a notice says
-  (`layer.symbology={"type": "unique", "expression": "…"}`).
+  (`layer.symbology={"type": "unique", "expression": "…"}`). The Layers pane heads the classes with
+  the field's name, or with the first 60 characters of the expression. The **Heading** box under
+  Expression puts a text of your own there, up to 200 characters, and clearing it brings the field
+  or expression back; layout legends don't show it. Applying the symbology again on the same field
+  or expression keeps it, and it is saved with the project and its styles; a project or style file
+  with one requires `unique-heading`, which an older RustGIS refuses. Exporting a QGIS style leaves
+  it out and says so. By command, `"heading"` given alone leaves the classes as they are, and `null`
+  removes it (`layer.symbology={"type": "unique", "heading": "Localities"}`).
 - **Graduated Colors**: 1 to 12 classes of a numeric field by natural breaks (Jenks), equal
   interval, quantile, geometric interval, standard deviation, arithmetic progression or head/tail
   breaks (the Method list is in alphabetical order). A new field keeps the method and the number of

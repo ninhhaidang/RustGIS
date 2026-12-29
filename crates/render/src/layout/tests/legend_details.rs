@@ -25,6 +25,7 @@ fn classed(gt: GeometryType, fills: &[Rgba]) -> Map {
             expression: None,
             off: Default::default(),
             other_off: false,
+            heading: None,
             keep_order: false,
         }
     })

@@ -1259,6 +1259,10 @@ pub enum Renderer {
         /// QGIS doesn't draw), as `off`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         other_off: bool,
+        /// What the Layers pane shows over the classes in place of the field's name or the
+        /// expression ([`Renderer::heading`]), when set by hand (#2549).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heading: Option<String>,
     },
     /// Upper bounds of each class (ascending) and one symbol per class.
     Graduated {
@@ -1566,6 +1570,15 @@ impl Renderer {
         }
     }
 
+    /// The heading set by hand over Unique Values' classes in the Layers pane, in place of the
+    /// field's name or the expression (#2549); a blank one, as a file can hold, is none.
+    pub fn heading(&self) -> Option<&str> {
+        match self {
+            Renderer::Unique { heading: Some(h), .. } => Some(h.trim()).filter(|h| !h.is_empty()),
+            _ => None,
+        }
+    }
+
     /// Its class expression ([`Renderer::expression`]) compiled against `ds` for drawing at the
     /// map scale 1:`map_scale` (none: no map, as in an export of the features).
     pub fn classer(&self, ds: &Dataset, map_scale: Option<f64>) -> Classer {
@@ -1672,6 +1685,7 @@ impl Renderer {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         Ok((renderer, rest))
     }
@@ -1773,6 +1787,7 @@ impl Renderer {
                 keep_order: false,
                 off: Default::default(),
                 other_off: false,
+                heading: None,
             },
             rest,
         ))
@@ -2976,8 +2991,9 @@ impl Renderer {
     }
 
     /// Carries hand-made class edits over from `old` when the symbology is applied again (#314).
-    /// On the same field (or expression), a class that is still there keeps its legend label (a Graduated Colors
-    /// class keeps its edits only while the ranges are the same: they belong to a range). With the
+    /// On the same field (or expression), Unique Values keep their heading and a class that is still
+    /// there keeps its legend label (a Graduated Colors class keeps its edits only while the ranges
+    /// are the same: they belong to a range). With the
     /// same colour scheme too, it keeps the colour and outline set by hand: those that aren't what
     /// the scheme gave it at its place in `old` (see [`carry_class`]). The other classes take the
     /// new scheme's colours at their new places, on the new base symbol. A different scheme
@@ -3015,6 +3031,7 @@ impl Renderer {
                     keep_order,
                     off,
                     other_off,
+                    heading,
                 },
                 Renderer::Unique {
                     field: of,
@@ -3031,8 +3048,10 @@ impl Renderer {
                     keep_order: okeep,
                     off: ooff,
                     other_off: oother_off,
+                    heading: oh,
                 },
             ) if field == of && expression == oe => {
+                heading.clone_from(oh);
                 // Classes switched off stay so, those still here.
                 *off = ooff.iter().filter(|v| classes.iter().any(|(k, _)| k == *v)).cloned().collect();
                 *other_off = *oother_off;
@@ -3250,7 +3269,7 @@ pub fn normalize_label(t: &str) -> String {
 
 /// A label as [`normalize_label`] reads it, before it is cut: control characters as spaces, and no
 /// space at either end.
-fn one_line(t: &str) -> String {
+pub fn one_line(t: &str) -> String {
     let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     t.trim().to_string()
 }
@@ -5179,6 +5198,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         assert_eq!(unique(0.5).widest_stroke(GeometryType::Polyline), 3.0);
         assert_eq!(unique(6.0).widest_stroke(GeometryType::Polyline), 6.0, "the stroke of no class");
@@ -5820,6 +5840,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let labels = |rows: &[bool]| r.legend_for(&d, rows).into_iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels(&[]), ["a", "b", "<all other values>"]);
@@ -5845,6 +5866,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let shown = twice.legend_for(&d, &[]);
         assert_eq!(shown.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["a", "b", "<all other values>"]);
@@ -5865,6 +5887,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         assert_eq!(gone.legend_for(&d, &[]).len(), 1);
         // The fallback row is marked as such, whatever a class is called.
@@ -5883,6 +5906,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let mut d2 = d.clone();
         d2.push(None, vec![Value::Text(OTHER_VALUES.into())]);
@@ -5920,6 +5944,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let labels = |r: &Renderer, rows: &[bool]| r.legend_for(&d, rows).into_iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels(&r, &[]), ["a"], "z falls in the invisible fallback");
@@ -5942,6 +5967,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         assert_eq!(labels(&r2, &[]), ["a", OTHER_VALUES]);
         // A line's fill draws nothing: a fallback with only a fill is invisible on lines.
@@ -5964,6 +5990,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         assert!(r3.legend_for(&lines, &[]).is_empty());
         assert_eq!(labels(&r3, &[]), ["a", OTHER_VALUES], "a polygon fill still shows");
@@ -5985,6 +6012,7 @@ mod tests {
                     keep_order: false,
                     off: Default::default(),
                     other_off: false,
+                    heading: None,
                 }
             }
             r => r,
@@ -6019,6 +6047,7 @@ mod tests {
                     keep_order: false,
                     off: Default::default(),
                     other_off: false,
+                    heading: None,
                 }
             }
             r => r,
@@ -6056,6 +6085,7 @@ mod tests {
                 keep_order: false,
                 off: Default::default(),
                 other_off: false,
+                heading: None,
             };
             // The whole list and the classes of the features kept.
             for rows in [r.legend(), r.legend_for(&d, &[])] {
@@ -6107,6 +6137,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let legend = renderer.legend();
         assert_eq!(
@@ -7133,6 +7164,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         }
     }
 
@@ -7260,6 +7292,34 @@ mod tests {
         // None moved: none saved.
         let none = serde_json::to_value(LabelClass::default_for(&ds)).unwrap();
         assert!(none.get("moved").is_none());
+    }
+
+    /// Unique Values' heading (#2549) is saved only when set, reads back, and stays when the same
+    /// field or expression is classed again; another starts without one. A blank one heads nothing.
+    #[test]
+    fn a_heading_is_saved_and_kept_while_the_classes_come_from_the_same_field() {
+        let g = GeometryType::Point;
+        let s = |c| Symbol::default_for(g, c);
+        let plain = unique(&[("a", s(0))], s(1), Ramp::Ember);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("heading"));
+        let headed = |text: &str| {
+            let mut r = plain.clone();
+            let Renderer::Unique { heading, .. } = &mut r else { panic!() };
+            *heading = Some(text.into());
+            r
+        };
+        let old = headed("Localities");
+        assert_eq!(serde_json::from_str::<Renderer>(&serde_json::to_string(&old).unwrap()).unwrap(), old);
+        assert_eq!((old.heading(), headed("  ").heading(), plain.heading()), (Some("Localities"), None, None));
+        // Another scheme on the same field keeps it.
+        let mut again = unique(&[("b", s(2))], s(1), Ramp::Harbour);
+        again.carry_edits_from(&old, g);
+        assert_eq!(again.heading(), Some("Localities"));
+        let mut other = plain.clone();
+        let Renderer::Unique { expression, .. } = &mut other else { panic!() };
+        *expression = Some("upper(g)".into());
+        other.carry_edits_from(&old, g);
+        assert_eq!(other.heading(), None, "by an expression now");
     }
 
     #[test]
@@ -7448,6 +7508,7 @@ mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         }
     }
 

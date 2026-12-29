@@ -138,6 +138,10 @@ given as `mask` by a saved `layer.tone` step),
 `unique-keep-order` (Unique Values classes kept in the order they are listed in, stored as
 `keep_order` on a layer or in a saved style, or brought by a saved `style.add`, `style.import`,
 `layer.addLayerFile`, `map.import` or `project.openText` step whose inline text has it),
+`unique-heading` (a heading over Unique Values' classes, stored as `heading` on a layer or in a
+saved style, or brought by a saved step's inline text as `unique-keep-order` is; or a saved
+`layer.symbology` step of type `unique` with `"heading"`, `null` included: given alone it leaves the
+classes as they are, where an older reader ignores it and makes them anew),
 `shaded-relief-effects` (cast shadows, sky visibility, fill light or rock colour),
 `shaded-relief-rock-hachures` (a Shaded Relief's rock hachures, stored as `rock_hachures`, left out
 when none, or set by a saved step's `"rockHachures"` object on a Shaded Relief or in a recorded

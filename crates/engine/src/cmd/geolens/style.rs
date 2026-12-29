@@ -587,6 +587,9 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Result<S
             None => single(base, &mut out, &mut builder),
         },
     }
+    if l.renderer.heading().is_some() {
+        loss.add("style", LossKind::SymbolStyle, "the heading over its classes is left out");
+    }
     strokes_and_fills(l, kind, &mut out.paint, loss);
     if kind == Geom::Polygon && l.no_fill.is_some() {
         out.paint.insert("fill-opacity".into(), json!(0));

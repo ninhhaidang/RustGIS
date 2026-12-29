@@ -16,7 +16,7 @@ use rustgis_engine::map::raster::{Flats, GENERALIZE_MAX, Normalizer, RasterLegen
 use rustgis_engine::map::symbology::{
     ArrowHalf, ArrowHeads, ClassRef, ClassStyle, Dash, LegendEntry, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke,
     MAX_LABEL, MAX_LINE_MARKER_SIZE, MAX_MARKER_INTERVAL, MAX_STROKE_OFFSET, MAX_STROKE_WIDTH, MAX_STROKES, MAX_UNIQUE, MAX_UNIQUE_CLASSES,
-    MIN_MARKER_INTERVAL, OPEN_ABOVE, OPEN_BELOW, OTHER_VALUES, Placements, fmt_num, normalize_label, range_label,
+    MIN_MARKER_INTERVAL, OPEN_ABOVE, OPEN_BELOW, OTHER_VALUES, Placements, fmt_num, normalize_label, one_line, range_label,
 };
 use rustgis_engine::map::tiles::{TileKind, TileLayer};
 use rustgis_engine::map::{
@@ -2600,12 +2600,8 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
     } else if l.expanded && bins.is_some() {
         bin_legend(ui, t);
     } else if l.expanded && has_legend {
-        // (By expression: the expression, cut short.)
-        let field = match l.renderer.expression() {
-            Some(e) if e.chars().count() > 60 => format!("{}…", e.chars().take(60).collect::<String>()),
-            Some(e) => e.to_string(),
-            None => l.renderer.field().unwrap_or("").to_string(),
-        };
+        let heading = l.renderer.heading();
+        let field = heading.map_or_else(|| classed_by(&l.renderer), str::to_string);
         // At most 40 classes, then the size rows the legend ends with.
         let sizes = vector_legend.iter().rev().take_while(|e| e.sized).count();
         // A single symbol's line widths by a field (#3684) have no classed field: their rows name
@@ -2613,7 +2609,9 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         if !field.is_empty() || sizes == 0 {
             ui.horizontal(|ui| {
                 ui.add_space(74.0);
-                ui.label(egui::RichText::new(field).size(11.0).color(t.text_dim));
+                let text = egui::RichText::new(field).size(11.0).color(t.text_dim);
+                // One set by hand can be long: cut at the pane's edge, whole on hover.
+                ui.add(if heading.is_some() { egui::Label::new(text).truncate() } else { egui::Label::new(text) });
             });
         }
         let (classes, sized) = vector_legend.split_at(vector_legend.len() - sizes);
@@ -2628,6 +2626,16 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         }
     }
     Rect::from_min_max(r.min, pos2(r.max.x, ui.min_rect().max.y.max(r.max.y)))
+}
+
+/// What a layer's legend in the Layers pane is headed by with no heading of its own: the field its
+/// renderer classes by, or the expression, cut short.
+fn classed_by(r: &Renderer) -> String {
+    match r.expression() {
+        Some(e) if e.chars().count() > 60 => format!("{}…", e.chars().take(60).collect::<String>()),
+        Some(e) => e.to_string(),
+        None => r.field().unwrap_or("").to_string(),
+    }
 }
 
 /// A heat map's colour bar under its layer (#5082), the high end at the top, as a layout's legend
@@ -6088,6 +6096,7 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     classed_with = Some(keep.unwrap_or(MAX_UNIQUE));
                 }
             }
+            heading_box(app, ui, &l);
             if let Some(n) = max_classes_choice(app, ui, most, field, expression.as_deref(), ramp) {
                 classed_with = Some(n);
             }
@@ -6724,6 +6733,54 @@ fn classes_fingerprint_cached(ui: &Ui, revision: u64, l: &Layer) -> u64 {
 /// (the most, past it, as an imported style can have).
 fn max_classes_shown(classes: usize) -> usize {
     MAX_CLASSES_CHOICES.into_iter().find(|n| *n >= classes).unwrap_or(MAX_UNIQUE_CLASSES)
+}
+
+/// The Heading box of Unique Values (#2549): what the Layers pane shows over the classes, with what
+/// it shows without one as the hint. It applies when the box loses focus, leaving the classes as
+/// they are; blank removes it, and Escape drops what was typed.
+fn heading_box(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    let id = egui::Id::unique(("unique_heading", crate::labelpane::layer_key(app, l)));
+    let cur = l.renderer.heading().unwrap_or_default();
+    // The typing lives in the pane's state while the box has focus, with the heading it was typed
+    // over (one set meanwhile, by undo or a command, drops it) and the pass it was last drawn in:
+    // egui tells of a focus lost up to two passes later, and older typing is left over from a box
+    // that stopped being drawn.
+    let typing = id.with("typing");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let typed = ui.data(|d| d.get_temp::<(String, String, u64)>(typing)).filter(|(was, _, at)| was == cur && pass <= at + 2);
+    let mut buf = typed.map_or_else(|| cur.to_string(), |(_, text, _)| text);
+    let r = ui
+        .horizontal(|ui| {
+            let input_label = ui
+                .allocate_ui_with_layout(egui::vec2(96.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(96.0);
+                    ui.label(tl!("Heading"))
+                })
+                .inner;
+            ui.add(
+                egui::TextEdit::singleline(&mut buf)
+                    .id(id)
+                    .hint_text(classed_by(&l.renderer))
+                    .char_limit(MAX_LABEL)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(input_label.id)
+            .on_hover_text(tl!("Shown over the classes in the Layers pane. Clear it to show the field or expression again."))
+        })
+        .inner;
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<(String, String, u64)>(typing));
+        // (Not cut: one past the limit, as a file can hold, is refused by the command, which says so.)
+        let text = one_line(&buf);
+        if text != one_line(cur)
+            && !crate::widgets::escaped(&r)
+            && let Err(e) = app.run("layer.symbology", json!({"layer": l.id, "type": "unique", "heading": text}))
+        {
+            app.session.notify(e, true);
+        }
+    } else if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(typing, (cur.to_string(), buf, pass)));
+    }
 }
 
 /// The Classes choice of Unique Values: how many values of the field or expression become
@@ -13130,11 +13187,57 @@ pub(crate) mod tests {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
         let listed = stroke_classes(&r);
         let refs: Vec<&ClassRef> = listed.iter().map(|(c, ..)| c).collect();
         assert_eq!(refs, [&ClassRef::Value("road".into()), &ClassRef::Value("rail".into()), &ClassRef::Other]);
         assert_eq!(listed.first().map(|(.., s)| s.stroke_width), Some(1.0));
+    }
+
+    /// A heading set by hand (#2549) stands over the classes in the Layers pane, in place of the
+    /// expression, cut short, or of the field's name; null brings them back. A long one is cut at the
+    /// pane's edge.
+    #[test]
+    fn the_layers_pane_shows_the_heading_over_the_classes() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        let by = "CASE WHEN pop_max >= 10000000 THEN 'mega' WHEN pop_max >= 5000000 THEN 'large' ELSE 'city' END";
+        app.run("layer.symbology", json!({"layer": "Cities", "type": "unique", "expression": by})).unwrap();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(300.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                contents(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        let set = |h: &mut egui_kittest::Harness<'static, RustGisApp>, params: Value| {
+            let mut p = json!({"layer": "Cities", "type": "unique"});
+            p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+            h.state_mut().run("layer.symbology", p).unwrap();
+            h.run_steps(3);
+        };
+        h.run_steps(3);
+        let cut = format!("{}…", by.chars().take(60).collect::<String>());
+        assert!(h.query_by_label(&cut).is_some());
+        set(&mut h, json!({"heading": "Cities by size"}));
+        assert!(h.query_by_label("Cities by size").is_some() && h.query_by_label(&cut).is_none());
+        assert!(h.query_by_label("mega").is_some(), "over the same classes");
+        set(&mut h, json!({"heading": null}));
+        assert!(h.query_by_label("Cities by size").is_none() && h.query_by_label(&cut).is_some());
+        set(&mut h, json!({"field": "name", "heading": "Places"}));
+        assert!(h.query_by_label("Places").is_some() && h.query_by_label("name").is_none());
+        set(&mut h, json!({"heading": ""}));
+        assert!(h.query_by_label("Places").is_none() && h.query_by_label("name").is_some());
+        let long = "wide ".repeat(40);
+        set(&mut h, json!({"heading": long}));
+        let shown = h.get_by_label(long.trim()).rect();
+        assert!(shown.max.x <= 300.0 && shown.height() < 20.0, "{shown:?}");
     }
 
     /// A heat-mapped layer's row lists its ramp's colour bar, not its symbol (#5082): High and Low,
@@ -15205,6 +15308,86 @@ pub(crate) mod tests {
         assert_eq!(classes.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["high", "low"], "the rows the query keeps");
         assert_eq!(h.state().session.undo_depth(), steps + 1);
         assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("(expression)")));
+    }
+
+    /// The Heading box under the Expression box (#2549) sets what heads the classes in the Layers
+    /// pane, each change one undo step that leaves the classes alone; Escape drops what was typed,
+    /// and clearing it removes the heading.
+    #[test]
+    fn the_heading_box_heads_the_classes_and_leaves_them_as_they_are() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = symbology_retry_harness();
+        let id = layer(h.state(), "retry");
+        h.state_mut().run("layer.symbology", json!({"type": "unique", "expression": "if(c_valid > 15, 'high', 'low')"})).unwrap();
+        // A class the rows don't give, as an expression reading the map's scale can have.
+        if let Some(l) = h.state_mut().session.map_mut().layer_mut(id)
+            && let Renderer::Unique { classes, .. } = &mut l.renderer
+        {
+            let symbol = classes[0].1;
+            classes.push(("near".into(), symbol));
+        }
+        h.run_steps(3);
+        let renderer = |h: &egui_kittest::Harness<'static, RustGisApp>| h.state().session.map().layer(id).unwrap().renderer.clone();
+        let (before, steps) = (renderer(&h), h.state().session.undo_depth());
+        let write = |h: &mut egui_kittest::Harness<'static, RustGisApp>, text: &str| {
+            h.get_by_role_and_label(Role::TextInput, "Heading").focus();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.key_press(egui::Key::Backspace);
+            h.run();
+            if !text.is_empty() {
+                h.get_by_role_and_label(Role::TextInput, "Heading").type_text(text);
+                h.run();
+            }
+        };
+        let enter = |h: &mut egui_kittest::Harness<'static, RustGisApp>, text: &str, key: egui::Key| {
+            write(h, text);
+            h.key_press(key);
+            h.run_steps(3);
+        };
+        let press = |h: &mut egui_kittest::Harness<'static, RustGisApp>, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerMoved(pos));
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                h.run_steps(2);
+            }
+            h.run_steps(3);
+        };
+        let top = |h: &egui_kittest::Harness<'static, RustGisApp>, label| h.get_by_role_and_label(Role::TextInput, label).rect().min.y;
+        assert!(top(&h, "Heading") > top(&h, "Expression"));
+        enter(&mut h, "Dropped", egui::Key::Escape);
+        assert_eq!((renderer(&h), h.state().session.undo_depth()), (before.clone(), steps), "Escape");
+        enter(&mut h, "Height", egui::Key::Enter);
+        assert_eq!((renderer(&h).heading(), h.state().session.undo_depth()), (Some("Height"), steps + 1));
+        assert!(h.query_by_role_and_label(Role::Label, "Height").is_some(), "in the Layers pane");
+        enter(&mut h, "Height", egui::Key::Enter);
+        assert_eq!(h.state().session.undo_depth(), steps + 1, "typed again as it was");
+        enter(&mut h, "", egui::Key::Enter);
+        assert_eq!((renderer(&h), h.state().session.undo_depth()), (before, steps + 2), "cleared");
+        // Leaving for a box drawn before it applies it too.
+        write(&mut h, "By height");
+        h.get_by_role_and_label(Role::TextInput, "Expression").focus();
+        h.run_steps(4);
+        assert_eq!((renderer(&h).heading(), h.state().session.undo_depth()), (Some("By height"), steps + 3));
+        // So does a press elsewhere in the pane, and one on another layer, for the layer it was typed for.
+        write(&mut h, "Sizes");
+        let beside = h.get_by_role_and_label(Role::TextInput, "Heading").rect().left_center() - vec2(12.0, 0.0);
+        press(&mut h, beside);
+        assert_eq!((renderer(&h).heading(), h.state().session.undo_depth()), (Some("Sizes"), steps + 4));
+        let text = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"k":"a"},"geometry":{"type":"Point","coordinates":[14,47]}}]}"#;
+        h.state_mut().run("layer.addDataText", json!({"fileName": "second.geojson", "text": text})).unwrap();
+        h.state_mut().run("layer.symbology", json!({"layer": "second", "type": "unique", "field": "k"})).unwrap();
+        h.state_mut().run("layer.select", json!({"layer": "retry"})).unwrap();
+        h.run_steps(4);
+        let steps = h.state().session.undo_depth();
+        write(&mut h, "Heights");
+        let row = h.query_all_by_label("second").map(|n| n.rect()).find(|r| r.max.x < 400.0).unwrap().center();
+        press(&mut h, row);
+        let second = layer(h.state(), "second");
+        assert_eq!(h.state().session.selected_layers(), [second], "the press picked the other layer");
+        assert_eq!((renderer(&h).heading(), h.state().session.undo_depth()), (Some("Heights"), steps + 1));
+        assert_eq!(h.state().session.map().layer(second).unwrap().renderer.heading(), None);
     }
 
     /// Choosing Unique Values shows its Expression box at once, under the field still to apply

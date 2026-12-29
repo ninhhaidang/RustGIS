@@ -154,7 +154,7 @@ fn renderer_buffers(renderer: &rustgis_map::Renderer) -> usize {
         add(custom_ramp_buffers(ramp));
     }
     match renderer {
-        Renderer::Unique { classes, class_labels, class_strokes, class_fills, other_label, expression, off, .. } => {
+        Renderer::Unique { classes, class_labels, class_strokes, class_fills, other_label, expression, off, heading, .. } => {
             for text in classes
                 .iter()
                 .map(|(value, _)| value)
@@ -164,6 +164,7 @@ fn renderer_buffers(renderer: &rustgis_map::Renderer) -> usize {
                 .chain(class_fills.keys())
                 .chain(other_label)
                 .chain(expression)
+                .chain(heading)
             {
                 add(block(text.capacity()));
             }
@@ -1398,6 +1399,7 @@ mod tests {
                             keep_order: false,
                             off: Default::default(),
                             other_off: false,
+                            heading: Some(text()),
                         }
                     };
                     project.styles.push(StyleItem {
@@ -1409,7 +1411,7 @@ mod tests {
                         stroke_repairs: Default::default(),
                         levels_unread: Default::default(),
                     });
-                    (if family == "graduated" { 36 } else { 42 }, 256 * size_of::<(f64, Rgba)>())
+                    (if family == "graduated" { 36 } else { 43 }, 256 * size_of::<(f64, Rgba)>())
                 }
             };
             let added = super::owned_buffer_bytes(&project) - before;
@@ -1418,6 +1420,17 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "undercounted (family, charged, payload): {missing:?}");
+    }
+
+    /// A heading over Unique Values' classes (#2549) is charged with the renderer's other texts.
+    #[test]
+    fn a_unique_values_heading_is_counted() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
+        let bytes = |s: &Session| super::renderer_buffers(&s.map().layer_by_name("Cities").unwrap().renderer);
+        let before = bytes(&s);
+        s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "heading": "x".repeat(200)})).unwrap();
+        assert!(bytes(&s) >= before + 200, "{} after {before}", bytes(&s));
     }
 
     #[test]

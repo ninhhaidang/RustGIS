@@ -29,6 +29,7 @@ fn three_layers() -> Map {
                     keep_order: false,
                     off: Default::default(),
                     other_off: false,
+                    heading: None,
                 };
             }
         }

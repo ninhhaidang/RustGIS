@@ -81,6 +81,7 @@ fn unique_values_on_points_read_back_as_written() {
         keep_order: false,
         off: ["c".to_string(), "d".to_string()].into(),
         other_off: false,
+        heading: None,
     };
     l.transparency = 25.0;
     l.blend = crate::effects::Blend::Multiply;
@@ -273,6 +274,7 @@ fn every_setting_left_out_or_approximated_is_said() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let written = write_style(&l).unwrap();
     let said = codes(&written);
@@ -383,6 +385,7 @@ fn a_style_past_its_room_is_stopped() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let whole = write_style(&l).unwrap().text.len();
     assert!(write_style_within(&l, whole - 1).unwrap().is_none());
@@ -461,6 +464,7 @@ fn points_stacked_marks_read_back_as_written() {
         keep_order: false,
         off: ["a".to_string()].into(),
         other_off: true,
+        heading: None,
     };
     let written = write_style(&l).unwrap();
     assert!(written.text.contains("<category value=\"a\" label=\"a\" symbol=\"0\" render=\"true\""), "{}", written.text);
@@ -487,6 +491,7 @@ fn the_class_order_reads_back_as_written() {
         keep_order,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let listed = |r: &Renderer| -> Vec<String> {
         let Renderer::Unique { classes, .. } = r else { panic!("{r:?}") };
@@ -510,6 +515,38 @@ fn the_class_order_reads_back_as_written() {
     // Set by hand but already sorted: nothing lost.
     l.renderer = unique(&["a", "b"], true);
     assert!(write_style(&l).unwrap().notes.is_empty());
+}
+
+/// A QGIS style has no heading over its classes: one set by hand (#2549) is said to be left out.
+#[test]
+fn a_heading_over_the_classes_is_said_to_be_left_out() {
+    let mut l = layer(GeometryType::Point);
+    let a = Symbol::default_for(GeometryType::Point, 0);
+    l.renderer = Renderer::Unique {
+        field: "k".into(),
+        classes: vec![("a".into(), a)],
+        other: a,
+        ramp: Default::default(),
+        class_labels: Default::default(),
+        other_label: None,
+        class_strokes: Default::default(),
+        other_strokes: vec![],
+        class_fills: Default::default(),
+        other_fills: vec![],
+        expression: None,
+        keep_order: false,
+        off: Default::default(),
+        other_off: false,
+        heading: None,
+    };
+    let plain = write_style(&l).unwrap();
+    assert!(plain.notes.is_empty(), "{:?}", codes(&plain));
+    let Renderer::Unique { heading, .. } = &mut l.renderer else { panic!() };
+    *heading = Some("Localities".into());
+    let written = write_style(&l).unwrap();
+    let said = "the heading over its classes in the Layers pane, which a QGIS style doesn't hold";
+    assert_eq!(codes(&written), [(Some(LossCode::DroppedQgisExport), said)]);
+    assert_eq!(written.text, plain.text);
 }
 
 /// Marks of no ink draw nothing, so a class switched off of such marks is written switched off;
@@ -547,6 +584,7 @@ fn marks_are_written_as_drawn() {
         keep_order: false,
         off: ["a".to_string()].into(),
         other_off: false,
+        heading: None,
     };
     let written = write_style(&l).unwrap();
     assert!(written.text.contains("render=\"false\""), "{}", written.text);
@@ -603,6 +641,7 @@ fn expressions_on_invisible_points_are_written_as_drawn() {
         keep_order: false,
         off: ["a".to_string()].into(),
         other_off: false,
+        heading: None,
     };
     l.symbol_by.size = Some("\"size\"".into());
 
@@ -747,6 +786,7 @@ fn fills_under_no_fill_and_small_dots_are_written_as_drawn() {
         keep_order: false,
         off: Default::default(),
         other_off: true,
+        heading: None,
     };
     let written = write_style(&l).unwrap();
     assert!(written.text.contains("PointPatternFill"), "class b's own dots: {}", written.text);
@@ -860,6 +900,7 @@ fn the_rest_switched_off_is_written_when_it_draws() {
         keep_order: false,
         off: Default::default(),
         other_off: true,
+        heading: None,
     };
     l.renderer = unique(other);
     let (back, _) = round_trip(&l);
@@ -903,6 +944,7 @@ fn a_point_class_off_with_unseen_marks_keeps_its_size_expression() {
         keep_order: false,
         off: ["a".to_string()].into(),
         other_off: false,
+        heading: None,
     };
     l.symbol_by.size = Some("\"v\"".into());
     let written = write_style(&l).unwrap();
@@ -947,6 +989,7 @@ fn a_line_class_off_draws_by_its_strokes() {
         keep_order: false,
         off: ["a".to_string()].into(),
         other_off: false,
+        heading: None,
     };
     let render = |l: &crate::Layer| {
         let text = write_style(l).unwrap().text;
@@ -1094,6 +1137,7 @@ fn a_faded_cluster_symbol_in_its_points_colour_keeps_its_opacity() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let (fill, notes) = read(&l, "0.5");
     assert!(fill.is_none() && opacity(&notes), "{fill:?} {notes:?}");
@@ -1457,6 +1501,7 @@ fn a_class_field_with_a_double_quote_reads_back() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let written = write_style(&l).unwrap();
     assert!(written.notes.is_empty(), "{:?}", codes(&written));
@@ -2045,6 +2090,7 @@ fn data_defined_settings_read_back_as_written() {
         keep_order: false,
         off: ["a".to_string()].into_iter().collect(),
         other_off: false,
+        heading: None,
     };
     l.symbol_by.fill = by.fill.clone();
     // The rest switched off and drawing nothing of its own too: written, switched on.
@@ -2114,6 +2160,7 @@ fn data_defined_settings_read_back_as_written() {
         keep_order: false,
         off: Default::default(),
         other_off: true,
+        heading: None,
     };
     l.symbol_by.fill = by.fill.clone();
     let said = codes(&write_style(&l).unwrap()).into_iter().map(|(c, t)| (c, t.to_string())).collect::<Vec<_>>();
@@ -2185,6 +2232,7 @@ fn sizes_by_a_fields_range_read_back_as_written() {
         keep_order: false,
         off: off.iter().map(|o| (*o).to_string()).collect(),
         other_off: false,
+        heading: None,
     };
     let proportional = Renderer::Proportional { field: "v".into(), base: a, min_size: 4.0, max_size: 28.0, min: 0.0, max: 1234.5 };
     for (g, renderer, scaling) in [
@@ -2358,6 +2406,7 @@ fn sizes_of_stacked_marks_read_back_as_written() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let proportional = Renderer::Proportional { field: "v".into(), base: s(12.0), min_size: 4.0, max_size: 28.0, min: 0.0, max: 1234.5 };
     for (renderer, size, range) in [

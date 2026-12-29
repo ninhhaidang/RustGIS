@@ -42,6 +42,7 @@ fn add_roads(map: &mut Map) {
             keep_order: false,
             off: Default::default(),
             other_off: false,
+            heading: None,
         };
     }
 }

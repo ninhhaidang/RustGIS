@@ -521,6 +521,7 @@ pub(crate) fn style_points(s: &mut Session, id: u32) {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
 }
 
