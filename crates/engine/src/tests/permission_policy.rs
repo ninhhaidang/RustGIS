@@ -2304,6 +2304,36 @@ fn permission_policy_a_report_s_page_with_web_tiles_reaches_the_network() {
     assert_eq!(refused(&s), (false, [false; 3]));
     s.run("layout.update", &json!({"element":frame,"theme":"Web"})).unwrap();
     assert_eq!(refused(&s), (true, [false, true, true]), "the theme's tiles");
+    // A PNG holds the first page only: a layout anywhere after it doesn't count there (#6227).
+    for name in ["Covered", "Ended", "Renamed"] {
+        s.run("report.new", &json!({"layer":"Cities","name":name})).unwrap();
+    }
+    s.run("report.supplementalPage", &json!({"report":"Covered","title":"Cover","end":false})).unwrap();
+    s.run("report.existingTemplate", &json!({"report":"Covered","layout":"Page","end":false})).unwrap();
+    s.run("report.existingTemplate", &json!({"report":"Ended","layout":"Page","end":true})).unwrap();
+    // One gone makes no page: the next is the first.
+    s.run("layout.new", &json!({"name":"Gone","template":"blank"})).unwrap();
+    for layout in ["Gone", "Page"] {
+        s.run("report.existingTemplate", &json!({"report":"Renamed","layout":layout,"end":false})).unwrap();
+    }
+    s.run("layout.remove", &json!({"layout":"Gone"})).unwrap();
+    for (name, first, any) in [
+        ("Plain", false, false),
+        ("Paged", true, true),
+        ("Main", false, true),
+        ("Covered", false, true),
+        ("Ended", false, true),
+        ("Renamed", true, true),
+    ] {
+        let i = s.project.reports.iter().position(|r| r.name == name).unwrap();
+        let (_, pages) = crate::cmd::report::pages(&s, i).unwrap();
+        let drawn = |page: &rustgis_render::report::Page| matches!(page, rustgis_render::report::Page::Layout(_));
+        assert_eq!((pages.first().is_some_and(drawn), pages.iter().any(drawn)), (first, any), "{name}'s pages");
+        for (file, reaches) in [("rustgis-never.png", first), ("rustgis-never.PNG", first), ("rustgis-never.pdf", any)] {
+            let call = Call::command("report.export", json!({"report":name,"path":std::env::temp_dir().join(file)}));
+            assert_eq!(matches!(s.review(&scope, &call), Outcome::Refused(_)), reaches, "{name} as {file}");
+        }
+    }
 }
 
 /// In-memory range reads need Network, while local paths and external drivers retain Files.
