@@ -1407,7 +1407,7 @@ mod tests {
                         labels,
                         transparency: 0.0,
                         stroke_repairs: Default::default(),
-                        levels_unread: 0,
+                        levels_unread: Default::default(),
                     });
                     (if family == "graduated" { 36 } else { 42 }, 256 * size_of::<(f64, Rgba)>())
                 }

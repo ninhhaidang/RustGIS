@@ -7254,7 +7254,7 @@ fn opening_projects_reports_moved_label_and_callout_adjustments() {
         labels: project.maps[0].layers[0].labels.clone(),
         transparency: 0.0,
         stroke_repairs: Default::default(),
-        levels_unread: 0,
+        levels_unread: Default::default(),
     });
     project.offline_areas.push(rustgis_engine::project::OfflineArea {
         id: String::new(),

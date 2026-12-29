@@ -123,8 +123,10 @@ pub struct EarthEngineSource {
 }
 
 /// A tile layer.
+// (`remote = "Self"` makes the derived reader and writer plain functions: the `Deserialize` below
+// wraps the one to count the settings that didn't read.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", remote = "Self")]
 pub struct TileLayer {
     pub name: String,
     pub kind: TileKind,
@@ -255,6 +257,10 @@ pub struct TileLayer {
     /// map layer is active (the engine's `Session::selected_tile`).
     #[serde(skip)]
     pub selected: bool,
+    /// How many of its settings didn't read, until [`TileLayer::repair_counted`] counts them; 0 for
+    /// a layer not read from a file.
+    #[serde(skip)]
+    pub unread: u32,
     /// A layer drawn on request ([`TileLayer::on_request`]: a WMS, a map service's export) asked
     /// for one picture of the view instead of tiles (#1162), so its symbols and labels aren't cut
     /// at tile edges. Where that can't be (the globe, a tilted map, a projection its service
@@ -301,20 +307,29 @@ pub fn checked_legends(legends: impl IntoIterator<Item = rustgis_data::ogc::Lege
 }
 
 /// A project's legends, checked; one that isn't a legend is left out, and a value that isn't a
-/// list is none, so a damaged entry doesn't make the project unreadable.
+/// list is none, so a damaged entry doesn't make the project unreadable. Each is counted.
 fn lenient_legends<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<rustgis_data::ogc::Legend>, D::Error> {
-    let value = serde_json::Value::deserialize(d)?;
-    let list = match value {
+    let list = match serde_json::Value::deserialize(d)? {
         serde_json::Value::Array(list) => list,
-        _ => Vec::new(),
+        v => {
+            crate::fills::kept_or_unread(!v.is_null(), None::<()>);
+            Vec::new()
+        }
     };
-    // Each read field by field: a scale of no number is open-ended, not the legend's loss.
+    // Each read field by field: a scale of no positive number is counted and open-ended (as
+    // `checked_legends` makes it), not the legend's loss.
     let legend = |v: serde_json::Value| {
         let url = v.get("url")?.as_str()?.to_string();
-        let scale = |k: &str| v.get(k).and_then(serde_json::Value::as_f64);
+        let scale = |k: &str| {
+            let given = v.get(k)?;
+            crate::fills::kept_or_unread(!given.is_null(), given.as_f64().filter(|s| s.is_finite() && *s > 0.0))
+        };
         Some(rustgis_data::ogc::Legend { url, min_scale: scale("minScale"), max_scale: scale("maxScale") })
     };
-    Ok(checked_legends(list.into_iter().filter_map(legend)))
+    let given = list.len();
+    let kept = checked_legends(list.into_iter().filter_map(legend));
+    crate::fills::unread_settings(given.saturating_sub(kept.len()));
+    Ok(kept)
 }
 
 /// The most dates a tile layer lists (as the time slider steps through at most).
@@ -341,7 +356,7 @@ pub fn valid_bounds([w, s, e, n]: &[f64; 4]) -> bool {
 /// Discards malformed optional project metadata after consuming its entire JSON value.
 fn lenient_bounds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f64; 4]>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(value).ok())
+    Ok(crate::fills::kept_or_unread(!value.is_null(), serde_json::from_value(value).ok().flatten()))
 }
 
 fn is_zero(x: &f64) -> bool {
@@ -386,14 +401,23 @@ pub fn checked_source_layers<'a>(names: impl IntoIterator<Item = &'a str>) -> Ve
 }
 
 /// A project's hidden source layers, checked; a name that isn't text is left out, and a value
-/// that isn't a list is none, so a damaged entry doesn't make the project unreadable.
+/// that isn't a list is none, so a damaged entry doesn't make the project unreadable. Each is
+/// counted, and so are the names past the most kept; a repeated one isn't.
 fn lenient_source_layers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     let list = match &value {
         serde_json::Value::Array(list) => list.as_slice(),
-        _ => &[],
+        v => {
+            crate::fills::kept_or_unread(!v.is_null(), None::<()>);
+            &[]
+        }
     };
-    Ok(checked_source_layers(list.iter().filter_map(serde_json::Value::as_str)))
+    let names: std::collections::HashSet<&str> = list.iter().filter_map(serde_json::Value::as_str).collect();
+    // The entries that differ: each that isn't text, and each name once.
+    let unlike = list.iter().filter(|v| !v.is_string()).count() + names.len();
+    let kept = checked_source_layers(list.iter().filter_map(serde_json::Value::as_str));
+    crate::fills::unread_settings(unlike.saturating_sub(kept.len()));
+    Ok(kept)
 }
 
 fn max_zoom() -> u8 {
@@ -452,6 +476,22 @@ fn sizable(base: &str) -> bool {
     })
 }
 
+impl Serialize for TileLayer {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        TileLayer::serialize(self, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for TileLayer {
+    /// Read as saved, keeping the count of its settings that didn't read.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (read, n) = crate::fills::counted(|| TileLayer::deserialize(d));
+        let mut tile = read?;
+        tile.unread = n.settings;
+        Ok(tile)
+    }
+}
+
 /// Content discarded or settings changed while checking a tile layer read from a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TileRepairs {
@@ -463,7 +503,7 @@ pub struct TileRepairs {
     pub styles: usize,
     /// Address, name, attribution or identifier fields shortened or replaced.
     pub text: usize,
-    /// Coverage or numeric settings removed or brought into range.
+    /// Settings that didn't read, and coverage or numeric ones removed or brought into range.
     pub settings: usize,
 }
 
@@ -529,6 +569,7 @@ impl TileLayer {
             anonymous: false,
             expanded: false,
             selected: false,
+            unread: 0,
             single_image: false,
             headers_said: Vec::new(),
             headers_shown: Vec::new(),
@@ -705,7 +746,7 @@ impl TileLayer {
 
     /// Applies the same checks, returning losses for a reader or command to report on success.
     pub fn repair_counted(&mut self) -> Result<TileRepairs, String> {
-        let mut repairs = TileRepairs::default();
+        let mut repairs = TileRepairs { settings: std::mem::take(&mut self.unread) as usize, ..TileRepairs::default() };
         // Spaces round the address or the name are trimmed without a word: only text cut short
         // is counted.
         let dated = self.time_urls.len() + usize::from(self.time_url.is_some());
@@ -788,7 +829,7 @@ impl TileLayer {
         self.subdomains.retain(|s| !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         self.subdomains.truncate(16);
         repairs.entries = entries - self.layers.len() - self.subdomains.len();
-        repairs.settings = usize::from(settings.0 != self.bounds)
+        repairs.settings += usize::from(settings.0 != self.bounds)
             + usize::from(settings.1 != self.min_zoom)
             + usize::from(settings.2 != self.max_zoom)
             + usize::from(settings.3 != self.tile_size)
@@ -949,6 +990,7 @@ impl TileLayer {
             anonymous: _,
             expanded: _,
             selected: _,
+            unread: _,
             single_image: _,
             headers_said: _,
             headers_shown: _,

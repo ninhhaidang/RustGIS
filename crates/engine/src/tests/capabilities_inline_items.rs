@@ -60,7 +60,7 @@ fn style_of(layer: &Layer) -> StyleItem {
         labels: layer.labels.clone(),
         transparency: layer.transparency,
         stroke_repairs: Default::default(),
-        levels_unread: 0,
+        levels_unread: Default::default(),
     }
 }
 

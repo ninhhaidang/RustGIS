@@ -428,7 +428,7 @@ fn a_saved_tone_opens_and_one_not_drawn_as_saved_is_said() {
     text["maps"][0]["tiles"][0]["tone"] = json!({"saturation": -250});
     let mut p = Project::from_json(&text.to_string()).unwrap();
     assert_eq!(p.maps[0].tiles[0].tone, tone(-100.0, 0.0, 0.0));
-    let held = "Layer tone: 1 tile coverage or numeric setting(s) removed or brought into range while opening the project (\"Imagery\")";
+    let held = "Layer tone: 1 tile coverage, legend, hidden layer or numeric setting(s) left out or brought into range while opening the project (\"Imagery\")";
     assert_eq!(said(&mut p), [(Some(LossCode::ChangedRepaired), held.to_string())]);
     // An opacity out of range is said with its code too.
     text["maps"][0]["tiles"][0]["tone"] = json!({"saturation": -100});

@@ -221,7 +221,7 @@ fn classes_switched_off_read_back_and_are_required() {
         labels,
         transparency: 0.0,
         stroke_repairs: Default::default(),
-        levels_unread: 0,
+        levels_unread: Default::default(),
     };
     fixture.styles.push(style);
     assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["point-clusters", "classes-switched-off"]));

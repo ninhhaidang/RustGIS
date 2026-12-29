@@ -112,7 +112,7 @@ pub fn commands() -> Vec<C> {
             let name = given.map(String::from).unwrap_or_else(|| l.name.clone());
             let (renderer, left_out) = super::layer::renderer_with_fills(l);
             let layer = l.name.clone();
-            let item = StyleItem { name, geometry: l.geometry_type(), renderer, labels: l.labels.clone(), transparency: l.transparency, stroke_repairs: Default::default(), levels_unread: 0 };
+            let item = StyleItem { name, geometry: l.geometry_type(), renderer, labels: l.labels.clone(), transparency: l.transparency, stroke_repairs: Default::default(), levels_unread: Default::default() };
             let (name, cut) = add_style(s, item);
             if cut {
                 s.notify(format!("New Style: the style takes the first {MAX_STYLE_NAME} characters of the layer's name"), false);
@@ -645,6 +645,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     // project's do (`connections::resolve_project`).
     let defer_databases = super::project::defer_point_clouds(s);
     let map = crate::project::parsed::<Map>(&text, "map file").inspect_err(|_| super::connections::restore_active(s))?;
+    let mut converted = crate::project::Tally::default();
     let (maps, named): (Vec<Map>, _) = match map {
         Ok(mut m) => {
             if crate::project::ensure_map_imports_complete(&m).is_err() {
@@ -673,6 +674,11 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
                     [("n", tile_names_cut.to_string().into()), ("map", m.name.clone().into())],
                 );
                 s.notify_loss(rustgis_data::loss::LossCode::ChangedTruncated, text);
+            }
+            // The settings that didn't read of the tile layers about to become raster layers, said with
+            // those of the ones that stay tile layers.
+            for t in m.tiles.iter().filter(|t| super::tiles::cog_tile_is_raster(t)) {
+                converted.add(usize::try_from(t.unread).unwrap_or(usize::MAX), &t.name);
             }
             // An older map file's plain COG tile layers open as raster layers read in place, as a
             // project's do (a project imported had them opened as it was read).
@@ -780,6 +786,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     // Repair what was read (rasters reopen, cameras clamp); the sources that read S3 wait for
     // the saved connection that is to read them.
     let when = if s.project.maps.len().saturating_sub(first_map) == 1 { "while importing the map" } else { "while importing the maps" };
+    s.project.converted_tile_settings = converted;
     for notice in s.project.normalize_after(when, defer_databases) {
         s.say_read(notice);
     }

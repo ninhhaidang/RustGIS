@@ -337,10 +337,8 @@ impl Serialize for Colormap {
 impl<'de> Deserialize<'de> for Colormap {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let name = String::deserialize(d)?;
-        Ok(Colormap::find(&name, true)
-            .or_else(|| Colormap::find(&name, false))
-            .or_else(|| Colormap::find("gray", true))
-            .unwrap_or(Colormap(0)))
+        let known = Colormap::find(&name, true).or_else(|| Colormap::find(&name, false));
+        Ok(crate::fills::kept_or_unread(true, known).or_else(|| Colormap::find("gray", true)).unwrap_or(Colormap(0)))
     }
 }
 

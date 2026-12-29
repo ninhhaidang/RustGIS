@@ -7297,7 +7297,9 @@ pub(crate) fn style_read_notices<'a>(
     use rustgis_data::loss::LossCode;
     let layers: Vec<_> = layers.into_iter().collect();
     let styles: Vec<_> = styles.into_iter().collect();
-    let mut notices: Vec<_> = levels_unread_notice(layers.iter().copied(), styles.iter().copied()).into_iter().collect();
+    let unread: Vec<_> =
+        layers.iter().map(|l| (&l.name, l.levels_unread.all)).chain(styles.iter().map(|s| (&s.name, s.levels_unread))).collect();
+    let mut notices = unread_notices(&unread);
     for (dropped, code, message) in [
         (true, LossCode::DroppedOverLimit, "{n} line stroke(s) past the limit of {limit} in {names} dropped while reading"),
         (false, LossCode::ChangedRepaired, "{n} line stroke setting(s) in {names} brought into range while reading"),
@@ -7328,22 +7330,33 @@ pub(crate) fn style_read_notices<'a>(
     notices
 }
 
-/// Fill or outline levels read otherwise, named only for the items the read retains.
-fn levels_unread_notice<'a>(
-    layers: impl IntoIterator<Item = &'a rustgis_map::Layer>,
-    styles: impl IntoIterator<Item = &'a project::StyleItem>,
-) -> Option<(rustgis_data::loss::LossCode, notice_text::NoticeText)> {
-    let read = layers.into_iter().map(|l| (&l.name, l.levels_unread.all)).chain(styles.into_iter().map(|s| (&s.name, s.levels_unread)));
-    let (mut n, mut names) = (0u64, Vec::new());
-    for (name, count) in read.filter(|(_, count)| *count > 0) {
-        n += u64::from(count);
-        names.push(format!("'{}'", project::short_name(name)).into());
-    }
-    (n > 0).then(|| {
-        let text = notice_text::NoticeText::format(
+/// Fill or outline levels read otherwise and settings that didn't read, each named only for the
+/// items the read retains.
+fn unread_notices(read: &[(&String, rustgis_map::fills::Unread)]) -> Vec<(rustgis_data::loss::LossCode, notice_text::NoticeText)> {
+    use notice_text::NoticeText;
+    use rustgis_data::loss::LossCode;
+    let said = |code: LossCode, message: &'static str, of: fn(&rustgis_map::fills::Unread) -> u32| {
+        let (mut n, mut names) = (0u64, Vec::new());
+        for (name, count) in read.iter().map(|(name, unread)| (name, of(unread))).filter(|(_, count)| *count > 0) {
+            n = n.saturating_add(u64::from(count));
+            names.push(format!("'{}'", project::short_name(name)).into());
+        }
+        let args = |names| [("n", n.to_string().into()), ("names", NoticeText::list_capped(names))];
+        (n > 0).then(|| (code, NoticeText::format(message, args(names))))
+    };
+    [
+        said(
+            LossCode::ApproximatedLevels,
             "{n} fill or outline level(s) in {names} that aren't whole numbers from 0 to 255 read as the nearest one, or as none (a fill at its place in its stack, an outline with its feature's top fill)",
-            [("n", n.to_string().into()), ("names", notice_text::NoticeText::list_capped(names))],
-        );
-        (rustgis_data::loss::LossCode::ApproximatedLevels, text)
-    })
+            |unread| unread.levels,
+        ),
+        said(
+            LossCode::DroppedValue,
+            "{n} setting(s) in {names} left out (damaged, a later version's, or past a limit): each is as if the file didn't give it, except that a colour ramp with an unknown name is drawn gray",
+            |unread| unread.settings,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }

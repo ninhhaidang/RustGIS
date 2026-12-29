@@ -49,33 +49,80 @@ pub struct FillLayer {
     pub level: Option<u8>,
 }
 
-thread_local! {
-    /// How many levels [`de_level`] read as other than saved: a field's reader can't say so
-    /// itself, so the layer or style holding it takes the count ([`counted`]).
-    static LEVELS_ADJUSTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// What a layer, style or tile layer was read with other than its file has, to be said where it was
+/// read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// Fill and outline levels read as the nearest one, or as none ([`de_level`]).
+    pub levels: u32,
+    /// Settings that didn't read (a damaged or hand-edited file, a later version's value), left as
+    /// if the file hadn't given them ([`unread_setting`]). A label's aren't among them: the engine
+    /// compares those with what the file has and says them itself.
+    pub settings: u32,
 }
 
-/// `read` and how many levels it read as other than saved, counted apart from those around it:
-/// a layer's or a style's own, which it keeps.
-pub fn counted<T>(read: impl FnOnce() -> T) -> (T, usize) {
-    let kept = LEVELS_ADJUSTED.take();
+impl Unread {
+    const NONE: Unread = Unread { levels: 0, settings: 0 };
+
+    /// Whether everything read as saved.
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+
+    fn and(self, other: Unread) -> Unread {
+        Unread { levels: self.levels.saturating_add(other.levels), settings: self.settings.saturating_add(other.settings) }
+    }
+}
+
+thread_local! {
+    /// What the fields' readers left out or changed: a field's reader can't say so itself, so the
+    /// layer or style holding it takes the count ([`counted`]).
+    static UNREAD: std::cell::Cell<Unread> = const { std::cell::Cell::new(Unread::NONE) };
+}
+
+fn add_unread(n: Unread) {
+    UNREAD.set(UNREAD.get().and(n));
+}
+
+/// Counts a setting that didn't read, for whoever reads what holds it ([`counted`]).
+pub(crate) fn unread_setting() {
+    unread_settings(1);
+}
+
+/// Counts `n` settings that didn't read ([`unread_setting`]).
+pub(crate) fn unread_settings(n: usize) {
+    add_unread(Unread { settings: u32::try_from(n).unwrap_or(u32::MAX), ..Unread::NONE });
+}
+
+/// `v`, counted ([`unread_setting`]) when a value was given and it is none.
+pub(crate) fn kept_or_unread<T>(given: bool, v: Option<T>) -> Option<T> {
+    if given && v.is_none() {
+        unread_setting();
+    }
+    v
+}
+
+/// `read` and what it left unread, counted apart from those around it: a layer's or a style's
+/// own, which it keeps.
+pub fn counted<T>(read: impl FnOnce() -> T) -> (T, Unread) {
+    let kept = UNREAD.take();
     let out = read();
-    (out, LEVELS_ADJUSTED.replace(kept))
+    (out, UNREAD.replace(kept))
 }
 
 /// [`counted`], the count kept for the reader around it too: a part's own, within its whole's.
-pub fn counted_within<T>(read: impl FnOnce() -> T) -> (T, usize) {
+pub fn counted_within<T>(read: impl FnOnce() -> T) -> (T, Unread) {
     let (out, n) = counted(read);
-    LEVELS_ADJUSTED.set(LEVELS_ADJUSTED.get() + n);
+    add_unread(n);
     (out, n)
 }
 
-/// `read`'s adjusted fill levels counted only when it reads: an attempt that fails (a file tried
-/// as one kind, then another) counts none.
+/// What `read` left unread counted only when it reads: an attempt that fails (a file tried as one
+/// kind, then another) counts none.
 pub(crate) fn counted_if_read<T, E>(read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     let (out, n) = counted(read);
     if out.is_ok() {
-        LEVELS_ADJUSTED.set(LEVELS_ADJUSTED.get() + n);
+        add_unread(n);
     }
     out
 }
@@ -86,7 +133,7 @@ pub fn de_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D:
     let v = serde_json::Value::deserialize(d)?;
     let level = v.as_f64().filter(|v| v.is_finite()).map(|v| v.round().clamp(0.0, 255.0) as u8);
     if !v.is_null() && level.is_none_or(|l| v.as_f64() != Some(f64::from(l))) {
-        LEVELS_ADJUSTED.set(LEVELS_ADJUSTED.get() + 1);
+        add_unread(Unread { levels: 1, ..Unread::NONE });
     }
     Ok(level)
 }
@@ -460,19 +507,30 @@ pub fn in_levels(fills: &[FillLayer]) -> Vec<(u8, FillLayer)> {
 
 /// A layer's fills read leniently: at most [`MAX_FILLS`], each [`FillLayer::clamped`]; one that
 /// isn't a fill is left out, and a value that isn't a list is none, so a damaged entry doesn't
-/// make the project unreadable.
+/// make the project unreadable. Each is counted ([`unread_setting`]).
 pub fn de_fills<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<FillLayer>, D::Error> {
     Ok(fills_of(serde_json::Value::deserialize(d)?))
 }
 
 fn fills_of(v: serde_json::Value) -> Vec<FillLayer> {
-    let serde_json::Value::Array(list) = v else { return Vec::new() };
+    let list = match v {
+        serde_json::Value::Array(list) => list,
+        v => {
+            kept_or_unread(!v.is_null(), None::<()>);
+            return Vec::new();
+        }
+    };
+    // The first that read are kept; every other counts, those past the most without reading them.
     // (A fill left out counts none of its levels.)
-    list.into_iter()
+    let given = list.len();
+    let kept: Vec<FillLayer> = list
+        .into_iter()
         .filter_map(|f| counted_if_read(|| serde_json::from_value::<FillLayer>(f)).ok())
-        .take(MAX_FILLS)
         .map(FillLayer::clamped)
-        .collect()
+        .take(MAX_FILLS)
+        .collect();
+    unread_settings(given.saturating_sub(kept.len()));
+    kept
 }
 
 /// A renderer's per-class fills read as [`de_fills`] reads a layer's; a class left with none is
@@ -482,10 +540,17 @@ where
     D: serde::Deserializer<'de>,
     K: serde::de::DeserializeOwned + Ord,
 {
-    let serde_json::Value::Object(m) = serde_json::Value::deserialize(d)? else { return Ok(BTreeMap::new()) };
+    let m = match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Object(m) => m,
+        v => {
+            kept_or_unread(!v.is_null(), None::<()>);
+            return Ok(BTreeMap::new());
+        }
+    };
     Ok(m.into_iter()
         .filter_map(|(k, v)| {
-            let key: K = serde_json::from_value(serde_json::Value::String(k.clone())).or_else(|_| serde_json::from_str(&k)).ok()?;
+            let key = serde_json::from_value(serde_json::Value::String(k.clone())).or_else(|_| serde_json::from_str(&k)).ok();
+            let key: K = kept_or_unread(true, key)?;
             let fills = fills_of(v);
             (!fills.is_empty()).then_some((key, fills))
         })
@@ -541,10 +606,20 @@ mod tests {
         });
         assert_eq!(levels.iter().map(|f| f.level).collect::<Vec<_>>(), [Some(255), Some(0), Some(3), None, None, Some(7)]);
         // Each changed is counted (not a null, nor one read as saved).
-        assert_eq!(adjusted, 4);
+        assert_eq!(adjusted, Unread { levels: 4, settings: 0 });
         // A fill left out (unreadable) counts none of its levels.
         let (kept, adjusted) = counted(|| fills_of(serde_json::json!([{"level": 300, "pattern": "x"}, {"level": 9}])));
-        assert_eq!((kept.len(), adjusted), (1, 0), "{kept:?}");
+        assert_eq!((kept.len(), adjusted), (1, Unread { levels: 0, settings: 1 }), "{kept:?}");
+        // One that doesn't read takes no place from those that do.
+        let mut list = vec![serde_json::json!({"pattern": 7}); 2];
+        list.extend(vec![serde_json::json!({}); MAX_FILLS + 1]);
+        let (kept, unread) = counted(|| fills_of(serde_json::Value::Array(list)));
+        assert_eq!((kept.len(), unread.settings), (MAX_FILLS, 3));
+        // So is a colour ramp this version doesn't know, read as grey.
+        for (name, settings) in [("afmhot", 0), ("a-later-one", 1)] {
+            let (read, unread) = counted(|| serde_json::from_value::<crate::color::Colormap>(serde_json::json!(name)));
+            assert_eq!((read.unwrap().name() == name, unread.settings), (settings == 0, settings));
+        }
         // What draws: a colour that shows, and a pattern of some size.
         let feature = Rgba::rgb(200, 100, 0);
         assert!(FillLayer::default().draws(feature));

@@ -1158,7 +1158,7 @@ fn names_text(list: &[&String]) -> crate::notice_text::NoticeText {
 
 /// One notice with a count and the first few names, for the raw layers whose saved reference
 /// scale is out of [`rustgis_map::REFERENCE_SCALES`], which reading the layer leaves out.
-fn refused_reference_scales<'a>(raw: impl Iterator<Item = &'a Layer>) -> Vec<(ReadPart, String)> {
+fn refused_reference_scales<'a>(raw: impl Iterator<Item = &'a Layer>) -> Vec<(ReadPart, ReadNotice)> {
     let (least, most) = rustgis_map::REFERENCE_SCALES;
     let refused: Vec<&String> = raw
         .filter(|l| l.reference_scale.as_ref().and_then(serde_json::Value::as_f64).is_some_and(|r| !(least..=most).contains(&r)))
@@ -1167,14 +1167,12 @@ fn refused_reference_scales<'a>(raw: impl Iterator<Item = &'a Layer>) -> Vec<(Re
     if refused.is_empty() {
         return Vec::new();
     }
-    vec![(
-        ReadPart::Maps,
-        format!(
-            "{} layer(s) with a reference scale out of range (1:{least} to 1:{most}) opened without one ({})",
-            refused.len(),
-            names(&refused)
-        ),
-    )]
+    let text = format!(
+        "{} layer(s) with a reference scale out of range (1:{least} to 1:{most}) opened without one ({})",
+        refused.len(),
+        names(&refused)
+    );
+    vec![(ReadPart::Maps, ReadNotice::loss(LossCode::DroppedValue, text.into()))]
 }
 
 /// The notices of the parts asked for.
@@ -1244,7 +1242,7 @@ pub(super) fn notices_for_file(file: File, project: &Project, maps_only: bool, s
             .zip(project.maps.iter())
             .flat_map(|(raw_map, map)| pair_all_layers(&raw_map.layers, &map.layers));
         let mut notices = count(pairs, &project.name, "the imported maps");
-        notices.extend(as_notices(refused_reference_scales(file.maps.iter().take(project.maps.len()).flat_map(|m| &m.layers))));
+        notices.extend(refused_reference_scales(file.maps.iter().take(project.maps.len()).flat_map(|m| &m.layers)));
         notices.extend(as_notices(hidden(project.maps.iter().flat_map(|m| &m.layers))));
         notices.extend(as_notices(unfollowed_guides(project.maps.iter())));
         return notices;
@@ -1257,9 +1255,7 @@ pub(super) fn notices_for_file(file: File, project: &Project, maps_only: bool, s
         .flat_map(|(raw_map, map)| pair_all_layers(&raw_map.layers, &map.layers))
         .chain(file.styles.iter().enumerate().map(|(i, r)| (r, project.styles.get(i).map(|s| &s.labels))));
     let mut notices = count(pairs, &project.name, "the project");
-    notices.extend(as_notices(refused_reference_scales(
-        file.maps.iter().chain(file.offline_areas.iter().map(|a| &a.data)).flat_map(|m| &m.layers),
-    )));
+    notices.extend(refused_reference_scales(file.maps.iter().chain(file.offline_areas.iter().map(|a| &a.data)).flat_map(|m| &m.layers)));
     // Offline snapshots say so when `offline.open` opens them as maps.
     notices.extend(as_notices(hidden(project.maps.iter().flat_map(|m| &m.layers))));
     notices.extend(as_notices(unfollowed_guides(project.maps.iter())));
@@ -1282,7 +1278,7 @@ pub(crate) fn map_notices(text: &str, map: &rustgis_map::Map, diagrams: bool, st
     }
     let mut notices = count(pair_all_layers(&raw.layers, &map.layers).into_iter(), &map.name, "the map file");
     if diagrams {
-        notices.extend(as_notices(refused_reference_scales(raw.layers.iter())));
+        notices.extend(refused_reference_scales(raw.layers.iter()));
     }
     notices.extend(as_notices(hidden(map.layers.iter())));
     notices.extend(as_notices(unfollowed_guides(std::iter::once(map))));
@@ -1376,7 +1372,7 @@ pub(crate) fn group_file_notices(
     }
     let mut notices = count(pair_all_layers(&raw.layers, layers).into_iter(), name, "the layer file");
     if diagrams {
-        notices.extend(as_notices(refused_reference_scales(raw.layers.iter())));
+        notices.extend(refused_reference_scales(raw.layers.iter()));
     }
     notices.extend(as_notices(hidden(layers.iter())));
     only(notices, diagrams)
@@ -1395,7 +1391,7 @@ pub(crate) fn layer_notices(text: &str, layer: &rustgis_map::Layer, diagrams: bo
     }
     let mut notices = count(std::iter::once((&raw, Some(&layer.labels))), &layer.name, "the layer file");
     if diagrams {
-        notices.extend(as_notices(refused_reference_scales(std::iter::once(&raw))));
+        notices.extend(refused_reference_scales(std::iter::once(&raw)));
     }
     notices.extend(as_notices(hidden(std::iter::once(layer))));
     only(notices, diagrams)

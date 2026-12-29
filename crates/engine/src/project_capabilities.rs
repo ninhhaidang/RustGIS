@@ -4927,6 +4927,7 @@ fn project_any_saved_crs(project: &Project, pred: impl Fn(rustgis_data::raster::
         read_notices: _,
         styles_unread: _,
         unread_rasters: _,
+        converted_tile_settings: _,
         halos_unread: _,
         turns_dropped: _,
         format: _,
@@ -7317,7 +7318,7 @@ mod tests {
             labels: l.labels.clone(),
             transparency: 0.0,
             stroke_repairs: Default::default(),
-            levels_unread: 0,
+            levels_unread: Default::default(),
         };
         serde_json::to_string(&[item]).unwrap()
     }

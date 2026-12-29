@@ -353,7 +353,7 @@ fn a_style_with_line_fields_applied_to_a_layer_without_them_drops_the_setting_an
         renderer: ann.renderer.clone(),
         labels: ann.labels.clone(),
         transparency: ann.transparency,
-        levels_unread: 0,
+        levels_unread: Default::default(),
         stroke_repairs: Default::default(),
     };
     s.project.styles.push(style);
@@ -458,7 +458,7 @@ fn a_style_put_on_a_layer_with_no_fields_and_no_reader_drops_its_line_setting_an
         renderer: ann.renderer.clone(),
         labels: ann.labels.clone(),
         transparency: ann.transparency,
-        levels_unread: 0,
+        levels_unread: Default::default(),
         stroke_repairs: Default::default(),
     };
     s.project.styles.push(style);

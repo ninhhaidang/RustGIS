@@ -575,7 +575,7 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
         s.notify(notice, false);
     }
     for notice in crate::project::tile_notices(repairs, &repaired_name) {
-        s.notify_text(notice, false);
+        s.say_read(notice);
     }
     Ok(out)
 }

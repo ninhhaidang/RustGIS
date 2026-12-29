@@ -533,12 +533,12 @@ pub struct Layer {
     pub stroke_reads: StrokeReads,
 }
 
-/// How many of a layer's fill and outline levels were read as other than saved
-/// ([`fills::de_level`]): all of them, and those in its renderer, which a style taken from it keeps.
+/// What of a layer was read other than saved ([`fills::Unread`]): all of it, and what is in its
+/// renderer, which a style taken from it keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LevelsUnread {
-    pub all: u32,
-    pub in_renderer: u32,
+    pub all: fills::Unread,
+    pub in_renderer: fills::Unread,
 }
 
 /// Saved stroke repairs, with the renderer's share kept for styles imported from this layer.
@@ -552,7 +552,7 @@ thread_local! {
     /// Stroke repairs of the renderer currently read for a layer.
     static RENDERER_STROKES: std::cell::Cell<symbology::StrokeRepairs> = const { std::cell::Cell::new(symbology::StrokeRepairs { dropped: 0, adjusted: 0 }) };
     /// [`LevelsUnread::in_renderer`] of the layer being read, from [`de_renderer_counted`].
-    static RENDERER_LEVELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RENDERER_LEVELS: std::cell::Cell<fills::Unread> = const { std::cell::Cell::new(fills::Unread { levels: 0, settings: 0 }) };
 }
 
 /// A layer's renderer, its levels read as other than saved counted apart too.
@@ -577,8 +577,7 @@ impl<'de> Deserialize<'de> for Layer {
         let renderer_strokes = RENDERER_STROKES.take();
         let in_renderer = RENDERER_LEVELS.take();
         let mut layer = read?;
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        layer.levels_unread = LevelsUnread { all: count(all), in_renderer: count(in_renderer) };
+        layer.levels_unread = LevelsUnread { all, in_renderer };
         layer.stroke_reads = StrokeReads { all: strokes, renderer: renderer_strokes };
         Ok(layer)
     }
@@ -6741,7 +6740,8 @@ fn de_no_fill<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NoFill>, 
     }
     Ok(match Option::<Read>::deserialize(d)? {
         Some(Read::Known(how)) => Some(how),
-        Some(Read::Other(_)) | None => None,
+        Some(Read::Other(_)) => fills::kept_or_unread(true, None),
+        None => None,
     })
 }
 
@@ -6749,7 +6749,8 @@ fn de_no_fill<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NoFill>, 
 /// than failing the whole project; Restore Fill then says what it couldn't put back. Fills left
 /// out so count none of their levels.
 fn de_hidden_fills<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HiddenFills>, D::Error> {
-    Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| fills::counted_if_read(|| serde_json::from_value(v)).ok()))
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| fills::kept_or_unread(true, fills::counted_if_read(|| serde_json::from_value(v)).ok())))
 }
 
 /// [`HiddenFills::class_fills`] read as a layer's own fill stacks are: each stack at most
@@ -6763,6 +6764,7 @@ fn de_class_fills<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(symbolo
 /// Reads a layer's reference scale as `layer.referenceScale` would leave it: one out of
 /// [`REFERENCE_SCALES`] (or not a number) is none. A project file is hostile input.
 fn de_reference_scale<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    // (The engine says it, with the layers it is of: `refused_reference_scales`.)
     let v: Option<f64> = Option::deserialize(d)?;
     Ok(v.filter(|r| (REFERENCE_SCALES.0..=REFERENCE_SCALES.1).contains(r)))
 }

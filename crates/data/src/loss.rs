@@ -128,7 +128,7 @@ loss_codes! {
     DroppedValue => (
         "dropped.value",
         Dropped,
-        "A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number.",
+        "A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number. A setting of a layer or style that can't be read is left out, as if the file didn't give it, except a colour ramp with an unknown name, which is drawn gray.",
         "Correct the value in the source, or, on export, use a destination field that can hold it.",
     ),
     DroppedScale => (
