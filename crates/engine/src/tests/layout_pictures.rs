@@ -875,3 +875,51 @@ fn a_projects_oversized_picture_and_corner_radius_are_said() {
         );
     }
 }
+
+/// Titles past what the commands take are cut as a project is read, and a grid's system past it is
+/// left out, each said with its code; at the limit neither is touched or said (#2008).
+#[test]
+fn a_projects_overlong_titles_and_grid_system_are_said() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_map::layout::{MAX_GRID_CRS, MAX_TITLE_CHARS};
+    let long = include_str!("../../../../schema/fixtures/layout_title_length.rgis");
+    let (title, system) = ("T".repeat(MAX_TITLE_CHARS), "E".repeat(MAX_GRID_CRS));
+    // At the limits, in characters.
+    let at_most = "é".repeat(MAX_TITLE_CHARS);
+    let fits = long.replace(&format!("{title}T"), &at_most).replace(&format!("{system}E"), &system);
+    assert_eq!((fits.matches(&at_most).count(), fits.len() < long.len() + 3 * MAX_TITLE_CHARS), (3, true));
+    for (text, over) in [(fits.as_str(), false), (long, true)] {
+        let read = Session::new(crate::Project::from_json(text).unwrap());
+        let said = |code: LossCode, what: &str, n: &str| {
+            read.notices.iter().any(|notice| notice.loss() == Some(code) && notice.text.contains(what) && notice.text.contains(n))
+        };
+        assert_eq!(said(LossCode::ChangedRepaired, "grid's coordinate system too long", "1 layout element(s)"), over, "{:?}", read.notices);
+        assert_eq!(said(LossCode::ChangedCut, "a name, title, text", "3 layout element(s)"), over, "{:?}", read.notices);
+        let kept = serde_json::to_string(&read.project).unwrap();
+        assert_eq!(kept.matches(if over { &title } else { &at_most }).count(), 3);
+        assert!(!kept.contains(&format!("{title}T")));
+        assert_eq!(kept.contains(&system), !over);
+    }
+}
+
+/// A colorbar given no title takes its layer's name, as far as a title goes, and says when that is
+/// not all of it, so it is the same title once saved and opened again (#2008).
+#[test]
+fn a_colorbar_named_for_its_layer_keeps_to_a_titles_length() {
+    use rustgis_data::loss::LossCode;
+    let mut s = super::world();
+    s.run("layer.symbology", &json!({"layer": "Countries", "type": "graduated", "field": "pop_est"})).unwrap();
+    s.run("layout.new", &json!({})).unwrap();
+    for (length, cut) in [(200, false), (204, true)] {
+        let name = "n".repeat(length);
+        // (As an import's second layer of a name is called.)
+        let id = s.map().layers.iter().find(|l| l.name == "Countries" || l.name.starts_with("nn")).unwrap().id;
+        s.map_mut().layers.iter_mut().find(|l| l.id == id).unwrap().name = name.clone();
+        let mark = s.notice_mark();
+        let bar = s.run("layout.addElement", &json!({"kind": "colorbar", "layer": name})).unwrap()["element"].as_u64().unwrap();
+        let page = s.project.layouts.last().unwrap();
+        let Some(rustgis_map::layout::ElementKind::Colorbar { title, .. }) = page.element(bar as u32).map(|e| &e.kind) else { panic!() };
+        assert_eq!(*title, "n".repeat(200));
+        assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::ChangedCut)).count(), usize::from(cut));
+    }
+}

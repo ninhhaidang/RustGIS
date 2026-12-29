@@ -389,7 +389,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     let new_name = crate::cmd::name_given(p, "an element's name", 200)?;
     let new_text =
         ps(p, "text").map(|t| crate::cmd::within("text", "a text element's text", t, rustgis_map::layout::MAX_TEXT_CHARS)).transpose()?;
-    let new_title = ps(p, "title").map(|t| crate::cmd::within("title", "a legend's, colorbar's or chart's title", t, 200)).transpose()?;
+    let new_title = ps(p, "title")
+        .map(|t| crate::cmd::within("title", "a legend's, colorbar's or chart's title", t, rustgis_map::layout::MAX_TITLE_CHARS))
+        .transpose()?;
     let li = index(s, p)?;
     if let (Some(n), Some(l)) = (&new_name, s.project.layouts.get(li)) {
         name_free(l, id, n)?;

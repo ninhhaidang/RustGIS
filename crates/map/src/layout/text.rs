@@ -765,3 +765,15 @@ pub(super) fn is_grid_label_pt(size: &f64) -> bool {
 
 /// The most characters a layout text holds: a longer one is cut when a layout is read.
 pub const MAX_TEXT_CHARS: usize = 5000;
+
+/// The most characters the title of a legend, a colour bar or a chart holds: a command refuses a
+/// longer one, and one in a file is cut when a layout is read.
+pub const MAX_TITLE_CHARS: usize = 200;
+
+/// `text` cut to its first `most` characters; whether it was longer.
+pub(super) fn cut_to(text: &mut String, most: usize) -> bool {
+    let end = text.char_indices().nth(most).map_or(text.len(), |(i, _)| i);
+    let cut = end < text.len();
+    text.truncate(end);
+    cut
+}

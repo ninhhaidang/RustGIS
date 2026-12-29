@@ -578,6 +578,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     let kind = ps(p, "kind").ok_or("kind is required")?;
     // What a new chart says of its form and of the keys its form doesn't read (#2860).
     let mut chart_said: Vec<String> = Vec::new();
+    // Whether a new colorbar's layer has a longer name than its title takes.
+    let mut title_cut = false;
     // A profile reads its own keys (#2863 part 2), several of them other kinds' too.
     if kind == "profile" {
         // A scale bar's division (#3741), even null, is no profile's: refused, not ignored.
@@ -806,7 +808,12 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         }
         "legend" => {
             let frame = frame_of(l, p)?;
-            let title = crate::cmd::within("title", "a legend's title", given_name(p, "title", "text")?.unwrap_or("Legend"), 200)?;
+            let title = crate::cmd::within(
+                "title",
+                "a legend's title",
+                given_name(p, "title", "text")?.unwrap_or("Legend"),
+                rustgis_map::layout::MAX_TITLE_CHARS,
+            )?;
             let all_classes = b(p, "allClasses").unwrap_or(false);
             let hide_other = b(p, "hideOther").unwrap_or(false);
             let show_no_data = b(p, "showNoData").unwrap_or(false);
@@ -896,8 +903,14 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let named = given_layer_in(frame_map(s, l, frame)?, p, COLORBAR_LAYER_NAMES)?;
             let layer = colorbar_layer(s, l, frame, named)?;
             let title = match given_name(p, "title", "text")? {
-                Some(t) => crate::cmd::within("title", "a colorbar's title", t, 200)?,
-                None => layer.clone().unwrap_or_default(),
+                Some(t) => crate::cmd::within("title", "a colorbar's title", t, rustgis_map::layout::MAX_TITLE_CHARS)?,
+                None => {
+                    // The layer's name, as far as a title goes (one from an import may be longer).
+                    let name = layer.clone().unwrap_or_default();
+                    let title: String = name.chars().take(rustgis_map::layout::MAX_TITLE_CHARS).collect();
+                    title_cut = title.len() < name.len();
+                    title
+                }
             };
             let orientation = orientation(p)?.unwrap_or_default();
             let rect = match orientation {
@@ -1262,6 +1275,13 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     }
     if kind == "legend" {
         say_raster_keys(s, i, id);
+    }
+    if title_cut {
+        let text = crate::notice_text::NoticeText::format(
+            "the colorbar's title is the first {n} characters of its layer's name",
+            [("n", rustgis_map::layout::MAX_TITLE_CHARS.to_string().into())],
+        );
+        s.notify_loss(rustgis_data::loss::LossCode::ChangedCut, text);
     }
     if kind == "chart" {
         for said in chart_said {

@@ -261,7 +261,7 @@ pub(in crate::cmd::layout) fn chart_look_options(p: &Value, base: ChartOptions) 
             "title",
             "a chart's title",
             v.as_str().ok_or("a chart's title is a text, \"\" for none, or null for the title it is given")?,
-            200,
+            rustgis_map::layout::MAX_TITLE_CHARS,
         )?),
     };
     let bar_color = match p.get("barColor") {
