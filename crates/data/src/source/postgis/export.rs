@@ -7,7 +7,7 @@
 //! layer's field names are changed to names PostgreSQL takes as they are ([`export_columns`]),
 //! and the changes are given back to be said.
 
-use super::{Conn, Param, count_offset, ident, refs, text_in_zone};
+use super::{Conn, Param, count_offset, ident, refs, text_in_zone, unzoned};
 use crate::source::edits::Saved;
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, Result, wkb};
 use std::collections::HashSet;
@@ -272,7 +272,8 @@ fn replace_refusal(schema: &str, table: &str, kind: &str, spatial: bool) -> Opti
     (!spatial).then(|| format!("{schema}.{table} holds no geometry column, {rest}"))
 }
 
-/// Validates target names, column count and kept coordinates before any database call.
+/// Validates target names, column count, kept coordinates and kept date-times before any database
+/// call.
 fn validate_export(ds: &Dataset, target: &ExportTarget<'_>, mask: Option<&RowMask>) -> Result<()> {
     check_name("schema", target.schema)?;
     check_name("table", target.table)?;
@@ -289,6 +290,10 @@ fn validate_export(ds: &Dataset, target: &ExportTarget<'_>, mask: Option<&RowMas
             ds.fields.len()
         )));
     }
+    // Only a date-time field has a zone, and its column holds moments.
+    let zoned: Vec<_> = (ds.fields.iter().enumerate())
+        .filter_map(|(i, f)| f.zone.filter(|_| f.ty == FieldType::DateTime).map(|zone| (i, f, zone)))
+        .collect();
     // Checked before anything is sent: a coordinate that isn't a number has no place.
     for (n, row) in ds.features.rows().enumerate() {
         if n % 4096 == 0 {
@@ -303,6 +308,20 @@ fn validate_export(ds: &Dataset, target: &ExportTarget<'_>, mask: Option<&RowMas
                 ds.name,
                 n + 1
             )));
+        }
+        // In its field's zone a clock time can be a moment past the years RustGIS reads, which the
+        // table would take and RustGIS read back as empty. A save refuses it too.
+        for &(i, field, zone) in &zoned {
+            if unzoned(row.value(i)).is_some_and(|t| crate::date::DateTime::local(zone.instant(t.micros())).is_none()) {
+                return Err(DataError::Format(format!(
+                    "{}: a date-time in '{}' of feature {}, taken as {} time, is outside the years 1 to 9999 in UTC, which RustGIS can't \
+                     read back. Nothing was exported. Give it a time further inside those years, or a zone of its own (Z)",
+                    ds.name,
+                    crate::io::dbf_notice_name(&field.name),
+                    n + 1,
+                    zone.name()
+                )));
+            }
         }
     }
     Ok(())
@@ -706,6 +725,45 @@ mod tests {
         bad.push(Some(Geometry::Point(Coord::new(1.0, f64::NAN))), Vec::new());
         let e = validate_export(&bad, &target("public", "t"), None).unwrap_err().to_string();
         assert!(e.contains("coordinate that isn't a number"), "{e}");
+    }
+
+    /// A clock time in years 1 to 9999 can be a moment outside them in its field's zone (#5866).
+    #[test]
+    fn a_date_time_outside_the_years_read_in_utc_is_refused_before_the_export() {
+        let target = ExportTarget { schema: "public", table: "t", replace: false, srid: 4326 };
+        let check = |zone: Option<&str>, values: &[&str]| {
+            let zone = zone.and_then(crate::Zone::find);
+            let field = Field { zone, ..Field::new("seen", FieldType::DateTime) };
+            let mut ds = Dataset::new("L", GeometryType::Point, vec![field]);
+            for v in values {
+                ds.push(None, vec![crate::Value::parse(v, FieldType::DateTime)]);
+            }
+            validate_export(&ds, &target, None)
+        };
+
+        let e = check(Some("America/Chicago"), &["2026-03-05T14:30:00", "9999-12-31T23:59:59"]).unwrap_err().to_string();
+        for part in ["'seen'", "feature 2", "America/Chicago", "Nothing was exported"] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        assert!(check(Some("Asia/Tokyo"), &["0001-01-01T00:00:00"]).is_err());
+
+        for (zone, value) in [
+            (Some("Asia/Tokyo"), "9999-12-31T23:59:59"),
+            (Some("America/Chicago"), "0001-01-01T00:00:00"),
+            (Some("America/Chicago"), "9999-12-31T23:59:59Z"),
+            (None, "9999-12-31T23:59:59"),
+        ] {
+            assert!(check(zone, &[value]).is_ok(), "{zone:?} {value}");
+        }
+
+        // A row the definition query leaves out isn't written, so it doesn't stop the export.
+        let zone = crate::Zone::find("America/Chicago");
+        let fields = vec![Field { zone, ..Field::new("seen", FieldType::DateTime) }, Field::new("keep", FieldType::Integer)];
+        let mut ds = Dataset::new("L", GeometryType::Point, fields);
+        ds.push(None, vec![crate::Value::parse("9999-12-31T23:59:59", FieldType::DateTime), crate::Value::Int(0)]);
+        let query = crate::rows::Query::compile(Some("keep = 1"), &ds).unwrap();
+        let (mask, _) = RowMask::from_query(&ds, &query).unwrap();
+        assert!(validate_export(&ds, &target, Some(&mask)).is_ok());
     }
 
     #[test]

@@ -764,7 +764,9 @@ rustgis-cli run --data permits.geojson \
   such as `Order`, one past 63 bytes, or one that is `id`, `geom` or a system column of the table
   (`xmin`, `xmax`, `cmin`, `cmax`, `ctid`, `tableoid`), is changed (`order_`,
   `pop_max`, `id_`), and one notice lists each change. A date-time with an offset keeps its
-  moment (a `timestamptz` holds it in UTC) and loses the offset, which the notice counts.
+  moment (a `timestamptz` holds it in UTC) and loses the offset, which the notice counts. A
+  date-time without a zone that, taken in its field's [time zone](analysis.md#time-zones), falls
+  outside the years 1 to 9999 in UTC is refused, and nothing is exported.
 - `pg.addLayer` loads the new table. Undo doesn't reach the database: the table stays until you
   drop it.
 

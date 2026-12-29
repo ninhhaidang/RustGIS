@@ -150,8 +150,8 @@ exports to files. The zone is read only where a date-time has to be one moment:
 - comparing it with a date-time that has a zone, in a query, an expression or a join;
 - on the time slider, so layers from different zones line up;
 - in statistics, grouping and dissolving, when the field has values both with and without a zone;
-- saving to a PostGIS `timestamptz` column. The layer then shows the moment saved, in UTC, so another
-  zone set later doesn't move it.
+- saving or exporting to a PostGIS `timestamptz` column. After saving, the layer shows the moment
+  saved, in UTC, so another zone set later doesn't move it.
 
 With none set, such values are taken as UTC. The zone is stored by name in the project, and its rules
 come with RustGIS, so a project gives the same answer on every computer. Where the clocks change,
