@@ -478,6 +478,7 @@ pub fn commands() -> Vec<C> {
         // its own in the status bar.
         C::new("cache.cancel", "Cancel Caching", "Data › Feature Cache", |s, _| {
             s.auto_cache = false;
+            s.auto_cache_offs += 1;
             Ok(Value::Null)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view(),
@@ -485,6 +486,8 @@ pub fn commands() -> Vec<C> {
             let on = b(p, "on").unwrap_or(!s.auto_cache);
             if on {
                 land_fill(s)?;
+            } else {
+                s.auto_cache_offs += 1;
             }
             s.auto_cache = on;
             Ok(json!({"autoCache": s.auto_cache}))

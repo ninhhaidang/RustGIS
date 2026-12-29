@@ -5784,10 +5784,6 @@ impl RustGisApp {
             // Turning Auto Cache off fills nothing, so it doesn't wait behind the reads there are.
             let turns_off =
                 id == "cache.auto" && !params.get("on").and_then(rustgis_engine::cmd::bool_value).unwrap_or(!self.session.auto_cache);
-            // Nor does one turned on earlier turn it back on as it lands.
-            if turns_off {
-                self.reads.cancel_auto_cache();
-            }
             if !turns_off
                 && let Some(command) =
                     ["cache.fill", "cache.auto", "plugin.prepare", "zarr.reduce"].into_iter().find(|command| *command == id)

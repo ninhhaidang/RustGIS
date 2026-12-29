@@ -1495,6 +1495,9 @@ pub struct Session {
     pub(crate) saved_over: Vec<rustgis_map::source::Versions>,
     /// The feature cache fills itself after projection changes (Data › Feature Cache).
     pub auto_cache: bool,
+    /// How many times that was turned off, by anyone: a turn-on asked for before the last of them
+    /// doesn't turn it back on when its fill lands.
+    pub auto_cache_offs: u64,
     /// The scale a lone point is zoomed to (the app's Point Scale setting); None: the point's
     /// neighbourhood. Not in the project. A script or model's copy (`workflows::ahead_on_copy`)
     /// takes it; other copies (a layout preview, a QGIS import) run no zoom to a point.
@@ -2515,6 +2518,7 @@ impl Session {
             topology_errors: Vec::new(),
             measurements: Vec::new(),
             auto_cache: false,
+            auto_cache_offs: 0,
             point_scale: None,
             packages_folder: None,
             #[cfg(not(target_arch = "wasm32"))]
