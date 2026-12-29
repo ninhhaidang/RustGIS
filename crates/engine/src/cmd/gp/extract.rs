@@ -35,6 +35,10 @@ fn prepare(s: &Session, p: &Value) -> Result<(String, Job), String> {
             return Err("give a .pmtiles file name without a folder for the download".into());
         }
     } else {
+        // The archive reader accepts file URLs, but the writer uses the path as given.
+        if path.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
+            return Err("give a plain filesystem path for the .pmtiles output, not a file: URL".into());
+        }
         pmtiles::check_local(path)?;
         #[cfg(not(target_arch = "wasm32"))]
         super::refuse_own_source(s, std::path::Path::new(path))?;

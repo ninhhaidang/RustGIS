@@ -147,6 +147,18 @@ fn pmtiles_extract_download_matches_the_file() {
 }
 
 #[test]
+fn pmtiles_extract_refuses_file_urls_before_requesting_the_archive() {
+    let (url, requests) = super::serve_ranged_files(vec![("/world.pmtiles".into(), super::extract_fixture())]);
+    let mut s = super::extract_session(Session::new(Project::default()), &url);
+    for path in ["file:///maps/a.pmtiles", "FiLe:/maps/a.pmtiles"] {
+        let args = json!({"index":0,"bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":path});
+        let error = s.run("map.extractTiles", &args).unwrap_err();
+        assert!(requests.lock().unwrap().is_empty(), "{path} reached the server");
+        assert!(error.contains("plain filesystem path") && error.contains("file:"), "{error}");
+    }
+}
+
+#[test]
 fn pmtiles_extract_refuses_invalid_or_incomplete_requests_without_replacing_a_file() {
     let files = Files::new();
     let path = files.path().join("mine.pmtiles");
@@ -165,6 +177,7 @@ fn pmtiles_extract_refuses_invalid_or_incomplete_requests_without_replacing_a_fi
         ("maxZoom", json!(25.0)),
         ("maxZoom", json!(24)),
         ("path", json!("not.png")),
+        ("path", json!(url::Url::from_file_path(&path).unwrap().as_str())),
     ] {
         let mut args = p.clone();
         args[key] = bad;

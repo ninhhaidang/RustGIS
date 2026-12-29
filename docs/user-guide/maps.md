@@ -796,7 +796,8 @@ open it on desktop or serve it at a web address supporting byte ranges and CORS.
 The web app cannot open a local PMTiles file.
 
 For example, `map.extractTiles` with `{"name":"Atlas","bounds":[10,43,12,45],
-"minZoom":7,"maxZoom":10,"path":"/maps/area.pmtiles"}` writes the file. Add it with
+"minZoom":7,"maxZoom":10,"path":"/maps/area.pmtiles"}` writes the file.
+On desktop give a filesystem path, not a `file:` URL. Add it with
 `map.addTiles` using the file path as `url` and `"overlay":true` for an overlay.
 In the browser give only the file name as `path`.
 
