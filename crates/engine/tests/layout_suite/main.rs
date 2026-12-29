@@ -23,6 +23,7 @@ mod layout_import_reads;
 mod layout_legend_counts;
 mod layout_legend_font;
 mod layout_legend_halo;
+mod layout_legend_line_patch;
 mod layout_legend_patch;
 mod layout_legend_patch_shape;
 mod layout_legend_row;

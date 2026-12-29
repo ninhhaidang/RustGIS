@@ -12,15 +12,15 @@ use rustgis_map::layout::{
     Anchor, Arrange, ArrowStyle, Background, CHART_BAR, CHART_BARS, CHART_OUTLINE, COLORBAR_TEXT_PT, ChartForm, ChartOrder, ChartOutline,
     ClassDetail, ClassDetails, ClassLabels, CoordFormat, ElementKind, ExtentIndicator, FeatureCounts, FontFamily, FrameShape,
     GRID_LABEL_PT, Grid, GridEdges, GridKind, GridStyle, Guides, HiddenClasses, LAYOUT_TEXT_SIZE, LINE_SPACING, LabelPosition, LayerNames,
-    LayerPatches, Layout, LegendFit, LegendHeading, LegendHeadings, LegendLevel, LegendPatch, LegendPatchShape, LegendPatches, LegendSizes,
-    LegendStyles, LineDir, LineHead, MAX_CHART_BARS, MAX_CHART_DECIMALS, MAX_CHART_OUTLINE_WIDTH, MAX_COLORBAR_DECIMALS,
-    MAX_COLORBAR_TICKS, MAX_GRID_WIDTH, MAX_GUIDES, MAX_LEGEND_CODE_CHARS, MAX_LEGEND_COLUMNS, MAX_LEGEND_LABEL_CHARS, MAX_LEGEND_LABELS,
-    MAX_LEGEND_TEXT_CHARS, MAX_LINE_SPACING, MAX_SCALE_BEFORE_ZERO, MAX_SCALE_DECIMALS, MAX_SCALE_DIVISION_VALUE, MAX_SCALE_DIVISIONS,
-    MAX_SCALE_SUBDIVISIONS, MAX_SECTIONS, MAX_TICK_MM, MAX_UNIT_LABEL_CHARS, MIN_ELEMENT_MM, MIN_LINE_SPACING, MIN_SCALE_DIVISION_VALUE,
-    MapSeries, Orientation, PAGES, PatchForm, SCALE_BAR_TEXT_PT, SECTION_TICKS_KM, ScaleBarFit, ScaleBarStyle, ScaleLabelPosition,
-    ScaleUnits, Section, SectionLine, Shadow, TABLE_TEXT_PT, TEXT_HALO_PT, TEXT_HATCH_SPACING, TEXT_HATCH_WIDTH, TEXT_OUTLINE_PT,
-    TEXT_OUTLINE_WIDTH, TextAlign, TextCase, TextFill, TextHalo, TextHatch, TextOutline, TextVAlign, TickSide, UnitLabelPosition,
-    fit_scale, line_angle, line_at_angle, line_length,
+    LayerPatches, Layout, LegendFit, LegendHeading, LegendHeadings, LegendLevel, LegendLinePatch, LegendPatch, LegendPatchShape,
+    LegendPatches, LegendSizes, LegendStyles, LineDir, LineHead, MAX_CHART_BARS, MAX_CHART_DECIMALS, MAX_CHART_OUTLINE_WIDTH,
+    MAX_COLORBAR_DECIMALS, MAX_COLORBAR_TICKS, MAX_GRID_WIDTH, MAX_GUIDES, MAX_LEGEND_CODE_CHARS, MAX_LEGEND_COLUMNS,
+    MAX_LEGEND_LABEL_CHARS, MAX_LEGEND_LABELS, MAX_LEGEND_TEXT_CHARS, MAX_LINE_SPACING, MAX_SCALE_BEFORE_ZERO, MAX_SCALE_DECIMALS,
+    MAX_SCALE_DIVISION_VALUE, MAX_SCALE_DIVISIONS, MAX_SCALE_SUBDIVISIONS, MAX_SECTIONS, MAX_TICK_MM, MAX_UNIT_LABEL_CHARS, MIN_ELEMENT_MM,
+    MIN_LINE_SPACING, MIN_SCALE_DIVISION_VALUE, MapSeries, Orientation, PAGES, PatchForm, SCALE_BAR_TEXT_PT, SECTION_TICKS_KM, ScaleBarFit,
+    ScaleBarStyle, ScaleLabelPosition, ScaleUnits, Section, SectionLine, Shadow, TABLE_TEXT_PT, TEXT_HALO_PT, TEXT_HATCH_SPACING,
+    TEXT_HATCH_WIDTH, TEXT_OUTLINE_PT, TEXT_OUTLINE_WIDTH, TextAlign, TextCase, TextFill, TextHalo, TextHatch, TextOutline, TextVAlign,
+    TickSide, UnitLabelPosition, fit_scale, line_angle, line_at_angle, line_length,
 };
 use rustgis_map::report::StatKind;
 use rustgis_map::symbology::{Dash, MAX_DASH_STEP, MAX_DASH_STEPS};
@@ -62,9 +62,9 @@ pub(crate) use legend::LEGEND_LEVEL_KEYS;
 pub(in crate::cmd) use legend::say_unfitted_legends_in;
 use legend::*;
 pub(crate) use legend::{
-    legend_columns_param, legend_counts_param, legend_fit_param, legend_names_param, legend_one_row_param, legend_patch_height_param,
-    legend_patch_shape_param, legend_patch_width_param, legend_sizes_param, legend_styles_param, legend_subtitle_param,
-    legend_wrap_width_param,
+    legend_columns_param, legend_counts_param, legend_fit_param, legend_line_patch_param, legend_names_param, legend_one_row_param,
+    legend_patch_height_param, legend_patch_shape_param, legend_patch_width_param, legend_sizes_param, legend_styles_param,
+    legend_subtitle_param, legend_wrap_width_param,
 };
 mod picture;
 pub(crate) use picture::gives_picture;
@@ -275,9 +275,10 @@ pub fn commands() -> Vec<C> {
                 r##""hiddenClasses"?: {"<layer>": ["<class label>"]} (legend: classes it leaves out though the map draws them, by the label the layer shows for each, as classLabels names them; a layer with every class left out goes; a layer or class it can't find is refused), "##,
                 r##""classDetails"?: {"<layer>": {"<class label>": {"code"?: "<text>", "title"?: "<text>", "text"?: "<text>"}}} (legend: what it writes for a class, by the label the layer shows for it, as classLabels names them: the code in the middle of its patch, dark or light by the patch's colour, 20 characters at most; the title in bold in place of its label, so not with a classLabels text, 200 characters at most; the text under the title or label, smaller, broken to wrapWidth or without one only at its own line breaks and past 500 characters, 1000 characters at most; a code on a line or point row, or one its patch has no room for at half the label's size, isn't drawn, and nested sizes keep their labels alone, both said when the legend is drawn), "##,
                 r##""headings"?: [{"text": "<heading>", "layers"?: [layer names], "classes"?: {"<layer>": ["<class label>"]}}] (legend: each heading, bold and a little larger than a layer's name, starts a block of the layers it names and of the classes it names by the label their layer shows, as hiddenClasses names them, a class going under its heading over its layer's; within a block rows keep the map's order, what no heading names stays first, and a block isn't split across columns unless it is taller than one; 100 headings and 200 characters a text at most, naming 1000 layers and classes at most; a heading naming nothing, a layer or class it can't find, or one named twice, is refused; a name the headings hold already is kept when it no longer matches; what one names that the legend doesn't show is said when the legend is added or changed; not with oneRow or columnBreaks), "##,
-                r##""patches"?: {"<layer>": {"fill"?: "#RRGGBB"|"#RRGGBBAA", "outline"?: "#RRGGBB"|"#RRGGBBAA", "width"?: 0..20 points, "shape"?: "box"|"line"}} or {"<layer>": {"<class label>": {…}}} (legend: a patch of its own for all of a layer's rows, or for a class by the label the layer shows for it, drawn plain in place of the symbol's colours and width, each key left out keeping the symbol's; "shape" draws a line or polygon row as a box or a line, refused for a point layer; a layer or class it can't find is refused; a layer drawn as a heat map takes no patch, its row being a colour bar), "##,
+                r##""patches"?: {"<layer>": {"fill"?: "#RRGGBB"|"#RRGGBBAA", "outline"?: "#RRGGBB"|"#RRGGBBAA", "width"?: 0..20 points, "shape"?: "box"|"line"}} or {"<layer>": {"<class label>": {…}}} (legend: a patch of its own for all of a layer's rows, or for a class by the label the layer shows for it. A key left out keeps what the row draws. Line rows: without "outline" the layer's stacked strokes stay. "width" is then the widest stroke's, and the other widths, the dashes and the offsets change in proportion. Offsets grow only as far as the row allows. Marks and arrows keep their size. With "outline" the row is one solid line in that colour. Area rows: without "fill" the stacked fills stay. With "fill" the row has one solid fill. Point rows: drawn plain, without stacked marks. "shape" draws a line or area row as a box or a line. A line drawn as a box has its strokes on the box's edge, without offsets, markers and arrows, and is clear inside without "fill". "shape" is refused for a point layer. A layer or class it can't find is refused. A layer drawn as a heat map takes no patch, as its row is a colour bar), "##,
                 r##""patchWidth"?: 4..100 points (1/96 inch), "patchHeight"?: 3..100 (legend: the points (1/96 inch) a line, polygon or raster class row's patch is wide and tall at the default text size, 16 and 9 unless set; they grow with textSize; a point symbol keeps the size the map draws it at, and a legend of points only keeps the patch width's room before its labels; patchWidth also sizes a heat map's colour bar, patchHeight doesn't; refused for other kinds), "##,
                 r##""patchShape"?: "rectangle"|"rounded"|"circle" (legend: the shape of a polygon, raster class or geometry-less row's patch, a rectangle unless set; rounded corners are a quarter of its shorter side, a circle is as wide as that side; refused for other kinds), "##,
+                r##""linePatch"?: "zigzag" (default) | "straight" (legend: every line row's patch bent up and down within the patch's height, or one horizontal stroke across its width at its middle, with the layer's dashes, markers and stacked strokes at their offsets; refused for other kinds), "##,
                 r##""wrapWidth"?: mm, 5..2000 (legend: a layer name or class label wider than this is broken into lines, at spaces and inside a longer word, its row growing by them; 0 for none, the default; a block of nested sizes and the subtitle stay as they are; refused for other kinds), "##,
                 r##""titleBold"?: bool, "titleColor"?: "#RRGGBB"|"#RRGGBBAA", "layerNameBold"?: bool, "layerNameColor"?: "#RRGGBB"|"#RRGGBBAA", "labelBold"?: bool, "labelColor"?: "#RRGGBB"|"#RRGGBBAA" (legend: the weight and colour of its title, of its layers' names and of its classes' labels; unset, the title and the names over classes are bold, the rest regular, all in the legend's ink; refused for other kinds), "##,
                 r##""titleSizeFactor"?, "layerNameSizeFactor"?, "labelSizeFactor"?: 0.5 to 3 (legend: how many times its usual size that level is drawn at, a larger one's rows growing with it; null gives it back; refused for other kinds), "##,
@@ -432,6 +433,7 @@ pub fn commands() -> Vec<C> {
                 r##""showLayerNames"?: bool (legend, as in layout.addElement; null leaves it as it is), "##,
                 r##""patchWidth"?: 4..100 points (1/96 inch), "patchHeight"?: 3..100 (legend, as in layout.addElement; null leaves each as it is), "##,
                 r##""patchShape"?: "rectangle"|"rounded"|"circle" (legend, as in layout.addElement; null leaves it as it is), "##,
+                r##""linePatch"?: "zigzag"|"straight" (legend, as in layout.addElement; null gives the zigzag back), "##,
                 r##""wrapWidth"?: mm, 5..2000, or 0 for none (legend, as in layout.addElement; null leaves it as it is), "##,
                 r##""titleBold"?, "titleColor"?, "layerNameBold"?, "layerNameColor"?, "labelBold"?, "labelColor"? (legend, as in layout.addElement; null gives a level its own again, one not given stays), "##,
                 r##""titleSizeFactor"?, "layerNameSizeFactor"?, "labelSizeFactor"? (legend, as in layout.addElement; null gives a level its usual size, one not given stays), "##,
@@ -840,6 +842,7 @@ pub(crate) fn new_layout(s: &mut Session, p: &Value) -> CmdResult {
                     patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
                     patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
                     patch_shape: Default::default(),
+                    line_patch: Default::default(),
                     wrap_width: None,
                     font: Default::default(),
                     font_name: None,

@@ -845,6 +845,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     quarter of its shorter side; `"circle"` is a circle as wide as that side, in the patch's
     middle. Fills, hatches and outlines follow the shape, and rows and columns keep the patch's
     size. Line patches and point symbols don't change.
+  - **Line patch** (`"linePatch"`: `"zigzag"` or `"straight"`; a zigzag unless set; **Line patch** in
+    the Format pane): how every line row of the legend is drawn, with the layer's dashes, markers
+    and stacked strokes. `"zigzag"` bends up and down within the patch's height; `"straight"` is one
+    horizontal line across the patch's width, at its middle, its stacked strokes at their offsets
+    above and below it, so a dashed or dotted class shows its pattern evenly:
+    `layout.update {"element": 3, "linePatch": "straight"}`. It also draws the rows whose patch
+    (**Patches**, below) is a `"line"`. Rows keep their height and columns their width. `null` gives
+    the zigzag back.
   - **Patch size** (`"patchWidth"` 4 to 100 and `"patchHeight"` 3 to 100, in points at the default
     text size; 16 and 9 unless set; **Patch width** and **Patch height** in the Format pane):
     how wide and how tall the patch of a line or polygon row, or of a classified raster's class, is.
@@ -1021,11 +1029,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     gives the layer's row a grey box with a white outline. A patch takes `"fill"` (an area's or a
     point's), `"outline"` (a line's colour, an area's or a point's outline), `"width"` (of the line
     or outline, 0 to 20 points) and, for a line or polygon layer, `"shape"`: `"box"` or `"line"`
-    draws the row as a polygon's patch or a line's zigzag (a line drawn as a box is clear inside
-    unless given a fill). Each key left out keeps the symbol's, and a point marker keeps its shape
-    and size.
-    A patched row is drawn plain: the layer's stacked strokes and fills, with their dashes and
-    hatches, aren't drawn in it. In a block of nested sizes a patched marker takes the patch too,
+    draws the row as a polygon's patch or a line, as **Line patch** says (a line drawn as a box is
+    clear inside unless given a fill). A point marker keeps its shape and size.
+    Each key left out keeps what the row draws on the legend without a patch:
+    - A line drawn with stacked strokes (`layer.lineStrokes`) keeps them unless the patch gives an
+      `"outline"`. `"width"` draws them larger or smaller as a whole: it is the widest stroke's, and
+      the other widths, the dashes and the offsets change in proportion, so a dashed line keeps its
+      gaps. The offsets grow only as far as the strokes stay in their row. Markers and arrows along
+      the line keep their size, and their outline's width unless there is no stroke beside them.
+    - As a `"box"`, a line's strokes are drawn on the box's edge. A box leaves out their offsets, and
+      the markers and arrows along the line; a line of nothing else has one solid outline in their
+      colour.
+    - With an `"outline"` a line, or the box it is drawn as, is one solid line in that colour, as
+      wide as the widest stroke unless `"width"` is given.
+    - A polygon's stacked fills, hatches say, stay unless the patch gives a `"fill"`, which is
+      solid, or draws the row as a `"line"`.
+    - A point's stacked markers aren't drawn: the patch goes to its symbol's own marker.
+
+    In a block of nested sizes a patched marker takes the patch too,
     and one whose patch gives a width gets no edge in the legend's ink. `{"<layer>": {…}}` gives one patch to all of a layer's rows, and
     `{"<layer>": {"<class label>": {…}}}` one to a class, named as in `"classLabels"`. A layer's
     patch replaces what it had, a class's that class's; a class's patch on a layer of one patch

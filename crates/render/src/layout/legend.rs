@@ -428,8 +428,8 @@ impl LegendRow<'_> {
             _ => (l.renderer.symbol_for(&l.dataset, 0), l.line_strokes.as_slice()),
         };
         // A patch draws the point plain, in its colours and width (#3735).
-        let ((s, strokes, _), _) = patched((s, strokes, &[]), patch, GeometryType::Point);
-        point_side(l, &s, strokes, scale)
+        let ((s, strokes, _), _) = patched(l, (s, strokes, &[]), patch, None);
+        point_side(l, &s, &strokes, scale)
     }
 
     /// Its height at 1:`scale` in a legend `size` times the default ([`legend_size`]), in points:
@@ -1246,13 +1246,21 @@ pub(super) struct Patch {
     pub(super) height: f32,
     /// The shape of a polygon, raster class or geometry-less row's (#3835).
     pub(super) shape: rustgis_map::layout::LegendPatchShape,
+    /// How a line row's is drawn (#3736).
+    pub(super) line: rustgis_map::layout::LegendLinePatch,
     /// What the page shows behind it, which a code in it is read against (#5196).
     pub(super) paper: Rgba,
 }
 
 impl Default for Patch {
     fn default() -> Self {
-        Patch { width: LEGEND_SWATCH, height: LEGEND_PATCH_HEIGHT, shape: Default::default(), paper: Rgba::rgb(0xFF, 0xFF, 0xFF) }
+        Patch {
+            width: LEGEND_SWATCH,
+            height: LEGEND_PATCH_HEIGHT,
+            shape: Default::default(),
+            line: Default::default(),
+            paper: Rgba::rgb(0xFF, 0xFF, 0xFF),
+        }
     }
 }
 
@@ -1268,10 +1276,10 @@ impl Patch {
         LEGEND_ROW.max(self.height + LEGEND_ROW - LEGEND_PATCH_HEIGHT) * size
     }
 
-    /// The patch's sides in pixels, at `size` times the default and `ppp` pixels a point, and its
-    /// shape.
+    /// The patch's sides in pixels, at `size` times the default and `ppp` pixels a point, its shape
+    /// and its line.
     pub(super) fn across(self, size: f32, ppp: f32) -> swatch::PatchSize {
-        swatch::PatchSize { width: self.width * size * ppp, height: self.height * size * ppp, shape: self.shape }
+        swatch::PatchSize { width: self.width * size * ppp, height: self.height * size * ppp, shape: self.shape, line: self.line }
     }
 }
 
@@ -1720,7 +1728,8 @@ pub fn class_row_labels(l: &rustgis_map::Layer) -> Vec<String> {
 
 /// The symbols of a layer's class rows (its classes, size-by rows, classified raster classes and
 /// diagram categories, without its missing-value row), in the same order as [`class_row_labels`],
-/// for the Format pane's patch colour buttons (#3735).
+/// for the Format pane's patch colour buttons (#3735): a line's in the colour and width its
+/// strokes show ([`swatch::line_symbol`]).
 pub fn class_row_symbols(l: &rustgis_map::Layer) -> Vec<(String, rustgis_map::Symbol)> {
     // A heat map is listed by its colour bar, which has no classes.
     if !legend_lists(l) || l.heat_map().is_some() {
@@ -1730,7 +1739,18 @@ pub fn class_row_symbols(l: &rustgis_map::Layer) -> Vec<(String, rustgis_map::Sy
     if let Some(d) = &l.diagram {
         entries.extend(d.legend(l.geometry_type()));
     }
-    entries.into_iter().map(|e| (e.label, e.symbol)).collect()
+    let line = l.geometry_type() == GeometryType::Polyline;
+    let row = |e: LegendEntry| {
+        let symbol = if line { swatch::line_symbol(l, &e.symbol, row_strokes(l, &e)).unwrap_or(e.symbol) } else { e.symbol };
+        (e.label, symbol)
+    };
+    entries.into_iter().map(row).collect()
+}
+
+/// The symbol of the row of a layer drawn in one, as [`class_row_symbols`] gives a class's.
+pub fn layer_row_symbol(l: &rustgis_map::Layer) -> rustgis_map::Symbol {
+    let s = l.renderer.symbol_for(&l.dataset, 0);
+    if l.geometry_type() == GeometryType::Polyline { swatch::line_symbol(l, &s, &l.line_strokes).unwrap_or(s) } else { s }
 }
 
 /// [`legend_rows_headed`] under no headings, its rows alone.
@@ -2468,20 +2488,13 @@ pub(super) fn legend_column(
         match row {
             LegendRow::Plain(l, name, patch) => {
                 let s = l.renderer.symbol_for(&l.dataset, 0);
-                let ((s, strokes, fills), gt) =
-                    patched((s, l.line_strokes.as_slice(), l.fill_layers.as_slice()), *patch, l.geometry_type());
+                let cell = (r.x(), top, sw, own);
+                let placed = (cell, across, ppp * l.size_factor(opts.scale));
+                let ((s, strokes, fills), gt) = patched(l, (s, l.line_strokes.as_slice(), l.fill_layers.as_slice()), *patch, Some(placed));
                 // Its room: left of the column, and the gap before its name.
                 let room = (lead, LEGEND_INDENT * size * ppp);
                 if pass == Pass::Ink {
-                    swatch_as(
-                        pm,
-                        (r.x(), top, sw, own),
-                        (l, gt),
-                        (&s, strokes, fills),
-                        map.layer_opacity(l),
-                        opts.scale,
-                        (ppp, across, room),
-                    );
+                    swatch_as(pm, cell, (l, gt), (&s, &strokes, fills), map.layer_opacity(l), opts.scale, (ppp, across, room));
                 }
                 let x = r.x() + sw + LEGEND_INDENT * size * ppp;
                 write(pm, name, (x, top + own / 2.0), name_px, layer_ink, level_face(layer, opts.face, false));
@@ -2496,13 +2509,16 @@ pub(super) fn legend_column(
             }
             LegendRow::Class(l, en, given) => {
                 if pass == Pass::Ink {
+                    let cell = (r.x() + swatch_in, top, sw, own);
+                    let k = l.size_factor(opts.scale);
+                    let placed = (cell, across, ppp * k);
                     let ((s, strokes, fills), gt) =
-                        patched((en.symbol, row_strokes(l, en), row_fills(l, en)), given.patch, l.geometry_type());
+                        patched(l, (en.symbol, row_strokes(l, en), row_fills(l, en)), given.patch, Some(placed));
                     swatch_as(
                         pm,
-                        (r.x() + swatch_in, top, sw, own),
+                        cell,
                         (l, gt),
-                        (&s, strokes, fills),
+                        (&s, &strokes, fills),
                         map.layer_opacity(l),
                         opts.scale,
                         // Its room: its indent and what lies left of the column, and the gap before its label.
@@ -2513,10 +2529,8 @@ pub(super) fn legend_column(
                         if matches!(gt, GeometryType::Point | GeometryType::Polyline) {
                             undrawn.count([details::Unwritten::NoBox]);
                         } else {
-                            let cell = (r.x() + swatch_in, top, sw, own);
                             let face = level_face(label, opts.face, false);
                             let px = LEGEND_LABEL_PT * size * label.factor() * 1.33 * ppp;
-                            let k = l.size_factor(opts.scale);
                             let edge = if s.stroke.a() > 0 { s.stroke_width.max(0.0) * ppp * k } else { 0.0 };
                             if let Some((x, y, px)) = swatch::swatch_box(cell, across)
                                 .and_then(|area| details::code_at(code, (area, across.shape, edge), px, face))

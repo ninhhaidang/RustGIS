@@ -1,7 +1,9 @@
 //! The symbol a legend row shows.
 
 use super::*;
-use rustgis_map::layout::LegendPatchShape;
+use rustgis_map::LineStroke;
+use rustgis_map::layout::{LegendLinePatch, LegendPatchShape};
+use std::borrow::Cow;
 
 /// A legend entry's symbol `s` of the layer `l` in the box (`x`, `y`, `w`, `h`), with its stacked
 /// `strokes` and `fills` (#2490): a point as [`point_swatch`] draws it, or a line or a filled shape a
@@ -43,6 +45,12 @@ pub(super) fn swatch_as(
         return;
     }
     let k = l.size_factor(scale);
+    // A line drawn as a box has its strokes on the box's edge.
+    let edge = if gt == GeometryType::Polygon && l.geometry_type() == GeometryType::Polyline {
+        in_levels(l, strokes)
+    } else {
+        Cow::Borrowed(&[][..])
+    };
     let plain = if gt == GeometryType::Polyline { strokes.is_empty() } else { fills.is_empty() };
     if let Some(b) = beneath(l, opacity) {
         // Cast as the map casts them, at the swatch's own scale, and cut with it.
@@ -66,7 +74,7 @@ pub(super) fn swatch_as(
             if gt == GeometryType::Point {
                 draw_point(c, (x + w / 2.0 - cl, y + h / 2.0 - ct), s, &in_levels(l, strokes), ppp * k);
             } else if plain {
-                flat_swatch(c, cell, gt, s, (across, ppp * k));
+                flat_swatch(c, cell, gt, (s, &edge), (across, ppp * k));
             } else {
                 capped = stacked_swatch(c, cell, l, (s, strokes, fills), (ppp, across), k);
             }
@@ -102,7 +110,7 @@ pub(super) fn swatch_as(
     let within = ink.is_none_or(|b| b.top() >= y - 0.01 && b.bottom() <= y + h + 0.01 && b.left() >= lo - 0.01 && b.right() <= hi + 0.01);
     if plain && opacity >= 0.999 && k == 1.0 && within {
         // A layer with no stack, within its row: the swatch it always had.
-        flat_swatch(pm, (x, y, w, h), gt, s, (across, ppp));
+        flat_swatch(pm, (x, y, w, h), gt, (s, &edge), (across, ppp));
         return;
     }
     let (left, right) = ink.map_or((x, x + w), |b| (x.min(b.left()).max(lo), (x + w).max(b.right()).min(hi)));
@@ -110,7 +118,7 @@ pub(super) fn swatch_as(
     let drawn = composited(pm, (left, y, right - left, h), opacity, |c, (cl, ct)| {
         let cell = (x - cl, y - ct, w, h);
         if plain {
-            flat_swatch(c, cell, gt, s, (across, ppp * k));
+            flat_swatch(c, cell, gt, (s, &edge), (across, ppp * k));
         } else {
             capped = stacked_swatch(c, cell, l, (s, strokes, fills), (ppp, across), k);
         }
@@ -127,26 +135,150 @@ pub(super) fn swatch_as(
     }
 }
 
-/// What a legend row draws with the legend's own `patch` (#3735): its symbol `s` with the patch's
-/// colours and width, drawn plain (none of its stacked `strokes` or `fills`), as a feature of the
-/// shape the patch gives a line or polygon row, else `gt`. A point stays a point. A line drawn as a
-/// box is clear inside unless the patch gives a fill. Without a patch, all as given.
+/// A legend row's symbol with its stacked strokes and fills, as [`patched`] gives them.
+pub(super) type Patched<'a> = (rustgis_map::Symbol, Cow<'a, [LineStroke]>, &'a [rustgis_map::fills::FillLayer]);
+
+/// Where a line or polygon row draws its swatch: its cell and patch in pixels, and the pixels per
+/// point its widths are drawn at.
+pub(super) type Placed = ((f32, f32, f32, f32), PatchSize, f32);
+
+/// What a legend row of layer `l` draws with the legend's own `patch` (#3735), as a feature of the
+/// shape the patch gives a line or polygon row, else the layer's. Without a patch, all as given. What the patch
+/// leaves out stays what the row draws (#3736):
+///
+/// - A line keeps its stacked `strokes` unless the patch gives an `outline`; its width goes to them,
+///   as far as they fit the row drawn at `placed` ([`widened`]). As a box, which is clear inside
+///   unless the patch gives a fill, it keeps those the map draws as lines, on the box's edge: its
+///   symbol, [`line_symbol`], stands for them, or for the marks of a line of nothing else.
+/// - An area keeps its stacked `fills` unless the patch gives a fill or draws it as a line.
+/// - A point stays a point, drawn plain from its symbol `s`, without its stacked marks.
 pub(super) fn patched<'a>(
-    (s, strokes, fills): (rustgis_map::Symbol, &'a [rustgis_map::LineStroke], &'a [rustgis_map::fills::FillLayer]),
+    l: &rustgis_map::Layer,
+    (s, strokes, fills): (rustgis_map::Symbol, &'a [LineStroke], &'a [rustgis_map::fills::FillLayer]),
     patch: Option<rustgis_map::layout::LegendPatch>,
-    gt: GeometryType,
-) -> ((rustgis_map::Symbol, &'a [rustgis_map::LineStroke], &'a [rustgis_map::fills::FillLayer]), GeometryType) {
-    let Some(patch) = patch else { return ((s, strokes, fills), gt) };
-    let mut out = patch.apply(&s);
+    placed: Option<Placed>,
+) -> (Patched<'a>, GeometryType) {
+    let gt = l.geometry_type();
+    let Some(patch) = patch else { return ((s, Cow::Borrowed(strokes), fills), gt) };
     let shown = match (gt, patch.shape) {
         (GeometryType::Point, _) | (_, None) => gt,
         (_, Some(rustgis_map::layout::PatchForm::Box)) => GeometryType::Polygon,
         (_, Some(rustgis_map::layout::PatchForm::Line)) => GeometryType::Polyline,
     };
-    if gt == GeometryType::Polyline && shown == GeometryType::Polygon && patch.fill.is_none() {
-        out.fill = rustgis_map::Rgba::new(0, 0, 0, 0);
+    let clear = rustgis_map::Rgba::new(0, 0, 0, 0);
+    if gt != GeometryType::Polyline {
+        let fills = if patch.fill.is_some() || shown == GeometryType::Polyline { &[] } else { fills };
+        return ((patch.apply(&s), Cow::Borrowed(&[]), fills), shown);
     }
-    ((out, &[], &[]), shown)
+    let boxed = shown != gt;
+    // One solid stroke like the symbol, as a diagram's category has, is drawn as the symbol is.
+    let same = LineStroke { color: Some(s.stroke), width: Some(s.stroke_width), ..Default::default() };
+    let strokes = if strokes == [same] && s.stroke_width > 0.0 { &[] } else { strokes };
+    let none = if strokes.is_empty() { s } else { rustgis_map::Symbol { stroke: clear, ..s } };
+    let mut out = patch.apply(&line_symbol(l, &s, strokes).unwrap_or(none));
+    if boxed {
+        out.fill = patch.fill.unwrap_or(clear);
+    }
+    if patch.outline.is_some() {
+        return ((out, Cow::Borrowed(&[]), &[]), shown);
+    }
+    // In the colours and widths of `s`, which the patch changes, and at their own levels.
+    let own = strokes.iter().enumerate().filter(|(_, st)| !boxed || strokes_line(st, &s)).map(|(i, st)| {
+        let ((color, width), offset) = (st.resolve(&s), if boxed { 0.0 } else { st.offset });
+        LineStroke { color: Some(color), width: Some(width), offset, level: st.level.or(u8::try_from(i).ok()), ..*st }
+    });
+    let mut own: Vec<LineStroke> = own.collect();
+    if let Some(width) = patch.width {
+        own = widened(&s, &own, width as f32, |own| placed.is_none_or(|at| offsets_fit(&s, own, at)));
+    }
+    ((out, Cow::Owned(own), &[]), shown)
+}
+
+/// The width `st` strokes a line of symbol `s` with, in points; 0 for one that is no number.
+fn stroke_width(st: &LineStroke, s: &rustgis_map::Symbol) -> f32 {
+    let (_, w) = st.resolve(s);
+    if w.is_finite() { w.max(0.0) } else { 0.0 }
+}
+
+/// Whether the map strokes a line of symbol `s` with `st`, rather than drawing marks or an arrow
+/// along it, or nothing.
+fn strokes_line(st: &LineStroke, s: &rustgis_map::Symbol) -> bool {
+    st.markers.is_none() && st.arrow.is_none() && st.resolve(s).0.a() > 0 && stroke_width(st, s) > 0.0
+}
+
+/// Whether the map draws marks or an arrow of `st` along a line of symbol `s`.
+fn marks_line(st: &LineStroke, s: &rustgis_map::Symbol) -> bool {
+    let (c, w) = (st.resolve(s).0, stroke_width(st, s));
+    st.markers.is_some_and(|m| crate::line_markers::shows(&m, c, w)) || st.arrow.is_some_and(|a| crate::line_arrows::shows(&a, c, w))
+}
+
+/// A line's symbol `s` in the one colour and width that stand for its stacked `strokes` (#3736) in
+/// layer `l`: the colour of the last the map draws, by their levels with symbol levels on, and the
+/// width of its widest. Of marks and arrows alone, the last one's colour, or a hollow one's
+/// outline's, at the width of `s`. `None` when the map draws none.
+pub(super) fn line_symbol(l: &rustgis_map::Layer, s: &rustgis_map::Symbol, strokes: &[LineStroke]) -> Option<rustgis_map::Symbol> {
+    let strokes = &in_levels(l, strokes)[..];
+    if let Some(top) = strokes.iter().rfind(|st| strokes_line(st, s)) {
+        let widest = strokes.iter().filter(|st| strokes_line(st, s)).map(|st| stroke_width(st, s)).fold(0.0, f32::max);
+        return Some(rustgis_map::Symbol { stroke: top.resolve(s).0, stroke_width: widest, ..*s });
+    }
+    let mark = strokes.iter().rfind(|st| marks_line(st, s))?;
+    let colours = [Some(mark.resolve(s).0), mark.markers.and_then(|m| m.outline), mark.arrow.and_then(|a| a.outline)];
+    let stroke = colours.into_iter().flatten().find(|c| c.a() > 0).unwrap_or(s.stroke);
+    Some(rustgis_map::Symbol { stroke, ..*s })
+}
+
+/// A line's stacked `strokes`, over its symbol `s`, drawn larger or smaller as a whole, so the
+/// widest is `width` points wide (#3736): the others' widths, every dash and every offset by the
+/// same factor. Offsets grow no further than `fits` lets them, and no less than the layer's own.
+/// Marks and arrows along the line keep their size and their outline's width, except in a stack of
+/// nothing else: their outline takes the width. What the map doesn't draw stays undrawn.
+fn widened(s: &rustgis_map::Symbol, strokes: &[LineStroke], width: f32, fits: impl Fn(&[LineStroke]) -> bool) -> Vec<LineStroke> {
+    /// The width in points a dash and an offset are at least drawn for: a thinner line is a
+    /// hairline as wide, and dashes in proportion to it would run together.
+    const HAIRLINE: f32 = 0.25;
+    let lines = strokes.iter().any(|st| strokes_line(st, s));
+    let takes = |st: &LineStroke| if lines { strokes_line(st, s) } else { marks_line(st, s) };
+    let widest = strokes.iter().filter(|st| takes(st)).map(|st| stroke_width(st, s)).fold(0.0, f32::max);
+    // A stroke of no width isn't drawn, where a line without strokes is a hairline.
+    let width = width.max(1e-6);
+    let own = |st: &LineStroke| if widest > 0.0 { stroke_width(st, s) / widest * width } else { width };
+    // What the widest is drawn as, so that no step of a widest next to nothing is out of proportion.
+    let grown = width.max(HAIRLINE.min(widest));
+    let k = if lines { (grown / widest).min(1e6) } else { 1.0 };
+    let dashes = |d: rustgis_map::symbology::Dash| {
+        let step = |v: &f32| if lines { (v / widest * grown).min(rustgis_map::symbology::MAX_DASH_STEP) } else { *v };
+        let steps: Vec<f32> = d.steps().iter().map(step).collect();
+        rustgis_map::symbology::Dash::new(&steps).unwrap_or(d)
+    };
+    let shifted = |by: f32| -> Vec<LineStroke> {
+        let one = |st: &LineStroke| {
+            let st = LineStroke { offset: st.offset * by, ..*st };
+            if takes(&st) { LineStroke { width: Some(own(&st)), dash: st.dash.map(dashes), ..st } } else { st }
+        };
+        strokes.iter().map(one).collect()
+    };
+    let whole = shifted(k);
+    if k <= 1.0 || fits(&whole) {
+        return whole;
+    }
+    let (mut least, mut most) = (1.0, k);
+    for _ in 0..16 {
+        // (Halfway between them as factors, as `k` can be large.)
+        let by = f32::sqrt(least * most);
+        if fits(&shifted(by)) { least = by } else { most = by }
+    }
+    shifted(least)
+}
+
+/// Whether those of a line's stacked `strokes`, over its symbol `s`, that are drawn beside it stay
+/// within the top and bottom of the row drawn at `at`.
+fn offsets_fit(s: &rustgis_map::Symbol, strokes: &[LineStroke], (cell, across, wppp): Placed) -> bool {
+    let Some(path) = swatch_line_path(cell, across) else { return true };
+    let ink = |st: &LineStroke| stroke_ink(&swatch_line(cell, across), &path, s, st, wppp);
+    // One the map doesn't draw has no ink.
+    let mut beside = strokes.iter().filter(|st| st.offset != 0.0).filter_map(ink);
+    beside.all(|b| b.top() >= cell.1 - 0.01 && b.bottom() <= cell.1 + cell.3 + 0.01)
 }
 
 /// The drop shadow and outer glow (#3734) layer `l`'s legend swatches cast at the layer's
@@ -409,7 +541,7 @@ pub(super) fn swatch_ink(
         })
 }
 
-/// A line swatch's zigzag ([`swatch_line`]) as a path.
+/// A line swatch's line ([`swatch_line`]) as a path.
 pub(super) fn swatch_line_path(cell: (f32, f32, f32, f32), across: PatchSize) -> Option<tiny_skia::Path> {
     let [a, b, c] = swatch_line(cell, across);
     let mut pb = PathBuilder::new();
@@ -419,7 +551,7 @@ pub(super) fn swatch_line_path(cell: (f32, f32, f32, f32), across: PatchSize) ->
     pb.finish()
 }
 
-/// A plain line or polygon swatch's line, `across` pixels in the box: a line's zigzag or a
+/// A plain line or polygon swatch's line, `across` pixels in the box: a line's own or a
 /// polygon's shape, and the stroke it is drawn with, its width at `wppp`.
 pub(super) fn flat_swatch_outline(
     cell: (f32, f32, f32, f32),
@@ -443,20 +575,25 @@ pub(super) fn swatch_across(x: f32, w: f32, across: f32) -> (f32, f32) {
 }
 
 /// How wide and how tall a line or polygon swatch is, in pixels (#3559): its box's sides, a line's
-/// zigzag as wide and its bends within the same height, and the shape a polygon swatch takes within
-/// that box (#3835).
+/// zigzag as wide and its bends within the same height, the shape a polygon swatch takes within
+/// that box (#3835), and whether a line swatch is a zigzag or straight (#3736).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PatchSize {
     pub(super) width: f32,
     pub(super) height: f32,
     pub(super) shape: LegendPatchShape,
+    pub(super) line: LegendLinePatch,
 }
 
-/// The three points of a line swatch `across` pixels in the box, in pixels.
+/// The three points of a line swatch `across` pixels in the box, in pixels: a zigzag's, or a
+/// straight one's ends and middle, so marks at a line's vertices show on either.
 pub(super) fn swatch_line((x, y, w, h): (f32, f32, f32, f32), size: PatchSize) -> [(f32, f32); 3] {
     let (x, w) = swatch_across(x, w, size.width);
     let tall = size.height;
     let cy = y + h / 2.0;
+    if !size.line.is_zigzag() {
+        return [(x, cy), (x + w / 2.0, cy), (x + w, cy)];
+    }
     // A third of the patch's height either way: 3 points at the default 9, the 3 a row of 15 always had.
     let bend = tall / 3.0;
     [(x, cy + bend), (x + w * 0.4, cy - bend), (x + w, cy + bend / 2.0)]
@@ -523,8 +660,15 @@ pub(super) fn swatch_area(cell: (f32, f32, f32, f32), across: PatchSize) -> Opti
     pb.finish()
 }
 
-/// A line or polygon swatch of the symbol `s` alone, in the box `cell`, drawn at the patch size and the widths' scale `at`.
-pub(super) fn flat_swatch(pm: &mut Canvas, cell: (f32, f32, f32, f32), gt: GeometryType, s: &rustgis_map::Symbol, at: (PatchSize, f32)) {
+/// A line or polygon swatch of the symbol `s` alone, in the box `cell`, drawn at the patch size and
+/// the widths' scale `at`; a line drawn as a box with its strokes, if any, on the box's `edge`.
+pub(super) fn flat_swatch(
+    pm: &mut Canvas,
+    cell: (f32, f32, f32, f32),
+    gt: GeometryType,
+    (s, edge): (&rustgis_map::Symbol, &[LineStroke]),
+    at: (PatchSize, f32),
+) {
     let Some((p, stroke)) = flat_swatch_outline(cell, gt, s, at) else { return };
     if gt != GeometryType::Polyline {
         // A rectangle is filled as it always was; another shape by its own path.
@@ -534,7 +678,15 @@ pub(super) fn flat_swatch(pm: &mut Canvas, cell: (f32, f32, f32, f32), gt: Geome
             pm.fill_path(&p, &paint(s.fill, 1.0), FillRule::Winding, Transform::identity(), None);
         }
     }
-    pm.stroke_path(&p, &paint(s.stroke, 1.0), &stroke, Transform::identity(), None);
+    if edge.is_empty() {
+        pm.stroke_path(&p, &paint(s.stroke, 1.0), &stroke, Transform::identity(), None);
+    }
+    for st in edge {
+        let (c, w) = st.resolve(s);
+        let mut stroke = crate::line_stroke(st, (w * at.1).max(crate::MIN_STROKE_PX));
+        stroke.dash = st.dash.and_then(|d| crate::dash_steps(&d, at.1, &p)).and_then(|steps| tiny_skia::StrokeDash::new(steps, 0.0));
+        pm.stroke_path(&p, &paint(c, 1.0), &stroke, Transform::identity(), None);
+    }
 }
 
 /// A line or polygon swatch with its stacked `strokes` or `fills`, drawn by the map's own paths
@@ -726,7 +878,7 @@ mod tests {
         // `at`: the cell's top left corner on a canvas 200 by 40.
         let said = |scale: f64, opacity: f32, at: (f32, f32)| {
             let mut pm = Canvas::new(200, 40).unwrap();
-            let across = PatchSize { width: 150.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+            let across = PatchSize { width: 150.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
             crate::approximations::take();
             swatch(&mut pm, (at.0, at.1, 160.0, 20.0), &l, (&s, &strokes, &[]), opacity, scale, (1.0, across, (0.0, 0.0)));
             crate::approximations::take().into_iter().map(|n| n.text).collect::<Vec<_>>()
@@ -751,7 +903,7 @@ mod tests {
     fn a_composited_line_or_polygon_swatch_without_memory_says_so() {
         use rustgis_data::{Dataset, loss::LossCode};
         use rustgis_map::{LineStroke, Map, Rgba};
-        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
         let run = |l: &rustgis_map::Layer, strokes: &[LineStroke], opacity: f32, record: bool, fail: bool| {
             let mut pm = if record { Canvas::recording(60, 40).unwrap() } else { Canvas::new(60, 40).unwrap() };
             let s = l.symbol(0);
@@ -803,7 +955,7 @@ mod tests {
     fn a_point_swatch_without_memory_says_so() {
         use rustgis_data::{Dataset, loss::LossCode};
         use rustgis_map::{Map, Rgba};
-        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
         let run = |l: &rustgis_map::Layer, s: &rustgis_map::Symbol, opacity: f32, record: bool, fail: bool| {
             let mut pm = if record { Canvas::recording(60, 40).unwrap() } else { Canvas::new(60, 40).unwrap() };
             let _ = crate::approximations::take();
@@ -857,7 +1009,7 @@ mod tests {
         use rustgis_map::{LineStroke, Map, Rgba, Symbol};
         let clear = Rgba::new(0, 0, 0, 0);
         let red = Rgba::rgb(200, 0, 0);
-        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
         let run = |l: &rustgis_map::Layer, s: &Symbol, strokes: &[LineStroke], record: bool, fail: bool| {
             let mut pm = if record { Canvas::recording(60, 40).unwrap() } else { Canvas::new(60, 40).unwrap() };
             let _ = crate::approximations::take();
@@ -926,7 +1078,7 @@ mod tests {
         use rustgis_data::{Dataset, loss::LossCode};
         use rustgis_map::{LineMarkers, LineStroke, Map, Rgba};
         let red = Rgba::rgb(200, 0, 0);
-        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
         let mut map = Map::new("Map");
         let id = map.add_dataset(Dataset::new("Roads", GeometryType::Polyline, Vec::new()));
         let line = map.layer(id).unwrap().clone();
@@ -988,7 +1140,7 @@ mod tests {
     fn a_row_whose_line_ink_lies_above_the_canvas_says_nothing_when_unallocated() {
         use rustgis_data::Dataset;
         use rustgis_map::{Map, Rgba, Symbol};
-        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
         let mut map = Map::new("Map");
         let id = map.add_dataset(Dataset::new("Roads", GeometryType::Polyline, Vec::new()));
         let line = map.layer(id).unwrap().clone();
@@ -1025,7 +1177,7 @@ mod tests {
     fn a_row_whose_line_ink_meets_the_canvas_says_so_when_unallocated() {
         use rustgis_data::{Dataset, loss::LossCode};
         use rustgis_map::{Map, Rgba, Symbol};
-        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
         let mut map = Map::new("Map");
         let id = map.add_dataset(Dataset::new("Roads", GeometryType::Polyline, Vec::new()));
         let line = map.layer(id).unwrap().clone();
@@ -1069,7 +1221,7 @@ mod tests {
         use rustgis_data::{Dataset, loss::LossCode};
         use rustgis_map::effects::DropShadow;
         use rustgis_map::{Map, Rgba, Symbol};
-        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle };
+        let across = PatchSize { width: 16.0, height: 9.0, shape: LegendPatchShape::Rectangle, line: Default::default() };
         let mut map = Map::new("Map");
         let id = map.add_dataset(Dataset::new("Parks", GeometryType::Polygon, Vec::new()));
         let mut l = map.layer(id).unwrap().clone();

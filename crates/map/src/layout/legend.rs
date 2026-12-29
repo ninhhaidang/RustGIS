@@ -535,7 +535,8 @@ pub const LEGEND_PATCH_OUTLINE_MAX_PT: f64 = 20.0;
 pub enum PatchForm {
     /// A polygon's patch: the legend's patch shape, filled and outlined.
     Box,
-    /// A line's zigzag, in the outline's colour and width.
+    /// A line, a zigzag or straight as the legend's own are ([`LegendLinePatch`]), in the outline's
+    /// colour and width.
     Line,
 }
 
@@ -557,9 +558,10 @@ impl PatchForm {
     }
 }
 
-/// A legend's own patch for a layer or one of its classes (#3735): colours and a width over its
-/// symbol's, each left out to keep the symbol's, and for a line or polygon row the form it is
-/// drawn in. A point marker keeps its shape and size.
+/// A legend's own patch for a layer or one of its classes (#3735): colours and a width in place of
+/// its row's, each left out to keep what the row draws (a stacked line's or area's included,
+/// #3736), and for a line or polygon row the form it is drawn in. A point marker keeps its shape
+/// and size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LegendPatch {
     /// An area's or a point's fill.
@@ -568,7 +570,8 @@ pub struct LegendPatch {
     /// A line's colour, an area's or a point's outline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<Rgba>,
-    /// The width of the line or outline, in points, within 0 to [`LEGEND_PATCH_OUTLINE_MAX_PT`].
+    /// The width of the line or outline, in points, within 0 to [`LEGEND_PATCH_OUTLINE_MAX_PT`]; of
+    /// a line's stacked strokes, the widest's, the others in proportion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
     /// The form of a line or polygon row; none, its layer's.
@@ -1010,6 +1013,78 @@ impl<'de> Deserialize<'de> for LegendPatchShape {
             None | Some(serde_json::Value::Null) => LegendPatchShape::default(),
             Some(serde_json::Value::String(s)) => LegendPatchShape::from_name(&s).unwrap_or(LegendPatchShape::Invalid),
             Some(_) => LegendPatchShape::Invalid,
+        })
+    }
+}
+
+/// How a legend draws the patch of a line row (#3736), within the patch's width and height.
+///
+/// `Invalid` is what a file's unknown name or wrong kind of value is read as; it is never kept:
+/// [`Layout::clamp`] sends it to the default and counts the element, and a save leaves it out, as
+/// it does the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegendLinePatch {
+    /// Bent up and down within the patch's height.
+    #[default]
+    Zigzag,
+    /// One horizontal stroke across the patch's width, at its middle.
+    Straight,
+    /// A value read from a file that is not a name; repaired to the default on load.
+    #[doc(hidden)]
+    Invalid,
+}
+
+impl LegendLinePatch {
+    pub const ALL: [LegendLinePatch; 2] = [LegendLinePatch::Zigzag, LegendLinePatch::Straight];
+
+    /// What the Format pane calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            LegendLinePatch::Zigzag | LegendLinePatch::Invalid => "Zigzag",
+            LegendLinePatch::Straight => "Straight",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            LegendLinePatch::Zigzag | LegendLinePatch::Invalid => "zigzag",
+            LegendLinePatch::Straight => "straight",
+        }
+    }
+
+    /// `zigzag` or `straight` in any case, trimmed.
+    pub fn from_name(s: &str) -> Option<LegendLinePatch> {
+        let s = s.trim();
+        LegendLinePatch::ALL.into_iter().find(|v| v.code().eq_ignore_ascii_case(s))
+    }
+
+    /// This value, or the default where it is [`LegendLinePatch::Invalid`].
+    pub fn kept(self) -> LegendLinePatch {
+        if self == LegendLinePatch::Invalid { LegendLinePatch::default() } else { self }
+    }
+
+    /// Whether a save leaves it out: a zigzag, or a value that is not a name, which reads back as
+    /// one.
+    pub fn is_zigzag(&self) -> bool {
+        self.kept() == LegendLinePatch::Zigzag
+    }
+}
+
+impl Serialize for LegendLinePatch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.kept().code())
+    }
+}
+
+impl<'de> Deserialize<'de> for LegendLinePatch {
+    /// A name as [`LegendLinePatch::from_name`] reads it; null as the default; anything else as
+    /// `Invalid`, so the read never fails and `Layout::clamp` repairs and counts it.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<LegendLinePatch, D::Error> {
+        let v: Option<serde_json::Value> = Deserialize::deserialize(d)?;
+        Ok(match v {
+            None | Some(serde_json::Value::Null) => LegendLinePatch::default(),
+            Some(serde_json::Value::String(s)) => LegendLinePatch::from_name(&s).unwrap_or(LegendLinePatch::Invalid),
+            Some(_) => LegendLinePatch::Invalid,
         })
     }
 }

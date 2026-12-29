@@ -24,6 +24,7 @@ mod legend_heat;
 mod legend_hidden;
 mod legend_left_out;
 mod legend_levels;
+mod legend_line_patch;
 mod legend_own_patch;
 mod legend_patch;
 mod legend_patch_shape;
@@ -1170,6 +1171,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -1242,6 +1244,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -1370,6 +1373,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -2816,6 +2820,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             font: Default::default(),
             font_name: None,
@@ -6246,6 +6251,7 @@ fn a_legends_title_lines_past_its_box_are_left_out_and_said() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
@@ -6324,6 +6330,7 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
@@ -6384,6 +6391,7 @@ fn a_legends_wrapped_title_leaves_its_subtitle_room_in_the_box() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
@@ -6460,6 +6468,7 @@ fn a_transparent_legends_title_is_not_lost_text() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            line_patch: Default::default(),
             wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),

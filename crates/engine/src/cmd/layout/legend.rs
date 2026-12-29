@@ -579,6 +579,15 @@ pub(crate) fn legend_patch_shape_param(p: &Value) -> Result<Option<LegendPatchSh
     given_choice(p, "patchShape", LegendPatchShape::from_name, "rectangle, rounded or circle")
 }
 
+/// The refusal for `linePatch` on an element other than a legend.
+pub(in crate::cmd::layout) const ONLY_LEGEND_LINE_PATCH: &str = "only legends take linePatch";
+
+/// The `"linePatch"` a legend is given (#3736), a name (`null` is not given): the one reader the
+/// commands and the `layout-legend-line-patch` capability check share.
+pub(crate) fn legend_line_patch_param(p: &Value) -> Result<Option<LegendLinePatch>, String> {
+    given_choice(p, "linePatch", LegendLinePatch::from_name, "zigzag or straight")
+}
+
 /// The refusal for `wrapWidth` on an element other than a legend.
 pub(in crate::cmd::layout) const ONLY_LEGEND_WRAP_WIDTH: &str = "only legends take wrapWidth";
 

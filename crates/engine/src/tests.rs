@@ -7342,6 +7342,8 @@ fn hostile_junk() -> Vec<Value> {
         json!({"kind": "legend", "element": 1, "patchWidth": -1e308, "patchHeight": 1e308}),
         json!({"kind": "legend", "element": 1, "patchShape": [{"x": f64::MAX}]}),
         json!({"kind": "legend", "element": 1, "patchShape": "x".repeat(5000)}),
+        json!({"kind": "legend", "element": 1, "linePatch": [{"x": f64::MAX}]}),
+        json!({"kind": "legend", "element": 1, "linePatch": "x".repeat(5000)}),
         json!({"kind": "legend", "element": 1, "wrapWidth": [{"x": f64::MAX}]}),
         json!({"kind": "legend", "element": 1, "wrapWidth": 1e308}),
         json!({"kind": "legend", "element": 1, "layerOrder": vec!["x".repeat(64); 1001]}),

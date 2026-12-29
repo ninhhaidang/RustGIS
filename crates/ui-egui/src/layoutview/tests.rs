@@ -6290,6 +6290,41 @@ fn a_legends_wrap_starts_from_the_columns_it_is_drawn_in() {
     assert_eq!(start(&mut h), room_in(&h, entries), "one row, a column for each entry");
 }
 
+/// A legend's line rows are made straight or a zigzag in the Format pane through layout.update, each
+/// choice one undo step; the one already set sends nothing (#3736).
+#[test]
+fn a_legends_line_patch_is_picked_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, LegendLinePatch};
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 900.0));
+    let set = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { line_patch, .. } => *line_patch,
+        other => panic!("{other:?}"),
+    };
+    let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.get_by_role_and_label(Role::ComboBox, "Line patch").value();
+    let pick = |h: &mut egui_kittest::Harness<'_, RustGisApp>, item: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Line patch").click();
+        h.run_steps(2);
+        // The item, not the combo box showing the same words.
+        h.get_by_role_and_label(Role::Button, item).click();
+        h.run_steps(3);
+    };
+    let depth = h.state().session.undo_depth();
+    assert_eq!(shown(&h).as_deref(), Some("Zigzag"));
+    pick(&mut h, "Zigzag");
+    assert_eq!(h.state().session.undo_depth(), depth, "the one already set is no step");
+    pick(&mut h, "Straight");
+    assert_eq!(set(&h), LegendLinePatch::Straight);
+    assert_eq!(shown(&h).as_deref(), Some("Straight"));
+    pick(&mut h, "Zigzag");
+    assert_eq!(set(&h), LegendLinePatch::Zigzag);
+    assert_eq!(h.state().session.undo_depth(), depth + 2, "a step each");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!((set(&h), shown(&h).as_deref()), (LegendLinePatch::Straight, Some("Straight")));
+}
+
 /// The three levels of a legend's texts, as its element holds them.
 fn legend_levels(h: &egui_kittest::Harness<'_, RustGisApp>, li: usize, legend: u32) -> rustgis_engine::map::layout::LegendStyles {
     match &h.state().session.project.layouts[li].element(legend).unwrap().kind {

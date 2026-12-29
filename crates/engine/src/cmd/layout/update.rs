@@ -1035,6 +1035,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         return Err(ONLY_LEGEND_PATCH_SHAPE.into());
     }
     let new_patch_shape = legend_patch_shape_param(p)?;
+    if gives(p, "linePatch") && !is_legend {
+        return Err(ONLY_LEGEND_LINE_PATCH.into());
+    }
+    // `null` gives the zigzag back.
+    let new_line_patch = legend_line_patch_param(p)?.or_else(|| p.get("linePatch").map(|_| LegendLinePatch::default()));
     let new_patch = (legend_patch_width_param(p)?, legend_patch_height_param(p)?);
     if !is_legend {
         only_legend_levels(p)?;
@@ -1311,6 +1316,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             patch_width,
             patch_height,
             patch_shape,
+            line_patch,
             wrap_width,
             font,
             font_name,
@@ -1339,6 +1345,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(shape) = new_patch_shape {
                 *patch_shape = shape;
+            }
+            if let Some(line) = new_line_patch {
+                *line_patch = line;
             }
             if let Some(text) = new_subtitle {
                 *subtitle = text;

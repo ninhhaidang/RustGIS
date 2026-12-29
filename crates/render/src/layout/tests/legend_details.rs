@@ -399,14 +399,22 @@ fn a_code_with_no_room_or_no_box_is_said() {
     let cramped = "the code of 1 class(es) isn't drawn, as its patch has no room for it: a larger one (patchWidth, patchHeight) or a shorter code gives it some";
     assert_eq!(one(&map, "NP3sg_mucajai", patched_to(24.0, 14.0)), (None, vec![cramped.to_string()]));
     assert_eq!(one(&map, "NP3sg_mucajai", patched_to(100.0, 14.0)), (Some(short), vec![]));
-    let lines = classed(GeometryType::Polyline, &[NAVY]);
+    let mut lines = classed(GeometryType::Polyline, &[NAVY]);
     let no_box = "the code of 1 class(es) isn't drawn, as a line or point row has no box to write it in";
     assert_eq!(one(&lines, "Q", patched_to(24.0, 14.0)), (None, vec![no_box.to_string()]));
     let mut patches = rustgis_map::layout::LegendPatches::default();
     let shape = Some(rustgis_map::layout::PatchForm::Box);
     let patch = rustgis_map::layout::LegendPatch { shape, ..Default::default() };
     patches.by_layer.insert("shapes".into(), rustgis_map::layout::LayerPatches::Layer(patch));
-    assert_eq!(one(&lines, "Q", LegendOptions { patches: &patches, ..patched_to(24.0, 14.0) }), (Some(short), vec![]));
+    let mut boxed = |strokes: &[rustgis_map::LineStroke]| {
+        lines.layers[0].line_strokes = strokes.to_vec();
+        one(&lines, "Q", LegendOptions { patches: &patches, ..patched_to(24.0, 14.0) })
+    };
+    assert_eq!(boxed(&[]), (Some(short), vec![]));
+    // Its strokes are on the box's edge, whatever their offset: a wide casing leaves no room.
+    let line = rustgis_map::LineStroke { offset: 5.0, ..plain_stroke(NAVY, 2.0) };
+    assert_eq!(boxed(&[line]), (Some(short), vec![]));
+    assert_eq!(boxed(&[plain_stroke(SAND, 11.0), line]), (None, vec![cramped.to_string()]));
 }
 
 /// A short code has room in the patch a legend has by default, in a circle, in a low one and beside

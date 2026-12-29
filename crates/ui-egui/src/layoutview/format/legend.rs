@@ -9,10 +9,12 @@ use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
     Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, LEGEND_WRAP_RANGE, LayerPatches,
-    Layout, LegendFit, LegendLevel, LegendPatch, LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
+    Layout, LegendFit, LegendLevel, LegendLinePatch, LegendPatch, LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
 };
 use rustgis_engine::map::{Drawn, Rgba};
-use rustgis_engine::render::layout::{class_row_labels, class_row_symbols, legend_lists, legend_place, legend_wrap_room_mm};
+use rustgis_engine::render::layout::{
+    class_row_labels, class_row_symbols, layer_row_symbol, legend_lists, legend_place, legend_wrap_room_mm,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,6 +39,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         patch_width,
         patch_height,
         patch_shape,
+        line_patch,
         wrap_width,
         font,
         font_name,
@@ -238,6 +241,23 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         .response
         .labelled_by(input_label.id)
         .on_hover_text(tl!("The shape of the patches of polygons, raster classes and layers without geometry"));
+    ui.end_row();
+    let input_label = ui.label(tl!("Line patch"));
+    let current = line_patch.kept();
+    egui::ComboBox::from_id_salt(("legend_line_patch", id))
+        .selected_text(tl!(current.label()))
+        .width(crate::widgets::fit(ui, ui.spacing().combo_width))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for v in LegendLinePatch::ALL {
+                if ui.selectable_label(current == v, tl!(v.label())).clicked() && current != v {
+                    update(app, json!({"linePatch": v.code()}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("How the patches of lines are drawn: a zigzag, or one straight line across the patch"));
     ui.end_row();
     // Long names and labels broken into lines (#3854); on, it starts at the room a class label has in
     // its column, so what runs past the box breaks at once.
@@ -708,7 +728,7 @@ impl PatchSymbols {
     fn of(l: &rustgis_engine::map::Layer) -> PatchSymbols {
         PatchSymbols {
             line: l.geometry_type() == rustgis_engine::data::GeometryType::Polyline,
-            one: l.renderer.symbol_for(&l.dataset, 0),
+            one: layer_row_symbol(l),
             classes: class_row_symbols(l),
         }
     }

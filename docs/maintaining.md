@@ -825,6 +825,13 @@ and saving the legend again without the shape (#3835). Saved `layout.addElement`
 and `null` need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a
 legend requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend whose line rows are straight (`line_patch` on a legend element) require
+`layout-legend-line-patch`, so an older reader refuses them instead of drawing zigzags and saving
+the legend again without it (#3736). Saved `layout.addElement` and `layout.update` commands whose
+`linePatch` is `straight` require it too; `zigzag` and `null` need nothing. A saved
+`layout.import` or `report.existingTemplate` carrying such a legend requires it as well, and a
+layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend whose names and labels are broken at a width (`wrap_width` on a legend
 element) require `layout-legend-wrap`, so an older reader refuses them instead of drawing one line
 each and saving the legend again without the width (#3854). Saved `layout.addElement` and

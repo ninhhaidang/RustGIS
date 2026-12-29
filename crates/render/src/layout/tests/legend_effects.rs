@@ -391,7 +391,8 @@ fn a_glowing_swatch_with_marks_left_out_is_said() {
     // `at`: the cell's top left corner on a canvas 200 by 40.
     let said = |scale: f64, at: (f32, f32)| {
         let mut pm = Canvas::new(200, 40).unwrap();
-        let across = PatchSize { width: 150.0, height: 9.0, shape: rustgis_map::layout::LegendPatchShape::Rectangle };
+        let across =
+            PatchSize { width: 150.0, height: 9.0, shape: rustgis_map::layout::LegendPatchShape::Rectangle, line: Default::default() };
         let _ = crate::approximations::take();
         swatch(&mut pm, (at.0, at.1, 160.0, 20.0), &l, (&s, &strokes, &[]), 1.0, scale, (1.0, across, (0.0, 0.0)));
         crate::approximations::take().into_iter().map(|n| n.text).collect::<Vec<_>>()
@@ -418,7 +419,8 @@ fn a_row_off_the_canvas_says_nothing_of_its_shadow() {
     let s = l.symbol(0);
     let said = |at: (f32, f32)| {
         let mut pm = Canvas::new(200, 40).unwrap();
-        let across = PatchSize { width: 16.0, height: 9.0, shape: rustgis_map::layout::LegendPatchShape::Rectangle };
+        let across =
+            PatchSize { width: 16.0, height: 9.0, shape: rustgis_map::layout::LegendPatchShape::Rectangle, line: Default::default() };
         let _ = crate::approximations::take();
         swatch(&mut pm, (at.0, at.1, 16.0, 15.0), l, (&s, &[], &[]), 1.0, 1.0, (1.0, across, (0.0, 6.0)));
         crate::approximations::take().into_iter().map(|n| n.text).collect::<Vec<_>>()
