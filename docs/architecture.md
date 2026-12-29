@@ -171,9 +171,16 @@ model listing.
   it.
 - **macOS.** The system asks again for access when the app's code signature changes, which
   happens with unsigned or re-signed builds.
-- **Tests.** Use `MemorySecrets`, and `MemorySecrets::failing(..)` for error paths. The shared
-  backend's smoke test is `#[ignore]`d:
-  `cargo test -p rustgis-keychain keychain_round_trip -- --ignored`.
+- **Tests.** Use `MemorySecrets`, and `MemorySecrets::failing(..)` for error paths. Two opt-in
+  tests use the real desktop keychain and may prompt. Run them with an unlocked test keychain.
+  `cargo test -p rustgis-keychain keychain_round_trip -- --ignored` checks replacement and
+  deletion, plus Local persistence and the store library's UTF-16 size check on Windows.
+  `cargo test -p rustgis --bin rustgis desktop_keychain -- --ignored` runs the desktop UI
+  headlessly in separate processes with temporary settings and unique test accounts. It
+  migrates synthetic Assistant and ChatGPT credentials, saves and reopens database and S3
+  logins, and checks forgetting them. The renewal reply is local test data, not a live
+  sign-in. Neither test checks cancelling a system prompt or a locked keychain. Let the
+  tests finish: killing them can leave synthetic items in the test keychain.
 
 ## Quality gates
 

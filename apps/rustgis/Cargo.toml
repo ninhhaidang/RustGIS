@@ -55,5 +55,7 @@ winit = { version = "0.30", default-features = false }
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]
+egui_kittest = { workspace = true }
+tempfile = "3"
 # A layer's rows as a slice, for tests written before they became columns (#2431).
 rustgis-data = { workspace = true, features = ["row-slice"] }

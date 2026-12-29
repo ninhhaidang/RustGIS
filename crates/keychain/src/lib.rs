@@ -123,13 +123,38 @@ mod tests {
     #[ignore = "needs the system keychain; run with --ignored"]
     fn keychain_round_trip() {
         let keychain = Keychain::default();
-        let account = "test/keychain-smoke";
-        keychain.delete(account).unwrap();
-        keychain.save(account, &Secret::new("rustgis-smoke-1")).unwrap();
-        assert_eq!(keychain.load(account).unwrap(), Some(Secret::new("rustgis-smoke-1")));
-        keychain.save(account, &Secret::new("rustgis-smoke-2")).unwrap();
-        assert_eq!(keychain.load(account).unwrap(), Some(Secret::new("rustgis-smoke-2")));
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let account = &format!("test/keychain-{}-{stamp}", std::process::id());
+        assert_eq!(keychain.load(account).unwrap(), None);
+        struct Cleanup<'a>(&'a Keychain, &'a str);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if self.0.delete(self.1).is_err() {
+                    eprintln!("Could not clean up RustGIS fixture {}", self.1);
+                }
+            }
+        }
+        let _cleanup = Cleanup(&keychain, account);
+        let first = Secret::new("synthetic-Å-東京");
+        keychain.save(account, &first).unwrap();
+        assert_eq!(Keychain::default().load(account).unwrap(), Some(first));
+        #[cfg(windows)]
+        {
+            // Read the stored attribute, not the modifier passed to build().
+            let attributes = Keychain::default().entry(account).unwrap().get_attributes().unwrap();
+            assert_eq!(attributes["persistence"], "Local");
+            // The Windows store library caps UTF-16 at 2560 bytes. Refusing a larger replacement
+            // must leave the previous credential usable.
+            let full = Secret::new("x".repeat(1280));
+            keychain.save(account, &full).unwrap();
+            assert!(keychain.save(account, &Secret::new("x".repeat(1281))).is_err());
+            assert_eq!(keychain.load(account).unwrap(), Some(full));
+        }
+        let second = Secret::new("synthetic-replacement");
+        keychain.save(account, &second).unwrap();
+        assert_eq!(keychain.load(account).unwrap(), Some(second));
         keychain.delete(account).unwrap();
         assert_eq!(keychain.load(account).unwrap(), None);
+        keychain.delete(account).unwrap();
     }
 }

@@ -5339,6 +5339,7 @@ version = "0.13.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui_kittest",
  "embed-resource",
  "log",
  "muda",
@@ -5351,6 +5352,7 @@ dependencies = [
  "rustgis-keychain",
  "rustgis-ui-egui",
  "serde_json",
+ "tempfile",
  "tiny-skia 0.12.0",
  "winit",
 ]

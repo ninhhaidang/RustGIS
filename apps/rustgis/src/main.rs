@@ -10,6 +10,8 @@ use rustgis_engine::{Project, Session};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::json;
 
+#[cfg(test)]
+mod keychain_tests;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
