@@ -12,6 +12,8 @@
 "layer" must be a layer's id or name, not {value}	"layer" অবশ্যই একটি layer-এর id বা নাম হতে হবে, {value} নয়
 "pane" is one of {names}	"pane" হলো {names}-এর একটি
 "window" is true or false	"window" হলো true বা false
+$id	$id
+$type	$type
 '{b}' isn't a bucket name	'{b}' কোনো bucket-এর নাম নয়
 '{date}' isn't a date: write it as YYYY-MM-DD	'{date}' কোনো তারিখ নয়: YYYY-MM-DD আকারে লিখুন
 '{line}' isn't code=name with a whole number as the code	'{line}' code=name আকারে নেই, যেখানে code একটি পূর্ণসংখ্যা
@@ -37,7 +39,10 @@
 + Input	+ ইনপুট
 + New expression	+ নতুন এক্সপ্রেশন
 + Output	+ আউটপুট
+--ServerApp.ip=127.0.0.1	--ServerApp.ip=127.0.0.1
+--ServerApp.port_retries=0	--ServerApp.port_retries=0
 -74.006 · 74°0′22″W	-74.006 · 74°0′22″W
+. Publish again with "accept" listing 	. Publish again with "accept" listing
 /F	/F
 /PID	/PID
 /T	/T
@@ -77,6 +82,8 @@
 3D layers still being drawn	3D লেয়ারগুলো এখনও আঁকা হচ্ছে
 3D mesh	3D মেশ
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
+: publish with "update": true to update that dataset, or publish it as new	: publish with "update": true to update that dataset, or publish it as new
+; name the item of the map whose dataset to publish to, or publish this layer as new ("asNew": true), then name its item	; name the item of the map whose dataset to publish to, or publish this layer as new ("asNew": true), then name its item
 <br />	<br />
 <br/>	<br/>
 <br>	<br>
@@ -93,6 +100,7 @@ A background read	একটি ব্যাকগ্রাউন্ড রিড
 A blank map with a basemap	বেসম্যাপসহ একটি ফাঁকা মানচিত্র
 A box behind the element, which moves with it.	element-এর পেছনে একটি বাক্স, যা এর সঙ্গে সরে।
 A browser with WebGPU or WebGL2 is required.	WebGPU বা WebGL2 সহ একটি ব্রাউজার প্রয়োজন।
+a bug in a check	a bug in a check
 A call for the rustgis Python package	rustgis Python প্যাকেজের জন্য একটি কল
 A catalogue's (CSW 2.0.2) address: search its records by words and, if you like, the map's area, then add the services and files they link to.	একটি ক্যাটালগের (CSW 2.0.2) ঠিকানা: শব্দ দিয়ে এর রেকর্ড খুঁজুন, চাইলে মানচিত্রের এলাকার ভিত্তিতেও খুঁজুন, তারপর লিঙ্ক করা সার্ভিস ও ফাইল যোগ করুন।
 A ChatGPT plan or app usage limit was reached. Review Weekly usage before trying again.	ChatGPT প্ল্যান বা অ্যাপ ব্যবহারের সীমা পূর্ণ হয়েছে। আবার চেষ্টা করার আগে Weekly usage দেখুন।
@@ -366,6 +374,7 @@ Add field density	কৃষিজমির ঘনত্ব যোগ করু�
 Add Fields of the World	বিশ্বের কৃষিজমি যোগ করুন
 Add File…	ফাইল যোগ করুন…
 Add Fill	পূরণ যোগ করুন
+Add fill	পূরণ যোগ করুন
 Add Folder	ফোল্ডার যোগ করুন
 Add Folder…	ফোল্ডার যোগ করুন…
 Add folder…	ফোল্ডার যোগ করুন…
@@ -420,6 +429,7 @@ Add STAC Index	STAC ইনডেক্স যোগ করুন
 Add statistic	পরিসংখ্যান যোগ করুন
 Add Step	ধাপ যোগ করুন
 Add Stroke	Stroke যোগ করুন
+Add stroke	Stroke যোগ করুন
 Add Style	Style যোগ করুন
 Add Style File…	Style file যোগ করুন…
 Add Task Step	Task step যোগ করুন
@@ -477,6 +487,7 @@ Adds the cube where the map is, following the time slider through its dates	ম�
 Adds the distance to the nearest feature of another layer, its id and the nearest point on it.	অন্য layer-এর নিকটতম feature পর্যন্ত দূরত্ব, তার id এবং তার ওপর নিকটতম বিন্দু যোগ করে।
 Adds the whole cube, following the time slider through its dates	পুরো cube যোগ করে, প্রতিটি তারিখে time slider-কে অনুসরণ করে
 Add…	যোগ করুন…
+Adjust Z factor to the scale	স্কেল অনুযায়ী Z ফ্যাক্টর সমন্বয় করুন
 ADM0	ADM0
 ADM0 — the country	ADM0 — দেশ
 ADM1	ADM1
@@ -531,6 +542,7 @@ All features	সব ফিচার
 All files	সব ফাইল
 All its polygons	এর সব বহুভুজ
 all of it	সবকিছু
+All of those loaded	লোড হওয়া সবগুলো
 All Selected	সব নির্বাচিত
 All steps done.	সব ধাপ সম্পন্ন।
 All tables with geometry	জ্যামিতিসহ সব টেবিল
@@ -588,6 +600,7 @@ Analyze this layer for the earlier dataset. Publish then replaces that dataset's
 Analyze › AI	বিশ্লেষণ › AI
 Analyze › Annotate	বিশ্লেষণ করুন › টীকা
 Analyze › Geoprocessing	বিশ্লেষণ করুন › জিওপ্রসেসিং
+Analyze › Notebook	বিশ্লেষণ › নোটবুক
 Analyze › Workflows	বিশ্লেষণ › Workflows
 Analyzing…	বিশ্লেষণ করা হচ্ছে…
 Anchor to map	মানচিত্রে নোঙর করুন
@@ -640,6 +653,8 @@ Apply a function to a raster	raster-এ একটি function প্রয়ো
 Apply Control Points	Control Point প্রয়োগ করুন
 Apply Conversion	রূপান্তর প্রয়োগ করুন
 Apply elevation	উচ্চতা প্রয়োগ করুন
+Apply filter	ফিল্টার প্রয়োগ করুন
+Apply Map Theme	মানচিত্রের থিম প্রয়োগ করুন
 Apply Shape Conversion	আকার রূপান্তর প্রয়োগ করুন
 Apply Style	Style প্রয়োগ করুন
 Apply to layers	layer-গুলোতে প্রয়োগ করুন
@@ -737,6 +752,9 @@ Attached {name}, sent at {size} (from {from}).	{name} সংযুক্ত হ�
 Attached {n} photo(s) to the feature, in its {field} field.	ফিচারটির {field} ফিল্ডে {n}টি ছবি সংযুক্ত করা হয়েছে।
 Attachments	সংযুক্তি
 Attribute\nTable	অ্যাট্রিবিউট\nটেবিল
+Attribute filter	অ্যাট্রিবিউট ফিল্টার
+Attribute filter applied	অ্যাট্রিবিউট ফিল্টার প্রয়োগ করা হয়েছে
+Attribute name	অ্যাট্রিবিউটের নাম
 Attribute Rules	অ্যাট্রিবিউট নিয়মাবলি
 Attribute Table	অ্যাট্রিবিউট টেবিল
 attribute table	অ্যাট্রিবিউট টেবিল
@@ -840,6 +858,7 @@ Bilinear	দ্বিরৈখিক
 Bind to Time Slider	সময় স্লাইডারের সঙ্গে যুক্ত করুন
 Bindings: {bindings} · Conflicts: {conflicts} · Unknown commands: {unknown}	বাইন্ডিং: {bindings} · দ্বন্দ্ব: {conflicts} · অজানা কমান্ড: {unknown}
 Bivariate Key	দ্বিচলক কী
+Black	কালো
 Blank	ফাঁকা
 Blank for Amazon S3	Amazon S3-এর জন্য ফাঁকা
 Blank Letter page	ফাঁকা Letter পৃষ্ঠা
@@ -972,6 +991,7 @@ Cancelling the preview…	প্রিভিউ বাতিল করা হচ
 Cancelling {tool}…	{tool} বাতিল করা হচ্ছে…
 Cancelling… {size}	বাতিল হচ্ছে… {size}
 Cannot identify a unique layer named '{name}'. Choose a different input or give the intended layer a unique name.	'{name}' নামের অনন্য কোনো লেয়ার শনাক্ত করা যাচ্ছে না। অন্য একটি ইনপুট বেছে নিন অথবা কাঙ্ক্ষিত লেয়ারটিকে অনন্য নাম দিন।
+Cannot read the selected file	নির্বাচিত ফাইলটি পড়া যাচ্ছে না
 Cap	প্রান্ত-সংযোগ
 Capture	ক্যাপচার
 Capture To Clipboard	Clipboard-এ ক্যাপচার করুন
@@ -1083,6 +1103,7 @@ Choice Test	বিকল্প পরীক্ষা
 Choose a band combination to display the raster layer.	raster layer দেখাতে band combination বেছে নিন।
 Choose a class field first.	আগে একটি শ্রেণি ফিল্ড বেছে নিন।
 Choose a connection	একটি সংযোগ বেছে নিন
+Choose a connection…	একটি সংযোগ বেছে নিন…
 Choose a contrast stretch for the raster layer.	raster layer-এর জন্য contrast stretch বেছে নিন।
 Choose a country	একটি দেশ বেছে নিন
 Choose a date	একটি তারিখ বেছে নিন
@@ -1110,6 +1131,7 @@ Choose a position within the supported map and construction grid.	সমর্�
 Choose a PostGIS layer	একটি PostGIS লেয়ার বেছে নিন
 Choose a raster layer	একটি রাস্টার লেয়ার বেছে নিন
 Choose a resampling type for the raster layer.	raster layer-এর জন্য resampling-এর ধরন বেছে নিন।
+Choose a saved connection without a login for this address.	এই ঠিকানার জন্য লগইন ছাড়া একটি সংরক্ষিত সংযোগ বেছে নিন।
 Choose a saved S3 connection before opening this source.	এই source খোলার আগে একটি সংরক্ষিত S3 সংযোগ বেছে নিন।
 Choose a shortcut file in the browser.	ব্রাউজারে একটি শর্টকাট ফাইল বেছে নিন।
 Choose a start	শুরুর স্থান বেছে নিন
@@ -1202,6 +1224,7 @@ Clear\nLimits	\nসীমা মুছুন
 Clear all diagnostic history for this session	এই সেশনের সব ডায়াগনস্টিক ইতিহাস মুছুন
 Clear Coordinate System	স্থানাঙ্ক ব্যবস্থা মুছুন
 Clear Diagram	ডায়াগ্রাম মুছুন
+Clear filter	ফিল্টার মুছুন
 Clear Filters	Filter মুছুন
 Clear Guides	Guide মুছুন
 Clear History	ইতিহাস মুছুন
@@ -1210,6 +1233,7 @@ Clear Limits	সীমা মুছুন
 Clear Log	লগ মুছুন
 Clear mask	Mask মুছুন
 Clear NLDI result	NLDI ফলাফল মুছুন
+Clear Outputs	আউটপুট মুছুন
 Clear recent	সাম্প্রতিক মুছুন
 Clear search	অনুসন্ধান মুছুন
 Clear Selection	নির্বাচন মুছুন
@@ -1346,6 +1370,7 @@ Compare	তুলনা করুন
 Compare All	সব তুলনা করুন
 Compare Repairs	মেরামতের তুলনা করুন
 Compare two rasters	দুটি raster তুলনা করুন
+Compare with	যার সঙ্গে তুলনা হবে
 Compass rose	কম্পাসের গোলাপ
 Completed	সম্পন্ন
 Concentric rings	সমকেন্দ্রিক বলয়
@@ -1526,6 +1551,7 @@ Couldn't install the update: {error}	আপডেট ইনস্টল কর�
 Couldn't load the plugin registry: {error}	Plugin registry লোড করা যায়নি: {error}
 Couldn't open the project.	প্রজেক্টটি খোলা যায়নি।
 Couldn't open {file}.	{file} খোলা যায়নি।
+couldn't reach the portal: {why}	পোর্টালে পৌঁছানো যায়নি: {why}
 couldn't reach the provider (offline, or it doesn't accept requests from web pages)	প্রদানকারীর কাছে পৌঁছানো যায়নি (অফলাইন, অথবা এটি ওয়েব পেজ থেকে অনুরোধ গ্রহণ করে না)
 Couldn't read {layer} in {map}.	{map}-এ {layer} পড়া যায়নি।
 Couldn't read {layer}.	{layer} পড়া যায়নি।
@@ -1691,6 +1717,7 @@ Degrees (0–90)	ডিগ্রি (0–90)
 Degrees (longitude, latitude)	ডিগ্রি (দ্রাঘিমাংশ, অক্ষাংশ)
 Degrees as decimals or degrees, minutes and seconds.	দশমিকে ডিগ্রি, অথবা ডিগ্রি, মিনিট ও সেকেন্ড।
 Degrees as decimals or degrees, minutes and seconds; or a UTM or MGRS reference, or an easting and northing with their system as the map's right-click menu copies them, in place of both.	দশমিক ডিগ্রি বা ডিগ্রি, মিনিট ও সেকেন্ড; অথবা দুটির বদলে একটি UTM বা MGRS রেফারেন্স, কিংবা মানচিত্রের right-click মেনু যেভাবে কপি করে সেভাবে পদ্ধতিসহ একটি easting ও northing।
+Degrees clockwise about the centre of the scan, or drag the round handle above it. Enter applies it	স্ক্যানের কেন্দ্র ঘিরে ঘড়ির কাঁটার দিকে ডিগ্রি, অথবা উপরের গোল হাতলটি টানুন। Enter চাপলে প্রয়োগ হয়
 degrees, as the cell size is in degrees	ডিগ্রি, কারণ সেলের আকার ডিগ্রিতে
 degrees, minutes and seconds	ডিগ্রি, মিনিট ও সেকেন্ড
 Delete	মুছুন
@@ -1775,6 +1802,7 @@ Directions	দিকনির্দেশ
 Directions From Here	এখান থেকে দিকনির্দেশ
 Directions To Here	এখানে আসার দিকনির্দেশ
 Directions use an external routing server	দিকনির্দেশে বাহ্যিক routing server ব্যবহার করা হয়
+Directions: {message}	দিকনির্দেশ: {message}
 Disable Extension	এক্সটেনশন নিষ্ক্রিয় করুন
 Discard	বাতিল করুন
 Discard Edits and Reload	সম্পাদনা বাতিল করে পুনরায় লোড করুন
@@ -1847,6 +1875,7 @@ Download STAC Assets	STAC Asset ডাউনলোড করুন
 Download the GeoLibre runner	GeoLibre runner ডাউনলোড
 downloaded font cannot draw its script	ডাউনলোড করা ফন্ট এর লিপি আঁকতে পারে না
 Downloading a fallback font for {script} text. That text may be missing until the font arrives.	{script} টেক্সটের জন্য একটি বিকল্প ফন্ট ডাউনলোড হচ্ছে। ফন্ট না আসা পর্যন্ত সেই টেক্সট অনুপস্থিত থাকতে পারে।
+Downloading JupyterLab…	JupyterLab ডাউনলোড হচ্ছে…
 Downloading the font for the {language} text. Those characters may be missing until the font arrives.	{language} টেক্সটের ফন্ট ডাউনলোড হচ্ছে। ফন্ট না আসা পর্যন্ত সেই অক্ষরগুলো অনুপস্থিত থাকতে পারে।
 Downloading the font for the {script} text. Those characters may be missing until the font arrives.	{script} টেক্সটের ফন্ট ডাউনলোড হচ্ছে। ফন্ট না আসা পর্যন্ত সেই অক্ষরগুলো অনুপস্থিত থাকতে পারে।
 Downloading the tool translations…	টুলের অনুবাদ ডাউনলোড হচ্ছে…
@@ -2242,7 +2271,7 @@ Exported to {path}.	{path}-এ export করা হয়েছে।
 exporting an orbit needs the desktop app	orbit রপ্তানির জন্য ডেস্কটপ অ্যাপ দরকার
 exporting animations needs the desktop app	animation export করতে desktop app দরকার
 exporting time animations needs the desktop app	সময়ভিত্তিক animation export করতে desktop app দরকার
-Exports a styled raster layer as Web Mercator PNG tiles in a PMTiles archive.	একটি styled raster layer-কে PMTiles আর্কাইভে Web Mercator PNG tile হিসেবে রপ্তানি করে।
+Exports a styled raster layer as Web Mercator PNG or lossless WebP tiles in a PMTiles archive.	একটি স্টাইল করা রাস্টার লেয়ারকে PMTiles আর্কাইভে Web Mercator PNG বা লসলেস WebP টাইল হিসেবে রপ্তানি করে।
 Exports a vector layer as a Web Mercator vector-tile PMTiles archive.	একটি vector layer-কে Web Mercator vector-tile PMTiles আর্কাইভ হিসেবে রপ্তানি করে।
 Export…	রপ্তানি…
 Expression	এক্সপ্রেশন
@@ -2386,7 +2415,7 @@ Find Similar	সদৃশ খুঁজুন
 Find Tools	Tool খুঁজুন
 Finding routes…	Route খোঁজা হচ্ছে…
 Finds steps (seams, voids filled at another level, reservoir edges), spikes, pits and runs of values no elevation has in an elevation model, as points with a summary; it changes nothing.	একটি উচ্চতা মডেলে ধাপ (জোড়া, অন্য স্তরে পূরণ করা ফাঁক, জলাধারের প্রান্ত), স্পাইক, গর্ত এবং কোনো উচ্চতার হতে পারে না এমন মানের ধারা খুঁজে বের করে, সারাংশসহ বিন্দু হিসেবে; এটি কিছুই বদলায় না।
-Finds the lines reachable within one or more travel costs of points, along a line network.	একটি লাইন নেটওয়ার্ক বরাবর বিন্দু থেকে এক বা একাধিক ভ্রমণ-খরচের মধ্যে পৌঁছানো যায় এমন লাইন খুঁজে বের করে।
+Finds the lines, or the areas around them, reachable within one or more distances or travel times of points, along a line network.	একটি লাইন নেটওয়ার্ক বরাবর বিন্দু থেকে এক বা একাধিক দূরত্ব বা ভ্রমণ-সময়ের মধ্যে পৌঁছানো যায় এমন লাইন, অথবা সেগুলোর আশপাশের এলাকা খুঁজে বের করে।
 Finds where high or low values of a field cluster among points: a z-score, p-value and hot or cold spot bin for each point, from the point and its nearest neighbors or the points within a distance of it.	বিন্দুগুলোর মধ্যে কোনো ফিল্ডের উচ্চ বা নিম্ন মান কোথায় গুচ্ছবদ্ধ তা খুঁজে বের করে: প্রতিটি বিন্দুর জন্য z-score, p-value এবং হট বা কোল্ড স্পট শ্রেণি, যা বিন্দুটি ও তার নিকটতম প্রতিবেশীদের অথবা তার নির্দিষ্ট দূরত্বের মধ্যে থাকা বিন্দুগুলো থেকে হিসাব করা হয়।
 Finish File Export	ফাইল রপ্তানি শেষ করুন
 Finish Line	রেখা শেষ করুন
@@ -2466,6 +2495,7 @@ Form	ফর্ম
 form, server, database and sdeFile are for a SQL Server geodatabase form: give "kind": "sqlserver" and "form": true	form, server, database ও sdeFile একটি SQL Server জিওডেটাবেস ফর্মের জন্য: "kind": "sqlserver" এবং "form": true দিন
 Format	ফরম্যাট
 format is pdf, png or svg	format হলো pdf, png বা svg
+Format source layers…	Source layer ফরম্যাট করুন…
 Formatted	সাজানো
 Formula	সূত্র
 Found on this computer: {names}. You can connect one to work on this map with its own sign-in, alongside the assistant here.	এই কম্পিউটারে পাওয়া গেছে: {names}। এখানকার Assistant-এর পাশাপাশি, নিজস্ব সাইন-ইন দিয়ে এই মানচিত্রে কাজ করতে আপনি একটি সংযুক্ত করতে পারেন।
@@ -2544,8 +2574,11 @@ GeoJSON keeps points, polygons and their properties. Circles and rotated boxes r
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zip করা Shapefile, KML, GPX বা GeoTIFF, সর্বোচ্চ 256 MB; server-কে web page থেকে request অনুমোদন করতে হবে (CORS)।
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zip করা Shapefile, KML, GPX বা GeoTIFF, সর্বোচ্চ 512 MB।
 GeoLens	GeoLens
+GeoLens already has this layer's dataset, sent by a copy of this project or before it was closed without saving. Update that dataset from this project?	GeoLens-এ এই লেয়ারের ডেটাসেট আগে থেকেই আছে, যা এই প্রজেক্টের একটি কপি থেকে বা প্রজেক্টটি সংরক্ষণ ছাড়া বন্ধ করার আগে পাঠানো হয়েছিল। এই প্রজেক্ট থেকে সেই ডেটাসেট আপডেট করবেন?
 GeoLens connection	GeoLens সংযোগ
 GeoLens is importing it…	GeoLens এটি আমদানি করছে…
+GeoLens layer	GeoLens লেয়ার
+GeoLens map	GeoLens মানচিত্র
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
 GeoLibre installation cancelled	GeoLibre ইনস্টলেশন বাতিল হয়েছে
@@ -2633,6 +2666,7 @@ Graphics and Text	গ্রাফিক ও টেক্সট
 Graphics Layer	গ্রাফিক্স লেয়ার
 Graticule	গ্র্যাটিকিউল
 Graticule options	গ্র্যাটিকিউল বিকল্প
+Grayscale	গ্রেস্কেল
 Greatest	বৃহত্তম
 Greece	গ্রিস
 Green	সবুজ
@@ -2698,6 +2732,7 @@ Height	উচ্চতা
 Height (m)	উচ্চতা (m)
 Height (mm)	উচ্চতা (mm)
 Height (points)	উচ্চতা (points)
+Heights (Z)	উচ্চতা (Z)
 Held in	যেখানে রাখা
 Help	সহায়তা
 Help › Help	সহায়তা › সহায়তা
@@ -2784,6 +2819,7 @@ How the ground between the observer and a cell is read: the cell each point fall
 How the layer's colours combine with the tile layers and basemap beneath.	layer-এর রং নিচের tile layer ও basemap-এর সঙ্গে কীভাবে মিশবে।
 How the layer's colours combine with what's beneath.	layer-এর রং নিচের বিষয়বস্তুর সঙ্গে কীভাবে মিশবে।
 How the layer's pictures are drawn when zoomed past or short of their own pixels: each pixel a crisp block, or blended smooth.	নিজস্ব পিক্সেলের চেয়ে বেশি বা কম জুম করলে লেয়ারের ছবি কীভাবে আঁকা হয়: প্রতিটি পিক্সেল একটি তীক্ষ্ণ ব্লক, অথবা মসৃণভাবে মেশানো।
+How the patches of lines are drawn: a zigzag, or one straight line across the patch	রেখার নমুনা কীভাবে আঁকা হবে: আঁকাবাঁকা রেখা, অথবা নমুনা জুড়ে একটি সরলরেখা
 How the sun lights slopes gentler or steeper than 30°: above 0 brings out low hills, below 0 stresses steep ground, from -1 to 1	30°-এর চেয়ে মৃদু বা খাড়া ঢালে সূর্য কীভাবে আলো ফেলে: 0-এর উপরে নিচু পাহাড় ফুটিয়ে তোলে, 0-এর নিচে খাড়া ভূমিতে জোর দেয়, -1 থেকে 1
 How wide a name or label may be before it is broken into lines	লাইনে ভাঙার আগে একটি নাম বা লেবেল কত চওড়া হতে পারে
 How wide the line and polygon patches are, in points at the default text size	রেখা ও বহুভুজের নমুনা কত চওড়া, ডিফল্ট টেক্সট আকারে পয়েন্টে
@@ -2897,6 +2933,7 @@ Include Empty Zones	খালি জোন অন্তর্ভুক্ত ক
 Include End Point	শেষ বিন্দু অন্তর্ভুক্ত করুন
 Include In Needs Attention	“মনোযোগ প্রয়োজন”-এ অন্তর্ভুক্ত করুন
 Include two-digit years	দুই অঙ্কের বছর অন্তর্ভুক্ত করুন
+Incomplete file read	ফাইল অসম্পূর্ণভাবে পড়া হয়েছে
 Indent	ভেতরে সরান
 Indent Group	Group ভেতরে সরান
 Indent Layer	Layer ভেতরে সরান
@@ -2992,6 +3029,7 @@ Israel	ইসরায়েল
 It can't run in a script	এটি স্ক্রিপ্টে চলতে পারে না
 it changed since it was installed: install it again from the Plugin Manager	ইনস্টলের পর এটি বদলেছে: প্লাগইন ম্যানেজার থেকে আবার ইনস্টল করুন
 it connects to an address on the internet	ইন্টারনেটের কোনো ঠিকানায় সংযোগ করে
+it didn't answer within {n} seconds	এটি {n} সেকেন্ডের মধ্যে উত্তর দেয়নি
 it has a geometry column	এতে একটি জ্যামিতি কলাম আছে
 It has no code: nothing in it runs.	এতে কোনো code নেই: এর ভেতরে কিছুই চলে না।
 It is locked, or one of its surrounds is: unlock it first	এটি অথবা এর কোনো পারিপার্শ্বিক উপাদান locked; আগে unlock করুন
@@ -3023,10 +3061,11 @@ Its default: {default}. Its times: {times}	এর ডিফল্ট: {default}�
 its drawing thread ended unexpectedly	এর অঙ্কন থ্রেড অপ্রত্যাশিতভাবে শেষ হয়েছে
 Its file isn't open.	এর ফাইল খোলা নেই।
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	এর firewall ({firewall}) RustGIS-কে আটকেছে। service হয়তো শুধু কিছু application অনুমোদন করে: administrator-এর সঙ্গে যোগাযোগ করে নিচের বিবরণ পাঠান।
-Its names aren't drawn: there is no room for them	এর নামগুলি আঁকা হয়নি: সেগুলির জন্য জায়গা নেই
 its layer was removed	এর লেয়ার সরানো হয়েছে
+Its names aren't drawn: there is no room for them	এর নামগুলি আঁকা হয়নি: সেগুলির জন্য জায়গা নেই
 Its own colour for its text and lines; off, the default dark grey	টেক্সট ও লাইনের জন্য এর নিজস্ব রং; বন্ধ থাকলে ডিফল্ট গাঢ় ধূসর
 Its place is not shown in the frame	এর স্থান ফ্রেমে দেখানো হয় না
+its port didn't open	এর পোর্ট খোলেনি
 its server stopped answering byte ranges	এর সার্ভার বাইট পরিসরের উত্তর দেওয়া বন্ধ করেছে
 its shape	এর আকৃতি
 its tile archive changed or was removed	এর টাইল আর্কাইভ বদলেছে বা সরানো হয়েছে
@@ -3059,6 +3098,15 @@ JSON value	JSON মান
 July	জুলাই
 June	জুন
 Jupyter notebook (.ipynb)	Jupyter নোটবুক (.ipynb)
+JUPYTER_CONFIG_PATH	JUPYTER_CONFIG_PATH
+JUPYTER_TOKEN	JUPYTER_TOKEN
+JupyterLab	JupyterLab
+JupyterLab is still stopping. Try again in a moment.	JupyterLab এখনও বন্ধ হচ্ছে। একটু পরে আবার চেষ্টা করুন।
+JupyterLab isn't installed here, so RustGIS downloads one of its own the first time (about 1 GB on disk). It opens in your browser.	এখানে JupyterLab ইনস্টল করা নেই, তাই RustGIS প্রথমবার নিজস্ব একটি কপি ডাউনলোড করে (ডিস্কে প্রায় 1 GB)। এটি আপনার ব্রাউজারে খোলে।
+JupyterLab needs RustGIS on a computer	JupyterLab-এর জন্য কম্পিউটারে RustGIS দরকার
+JupyterLab stopped	JupyterLab থেমে গেছে
+JupyterLab stopped: {error}	JupyterLab থেমে গেছে: {error}
+JupyterLab's notebooks couldn't reach RustGIS: {error}	JupyterLab-এর নোটবুকগুলো RustGIS-এ পৌঁছাতে পারেনি: {error}
 Justify	জাস্টিফাই
 Keep a history of every edit to the layer, to look back or restore.	পরে পর্যালোচনা বা পুনরুদ্ধারের জন্য layer-এর প্রতিটি edit-এর ইতিহাস রাখুন।
 Keep All Input Polygons	সব ইনপুট বহুভুজ রাখুন
@@ -3226,6 +3274,7 @@ Leave out every field listed	তালিকাভুক্ত সব ফিল�
 Leave out every layer shown	দেখানো সব লেয়ার বাদ দিন
 Leave out of the legend	লেজেন্ড থেকে বাদ দিন
 Leave the keys blank to log in with the keys saved on this computer, or type others, then Save.	এই কম্পিউটারে সংরক্ষিত key দিয়ে লগ ইন করতে key ফাঁকা রাখুন, অথবা অন্য key লিখুন, তারপর সংরক্ষণ করুন।
+Leave this off to keep the token in the address for this session only.	টোকেনটি শুধু এই সেশনের জন্য ঠিকানায় রাখতে এটি বন্ধ রাখুন।
 Left	বামে
 left and right panes	বাম ও ডান প্যানেল
 Left half	বাম অর্ধেক
@@ -3281,6 +3330,7 @@ line layer	রেখা লেয়ার
 Line Of Sight	দৃষ্টিরেখা
 Line of sight between two points	দুটি বিন্দুর মধ্যকার দৃষ্টিরেখা
 Line Of Sight From Here	এখান থেকে দৃষ্টিরেখা
+Line patch	রেখার নমুনা
 Line spacing	লাইনের ব্যবধান
 Line Strokes	Line stroke
 Line width	Line-এর প্রস্থ
@@ -3288,6 +3338,7 @@ line {line} ({command})	লাইন {line} ({command})
 line {n}: {command}	লাইন {n}: {command}
 Linear	রৈখিক
 Lines	Line-সমূহ
+Lines and outlines	রেখা ও আউটলাইন
 Lines and ticks	Line ও tick
 Lines at different levels join only where both end, so a bridge doesn't join the road beneath it.	ভিন্ন স্তরের রেখা শুধু সেখানেই যুক্ত হয় যেখানে দুটিই শেষ হয়, তাই কোনো সেতু তার নিচের রাস্তার সঙ্গে যুক্ত হয় না।
 Lines longer than this are broken between their words.	এর চেয়ে লম্বা লাইন শব্দের মাঝে ভাঙা হয়।
@@ -3304,6 +3355,7 @@ List a Dataset's Files	একটি dataset-এর file তালিকাভু
 List by data source	data source অনুযায়ী তালিকা
 List by drawing order	আঁকার ক্রম অনুযায়ী তালিকা
 List by selection	নির্বাচন অনুযায়ী তালিকা
+List Checkpoints	চেকপয়েন্টের তালিকা করুন
 List Columns in File	ফাইলে column তালিকাভুক্ত করুন
 List Commands	Command তালিকাভুক্ত করুন
 List Connections	Connection তালিকাভুক্ত করুন
@@ -3468,6 +3520,8 @@ Map Series Page	Map series-এর পৃষ্ঠা
 Map series page name	Map series পৃষ্ঠার নাম
 Map style (JSON)	মানচিত্রের স্টাইল (JSON)
 Map Surrounds	মানচিত্রের পারিপার্শ্বিক উপাদান
+Map theme	মানচিত্রের থিম
+Map Themes	মানচিত্রের থিমসমূহ
 Map Thumbnail	মানচিত্রের thumbnail
 Map tile layers added from here (WMS, WMTS, OGC API map tiles, map services) are drawn only inside this polygon layer's shapes. Other layers (features, coverages, styles, vector tiles) can't be masked: they are refused while a mask is chosen.	এখান থেকে যোগ করা মানচিত্র টাইল লেয়ার (WMS, WMTS, OGC API map tile, map service) শুধু এই বহুভুজ লেয়ারের আকৃতির ভেতরে আঁকা হয়। অন্য লেয়ার (feature, কভারেজ, style, vector tile) মাস্ক করা যায় না: মাস্ক বেছে নেওয়া থাকলে সেগুলো প্রত্যাখ্যাত হয়।
 Map Tiles	মানচিত্রের টাইল
@@ -3534,8 +3588,9 @@ Measured grid's coordinate system	পরিমাপকৃত গ্রিডে
 Measurement units	পরিমাপের একক
 Measurement units must be metric or imperial	পরিমাপের একক metric বা imperial হতে হবে
 Measurements so far.	এ পর্যন্ত পরিমাপ।
+Measures (M)	M মান (M)
 Measures the 10-85 segment and, with the basins, the centroidal segment of each longest flowpath: length, upstream and downstream heights and average slope, read from an elevation model.	10-85 অংশ এবং অববাহিকাসহ প্রতিটি দীর্ঘতম প্রবাহপথের সেন্ট্রয়ডাল অংশ মাপে: দৈর্ঘ্য, উজানের ও ভাটির উচ্চতা এবং গড় ঢাল, উচ্চতা মডেল থেকে পড়া।
-Measures the cost and length of the cheapest way along a line network from each origin to each destination.	একটি লাইন নেটওয়ার্ক বরাবর প্রতিটি উৎস থেকে প্রতিটি গন্তব্যে সবচেয়ে সস্তা পথের খরচ ও দৈর্ঘ্য মাপে।
+Measures the cost (a distance or travel time) and length of the cheapest way along a line network from each origin to each destination.	একটি লাইন নেটওয়ার্ক বরাবর প্রতিটি উৎস থেকে প্রতিটি গন্তব্যে সবচেয়ে সস্তা পথের খরচ (দূরত্ব বা ভ্রমণ-সময়) ও দৈর্ঘ্য মাপে।
 Measuring the shown features	দেখানো ফিচারগুলো পরিমাপ করা হচ্ছে
 Memory cap for reading all features from a source that can be read in chunks, given up to three-quarters of the memory less what RustGIS holds.	যে উৎস খণ্ড খণ্ড করে পড়া যায় তা থেকে সব ফিচার পড়ার মেমরি সীমা; RustGIS যা ধরে রেখেছে তা বাদে মেমরির তিন-চতুর্থাংশ পর্যন্ত দেওয়া হয়।
 Mensuration	মাপজোক
@@ -3649,7 +3704,10 @@ Most rows: a whole number	সর্বাধিক সারি: একটি �
 Mouse wheel	মাউসের wheel
 Move	সরান
 Move a label crowded off its spot to a free one nearby, with a line back to its feature. Labels along lines stay.	ভিড়ের কারণে জায়গা হারানো লেবেলকে কাছের ফাঁকা জায়গায় সরান, ফিচার পর্যন্ত একটি রেখাসহ। রেখা বরাবর লেবেল যেখানে আছে সেখানেই থাকে।
+Move and Add	সরিয়ে যোগ করুন
+Move and Connect	সরিয়ে সংযুক্ত করুন
 Move Bookmark	Bookmark সরান
+Move Cell	সেল সরান
 Move crowded labels apart	ঘন লেবেল পরস্পর থেকে সরান
 Move Down	নিচে সরান
 Move down	নিচে সরান
@@ -3675,6 +3733,7 @@ Move To Bottom	একেবারে নিচে সরান
 Move To Group	Group-এ সরান
 Move To Top	একেবারে ওপরে সরান
 Move To {group}	{group}-এ সরান
+Move token to a saved connection	টোকেন একটি সংরক্ষিত সংযোগে সরান
 Move Up	ওপরে সরান
 Move up	ওপরে সরান
 Move up: labels of the classes listed first are placed first when they compete for room.	ওপরে সরান: জায়গার জন্য প্রতিযোগিতা হলে তালিকার প্রথম দিকের শ্রেণির লেবেল আগে বসানো হয়।
@@ -3775,6 +3834,7 @@ New Group	নতুন Group
 New job name	নতুন job-এর নাম
 New Layout	নতুন Layout
 New Map	নতুন মানচিত্র
+New Map Theme	নতুন মানচিত্রের থিম
 New maps are drawn in the project's coordinate system, and new empty layers hold their coordinates in it. Maps and layers already in the project keep theirs.	নতুন ম্যাপ প্রজেক্টের স্থানাঙ্ক ব্যবস্থায় আঁকা হয়, আর নতুন খালি লেয়ার তাদের স্থানাঙ্ক এতেই রাখে। প্রজেক্টে আগে থেকে থাকা ম্যাপ ও লেয়ার নিজেদেরটাই রাখে।
 New maps stay in Web Mercator: {why}	নতুন ম্যাপ Web Mercator-এ থাকবে: {why}
 New Model From History	ইতিহাস থেকে নতুন Model
@@ -3869,6 +3929,7 @@ No granules in this view and date range.	এই view ও তারিখের r
 No group was chosen; reopen the dialog from the Layers pane.	কোনো গ্রুপ বেছে নেওয়া হয়নি; লেয়ার প্যানেল থেকে ডায়ালগটি আবার খুলুন।
 no home folder	কোনো home folder নেই
 No image	কোনো ছবি নেই
+no JupyterLab to run	চালানোর মতো কোনো JupyterLab নেই
 no layer	কোনো layer নেই
 No layer can be an obstacle.	কোনো লেয়ারই বাধা হতে পারে না।
 No layer has a field of dates.	কোনো layer-এ তারিখের field নেই।
@@ -3957,9 +4018,11 @@ Nominatim	Nominatim
 None	কোনোটিই নয়
 none	কোনোটিই নয়
 None (1 each)	কিছুই না (প্রতিটি 1)
+None (as the map)	কোনোটিই নয় (মানচিত্রের মতো)
 None (public buckets)	কোনোটিই নয় (public bucket)
 None of these layers are polygon layers.	এই লেয়ারগুলোর কোনোটিই বহুভুজ লেয়ার নয়।
 None of these rows has a shape to zoom to.	এই সারিগুলোর কোনোটিরই জুম করার মতো আকৃতি নেই।
+None of those loaded	লোড হওয়া কোনোটিই নয়
 None when the extent spans 20° or more.	বিস্তার 20° বা তার বেশি হলে কোনোটি নয়।
 none, a .duckdb file, or host=… dbname=… user=…	কিছুই নয়, একটি .duckdb file, অথবা host=… dbname=… user=…
 none, or from PGPASSWORD, MYSQL_PWD or SQLCMDPASSWORD	কিছুই নয়, অথবা PGPASSWORD, MYSQL_PWD বা SQLCMDPASSWORD থেকে
@@ -4038,6 +4101,7 @@ Not used: {what} changed while the picker was open. Choose it again.	ব্য�
 Note	নোট
 Notebook	নোটবুক
 Notebook Pane	নোটবুক প্যান
+Notebooks	নোটবুকসমূহ
 Nothing found	কিছু পাওয়া যায়নি
 Nothing found where the map is	মানচিত্র যেখানে আছে, সেখানে কিছু পাওয়া যায়নি
 Nothing here	এখানে কিছু নেই
@@ -4136,6 +4200,7 @@ One set of unsaved changes needs a newer version of RustGIS. {damaged} sets of u
 One stroke, from the symbol. Add strokes for casings, parallel lines and offsets.	প্রতীক থেকে একটি stroke। casing, parallel line ও offset-এর জন্য stroke যোগ করুন।
 One that uses HTTP doesn't stay connected: only its calls show here.	HTTP ব্যবহারকারী এজেন্ট সংযুক্ত থাকে না: শুধু এর কলগুলো এখানে দেখায়।
 One-time code	এককালীন কোড
+One-Way Field	একমুখী চলাচলের ফিল্ড
 Only a tile archive read from a file (PMTiles or MBTiles) can be repaired.	শুধু ফাইল থেকে পড়া tile archive (PMTiles বা MBTiles) মেরামত করা যায়।
 Only cubes with data where the map is	শুধু মানচিত্র যেখানে আছে সেখানে ডেটা থাকা cube
 Only feature layers can be published here, so rasters and tables aren't listed.	এখানে শুধু ফিচার লেয়ার প্রকাশ করা যায়, তাই রাস্টার ও টেবিল তালিকায় নেই।
@@ -4177,6 +4242,7 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Source Cooperative-এর open-data product। GeoParquet, FlatGeobuf, cloud-optimized GeoTIFF ও PMTiles একই জায়গায় পড়া হয়; অন্য file ডাউনলোড হয়।
 Open folder	ফোল্ডার খুলুন
 Open In Geoprocessing…	Geoprocessing-এ খুলুন…
+Open in JupyterLab	JupyterLab-এ খুলুন
 Open in Model Designer	মডেল ডিজাইনারে খুলুন
 Open in Script Pane	Script pane-এ খুলুন
 Open in Tool	Tool-এ খুলুন
@@ -4224,7 +4290,6 @@ OpenFreeMap © OpenMapTiles Data from OpenStreetMap	OpenFreeMap © OpenMapTiles;
 opening it needs more than the web app's {mb} MB, as it isn't cloud-optimised (tiled, with overviews); open it in the desktop app	এটি খুলতে ওয়েব অ্যাপের {mb} MB-এর বেশি প্রয়োজন, কারণ এটি ক্লাউড-অপ্টিমাইজড নয় (টাইলযুক্ত, ওভারভিউসহ); এটি ডেস্কটপ অ্যাপে খুলুন
 Opening layers…	লেয়ার খোলা হচ্ছে…
 Opening {url}…	{url} খোলা হচ্ছে…
-OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant settings or your OpenRouter privacy settings.	OpenRouter আপনার ডেটা নীতির সঙ্গে মেলে এমন কোনো endpoint পায়নি। Assistant-এর সেটিংসে ব্যক্তিগত রাউটিং অথবা আপনার OpenRouter গোপনীয়তা সেটিংস দেখুন।
 Opens Trend Analysis with this cube, read whole	এই cube, পুরোটা পড়া, নিয়ে প্রবণতা বিশ্লেষণ খোলে
 Opens Trend Analysis with this cube, where the map is	এই cube, মানচিত্র যেখানে আছে, নিয়ে প্রবণতা বিশ্লেষণ খোলে
 OpenStreetMap	OpenStreetMap
@@ -4386,6 +4451,7 @@ Patch colour of {class} in {name}	{name}-এ {class}-এর নমুনার �
 Patch colour of {name}	{name}-এর নমুনার রং
 Patch height	নমুনার উচ্চতা
 Patch width	নমুনার প্রস্থ
+Path	পথরেখা
 path is required	path আবশ্যক
 Pause	বিরতি
 Pause long runs after this many steps	এতগুলো ধাপের পরে দীর্ঘ রান থামান
@@ -4486,13 +4552,14 @@ Plugins › Extensions	প্লাগইন › এক্সটেনশন
 PMTiles archive	PMTiles আর্কাইভ
 PNG	PNG
 PNG frames (zip)	PNG ফ্রেম (zip)
-PNG image or GeoTIFF	PNG ছবি বা GeoTIFF
+PNG image, GeoTIFF or PDF	PNG ছবি, GeoTIFF বা PDF
 Point	বিন্দু
 Point (1.5)	বিন্দু (1.5)
 Point by Coordinates…	স্থানাঙ্ক দিয়ে বিন্দু…
 point layer	বিন্দু লেয়ার
 Point Scale	বিন্দুর স্কেল
 point scale	বিন্দুর স্কেল
+Point size	বিন্দুর আকার
 Point the selected layer at its file after the file moved or was renamed.	ফাইল সরানো বা নাম বদলানোর পর নির্বাচিত layer-কে তার ফাইলে নির্দেশ করুন।
 Point {n} has no place in {crs}, so nothing was converted	{crs}-এ বিন্দু {n}-এর কোনো অবস্থান নেই, তাই কিছুই রূপান্তর করা হয়নি
 Point {n} of the file has no place in {crs}, so nothing was added	{crs}-এ ফাইলের বিন্দু {n}-এর কোনো অবস্থান নেই, তাই কিছুই যোগ করা হয়নি
@@ -4616,6 +4683,7 @@ Properties	বৈশিষ্ট্য
 Properties…	বৈশিষ্ট্য…
 Property	বৈশিষ্ট্য
 Proportional Symbols	আনুপাতিক প্রতীক
+Protomaps basemap	Protomaps বেসম্যাপ
 Provide keys to reset, or no parameters to reset all.	রিসেট করার কী দিন, অথবা সব রিসেট করতে কোনো প্যারামিটার দেবেন না।
 Provide shortcut file text, data or a path.	শর্টকাট ফাইলের টেক্সট, ডেটা বা পাথ দিন।
 Provider	প্রদানকারী
@@ -4652,6 +4720,7 @@ Python (.py)	Python (.py)
 Python environment failed: {error}	Python environment ব্যর্থ: {error}
 Python environment not prepared	Python environment প্রস্তুত নয়
 Python environment ready	Python environment প্রস্তুত
+Python notebooks that work on this project: starts JupyterLab and lets it control RustGIS while it runs.	এই প্রজেক্টে কাজ করে এমন Python নোটবুক: JupyterLab চালু করে এবং চলাকালে এটিকে RustGIS নিয়ন্ত্রণ করতে দেয়।
 Python script	Python স্ক্রিপ্ট
 QGIS layer style	QGIS লেয়ার স্টাইল
 QGIS points (.points)	QGIS বিন্দু (.points)
@@ -4856,6 +4925,7 @@ Remove Group	Group সরান
 Remove Keyframe	Keyframe সরান
 Remove Label Class	Label class সরান
 Remove leading or trailing whitespace from the class name.	শ্রেণির নামের শুরু বা শেষের ফাঁকা স্থান সরান।
+Remove Map Theme	মানচিত্রের থিম সরান
 Remove panel {n}	প্যানেল {n} সরান
 Remove point {n}	বিন্দু {n} সরান
 Remove Preset	প্রিসেট সরান
@@ -4865,6 +4935,7 @@ Remove Shared Item	শেয়ার করা আইটেম সরান
 Remove shortcut	শর্টকাট সরান
 Remove Table	Table সরান
 Remove the clause.	Clause সরান।
+Remove the custom style for all source layers, keeping their visibility.	সব source layer-এর কাস্টম স্টাইল সরান, দৃশ্যমানতা অপরিবর্তিত রেখে।
 Remove the last keyframe.	শেষ keyframe সরান।
 Remove the layer from the map.	মানচিত্র থেকে layer সরান।
 Remove the strokes and draw the symbol's line alone	Stroke সরিয়ে শুধু symbol-এর line আঁকুন
@@ -4896,6 +4967,7 @@ Rename Label Class	Label class-এর নাম পরিবর্তন
 Rename Layer	Layer-এর নাম পরিবর্তন
 Rename Layout	Layout-এর নাম পরিবর্তন
 Rename Map	Map-এর নাম পরিবর্তন
+Rename Map Theme	মানচিত্রের থিমের নাম পরিবর্তন
 Rename Project	Project-এর নাম পরিবর্তন
 Rename Service Group	Service group-এর নাম পরিবর্তন
 Rename…	নাম পরিবর্তন…
@@ -4947,6 +5019,7 @@ Resampling: {how}	রিস্যাম্পলিং: {how}
 Reset	রিসেট করুন
 Reset All	সব রিসেট করুন
 Reset All replaced shortcut changes saved by another copy of RustGIS.	সব রিসেট করায় RustGIS-এর আরেকটি কপির সংরক্ষিত শর্টকাট পরিবর্তন প্রতিস্থাপিত হয়েছে।
+Reset archive style	আর্কাইভের স্টাইল রিসেট করুন
 Reset brightness, contrast and gamma.	উজ্জ্বলতা, contrast ও gamma রিসেট করুন।
 Reset Default	ডিফল্টে রিসেট করুন
 Reset Effects	Effect রিসেট করুন
@@ -4967,6 +5040,7 @@ Resolved ({count})	সমাধান হয়েছে ({count})
 Response	উত্তর
 Restart your agent	আপনার এজেন্ট রিস্টার্ট করুন
 Restore	পুনরুদ্ধার করুন
+Restore Checkpoint	চেকপয়েন্ট পুনরুদ্ধার করুন
 Restore Fill	ফিল ফিরিয়ে আনুন
 Restore From Archive	আর্কাইভ থেকে পুনরুদ্ধার
 Restore polygon fills hidden by No Fill, keeping their colors and outlines.	নো ফিল দিয়ে লুকানো বহুভুজের ফিল রং ও আউটলাইনসহ ফিরিয়ে আনুন।
@@ -5071,6 +5145,7 @@ RustGIS didn't close normally last time, between commands.	গতবার দ�
 RustGIS didn't close normally last time, while running {what}.	গতবার {what} চলার সময় RustGIS স্বাভাবিকভাবে বন্ধ হয়নি।
 RustGIS didn't close properly last time, so it started with the World Atlas instead of your start-up project. Open the project from the Project menu when you're ready.	গতবার RustGIS সঠিকভাবে বন্ধ হয়নি, তাই আপনার startup project-এর বদলে World Atlas দিয়ে শুরু হয়েছে। প্রস্তুত হলে Project menu থেকে project খুলুন।
 RustGIS doesn't have this tool. Install the tools it comes from, or delete the node.	RustGIS-এর কাছে এই tool নেই। যে package থেকে এটি এসেছে তার tool ইনস্টল করুন, অথবা node মুছুন।
+RustGIS failed to start: {error}	RustGIS চালু করা যায়নি: {error}
 RustGIS fell behind recording changes, so it's keeping a new recovery copy.	RustGIS পরিবর্তন রেকর্ড করতে পিছিয়ে পড়েছে, তাই এটি একটি নতুন পুনরুদ্ধার কপি রাখছে।
 RustGIS field package	RustGIS ফিল্ড প্যাকেজ
 RustGIS has no window to show the picker over yet.	পিকার দেখানোর মতো কোনো উইন্ডো RustGIS-এর এখনো নেই।
@@ -5106,6 +5181,9 @@ rustgis-cli isn't beside RustGIS or where the macOS installs put it	rustgis-cli 
 RUSTGIS_ASSISTANT_MODEL	RUSTGIS_ASSISTANT_MODEL
 RUSTGIS_ASSISTANT_PROVIDER	RUSTGIS_ASSISTANT_PROVIDER
 RUSTGIS_GPU	RUSTGIS_GPU
+RUSTGIS_JUPYTER	RUSTGIS_JUPYTER
+RUSTGIS_MCP_TOKEN	RUSTGIS_MCP_TOKEN
+RUSTGIS_MCP_URL	RUSTGIS_MCP_URL
 RUSTGIS_UI_HOLD_MS={value} is ignored: it takes a whole number of milliseconds	RUSTGIS_UI_HOLD_MS={value} উপেক্ষা করা হয়েছে: এটি মিলিসেকেন্ডের একটি পূর্ণসংখ্যা নেয়
 RUSTGIS_UI_HOLD_MS={value} is over the most, {most} ms, which is used	RUSTGIS_UI_HOLD_MS={value} সর্বোচ্চ সীমা {most} ms ছাড়িয়ে গেছে, সেটিই ব্যবহার করা হয়
 RUSTGIS_UPDATE_RELEASE	RUSTGIS_UPDATE_RELEASE
@@ -5147,6 +5225,7 @@ Save as {name}	{name} হিসেবে সংরক্ষণ করুন
 Save As…	নাম দিয়ে সংরক্ষণ করুন…
 Save changes before testing this connection.	এই সংযোগ পরীক্ষা করার আগে পরিবর্তন সংরক্ষণ করুন।
 Save changes to {name}?	{name}-এ পরিবর্তন সংরক্ষণ করবেন?
+Save Checkpoint	চেকপয়েন্ট সংরক্ষণ করুন
 Save Color Ramps	Color ramp সংরক্ষণ করুন
 Save Curve	কার্ভ সংরক্ষণ করুন
 Save Data Source	Data source সংরক্ষণ করুন
@@ -5474,6 +5553,7 @@ Set Scale	Scale সেট করুন
 Set Subtypes	Subtype সেট করুন
 Set the pixels inside a polygon	একটি polygon-এর ভেতরের pixel নির্ধারণ করুন
 Set the pixels inside a polygon.	একটি polygon-এর ভেতরের pixel নির্ধারণ করুন।
+Set this property to the fixed value shown.	এই বৈশিষ্ট্যে দেখানো স্থির মানটি সেট করুন।
 Set Time Zone	সময় অঞ্চল সেট করুন
 Set Time Zone…	সময় অঞ্চল সেট করুন…
 Set up another agent	আরেকটি এজেন্ট সেট আপ করুন
@@ -5546,6 +5626,8 @@ Shift and scale only takes degrees: choose another transformation to give the po
 Shift and scale only takes WGS 84 longitude and latitude: {file} is in {crs}, so the transformation is now Affine	“শুধু সরানো ও স্কেল” কেবল WGS 84 দ্রাঘিমাংশ ও অক্ষাংশ নেয়: {file} আছে {crs}-এ, তাই রূপান্তর এখন অ্যাফাইন
 Shift+	Shift+
 Shift+drag	Shift+টানুন
+Shift+Enter finishes the cell and goes on to the next	Shift+Enter সেলটি শেষ করে পরেরটিতে যায়
+Shift+Enter runs the cell and goes on to the next	Shift+Enter সেলটি চালিয়ে পরেরটিতে যায়
 Shift+Enter starts a new line.	Shift+Enter নতুন লাইন শুরু করে।
 Shifts the mark below the point (above when negative)	মার্ককে বিন্দুর নিচে সরায় (ঋণাত্মক হলে ওপরে)
 Shifts the mark right of the point (left when negative)	মার্ককে বিন্দুর ডানে সরায় (ঋণাত্মক হলে বামে)
@@ -5760,8 +5842,10 @@ some changes couldn't be kept	কিছু পরিবর্তন রাখা
 Some changes couldn't be restored	কিছু পরিবর্তন পুনরুদ্ধার করা যায়নি
 Some characters of the {language} text aren't in its downloaded font, so they cannot be displayed or exported.	{language} টেক্সটের কিছু অক্ষর এর ডাউনলোড করা ফন্টে নেই, তাই সেগুলো দেখানো বা রপ্তানি করা যাবে না।
 Some content was still loading: press Preview to draw it again.	কিছু বিষয়বস্তু এখনো লোড হচ্ছিল: আবার আঁকতে “প্রিভিউ” চাপুন।
+Some features	কিছু ফিচার
 Some images aren't shown: the notebook's images use all the memory set aside for them.	কিছু ছবি দেখানো হচ্ছে না: নোটবুকের ছবিগুলো তাদের জন্য রাখা সব মেমরি ব্যবহার করেছে।
 Some of the project's S3 sources wait for you to choose the saved connection that reads them	প্রজেক্টের কিছু S3 source সেগুলো পড়ার সংরক্ষিত সংযোগ বেছে নেওয়ার জন্য অপেক্ষা করছে
+Some of those loaded	লোড হওয়া কিছু
 Some settings changed in this session weren't saved as RustGIS closed: {why}.	এই সেশনে বদলানো কিছু সেটিংস RustGIS বন্ধ হওয়ার সময় সংরক্ষিত হয়নি: {why}।
 something assumed	কিছু ধরে নেওয়া হয়েছে
 Sort	সাজান
@@ -5777,6 +5861,7 @@ Source coordinate system	উৎস স্থানাঙ্ক ব্যবস�
 Source coordinate system is required	উৎস স্থানাঙ্ক ব্যবস্থা আবশ্যক
 Source File State	উৎস ফাইলের অবস্থা
 Source Key Field	Source key field
+Source layer	Source layer
 Source Table / Layer	Source table / layer
 Source-layer Name	Source layer-এর নাম
 Source: {path}	উৎস: {path}
@@ -5803,7 +5888,9 @@ Spectral read discarded: the project, map or chosen raster changed.	বর্ণ
 Spectral read failed: {error}	বর্ণালি পাঠ ব্যর্থ: {error}
 Spectral zone result discarded: its raster or polygon changed.	বর্ণালি জোন ফলাফল বাতিল করা হয়েছে: এর রাস্টার বা বহুভুজ বদলেছে।
 Speed	গতি
+Speed (km/h)	গতি (km/h)
 Speed Display	গতি প্রদর্শন
+Speed Field	গতির ফিল্ড
 Spike Height	স্পাইকের উচ্চতা
 Split	ভাগ করুন
 Split (click the line)	ভাগ করুন (line-এ ক্লিক)
@@ -5892,6 +5979,8 @@ Start With	দিয়ে শুরু করুন
 Start-up	শুরু
 Starting active layer: {active}; selected layers: [{selected}]	শুরুর সক্রিয় লেয়ার: {active}; নির্বাচিত লেয়ার: [{selected}]
 Starting agent…	এজেন্ট শুরু হচ্ছে…
+Starting JupyterLab. It opens in your browser.	JupyterLab শুরু হচ্ছে। এটি আপনার ব্রাউজারে খুলবে।
+Starting JupyterLab…	JupyterLab শুরু হচ্ছে…
 starting with a project file needs the desktop app	project file দিয়ে শুরু করতে desktop app দরকার
 Starts a column	একটি কলাম শুরু করে
 Starts from the colour picked last, or the style's own accent colour; the swatch shows the colour the layout takes.	শেষবার বাছা রং, অথবা স্টাইলের নিজস্ব অ্যাকসেন্ট রং থেকে শুরু হয়; নমুনাটি লেআউট যে রং নেয় তা দেখায়।
@@ -5924,7 +6013,9 @@ Stop	থামুন
 Stop at the state reached so far	এখন পর্যন্ত পৌঁছানো অবস্থায় থামুন
 Stop drawing labels, for faster navigation.	দ্রুত নেভিগেশনের জন্য label আঁকা বন্ধ করুন।
 Stop filling the cache.	Cache পূরণ বন্ধ করুন।
+Stop JupyterLab and its kernels	JupyterLab ও এর কার্নেলগুলো থামান
 Stop MCP relay	MCP relay বন্ধ করুন
+stop must be true or false	stop অবশ্যই true বা false হতে হবে
 Stop Recording	রেকর্ডিং বন্ধ করুন
 Stop the Track	ট্র্যাক থামান
 Stop this download; nothing is added	এই ডাউনলোড থামান; কিছুই যোগ হবে না
@@ -5940,6 +6031,7 @@ Stretch it over the map view, or give control points: the column and row in the 
 Stretch the heights, or cut the relief into a block diagram with walls.	উচ্চতা বাড়িয়ে দেখান, অথবা ভূপ্রকৃতিকে দেয়ালসহ একটি ব্লক ডায়াগ্রামে কাটুন।
 Stretch Type	Stretch-এর ধরন
 Stretch type	Stretch-এর ধরন
+Stroke	Stroke
 Stroke Levels	Stroke স্তর
 Stroke {n}	স্ট্রোক {n}
 Strokes	Stroke
@@ -5992,6 +6084,7 @@ Switch between GPU and CPU map rendering	GPU ও CPU map rendering-এর মধ
 Switch Selection	নির্বাচন বদল করুন
 Switch selection	নির্বাচন বদল করুন
 Switch to a dark basemap	গাঢ় basemap-এ বদল করুন
+Switched off in Layers	লেয়ার প্যানেলে বন্ধ করা আছে
 Symbol	প্রতীক
 Symbol by Expression	এক্সপ্রেশন দিয়ে প্রতীক
 Symbol Color	প্রতীকের রং
@@ -6107,6 +6200,7 @@ The AI Assistant is off. Pictures not attached: {n}.	AI সহকারী ব�
 The AI Assistant's conversation is kept until RustGIS closes: turn the extension on again to see it.	RustGIS বন্ধ না হওয়া পর্যন্ত AI সহকারীর কথোপকথন রাখা হয়: দেখতে এক্সটেনশনটি আবার চালু করুন।
 The AI Assistant's full access ended.	AI সহকারীর পূর্ণ অ্যাক্সেস শেষ হয়েছে।
 The AI Assistant's running request was stopped; what it had already done stays.	AI সহকারীর চলমান অনুরোধ বন্ধ করা হয়েছে; যা আগেই করা হয়েছে তা থেকে যায়।
+The analysis worker stopped	বিশ্লেষণ worker থেমে গেছে
 The angles run counterclockwise, as in mathematics	কোণগুলো ঘড়ির কাঁটার বিপরীতে চলে, গণিতের মতো
 The annotation target changed. Start drawing again.	টীকার লক্ষ্য বদলে গেছে। আবার আঁকা শুরু করুন।
 The answer has no {what}	উত্তরে কোনো {what} নেই
@@ -6119,6 +6213,7 @@ the app ended before it was written	লেখা শেষ হওয়ার �
 the app's storage can't be written to	অ্যাপের স্টোরেজে লেখা যায় না
 The ArcGIS token has expired. Log in to this connection again.	ArcGIS টোকেনের মেয়াদ শেষ হয়েছে। এই সংযোগে আবার লগ ইন করুন।
 The ArcGIS token must be at most 4096 ASCII letters, digits or - _ . ~ + / = characters.	ArcGIS টোকেন সর্বোচ্চ 4096টি ASCII অক্ষর, অঙ্ক বা - _ . ~ + / = অক্ষরের হতে পারে।
+The archive's style couldn't be read.	আর্কাইভের স্টাইল পড়া যায়নি।
 The area is where the system is meant to be used, as its registry gives it, not the border of a country or region.	এলাকাটি হলো যেখানে সিস্টেমটি ব্যবহারের জন্য তৈরি, এর রেজিস্ট্রি যেমন দেয়, কোনো দেশ বা অঞ্চলের সীমানা নয়।
 The area typed crosses ±180°: it is cut there.	টাইপ করা এলাকা ±180° অতিক্রম করে: সেখানে এটি কাটা হয়।
 The arrangement picked is no longer saved: pick the placement again.	বাছা বিন্যাসটি আর সংরক্ষিত নেই: আবার স্থান নির্ধারণ বাছুন।
@@ -6131,6 +6226,7 @@ The assistant is busy; stop it or wait for it to finish.	Assistant ব্যস�
 The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask	Assistant জিজ্ঞেস না করেই ফাইল, ইন্টারনেট, script ও plugin চালায়। 'জিজ্ঞাসা'-তে ফিরতে ক্লিক করুন
 The Assistant sends your messages, and what it needs to know of the map, to the AI provider you choose.	Assistant আপনার বার্তা, এবং মানচিত্র সম্পর্কে যা জানা দরকার, আপনার বেছে নেওয়া AI প্রদানকারীর কাছে পাঠায়।
 The assistant wants to run this, and {why}:	Assistant এটি চালাতে চায়, এবং {why}:
+The attribute name starts or ends with a space, which must match too.	অ্যাট্রিবিউটের নামের শুরুতে বা শেষে একটি স্পেস আছে, সেটিও মিলতে হবে।
 The attribute table goes to a window of its own only in the desktop interface.	শুধু ডেস্কটপ ইন্টারফেসেই অ্যাট্রিবিউট টেবিল নিজস্ব উইন্ডোতে যায়।
 the authenticated request failed	প্রমাণীকৃত অনুরোধ ব্যর্থ হয়েছে
 The autosave couldn't be opened.	স্বয়ংক্রিয় সংরক্ষণ খোলা যায়নি।
@@ -6261,6 +6357,7 @@ The flowtrace didn't answer: the whole flowline nearest the point is shown.	flow
 The form can't show this address ({why}): keep using the address.	ফর্মটি এই ঠিকানা দেখাতে পারে না ({why}): ঠিকানাটিই ব্যবহার করতে থাকুন।
 The form can't show this address's database name: keep using the address.	ফর্মটি এই ঠিকানার ডেটাবেসের নাম দেখাতে পারে না: ঠিকানাটিই ব্যবহার করতে থাকুন।
 The formula was not forgotten: {why}	সূত্রটি ভোলা হয়নি: {why}
+The frame shows the layers this theme records as shown, whatever the map view shows.	মানচিত্র দৃশ্য যা-ই দেখাক, এই থিমে যে লেয়ারগুলো দৃশ্যমান হিসেবে রেকর্ড করা আছে ফ্রেমটি সেগুলোই দেখায়।
 the geodatabase catalog couldn't be read: {why}	জিওডেটাবেসের ক্যাটালগ পড়া যায়নি: {why}
 the GeoLibre runner returned no tool list	GeoLibre রানার কোনো টুলের তালিকা ফেরত দেয়নি
 the geoprocessing environment	জিওপ্রসেসিং পরিবেশ
@@ -6331,7 +6428,6 @@ The layer's fills	Layer-এর পূরণ
 The layer's pixels aren't read yet	লেয়ারের পিক্সেল এখনো পড়া হয়নি
 the layer's projected system, else degrees	লেয়ারের projected ব্যবস্থা, নইলে ডিগ্রি
 The layer's strokes	Layer-এর stroke
-the layout export	লেআউট রপ্তানি
 The layout is no longer in the project; reopen the dialog for the intended layout.	লেআউটটি আর প্রজেক্টে নেই; কাঙ্ক্ষিত লেআউটের জন্য ডায়ালগটি আবার খুলুন।
 The layout the picture was for is no longer open: choose the picture again.	যে লেআউটের জন্য ছবিটি ছিল তা আর খোলা নেই: ছবিটি আবার বেছে নিন।
 The legend couldn't be loaded.	লেজেন্ড লোড করা যায়নি।
@@ -6341,6 +6437,7 @@ The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	�
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	লোকেটর ও লেজেন্ড এই স্টাইলের কলামে থাকে: শুধু উত্তর তীর ও স্কেল বার এই কোণগুলো নেয়।
 The log cut it short or took its secrets out: it would run only in part	লগ এটি ছেঁটে ফেলেছে বা এর গোপন তথ্য সরিয়ে দিয়েছে: এটি শুধু আংশিকভাবে চলবে
 The login is available for this session but was not remembered on this computer.	লগইনটি এই সেশনের জন্য উপলব্ধ, কিন্তু এই কম্পিউটারে মনে রাখা হয়নি।
+The login lasts for this session only.	লগইনটি শুধু এই সেশন পর্যন্ত থাকে।
 The longest a callout's line may be.	কলআউট রেখার সর্বোচ্চ দৈর্ঘ্য।
 The lower value wins instead, as for a road class where 1 is the main road.	এর বদলে কম মানটি অগ্রাধিকার পায়, যেমন রাস্তার শ্রেণিতে 1 মানে প্রধান সড়ক।
 the map	মানচিত্র
@@ -6446,6 +6543,10 @@ The points are in {crs}, which a map of another body doesn't have	বিন্�
 The points in the table are in {crs}. Convert them to the new system, or keep their numbers and only change the system they are read in.	টেবিলের বিন্দুগুলো {crs}-এ আছে। সেগুলোকে নতুন ব্যবস্থায় রূপান্তর করুন, অথবা সংখ্যাগুলো একই রেখে শুধু যে ব্যবস্থায় পড়া হয় তা বদলান।
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	এই স্কেলে বহুভুজ লেয়ারটি আঁকা হয় না। আঁকা না হওয়া পর্যন্ত জুম ইন বা আউট করুন, তারপর আঁকুন।
 the portal	পোর্টাল
+the portal answered HTTP {status}	পোর্টাল HTTP {status} উত্তর দিয়েছে
+the portal didn't confirm revoking the token	পোর্টাল টোকেন প্রত্যাহার নিশ্চিত করেনি
+the portal refused it: {why}	পোর্টাল এটি প্রত্যাখ্যান করেছে: {why}
+the portal's answer isn't JSON	পোর্টালের উত্তর JSON নয়
 The portal's OAuth app	পোর্টালের OAuth app
 the preview	প্রিভিউ
 The preview couldn't be drawn.	প্রিভিউ আঁকা যায়নি।
@@ -6463,6 +6564,8 @@ The project is saved in your home folder or above it, so the assistant asks, as 
 The project keeps where the file is. Read in place, a view at a time: to edit it or define its projection, Load All Features first.	প্রজেক্ট ফাইলটি কোথায় আছে তা রাখে। একই জায়গায় পড়া হয়, একবারে একটি দৃশ্য: সম্পাদনা করতে বা এর প্রজেকশন নির্ধারণ করতে আগে সব ফিচার লোড করুন।
 the project or layout	প্রজেক্ট বা লেআউট
 the project or map	প্রজেক্ট বা মানচিত্র
+The project or map changed while the granules were searched for: nothing was listed or drawn. Search again.	Granule খোঁজার সময় প্রজেক্ট বা মানচিত্র বদলে গেছে: কিছুই তালিকাভুক্ত বা আঁকা হয়নি। আবার খুঁজুন।
+The project or map changed while the NLDI answered: nothing was added. Ask again on the map you want it on.	NLDI উত্তর দেওয়ার সময় প্রজেক্ট বা মানচিত্র বদলে গেছে: কিছুই যোগ করা হয়নি। যে মানচিত্রে এটি চান সেখানে আবার অনুরোধ করুন।
 The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, the layer's own grid, or the map's grid), before drawing.	প্রজেক্ট বা মানচিত্র বদলেছে। আঁকার আগে আবার একটি ছবি বেছে নিন, অথবা ছবি ছাড়া গ্রিড (Web Mercator গ্রিড মিটার, লেয়ারের নিজস্ব গ্রিড, বা মানচিত্রের গ্রিড)।
 the project or mosaic output	প্রজেক্ট বা মোজাইক আউটপুট
 the project or presentation	প্রজেক্ট বা প্রেজেন্টেশন
@@ -6611,7 +6714,9 @@ The sign-in expired. Sign in again.	সাইন ইনের মেয়াদ
 The sign-in is kept in the system keychain, never in the app's settings or a project file.	সাইন-ইন system keychain-এ রাখা হয়, কখনো app-এর setting বা project file-এ নয়।
 The sign-in is still kept in the app's settings folder, readable by your user account: the system keychain is unavailable, so it hasn't been moved there yet.	সাইন-ইন এখনও app-এর settings folder-এ রাখা আছে, আপনার user account পড়তে পারে: system keychain উপলব্ধ নেই, তাই এখনও সেখানে সরানো হয়নি।
 the sign-in timed out: finish it within five minutes	সাইন-ইনের সময় শেষ: পাঁচ মিনিটের মধ্যে এটি শেষ করুন
+The sign-in was forgotten here, but the portal didn't confirm revoking its token ({why}): it may stay valid on the portal until it expires.	সাইন-ইনটি এখান থেকে মুছে ফেলা হয়েছে, কিন্তু পোর্টাল এর টোকেন প্রত্যাহার নিশ্চিত করেনি ({why}): মেয়াদ শেষ না হওয়া পর্যন্ত এটি পোর্টালে বৈধ থাকতে পারে।
 the sign-in window was closed	সাইন-ইন উইন্ডো বন্ধ করা হয়েছে
+The sign-ins were forgotten here, but {count} portal token(s) weren't confirmed revoked ({why}): they may stay valid on the portal until they expire.	সাইন-ইনগুলো এখান থেকে মুছে ফেলা হয়েছে, কিন্তু {count}টি পোর্টাল টোকেনের প্রত্যাহার নিশ্চিত হয়নি ({why}): মেয়াদ শেষ না হওয়া পর্যন্ত এগুলো পোর্টালে বৈধ থাকতে পারে।
 The significance level is a number, such as 0.05	Significance level একটি সংখ্যা, যেমন 0.05
 The size of the layer names. Class labels and the subtitle are drawn at 17/18 of it	লেয়ারের নামের আকার। শ্রেণির লেবেল ও উপশিরোনাম এর 17/18 আকারে আঁকা হয়
 The size of the menu, the panes and the text drawn in them.	মেনু, প্যানেল ও এগুলোর মধ্যে আঁকা টেক্সটের আকার।
@@ -6640,8 +6745,10 @@ The system keychain is locked or access was refused.	System keychain লক ক�
 The system keychain is unavailable, so this sign-in won't be remembered: it lasts until RustGIS closes.	System keychain উপলব্ধ নেই, তাই এই সাইন-ইন মনে রাখা হবে না: এটি RustGIS বন্ধ হওয়া পর্যন্ত থাকবে।
 The system keychain is unavailable.	System keychain পাওয়া যাচ্ছে না।
 the system no longer lets RustGIS reach it	সিস্টেম আর RustGIS-কে এটিতে পৌঁছাতে দেয় না
+The system refused a thread for JupyterLab ({error})	সিস্টেম JupyterLab-এর জন্য একটি থ্রেড দিতে অস্বীকার করেছে ({error})
 The system refused a thread to do this on ({error}); try again	এটি করার জন্য সিস্টেম একটি থ্রেড দিতে অস্বীকার করেছে ({error}); আবার চেষ্টা করুন
 the system refused a thread to read them on ({error})	এগুলো পড়ার জন্য সিস্টেম একটি থ্রেড দিতে অস্বীকার করেছে ({error})
+the system refused a thread to send them on	এগুলো পাঠানোর জন্য সিস্টেম একটি থ্রেড দিতে অস্বীকার করেছে
 The table already holds points. Replace them with the file's, or add the file's after them.	টেবিলে আগে থেকেই বিন্দু আছে। সেগুলো ফাইলের বিন্দু দিয়ে প্রতিস্থাপন করুন, অথবা সেগুলোর পরে ফাইলের বিন্দু যোগ করুন।
 the table Export Table was opened on is gone	যে টেবিলে “টেবিল রপ্তানি” খোলা হয়েছিল সেটি আর নেই
 The table would hold more than {max} points, so nothing was added	টেবিলে {max}টির বেশি বিন্দু হয়ে যেত, তাই কিছুই যোগ করা হয়নি
@@ -6718,6 +6825,7 @@ The whole-read memory cap changed for this run. The saved value is kept because 
 the window's screenshot didn't come back in time, so the map was drawn offscreen	window-এর screenshot সময়মতো আসেনি, তাই মানচিত্র পর্দার বাইরে আঁকা হয়েছে
 the window's screenshot didn't hold the map, so it was drawn offscreen	window-এর screenshot-এ মানচিত্র ছিল না, তাই এটি পর্দার বাইরে আঁকা হয়েছে
 The windows of their own saved last time can't be read: they are left as they are, and where windows are put now lasts only until the app closes.	গতবার সংরক্ষিত নিজস্ব উইন্ডোগুলো পড়া যায় না: এগুলো যেমন আছে তেমন রাখা হয়েছে, এবং এখন উইন্ডো যেখানে রাখা হয় তা শুধু অ্যাপ বন্ধ হওয়া পর্যন্ত থাকে।
+The Z factor grows as the map zooms out, so the relief doesn't flatten. Turning it off forgets a power and pixel factor set by a command	মানচিত্র জুম আউট হলে Z ফ্যাক্টর বাড়ে, তাই ভূপ্রকৃতি সমতল দেখায় না। এটি বন্ধ করলে কমান্ড দিয়ে নির্ধারিত ঘাত ও পিক্সেল ফ্যাক্টর মুছে যায়
 the Zarr dialog	Zarr ডায়ালগ
 The zone of the date-times without one, read where they have to be one moment. The values stay as written.	সময় অঞ্চলহীন তারিখ-সময়ের অঞ্চল, যেখানে সেগুলোকে একটি নির্দিষ্ট মুহূর্ত হতে হয় সেখানে পড়া হয়। মানগুলো যেমন লেখা তেমনই থাকে।
 The {count} features the check flagged are excluded, but the layer changed since. Check again to see whether any feature needs attention.	পরীক্ষায় চিহ্নিত {count}টি ফিচার বাদ দেওয়া আছে, কিন্তু তারপর লেয়ারটি বদলেছে। কোনো ফিচারে মনোযোগ প্রয়োজন কি না দেখতে আবার পরীক্ষা করুন।
@@ -6729,6 +6837,7 @@ Theme {name} loaded and kept at {path}	থিম {name} লোড হয়ে�
 there are no unsaved changes to restore	পুনরুদ্ধারের মতো কোনো অসংরক্ষিত পরিবর্তন নেই
 There is no cache folder to keep the installer in.	ইনস্টলার রাখার মতো কোনো ক্যাশ ফোল্ডার নেই।
 There is no expression defined.	কোনো expression নির্ধারিত নেই।
+There is no folder for JupyterLab's settings	JupyterLab-এর সেটিংসের জন্য কোনো ফোল্ডার নেই
 There is no legend or colorbar to box.	বাক্সে রাখার মতো কোনো লেজেন্ড বা কালারবার নেই।
 There is no legend or colorbar to make room for.	জায়গা করে দেওয়ার মতো কোনো লেজেন্ড বা কালারবার নেই।
 There is no legend to leave it out of.	এটিকে বাদ দেওয়ার মতো কোনো লেজেন্ড নেই।
@@ -6744,6 +6853,7 @@ These changes can't be restored because {file} was changed since.	এই পর�
 These changes need a newer version of RustGIS.	এই পরিবর্তনগুলোর জন্য RustGIS-এর নতুন সংস্করণ দরকার।
 These diagnostics help someone find what went wrong: this RustGIS and computer, the bugs met, the last commands as a script that runs them again, and Messages. Logins and secrets RustGIS recognises are taken out, but not every password can be told from other text, and file paths and layer names stay. Read them first, and delete anything you don't want to share: Copy and Report on GitHub use the text as you leave it.	এই ডায়াগনস্টিক কাউকে খুঁজে পেতে সাহায্য করে কী ভুল হয়েছে: এই RustGIS ও কম্পিউটার, যে bug দেখা দিয়েছে, শেষ কমান্ডগুলো সেগুলো আবার চালানোর একটি স্ক্রিপ্ট হিসেবে, এবং বার্তা। RustGIS যে লগইন ও গোপন তথ্য চেনে সেগুলো সরিয়ে ফেলা হয়, কিন্তু প্রতিটি পাসওয়ার্ড অন্য টেক্সট থেকে আলাদা করা যায় না, এবং ফাইলের পথ ও লেয়ারের নাম থেকে যায়। আগে এগুলো পড়ুন, এবং যা শেয়ার করতে চান না তা মুছে দিন: কপি ও GitHub-এ জানান আপনি যেভাবে রেখে দেন সেই টেক্সট ব্যবহার করে।
 These layers share no numeric field.	এই লেয়ারগুলোর কোনো সাধারণ সংখ্যা ফিল্ড নেই।
+These rules have incompatible filters or metadata. Edit the style directly.	এই নিয়মগুলোর ফিল্টার বা মেটাডেটা সামঞ্জস্যপূর্ণ নয়। স্টাইলটি সরাসরি সম্পাদনা করুন।
 Thesis figure, full page (160 × 225 mm)	থিসিসের চিত্র, পুরো পৃষ্ঠা (160 × 225 mm)
 Thesis figure, half page (160 × 110 mm)	থিসিসের চিত্র, অর্ধেক পৃষ্ঠা (160 × 110 mm)
 they couldn't be written	এগুলো লেখা যায়নি
@@ -6783,6 +6893,7 @@ This computer's time zone	এই কম্পিউটারের সময় 
 This connection has no user: set user (connection.edit) to generate a token.	এই সংযোগের কোনো ব্যবহারকারী নেই: টোকেন তৈরি করতে user (connection.edit) সেট করুন।
 This connection is logged out. Log in explicitly to use it again.	এই সংযোগ লগ আউট অবস্থায় আছে। আবার ব্যবহার করতে স্পষ্টভাবে লগ ইন করুন।
 This connection uses unencrypted http://. Tick the confirmation before sending its password or key.	এই সংযোগ এনক্রিপশনহীন http:// ব্যবহার করে। এর পাসওয়ার্ড বা key পাঠানোর আগে নিশ্চিতকরণে টিক দিন।
+This connection will use an ArcGIS token.	এই সংযোগ একটি ArcGIS টোকেন ব্যবহার করবে।
 This dataset is private. Organization admins may still have access.	এই ডেটাসেটটি ব্যক্তিগত। প্রতিষ্ঠানের অ্যাডমিনদের তবু প্রবেশাধিকার থাকতে পারে।
 This dataset keeps its sharing settings.	এই ডেটাসেটের শেয়ারিং সেটিংস একই থাকে।
 This device didn't say how much memory RustGIS may use, so its limits plan for 1.5 GiB.	RustGIS কতটা মেমরি ব্যবহার করতে পারবে এই ডিভাইস তা জানায়নি, তাই এর সীমাগুলো 1.5 GiB ধরে ঠিক করা হয়েছে।
@@ -6853,9 +6964,11 @@ This request's login does not belong to this session.	এই অনুরোধ�
 This result is kept	এই ফলাফল রাখা হয়েছে
 This row has no shape to zoom to.	এই সারির জুম করার মতো কোনো আকৃতি নেই।
 This row isn't selected.	এই সারিটি নির্বাচিত নয়।
+This rule's paint is not an object.	এই নিয়মের paint কোনো অবজেক্ট নয়।
 This run has no tool form to open	এই run-এ খোলার মতো tool form নেই
 This S3 connection choice is no longer available.	এই S3 সংযোগের পছন্দটি আর উপলব্ধ নেই।
 This scan's fit holds no points to load	এই স্ক্যানের ফিটে লোড করার মতো কোনো বিন্দু নেই
+This sends {name} to {origin} for this connection. Layers there without a chosen connection may also use this login instead of a token in their address.	এটি এই সংযোগের জন্য {origin}-এ {name} পাঠায়। সেখানকার যেসব লেয়ারের জন্য কোনো সংযোগ বেছে নেওয়া হয়নি, সেগুলোও ঠিকানার টোকেনের বদলে এই লগইন ব্যবহার করতে পারে।
 This service layer isn't recorded: its tile discovery crossed origins, and a task could use a different login.	এই সার্ভিস লেয়ার রেকর্ড করা হয়নি: এর tile খোঁজা একাধিক origin অতিক্রম করেছে, এবং কোনো কাজ ভিন্ন লগইন ব্যবহার করতে পারে।
 This shortcut file needs a newer RustGIS ({caps}).	এই শর্টকাট ফাইলের জন্য RustGIS-এর নতুন সংস্করণ দরকার ({caps})।
 This step	এই ধাপ
@@ -6873,6 +6986,7 @@ Ticks	Tick
 Ticks only	শুধু tick
 Tile archive	টাইল আর্কাইভ
 Tile Archive File…	টাইল আর্কাইভ ফাইল…
+Tile Format	টাইল ফরম্যাট
 Tile layer has changed; search again	Tile layer বদলে গেছে; আবার খুঁজুন
 Tile layer not found	Tile layer পাওয়া যায়নি
 Tile Layer Properties	Tile layer-এর বৈশিষ্ট্য
@@ -6992,6 +7106,7 @@ Trend Analysis	প্রবণতা বিশ্লেষণ
 Trend Analysis…	প্রবণতা বিশ্লেষণ…
 Trend over a series of rasters	Raster series জুড়ে trend
 Triangle	ত্রিভুজ
+Trim Distance (m)	ছাঁটার দূরত্ব (m)
 TRUE	TRUE
 True color	প্রকৃত রং
 Trust the server's certificate	সার্ভারের সার্টিফিকেট বিশ্বাস করুন
@@ -7007,12 +7122,14 @@ Tu	ম
 Turkey	তুরস্ক
 Turn	ঘূর্ণন
 Turn (degrees)	ঘূর্ণন (ডিগ্রি)
+Turn (°)	ঘূর্ণন (°)
 Turn each mark with the line's direction	প্রতিটি মার্ক রেখার দিক অনুসারে ঘোরান
 Turn each point's marker by the angle in a field, in degrees	প্রতিটি বিন্দুর মার্কার একটি field-এর কোণ অনুসারে ঘোরান, ডিগ্রিতে
 Turn editing on and choose a loaded polygon layer in a flat Earth map.	সম্পাদনা চালু করুন এবং সমতল পৃথিবীর মানচিত্রে একটি লোড করা বহুভুজ লেয়ার বেছে নিন।
 Turn editing on and select a loaded polygon layer in a flat Earth map.	সম্পাদনা চালু করুন এবং সমতল পৃথিবীর মানচিত্রে একটি লোড করা বহুভুজ লেয়ার নির্বাচন করুন।
 Turn editing on or off for the map.	মানচিত্রের জন্য editing চালু বা বন্ধ করুন।
 Turn editing on to add points.	বিন্দু যোগ করতে সম্পাদনা চালু করুন।
+Turn is a number of degrees, clockwise	ঘূর্ণন হলো ঘড়ির কাঁটার দিকে ডিগ্রির একটি সংখ্যা
 Turn Labels Off	Label বন্ধ করুন
 Turn labels on or off.	Label চালু বা বন্ধ করুন।
 Turn Off	বন্ধ করুন
@@ -7135,6 +7252,7 @@ Update It	এটি আপডেট করুন
 Update It…	এটি আপডেট করুন…
 Update Job	Job আপডেট করুন
 Update Label Class	Label class আপডেট করুন
+Update Map Theme	মানচিত্রের থিম আপডেট করুন
 Update Rotated Box	ঘোরানো বাক্স আপডেট করুন
 Update to {version}	{version}-এ আপডেট করুন
 Updated	আপডেট করা হয়েছে
@@ -7152,6 +7270,8 @@ US State GIS…	যুক্তরাষ্ট্রের রাজ্য GIS�
 USA Contiguous Albers Equal Area	সংলগ্ন যুক্তরাষ্ট্রের Albers Equal Area
 Use	ব্যবহার করুন
 Use a browser download to export shortcuts.	শর্টকাট রপ্তানি করতে ব্রাউজার ডাউনলোড ব্যবহার করুন।
+Use a field other than $id or $type and a single value. For true or false use == or !=.	$id বা $type ছাড়া অন্য একটি ফিল্ড এবং একটিমাত্র মান ব্যবহার করুন। true বা false-এর জন্য == বা != ব্যবহার করুন।
+Use a flavour for Protomaps vector tiles. Leave Automatic for pictures and other schemas.	Protomaps ভেক্টর টাইলের জন্য একটি রঙের স্টাইল ব্যবহার করুন। ছবি ও অন্যান্য স্কিমার জন্য “স্বয়ংক্রিয়” রাখুন।
 Use a Single Stroke	একটি stroke ব্যবহার করুন
 Use an API key	একটি API কী ব্যবহার করুন
 Use another account	অন্য account ব্যবহার করুন
@@ -7176,6 +7296,7 @@ Use Ollama	Ollama ব্যবহার করুন
 Use point {n}	বিন্দু {n} ব্যবহার করুন
 Use Restore to recover these changes from the project file.	প্রজেক্ট ফাইল থেকে এই পরিবর্তনগুলো ফিরে পেতে “পুনরুদ্ধার করুন” ব্যবহার করুন।
 Use System	সিস্টেমেরটি ব্যবহার করুন
+Use text, a number, true or false. Quote text like "007". Missing attributes never match.	টেক্সট, সংখ্যা, true বা false ব্যবহার করুন। "007"-এর মতো টেক্সট উদ্ধৃতিচিহ্নে দিন। অনুপস্থিত অ্যাট্রিবিউট কখনো মেলে না।
 Use the Desktop Interface	ডেস্কটপ ইন্টারফেস ব্যবহার করুন
 Use the file's coordinate system. The layer will contain only features whose bounds meet this box.	ফাইলের স্থানাঙ্ক ব্যবস্থা ব্যবহার করুন। লেয়ারে শুধু সেই ফিচার থাকবে যার সীমানা এই বাক্সকে ছুঁয়েছে।
 Use the File's Credit	ফাইলের কৃতজ্ঞতা ব্যবহার করুন
@@ -7185,6 +7306,7 @@ Use the Layer's Strokes	Layer-এর stroke ব্যবহার করুন
 Use the project's	প্রজেক্টেরটি ব্যবহার করুন
 Use the Touch Interface	টাচ ইন্টারফেস ব্যবহার করুন
 Use theme color	থিমের রং ব্যবহার করুন
+Use value	মানটি ব্যবহার করুন
 Use {code}	{code} ব্যবহার করুন
 Use {zone}	{zone} ব্যবহার করুন
 User	ব্যবহারকারী
@@ -7211,6 +7333,8 @@ Usual: bold over classes, regular for a layer drawn in one symbol	সাধা�
 Usual: regular	সাধারণ: সাধারণ পুরুত্ব
 Utilities	উপযোগিতা
 UTM	UTM
+UV_NO_PROGRESS	UV_NO_PROGRESS
+UV_PYTHON_PREFERENCE	UV_PYTHON_PREFERENCE
 Valid combinations, one per line: a, b	প্রতি লাইনে একটি করে বৈধ সমন্বয়: a, b
 Valid expression · {n} matching rows	বৈধ expression · {n}টি মেলা সারি
 Valid: {n} of {of} features match	বৈধ: {of}টি feature-এর মধ্যে {n}টি মিলে গেছে
@@ -7233,6 +7357,7 @@ Vantor's open imagery of disasters: pick an event and a phase (before or after i
 Vantor…	Vantor…
 Variable	ভেরিয়েবল
 Variables ▾	Variable ▾
+Varies	বিভিন্ন
 Variogram Model	ভ্যারিওগ্রাম মডেল
 Vector and raster data	Vector ও raster data
 Vector Layer	ভেক্টর লেয়ার
@@ -7332,6 +7457,7 @@ Web service (detected)	ওয়েব service (শনাক্ত করা হ
 Web Style	ওয়েব style
 Web Tile Layers	ওয়েব tile layer
 Web Tool	ওয়েব tool
+WebP	WebP
 Website	ওয়েবসাইট
 Weekly usage	সাপ্তাহিক ব্যবহার
 Weight	ওজন
@@ -7340,6 +7466,7 @@ Weight: {field}	ওজন: {field}
 weighted blending	ভারযুক্ত মিশ্রণ
 Weights	ওজন
 Welcome to RustGIS	RustGIS-এ স্বাগতম
+Welcome to RustGIS.ipynb	Welcome to RustGIS.ipynb
 West	পশ্চিম
 West must be less than East, and South less than North.	পশ্চিম অবশ্যই পূর্বের চেয়ে কম, এবং দক্ষিণ উত্তরের চেয়ে কম হতে হবে।
 West {west}, South {south}, East {east}, North {north}	পশ্চিম {west}, দক্ষিণ {south}, পূর্ব {east}, উত্তর {north}
@@ -7542,6 +7669,8 @@ Your favourites aren't in this version's catalog.	আপনার প্রি�
 Your Gemini API key	আপনার Gemini API key
 Your GitHub account	আপনার GitHub অ্যাকাউন্ট
 Your Google account	আপনার Google অ্যাকাউন্ট
+your Jupyter settings let anyone in without a token. Remove the empty token from them, then try again.	আপনার Jupyter সেটিংস টোকেন ছাড়াই যে কাউকে ঢুকতে দেয়। সেখান থেকে ফাঁকা টোকেনটি সরিয়ে আবার চেষ্টা করুন।
+your Jupyter settings set a token of their own. Remove it from them, then try again.	আপনার Jupyter সেটিংসে নিজস্ব একটি টোকেন সেট করা আছে। সেখান থেকে এটি সরিয়ে আবার চেষ্টা করুন।
 Your last changes are missing. Do them again.	আপনার সর্বশেষ পরিবর্তনগুলো নেই। সেগুলো আবার করুন।
 Your Ollama account	আপনার Ollama অ্যাকাউন্ট
 Your own server, or another address	আপনার নিজের server, অথবা অন্য ঠিকানা
@@ -7636,6 +7765,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {count} actions so far	এ পর্যন্ত {count}টি কাজ
 {count} declined	{count}টি প্রত্যাখ্যাত
 {count} directory entry error(s)	{count}টি ডিরেক্টরি এন্ট্রির ত্রুটি
+{count} earlier portal token(s) weren't confirmed revoked either.	আগের {count}টি পোর্টাল টোকেনের প্রত্যাহারও নিশ্চিত হয়নি।
 {count} entries	{count}টি এন্ট্রি
 {count} entries of {dir} couldn't be read and weren't opened: {error}	{dir}-এর {count}টি এন্ট্রি পড়া যায়নি এবং খোলা হয়নি: {error}
 {count} failed	{count}টি ব্যর্থ
@@ -7695,6 +7825,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {file} wasn't loaded: another file is waiting for your answer	{file} লোড হয়নি: অন্য একটি ফাইল আপনার উত্তরের অপেক্ষায় আছে
 {file} wasn't loaded: the points it was for changed	{file} লোড হয়নি: যে বিন্দুগুলোর জন্য এটি ছিল সেগুলো বদলেছে
 {file} wasn't loaded: the request for it is no longer there	{file} লোড হয়নি: এর অনুরোধটি আর নেই
+{file} wasn't opened. Choose it on its own.	{file} খোলা হয়নি। এটি আলাদাভাবে বেছে নিন।
 {file} with {n} points was sent to be downloaded: check it was kept	{n}টি বিন্দুসহ {file} ডাউনলোডের জন্য পাঠানো হয়েছে: এটি রাখা হয়েছে কি না দেখে নিন
 {from}–{to} of {count}	{count}টির মধ্যে {from}–{to}
 {id} wasn't loaded: {error}	{id} লোড হয়নি: {error}
@@ -7724,6 +7855,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {layer}: {added} added, {modified} changed, {deleted} deleted	{layer}: {added}টি যোগ, {modified}টি পরিবর্তন, {deleted}টি মোছা হয়েছে
 {layer}: {statistic} of {field} by {group}	{layer}: {group} অনুসারে {field}-এর {statistic}
 {layer}: {y} vs {x}	{layer}: {y} বনাম {x}
+{lines}\n(the end of its log)	{lines}\n(এর লগের শেষ অংশ)
 {map} in map units	মানচিত্রের এককে {map}
 {map} time.gif	{map} সময়.gif
 {ms} ms	{ms} ms
@@ -7833,6 +7965,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} features with no number in the field are left out.	ফিল্ডে সংখ্যা নেই এমন {n}টি ফিচার বাদ দেওয়া হয়েছে।
 {n} files	{n}টি ফাইল
 {n} files chosen for a project that was replaced weren't added: add them again.	প্রতিস্থাপিত হওয়া একটি প্রজেক্টের জন্য বাছা {n}টি ফাইল যোগ করা হয়নি: সেগুলো আবার যোগ করুন।
+{n} files weren't opened. Choose them one at a time.	{n}টি ফাইল খোলা হয়নি। একবারে একটি করে বেছে নিন।
 {n} found where the map is	মানচিত্র যেখানে আছে সেখানে {n}টি পাওয়া গেছে
 {n} found; the map holds more than one search reads: zoom in for the rest	{n}টি পাওয়া গেছে; মানচিত্রে এক অনুসন্ধানে যতটা পড়া যায় তার চেয়ে বেশি আছে: বাকিগুলোর জন্য জুম ইন করুন
 {n} GB	{n} GB
@@ -7971,11 +8104,13 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {what} was cancelled before starting	{what} শুরু হওয়ার আগেই বাতিল হয়েছে
 {what} was cancelled before starting ({n} requests)	{what} শুরু হওয়ার আগেই বাতিল হয়েছে ({n}টি অনুরোধ)
 {what} was left: {why}	{what} বাদ দেওয়া হয়েছে: {why}
+{why}: {tool} may still finish: {what}	{why}: {tool} তবু শেষ হতে পারে: {what}
 {width} × {height} mm	{width} × {height} mm
 {width} × {height} pixels · EPSG:{epsg}	{width} × {height} পিক্সেল · EPSG:{epsg}
 {w} × {h} mm · {zoom}% · drag to move (Alt: no snapping), Shift-drag a map frame to pan it, wheel to zoom	{w} × {h} mm · {zoom}% · সরাতে টানুন (Alt: স্ন্যাপিং ছাড়া), ম্যাপ ফ্রেম প্যান করতে Shift চেপে টানুন, জুম করতে হুইল
 © OpenStreetMap contributors	© OpenStreetMap অবদানকারীরা
 ±, dequantised	±, ডিকোয়ান্টাইজড
+× {z} at this scale	এই স্কেলে × {z}
 — fps	— fps
 “{text}” ({count} characters) wasn't written: another cell was opened first.	“{text}” ({count}টি অক্ষর) লেখা হয়নি: আগে অন্য একটি ঘর খোলা হয়েছে।
 “{text}” ({count} characters) wasn't written: its box didn't show in time.	“{text}” ({count}টি অক্ষর) লেখা হয়নি: এর বাক্স সময়মতো দেখা দেয়নি।
