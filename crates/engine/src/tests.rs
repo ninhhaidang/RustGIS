@@ -18223,6 +18223,20 @@ fn reports_group_summarise_relate_export_and_reopen() {
     assert_eq!(count(&s), 0, "an unsaved project reads no picture files");
     s.run("project.saveAs", &json!({"path": dir.join("p.rgis").to_str().unwrap()})).unwrap();
     assert_eq!(count(&s), 1, "only the relative path inside the project folder");
+    // So does the pane's preview, drawn on a copy of the project (#4605).
+    let (drawn, _) = crate::cmd::report::preview_work(&s, pi, 0, None)();
+    let pictures = drawn.unwrap().built.0.blocks.iter().filter(|b| matches!(b, Block::Picture { .. })).count();
+    assert_eq!(pictures, 1, "the preview finds the project's folder");
+    // Its copy holds the live layers' rows, not rows of its own.
+    let (_retained, copy) = crate::cmd::layout::copy_of(&s)();
+    let held = |s: &Session| crate::undo_memory::allocations(&s.project).iter().map(|piece| piece.id()).collect::<Vec<_>>();
+    assert!(!held(&s).is_empty() && held(&s) == held(&copy));
+    // Told to stop, the build ends at a record.
+    {
+        let _stop = rustgis_data::progress::also_stop_when(std::sync::Arc::new(true.into()));
+        let stopped = crate::cmd::report::build(&s, pi).err();
+        assert_eq!(stopped, Some(rustgis_data::DataError::Cancelled.to_string()));
+    }
     // Renaming a report keeps links to it; exports are .pdf or .png only.
     s.run("report.update", &json!({"report": "Cities", "name": "World cities"})).unwrap();
     let countries = s.project.reports.iter().find(|r| r.name == "Countries").unwrap();

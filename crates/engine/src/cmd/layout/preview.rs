@@ -19,10 +19,11 @@ pub struct PublicationPreview {
     pub warnings: Vec<String>,
 }
 
-/// Makes a copy of `s` to run `layout.publication` on, there or on another thread: what the
-/// command reads of the session, with the logins already open (it opens none). Its streamed
-/// layers are read anew ([`rustgis_map::Map::detach_reads`]).
-fn copy_of(s: &Session) -> impl FnOnce() -> (ReadRows, Session) + Send + 'static {
+/// Makes a copy of `s` to run `layout.publication` on, or draw a report's preview from
+/// ([`crate::cmd::report::preview_work`]), there or on another thread: what they read of the
+/// session, with the logins already open (it opens none). Its streamed layers are read anew
+/// ([`rustgis_map::Map::detach_reads`]).
+pub(crate) fn copy_of(s: &Session) -> impl FnOnce() -> (ReadRows, Session) + Send + 'static {
     let mut project = s.project.clone();
     for m in &mut project.maps {
         m.detach_reads();

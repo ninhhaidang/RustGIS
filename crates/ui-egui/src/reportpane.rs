@@ -1,25 +1,36 @@
 //! The Report pane: pick a report, set what it lists (fields, groups, statistics, pictures,
 //! attachments, a chart), add sections, and page through a preview.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value, json};
 
 use crate::RustGisApp;
 use crate::theme::{Tokens, semibold};
+use rustgis_engine::cmd::layout::PageMaps;
+use rustgis_engine::cmd::report::{self, Built, ReportPreview};
 use rustgis_engine::map::report::Section;
 
 /// State of the Report pane.
 #[derive(Default)]
 pub struct ReportState {
     pub page: usize,
-    /// The preview: what it shows (report JSON and page), its texture and the page count.
-    pub preview: Option<(String, egui::TextureHandle, usize)>,
-    /// A page that failed to draw, for the report, page and project revision it was drawn for: not
-    /// drawn again, nor said again, until one of them changes.
-    pub failed_draw: Option<(String, String)>,
-    /// The built report and its pages, for the report and project revision they were built from:
-    /// turning pages only redraws a page, it doesn't rebuild the report.
-    pub built: Option<((usize, u64), Result<(rustgis_engine::map::report::Doc, Vec<rustgis_engine::render::report::Page>), String>)>,
+    preview: Option<Shown>,
+    /// Why a page couldn't be drawn, under the key it was drawn for ([`key`]): not drawn again, nor
+    /// said again, until the key changes.
+    failed: Option<(String, String)>,
+    /// The built report, under the project, report and revision it was built from: turning pages
+    /// only draws a page, it doesn't build the report again.
+    built: Option<(BuiltFor, Arc<Built>)>,
+    drawing: Option<Drawing>,
+    /// The pane has shown a preview since the last [`release`], in its place or in a window of its own
+    /// (whose passes egui counts apart).
+    shown: bool,
+    /// A test's drawing, which waits here before it draws.
+    #[cfg(test)]
+    hold: Option<mpsc::Receiver<()>>,
     pub stat_field: String,
     pub stat_kind: String,
     pub page_title: String,
@@ -93,7 +104,9 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let fields: Vec<String> = rustgis_engine::cmd::report::layer_of(&app.session, i)
         .map(|l| l.dataset.fields.iter().map(|f| f.name.clone()).collect())
         .unwrap_or_default();
-    preview(app, ui, i, t);
+    // In a scope of its own: whatever the preview shows, the boxes below keep their ids, and so what
+    // is being typed in them.
+    ui.push_id("report_preview", |ui| preview(app, ui, i, t));
 
     heading(ui, "Report");
     // Text being typed lives in the pane's state (rebuilt each frame it would lose keystrokes);
@@ -310,94 +323,284 @@ pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     });
 }
 
-/// A small preview of the current page, with page buttons. It's redrawn when the report or the
-/// page changes.
-fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
-    // Any change to the report, its data or the selection runs a command, which moves the
-    // revision on.
-    let key = format!("{i}#{}#{}", app.reports.page, app.session.revision);
-    if app.reports.preview.as_ref().is_none_or(|p| !crate::layoutview::preview_current(&p.0, &key)) {
-        app.reports.preview = None;
-        let built_for = (i, app.session.revision);
-        if app.reports.built.as_ref().is_none_or(|b| b.0 != built_for) {
-            let s = &app.session;
-            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rustgis_engine::cmd::report::pages(s, i)))
-                .unwrap_or_else(|payload| Err(crate::bug("the preview", payload.as_ref())));
-            // A bug's failure, said once as it's made (the pane draws it each frame), so Messages
-            // keeps its details.
-            if let Err(e) = &built
-                && rustgis_engine::data::incident::named(e).is_some()
-            {
-                app.session.notify(e.clone(), true);
-            }
-            // A failure is kept too, so it isn't retried every frame until something changes.
-            app.reports.built = Some((built_for, built));
+/// The project ([`rustgis_engine::Session::opened`]) and report a page is of: the report by its
+/// instance, as another can take its number and its name once it is deleted.
+type Of = (u64, Option<u64>);
+
+/// Report `i` of the project open now.
+fn of(app: &RustGisApp, i: usize) -> Of {
+    (app.session.opened, app.session.project.reports.get(i).map(|r| r.instance_id()))
+}
+
+/// The page the preview shows.
+struct Shown {
+    of: Of,
+    /// What it was drawn for ([`key`], as [`crate::layoutview::preview_key`] keeps it).
+    key: String,
+    texture: egui::TextureHandle,
+    pages: usize,
+}
+
+/// The report and the project's revision a report is built from.
+type BuiltFor = (Of, u64);
+
+/// A page being drawn on a thread of its own (#4605), so a long table or a layout page's maps don't
+/// hold the window.
+struct Drawing {
+    key: String,
+    built_for: BuiltFor,
+    page: usize,
+    /// Tells it to stop: nobody wants what it draws.
+    stop: Arc<AtomicBool>,
+    /// Memory was released while it ran ([`ReportState::release_memory`]).
+    trimmed: bool,
+    done: mpsc::Receiver<Made>,
+}
+
+/// What a drawing gives back.
+struct Made {
+    drawn: Result<ReportPreview, String>,
+    /// The tile cache's generation before it was drawn ([`crate::layoutview::preview_key`]).
+    drawn_at: u64,
+    /// The copy of the maps it was drawn on; none after a bug, which may have left it half drawn.
+    maps: Option<PageMaps>,
+    /// The coordinate systems it asked for, for the session to say.
+    crs_used: Vec<(String, String)>,
+}
+
+impl ReportState {
+    /// Low memory: the built report goes (its page stays shown, and it is built again for the next
+    /// one), and the copy being drawn on holds caches the session has just cleared, which are
+    /// cleared again where it lands.
+    pub(crate) fn release_memory(&mut self) {
+        self.built = None;
+        if let Some(drawing) = &mut self.drawing {
+            drawing.trimmed = true;
         }
-        let (doc, pages) = match &app.reports.built {
-            Some((_, Ok((doc, pages)))) => (doc, pages),
-            Some((_, Err(e))) => {
-                ui.push_id("build_error", |ui| {
-                    crate::diagnosticlog::error_line(ui, e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
-                });
-                return;
-            }
-            None => return,
+    }
+}
+
+/// What a page is drawn for: the report, the page and the project's revision. Any change to the
+/// report, its data or the selection runs a command, which moves the revision on.
+fn key_of(((opened, report), revision): &BuiltFor, page: usize) -> String {
+    format!("{opened}#{report:?}#{page}#{revision}")
+}
+
+/// What the preview shows now ([`key_of`]).
+fn key(app: &RustGisApp, i: usize) -> String {
+    key_of(&(of(app, i), app.session.revision), app.reports.page)
+}
+
+/// Runs `draw`, a bug in it said as the preview's failure.
+fn caught<T>(draw: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw)).map_err(|payload| crate::bug("the preview", payload.as_ref()))
+}
+
+/// Draws the page for `key`: on a thread of its own where reads run off the frame (the desktop and
+/// mobile apps), on a copy of the project, else here (the browser, which has one thread).
+fn draw(app: &mut RustGisApp, ctx: &egui::Context, i: usize, key: String) {
+    let built_for = (of(app, i), app.session.revision);
+    let built = app.reports.built.as_ref().filter(|(made_for, _)| *made_for == built_for).map(|(_, built)| built.clone());
+    let page = app.reports.page;
+    if !app.reads_off_frame || cfg!(target_arch = "wasm32") {
+        let drawn_at = rustgis_engine::render::rustgis_tiles::cache::generation();
+        let drawn = caught(|| report::preview(&mut app.session, i, page, built)).and_then(|drawn| drawn);
+        return show(app, ctx, &key, built_for, drawn, drawn_at);
+    }
+    let work = report::preview_work(&app.session, i, page, built);
+    let (send, done) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (stopped, repaint) = (stop.clone(), ctx.clone());
+    let (diagnostics, language) = (app.session.diagnostics.capture(), crate::i18n::current());
+    #[cfg(test)]
+    let hold = app.reports.hold.take();
+    let run = move || {
+        crate::i18n::set_current(language);
+        let _diagnostics = diagnostics.enter();
+        let _frames = rustgis_engine::render::cancel::install(stopped.clone());
+        let _reads = rustgis_engine::data::progress::also_stop_when(stopped);
+        #[cfg(test)]
+        if let Some(hold) = hold {
+            let _ = hold.recv();
+        }
+        let drawn_at = rustgis_engine::render::rustgis_tiles::cache::generation();
+        let (drawn, maps) = match caught(work) {
+            Ok((drawn, maps)) => (drawn, Some(maps)),
+            Err(bug) => (Err(bug), None),
         };
-        if let Some((failed, e)) = &app.reports.failed_draw
-            && *failed == key
-        {
-            ui.push_id("draw_error", |ui| {
-                crate::diagnosticlog::error_line(ui, e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
-            });
+        let crs_used = rustgis_engine::data::raster::crs::take_used();
+        // Its conversions are noted for this thread alone, and nothing here says them.
+        let _ = rustgis_engine::data::raster::crs::take_converted();
+        // The app may be closing: nothing to tell then.
+        let _ = send.send(Made { drawn, drawn_at, maps, crs_used });
+        repaint.request_repaint();
+    };
+    let spawned =
+        std::thread::Builder::new().name("Report preview".into()).spawn(move || rustgis_engine::data::raster::crs::on_worker(run));
+    match spawned {
+        Ok(_) => app.reports.drawing = Some(Drawing { key, built_for, page, stop, trimmed: false, done }),
+        Err(e) => app.reports.failed = Some((key, crate::thread_refused(&e))),
+    }
+}
+
+/// Shows what was drawn for `key`, or keeps why it couldn't be. One drawn before the project
+/// changed is shown as the page before, saying nothing: the next drawing says what holds.
+fn show(app: &mut RustGisApp, ctx: &egui::Context, key: &str, built_for: BuiltFor, drawn: Result<ReportPreview, String>, drawn_at: u64) {
+    let current = built_for.1 == app.session.revision;
+    let made = match drawn {
+        Ok(made) => made,
+        Err(e) => {
+            say_bug(app, &e);
+            if current {
+                app.reports.preview = None;
+                app.reports.failed = Some((key.to_string(), e));
+            }
             return;
         }
-        let (s, page) = (&mut app.session, app.reports.page);
-        let drawn_at = rustgis_engine::render::rustgis_tiles::cache::generation();
-        let (drawn, said) = rustgis_engine::render::shadows_said(|| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, String> {
-                let page = page.min(pages.len().saturating_sub(1));
-                let (pm, _, _) =
-                    rustgis_engine::render::report::draw_page(doc, pages, page, 60.0, &s.project.layouts, &mut s.project.maps)?;
-                Ok((pm, page, pages.len()))
-            }))
-            .unwrap_or_else(|payload| Err(crate::bug("the preview", payload.as_ref())))
+    };
+    if current {
+        crate::layoutview::say_frame_shadows(app, &made.shadows);
+        app.reports.failed = None;
+        // The last page, where the one asked for is past it.
+        app.reports.page = made.page;
+    }
+    let pm = &made.pixmap;
+    let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+    let texture = ctx.load_texture("report_preview", img, egui::TextureOptions::LINEAR);
+    let key = crate::layoutview::preview_key(&key_of(&built_for, made.page), &made.shadows, drawn_at);
+    app.reports.preview = Some(Shown { of: built_for.0, key, texture, pages: made.built.1.len() });
+    app.reports.built = Some((built_for, made.built));
+}
+
+/// Says a bug's failure once, as it's met (the pane draws it each frame), so Messages keeps its
+/// details.
+fn say_bug(app: &mut RustGisApp, e: &str) {
+    if rustgis_engine::data::incident::named(e).is_some() {
+        app.session.notify(e.to_string(), true);
+    }
+}
+
+/// Takes the drawing that has finished, if one has, and shows its page. One told to stop gives only
+/// the systems it asked for and a bug it met.
+fn land(app: &mut RustGisApp, ctx: &egui::Context) {
+    let Some(drawing) = &app.reports.drawing else { return };
+    let made = match drawing.done.try_recv() {
+        Ok(made) => made,
+        Err(mpsc::TryRecvError::Empty) => return,
+        // The thread ended without an answer.
+        Err(mpsc::TryRecvError::Disconnected) => Made {
+            drawn: Err(crate::tl!("its drawing thread ended unexpectedly").to_string()),
+            drawn_at: 0,
+            maps: None,
+            crs_used: Vec::new(),
+        },
+    };
+    let Some(drawing) = app.reports.drawing.take() else { return };
+    app.session.crs_used_elsewhere.extend(made.crs_used);
+    // A frame cut short by the flag is no page to show.
+    if drawing.stop.load(Ordering::Relaxed) {
+        if let Err(e) = &made.drawn {
+            say_bug(app, e);
+        }
+        return;
+    }
+    if let Some(mut maps) = made.maps {
+        app.session.land_noted(&mut maps);
+        // What it gave back for hidden layers was cleared since it started.
+        if drawing.trimmed {
+            app.session.release_memory();
+        }
+    }
+    show(app, ctx, &drawing.key, drawing.built_for, made.drawn, made.drawn_at);
+    // Nor is the built report kept, which the drawing held: only its page is.
+    if drawing.trimmed {
+        app.reports.built = None;
+    }
+}
+
+/// Once the pane shows no preview, stops what was being drawn for it and takes it as it ends, so
+/// neither its copy of the project nor a bug it met waits for the pane to come back.
+pub(crate) fn release(app: &mut RustGisApp, ctx: &egui::Context) {
+    if !std::mem::take(&mut app.reports.shown)
+        && let Some(drawing) = &app.reports.drawing
+    {
+        drawing.stop.store(true, Ordering::Relaxed);
+        land(app, ctx);
+    }
+}
+
+/// The busy indicator, over what is at `at`: in a child, so what follows keeps its place. Over a
+/// page (`on_page`) it is dark in every theme, as pages are white in them all.
+fn busy(ui: &mut Ui, at: egui::Pos2, on_page: bool) {
+    let mut over = ui.new_child(egui::UiBuilder::new().id_salt("report_busy").max_rect(ui.max_rect()));
+    if on_page {
+        *over.visuals_mut() = egui::Visuals::light();
+    }
+    crate::layoutview::busy_mark(&mut over, at, tl!("Page still loading"));
+}
+
+/// A small preview of the current page, with page buttons. It's drawn again when the report or the
+/// page changes, the page before shown until the new one is there.
+fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
+    let ctx = ui.ctx().clone();
+    app.reports.shown = true;
+    // Another report's or page's drawing isn't wanted; one of this page the project changed under
+    // goes on, so a project that changes faster than its page is drawn still shows it advance.
+    let shown = of(app, i);
+    if let Some(drawing) = &app.reports.drawing
+        && (drawing.built_for.0 != shown || drawing.page != app.reports.page)
+    {
+        drawing.stop.store(true, Ordering::Relaxed);
+    }
+    land(app, &ctx);
+    // Another report's page isn't this one's.
+    app.reports.preview.take_if(|p| p.of != shown);
+    // Landing may have moved the page to the last one.
+    let wanted = key(app, i);
+    let current = app.reports.preview.as_ref().is_some_and(|p| crate::layoutview::preview_current(&p.key, &wanted));
+    let failed = app.reports.failed.as_ref().is_some_and(|(of, _)| *of == wanted);
+    // Another starts once the one before has ended, so the pane never draws on two copies at once.
+    if app.reports.drawing.is_none() && !current && !failed {
+        draw(app, &ctx, i, wanted);
+    }
+    if let Some((of, e)) = &app.reports.failed
+        && *of == key(app, i)
+    {
+        ui.push_id("draw_error", |ui| {
+            crate::diagnosticlog::error_line(ui, e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
         });
-        crate::layoutview::say_frame_shadows(app, &said);
-        // A bug's failure, said once as it's made (the pane draws it each frame), so Messages
-        // keeps its details.
-        if let Err(e) = &drawn
-            && rustgis_engine::data::incident::named(e).is_some()
-        {
-            app.session.notify(e.clone(), true);
-        }
-        match drawn {
-            Ok((pm, page, total)) => {
-                app.reports.page = page;
-                let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
-                let tex = ui.ctx().load_texture("report_preview", img, egui::TextureOptions::LINEAR);
-                let key = format!("{i}#{page}#{}", app.session.revision);
-                app.reports.preview = Some((crate::layoutview::preview_key(&key, &said, drawn_at), tex, total));
-            }
-            Err(e) => {
-                ui.push_id("draw_error", |ui| {
-                    crate::diagnosticlog::error_line(ui, &e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
-                });
-                app.reports.failed_draw = Some((key, e));
-                return;
-            }
-        }
+        return;
     }
-    if app.reports.preview.as_ref().is_some_and(|p| crate::layoutview::preview_waits(&p.0)) {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    let drawing = app.reports.drawing.is_some();
+    if drawing || app.reports.preview.as_ref().is_some_and(|p| crate::layoutview::preview_waits(&p.key)) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
-    let Some((_, tex, total)) = &app.reports.preview else { return };
-    let (tex, total) = (tex.clone(), *total);
-    let size = tex.resolution_vec2();
+    let Some(shown) = &app.reports.preview else {
+        if drawing && let Some(r) = app.session.project.reports.get(i) {
+            // The room its page and buttons take, so the boxes below keep their place as it lands.
+            let w = ui.available_width().min(300.0);
+            let h = w * (r.height / r.width.max(1.0)) as f32;
+            let frame = egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.border)).show(ui, |ui| {
+                ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
+            });
+            busy(ui, frame.response.rect.center(), false);
+            ui.horizontal(|ui| {
+                ui.add_enabled(false, egui::Button::new("◀"));
+                ui.add_enabled(false, egui::Button::new("▶"));
+            });
+        }
+        return;
+    };
+    let (texture, total) = (shown.texture.clone(), shown.pages);
+    let size = texture.resolution_vec2();
     let w = ui.available_width().min(300.0);
     let h = w * size.y / size.x.max(1.0);
-    egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.border)).show(ui, |ui| {
-        ui.image((tex.id(), vec2(w, h)));
+    let frame = egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.border)).show(ui, |ui| {
+        ui.image((texture.id(), vec2(w, h)));
     });
+    if drawing {
+        busy(ui, frame.response.rect.right_top() + vec2(-16.0, 16.0), true);
+    }
     ui.horizontal(|ui| {
         if ui.add_enabled(app.reports.page > 0, egui::Button::new("◀")).clicked() {
             app.reports.page -= 1;
@@ -453,5 +656,237 @@ mod tests {
         h.get_by_role_and_label(Role::TextInput, "Title").click();
         h.run();
         assert_eq!(h.state().session.project.reports[0].where_clause, "pop_max > 1000000");
+    }
+
+    /// The pane alone, on a report of Cities, its preview drawn off the frame; the first drawing
+    /// waits for what is sent.
+    fn held_pane() -> (egui_kittest::Harness<'static, RustGisApp>, mpsc::Sender<()>) {
+        let mut app = RustGisApp::with_sample();
+        app.run("report.new", json!({"layer": "Cities"})).unwrap();
+        app.reads_off_frame = true;
+        let (go, hold) = mpsc::channel();
+        app.reports.hold = Some(hold);
+        let pane = |ui: &mut Ui, app: &mut RustGisApp| {
+            let t = Tokens::get(ui.ctx());
+            if app.ui.right != Some(crate::RightPane::History) {
+                report(app, ui, &t);
+            }
+            release(app, ui.ctx());
+        };
+        let h = egui_kittest::Harness::builder().with_size(vec2(520.0, 1600.0)).allow_missing_glyphs().build_ui_state(pane, app);
+        (h, go)
+    }
+
+    /// Steps until no page is being drawn.
+    fn settle(h: &mut egui_kittest::Harness<'static, RustGisApp>) {
+        let started = std::time::Instant::now();
+        loop {
+            h.step();
+            if h.state().reports.drawing.is_none() {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 60, "the drawing ends");
+            std::thread::yield_now();
+        }
+        h.step();
+    }
+
+    /// The preview is built and drawn off the frame (#4605): the pane goes on, saying the page is
+    /// still loading, and shows it once it is drawn, the same page the browser's draws in place.
+    #[test]
+    fn the_preview_is_drawn_off_the_frame() {
+        use egui_kittest::kittest::Queryable;
+        let (mut h, go) = held_pane();
+        h.step();
+        h.step();
+        assert!(h.state().reports.preview.is_none(), "the pane drew a frame without waiting for the page");
+        h.get_by_label("Page still loading");
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert!(h.query_by_label("Page still loading").is_none());
+        let total = h.state().reports.preview.as_ref().expect("drawn").pages;
+        h.get_by_label(&format!("Page 1 of {total}"));
+        let app = h.state_mut();
+        let here = rustgis_engine::cmd::report::preview(&mut app.session, 0, 0, None).unwrap();
+        let there = rustgis_engine::cmd::report::preview_work(&app.session, 0, 0, None)().0.unwrap();
+        assert_eq!((here.built.1.len(), here.pixmap.data()), (total, there.pixmap.data()));
+    }
+
+    /// Holds the next drawing until what is returned is sent to.
+    fn hold_next(h: &mut egui_kittest::Harness<'static, RustGisApp>) -> mpsc::Sender<()> {
+        let (go, hold) = mpsc::channel();
+        h.state_mut().reports.hold = Some(hold);
+        go
+    }
+
+    /// Steps until the page shown is another than `before`'s.
+    fn until_shown_after(h: &mut egui_kittest::Harness<'static, RustGisApp>, before: &str) {
+        let started = std::time::Instant::now();
+        while h.state().reports.preview.as_ref().is_none_or(|p| p.key == before) {
+            assert!(started.elapsed().as_secs() < 60, "a page lands");
+            std::thread::yield_now();
+            h.step();
+        }
+    }
+
+    /// What is below the preview keeps its place while a page is drawn, and a title being typed as
+    /// the page lands is kept, and saved when the box is left.
+    #[test]
+    fn a_page_landing_leaves_the_pane_and_what_is_typed_alone() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, go) = held_pane();
+        let title = |h: &egui_kittest::Harness<'static, RustGisApp>| h.get_by_role_and_label(Role::TextInput, "Title").rect();
+        h.step();
+        h.step();
+        let first = title(&h);
+        go.send(()).unwrap();
+        settle(&mut h);
+        let at = title(&h);
+        // Within a point: the page drawn is whole pixels.
+        assert!((first.top() - at.top()).abs() <= 1.0, "the first page lands in the room kept for it: {first} {at}");
+        let go = hold_next(&mut h);
+        h.state_mut().run("report.update", json!({"report": 0, "where": "pop_max > 1000000"})).unwrap();
+        h.step();
+        h.step();
+        h.get_by_label("Page still loading");
+        assert_eq!(title(&h), at, "the boxes stay where they are while it is drawn");
+        h.get_by_role_and_label(Role::TextInput, "Title").click();
+        h.step();
+        h.step();
+        h.event(egui::Event::Text("Largest ".into()));
+        h.step();
+        let typed = h.state().reports.title.clone();
+        assert!(typed.contains("Largest "), "{typed}");
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert_eq!((h.state().reports.title.clone(), title(&h)), (typed.clone(), at));
+        h.get_by_role_and_label(Role::TextInput, "Where").click();
+        settle(&mut h);
+        settle(&mut h);
+        assert_eq!(h.state().session.project.reports[0].title, typed);
+    }
+
+    /// A project that changes while a page is drawn: that page is shown as the page before, and the
+    /// project's as it is now is drawn after it.
+    #[test]
+    fn a_change_while_it_is_drawn_draws_the_page_again() {
+        let (mut h, go) = held_pane();
+        go.send(()).unwrap();
+        settle(&mut h);
+        let first = h.state().reports.preview.as_ref().expect("drawn").key.clone();
+        let go = hold_next(&mut h);
+        h.state_mut().run("report.update", json!({"report": 0, "title": "One"})).unwrap();
+        h.step();
+        h.state_mut().run("report.update", json!({"report": 0, "title": "Two"})).unwrap();
+        h.step();
+        let app = h.state();
+        assert_eq!(app.reports.preview.as_ref().map(|p| p.key.clone()), Some(first.clone()), "the page before stays");
+        assert!(!app.reports.drawing.as_ref().expect("being drawn").stop.load(Ordering::Relaxed));
+        let then = hold_next(&mut h);
+        go.send(()).unwrap();
+        until_shown_after(&mut h, &first);
+        let title = |h: &egui_kittest::Harness<'static, RustGisApp>| h.state().reports.built.as_ref().map(|(_, b)| b.0.title.clone());
+        assert_eq!(title(&h).as_deref(), Some("One"), "it advances while the project changes");
+        assert!(h.state().reports.drawing.is_some(), "and the page is drawn again");
+        then.send(()).unwrap();
+        settle(&mut h);
+        assert_eq!(title(&h).as_deref(), Some("Two"));
+        let app = h.state();
+        assert_eq!(app.reports.preview.as_ref().map(|p| p.key.clone()), Some(key(app, 0)));
+    }
+
+    /// Another page asked for stops the drawing, and a report deleted takes its page with it,
+    /// though another has its number now.
+    #[test]
+    fn another_page_or_report_isnt_shown_the_old_page() {
+        let (mut h, go) = held_pane();
+        h.step();
+        let stop = h.state().reports.drawing.as_ref().expect("being drawn").stop.clone();
+        h.state_mut().reports.page = 1;
+        h.step();
+        assert!(stop.load(Ordering::Relaxed), "told to stop");
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert!(h.state().reports.preview.is_some());
+        let app = h.state_mut();
+        let name = app.session.project.reports[0].name.clone();
+        app.run("report.remove", json!({"report": 0})).unwrap();
+        app.run("report.new", json!({"layer": "Cities", "name": name})).unwrap();
+        assert_eq!(app.session.project.reports.iter().map(|r| &r.name).collect::<Vec<_>>(), [&name]);
+        let go = hold_next(&mut h);
+        h.step();
+        assert!(h.state().reports.preview.is_none(), "the page of the report deleted");
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert!(h.state().reports.preview.is_some());
+    }
+
+    /// Low memory lets the built report go: the page shown stays, nothing is drawn for it, and the
+    /// next page builds the report again.
+    #[test]
+    fn low_memory_lets_the_built_report_go() {
+        let (mut h, go) = held_pane();
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert!(h.state().reports.built.is_some());
+        h.state_mut().reports.release_memory();
+        h.step();
+        let reports = &h.state().reports;
+        assert!(reports.built.is_none() && reports.preview.is_some() && reports.drawing.is_none());
+        h.state_mut().reports.page = 1;
+        settle(&mut h);
+        let app = h.state();
+        assert!(app.reports.built.is_some());
+        assert_eq!(app.reports.preview.as_ref().map(|p| p.key.clone()), Some(key(app, 0)));
+        // While a page is drawn, whether it builds the report or was given it: its page is shown, and
+        // the report it held isn't kept.
+        for page in [0, 1] {
+            let go = hold_next(&mut h);
+            h.state_mut().reports.page = page;
+            h.step();
+            assert!(h.state().reports.drawing.is_some());
+            h.state_mut().reports.release_memory();
+            go.send(()).unwrap();
+            settle(&mut h);
+            let app = h.state();
+            assert!(app.reports.built.is_none() && app.reports.drawing.is_none());
+            assert_eq!(app.reports.preview.as_ref().map(|p| p.key.clone()), Some(key(app, 0)));
+        }
+    }
+
+    /// The pane closed while a page is drawn stops the drawing and lets its copy go; opened again,
+    /// it draws the page.
+    #[test]
+    fn closing_the_pane_stops_the_drawing() {
+        let (mut h, go) = held_pane();
+        h.step();
+        let stop = h.state().reports.drawing.as_ref().expect("being drawn").stop.clone();
+        h.state_mut().ui.right = Some(crate::RightPane::History);
+        h.step();
+        assert!(stop.load(Ordering::Relaxed));
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert!(h.state().reports.preview.is_none(), "a page nobody sees isn't shown");
+        h.state_mut().ui.right = None;
+        settle(&mut h);
+        assert!(h.state().reports.preview.is_some());
+    }
+
+    /// A report that can't be built says why, drawn off the frame as in place, and isn't tried
+    /// again until something changes.
+    #[test]
+    fn a_report_that_cant_be_built_says_why() {
+        let (mut h, go) = held_pane();
+        let session = &mut h.state_mut().session;
+        session.project.reports[0].layer = "Gone".into();
+        session.revision += 1;
+        go.send(()).unwrap();
+        settle(&mut h);
+        let app = h.state_mut();
+        let here = rustgis_engine::cmd::report::preview(&mut app.session, 0, 0, None).err().expect("no such layer");
+        assert_eq!(app.reports.failed.as_ref().map(|(_, e)| e.clone()), Some(here));
+        h.step();
+        assert!(h.state().reports.drawing.is_none(), "not drawn again");
     }
 }

@@ -1020,8 +1020,12 @@ fn blocks(s: &Session, i: usize, out: &mut Vec<Block>, seen: &mut Vec<usize>, de
         (Key::Text(_), Key::Num(_)) => std::cmp::Ordering::Greater,
         (Key::Text(x), Key::Text(y)) => x.cmp(y),
     };
-    let mut keyed: Vec<(Vec<Key>, Option<Key>, usize)> =
-        rows.iter().map(|&row| (gi.iter().map(|g| key(row, *g)).collect(), si.map(|s| key(row, Some(s))), row)).collect();
+    // Every matching record is sorted, however few are listed.
+    let mut keyed: Vec<(Vec<Key>, Option<Key>, usize)> = Vec::with_capacity(rows.len());
+    for &row in &rows {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        keyed.push((gi.iter().map(|g| key(row, *g)).collect(), si.map(|s| key(row, Some(s))), row));
+    }
     keyed.sort_by(|a, b| {
         for (x, y) in a.0.iter().zip(&b.0) {
             let o = cmp(x, y);
@@ -1088,6 +1092,8 @@ fn blocks(s: &Session, i: usize, out: &mut Vec<Block>, seen: &mut Vec<usize>, de
             let ok = ods.field_index(other_key)?;
             let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
             for row in 0..ods.features.len() {
+                // Cancelled: the look after them all ends the report.
+                rustgis_data::progress::check().ok()?;
                 let k = join_key(ods, row, Some(ok));
                 if !k.is_empty() {
                     by_key.entry(k).or_default().push(row);
@@ -1099,6 +1105,7 @@ fn blocks(s: &Session, i: usize, out: &mut Vec<Block>, seen: &mut Vec<usize>, de
             Some((rel.name.clone(), names, idx, ods, by_key, ds.field_index(here_key)))
         })
         .collect();
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
     let mut open: Vec<String> = Vec::new(); // the group values in force, outermost first
     let mut group_rows: Vec<Vec<usize>> = vec![Vec::new(); gi.len()];
     let close = |out: &mut Vec<Block>, level: usize, open: &mut Vec<String>, group_rows: &mut Vec<Vec<usize>>| {
@@ -1116,6 +1123,7 @@ fn blocks(s: &Session, i: usize, out: &mut Vec<Block>, seen: &mut Vec<usize>, de
         out.push(columns.clone());
     }
     for &row in &rows {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         // Group values compare as the sort does: numbers by value (1 and 1.0 are one group).
         let norm = |g: Option<usize>| match g.and_then(|g| ds.value(row, g).as_f64()) {
             Some(x) => format!("{x}"),
@@ -1217,6 +1225,7 @@ fn blocks(s: &Session, i: usize, out: &mut Vec<Block>, seen: &mut Vec<usize>, de
         let vi = c.value.as_deref().and_then(|v| ds.field_index(v));
         let mut sums: BTreeMap<String, f64> = BTreeMap::new();
         for &row in &rows {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let k = cell(ds, row, Some(ci));
             let v = match vi {
                 Some(vi) => ds.value(row, vi).as_f64().unwrap_or(0.0),
@@ -1278,6 +1287,61 @@ fn blocks(s: &Session, i: usize, out: &mut Vec<Block>, seen: &mut Vec<usize>, de
 pub fn pages(s: &Session, i: usize) -> Result<(Doc, Vec<rustgis_render::report::Page>), String> {
     let (doc, pages, _) = pages_noting(s, i)?;
     Ok((doc, pages))
+}
+
+/// The resolution the Report pane's preview is drawn at.
+const PREVIEW_DPI: f64 = 60.0;
+
+/// A report built and laid out in pages.
+pub type Built = (Doc, Vec<rustgis_render::report::Page>);
+
+/// A page of a report, drawn for the Report pane.
+pub struct ReportPreview {
+    /// The report it is of, kept to turn its pages without building it again.
+    pub built: std::sync::Arc<Built>,
+    pub pixmap: tiny_skia::Pixmap,
+    /// The page drawn: the last one, where the one asked for is past it.
+    pub page: usize,
+    /// What its frames said of their cast shadows and of what else they approximated.
+    pub shadows: rustgis_render::ShadowsSaid,
+}
+
+/// Page `page` of report `i`, drawn from the features the layers hold ([`pages`]): of `built`, or
+/// built here without one.
+pub fn preview(s: &mut Session, i: usize, page: usize, built: Option<std::sync::Arc<Built>>) -> Result<ReportPreview, String> {
+    let built = match built {
+        Some(built) => built,
+        None => std::sync::Arc::new(pages(s, i)?),
+    };
+    // The build looks at the stop at each record and as it lays out its pages; its sort and its totals
+    // don't, and are made to the end. Told to stop meanwhile, no page is drawn.
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    let (doc, pages) = &*built;
+    let page = page.min(pages.len().saturating_sub(1));
+    let project = &mut s.project;
+    let (drawn, shadows) = rustgis_render::shadows_said(|| {
+        rustgis_render::report::draw_page(doc, pages, page, PREVIEW_DPI, &project.layouts, &mut project.maps)
+    });
+    let (pixmap, _, _) = drawn?;
+    Ok(ReportPreview { built, pixmap, page, shadows })
+}
+
+/// [`preview`], as work for a thread of its own, on a copy of `s` (#4605): with the copy's maps,
+/// whose reads the session takes back ([`Session::land_noted`]).
+pub fn preview_work(
+    s: &Session,
+    i: usize,
+    page: usize,
+    built: Option<std::sync::Arc<Built>>,
+) -> impl FnOnce() -> (Result<ReportPreview, String>, super::layout::PageMaps) + Send + 'static {
+    // Pictures are found beside the project.
+    let (copy, made, folder) = (super::layout::copy_of(s), (s.opened, s.revision), s.path.clone());
+    move || {
+        let (retained, mut copy) = copy();
+        copy.path = folder;
+        let drawn = preview(&mut copy, i, page, built);
+        (drawn, super::layout::PageMaps::of_copy(copy, made, retained))
+    }
 }
 
 /// [`pages`], with what the report leaves out.
@@ -2069,6 +2133,18 @@ mod tests {
             assert_eq!(super::names_picture(text, folder), counts, "{text} {folder:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A cancelled report stops while it goes through its layer's records to sort them, which are more
+    /// than it lists: nothing of it is made.
+    #[test]
+    fn a_cancelled_report_stops_before_its_records_are_sorted() {
+        let mut s = crate::Session::new(crate::sample::world_project());
+        s.run("report.new", &serde_json::json!({"layer": "Cities"})).unwrap();
+        let _stop = rustgis_data::progress::also_stop_when(std::sync::Arc::new(true.into()));
+        let mut out = Vec::new();
+        let stopped = super::blocks(&s, 0, &mut out, &mut vec![0], 0, &mut super::Cut::default());
+        assert_eq!((stopped, out.len()), (Err(rustgis_data::DataError::Cancelled.to_string()), 0));
     }
 
     /// A page drawn again as a picture, or a layout shown on two pages, lists its legends again:
