@@ -438,6 +438,7 @@ Add Tile Layer	Tegellaag toevoegen
 Add Tile Layer…	Tegellaag toevoegen…
 Add To Current Selection	Toevoegen aan huidige selectie
 Add to Favourites	Aan favorieten toevoegen
+Add to Layout	Aan lay-out toevoegen
 Add to Map	Aan kaart toevoegen
 Add to map	Aan kaart toevoegen
 Add to Time Slider	Aan tijdschuifregelaar toevoegen
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	Een polygoon aan {layer} toegevoegd.
 Added from {start} to {end}: the time slider steps through it	Toegevoegd van {start} tot {end}: de tijdschuifregelaar loopt er stap voor stap doorheen
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	{theme} van Overture toegevoegd als kaarttegels ({release}; sommige thema's verschijnen pas ingezoomd): {attribution}
 Added the track to {layer}: {notes}.	Het spoor aan {layer} toegevoegd: {notes}.
+Added to layout {layout}	Aan lay-out {layout} toegevoegd
+Added to layout {layout}, over its map frame: there is no room under it	Aan lay-out {layout} toegevoegd, over het kaartkader: eronder is geen ruimte
 Added {name}	{name} toegevoegd
 Added {p} points, {l} lines and {g} polygons	{p} punten, {l} lijnen en {g} polygonen toegevoegd
 Added: {names}	Toegevoegd: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Puntdikte
 Head/Tail Breaks	Head/Tail Breaks
 Header	Kop
 Header name	Headernaam
+Heading	Kop
 Headings	Koppen
 Headline figures	Kerncijfers
 Heads	Pijlpunten
@@ -3211,6 +3215,7 @@ Layout	Lay-out
 Layout\nFile	Lay-out-\nbestand
 Layout\nWizard…	Lay-out-\nwizard…
 Layout '{layout}' couldn't be drawn: {error}	Lay-out ‘{layout}’ kon niet worden getekend: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	lay-out ‘{layout}’ heeft geen kaartkader van kaart ‘{map}’: voeg er eerst een toe
 Layout after: {name}	Lay-out na: {name}
 Layout before: {name}	Lay-out voor: {name}
 Layout File…	Lay-outbestand…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Het venster terugzetten in het zijvenster
 Put the second map back beside the active one	De tweede kaart terugzetten naast de actieve
 Put the table back under the map	De tabel weer onder de kaart zetten
 Put this layer's moved labels back where their classes place them.	De verplaatste labels van deze laag terugzetten op de plek waar hun klassen ze plaatsen.
+Puts the line and its profile on a layout	Zet de lijn en het profiel ervan op een lay-out
 Python (.py)	Python-script (.py)
 Python environment failed: {error}	Python-omgeving mislukt: {error}
 Python environment not prepared	Python-omgeving niet voorbereid
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	{n} items weergegeven ({s} ca
 Showing {n} of {m}	{n} van {m} weergegeven
 Showing {n} of {m} items (narrow the search for others)	{n} van {m} items weergegeven (verfijn de zoekopdracht voor de rest)
 Showing {n} of {total} on {portal}	{n} van {total} weergegeven op {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Staat boven de klassen in het lagenvenster. Wis deze om het veld of de expressie weer te tonen.
 Side by Side	Naast elkaar
 Side labels	Zijlabels
 Sign in	Aanmelden
@@ -6085,6 +6092,7 @@ Th	Do
 That approval was no longer waiting, so nothing was run or declined.	Die goedkeuring wachtte niet meer, dus is er niets uitgevoerd of geweigerd.
 That connection would create a loop.	Die verbinding zou een lus maken.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	De naam van die map is niet als tekst te lezen, dus er is niets toegevoegd: kies een andere map.
+that isn't a map frame	dat is geen kaartkader
 That model is unavailable now.	Dat model is nu niet beschikbaar.
 That name is a built-in index's	Die naam hoort bij een ingebouwde index
 That place can't be given in {crs}: click another	Die plek kan niet in {crs} worden opgegeven: klik op een andere
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	De lay-out waarvoor de afbeelding was bedoeld, is niet meer geopend: kies de afbeelding opnieuw.
 The legend couldn't be loaded.	De legenda kon niet worden geladen.
 The level every feature's outline draws at, over that level's fills	Het niveau waarop de omtrek van elk object wordt getekend, boven de vullingen van dat niveau
+the line has changed since it was profiled: profile it again	de lijn is gewijzigd sinds het profiel is gemaakt: maak het opnieuw
+the line layer '{layer}' is another one now: profile the line again	de lijnlaag ‘{layer}’ is nu een andere: maak het profiel van de lijn opnieuw
 The link doesn't say its STAC API: Find Items searches {api}	De link noemt geen STAC-API: Items zoeken doorzoekt {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	De lijst met plugins om door te bladeren. Laat leeg voor het RustGIS-pluginregister.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	De locator en legenda staan in de kolom van deze stijl: alleen de noordpijl en schaalbalk nemen deze hoeken in.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Het project is
 The project changed while restoring. Save it and try again.	Het project is tijdens het herstellen gewijzigd. Sla het op en probeer het opnieuw.
 The project changed while this was open: check the changes, then answer again.	Het project is gewijzigd terwijl dit open was: controleer de wijzigingen en antwoord opnieuw.
 The project downloads as this file, to the folder your browser saves downloads in.	Het project wordt als dit bestand gedownload naar de map waarin je browser downloads opslaat.
+the project has changed since this profile: profile the line again	het project is gewijzigd sinds dit profiel: maak het profiel van de lijn opnieuw
 The project has no coordinate system (Project Properties)	Het project heeft geen coördinatenstelsel (Projecteigenschappen)
 the project has no standalone tables	het project heeft geen zelfstandige tabellen
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Het project is opgeslagen in je thuismap of daarboven, dus agents vragen, net als bij ‘Vragen’.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Het inhoudsfilter van de provid
 The public server is free and shared by many: it answers light use, and may ask you to wait.	De openbare server is gratis en wordt door velen gedeeld: hij is bedoeld voor licht gebruik en kan je vragen te wachten.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	De QGIS-stijl {file} die met zijn bestand is gekozen, is niet toegepast: pas hem toe met QGIS-stijl importeren zodra de laag van zijn bestand is toegevoegd
 The range is two numbers, low and high (0, 0.9)	Het bereik is twee getallen, laag en hoog (0, 0.9)
+the raster '{raster}' is gone: profile the line again	het raster ‘{raster}’ is er niet meer: maak het profiel van de lijn opnieuw
 The raster overview is still being read. Identify again when it finishes.	Het rasteroverzicht wordt nog gelezen. Identificeer opnieuw als het klaar is.
 The raster's data couldn't be read.	De rastergegevens konden niet worden gelezen.
 The raster's data couldn't be read: {error}	De gegevens van het raster konden niet worden gelezen: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	er zijn geen niet-opgeslagen wijzigingen
 There is no cache folder to keep the installer in.	Er is geen cachemap om het installatieprogramma in te bewaren.
 There is no expression defined.	Er is geen expressie gedefinieerd.
 There is no folder for JupyterLab's settings	Er is geen map voor de instellingen van JupyterLab
+there is no layout: make one with a map frame first	er is geen lay-out: maak er eerst een met een kaartkader
 There is no legend or colorbar to box.	Er is geen legenda of kleurenbalk om een kader om te zetten.
 There is no legend or colorbar to make room for.	Er is geen legenda of kleurenbalk om ruimte voor te maken.
 There is no legend to leave it out of.	Er is geen legenda om het uit weg te laten.
@@ -6833,6 +6846,7 @@ This plugin can:	Deze plugin kan:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Deze plugin draait als programma op je computer, buiten de sandbox van RustGIS. Hij kan alles wat jij kunt: je bestanden lezen en wijzigen, het netwerk gebruiken en andere programma's starten. Installeer hem alleen als je de maker vertrouwt.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Dit punt ligt buiten het coördinatenbereik dat ‘Kaart hier centreren’ en ‘Hier inzoomen’ bereiken
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Deze polygoon is begonnen in Bewerken. Kies Aan geselecteerde annotatie toewijzen om de actieve klasse toe te passen.
+this profile is of map '{map}': show that map first	dit profiel hoort bij kaart ‘{map}’: toon eerst die kaart
 This project	Dit project
 This project uses a connection for {origin} that is not saved on this computer.	Dit project gebruikt een verbinding voor {origin} die niet op deze computer is opgeslagen.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Dit project is naar {server} gepubliceerd via een verbinding die deze computer niet heeft. Verzoeken daarnaartoe verzenden?
@@ -7014,6 +7028,7 @@ Turn Labels Off	Labels uitschakelen
 Turn labels on or off.	Labels in- of uitschakelen.
 Turn Off	Uitschakelen
 Turn off for collections without eo:cloud_cover	Uitzetten voor collecties zonder eo:cloud_cover
+Turn off Lock to see the labels that don't fit.	Zet ‘Vergrendelen’ uit om de labels te zien die niet passen.
 Turn on Callouts or Move crowded labels apart first.	Schakel eerst Verwijslijnen of Dicht opeenstaande labels uit elkaar schuiven in.
 Turn On Editing	Bewerken inschakelen
 Turn on or off the optional parts of RustGIS, such as Imagery.	Schakel de optionele onderdelen van RustGIS in of uit, zoals Beelden.

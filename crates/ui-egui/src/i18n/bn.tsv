@@ -449,6 +449,7 @@ Add Tile Layer	Tile layer যোগ করুন
 Add Tile Layer…	Tile layer যোগ করুন…
 Add To Current Selection	বর্তমান নির্বাচনে যোগ করুন
 Add to Favourites	প্রিয়তে যোগ করুন
+Add to Layout	লেআউটে যোগ করুন
 Add to Map	মানচিত্রে যোগ করুন
 Add to map	মানচিত্রে যোগ করুন
 Add to Time Slider	Time slider-এ যোগ করুন
@@ -472,6 +473,8 @@ Added a polygon to {layer}.	{layer}-এ একটি বহুভুজ যো�
 Added from {start} to {end}: the time slider steps through it	{start} থেকে {end} পর্যন্ত যোগ করা হয়েছে: time slider এর মধ্য দিয়ে ধাপে ধাপে চলে
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Overture-এর {theme} map tile হিসেবে যোগ করা হয়েছে ({release}; কিছু theme শুধু zoom করলে দেখা যায়): {attribution}
 Added the track to {layer}: {notes}.	ট্র্যাকটি {layer}-এ যোগ করা হয়েছে: {notes}।
+Added to layout {layout}	{layout} লেআউটে যোগ করা হয়েছে
+Added to layout {layout}, over its map frame: there is no room under it	{layout} লেআউটে map frame-এর ওপরে যোগ করা হয়েছে: নিচে জায়গা নেই
 Added {name}	{name} যোগ করা হয়েছে
 Added {p} points, {l} lines and {g} polygons	{p}টি বিন্দু, {l}টি লাইন এবং {g}টি polygon যোগ করা হয়েছে
 Added: {names}	যোগ করা হয়েছে: {names}
@@ -2722,6 +2725,7 @@ Head thickness	মাথার পুরুত্ব
 Head/Tail Breaks	Head/Tail Breaks
 Header	হেডার
 Header name	হেডারের নাম
+Heading	শিরোনাম
 Headings	শিরোনামসমূহ
 Headline figures	প্রধান পরিসংখ্যান
 Heads	মাথা
@@ -3249,6 +3253,7 @@ Layout	লেআউট
 Layout\nFile	লেআউট\nফাইল
 Layout\nWizard…	লেআউট\nউইজার্ড…
 Layout '{layout}' couldn't be drawn: {error}	লেআউট '{layout}' আঁকা যায়নি: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	'{layout}' লেআউটে '{map}' মানচিত্রের কোনো map frame নেই: আগে একটি যোগ করুন
 Layout after: {name}	Layout-এর পরে: {name}
 Layout before: {name}	Layout-এর আগে: {name}
 Layout File…	লেআউট ফাইল…
@@ -4716,6 +4721,7 @@ Put the pane back in the side pane	প্যানেলটি পাশের �
 Put the second map back beside the active one	দ্বিতীয় মানচিত্রটি সক্রিয়টির পাশে ফিরিয়ে দিন
 Put the table back under the map	টেবিলটি আবার মানচিত্রের নিচে রাখুন
 Put this layer's moved labels back where their classes place them.	এই লেয়ারের সরানো লেবেলগুলো তাদের শ্রেণির নির্ধারিত জায়গায় ফিরিয়ে দিন।
+Puts the line and its profile on a layout	রেখা ও তার প্রোফাইল একটি লেআউটে বসায়
 Python (.py)	Python (.py)
 Python environment failed: {error}	Python environment ব্যর্থ: {error}
 Python environment not prepared	Python environment প্রস্তুত নয়
@@ -5752,6 +5758,7 @@ Showing {n} items ({s} catalog links were skipped)	{n}টি item দেখা�
 Showing {n} of {m}	{m}-এর মধ্যে {n} দেখানো হচ্ছে
 Showing {n} of {m} items (narrow the search for others)	{m}-এর মধ্যে {n}টি item দেখানো হচ্ছে (অন্যগুলো পেতে অনুসন্ধান সীমিত করুন)
 Showing {n} of {total} on {portal}	{portal}-এ মোট {total}-এর মধ্যে {n}টি দেখানো হচ্ছে
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Layer প্যানেলে শ্রেণিগুলোর ওপরে দেখানো হয়। ফিল্ড বা এক্সপ্রেশন আবার দেখাতে এটি মুছুন।
 Side by Side	পাশাপাশি
 Side labels	পাশের label
 Sign in	সাইন ইন
@@ -6165,6 +6172,7 @@ Th	বৃ
 That approval was no longer waiting, so nothing was run or declined.	সেই অনুমোদন আর অপেক্ষায় ছিল না, তাই কিছুই চালানো বা প্রত্যাখ্যান করা হয়নি।
 That connection would create a loop.	এই সংযোগ একটি loop তৈরি করবে।
 That folder's name isn't readable as text, so nothing was added: choose another folder.	ওই ফোল্ডারের নাম টেক্সট হিসেবে পড়া যায় না, তাই কিছুই যোগ করা হয়নি: অন্য একটি ফোল্ডার বেছে নিন।
+that isn't a map frame	এটি map frame নয়
 That model is unavailable now.	সেই মডেলটি এখন উপলব্ধ নয়।
 That name is a built-in index's	এই নামটি একটি বিল্ট-ইন ইনডেক্সের
 That place can't be given in {crs}: click another	ওই স্থানটি {crs}-এ দেওয়া যায় না: অন্য কোথাও ক্লিক করুন
@@ -6432,6 +6440,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	যে লেআউটের জন্য ছবিটি ছিল তা আর খোলা নেই: ছবিটি আবার বেছে নিন।
 The legend couldn't be loaded.	লেজেন্ড লোড করা যায়নি।
 The level every feature's outline draws at, over that level's fills	প্রতিটি ফিচারের আউটলাইন যে স্তরে আঁকা হয়, সেই স্তরের পূরণের উপরে
+the line has changed since it was profiled: profile it again	প্রোফাইল তৈরির পর রেখাটি বদলে গেছে: আবার প্রোফাইল তৈরি করুন
+the line layer '{layer}' is another one now: profile the line again	'{layer}' রেখা লেয়ারটি এখন অন্য একটি লেয়ার: রেখার প্রোফাইল আবার তৈরি করুন
 The link doesn't say its STAC API: Find Items searches {api}	link-এ STAC API উল্লেখ নেই: Find Items {api}-তে অনুসন্ধান করে
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	ব্রাউজ করার plugin-এর তালিকা। RustGIS plugin registry ব্যবহার করতে ফাঁকা রাখুন।
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	লোকেটর ও লেজেন্ড এই স্টাইলের কলামে থাকে: শুধু উত্তর তীর ও স্কেল বার এই কোণগুলো নেয়।
@@ -6557,6 +6567,7 @@ The project changed before the script was made: nothing was saved	স্ক্�
 The project changed while restoring. Save it and try again.	পুনরুদ্ধারের সময় প্রজেক্ট বদলে গেছে। এটি সংরক্ষণ করে আবার চেষ্টা করুন।
 The project changed while this was open: check the changes, then answer again.	এটি খোলা থাকাকালে প্রজেক্ট বদলে গেছে: পরিবর্তন দেখে আবার উত্তর দিন।
 The project downloads as this file, to the folder your browser saves downloads in.	Project এই file হিসেবে download হবে, আপনার browser-এর download folder-এ।
+the project has changed since this profile: profile the line again	এই প্রোফাইলের পর প্রজেক্ট বদলে গেছে: রেখার প্রোফাইল আবার তৈরি করুন
 The project has no coordinate system (Project Properties)	প্রজেক্টের কোনো স্থানাঙ্ক ব্যবস্থা নেই (প্রজেক্টের বৈশিষ্ট্য)
 the project has no standalone tables	প্রজেক্টে কোনো স্বতন্ত্র টেবিল নেই
 The project is saved in your home folder or above it, so agents ask, as at Ask.	প্রজেক্টটি আপনার হোম ফোল্ডারে বা তার উপরে সংরক্ষিত, তাই এজেন্ট 'জিজ্ঞাসা'-র মতোই জিজ্ঞেস করে।
@@ -6591,6 +6602,7 @@ The provider's content filter stopped the reply.	Provider-এর content filter 
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Public server বিনামূল্যে এবং অনেকের সঙ্গে ভাগ করা: এটি হালকা ব্যবহারের উত্তর দেয়, অপেক্ষা করতেও বলতে পারে।
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	ফাইলের সাথে বাছা QGIS স্টাইল {file} প্রয়োগ করা হয়নি: এর ফাইলের লেয়ার যোগ হলে, “QGIS style ইমপোর্ট” দিয়ে এটি প্রয়োগ করুন
 The range is two numbers, low and high (0, 0.9)	Range-এ দুটি সংখ্যা থাকে, নিম্ন ও উচ্চ (0, 0.9)
+the raster '{raster}' is gone: profile the line again	'{raster}' রাস্টারটি আর নেই: রেখার প্রোফাইল আবার তৈরি করুন
 The raster overview is still being read. Identify again when it finishes.	রাস্টার ওভারভিউ এখনো পড়া হচ্ছে। এটি শেষ হলে আবার শনাক্ত করুন।
 The raster's data couldn't be read.	Raster-এর data পড়া যায়নি।
 The raster's data couldn't be read: {error}	Raster-এর ডেটা পড়া যায়নি: {error}
@@ -6838,6 +6850,7 @@ there are no unsaved changes to restore	পুনরুদ্ধারের ম
 There is no cache folder to keep the installer in.	ইনস্টলার রাখার মতো কোনো ক্যাশ ফোল্ডার নেই।
 There is no expression defined.	কোনো expression নির্ধারিত নেই।
 There is no folder for JupyterLab's settings	JupyterLab-এর সেটিংসের জন্য কোনো ফোল্ডার নেই
+there is no layout: make one with a map frame first	কোনো লেআউট নেই: আগে map frame-সহ একটি তৈরি করুন
 There is no legend or colorbar to box.	বাক্সে রাখার মতো কোনো লেজেন্ড বা কালারবার নেই।
 There is no legend or colorbar to make room for.	জায়গা করে দেওয়ার মতো কোনো লেজেন্ড বা কালারবার নেই।
 There is no legend to leave it out of.	এটিকে বাদ দেওয়ার মতো কোনো লেজেন্ড নেই।
@@ -6952,6 +6965,7 @@ This plugin can:	এই plugin পারে:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	এই plugin RustGIS sandbox-এর বাইরে আপনার কম্পিউটারে program হিসেবে চলে। এটি আপনার মতোই সব করতে পারে: file পড়া ও বদলানো, network ব্যবহার এবং অন্য program চালানো। শুধু লেখককে বিশ্বাস করলেই ইনস্টল করুন।
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	এই বিন্দুটি "এখানে মানচিত্র কেন্দ্রীভূত করুন" ও "এখানে zoom in করুন"-এর নাগালের স্থানাঙ্ক পরিসরের বাইরে
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	এই বহুভুজটি “সম্পাদনা”-তে শুরু হয়েছিল। সক্রিয় শ্রেণি প্রয়োগ করতে “নির্বাচিত টীকায় নির্ধারণ করুন” বেছে নিন।
+this profile is of map '{map}': show that map first	এই প্রোফাইল '{map}' মানচিত্রের: আগে সেই মানচিত্র দেখান
 This project	এই project
 This project uses a connection for {origin} that is not saved on this computer.	এই প্রজেক্ট {origin}-এর জন্য এমন একটি সংযোগ ব্যবহার করে যা এই কম্পিউটারে সংরক্ষিত নেই।
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	এই প্রজেক্টটি {server}-এ এমন একটি সংযোগ দিয়ে প্রকাশ করা হয়েছিল, যা এই কম্পিউটারে নেই। সেখানে অনুরোধ পাঠাবেন?
@@ -7134,6 +7148,7 @@ Turn Labels Off	Label বন্ধ করুন
 Turn labels on or off.	Label চালু বা বন্ধ করুন।
 Turn Off	বন্ধ করুন
 Turn off for collections without eo:cloud_cover	eo:cloud_cover ছাড়া collection-এর জন্য বন্ধ করুন
+Turn off Lock to see the labels that don't fit.	জায়গা না পাওয়া label দেখতে লক বন্ধ করুন।
 Turn on Callouts or Move crowded labels apart first.	আগে “কলআউট” বা “ঘন লেবেল পরস্পর থেকে সরান” চালু করুন।
 Turn On Editing	সম্পাদনা চালু করুন
 Turn on or off the optional parts of RustGIS, such as Imagery.	RustGIS-এর ঐচ্ছিক অংশ, যেমন Imagery, চালু বা বন্ধ করুন।

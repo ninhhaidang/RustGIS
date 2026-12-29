@@ -49,10 +49,10 @@ Map operations are commands you can script from the command line, Python or the 
 
 -   **Analysis**
 
-    Overlay and proximity tools, run in the background on several cores on the desktop; batch runs,
-    Model Designer, SQL selection, network service areas, hot spots, imagery tools, kriging,
-    zonal statistics, data-cube trends, texture shading and elevation model checks, and over 1,000
-    tools through the optional GeoLibre/Whitebox suite.
+    Overlay and proximity tools, run in the background on several cores on the desktop; batch
+    runs, Model Designer, SQL selection, network service areas, walking and transit travel times,
+    hot spots, imagery tools, kriging, zonal statistics, data-cube trends, texture shading and
+    elevation model checks, and over 1,000 tools through the optional GeoLibre/Whitebox suite.
     [Analysis](user-guide/analysis.md) · [Expressions](user-guide/expressions.md)
 
 -   **Editing**
@@ -81,10 +81,11 @@ Map operations are commands you can script from the command line, Python or the 
 
 -   **Scriptable and extensible**
 
-    `rustgis-cli` and the `rustgis` Python package run commands and render maps, and a session
-    saves as a script that replays it; MCP connects AI agents to headless sessions or the open app
-    (`uvx rustgis-mcp`, or an MCP bundle for a private sample session). Plugins add tools, commands and assistant skills,
-    sandboxed in WebAssembly or as unsandboxed desktop processes.
+    `rustgis-cli` and the `rustgis` Python package run commands and render maps, Python works on
+    the map open in the desktop app, and a session saves as a script that replays it; MCP
+    connects AI agents to headless sessions or the open app (`uvx rustgis-mcp`, or an MCP bundle
+    for a private sample session). Plugins add tools, commands and assistant skills, sandboxed
+    in WebAssembly or as unsandboxed desktop processes.
     [Command Line](cli.md) · [Python](python.md) · [MCP](mcp.md) · [Plugins](plugins.md)
 
 -   **Themed**

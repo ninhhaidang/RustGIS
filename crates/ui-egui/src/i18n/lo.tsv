@@ -438,6 +438,7 @@ Add Tile Layer	ເພີ່ມຊັ້ນຂໍ້ມູນໄທລ໌
 Add Tile Layer…	ເພີ່ມຊັ້ນຂໍ້ມູນໄທລ໌…
 Add To Current Selection	ເພີ່ມໃສ່ການເລືອກປະຈຸບັນ
 Add to Favourites	ເພີ່ມໃສ່ລາຍການໂປດ
+Add to Layout	ເພີ່ມໃສ່ໜ້າຈັດວາງ
 Add to Map	ເພີ່ມໃສ່ແຜນທີ່
 Add to map	ເພີ່ມໃສ່ແຜນທີ່
 Add to Time Slider	ເພີ່ມໃສ່ແຖບເລື່ອນເວລາ
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	ເພີ່ມຮູບຫຼາຍແຈໃສ່ 
 Added from {start} to {end}: the time slider steps through it	ເພີ່ມຕັ້ງແຕ່ {start} ຫາ {end}: ໃຊ້ແຖບເລື່ອນເວລາເພື່ອເບິ່ງແຕ່ລະຊ່ວງ
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	ເພີ່ມ {theme} ຂອງ Overture ເປັນໄທລ໌ແຜນທີ່ ({release}; ບາງຫົວຂໍ້ຈະສະແດງເມື່ອຊູມເຂົ້າເທົ່ານັ້ນ): {attribution}
 Added the track to {layer}: {notes}.	ເພີ່ມເສັ້ນທາງໃສ່ {layer} ແລ້ວ: {notes}.
+Added to layout {layout}	ເພີ່ມໃສ່ໜ້າຈັດວາງ {layout} ແລ້ວ
+Added to layout {layout}, over its map frame: there is no room under it	ເພີ່ມໃສ່ໜ້າຈັດວາງ {layout} ເທິງກອບແຜນທີ່ແລ້ວ: ບໍ່ມີບ່ອນຫວ່າງຢູ່ດ້ານລຸ່ມ
 Added {name}	ເພີ່ມ {name} ແລ້ວ
 Added {p} points, {l} lines and {g} polygons	ເພີ່ມ {p} ຈຸດ, {l} ເສັ້ນ ແລະ {g} ຮູບຫຼາຍແຈ
 Added: {names}	ເພີ່ມແລ້ວ: {names}
@@ -2691,6 +2694,7 @@ Head thickness	ຄວາມໜາຫົວ
 Head/Tail Breaks	ການແບ່ງຊ່ວງ Head/Tail
 Header	ສ່ວນຫົວ
 Header name	ຊື່ header
+Heading	ຫົວຂໍ້
 Headings	ຫົວຂໍ້
 Headline figures	ຕົວເລກຫຼັກ
 Heads	ຫົວລູກສອນ
@@ -3211,6 +3215,7 @@ Layout	ໜ້າຈັດວາງ
 Layout\nFile	ໄຟລ໌\nໜ້າຈັດວາງ
 Layout\nWizard…	ຕົວຊ່ວຍສ້າງ\nໜ້າຈັດວາງ…
 Layout '{layout}' couldn't be drawn: {error}	ບໍ່ສາມາດແຕ້ມໜ້າຈັດວາງ '{layout}': {error}
+layout '{layout}' has no map frame of map '{map}': add one first	ໜ້າຈັດວາງ “{layout}” ບໍ່ມີກອບຂອງແຜນທີ່ “{map}”: ເພີ່ມກ່ອນ
 Layout after: {name}	ໜ້າຈັດວາງຖັດຈາກ: {name}
 Layout before: {name}	ໜ້າຈັດວາງກ່ອນໜ້າ: {name}
 Layout File…	ໄຟລ໌ໜ້າຈັດວາງ…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	ເອົາແຜງກັບຄືນໄປ
 Put the second map back beside the active one	ເອົາແຜນທີ່ທີສອງກັບຄືນມາຂ້າງແຜນທີ່ທີ່ໃຊ້ງານຢູ່
 Put the table back under the map	ເອົາຕາຕະລາງກັບໄປໄວ້ກ້ອງແຜນທີ່
 Put this layer's moved labels back where their classes place them.	ສົ່ງປ້າຍກຳກັບທີ່ຍ້າຍແລ້ວຂອງຊັ້ນຂໍ້ມູນນີ້ກັບໄປບ່ອນທີ່ຄລາສຂອງພວກມັນກຳນົດ.
+Puts the line and its profile on a layout	ວາງເສັ້ນ ແລະ ຮູບຕັດໜ້າດິນຂອງມັນໃສ່ໜ້າຈັດວາງ
 Python (.py)	Python (.py)
 Python environment failed: {error}	ສະພາບແວດລ້ອມ Python ຫຼົ້ມເຫຼວ: {error}
 Python environment not prepared	ສະພາບແວດລ້ອມ Python ຍັງບໍ່ໄດ້ກຽມພ້ອມ
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	ກຳລັງສະແດ�
 Showing {n} of {m}	ກຳລັງສະແດງ {n} ຈາກ {m}
 Showing {n} of {m} items (narrow the search for others)	ກຳລັງສະແດງ {n} ຈາກ {m} ລາຍການ (ຈຳກັດການຄົ້ນຫາໃຫ້ແຄບລົງເພື່ອເບິ່ງລາຍການອື່ນ)
 Showing {n} of {total} on {portal}	ກຳລັງສະແດງ {n} ຈາກ {total} ເທິງ {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	ສະແດງຢູ່ເທິງຄລາສໃນແຜງຊັ້ນຂໍ້ມູນ. ລຶບອອກເພື່ອສະແດງຟິວ ຫຼື ນິພົດຄືນໃໝ່.
 Side by Side	ຄຽງຄູ່ກັນ
 Side labels	ປ້າຍກຳກັບຂ້າງ
 Sign in	ເຂົ້າສູ່ລະບົບ
@@ -6085,6 +6092,7 @@ Th	ພຫ
 That approval was no longer waiting, so nothing was run or declined.	ການອະນຸມັດນັ້ນບໍ່ໄດ້ລໍຖ້າຢູ່ອີກແລ້ວ, ສະນັ້ນບໍ່ມີຫຍັງຖືກດຳເນີນການ ຫຼື ປະຕິເສດ.
 That connection would create a loop.	ການເຊື່ອມຕໍ່ນັ້ນຈະເຮັດໃຫ້ເກີດການວົນຊ້ຳ.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	ຊື່ຂອງໂຟນເດີນັ້ນອ່ານເປັນຂໍ້ຄວາມບໍ່ໄດ້, ດັ່ງນັ້ນຈຶ່ງບໍ່ມີຫຍັງຖືກເພີ່ມ: ເລືອກໂຟນເດີອື່ນ.
+that isn't a map frame	ນັ້ນບໍ່ແມ່ນກອບແຜນທີ່
 That model is unavailable now.	ໂມເດວນັ້ນບໍ່ສາມາດໃຊ້ໄດ້ໃນຕອນນີ້.
 That name is a built-in index's	ຊື່ນັ້ນເປັນຂອງດັດຊະນີໃນຕົວ
 That place can't be given in {crs}: click another	ບໍ່ສາມາດລະບຸບ່ອນນັ້ນໃນ {crs}: ຄລິກບ່ອນອື່ນ
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	ໜ້າຈັດວາງທີ່ຈະໃສ່ຮູບພາບນີ້ບໍ່ໄດ້ເປີດຢູ່ແລ້ວ: ເລືອກຮູບພາບອີກຄັ້ງ.
 The legend couldn't be loaded.	ບໍ່ສາມາດໂຫຼດຄຳອະທິບາຍສັນຍະລັກໄດ້.
 The level every feature's outline draws at, over that level's fills	ລະດັບທີ່ເສັ້ນຂອບຂອງທຸກຟີເຈີແຕ້ມ, ທັບສີພື້ນຂອງລະດັບນັ້ນ
+the line has changed since it was profiled: profile it again	ເສັ້ນປ່ຽນໄປຫຼັງຈາກສ້າງຮູບຕັດໜ້າດິນ: ສ້າງຄືນໃໝ່
+the line layer '{layer}' is another one now: profile the line again	ຊັ້ນຂໍ້ມູນເສັ້ນ “{layer}” ເປັນຊັ້ນອື່ນແລ້ວ: ສ້າງຮູບຕັດໜ້າດິນຂອງເສັ້ນຄືນໃໝ່
 The link doesn't say its STAC API: Find Items searches {api}	ລິ້ງບໍ່ໄດ້ລະບຸ STAC API: ການຄົ້ນຫາລາຍການຈະຄົ້ນຫາ {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	ລາຍຊື່ປລັກອິນທີ່ຈະເບິ່ງ. ປະວ່າງໄວ້ເພື່ອໃຊ້ຄັງລົງທະບຽນປລັກອິນຂອງ RustGIS.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	ຕົວກຳນົດຕຳແໜ່ງ ແລະ ຄຳອະທິບາຍສັນຍະລັກຢູ່ໃນຖັນຂອງຮູບແບບນີ້: ສະເພາະລູກສອນຊີ້ທິດເໜືອ ແລະ ແຖບມາດຕາສ່ວນເທົ່ານັ້ນທີ່ໃຊ້ມຸມເຫຼົ່ານີ້.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	ໂຄງກ�
 The project changed while restoring. Save it and try again.	ໂປຣເຈັກປ່ຽນໄປໃນຂະນະກູ້ຄືນ. ບັນທຶກແລ້ວລອງໃໝ່.
 The project changed while this was open: check the changes, then answer again.	ໂຄງການມີການປ່ຽນແປງໃນຂະນະທີ່ໜ້າຕ່າງນີ້ເປີດຢູ່: ກວດເບິ່ງການປ່ຽນແປງ ແລ້ວຕອບອີກຄັ້ງ.
 The project downloads as this file, to the folder your browser saves downloads in.	ໂຄງການຈະດາວໂຫຼດເປັນໄຟລ໌ນີ້ ໄປຍັງໂຟນເດີດາວໂຫຼດຂອງບຣາວເຊີຂອງທ່ານ.
+the project has changed since this profile: profile the line again	ໂຄງການປ່ຽນໄປຫຼັງຈາກຮູບຕັດໜ້າດິນນີ້: ສ້າງຮູບຕັດໜ້າດິນຂອງເສັ້ນຄືນໃໝ່
 The project has no coordinate system (Project Properties)	ໂຄງການບໍ່ມີລະບົບພິກັດ (ຄຸນສົມບັດໂຄງການ)
 the project has no standalone tables	ໂຄງການບໍ່ມີຕາຕະລາງແບບແຍກຕ່າງຫາກ
 The project is saved in your home folder or above it, so agents ask, as at Ask.	ໂຄງການຖືກບັນທຶກໄວ້ໃນໂຟນເດີຫຼັກຂອງທ່ານ ຫຼື ສູງກວ່ານັ້ນ, ສະນັ້ນເອເຈັນຈະຖາມ ຄືກັບໃນ “ຖາມ”.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	ຕົວກັ່ນຕອງ�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	ເຊີບເວີສາທາລະນະແມ່ນຟຣີ ແລະ ໃຊ້ຮ່ວມກັນຫຼາຍຄົນ: ຮອງຮັບການໃຊ້ງານເບົາບາງ ແລະ ອາດຂໍໃຫ້ທ່ານລໍຖ້າ.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	ຮູບແບບ QGIS {file} ທີ່ເລືອກພ້ອມໄຟລ໌ຂອງມັນບໍ່ໄດ້ຖືກນຳໃຊ້: ເມື່ອເພີ່ມຊັ້ນຂໍ້ມູນຂອງໄຟລ໌ນັ້ນແລ້ວ, ໃຫ້ນຳໃຊ້ມັນດ້ວຍ ນຳເຂົ້າຮູບແບບ QGIS
 The range is two numbers, low and high (0, 0.9)	ຊ່ວງຄ່າປະກອບມີສອງຕົວເລກ ຄື ຄ່າຕ່ຳ ແລະ ຄ່າສູງ (0, 0.9)
+the raster '{raster}' is gone: profile the line again	ແຣັສເຕີ “{raster}” ບໍ່ມີແລ້ວ: ສ້າງຮູບຕັດໜ້າດິນຂອງເສັ້ນຄືນໃໝ່
 The raster overview is still being read. Identify again when it finishes.	ພາບລວມແຣັສເຕີຍັງກຳລັງຖືກອ່ານ. ລະບຸລາຍລະອຽດອີກຄັ້ງເມື່ອມັນສຳເລັດ.
 The raster's data couldn't be read.	ບໍ່ສາມາດອ່ານຂໍ້ມູນຣັສເຕີໄດ້.
 The raster's data couldn't be read: {error}	ບໍ່ສາມາດອ່ານຂໍ້ມູນຣັສເຕີໄດ້: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	ບໍ່ມີການປ່ຽນແ�
 There is no cache folder to keep the installer in.	ບໍ່ມີໂຟນເດີແຄຊເພື່ອເກັບຕົວຕິດຕັ້ງ.
 There is no expression defined.	ບໍ່ມີການກຳນົດນິພົດໄວ້.
 There is no folder for JupyterLab's settings	ບໍ່ມີໂຟນເດີສຳລັບການຕັ້ງຄ່າຂອງ JupyterLab
+there is no layout: make one with a map frame first	ບໍ່ມີໜ້າຈັດວາງ: ສ້າງໜ້າຈັດວາງທີ່ມີກອບແຜນທີ່ກ່ອນ
 There is no legend or colorbar to box.	ບໍ່ມີຄຳອະທິບາຍສັນຍະລັກ ຫຼື ແຖບສີທີ່ຈະໃສ່ກ່ອງ.
 There is no legend or colorbar to make room for.	ບໍ່ມີຄຳອະທິບາຍສັນຍະລັກ ຫຼື ແຖບສີທີ່ຈະເຮັດບ່ອນໃຫ້.
 There is no legend to leave it out of.	ບໍ່ມີຄຳອະທິບາຍສັນຍະລັກທີ່ຈະຂ້າມມັນອອກ.
@@ -6833,6 +6846,7 @@ This plugin can:	ປລັກອິນນີ້ສາມາດ:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	ປລັກອິນນີ້ເຮັດວຽກເປັນໂປຣແກຣມໃນຄອມພິວເຕີຂອງທ່ານ ຢູ່ນອກແຊນບ໋ອກຂອງ RustGIS. ມັນສາມາດເຮັດໄດ້ທຸກຢ່າງທີ່ທ່ານເຮັດໄດ້: ອ່ານ ແລະ ປ່ຽນແປງໄຟລ໌ຂອງທ່ານ, ໃຊ້ເຄືອຂ່າຍ ແລະ ຮັນໂປຣແກຣມອື່ນໆ. ຕິດຕັ້ງສະເພາະເມື່ອທ່ານເຊື່ອຖືຜູ້ພັດທະນາເທົ່ານັ້ນ.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	ຈຸດນີ້ຢູ່ນອກຊ່ວງພິກັດທີ່ “ຍ້າຍໃຈກາງແຜນທີ່ມານີ້” ແລະ “ຊູມເຂົ້າບ່ອນນີ້” ໄປເຖິງໄດ້
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	ຮູບຫຼາຍແຈນີ້ຖືກເລີ່ມໃນ ແກ້ໄຂ. ເພື່ອນຳໃຊ້ຄລາສທີ່ໃຊ້ຢູ່, ເລືອກ ກຳນົດໃຫ້ໝາຍເຫດທີ່ເລືອກ.
+this profile is of map '{map}': show that map first	ຮູບຕັດໜ້າດິນນີ້ເປັນຂອງແຜນທີ່ “{map}”: ສະແດງແຜນທີ່ນັ້ນກ່ອນ
 This project	ໂຄງການນີ້
 This project uses a connection for {origin} that is not saved on this computer.	ໂຄງການນີ້ໃຊ້ການເຊື່ອມຕໍ່ສຳລັບ {origin} ທີ່ບໍ່ໄດ້ບັນທຶກໄວ້ໃນຄອມພິວເຕີນີ້.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	ໂຄງການນີ້ຖືກເຜີຍແຜ່ໄປ {server} ຜ່ານການເຊື່ອມຕໍ່ທີ່ຄອມພິວເຕີນີ້ບໍ່ມີ. ສົ່ງຄຳຮ້ອງຂໍໄປຫາມັນບໍ?
@@ -7014,6 +7028,7 @@ Turn Labels Off	ປິດປ້າຍກຳກັບ
 Turn labels on or off.	ເປີດ ຫຼື ປິດ ປ້າຍກຳກັບ.
 Turn Off	ປິດ
 Turn off for collections without eo:cloud_cover	ປິດສຳລັບຊຸດຂໍ້ມູນ (Collection) ທີ່ບໍ່ມີ eo:cloud_cover
+Turn off Lock to see the labels that don't fit.	ປິດ “ລັອກ” ເພື່ອເບິ່ງປ້າຍກຳກັບທີ່ບໍ່ພໍດີ.
 Turn on Callouts or Move crowded labels apart first.	ເປີດ “ເສັ້ນຊີ້ (Callout)” ຫຼື “ຍ້າຍປ້າຍທີ່ແອອັດອອກຫ່າງກັນ” ກ່ອນ.
 Turn On Editing	ເປີດການແກ້ໄຂ
 Turn on or off the optional parts of RustGIS, such as Imagery.	ເປີດ ຫຼື ປິດສ່ວນທາງເລືອກຂອງ RustGIS, ເຊັ່ນ Imagery.

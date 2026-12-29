@@ -438,6 +438,7 @@ Add Tile Layer	Thêm lớp ô bản đồ
 Add Tile Layer…	Thêm lớp ô bản đồ…
 Add To Current Selection	Thêm vào vùng chọn hiện tại
 Add to Favourites	Thêm vào mục yêu thích
+Add to Layout	Thêm vào bố cục
 Add to Map	Thêm vào bản đồ
 Add to map	Thêm vào bản đồ
 Add to Time Slider	Thêm vào thanh trượt thời gian
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	Đã thêm một vùng vào {layer}.
 Added from {start} to {end}: the time slider steps through it	Đã thêm từ {start} đến {end}: thanh trượt thời gian đi qua khoảng này
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Đã thêm {theme} của Overture dưới dạng ô bản đồ ({release}; một số chủ đề chỉ hiện khi phóng to): {attribution}
 Added the track to {layer}: {notes}.	Đã thêm tuyến đường vào {layer}: {notes}.
+Added to layout {layout}	Đã thêm vào bố cục {layout}
+Added to layout {layout}, over its map frame: there is no room under it	Đã thêm vào bố cục {layout}, đè lên khung bản đồ: không có chỗ bên dưới
 Added {name}	Đã thêm {name}
 Added {p} points, {l} lines and {g} polygons	Đã thêm {p} điểm, {l} đường và {g} vùng
 Added: {names}	Đã thêm: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Độ dày đầu mũi tên
 Head/Tail Breaks	Head/Tail Breaks
 Header	Tiêu đề
 Header name	Tên header
+Heading	Đề mục
 Headings	Đề mục
 Headline figures	Số liệu nổi bật
 Heads	Đầu mũi tên
@@ -3211,6 +3215,7 @@ Layout	Bố cục
 Layout\nFile	Tệp\nbố cục
 Layout\nWizard…	Trình hướng dẫn\nbố cục…
 Layout '{layout}' couldn't be drawn: {error}	Không thể vẽ bố cục '{layout}': {error}
+layout '{layout}' has no map frame of map '{map}': add one first	bố cục '{layout}' không có khung của bản đồ '{map}': hãy thêm một khung trước
 Layout after: {name}	Bố cục sau: {name}
 Layout before: {name}	Bố cục trước: {name}
 Layout File…	Tệp bố cục…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Đưa ngăn trở lại ngăn bên
 Put the second map back beside the active one	Đưa bản đồ thứ hai trở lại cạnh bản đồ đang dùng
 Put the table back under the map	Đưa bảng trở lại dưới bản đồ
 Put this layer's moved labels back where their classes place them.	Đưa các nhãn đã dời của lớp này về vị trí do lớp nhãn của chúng đặt.
+Puts the line and its profile on a layout	Đặt đường và mặt cắt của nó lên một bố cục
 Python (.py)	Python (.py)
 Python environment failed: {error}	Môi trường Python thất bại: {error}
 Python environment not prepared	Môi trường Python chưa được chuẩn bị
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	Đang hiển thị {n} mục 
 Showing {n} of {m}	Đang hiển thị {n} trên {m}
 Showing {n} of {m} items (narrow the search for others)	Đang hiển thị {n} trên {m} mục (thu hẹp tìm kiếm để xem các mục khác)
 Showing {n} of {total} on {portal}	Đang hiển thị {n} trên {total} trên {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Hiển thị phía trên các lớp phân loại trong ngăn Các lớp. Xóa đề mục để hiện lại trường hoặc biểu thức.
 Side by Side	Cạnh nhau
 Side labels	Nhãn các cạnh
 Sign in	Đăng nhập
@@ -6085,6 +6092,7 @@ Th	T5
 That approval was no longer waiting, so nothing was run or declined.	Yêu cầu phê duyệt đó không còn chờ nữa, nên không có gì được chạy hoặc từ chối.
 That connection would create a loop.	Kết nối đó sẽ tạo thành một vòng lặp.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	Tên thư mục đó không đọc được dưới dạng văn bản, nên không có gì được thêm: hãy chọn thư mục khác.
+that isn't a map frame	đó không phải là khung bản đồ
 That model is unavailable now.	Mô hình đó hiện không khả dụng.
 That name is a built-in index's	Tên đó thuộc về một chỉ số có sẵn
 That place can't be given in {crs}: click another	Vị trí đó không thể biểu diễn theo {crs}: hãy nhấp vào chỗ khác
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	Bố cục dành cho ảnh này không còn mở: hãy chọn lại ảnh.
 The legend couldn't be loaded.	Không thể tải chú giải.
 The level every feature's outline draws at, over that level's fills	Cấp mà viền của mọi đối tượng được vẽ, phủ lên phần tô của cấp đó
+the line has changed since it was profiled: profile it again	đường đã thay đổi từ khi tạo mặt cắt: hãy tạo lại mặt cắt
+the line layer '{layer}' is another one now: profile the line again	lớp đường '{layer}' giờ là một lớp khác: hãy tạo lại mặt cắt của đường
 The link doesn't say its STAC API: Find Items searches {api}	Liên kết không ghi rõ STAC API của nó: Tìm mục sẽ tìm trong {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Danh sách plugin để duyệt. Để trống để dùng kho plugin RustGIS.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	Bộ định vị và chú giải nằm trong cột của kiểu này: chỉ mũi tên chỉ hướng bắc và thước tỷ lệ chiếm các góc này.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Dự án đã 
 The project changed while restoring. Save it and try again.	Dự án đã thay đổi trong khi khôi phục. Hãy lưu và thử lại.
 The project changed while this was open: check the changes, then answer again.	Dự án đã thay đổi khi hộp này đang mở: hãy kiểm tra thay đổi, rồi trả lời lại.
 The project downloads as this file, to the folder your browser saves downloads in.	Dự án được tải xuống dưới dạng tệp này, vào thư mục trình duyệt của bạn lưu tệp tải xuống.
+the project has changed since this profile: profile the line again	dự án đã thay đổi từ khi có mặt cắt này: hãy tạo lại mặt cắt của đường
 The project has no coordinate system (Project Properties)	Dự án không có hệ tọa độ (Thuộc tính dự án)
 the project has no standalone tables	dự án không có bảng độc lập
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Dự án được lưu trong thư mục chính của bạn hoặc cao hơn, nên tác tử sẽ hỏi, như ở chế độ Hỏi.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Bộ lọc nội dung của nh�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Máy chủ công cộng miễn phí và được nhiều người dùng chung: nó phục vụ nhu cầu nhẹ và có thể yêu cầu bạn chờ.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	Kiểu QGIS {file} được chọn cùng tệp của nó chưa được áp dụng: khi lớp của tệp đó đã được thêm, hãy áp dụng bằng Nhập kiểu QGIS
 The range is two numbers, low and high (0, 0.9)	Khoảng là hai số, thấp và cao (0, 0.9)
+the raster '{raster}' is gone: profile the line again	raster '{raster}' không còn nữa: hãy tạo lại mặt cắt của đường
 The raster overview is still being read. Identify again when it finishes.	Ảnh tổng quan raster vẫn đang được đọc. Hãy Nhận dạng lại khi nó xong.
 The raster's data couldn't be read.	Không thể đọc dữ liệu của raster.
 The raster's data couldn't be read: {error}	Không thể đọc dữ liệu của raster: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	không có thay đổi chưa lưu để 
 There is no cache folder to keep the installer in.	Không có thư mục bộ nhớ đệm để giữ trình cài đặt.
 There is no expression defined.	Chưa định nghĩa biểu thức nào.
 There is no folder for JupyterLab's settings	Không có thư mục cho thiết lập của JupyterLab
+there is no layout: make one with a map frame first	không có bố cục nào: hãy tạo một bố cục có khung bản đồ trước
 There is no legend or colorbar to box.	Không có chú giải hay thanh màu nào để đóng khung.
 There is no legend or colorbar to make room for.	Không có chú giải hay thanh màu nào để chừa chỗ.
 There is no legend to leave it out of.	Không có chú giải nào để bỏ nó ra.
@@ -6833,6 +6846,7 @@ This plugin can:	Plugin này có thể:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Plugin này chạy như một chương trình trên máy tính của bạn, bên ngoài hộp cát của RustGIS. Nó có thể làm mọi việc bạn làm được: đọc và thay đổi tệp của bạn, dùng mạng và chạy các chương trình khác. Chỉ cài đặt nếu bạn tin tưởng tác giả của nó.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Điểm này nằm ngoài phạm vi tọa độ mà Đặt tâm bản đồ tại đây và Phóng to tại đây có thể tới
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Vùng này được bắt đầu trong Chỉnh sửa. Để áp dụng lớp phân loại đang dùng, hãy chọn Gán cho chú thích đã chọn.
+this profile is of map '{map}': show that map first	mặt cắt này thuộc bản đồ '{map}': hãy hiển thị bản đồ đó trước
 This project	Dự án này
 This project uses a connection for {origin} that is not saved on this computer.	Dự án này dùng một kết nối cho {origin} chưa được lưu trên máy tính này.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Dự án này đã được xuất bản lên {server} qua một kết nối mà máy tính này không có. Gửi yêu cầu tới đó?
@@ -7014,6 +7028,7 @@ Turn Labels Off	Tắt nhãn
 Turn labels on or off.	Bật hoặc tắt nhãn.
 Turn Off	Tắt
 Turn off for collections without eo:cloud_cover	Tắt đối với các tập hợp không có eo:cloud_cover
+Turn off Lock to see the labels that don't fit.	Hãy tắt Khóa để xem các nhãn không vừa.
 Turn on Callouts or Move crowded labels apart first.	Trước tiên, hãy bật Đường dẫn nhãn hoặc Tách các nhãn chen chúc.
 Turn On Editing	Bật chỉnh sửa
 Turn on or off the optional parts of RustGIS, such as Imagery.	Bật hoặc tắt các phần tùy chọn của RustGIS, chẳng hạn như Imagery.

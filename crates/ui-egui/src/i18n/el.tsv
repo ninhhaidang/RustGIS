@@ -438,6 +438,7 @@ Add Tile Layer	Προσθήκη επιπέδου tiles
 Add Tile Layer…	Προσθήκη επιπέδου tiles…
 Add To Current Selection	Προσθήκη στην τρέχουσα επιλογή
 Add to Favourites	Προσθήκη στα αγαπημένα
+Add to Layout	Προσθήκη σε διάταξη
 Add to Map	Προσθήκη στον χάρτη
 Add to map	Προσθήκη στον χάρτη
 Add to Time Slider	Προσθήκη στο ρυθμιστικό χρόνου
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	Προστέθηκε ένα πολύγωνο στο 
 Added from {start} to {end}: the time slider steps through it	Προστέθηκε από {start} έως {end}: το ρυθμιστικό χρόνου το διατρέχει βήμα βήμα
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Προστέθηκε το {theme} του Overture ως tiles χάρτη ({release}· ορισμένα θέματα εμφανίζονται μόνο σε μεγέθυνση): {attribution}
 Added the track to {layer}: {notes}.	Η διαδρομή προστέθηκε στο {layer}: {notes}.
+Added to layout {layout}	Προστέθηκε στη διάταξη {layout}
+Added to layout {layout}, over its map frame: there is no room under it	Προστέθηκε στη διάταξη {layout}, πάνω στο πλαίσιο χάρτη: δεν υπάρχει χώρος από κάτω
 Added {name}	Προστέθηκε: {name}
 Added {p} points, {l} lines and {g} polygons	Προστέθηκαν {p} σημεία, {l} γραμμές και {g} πολύγωνα
 Added: {names}	Προστέθηκαν: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Πάχος αιχμής
 Head/Tail Breaks	Head/Tail Breaks
 Header	Κεφαλίδα
 Header name	Όνομα κεφαλίδας
+Heading	Επικεφαλίδα
 Headings	Επικεφαλίδες
 Headline figures	Βασικοί αριθμοί
 Heads	Αιχμές
@@ -3211,6 +3215,7 @@ Layout	Διάταξη
 Layout\nFile	Αρχείο\nδιάταξης
 Layout\nWizard…	Οδηγός\nδιάταξης…
 Layout '{layout}' couldn't be drawn: {error}	Δεν ήταν δυνατή η σχεδίαση της διάταξης '{layout}': {error}
+layout '{layout}' has no map frame of map '{map}': add one first	η διάταξη «{layout}» δεν έχει πλαίσιο του χάρτη «{map}»: προσθέστε πρώτα ένα
 Layout after: {name}	Διάταξη μετά: {name}
 Layout before: {name}	Διάταξη πριν: {name}
 Layout File…	Αρχείο διάταξης…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Επιστροφή του πάνελ στο �
 Put the second map back beside the active one	Επιστροφή του δεύτερου χάρτη δίπλα στον ενεργό
 Put the table back under the map	Επαναφορά του πίνακα κάτω από τον χάρτη
 Put this layer's moved labels back where their classes place them.	Επαναφορά των μετακινημένων ετικετών αυτού του επιπέδου εκεί όπου τις τοποθετούν οι κλάσεις τους.
+Puts the line and its profile on a layout	Τοποθετεί τη γραμμή και το προφίλ της σε μια διάταξη
 Python (.py)	Σενάριο Python (.py)
 Python environment failed: {error}	Το περιβάλλον Python απέτυχε: {error}
 Python environment not prepared	Το περιβάλλον Python δεν έχει προετοιμαστεί
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	Εμφανίζονται {n} 
 Showing {n} of {m}	Εμφανίζονται {n} από {m}
 Showing {n} of {m} items (narrow the search for others)	Εμφανίζονται {n} από {m} στοιχεία (περιορίστε την αναζήτηση για τα υπόλοιπα)
 Showing {n} of {total} on {portal}	Εμφανίζονται {n} από {total} στο {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Εμφανίζεται πάνω από τις κλάσεις στο πλαίσιο «Επίπεδα». Διαγράψτε την για να εμφανιστεί ξανά το πεδίο ή η έκφραση.
 Side by Side	Δίπλα-δίπλα
 Side labels	Πλευρικές ετικέτες
 Sign in	Σύνδεση
@@ -6085,6 +6092,7 @@ Th	Πε
 That approval was no longer waiting, so nothing was run or declined.	Αυτή η έγκριση δεν ήταν πλέον σε αναμονή, οπότε τίποτα δεν εκτελέστηκε ή απορρίφθηκε.
 That connection would create a loop.	Αυτή η σύνδεση θα δημιουργούσε βρόχο.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	Το όνομα αυτού του φακέλου δεν διαβάζεται ως κείμενο, οπότε δεν προστέθηκε τίποτα: επιλέξτε άλλον φάκελο.
+that isn't a map frame	αυτό δεν είναι πλαίσιο χάρτη
 That model is unavailable now.	Αυτό το μοντέλο δεν είναι διαθέσιμο τώρα.
 That name is a built-in index's	Αυτό το όνομα ανήκει σε ενσωματωμένο δείκτη
 That place can't be given in {crs}: click another	Αυτή η θέση δεν μπορεί να εκφραστεί σε {crs}: κάντε κλικ σε άλλη
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	Η διάταξη για την οποία προοριζόταν η εικόνα δεν είναι πλέον ανοιχτή: επιλέξτε ξανά την εικόνα.
 The legend couldn't be loaded.	Δεν ήταν δυνατή η φόρτωση του υπομνήματος.
 The level every feature's outline draws at, over that level's fills	Η στάθμη στην οποία σχεδιάζεται το περίγραμμα κάθε οντότητας, πάνω από τα γεμίσματα αυτής της στάθμης
+the line has changed since it was profiled: profile it again	η γραμμή άλλαξε μετά τη δημιουργία του προφίλ: δημιουργήστε το ξανά
+the line layer '{layer}' is another one now: profile the line again	το επίπεδο γραμμών «{layer}» είναι πλέον άλλο: δημιουργήστε ξανά το προφίλ της γραμμής
 The link doesn't say its STAC API: Find Items searches {api}	Ο σύνδεσμος δεν αναφέρει το STAC API του: η «Εύρεση στοιχείων» αναζητά στο {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Η λίστα πρόσθετων για περιήγηση. Αφήστε την κενή για το μητρώο πρόσθετων του RustGIS.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	Ο εντοπιστής και το υπόμνημα βρίσκονται στη στήλη αυτού του στυλ: μόνο το βέλος βορρά και η γραμμική κλίμακα παίρνουν αυτές τις γωνίες.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Το έργο 
 The project changed while restoring. Save it and try again.	Το έργο άλλαξε κατά την επαναφορά. Αποθηκεύστε το και δοκιμάστε ξανά.
 The project changed while this was open: check the changes, then answer again.	Το έργο άλλαξε όσο ήταν ανοιχτό αυτό: ελέγξτε τις αλλαγές και απαντήστε ξανά.
 The project downloads as this file, to the folder your browser saves downloads in.	Η λήψη του έργου γίνεται ως αυτό το αρχείο, στον φάκελο όπου το πρόγραμμα περιήγησης αποθηκεύει τις λήψεις.
+the project has changed since this profile: profile the line again	το έργο άλλαξε μετά από αυτό το προφίλ: δημιουργήστε ξανά το προφίλ της γραμμής
 The project has no coordinate system (Project Properties)	Το έργο δεν έχει σύστημα συντεταγμένων (Ιδιότητες έργου)
 the project has no standalone tables	το έργο δεν έχει αυτόνομους πίνακες
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Το έργο είναι αποθηκευμένο στον προσωπικό σας φάκελο ή πιο πάνω, οπότε οι πράκτορες ρωτούν, όπως στο «Ερώτηση».
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Το φίλτρο περιεχ�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Ο δημόσιος διακομιστής είναι δωρεάν και κοινόχρηστος: εξυπηρετεί ελαφριά χρήση και μπορεί να σας ζητήσει να περιμένετε.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	Το στυλ QGIS {file} που επιλέχθηκε με το αρχείο του δεν εφαρμόστηκε: μόλις προστεθεί το επίπεδο του αρχείου του, εφαρμόστε το με την Εισαγωγή στυλ QGIS
 The range is two numbers, low and high (0, 0.9)	Το εύρος είναι δύο αριθμοί, κατώτερος και ανώτερος (0, 0.9)
+the raster '{raster}' is gone: profile the line again	το raster «{raster}» δεν υπάρχει πια: δημιουργήστε ξανά το προφίλ της γραμμής
 The raster overview is still being read. Identify again when it finishes.	Η επισκόπηση του raster διαβάζεται ακόμη. Κάντε ξανά Αναγνώριση όταν ολοκληρωθεί.
 The raster's data couldn't be read.	Δεν ήταν δυνατή η ανάγνωση των δεδομένων του raster.
 The raster's data couldn't be read: {error}	Δεν ήταν δυνατή η ανάγνωση των δεδομένων του raster: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	δεν υπάρχουν μη αποθη�
 There is no cache folder to keep the installer in.	Δεν υπάρχει φάκελος cache για να διατηρηθεί το πρόγραμμα εγκατάστασης.
 There is no expression defined.	Δεν έχει οριστεί έκφραση.
 There is no folder for JupyterLab's settings	Δεν υπάρχει φάκελος για τις ρυθμίσεις του JupyterLab
+there is no layout: make one with a map frame first	δεν υπάρχει διάταξη: δημιουργήστε πρώτα μία με πλαίσιο χάρτη
 There is no legend or colorbar to box.	Δεν υπάρχει υπόμνημα ή ράβδος χρωμάτων για πλαίσιο.
 There is no legend or colorbar to make room for.	Δεν υπάρχει υπόμνημα ή ράβδος χρωμάτων για να γίνει χώρος.
 There is no legend to leave it out of.	Δεν υπάρχει υπόμνημα από το οποίο να παραλειφθεί.
@@ -6833,6 +6846,7 @@ This plugin can:	Αυτό το πρόσθετο μπορεί να:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Αυτό το πρόσθετο εκτελείται ως πρόγραμμα στον υπολογιστή σας, εκτός του απομονωμένου περιβάλλοντος (sandbox) του RustGIS. Μπορεί να κάνει οτιδήποτε μπορείτε κι εσείς: να διαβάζει και να αλλάζει τα αρχεία σας, να χρησιμοποιεί το δίκτυο και να εκτελεί άλλα προγράμματα. Εγκαταστήστε το μόνο αν εμπιστεύεστε τον δημιουργό του.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Αυτό το σημείο είναι εκτός του εύρους συντεταγμένων που φτάνουν το Κεντράρισμα χάρτη εδώ και η Μεγέθυνση εδώ
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Αυτό το πολύγωνο ξεκίνησε στην Επεξεργασία. Για να εφαρμόσετε την ενεργή κλάση, επιλέξτε Ανάθεση στον επιλεγμένο σχολιασμό.
+this profile is of map '{map}': show that map first	αυτό το προφίλ είναι του χάρτη «{map}»: εμφανίστε πρώτα αυτόν τον χάρτη
 This project	Αυτό το έργο
 This project uses a connection for {origin} that is not saved on this computer.	Αυτό το έργο χρησιμοποιεί σύνδεση για {origin} που δεν είναι αποθηκευμένη σε αυτόν τον υπολογιστή.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Αυτό το έργο δημοσιεύτηκε στο {server} μέσω μιας σύνδεσης που δεν έχει αυτός ο υπολογιστής. Να σταλούν αιτήματα εκεί;
@@ -7014,6 +7028,7 @@ Turn Labels Off	Απενεργοποίηση ετικετών
 Turn labels on or off.	Ενεργοποίηση ή απενεργοποίηση ετικετών.
 Turn Off	Απενεργοποίηση
 Turn off for collections without eo:cloud_cover	Απενεργοποιήστε για συλλογές χωρίς eo:cloud_cover
+Turn off Lock to see the labels that don't fit.	Απενεργοποιήστε το Κλείδωμα για να δείτε τις ετικέτες που δεν χωρούν.
 Turn on Callouts or Move crowded labels apart first.	Ενεργοποιήστε πρώτα τις «Επεξηγήσεις» ή τον «Διαχωρισμό συνωστισμένων ετικετών».
 Turn On Editing	Ενεργοποίηση επεξεργασίας
 Turn on or off the optional parts of RustGIS, such as Imagery.	Ενεργοποιήστε ή απενεργοποιήστε τα προαιρετικά μέρη του RustGIS, όπως το Imagery.

@@ -438,6 +438,7 @@ Add Tile Layer	Karo Katmanı Ekle
 Add Tile Layer…	Karo Katmanı Ekle…
 Add To Current Selection	Geçerli Seçime Ekle
 Add to Favourites	Sık Kullanılanlara Ekle
+Add to Layout	Sayfa Düzenine Ekle
 Add to Map	Haritaya Ekle
 Add to map	Haritaya ekle
 Add to Time Slider	Zaman Kaydırıcısına Ekle
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	{layer} katmanına bir poligon eklendi.
 Added from {start} to {end}: the time slider steps through it	{start} ile {end} arası eklendi: zaman kaydırıcısı bu dönemde ilerler
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Overture'ın {theme} teması harita karoları olarak eklendi ({release}; bazı temalar yalnızca yakınlaştırınca görünür): {attribution}
 Added the track to {layer}: {notes}.	İz {layer} katmanına eklendi: {notes}.
+Added to layout {layout}	{layout} sayfa düzenine eklendi
+Added to layout {layout}, over its map frame: there is no room under it	{layout} sayfa düzenine, harita çerçevesinin üzerine eklendi: altında yer yok
 Added {name}	{name} eklendi
 Added {p} points, {l} lines and {g} polygons	{p} nokta, {l} çizgi ve {g} poligon eklendi
 Added: {names}	Eklendi: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Uç kalınlığı
 Head/Tail Breaks	Baş/Kuyruk Kırılımları
 Header	Üst bilgi
 Header name	Başlık adı
+Heading	Başlık
 Headings	Başlıklar
 Headline figures	Öne çıkan rakamlar
 Heads	Uçlar
@@ -3211,6 +3215,7 @@ Layout	Sayfa Düzeni
 Layout\nFile	Sayfa Düzeni\nDosyası
 Layout\nWizard…	Sayfa Düzeni\nSihirbazı…
 Layout '{layout}' couldn't be drawn: {error}	“{layout}” sayfa düzeni çizilemedi: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	'{layout}' sayfa düzeninde '{map}' haritasının çerçevesi yok: önce bir tane ekleyin
 Layout after: {name}	Sonraki sayfa düzeni: {name}
 Layout before: {name}	Önceki sayfa düzeni: {name}
 Layout File…	Sayfa Düzeni Dosyası…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Bölmeyi yan bölmeye geri koy
 Put the second map back beside the active one	İkinci haritayı etkin haritanın yanına geri koy
 Put the table back under the map	Tabloyu haritanın altına geri koy
 Put this layer's moved labels back where their classes place them.	Bu katmanın taşınmış etiketlerini sınıflarının yerleştirdiği yere geri koy.
+Puts the line and its profile on a layout	Çizgiyi ve profilini bir sayfa düzenine yerleştirir
 Python (.py)	Python (.py)
 Python environment failed: {error}	Python ortamı başarısız oldu: {error}
 Python environment not prepared	Python ortamı hazırlanmadı
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	{n} öğe gösteriliyor ({s} 
 Showing {n} of {m}	{n} / {m} gösteriliyor
 Showing {n} of {m} items (narrow the search for others)	{n} / {m} öğe gösteriliyor (diğerleri için aramayı daraltın)
 Showing {n} of {total} on {portal}	{portal} üzerinde {n} / {total} gösteriliyor
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Katmanlar panelinde sınıfların üzerinde gösterilir. Alanı veya ifadeyi yeniden göstermek için temizleyin.
 Side by Side	Yan Yana
 Side labels	Kenar etiketleri
 Sign in	Oturum aç
@@ -6085,6 +6092,7 @@ Th	Per
 That approval was no longer waiting, so nothing was run or declined.	Bu onay artık beklemiyordu, bu yüzden hiçbir şey çalıştırılmadı veya reddedilmedi.
 That connection would create a loop.	Bu bağlantı bir döngü oluşturur.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	Bu klasörün adı metin olarak okunamıyor, bu yüzden hiçbir şey eklenmedi: başka bir klasör seçin.
+that isn't a map frame	bu bir harita çerçevesi değil
 That model is unavailable now.	Bu model şu anda kullanılamıyor.
 That name is a built-in index's	Bu ad yerleşik bir indekse ait
 That place can't be given in {crs}: click another	O yer {crs} sisteminde verilemez: başka bir yere tıklayın
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	Resmin ait olduğu sayfa düzeni artık açık değil: resmi yeniden seçin.
 The legend couldn't be loaded.	Lejant yüklenemedi.
 The level every feature's outline draws at, over that level's fills	Her detayın dış çizgisinin, o düzeyin dolgularının üzerinde çizildiği düzey
+the line has changed since it was profiled: profile it again	çizgi, profili oluşturulduktan sonra değişti: profili yeniden oluşturun
+the line layer '{layer}' is another one now: profile the line again	'{layer}' çizgi katmanı artık başka bir katman: çizginin profilini yeniden oluşturun
 The link doesn't say its STAC API: Find Items searches {api}	Bağlantı STAC API'sini belirtmiyor: Öğeleri Bul {api} üzerinde arar
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Göz atılacak eklenti listesi. RustGIS eklenti kayıt defteri için boş bırakın.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	Konum bulucu ve lejant bu stilin sütununda durur: bu köşeleri yalnızca kuzey oku ve ölçek çubuğu alır.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Betik oluştur
 The project changed while restoring. Save it and try again.	Proje geri yükleme sırasında değişti. Kaydedin ve tekrar deneyin.
 The project changed while this was open: check the changes, then answer again.	Bu açıkken proje değişti: değişiklikleri denetleyin, sonra yeniden yanıtlayın.
 The project downloads as this file, to the folder your browser saves downloads in.	Proje, tarayıcınızın indirmeleri kaydettiği klasöre bu dosya olarak indirilir.
+the project has changed since this profile: profile the line again	proje bu profilden sonra değişti: çizginin profilini yeniden oluşturun
 The project has no coordinate system (Project Properties)	Projenin koordinat sistemi yok (Proje Özellikleri)
 the project has no standalone tables	projede bağımsız tablo yok
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Proje ana klasörünüzde veya onun üstünde kayıtlı, bu yüzden ajanlar Sor'daki gibi sorar.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Sağlayıcının içerik filtre
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Herkese açık sunucu ücretsizdir ve birçok kişi tarafından paylaşılır: hafif kullanıma yanıt verir ve beklemenizi isteyebilir.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	Dosyasıyla birlikte seçilen {file} QGIS stili uygulanmadı: dosyasının katmanı eklendikten sonra QGIS Stilini İçe Aktar ile uygulayın
 The range is two numbers, low and high (0, 0.9)	Aralık, alt ve üst olmak üzere iki sayıdır (0, 0.9)
+the raster '{raster}' is gone: profile the line again	'{raster}' raster'ı artık yok: çizginin profilini yeniden oluşturun
 The raster overview is still being read. Identify again when it finishes.	Raster genel görünümü hâlâ okunuyor. Bittiğinde yeniden Tanımla'yı kullanın.
 The raster's data couldn't be read.	Rasterin verisi okunamadı.
 The raster's data couldn't be read: {error}	Rasterın verisi okunamadı: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	geri yüklenecek kaydedilmemiş değişi
 There is no cache folder to keep the installer in.	Yükleyicinin saklanacağı bir önbellek klasörü yok.
 There is no expression defined.	Tanımlı bir ifade yok.
 There is no folder for JupyterLab's settings	JupyterLab ayarları için bir klasör yok
+there is no layout: make one with a map frame first	sayfa düzeni yok: önce harita çerçevesi olan bir tane oluşturun
 There is no legend or colorbar to box.	Kutu içine alınacak lejant veya renk çubuğu yok.
 There is no legend or colorbar to make room for.	Yer açılacak lejant veya renk çubuğu yok.
 There is no legend to leave it out of.	Dışında bırakılacak bir lejant yok.
@@ -6833,6 +6846,7 @@ This plugin can:	Bu eklenti şunları yapabilir:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Bu eklenti, RustGIS'in korumalı alanının dışında, bilgisayarınızda bir program olarak çalışır. Sizin yapabildiğiniz her şeyi yapabilir: dosyalarınızı okuyup değiştirebilir, ağı kullanabilir ve başka programlar çalıştırabilir. Yalnızca yazarına güveniyorsanız yükleyin.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Bu nokta, Haritayı Buraya Ortala ve Buraya Yakınlaştır komutlarının ulaştığı koordinat aralığının dışında
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Bu poligona Düzenle'de başlandı. Etkin sınıfı uygulamak için Seçili ek açıklamaya ata'yı seçin.
+this profile is of map '{map}': show that map first	bu profil '{map}' haritasına ait: önce o haritayı gösterin
 This project	Bu proje
 This project uses a connection for {origin} that is not saved on this computer.	Bu proje, {origin} için bu bilgisayarda kayıtlı olmayan bir bağlantı kullanıyor.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Bu proje, bu bilgisayarda bulunmayan bir bağlantıyla {server} sunucusuna yayımlandı. Oraya istek gönderilsin mi?
@@ -7014,6 +7028,7 @@ Turn Labels Off	Etiketleri Kapat
 Turn labels on or off.	Etiketleri aç veya kapat.
 Turn Off	Kapat
 Turn off for collections without eo:cloud_cover	eo:cloud_cover içermeyen koleksiyonlar için kapatın
+Turn off Lock to see the labels that don't fit.	Sığmayan etiketleri görmek için Kilitle'yi kapatın.
 Turn on Callouts or Move crowded labels apart first.	Önce Belirtme Çizgileri veya Sıkışık etiketleri birbirinden uzaklaştır seçeneğini açın.
 Turn On Editing	Düzenlemeyi Aç
 Turn on or off the optional parts of RustGIS, such as Imagery.	RustGIS’in Görüntüler gibi isteğe bağlı parçalarını açın veya kapatın.

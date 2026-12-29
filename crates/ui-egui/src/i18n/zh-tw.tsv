@@ -441,6 +441,7 @@ Add Tile Layer	新增圖磚圖層
 Add Tile Layer…	新增圖磚圖層…
 Add To Current Selection	新增至目前選取
 Add to Favourites	新增到我的最愛
+Add to Layout	新增至圖面配置
 Add to Map	新增到地圖
 Add to map	新增到地圖
 Add to Time Slider	新增到時間滑桿
@@ -464,6 +465,8 @@ Added a polygon to {layer}.	已向 {layer} 新增一個多邊形。
 Added from {start} to {end}: the time slider steps through it	已新增 {start} 至 {end}：時間滑桿將逐步遍歷
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	已將 Overture 的 {theme} 新增為地圖圖磚（{release}；部分主題僅在放大後顯示）：{attribution}
 Added the track to {layer}: {notes}.	已將軌跡新增到 {layer}：{notes}。
+Added to layout {layout}	已新增至圖面配置 {layout}
+Added to layout {layout}, over its map frame: there is no room under it	已新增至圖面配置 {layout}，位於地圖框之上：其下方沒有空間
 Added {name}	已新增 {name}
 Added {p} points, {l} lines and {g} polygons	已新增 {p} 個點、{l} 條線和 {g} 個多邊形
 Added: {names}	已新增：{names}
@@ -2695,6 +2698,7 @@ Head thickness	頭部厚度
 Head/Tail Breaks	頭尾分割
 Header	表頭
 Header name	請求標頭名稱
+Heading	標題
 Headings	標題
 Headline figures	關鍵數字
 Heads	頭部
@@ -3217,6 +3221,7 @@ Layout	圖面配置
 Layout\nFile	圖面配置\n檔案
 Layout\nWizard…	圖面配置\n精靈…
 Layout '{layout}' couldn't be drawn: {error}	無法繪製圖面配置「{layout}」：{error}
+layout '{layout}' has no map frame of map '{map}': add one first	圖面配置「{layout}」沒有地圖「{map}」的地圖框：請先新增一個
 Layout after: {name}	之後的圖面配置：{name}
 Layout before: {name}	之前的圖面配置：{name}
 Layout File…	圖面配置檔案…
@@ -4667,6 +4672,7 @@ Put the pane back in the side pane	將窗格放回側邊窗格
 Put the second map back beside the active one	將第二張地圖放回作用中地圖旁
 Put the table back under the map	將表放回地圖下方
 Put this layer's moved labels back where their classes place them.	將此圖層中已移動的標註放回其類別原本放置的位置。
+Puts the line and its profile on a layout	將線及其剖面放到圖面配置上
 Python (.py)	Python (.py)
 Python environment failed: {error}	Python 環境準備失敗：{error}
 Python environment not prepared	Python 環境尚未準備
@@ -5680,6 +5686,7 @@ Showing {n} items ({s} catalog links were skipped)	顯示 {n} 個項目（已略
 Showing {n} of {m}	顯示 {m} 個中的 {n} 個
 Showing {n} of {m} items (narrow the search for others)	顯示 {m} 個項目中的 {n} 個（縮小搜尋範圍以檢視其他項目）
 Showing {n} of {total} on {portal}	顯示 {portal} 上 {total} 個中的 {n} 個
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	顯示在「圖層」窗格中各類別的上方。清除後將重新顯示欄位或運算式。
 Side by Side	並排
 Side labels	側邊標註
 Sign in	登入
@@ -6093,6 +6100,7 @@ Th	四
 That approval was no longer waiting, so nothing was run or declined.	該核准已不在等待中，因此未執行也未拒絕任何內容。
 That connection would create a loop.	該連接會形成迴圈。
 That folder's name isn't readable as text, so nothing was added: choose another folder.	該資料夾的名稱無法讀取為文字，因此未新增任何內容：請選擇其他資料夾。
+that isn't a map frame	這不是地圖框
 That model is unavailable now.	該模型目前無法使用。
 That name is a built-in index's	該名稱已被內建指數使用
 That place can't be given in {crs}: click another	該位置無法以 {crs} 表示：請點選其他位置
@@ -6345,6 +6353,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	該圖片所屬的圖面配置已關閉：請重新選擇圖片。
 The legend couldn't be loaded.	無法載入圖例。
 The level every feature's outline draws at, over that level's fills	每個圖徵的輪廓所繪製的層級，位於該層級的填滿之上
+the line has changed since it was profiled: profile it again	建立剖面後線已變更：請重新建立剖面
+the line layer '{layer}' is another one now: profile the line again	線圖層「{layer}」現在是另一個圖層：請重新建立該線的剖面
 The link doesn't say its STAC API: Find Items searches {api}	該連結未註明其 STAC API：「查詢項目」將搜尋 {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	要瀏覽的外掛清單。留空則使用 RustGIS 外掛庫。
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	定位器和圖例位於這個樣式的欄中：只有指北標和比例尺使用這些角落。
@@ -6465,6 +6475,7 @@ The project changed before the script was made: nothing was saved	產生指令�
 The project changed while restoring. Save it and try again.	還原期間專案已變更。請儲存後再試一次。
 The project changed while this was open: check the changes, then answer again.	此視窗開啟期間專案已變更：請檢查變更後再次答覆。
 The project downloads as this file, to the folder your browser saves downloads in.	專案將以此檔名下載到瀏覽器儲存下載內容的資料夾。
+the project has changed since this profile: profile the line again	建立此剖面後專案已變更：請重新建立該線的剖面
 The project has no coordinate system (Project Properties)	專案沒有坐標系統（專案屬性）
 the project has no standalone tables	專案中沒有獨立資料表
 The project is saved in your home folder or above it, so agents ask, as at Ask.	專案儲存在您的主資料夾或其上層位置，因此代理程式會像「詢問」模式一樣進行詢問。
@@ -6498,6 +6509,7 @@ The provider's content filter stopped the reply.	提供方的內容過濾器停�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	公開伺服器免費且由許多人共用：它可應付輕度使用，並可能要求您稍候。
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	隨檔案選擇的 QGIS 樣式 {file} 未套用：新增其檔案的圖層後，請使用「匯入 QGIS 樣式」套用它
 The range is two numbers, low and high (0, 0.9)	範圍為兩個數字，下限和上限（0, 0.9）
+the raster '{raster}' is gone: profile the line again	網格「{raster}」已不存在：請重新建立該線的剖面
 The raster overview is still being read. Identify again when it finishes.	仍在讀取網格概覽。完成後請再次識別。
 The raster's data couldn't be read.	無法讀取網格資料。
 The raster's data couldn't be read: {error}	無法讀取網格資料：{error}
@@ -6734,6 +6746,7 @@ there are no unsaved changes to restore	沒有可還原的未儲存變更
 There is no cache folder to keep the installer in.	沒有可存放安裝程式的快取資料夾。
 There is no expression defined.	未定義運算式。
 There is no folder for JupyterLab's settings	沒有可存放 JupyterLab 設定的資料夾
+there is no layout: make one with a map frame first	沒有圖面配置：請先建立一個含地圖框的圖面配置
 There is no legend or colorbar to box.	沒有可加框的圖例或色帶圖例。
 There is no legend or colorbar to make room for.	沒有需要留出空間的圖例或色帶圖例。
 There is no legend to leave it out of.	沒有可將其排除的圖例。
@@ -6842,6 +6855,7 @@ This plugin can:	此外掛可以：
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	此外掛作為程式在您的電腦上執行，位於 RustGIS 沙箱之外。它能做您能做的任何事：讀取和變更您的檔案、使用網路以及執行其他程式。請僅在信任其作者時安裝。
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	此點超出了「以此處為地圖中心」和「在此處放大」可到達的坐標範圍
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	此多邊形是在「編輯」中開始的。要套用目前類別，請選擇「指定給所選註記」。
+this profile is of map '{map}': show that map first	此剖面屬於地圖「{map}」：請先顯示該地圖
 This project	此專案
 This project uses a connection for {origin} that is not saved on this computer.	此專案使用了一個 {origin} 的連線，但此電腦上未儲存該連線。
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	此專案曾透過此電腦沒有的連線發布到 {server}。要向其傳送請求嗎？
@@ -7023,6 +7037,7 @@ Turn Labels Off	關閉標註
 Turn labels on or off.	開啟或關閉標註。
 Turn Off	關閉
 Turn off for collections without eo:cloud_cover	對於沒有 eo:cloud_cover 的集合請關閉
+Turn off Lock to see the labels that don't fit.	若要檢視無法放置的標註，請關閉「鎖定」。
 Turn on Callouts or Move crowded labels apart first.	請先開啟「引線」或「移開擁擠的標註」。
 Turn On Editing	啟用編輯
 Turn on or off the optional parts of RustGIS, such as Imagery.	開啟或關閉 RustGIS 的選用元件，例如影像。

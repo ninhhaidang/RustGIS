@@ -438,6 +438,7 @@ Add Tile Layer	Добавить слой тайлов
 Add Tile Layer…	Добавить слой тайлов…
 Add To Current Selection	Добавить к текущей выборке
 Add to Favourites	Добавить в избранное
+Add to Layout	Добавить в макет
 Add to Map	Добавить на карту
 Add to map	Добавить на карту
 Add to Time Slider	Добавить на ползунок времени
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	Добавлен полигон в {layer}.
 Added from {start} to {end}: the time slider steps through it	Добавлено с {start} по {end}: ползунок времени проходит по этому периоду
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Тема Overture «{theme}» добавлена как тайлы карты ({release}; некоторые темы видны только при приближении): {attribution}
 Added the track to {layer}: {notes}.	Трек добавлен в {layer}: {notes}.
+Added to layout {layout}	Добавлено в макет {layout}
+Added to layout {layout}, over its map frame: there is no room under it	Добавлено в макет {layout} поверх фрейма карты: под ним нет места
 Added {name}	Добавлено: {name}
 Added {p} points, {l} lines and {g} polygons	Добавлено точек: {p}, линий: {l}, полигонов: {g}
 Added: {names}	Добавлено: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Толщина наконечника
 Head/Tail Breaks	Разрывы «голова/хвост»
 Header	Заголовок
 Header name	Имя заголовка
+Heading	Заголовок
 Headings	Заголовки
 Headline figures	Ключевые показатели
 Heads	Наконечники
@@ -3211,6 +3215,7 @@ Layout	Макет
 Layout\nFile	Файл\nмакета
 Layout\nWizard…	Мастер\nмакета…
 Layout '{layout}' couldn't be drawn: {error}	Не удалось нарисовать макет «{layout}»: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	в макете «{layout}» нет фрейма карты «{map}»: сначала добавьте его
 Layout after: {name}	Макет после: {name}
 Layout before: {name}	Макет перед: {name}
 Layout File…	Файл макета…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Вернуть панель в боковую
 Put the second map back beside the active one	Вернуть вторую карту рядом с активной
 Put the table back under the map	Вернуть таблицу под карту
 Put this layer's moved labels back where their classes place them.	Вернуть перемещённые подписи этого слоя туда, где их размещают классы.
+Puts the line and its profile on a layout	Помещает линию и её профиль в макет
 Python (.py)	Python (.py)
 Python environment failed: {error}	Ошибка окружения Python: {error}
 Python environment not prepared	Окружение Python не подготовлено
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	Показано элемен
 Showing {n} of {m}	Показано {n} из {m}
 Showing {n} of {m} items (narrow the search for others)	Показано {n} из {m} элементов (сузьте поиск, чтобы увидеть другие)
 Showing {n} of {total} on {portal}	Показано {n} из {total} на {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Показывается над классами на панели «Слои». Очистите его, чтобы снова показать поле или выражение.
 Side by Side	Рядом
 Side labels	Подписи сторон
 Sign in	Войти
@@ -6085,6 +6092,7 @@ Th	Чт
 That approval was no longer waiting, so nothing was run or declined.	Это подтверждение больше не ожидалось, поэтому ничего не выполнено и не отклонено.
 That connection would create a loop.	Это соединение создало бы цикл.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	Имя этой папки не читается как текст, поэтому ничего не добавлено: выберите другую папку.
+that isn't a map frame	это не фрейм карты
 That model is unavailable now.	Эта модель сейчас недоступна.
 That name is a built-in index's	Это имя принадлежит встроенному индексу
 That place can't be given in {crs}: click another	Это место нельзя выразить в {crs}: щёлкните в другом
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	Макет, для которого предназначалось изображение, больше не открыт: выберите изображение снова.
 The legend couldn't be loaded.	Не удалось загрузить легенду.
 The level every feature's outline draws at, over that level's fills	Уровень, на котором рисуется контур каждого объекта, поверх заливок этого уровня
+the line has changed since it was profiled: profile it again	линия изменилась после создания профиля: создайте его заново
+the line layer '{layer}' is another one now: profile the line again	линейный слой «{layer}» теперь другой: создайте профиль линии заново
 The link doesn't say its STAC API: Find Items searches {api}	Ссылка не указывает свой STAC API: «Найти элементы» ищет в {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Список модулей для просмотра. Оставьте пустым, чтобы использовать каталог модулей RustGIS.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	Локатор и легенда находятся в столбце этого стиля: эти углы занимают только стрелка севера и масштабная линейка.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Проект �
 The project changed while restoring. Save it and try again.	Проект изменился во время восстановления. Сохраните его и повторите попытку.
 The project changed while this was open: check the changes, then answer again.	Проект изменился, пока это окно было открыто: проверьте изменения и ответьте снова.
 The project downloads as this file, to the folder your browser saves downloads in.	Проект скачивается как этот файл в папку, куда браузер сохраняет загрузки.
+the project has changed since this profile: profile the line again	проект изменился после создания этого профиля: создайте профиль линии заново
 The project has no coordinate system (Project Properties)	У проекта нет системы координат («Свойства проекта»)
 the project has no standalone tables	в проекте нет отдельных таблиц
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Проект сохранён в домашней папке или выше, поэтому агенты спрашивают, как в режиме «Спрашивать».
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Фильтр содержимо
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Публичный сервер бесплатный и используется многими: он рассчитан на небольшую нагрузку и может попросить вас подождать.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	Стиль QGIS {file}, выбранный вместе с файлом, не применён: когда слой этого файла будет добавлен, примените его через «Импорт стиля QGIS»
 The range is two numbers, low and high (0, 0.9)	Диапазон задаётся двумя числами, нижним и верхним (0, 0.9)
+the raster '{raster}' is gone: profile the line again	растра «{raster}» больше нет: создайте профиль линии заново
 The raster overview is still being read. Identify again when it finishes.	Обзор растра ещё читается. Выполните идентификацию снова, когда чтение завершится.
 The raster's data couldn't be read.	Не удалось прочитать данные растра.
 The raster's data couldn't be read: {error}	Не удалось прочитать данные растра: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	нет несохранённых изм
 There is no cache folder to keep the installer in.	Нет папки кэша для хранения установщика.
 There is no expression defined.	Выражение не задано.
 There is no folder for JupyterLab's settings	Нет папки для настроек JupyterLab
+there is no layout: make one with a map frame first	макета нет: сначала создайте макет с фреймом карты
 There is no legend or colorbar to box.	Нет легенды или цветовой шкалы, которую можно поместить в рамку.
 There is no legend or colorbar to make room for.	Нет легенды или цветовой шкалы, для которой нужно освободить место.
 There is no legend to leave it out of.	Нет легенды, из которой его можно исключить.
@@ -6833,6 +6846,7 @@ This plugin can:	Этот модуль может:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Этот модуль работает как программа на вашем компьютере, вне песочницы RustGIS. Он может всё, что можете вы: читать и изменять ваши файлы, использовать сеть и запускать другие программы. Устанавливайте его, только если доверяете автору.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Эта точка вне диапазона координат, доступного для «Центрировать карту здесь» и «Приблизить здесь»
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Этот полигон начат в «Правке». Чтобы применить активный класс, выберите «Назначить выбранной аннотации».
+this profile is of map '{map}': show that map first	этот профиль относится к карте «{map}»: сначала покажите эту карту
 This project	Этот проект
 This project uses a connection for {origin} that is not saved on this computer.	Этот проект использует подключение к {origin}, которое не сохранено на этом компьютере.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Этот проект опубликован на {server} через подключение, которого нет на этом компьютере. Отправлять на него запросы?
@@ -7014,6 +7028,7 @@ Turn Labels Off	Выключить подписи
 Turn labels on or off.	Включить или выключить подписи.
 Turn Off	Выключить
 Turn off for collections without eo:cloud_cover	Отключите для коллекций без eo:cloud_cover
+Turn off Lock to see the labels that don't fit.	Чтобы увидеть неразмещённые подписи, выключите «Закрепить».
 Turn on Callouts or Move crowded labels apart first.	Сначала включите «Выноски» или «Раздвигать скученные подписи».
 Turn On Editing	Включить редактирование
 Turn on or off the optional parts of RustGIS, such as Imagery.	Включение и отключение необязательных частей RustGIS, например «Изображения».

@@ -438,6 +438,7 @@ Add Tile Layer	ფილების ფენის დამატება
 Add Tile Layer…	ფილების ფენის დამატება…
 Add To Current Selection	მიმდინარე მონიშვნაზე დამატება
 Add to Favourites	რჩეულებში დამატება
+Add to Layout	განლაგებაში დამატება
 Add to Map	რუკაზე დამატება
 Add to map	რუკაზე დამატება
 Add to Time Slider	დროის სლაიდერზე დამატება
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	{layer}-ს დაემატა პოლიგო
 Added from {start} to {end}: the time slider steps through it	დაემატა {start}-დან {end}-მდე: დროის სლაიდერი მასში ნაბიჯებით გადის
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Overture-ის თემა {theme} დაემატა რუკის ფილებად ({release}; ზოგი თემა მხოლოდ გადიდებისას ჩანს): {attribution}
 Added the track to {layer}: {notes}.	ტრეკი დაემატა {layer}-ს: {notes}.
+Added to layout {layout}	დაემატა განლაგებას {layout}
+Added to layout {layout}, over its map frame: there is no room under it	დაემატა განლაგებას {layout}, რუკის ჩარჩოს თავზე: მის ქვემოთ ადგილი არ არის
 Added {name}	დაემატა {name}
 Added {p} points, {l} lines and {g} polygons	დაემატა {p} წერტილი, {l} ხაზი და {g} პოლიგონი
 Added: {names}	დაემატა: {names}
@@ -2691,6 +2694,7 @@ Head thickness	წვერის სისქე
 Head/Tail Breaks	თავი/კუდის წყვეტები
 Header	თავსართი
 Header name	სათაურის სახელი
+Heading	სათაური
 Headings	სათაურები
 Headline figures	მთავარი მაჩვენებლები
 Heads	წვერები
@@ -3211,6 +3215,7 @@ Layout	განლაგება
 Layout\nFile	განლაგების\nფაილი
 Layout\nWizard…	განლაგების\nოსტატი…
 Layout '{layout}' couldn't be drawn: {error}	განლაგება „{layout}“ ვერ დაიხატა: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	განლაგებას „{layout}“ არ აქვს რუკის „{map}“ ჩარჩო: ჯერ დაამატეთ
 Layout after: {name}	განლაგება მის შემდეგ: {name}
 Layout before: {name}	განლაგება მის წინ: {name}
 Layout File…	განლაგების ფაილი…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	პანელის დაბრუნე�
 Put the second map back beside the active one	მეორე რუკის დაბრუნება აქტიურის გვერდით
 Put the table back under the map	ცხრილის რუკის ქვეშ დაბრუნება
 Put this layer's moved labels back where their classes place them.	ამ ფენის გადატანილი წარწერების დაბრუნება იქ, სადაც მათი კლასები განათავსებს.
+Puts the line and its profile on a layout	ხაზსა და მის პროფილს განლაგებაში ათავსებს
 Python (.py)	Python (.py)
 Python environment failed: {error}	Python გარემო ვერ მომზადდა: {error}
 Python environment not prepared	Python გარემო არ არის მომზადებული
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	ნაჩვენები�
 Showing {n} of {m}	ნაჩვენებია {n} / {m}
 Showing {n} of {m} items (narrow the search for others)	ნაჩვენებია {n} / {m} ელემენტი (სხვების სანახავად დააზუსტეთ ძიება)
 Showing {n} of {total} on {portal}	ნაჩვენებია {n} / {total}, {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	ნაჩვენებია კლასების ზემოთ ფენების პანელში. გაასუფთავეთ, რომ კვლავ გამოჩნდეს ველი ან გამოსახულება.
 Side by Side	გვერდიგვერდ
 Side labels	გვერდითი წარწერები
 Sign in	შესვლა
@@ -6085,6 +6092,7 @@ Th	ხუ
 That approval was no longer waiting, so nothing was run or declined.	ეს თანხმობა აღარ ელოდებოდა, ამიტომ არაფერი შესრულებულა ან უარყოფილა.
 That connection would create a loop.	ეს კავშირი ციკლს შექმნიდა.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	ამ საქაღალდის სახელი ტექსტად არ იკითხება, ამიტომ არაფერი დაემატა: აირჩიეთ სხვა საქაღალდე.
+that isn't a map frame	ეს რუკის ჩარჩო არ არის
 That model is unavailable now.	ეს მოდელი ახლა მიუწვდომელია.
 That name is a built-in index's	ეს სახელი ჩაშენებული ინდექსისაა
 That place can't be given in {crs}: click another	ეს ადგილი სისტემაში {crs} ვერ მიეთითება: დააწკაპუნეთ სხვაზე
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	განლაგება, რომლისთვისაც სურათი იყო განკუთვნილი, აღარ არის გახსნილი: აირჩიეთ სურათი ხელახლა.
 The legend couldn't be loaded.	ლეგენდა ვერ ჩაიტვირთა.
 The level every feature's outline draws at, over that level's fills	დონე, რომელზეც თითოეული ობიექტის კონტური იხატება, ამ დონის შევსებების ზემოთ
+the line has changed since it was profiled: profile it again	პროფილის შექმნის შემდეგ ხაზი შეიცვალა: შექმენით პროფილი ხელახლა
+the line layer '{layer}' is another one now: profile the line again	ხაზოვანი ფენა „{layer}“ ახლა სხვა ფენაა: შექმენით ხაზის პროფილი ხელახლა
 The link doesn't say its STAC API: Find Items searches {api}	ბმული არ მიუთითებს თავის STAC API-ს: „ელემენტების პოვნა“ ეძებს {api}-ში
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	დანამატების სია დასათვალიერებლად. დატოვეთ ცარიელი RustGIS-ის დანამატების რეესტრისთვის.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	ლოკატორი და ლეგენდა ამ სტილის სვეტშია: ამ კუთხეებს მხოლოდ ჩრდილოეთის ისარი და მასშტაბის ხაზი იკავებს.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	პროე�
 The project changed while restoring. Save it and try again.	პროექტი აღდგენისას შეიცვალა. შეინახეთ და სცადეთ ხელახლა.
 The project changed while this was open: check the changes, then answer again.	პროექტი შეიცვალა, სანამ ეს ღია იყო: შეამოწმეთ ცვლილებები და ისევ უპასუხეთ.
 The project downloads as this file, to the folder your browser saves downloads in.	პროექტი ჩამოიტვირთება ამ ფაილად იმ საქაღალდეში, სადაც თქვენი ბრაუზერი ინახავს ჩამოტვირთვებს.
+the project has changed since this profile: profile the line again	ამ პროფილის შემდეგ პროექტი შეიცვალა: შექმენით ხაზის პროფილი ხელახლა
 The project has no coordinate system (Project Properties)	პროექტს კოორდინატთა სისტემა არ აქვს (პროექტის თვისებები)
 the project has no standalone tables	პროექტს დამოუკიდებელი ცხრილები არ აქვს
 The project is saved in your home folder or above it, so agents ask, as at Ask.	პროექტი შენახულია თქვენს საწყის საქაღალდეში ან მასზე მაღლა, ამიტომ აგენტები გკითხავენ, როგორც „შეკითხვის“ რეჟიმში.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	პროვაიდერი�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	საჯარო სერვერი უფასოა და ბევრი იყენებს: ის მსუბუქ გამოყენებას ემსახურება და შეიძლება მოგთხოვოთ მოცდა.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	ფაილთან ერთად არჩეული QGIS სტილი {file} არ გამოყენებულა: როცა მისი ფაილის ფენა დაემატება, გამოიყენეთ „QGIS სტილის იმპორტი“
 The range is two numbers, low and high (0, 0.9)	დიაპაზონი ორი რიცხვია, ქვედა და ზედა (0, 0.9)
+the raster '{raster}' is gone: profile the line again	რასტრი „{raster}“ აღარ არის: შექმენით ხაზის პროფილი ხელახლა
 The raster overview is still being read. Identify again when it finishes.	რასტრის მიმოხილვა ჯერ კიდევ იკითხება. დასრულებისას ხელახლა გამოიყენეთ „გამორჩევა“.
 The raster's data couldn't be read.	რასტრის მონაცემების წაკითხვა ვერ მოხერხდა.
 The raster's data couldn't be read: {error}	რასტრის მონაცემების წაკითხვა ვერ მოხერხდა: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	აღსადგენი შეუნ
 There is no cache folder to keep the installer in.	ინსტალერის შესანახი ქეშის საქაღალდე არ არის.
 There is no expression defined.	გამოსახულება არ არის განსაზღვრული.
 There is no folder for JupyterLab's settings	JupyterLab-ის პარამეტრების საქაღალდე არ არის
+there is no layout: make one with a map frame first	განლაგება არ არის: ჯერ შექმენით რუკის ჩარჩოიანი განლაგება
 There is no legend or colorbar to box.	ყუთში ჩასასმელი ლეგენდა ან ფერთა ზოლი არ არის.
 There is no legend or colorbar to make room for.	ლეგენდა ან ფერთა ზოლი, რომლისთვისაც ადგილი უნდა გამოთავისუფლდეს, არ არის.
 There is no legend to leave it out of.	ლეგენდა, რომლიდანაც უნდა გამოიტოვოს, არ არის.
@@ -6833,6 +6846,7 @@ This plugin can:	ამ დანამატს შეუძლია:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	ეს დანამატი მუშაობს როგორც პროგრამა თქვენს კომპიუტერზე, RustGIS-ის იზოლირებული გარემოს გარეთ. მას შეუძლია ყველაფერი, რაც თქვენ შეგიძლიათ: თქვენი ფაილების წაკითხვა და შეცვლა, ქსელის გამოყენება და სხვა პროგრამების გაშვება. დააინსტალირეთ მხოლოდ მაშინ, თუ მის ავტორს ენდობით.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	ეს წერტილი იმ კოორდინატთა დიაპაზონის გარეთაა, რომელსაც „რუკის აქ გაცენტრება“ და „აქ გადიდება“ წვდება
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	ეს პოლიგონი რედაქტირებაში დაიწყო. აქტიური კლასის გამოსაყენებლად აირჩიეთ „მინიჭება არჩეულ ანოტაციაზე“.
+this profile is of map '{map}': show that map first	ეს პროფილი რუკისაა „{map}“: ჯერ ის რუკა აჩვენეთ
 This project	ეს პროექტი
 This project uses a connection for {origin} that is not saved on this computer.	ეს პროექტი იყენებს კავშირს {origin}-ისთვის, რომელიც ამ კომპიუტერზე შენახული არ არის.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	ეს პროექტი სერვერზე {server} გამოქვეყნდა კავშირით, რომელიც ამ კომპიუტერს არ აქვს. გაიგზავნოს მასთან მოთხოვნები?
@@ -7014,6 +7028,7 @@ Turn Labels Off	წარწერების გამორთვა
 Turn labels on or off.	წარწერების ჩართვა ან გამორთვა.
 Turn Off	გამორთვა
 Turn off for collections without eo:cloud_cover	გამორთეთ eo:cloud_cover-ის არმქონე კოლექციებისთვის
+Turn off Lock to see the labels that don't fit.	წარწერების სანახავად, რომლებიც არ ეტევა, გამორთეთ „ჩაკეტვა“.
 Turn on Callouts or Move crowded labels apart first.	ჯერ ჩართეთ „მიმთითებელი ხაზები“ ან „შეჯგუფებული წარწერების დაშორება“.
 Turn On Editing	რედაქტირების ჩართვა
 Turn on or off the optional parts of RustGIS, such as Imagery.	ჩართეთ ან გამორთეთ RustGIS-ის არჩევითი ნაწილები, როგორიცაა Imagery.

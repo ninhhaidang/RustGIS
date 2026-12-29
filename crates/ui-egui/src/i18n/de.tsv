@@ -438,6 +438,7 @@ Add Tile Layer	Kachel-Layer hinzufügen
 Add Tile Layer…	Kachel-Layer hinzufügen…
 Add To Current Selection	Zur aktuellen Auswahl hinzufügen
 Add to Favourites	Zu Favoriten hinzufügen
+Add to Layout	Zum Layout hinzufügen
 Add to Map	Zur Karte hinzufügen
 Add to map	Zur Karte hinzufügen
 Add to Time Slider	Zum Zeitschieberegler hinzufügen
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	Ein Polygon zu {layer} hinzugefügt.
 Added from {start} to {end}: the time slider steps through it	Hinzugefügt von {start} bis {end}: Der Zeitschieberegler geht ihn schrittweise durch
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Overtures {theme} als Kartenkacheln hinzugefügt ({release}; manche Themen erscheinen erst beim Hineinzoomen): {attribution}
 Added the track to {layer}: {notes}.	Den Track zu {layer} hinzugefügt: {notes}.
+Added to layout {layout}	Zum Layout {layout} hinzugefügt
+Added to layout {layout}, over its map frame: there is no room under it	Zum Layout {layout} über dem Kartenrahmen hinzugefügt: Darunter ist kein Platz
 Added {name}	{name} hinzugefügt
 Added {p} points, {l} lines and {g} polygons	{p} Punkte, {l} Linien und {g} Polygone hinzugefügt
 Added: {names}	Hinzugefügt: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Spitzenbreite
 Head/Tail Breaks	Head/Tail Breaks
 Header	Kopfzeile
 Header name	Header-Name
+Heading	Überschrift
 Headings	Überschriften
 Headline figures	Schlüsselzahlen
 Heads	Pfeilspitzen
@@ -3211,6 +3215,7 @@ Layout	Layout
 Layout\nFile	Layout-\ndatei
 Layout\nWizard…	Layout-\nAssistent…
 Layout '{layout}' couldn't be drawn: {error}	Layout „{layout}“ konnte nicht gezeichnet werden: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	Layout „{layout}“ hat keinen Kartenrahmen der Karte „{map}“: Fügen Sie zuerst einen hinzu
 Layout after: {name}	Layout danach: {name}
 Layout before: {name}	Layout davor: {name}
 Layout File…	Layout-Datei…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Den Bereich wieder in den Seitenbereich legen
 Put the second map back beside the active one	Die zweite Karte wieder neben die aktive legen
 Put the table back under the map	Die Tabelle wieder unter die Karte setzen
 Put this layer's moved labels back where their classes place them.	Die verschobenen Beschriftungen dieses Layers dorthin zurücksetzen, wo ihre Klassen sie platzieren.
+Puts the line and its profile on a layout	Fügt die Linie und ihr Profil in ein Layout ein
 Python (.py)	Python-Skript (.py)
 Python environment failed: {error}	Python-Umgebung fehlgeschlagen: {error}
 Python environment not prepared	Python-Umgebung nicht vorbereitet
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	{n} Elemente werden angezeigt
 Showing {n} of {m}	{n} von {m} werden angezeigt
 Showing {n} of {m} items (narrow the search for others)	{n} von {m} Elementen werden angezeigt (Suche eingrenzen für weitere)
 Showing {n} of {total} on {portal}	{n} von {total} auf {portal} werden angezeigt
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Steht im Layer-Bereich über den Klassen. Leeren, um wieder das Feld oder den Ausdruck anzuzeigen.
 Side by Side	Nebeneinander
 Side labels	Seitenbeschriftungen
 Sign in	Anmelden
@@ -6085,6 +6092,7 @@ Th	Do
 That approval was no longer waiting, so nothing was run or declined.	Diese Genehmigung wartete nicht mehr, daher wurde nichts ausgeführt oder abgelehnt.
 That connection would create a loop.	Diese Verbindung würde eine Schleife erzeugen.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	Der Name dieses Ordners ist nicht als Text lesbar, daher wurde nichts hinzugefügt: Wählen Sie einen anderen Ordner.
+that isn't a map frame	das ist kein Kartenrahmen
 That model is unavailable now.	Dieses Modell ist jetzt nicht verfügbar.
 That name is a built-in index's	Dieser Name gehört zu einem eingebauten Index
 That place can't be given in {crs}: click another	Dieser Ort lässt sich nicht in {crs} angeben: Klicken Sie auf einen anderen
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	Das Layout, für das das Bild bestimmt war, ist nicht mehr geöffnet: Wählen Sie das Bild erneut.
 The legend couldn't be loaded.	Die Legende konnte nicht geladen werden.
 The level every feature's outline draws at, over that level's fills	Die Stufe, auf der der Umriss jedes Objekts gezeichnet wird, über den Füllungen dieser Stufe
+the line has changed since it was profiled: profile it again	die Linie hat sich seit dem Profil geändert: Erstellen Sie das Profil erneut
+the line layer '{layer}' is another one now: profile the line again	der Linien-Layer „{layer}“ ist jetzt ein anderer: Erstellen Sie das Profil der Linie erneut
 The link doesn't say its STAC API: Find Items searches {api}	Der Link nennt keine STAC-API: Elemente finden durchsucht {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Die Liste der Plugins zum Durchsuchen. Leer lassen für das RustGIS-Plugin-Verzeichnis.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	Lokator und Legende stehen in der Spalte dieses Stils: Nur Nordpfeil und Maßstabsleiste nehmen diese Ecken ein.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Das Projekt wu
 The project changed while restoring. Save it and try again.	Das Projekt wurde während der Wiederherstellung geändert. Speichern Sie es und versuchen Sie es erneut.
 The project changed while this was open: check the changes, then answer again.	Das Projekt hat sich geändert, während dies geöffnet war: Prüfen Sie die Änderungen und antworten Sie dann erneut.
 The project downloads as this file, to the folder your browser saves downloads in.	Das Projekt wird als diese Datei in den Download-Ordner Ihres Browsers heruntergeladen.
+the project has changed since this profile: profile the line again	das Projekt hat sich seit diesem Profil geändert: Erstellen Sie das Profil der Linie erneut
 The project has no coordinate system (Project Properties)	Das Projekt hat kein Koordinatensystem (Projekteigenschaften)
 the project has no standalone tables	das Projekt hat keine eigenständigen Tabellen
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Das Projekt ist in Ihrem Home-Ordner oder darüber gespeichert, daher fragen Agenten wie bei „Fragen“.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Der Inhaltsfilter des Anbieters
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Der öffentliche Server ist kostenlos und wird von vielen geteilt: Er bedient leichte Nutzung und kann Sie bitten zu warten.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	Der mit seiner Datei ausgewählte QGIS-Stil {file} wurde nicht angewendet: Sobald der Layer seiner Datei hinzugefügt ist, wenden Sie ihn mit QGIS-Stil importieren an
 The range is two numbers, low and high (0, 0.9)	Der Bereich besteht aus zwei Zahlen, Minimum und Maximum (0, 0.9)
+the raster '{raster}' is gone: profile the line again	das Raster „{raster}“ ist nicht mehr vorhanden: Erstellen Sie das Profil der Linie erneut
 The raster overview is still being read. Identify again when it finishes.	Die Raster-Übersicht wird noch gelesen. Identifizieren Sie erneut, wenn sie fertig ist.
 The raster's data couldn't be read.	Die Daten des Rasters konnten nicht gelesen werden.
 The raster's data couldn't be read: {error}	Die Daten des Rasters konnten nicht gelesen werden: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	Es gibt keine ungespeicherten Änderunge
 There is no cache folder to keep the installer in.	Es gibt keinen Cache-Ordner, in dem das Installationsprogramm aufbewahrt werden kann.
 There is no expression defined.	Es ist kein Ausdruck definiert.
 There is no folder for JupyterLab's settings	Es gibt keinen Ordner für die Einstellungen von JupyterLab
+there is no layout: make one with a map frame first	es gibt kein Layout: Erstellen Sie zuerst eines mit einem Kartenrahmen
 There is no legend or colorbar to box.	Es gibt keine Legende oder Farbleiste, die einen Kasten erhalten könnte.
 There is no legend or colorbar to make room for.	Es gibt keine Legende oder Farbleiste, für die Platz gemacht werden könnte.
 There is no legend to leave it out of.	Es gibt keine Legende, aus der es ausgelassen werden könnte.
@@ -6833,6 +6846,7 @@ This plugin can:	Dieses Plugin kann:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Dieses Plugin läuft als Programm auf Ihrem Computer, außerhalb der Sandbox von RustGIS. Es kann alles, was Sie können: Ihre Dateien lesen und ändern, das Netzwerk nutzen und andere Programme ausführen. Installieren Sie es nur, wenn Sie dem Autor vertrauen.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Dieser Punkt liegt außerhalb des Koordinatenbereichs, den „Karte hier zentrieren“ und „Hier vergrößern“ erreichen
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Dieses Polygon wurde unter Bearbeiten begonnen. Um die aktive Klasse anzuwenden, wählen Sie Der ausgewählten Annotation zuweisen.
+this profile is of map '{map}': show that map first	dieses Profil gehört zur Karte „{map}“: Zeigen Sie zuerst diese Karte an
 This project	Dieses Projekt
 This project uses a connection for {origin} that is not saved on this computer.	Dieses Projekt verwendet eine Verbindung für {origin}, die auf diesem Computer nicht gespeichert ist.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Dieses Projekt wurde über eine Verbindung, die dieser Computer nicht hat, auf {server} veröffentlicht. Anfragen dorthin senden?
@@ -7014,6 +7028,7 @@ Turn Labels Off	Beschriftungen ausschalten
 Turn labels on or off.	Beschriftungen ein- oder ausschalten.
 Turn Off	Ausschalten
 Turn off for collections without eo:cloud_cover	Für Sammlungen ohne eo:cloud_cover ausschalten
+Turn off Lock to see the labels that don't fit.	Schalten Sie „Sperren“ aus, um die nicht platzierbaren Beschriftungen zu sehen.
 Turn on Callouts or Move crowded labels apart first.	Aktivieren Sie zuerst „Führungslinien“ oder „Gedrängte Beschriftungen auseinanderrücken“.
 Turn On Editing	Bearbeitung einschalten
 Turn on or off the optional parts of RustGIS, such as Imagery.	Optionale Teile von RustGIS ein- oder ausschalten, etwa Imagery.

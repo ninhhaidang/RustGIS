@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-27 (v0.13.0). Reviewed at each release; if this date is old, trust the
+_Last reviewed: 2026-12-29 (v0.14.0). Reviewed at each release; if this date is old, trust the
 linked issues over this page._
 
 This page lists the work planned for RustGIS and where help is most useful; details of each item
@@ -108,11 +108,13 @@ features build on.
 - Recovering a project with an invalid date
   ([#853](https://github.com/opengeos/RustGIS/issues/853) has the plan for dates; the date types,
   files, database providers and a time zone for a field's date-times without one are in).
-- Heights and measures in the formats and tools that still leave them out, and heights converted
-  between vertical systems, the rest of Phase 1 of
+- Heights and measures in the formats and tools that still leave them out, and a way to convert a
+  layer's heights to another vertical system, the rest of Phase 1 of
   [#726](https://github.com/opengeos/RustGIS/issues/726) (projects, GeoPackage, FlatGeobuf,
-  GeoParquet, PostGIS, ArcGIS layers and several tools keep both today, GeoJSON and TopoJSON heights
-  only).
+  GeoParquet, Shapefile, File Geodatabase, PostGIS, SQL Server, ArcGIS layers and several tools keep
+  both today, GeoJSON and TopoJSON heights only, and [Data formats](docs/user-guide/data-formats.md)
+  names the exceptions, such as multipatch measures and SQL Server curves; heights above the
+  ellipsoid are converted when a layer goes to another datum).
 - Persistent attribute joins and virtual fields. _Decide first_ (they change `Feature`; needs an
   issue).
 
@@ -167,8 +169,8 @@ In the order of the work: add data, style it, edit it, analyse it, lay it out an
 ### Add data
 - Georeferencer: a side-by-side window and more output formats
   ([#609](https://github.com/opengeos/RustGIS/issues/609)) (control points picked on the image
-  and the map, a transformation picker, each point's residual, moving the scan into place and
-  control point files are done).
+  and the map, a transformation picker, each point's residual, moving and turning the scan into
+  place, and control point files are done).
 - ArcGIS: browsing a signed-in portal's own content (Hub search, sign-in and adding by address
   work today); Esri JSON for layers that offer neither protocol buffers nor GeoJSON (older
   servers; GeoJSON is asked for whenever `supportedQueryFormats` lacks PBF, in
@@ -233,12 +235,12 @@ Before adding a tool, check whether the GeoLibre suite already has it (`gp.tools
 version must justify itself: no runner download, the selection honoured, geodesic distances and
 attributes kept.
 - Network analysis over a line layer (#2344). Built in today: shortest path, Service Area (lines
-  or polygons, also from a point) and OD Cost Matrix with one-way travel and travel time, streets from an
-  OpenStreetMap extract, walking and transit travel times, and online Directions. Still to come:
-  closest facility, isochrones through the map's right-click menu, barriers and turns; location-allocation and vehicle routing as a guided
-  workflow over the GeoLibre suite's network tools, once their results are checked against known
-  answers. Follow the [ribbon guidelines](docs/contributing.md#ribbon-guidelines) for where it
-  goes.
+  or polygons, also from a point) and OD Cost Matrix with one-way travel and travel time, streets
+  from an OpenStreetMap extract, walking and transit travel times, and online Directions. Still to
+  come: closest facility, isochrones through the map's right-click menu, barriers and turns;
+  location-allocation and vehicle routing as a guided workflow over the GeoLibre suite's network
+  tools, once their results are checked against known answers. Follow the [ribbon
+  guidelines](docs/contributing.md#ribbon-guidelines) for where it goes.
 - Emerging hot spots on the time slider (Hot Spot Analysis with Getis-Ord Gi\* is done).
 - Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields
   (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer

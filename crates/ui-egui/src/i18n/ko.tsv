@@ -438,6 +438,7 @@ Add Tile Layer	타일 레이어 추가
 Add Tile Layer…	타일 레이어 추가…
 Add To Current Selection	현재 선택에 추가
 Add to Favourites	즐겨찾기에 추가
+Add to Layout	레이아웃에 추가
 Add to Map	지도에 추가
 Add to map	지도에 추가
 Add to Time Slider	시간 슬라이더에 추가
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	{layer}에 폴리곤을 추가했습니다.
 Added from {start} to {end}: the time slider steps through it	{start}부터 {end}까지 추가됨: 시간 슬라이더로 단계별로 볼 수 있습니다
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Overture의 {theme}을(를) 지도 타일로 추가했습니다({release}; 일부 테마는 확대해야만 표시됩니다): {attribution}
 Added the track to {layer}: {notes}.	{layer}에 트랙을 추가했습니다: {notes}.
+Added to layout {layout}	레이아웃 {layout}에 추가했습니다
+Added to layout {layout}, over its map frame: there is no room under it	레이아웃 {layout}의 맵 프레임 위에 추가했습니다. 아래에 공간이 없습니다
 Added {name}	{name} 추가됨
 Added {p} points, {l} lines and {g} polygons	포인트 {p}개, 라인 {l}개, 폴리곤 {g}개를 추가했습니다
 Added: {names}	추가됨: {names}
@@ -2691,6 +2694,7 @@ Head thickness	화살촉 두께
 Head/Tail Breaks	헤드/테일 구분
 Header	헤더
 Header name	헤더 이름
+Heading	소제목
 Headings	소제목
 Headline figures	주요 수치
 Heads	화살촉
@@ -3211,6 +3215,7 @@ Layout	레이아웃
 Layout\nFile	레이아웃\n파일
 Layout\nWizard…	레이아웃\n마법사…
 Layout '{layout}' couldn't be drawn: {error}	레이아웃 '{layout}'을(를) 그릴 수 없습니다: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	레이아웃 '{layout}'에 지도 '{map}'의 맵 프레임이 없습니다. 먼저 추가하세요
 Layout after: {name}	다음 레이아웃: {name}
 Layout before: {name}	이전 레이아웃: {name}
 Layout File…	레이아웃 파일…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	창을 사이드 창으로 되돌리기
 Put the second map back beside the active one	두 번째 지도를 활성 지도 옆으로 되돌리기
 Put the table back under the map	테이블을 지도 아래로 되돌리기
 Put this layer's moved labels back where their classes place them.	이 레이어에서 이동한 라벨을 클래스가 배치하는 위치로 되돌립니다.
+Puts the line and its profile on a layout	라인과 단면도를 레이아웃에 배치합니다
 Python (.py)	Python (.py)
 Python environment failed: {error}	Python 환경 준비 실패: {error}
 Python environment not prepared	Python 환경이 준비되지 않음
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	항목 {n}개 표시 중(카�
 Showing {n} of {m}	{m}개 중 {n}개 표시
 Showing {n} of {m} items (narrow the search for others)	항목 {m}개 중 {n}개 표시(다른 항목을 보려면 검색 범위를 좁히세요)
 Showing {n} of {total} on {portal}	{portal}의 {total}개 중 {n}개 표시
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	레이어 창에서 클래스 위에 표시됩니다. 지우면 필드나 표현식이 다시 표시됩니다.
 Side by Side	나란히 보기
 Side labels	측면 라벨
 Sign in	로그인
@@ -6085,6 +6092,7 @@ Th	목
 That approval was no longer waiting, so nothing was run or declined.	해당 승인은 더 이상 대기 중이 아니어서 아무것도 실행되거나 거부되지 않았습니다.
 That connection would create a loop.	이 연결은 순환을 만듭니다.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	해당 폴더의 이름을 텍스트로 읽을 수 없어 아무것도 추가하지 않았습니다: 다른 폴더를 선택하세요.
+that isn't a map frame	맵 프레임이 아닙니다
 That model is unavailable now.	해당 모델은 지금 사용할 수 없습니다.
 That name is a built-in index's	이 이름은 기본 제공 지수가 사용 중입니다
 That place can't be given in {crs}: click another	그 위치는 {crs}(으)로 나타낼 수 없습니다. 다른 곳을 클릭하세요
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	그림을 넣을 레이아웃이 더 이상 열려 있지 않습니다. 그림을 다시 선택하세요.
 The legend couldn't be loaded.	범례를 불러올 수 없습니다.
 The level every feature's outline draws at, over that level's fills	모든 피처의 외곽선을 그리는 레벨이며, 해당 레벨의 채우기 위에 그립니다
+the line has changed since it was profiled: profile it again	단면도를 만든 뒤 라인이 바뀌었습니다. 단면도를 다시 만드세요
+the line layer '{layer}' is another one now: profile the line again	라인 레이어 '{layer}'이(가) 이제 다른 레이어입니다. 라인의 단면도를 다시 만드세요
 The link doesn't say its STAC API: Find Items searches {api}	링크에 STAC API가 지정되지 않았습니다: 항목 찾기는 {api}을(를) 검색합니다
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	둘러볼 플러그인 목록입니다. 비워 두면 RustGIS 플러그인 레지스트리를 사용합니다.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	로케이터와 범례는 이 스타일의 열에 있습니다. 방위표와 축척 막대만 이 모서리를 차지합니다.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	스크립트�
 The project changed while restoring. Save it and try again.	복원하는 동안 프로젝트가 변경되었습니다. 저장한 후 다시 시도하세요.
 The project changed while this was open: check the changes, then answer again.	이 창이 열린 동안 프로젝트가 변경되었습니다. 변경 내용을 확인한 뒤 다시 답하세요.
 The project downloads as this file, to the folder your browser saves downloads in.	프로젝트는 이 파일로 브라우저의 다운로드 폴더에 다운로드됩니다.
+the project has changed since this profile: profile the line again	이 단면도를 만든 뒤 프로젝트가 바뀌었습니다. 라인의 단면도를 다시 만드세요
 The project has no coordinate system (Project Properties)	프로젝트에 좌표계가 없습니다(프로젝트 속성)
 the project has no standalone tables	프로젝트에 독립 테이블이 없습니다
 The project is saved in your home folder or above it, so agents ask, as at Ask.	프로젝트가 홈 폴더 또는 그 상위에 저장되어 있으므로 에이전트는 “묻기”일 때처럼 확인을 요청합니다.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	제공자의 콘텐츠 필터�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	공개 서버는 무료이며 많은 사람이 함께 사용합니다. 가벼운 사용에는 응답하지만 기다리라고 요청할 수 있습니다.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	파일과 함께 선택한 QGIS 스타일 {file}이(가) 적용되지 않았습니다. 해당 파일의 레이어를 추가한 뒤 QGIS 스타일 가져오기로 적용하세요
 The range is two numbers, low and high (0, 0.9)	범위는 최솟값과 최댓값 두 숫자입니다(0, 0.9)
+the raster '{raster}' is gone: profile the line again	래스터 '{raster}'이(가) 더 이상 없습니다. 라인의 단면도를 다시 만드세요
 The raster overview is still being read. Identify again when it finishes.	래스터 개요를 아직 읽는 중입니다. 완료되면 다시 식별하세요.
 The raster's data couldn't be read.	래스터 데이터를 읽을 수 없습니다.
 The raster's data couldn't be read: {error}	래스터 데이터를 읽을 수 없습니다: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	복원할 저장하지 않은 변경 내
 There is no cache folder to keep the installer in.	설치 프로그램을 보관할 캐시 폴더가 없습니다.
 There is no expression defined.	정의된 표현식이 없습니다.
 There is no folder for JupyterLab's settings	JupyterLab 설정을 저장할 폴더가 없습니다
+there is no layout: make one with a map frame first	레이아웃이 없습니다. 먼저 맵 프레임이 있는 레이아웃을 만드세요
 There is no legend or colorbar to box.	상자로 둘러쌀 범례나 색상 막대가 없습니다.
 There is no legend or colorbar to make room for.	공간을 만들어 줄 범례나 색상 막대가 없습니다.
 There is no legend to leave it out of.	제외할 범례가 없습니다.
@@ -6833,6 +6846,7 @@ This plugin can:	이 플러그인이 할 수 있는 작업:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	이 플러그인은 RustGIS 샌드박스 밖에서 컴퓨터의 프로그램으로 실행됩니다. 파일 읽기 및 변경, 네트워크 사용, 다른 프로그램 실행 등 사용자가 할 수 있는 모든 작업을 할 수 있습니다. 작성자를 신뢰하는 경우에만 설치하세요.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	이 지점은 '여기를 지도 중심으로'와 '여기에서 확대'가 닿는 좌표 범위 밖에 있습니다
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	이 폴리곤은 편집에서 시작되었습니다. 활성 클래스를 적용하려면 선택한 주석에 할당을 선택하세요.
+this profile is of map '{map}': show that map first	이 단면도는 지도 '{map}'의 것입니다. 먼저 그 지도를 표시하세요
 This project	이 프로젝트
 This project uses a connection for {origin} that is not saved on this computer.	이 프로젝트는 이 컴퓨터에 저장되지 않은 {origin} 연결을 사용합니다.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	이 프로젝트는 이 컴퓨터에 없는 연결을 통해 {server}에 게시되었습니다. 이 서버로 요청을 보낼까요?
@@ -7014,6 +7028,7 @@ Turn Labels Off	라벨 끄기
 Turn labels on or off.	라벨을 켜거나 끕니다.
 Turn Off	끄기
 Turn off for collections without eo:cloud_cover	eo:cloud_cover가 없는 컬렉션에서는 끄세요
+Turn off Lock to see the labels that don't fit.	맞지 않는 라벨을 보려면 잠금을 끄세요.
 Turn on Callouts or Move crowded labels apart first.	먼저 지시선 또는 밀집된 라벨 떼어 놓기를 켜세요.
 Turn On Editing	편집 켜기
 Turn on or off the optional parts of RustGIS, such as Imagery.	영상 같은 RustGIS의 선택적 부분을 켜거나 끕니다.

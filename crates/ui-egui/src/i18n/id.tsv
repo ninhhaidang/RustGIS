@@ -438,6 +438,7 @@ Add Tile Layer	Tambah Layer Ubin
 Add Tile Layer…	Tambah Layer Ubin…
 Add To Current Selection	Tambah ke Seleksi Saat Ini
 Add to Favourites	Tambah ke Favorit
+Add to Layout	Tambahkan ke Tata Letak
 Add to Map	Tambah ke Peta
 Add to map	Tambah ke peta
 Add to Time Slider	Tambah ke Penggeser Waktu
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	Menambahkan poligon ke {layer}.
 Added from {start} to {end}: the time slider steps through it	Ditambahkan dari {start} hingga {end}: penggeser waktu melangkah melaluinya
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	{theme} dari Overture ditambahkan sebagai ubin peta ({release}; beberapa tema hanya tampil saat diperbesar): {attribution}
 Added the track to {layer}: {notes}.	Menambahkan jejak ke {layer}: {notes}.
+Added to layout {layout}	Ditambahkan ke tata letak {layout}
+Added to layout {layout}, over its map frame: there is no room under it	Ditambahkan ke tata letak {layout}, di atas bingkai petanya: tidak ada ruang di bawahnya
 Added {name}	{name} ditambahkan
 Added {p} points, {l} lines and {g} polygons	Ditambahkan {p} titik, {l} garis, dan {g} poligon
 Added: {names}	Ditambahkan: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Ketebalan kepala
 Head/Tail Breaks	Head/Tail Breaks
 Header	Header
 Header name	Nama header
+Heading	Subjudul
 Headings	Subjudul
 Headline figures	Angka utama
 Heads	Kepala panah
@@ -3211,6 +3215,7 @@ Layout	Tata Letak
 Layout\nFile	File\nTata Letak
 Layout\nWizard…	Wizard\nTata Letak…
 Layout '{layout}' couldn't be drawn: {error}	Tata letak '{layout}' tidak dapat digambar: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	tata letak '{layout}' tidak memiliki bingkai peta dari peta '{map}': tambahkan dahulu
 Layout after: {name}	Tata letak sesudah: {name}
 Layout before: {name}	Tata letak sebelum: {name}
 Layout File…	File Tata Letak…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Kembalikan panel ke panel samping
 Put the second map back beside the active one	Kembalikan peta kedua di samping peta aktif
 Put the table back under the map	Kembalikan tabel ke bawah peta
 Put this layer's moved labels back where their classes place them.	Kembalikan label yang dipindahkan pada layer ini ke tempat yang ditetapkan kelasnya.
+Puts the line and its profile on a layout	Menempatkan garis dan profilnya pada tata letak
 Python (.py)	Python (.py)
 Python environment failed: {error}	Lingkungan Python gagal: {error}
 Python environment not prepared	Lingkungan Python belum disiapkan
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	Menampilkan {n} item ({s} tau
 Showing {n} of {m}	Menampilkan {n} dari {m}
 Showing {n} of {m} items (narrow the search for others)	Menampilkan {n} dari {m} item (persempit pencarian untuk yang lain)
 Showing {n} of {total} on {portal}	Menampilkan {n} dari {total} di {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Ditampilkan di atas kelas-kelas di panel Layer. Kosongkan untuk menampilkan kolom atau ekspresinya lagi.
 Side by Side	Berdampingan
 Side labels	Label sisi
 Sign in	Masuk
@@ -6085,6 +6092,7 @@ Th	Km
 That approval was no longer waiting, so nothing was run or declined.	Persetujuan itu sudah tidak menunggu, jadi tidak ada yang dijalankan atau ditolak.
 That connection would create a loop.	Koneksi itu akan membuat perulangan.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	Nama folder itu tidak dapat dibaca sebagai teks, jadi tidak ada yang ditambahkan: pilih folder lain.
+that isn't a map frame	itu bukan bingkai peta
 That model is unavailable now.	Model itu tidak tersedia sekarang.
 That name is a built-in index's	Nama itu milik indeks bawaan
 That place can't be given in {crs}: click another	Tempat itu tidak dapat dinyatakan dalam {crs}: klik tempat lain
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	Tata letak tujuan gambar ini tidak lagi terbuka: pilih gambarnya lagi.
 The legend couldn't be loaded.	Legenda tidak dapat dimuat.
 The level every feature's outline draws at, over that level's fills	Level tempat garis tepi setiap fitur digambar, di atas isian level tersebut
+the line has changed since it was profiled: profile it again	garis telah berubah sejak profilnya dibuat: buat profilnya lagi
+the line layer '{layer}' is another one now: profile the line again	layer garis '{layer}' kini layer lain: buat profil garis lagi
 The link doesn't say its STAC API: Find Items searches {api}	Tautan tidak menyebutkan STAC API-nya: Cari Item mencari di {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Daftar plugin untuk dijelajahi. Biarkan kosong untuk registri plugin RustGIS.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	Lokator dan legenda berada di kolom gaya ini: hanya panah utara dan skala batang yang menempati sudut-sudut ini.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Proyek berubah
 The project changed while restoring. Save it and try again.	Proyek berubah saat pemulihan. Simpan lalu coba lagi.
 The project changed while this was open: check the changes, then answer again.	Proyek berubah saat ini terbuka: periksa perubahannya, lalu jawab lagi.
 The project downloads as this file, to the folder your browser saves downloads in.	Proyek diunduh sebagai file ini, ke folder tempat peramban Anda menyimpan unduhan.
+the project has changed since this profile: profile the line again	proyek telah berubah sejak profil ini: buat profil garis lagi
 The project has no coordinate system (Project Properties)	Proyek tidak memiliki sistem koordinat (Properti Proyek)
 the project has no standalone tables	proyek tidak memiliki tabel mandiri
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Proyek disimpan di folder home Anda atau di atasnya, sehingga agen bertanya, seperti pada Tanya.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Filter konten penyedia menghent
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Server publik ini gratis dan dipakai bersama banyak orang: server melayani penggunaan ringan, dan mungkin meminta Anda menunggu.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	Gaya QGIS {file} yang dipilih bersama file-nya tidak diterapkan: setelah layer file itu ditambahkan, terapkan dengan Impor Gaya QGIS
 The range is two numbers, low and high (0, 0.9)	Rentang berupa dua angka, rendah dan tinggi (0, 0.9)
+the raster '{raster}' is gone: profile the line again	raster '{raster}' sudah tidak ada: buat profil garis lagi
 The raster overview is still being read. Identify again when it finishes.	Ikhtisar raster masih dibaca. Identifikasi lagi setelah selesai.
 The raster's data couldn't be read.	Data raster tidak dapat dibaca.
 The raster's data couldn't be read: {error}	Data raster tidak dapat dibaca: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	tidak ada perubahan belum disimpan untuk
 There is no cache folder to keep the installer in.	Tidak ada folder cache untuk menyimpan penginstal.
 There is no expression defined.	Tidak ada ekspresi yang didefinisikan.
 There is no folder for JupyterLab's settings	Tidak ada folder untuk pengaturan JupyterLab
+there is no layout: make one with a map frame first	tidak ada tata letak: buat dahulu satu yang memiliki bingkai peta
 There is no legend or colorbar to box.	Tidak ada legenda atau bilah warna untuk diberi kotak.
 There is no legend or colorbar to make room for.	Tidak ada legenda atau bilah warna untuk diberi ruang.
 There is no legend to leave it out of.	Tidak ada legenda untuk mengeluarkannya.
@@ -6833,6 +6846,7 @@ This plugin can:	Plugin ini dapat:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Plugin ini berjalan sebagai program di komputer Anda, di luar sandbox RustGIS. Plugin ini dapat melakukan apa pun yang dapat Anda lakukan: membaca dan mengubah file Anda, menggunakan jaringan, dan menjalankan program lain. Pasang hanya jika Anda memercayai pembuatnya.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Titik ini berada di luar rentang koordinat yang dijangkau Pusatkan Peta di Sini dan Perbesar di Sini
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Poligon ini dimulai di Edit. Untuk menerapkan kelas aktif, pilih Tetapkan ke anotasi yang dipilih.
+this profile is of map '{map}': show that map first	profil ini milik peta '{map}': tampilkan peta itu dahulu
 This project	Proyek ini
 This project uses a connection for {origin} that is not saved on this computer.	Proyek ini menggunakan koneksi untuk {origin} yang tidak tersimpan di komputer ini.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Proyek ini dipublikasikan ke {server} melalui koneksi yang tidak dimiliki komputer ini. Kirim permintaan ke sana?
@@ -7014,6 +7028,7 @@ Turn Labels Off	Matikan Label
 Turn labels on or off.	Aktifkan atau nonaktifkan label.
 Turn Off	Matikan
 Turn off for collections without eo:cloud_cover	Matikan untuk koleksi tanpa eo:cloud_cover
+Turn off Lock to see the labels that don't fit.	Matikan Kunci untuk melihat label yang tidak muat.
 Turn on Callouts or Move crowded labels apart first.	Aktifkan Callout atau Pisahkan label yang berdesakan terlebih dahulu.
 Turn On Editing	Aktifkan Pengeditan
 Turn on or off the optional parts of RustGIS, such as Imagery.	Aktifkan atau nonaktifkan bagian opsional RustGIS, seperti Imagery.

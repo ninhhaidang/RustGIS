@@ -438,6 +438,7 @@ Add Tile Layer	タイル レイヤーの追加
 Add Tile Layer…	タイル レイヤーの追加…
 Add To Current Selection	現在の選択に追加
 Add to Favourites	お気に入りに追加
+Add to Layout	レイアウトに追加
 Add to Map	マップに追加
 Add to map	マップに追加
 Add to Time Slider	タイム スライダーに追加
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	{layer} にポリゴンを追加しました。
 Added from {start} to {end}: the time slider steps through it	{start} から {end} まで追加しました: タイム スライダーで順に表示できます
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Overture の {theme} をマップ タイルとして追加しました ({release}。一部のテーマは拡大時のみ表示されます): {attribution}
 Added the track to {layer}: {notes}.	トラックを {layer} に追加しました: {notes}。
+Added to layout {layout}	レイアウト {layout} に追加しました
+Added to layout {layout}, over its map frame: there is no room under it	レイアウト {layout} のマップ フレーム上に追加しました: 下に空きがありません
 Added {name}	{name} を追加しました
 Added {p} points, {l} lines and {g} polygons	ポイント {p} 個、ライン {l} 本、ポリゴン {g} 個を追加しました
 Added: {names}	追加しました: {names}
@@ -2691,6 +2694,7 @@ Head thickness	矢じりの厚み
 Head/Tail Breaks	ヘッド/テール分割
 Header	ヘッダー
 Header name	ヘッダー名
+Heading	見出し
 Headings	見出し
 Headline figures	注目の数値
 Heads	矢じり
@@ -3211,6 +3215,7 @@ Layout	レイアウト
 Layout\nFile	レイアウト\nファイル
 Layout\nWizard…	レイアウト\nウィザード…
 Layout '{layout}' couldn't be drawn: {error}	レイアウト「{layout}」を描画できませんでした: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	レイアウト「{layout}」にマップ「{map}」のマップ フレームがありません: 先に追加してください
 Layout after: {name}	後のレイアウト: {name}
 Layout before: {name}	前のレイアウト: {name}
 Layout File…	レイアウト ファイル…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	ペインをサイド ペインに戻す
 Put the second map back beside the active one	2 つ目のマップをアクティブなマップの横に戻す
 Put the table back under the map	テーブルをマップの下に戻す
 Put this layer's moved labels back where their classes place them.	このレイヤーの移動したラベルを、クラスが配置する位置に戻します。
+Puts the line and its profile on a layout	ラインとそのプロファイルをレイアウトに配置します
 Python (.py)	Python (.py)
 Python environment failed: {error}	Python 環境の準備に失敗しました: {error}
 Python environment not prepared	Python 環境が準備されていません
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	{n} 件のアイテムを表�
 Showing {n} of {m}	{m} 件中 {n} 件を表示
 Showing {n} of {m} items (narrow the search for others)	{m} 件中 {n} 件のアイテムを表示 (他を表示するには検索を絞り込んでください)
 Showing {n} of {total} on {portal}	{portal} の {total} 件中 {n} 件を表示
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	[レイヤー] ウィンドウでクラスの上に表示されます。クリアするとフィールドまたは式が再び表示されます。
 Side by Side	並べて表示
 Side labels	辺のラベル
 Sign in	サインイン
@@ -6085,6 +6092,7 @@ Th	木
 That approval was no longer waiting, so nothing was run or declined.	その承認はもう待機中ではなかったため、何も実行も拒否もされませんでした。
 That connection would create a loop.	その接続はループを作ります。
 That folder's name isn't readable as text, so nothing was added: choose another folder.	そのフォルダーの名前はテキストとして読み取れないため、何も追加されませんでした: 別のフォルダーを選択してください。
+that isn't a map frame	それはマップ フレームではありません
 That model is unavailable now.	そのモデルは現在利用できません。
 That name is a built-in index's	その名前は組み込みの指数に使われています
 That place can't be given in {crs}: click another	その場所は {crs} では表せません: 別の場所をクリックしてください
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	画像の追加先のレイアウトはもう開いていません: 画像をもう一度選択してください。
 The legend couldn't be loaded.	凡例を読み込めませんでした。
 The level every feature's outline draws at, over that level's fills	すべてのフィーチャのアウトラインを描画するレベル。そのレベルの塗りつぶしの上に描画されます
+the line has changed since it was profiled: profile it again	プロファイルの作成後にラインが変更されました: もう一度作成してください
+the line layer '{layer}' is another one now: profile the line again	ライン レイヤー「{layer}」は別のレイヤーになっています: ラインのプロファイルをもう一度作成してください
 The link doesn't say its STAC API: Find Items searches {api}	リンクに STAC API が示されていません: [アイテムを検索] は {api} を検索します
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	参照するプラグインの一覧です。空欄にすると RustGIS プラグイン レジストリを使用します。
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	このスタイルではロケーターと凡例が列に配置されます: これらの隅を使用するのは方位記号と縮尺記号のみです。
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	スクリプ�
 The project changed while restoring. Save it and try again.	復元中にプロジェクトが変更されました。保存してからもう一度お試しください。
 The project changed while this was open: check the changes, then answer again.	開いている間にプロジェクトが変更されました: 変更を確認してから、もう一度回答してください。
 The project downloads as this file, to the folder your browser saves downloads in.	プロジェクトはこのファイル名で、ブラウザーのダウンロード フォルダーにダウンロードされます。
+the project has changed since this profile: profile the line again	このプロファイルの作成後にプロジェクトが変更されました: ラインのプロファイルをもう一度作成してください
 The project has no coordinate system (Project Properties)	プロジェクトに座標系がありません (プロジェクトのプロパティ)
 the project has no standalone tables	プロジェクトにスタンドアロン テーブルがありません
 The project is saved in your home folder or above it, so agents ask, as at Ask.	プロジェクトはホーム フォルダーまたはその上位に保存されているため、エージェントは「確認」と同様に確認を求めます。
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	プロバイダーのコンテ�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	公開サーバーは無料で多くの人が共有しています。軽い利用には応答しますが、待つよう求められることがあります。
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	ファイルと一緒に選択された QGIS スタイル {file} は適用されませんでした: そのファイルのレイヤーを追加した後、[QGIS スタイルをインポート] で適用してください
 The range is two numbers, low and high (0, 0.9)	範囲は下限と上限の 2 つの数値です (0, 0.9)
+the raster '{raster}' is gone: profile the line again	ラスター「{raster}」はもうありません: ラインのプロファイルをもう一度作成してください
 The raster overview is still being read. Identify again when it finishes.	ラスターの概観はまだ読み込み中です。完了したら、もう一度識別してください。
 The raster's data couldn't be read.	ラスターのデータを読み込めませんでした。
 The raster's data couldn't be read: {error}	ラスターのデータを読み取れませんでした: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	復元する未保存の変更はあり�
 There is no cache folder to keep the installer in.	インストーラーを保持するキャッシュ フォルダーがありません。
 There is no expression defined.	式が定義されていません。
 There is no folder for JupyterLab's settings	JupyterLab の設定を保存するフォルダーがありません
+there is no layout: make one with a map frame first	レイアウトがありません: 先にマップ フレームのあるレイアウトを作成してください
 There is no legend or colorbar to box.	ボックスで囲む凡例またはカラーバーがありません。
 There is no legend or colorbar to make room for.	場所を空ける凡例またはカラーバーがありません。
 There is no legend to leave it out of.	除外する凡例がありません。
@@ -6833,6 +6846,7 @@ This plugin can:	このプラグインでできること:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	このプラグインは RustGIS のサンドボックスの外で、コンピューター上のプログラムとして実行されます。ファイルの読み取りや変更、ネットワークの使用、他のプログラムの実行など、あなたができることは何でもできます。作者を信頼できる場合にのみインストールしてください。
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	このポイントは、[ここをマップの中心にする] と [ここでズームイン] が扱える座標範囲の外にあります
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	このポリゴンは編集で開始されました。アクティブ クラスを適用するには、[選択した注記に割り当て] を選択してください。
+this profile is of map '{map}': show that map first	このプロファイルはマップ「{map}」のものです: 先にそのマップを表示してください
 This project	このプロジェクト
 This project uses a connection for {origin} that is not saved on this computer.	このプロジェクトは、このコンピューターに保存されていない {origin} の接続を使用しています。
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	このプロジェクトは、このコンピューターにない接続を使用して {server} に公開されました。そこにリクエストを送信しますか?
@@ -7014,6 +7028,7 @@ Turn Labels Off	ラベルをオフ
 Turn labels on or off.	ラベルのオン/オフを切り替えます。
 Turn Off	オフにする
 Turn off for collections without eo:cloud_cover	eo:cloud_cover のないコレクションではオフにします
+Turn off Lock to see the labels that don't fit.	配置できないラベルを表示するには [ロック] をオフにしてください。
 Turn on Callouts or Move crowded labels apart first.	先に [引き出し線] または [混み合うラベルを離す] をオンにしてください。
 Turn On Editing	編集をオンにする
 Turn on or off the optional parts of RustGIS, such as Imagery.	画像など、RustGIS のオプション部分をオン/オフにします。

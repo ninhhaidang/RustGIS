@@ -438,6 +438,7 @@ Add Tile Layer	Dodaj warstwę kafli
 Add Tile Layer…	Dodaj warstwę kafli…
 Add To Current Selection	Dodaj do bieżącego zaznaczenia
 Add to Favourites	Dodaj do ulubionych
+Add to Layout	Dodaj do układu
 Add to Map	Dodaj do mapy
 Add to map	Dodaj do mapy
 Add to Time Slider	Dodaj do suwaka czasu
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	Dodano poligon do {layer}.
 Added from {start} to {end}: the time slider steps through it	Dodano od {start} do {end}: suwak czasu przechodzi przez ten okres
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	Dodano motyw {theme} z Overture jako kafle mapy ({release}; niektóre motywy widać tylko po powiększeniu): {attribution}
 Added the track to {layer}: {notes}.	Dodano ślad do {layer}: {notes}.
+Added to layout {layout}	Dodano do układu {layout}
+Added to layout {layout}, over its map frame: there is no room under it	Dodano do układu {layout}, na ramce mapy: pod nią nie ma miejsca
 Added {name}	Dodano {name}
 Added {p} points, {l} lines and {g} polygons	Dodano punkty: {p}, linie: {l}, poligony: {g}
 Added: {names}	Dodano: {names}
@@ -2691,6 +2694,7 @@ Head thickness	Grubość grotu
 Head/Tail Breaks	Podziały głowa/ogon
 Header	Nagłówek
 Header name	Nazwa nagłówka
+Heading	Nagłówek
 Headings	Nagłówki
 Headline figures	Kluczowe liczby
 Heads	Groty
@@ -3211,6 +3215,7 @@ Layout	Układ
 Layout\nFile	Plik\nukładu
 Layout\nWizard…	Kreator\nukładu…
 Layout '{layout}' couldn't be drawn: {error}	Nie udało się narysować układu „{layout}”: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	układ „{layout}” nie ma ramki mapy „{map}”: najpierw ją dodaj
 Layout after: {name}	Układ za: {name}
 Layout before: {name}	Układ przed: {name}
 Layout File…	Plik układu…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	Przywróć panel do panelu bocznego
 Put the second map back beside the active one	Przywróć drugą mapę obok aktywnej
 Put the table back under the map	Przenieś tabelę z powrotem pod mapę
 Put this layer's moved labels back where their classes place them.	Przywróć przesunięte etykiety tej warstwy tam, gdzie umieszczają je ich klasy.
+Puts the line and its profile on a layout	Umieszcza linię i jej profil w układzie
 Python (.py)	Python (.py)
 Python environment failed: {error}	Środowisko Python nie działa: {error}
 Python environment not prepared	Środowisko Python nie jest przygotowane
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	Wyświetlane elementy: {n} (p
 Showing {n} of {m}	Wyświetlanie {n} z {m}
 Showing {n} of {m} items (narrow the search for others)	Wyświetlanie elementów: {n} z {m} (zawęź wyszukiwanie, aby zobaczyć inne)
 Showing {n} of {total} on {portal}	Wyświetlanie {n} z {total} w {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	Wyświetlany nad klasami w panelu Warstwy. Wyczyść go, aby znów pokazać pole lub wyrażenie.
 Side by Side	Obok siebie
 Side labels	Etykiety boczne
 Sign in	Zaloguj się
@@ -6085,6 +6092,7 @@ Th	Cz
 That approval was no longer waiting, so nothing was run or declined.	To zatwierdzenie już nie czekało, więc niczego nie uruchomiono ani nie odrzucono.
 That connection would create a loop.	To połączenie utworzyłoby pętlę.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	Nazwy tego folderu nie można odczytać jako tekstu, więc niczego nie dodano: wybierz inny folder.
+that isn't a map frame	to nie jest ramka mapy
 That model is unavailable now.	Ten model jest teraz niedostępny.
 That name is a built-in index's	Ta nazwa należy do wbudowanego wskaźnika
 That place can't be given in {crs}: click another	Tego miejsca nie można podać w {crs}: kliknij inne
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	Układ, dla którego wybierano obraz, nie jest już otwarty: wybierz obraz ponownie.
 The legend couldn't be loaded.	Nie udało się wczytać legendy.
 The level every feature's outline draws at, over that level's fills	Poziom, na którym rysowany jest obrys każdego obiektu, nad wypełnieniami tego poziomu
+the line has changed since it was profiled: profile it again	linia zmieniła się od czasu utworzenia profilu: utwórz go ponownie
+the line layer '{layer}' is another one now: profile the line again	warstwa liniowa „{layer}” jest teraz inną warstwą: utwórz ponownie profil linii
 The link doesn't say its STAC API: Find Items searches {api}	Łącze nie podaje swojego interfejsu API STAC. Znajdź elementy przeszuka {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	Lista wtyczek do przeglądania. Pozostaw ją pustą, aby użyć rejestru wtyczek RustGIS.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	Mapka lokalizacyjna i legenda znajdują się w kolumnie tego stylu: tylko strzałka północy i podziałka liniowa zajmują te narożniki.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	Projekt zmieni
 The project changed while restoring. Save it and try again.	Projekt zmienił się podczas przywracania. Zapisz go i spróbuj ponownie.
 The project changed while this was open: check the changes, then answer again.	Projekt zmienił się, gdy to było otwarte: sprawdź zmiany i odpowiedz ponownie.
 The project downloads as this file, to the folder your browser saves downloads in.	Projekt pobiera się jako ten plik, do folderu, w którym przeglądarka zapisuje pobrane pliki.
+the project has changed since this profile: profile the line again	projekt zmienił się od czasu tego profilu: utwórz ponownie profil linii
 The project has no coordinate system (Project Properties)	Projekt nie ma układu współrzędnych (Właściwości projektu)
 the project has no standalone tables	projekt nie ma samodzielnych tabel
 The project is saved in your home folder or above it, so agents ask, as at Ask.	Projekt jest zapisany w folderze domowym lub wyżej, więc agenci pytają, tak jak w trybie „Pytaj”.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	Filtr treści dostawcy zatrzyma
 The public server is free and shared by many: it answers light use, and may ask you to wait.	Publiczny serwer jest darmowy i współdzielony przez wielu. Odpowiada na lekkie użycie i może poprosić o poczekanie.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	Styl QGIS {file} wybrany wraz z plikiem nie został zastosowany: gdy warstwa z tego pliku zostanie dodana, zastosuj go poleceniem Importuj styl QGIS
 The range is two numbers, low and high (0, 0.9)	Zakres to dwie liczby, dolna i górna (0, 0.9)
+the raster '{raster}' is gone: profile the line again	rastra „{raster}” już nie ma: utwórz ponownie profil linii
 The raster overview is still being read. Identify again when it finishes.	Przegląd rastra wciąż jest odczytywany. Użyj Identyfikuj ponownie, gdy się zakończy.
 The raster's data couldn't be read.	Nie udało się odczytać danych rastra.
 The raster's data couldn't be read: {error}	Nie udało się odczytać danych rastra: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	brak niezapisanych zmian do przywróceni
 There is no cache folder to keep the installer in.	Nie ma folderu pamięci podręcznej, w którym można zachować instalator.
 There is no expression defined.	Nie zdefiniowano wyrażenia.
 There is no folder for JupyterLab's settings	Nie ma folderu na ustawienia JupyterLab
+there is no layout: make one with a map frame first	nie ma układu: najpierw utwórz układ z ramką mapy
 There is no legend or colorbar to box.	Nie ma legendy ani paska kolorów do umieszczenia w ramce.
 There is no legend or colorbar to make room for.	Nie ma legendy ani paska kolorów, dla których trzeba zrobić miejsce.
 There is no legend to leave it out of.	Nie ma legendy, z której można by to pominąć.
@@ -6833,6 +6846,7 @@ This plugin can:	Ta wtyczka może:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Ta wtyczka działa jako program na Twoim komputerze, poza piaskownicą RustGIS. Może robić wszystko, co Ty: czytać i zmieniać Twoje pliki, korzystać z sieci i uruchamiać inne programy. Instaluj ją tylko wtedy, gdy ufasz jej autorowi.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	Ten punkt leży poza zakresem współrzędnych, do którego sięgają „Wyśrodkuj mapę tutaj” i „Powiększ tutaj”
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Ten poligon rozpoczęto w Edycja. Aby zastosować aktywną klasę, wybierz Przypisz do zaznaczonej adnotacji.
+this profile is of map '{map}': show that map first	ten profil dotyczy mapy „{map}”: najpierw pokaż tę mapę
 This project	Ten projekt
 This project uses a connection for {origin} that is not saved on this computer.	Ten projekt używa połączenia dla {origin}, które nie jest zapisane na tym komputerze.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	Ten projekt opublikowano na {server} przez połączenie, którego nie ma na tym komputerze. Wysyłać do niego żądania?
@@ -7014,6 +7028,7 @@ Turn Labels Off	Wyłącz etykiety
 Turn labels on or off.	Włącz lub wyłącz etykiety.
 Turn Off	Wyłącz
 Turn off for collections without eo:cloud_cover	Wyłącz dla kolekcji bez eo:cloud_cover
+Turn off Lock to see the labels that don't fit.	Wyłącz „Zablokuj”, aby zobaczyć etykiety, które się nie mieszczą.
 Turn on Callouts or Move crowded labels apart first.	Najpierw włącz opcję „Odnośniki” lub „Rozsuń stłoczone etykiety”.
 Turn On Editing	Włącz edycję
 Turn on or off the optional parts of RustGIS, such as Imagery.	Włącz lub wyłącz opcjonalne części RustGIS, takie jak Obrazy.

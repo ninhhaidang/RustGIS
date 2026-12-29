@@ -438,6 +438,7 @@ Add Tile Layer	افزودن لایه کاشی
 Add Tile Layer…	افزودن لایه کاشی…
 Add To Current Selection	افزودن به انتخاب فعلی
 Add to Favourites	افزودن به علاقه‌مندی‌ها
+Add to Layout	افزودن به صفحه‌آرایی
 Add to Map	افزودن به نقشه
 Add to map	افزودن به نقشه
 Add to Time Slider	افزودن به لغزنده زمان
@@ -461,6 +462,8 @@ Added a polygon to {layer}.	یک چندضلعی به {layer} افزوده شد.
 Added from {start} to {end}: the time slider steps through it	از {start} تا {end} افزوده شد: لغزنده زمان در آن گام برمی‌دارد
 Added Overture's {theme} as map tiles ({release}; some themes show only zoomed in): {attribution}	تم {theme} از Overture به‌عنوان کاشی نقشه افزوده شد ({release}؛ بعضی تم‌ها فقط در بزرگ‌نمایی نزدیک نمایش داده می‌شوند): {attribution}
 Added the track to {layer}: {notes}.	مسیر به {layer} افزوده شد: {notes}.
+Added to layout {layout}	به صفحه‌آرایی {layout} افزوده شد
+Added to layout {layout}, over its map frame: there is no room under it	به صفحه‌آرایی {layout} روی قاب نقشه افزوده شد: زیر آن جا نیست
 Added {name}	افزوده شد: {name}
 Added {p} points, {l} lines and {g} polygons	{p} نقطه، {l} خط و {g} چندضلعی افزوده شد
 Added: {names}	افزوده شد: {names}
@@ -2691,6 +2694,7 @@ Head thickness	ضخامت نوک
 Head/Tail Breaks	شکست‌های سر/دم
 Header	سرآیند
 Header name	نام سرآیند
+Heading	سرعنوان
 Headings	سرعنوان‌ها
 Headline figures	اعداد کلیدی
 Heads	نوک‌ها
@@ -3211,6 +3215,7 @@ Layout	صفحه‌آرایی
 Layout\nFile	فایل\nصفحه‌آرایی
 Layout\nWizard…	ویزارد\nصفحه‌آرایی…
 Layout '{layout}' couldn't be drawn: {error}	صفحه‌آرایی «{layout}» رسم نشد: {error}
+layout '{layout}' has no map frame of map '{map}': add one first	صفحه‌آرایی «{layout}» قابی از نقشه «{map}» ندارد: ابتدا یکی بیفزایید
 Layout after: {name}	صفحه‌آرایی پس از: {name}
 Layout before: {name}	صفحه‌آرایی پیش از: {name}
 Layout File…	فایل صفحه‌آرایی…
@@ -4659,6 +4664,7 @@ Put the pane back in the side pane	پنل را به پنل کناری برگرد
 Put the second map back beside the active one	نقشه دوم را کنار نقشه فعال برگردان
 Put the table back under the map	بازگرداندن جدول به زیر نقشه
 Put this layer's moved labels back where their classes place them.	برچسب‌های جابه‌جاشده این لایه را به جایی که کلاس‌هایشان تعیین می‌کنند برگردانید.
+Puts the line and its profile on a layout	خط و نیم‌رخ آن را در یک صفحه‌آرایی قرار می‌دهد
 Python (.py)	Python (.py)
 Python environment failed: {error}	محیط Python ناموفق بود: {error}
 Python environment not prepared	محیط Python آماده نشده است
@@ -5672,6 +5678,7 @@ Showing {n} items ({s} catalog links were skipped)	نمایش {n} آیتم ({s} 
 Showing {n} of {m}	نمایش {n} از {m}
 Showing {n} of {m} items (narrow the search for others)	نمایش {n} از {m} آیتم (برای بقیه، جستجو را محدودتر کنید)
 Showing {n} of {total} on {portal}	نمایش {n} از {total} روی {portal}
+Shown over the classes in the Layers pane. Clear it to show the field or expression again.	بالای کلاس‌ها در پنل Layers نمایش داده می‌شود. برای نمایش دوباره فیلد یا عبارت، آن را پاک کنید.
 Side by Side	کنار هم
 Side labels	برچسب‌های کناری
 Sign in	ورود
@@ -6085,6 +6092,7 @@ Th	پن
 That approval was no longer waiting, so nothing was run or declined.	آن تأیید دیگر در انتظار نبود، پس چیزی اجرا یا رد نشد.
 That connection would create a loop.	آن اتصال یک حلقه می‌سازد.
 That folder's name isn't readable as text, so nothing was added: choose another folder.	نام آن پوشه به‌صورت متن خوانا نیست، پس چیزی افزوده نشد: پوشه دیگری انتخاب کنید.
+that isn't a map frame	آن قاب نقشه نیست
 That model is unavailable now.	آن مدل اکنون در دسترس نیست.
 That name is a built-in index's	این نام متعلق به یک شاخص داخلی است
 That place can't be given in {crs}: click another	آن مکان را نمی‌توان در {crs} بیان کرد: جای دیگری را کلیک کنید
@@ -6337,6 +6345,8 @@ The layout is no longer in the project; reopen the dialog for the intended layou
 The layout the picture was for is no longer open: choose the picture again.	صفحه‌آرایی‌ای که تصویر برای آن بود دیگر باز نیست: تصویر را دوباره انتخاب کنید.
 The legend couldn't be loaded.	شرح بارگذاری نشد.
 The level every feature's outline draws at, over that level's fills	سطحی که خط دور هر عنصر در آن ترسیم می‌شود، روی پرکننده‌های آن سطح
+the line has changed since it was profiled: profile it again	خط پس از ساخت نیم‌رخ تغییر کرده است: نیم‌رخ را دوباره بسازید
+the line layer '{layer}' is another one now: profile the line again	لایه خطی «{layer}» اکنون لایه دیگری است: نیم‌رخ خط را دوباره بسازید
 The link doesn't say its STAC API: Find Items searches {api}	پیوند، API STAC خودش را نگفته: Find Items در {api} جستجو می‌کند
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	فهرست افزونه‌ها برای مرور. برای فهرست افزونه RustGIS، خالی بگذارید.
 The locator and legend sit in this style's column: only the north arrow and scale bar take these corners.	مکان‌یاب و شرح در ستون این سبک قرار دارند: فقط فلش شمال و نوار مقیاس این گوشه‌ها را می‌گیرند.
@@ -6457,6 +6467,7 @@ The project changed before the script was made: nothing was saved	پروژه پ�
 The project changed while restoring. Save it and try again.	پروژه هنگام بازگردانی تغییر کرد. آن را ذخیره کنید و دوباره امتحان کنید.
 The project changed while this was open: check the changes, then answer again.	هنگام باز بودن این پنجره پروژه تغییر کرد: تغییرات را بررسی کنید و دوباره پاسخ دهید.
 The project downloads as this file, to the folder your browser saves downloads in.	پروژه به‌صورت این فایل دانلود می‌شود، در پوشه‌ای که مرورگرتان دانلودها را ذخیره می‌کند.
+the project has changed since this profile: profile the line again	پروژه پس از این نیم‌رخ تغییر کرده است: نیم‌رخ خط را دوباره بسازید
 The project has no coordinate system (Project Properties)	پروژه سیستم مختصات ندارد (ویژگی‌های پروژه)
 the project has no standalone tables	پروژه جدول مستقلی ندارد
 The project is saved in your home folder or above it, so agents ask, as at Ask.	پروژه در پوشه خانگی شما یا بالاتر از آن ذخیره شده است، پس ایجنت‌ها مانند حالت «پرسیدن» می‌پرسند.
@@ -6490,6 +6501,7 @@ The provider's content filter stopped the reply.	فیلتر محتوای ارا�
 The public server is free and shared by many: it answers light use, and may ask you to wait.	سرور عمومی رایگان است و میان خیلی‌ها مشترک: پاسخ استفاده سبک است و ممکن است از شما بخواهد صبر کنید.
 The QGIS style {file} picked with its file wasn't applied: once its file's layer is added, apply it with Import QGIS Style	سبک QGIS {file} که همراه فایلش انتخاب شد اعمال نشد: پس از افزوده شدن لایه آن فایل، آن را با «درون‌بری سبک QGIS» اعمال کنید
 The range is two numbers, low and high (0, 0.9)	بازه دو عدد است، کمینه و بیشینه (0, 0.9)
+the raster '{raster}' is gone: profile the line again	رستر «{raster}» دیگر وجود ندارد: نیم‌رخ خط را دوباره بسازید
 The raster overview is still being read. Identify again when it finishes.	نمای کلی رستر هنوز در حال خواندن است. پس از پایان، دوباره «شناسایی» را اجرا کنید.
 The raster's data couldn't be read.	داده رستر خوانده نشد.
 The raster's data couldn't be read: {error}	داده‌های رستر خوانده نشد: {error}
@@ -6726,6 +6738,7 @@ there are no unsaved changes to restore	تغییر ذخیره‌نشده‌ای 
 There is no cache folder to keep the installer in.	هیچ پوشه کشی برای نگه داشتن نصب‌کننده وجود ندارد.
 There is no expression defined.	هیچ عبارتی تعریف نشده است.
 There is no folder for JupyterLab's settings	پوشه‌ای برای تنظیمات JupyterLab وجود ندارد
+there is no layout: make one with a map frame first	صفحه‌آرایی وجود ندارد: ابتدا یکی با قاب نقشه بسازید
 There is no legend or colorbar to box.	هیچ شرح یا نوار رنگی برای قرار دادن در کادر نیست.
 There is no legend or colorbar to make room for.	هیچ شرح یا نوار رنگی نیست که برایش جا باز شود.
 There is no legend to leave it out of.	شرحی نیست که از آن کنار گذاشته شود.
@@ -6833,6 +6846,7 @@ This plugin can:	این افزونه می‌تواند:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	این افزونه مثل یک برنامه روی رایانه شما، بیرون از سندباکس RustGIS اجرا می‌شود. هر کاری را که شما می‌توانید می‌کند: خواندن و تغییر فایل‌هایتان، استفاده از شبکه و اجرای برنامه‌های دیگر. فقط اگر به نویسنده‌اش اعتماد دارید نصبش کنید.
 This point is outside the coordinate range Center Map Here and Zoom In Here reach	این نقطه بیرون از بازه مختصاتی است که «مرکز نقشه در این‌جا» و «بزرگ‌نمایی از این‌جا» به آن می‌رسند
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	این چندضلعی در ویرایش آغاز شده است. برای اعمال کلاس فعال، «اختصاص به حاشیه‌نویسی انتخاب‌شده» را انتخاب کنید.
+this profile is of map '{map}': show that map first	این نیم‌رخ از نقشه «{map}» است: ابتدا آن نقشه را نمایش دهید
 This project	این پروژه
 This project uses a connection for {origin} that is not saved on this computer.	این پروژه از اتصالی برای {origin} استفاده می‌کند که روی این رایانه ذخیره نشده است.
 This project was published to {server} through a connection this computer doesn't have. Send requests to it?	این پروژه از طریق اتصالی که این رایانه ندارد در {server} منتشر شده است. آیا درخواست‌ها به آن فرستاده شوند؟
@@ -7014,6 +7028,7 @@ Turn Labels Off	خاموش‌کردن برچسب‌ها
 Turn labels on or off.	روشن یا خاموش‌کردن برچسب‌ها.
 Turn Off	خاموش‌کردن
 Turn off for collections without eo:cloud_cover	برای مجموعه‌های بدون eo:cloud_cover خاموش کنید
+Turn off Lock to see the labels that don't fit.	برای دیدن برچسب‌هایی که جا نشدند، «قفل» را خاموش کنید.
 Turn on Callouts or Move crowded labels apart first.	ابتدا «خط‌های راهنما» یا «دور کردن برچسب‌های فشرده از هم» را روشن کنید.
 Turn On Editing	روشن کردن ویرایش
 Turn on or off the optional parts of RustGIS, such as Imagery.	بخش‌های اختیاری RustGIS، مانند Imagery، را روشن یا خاموش کنید.
