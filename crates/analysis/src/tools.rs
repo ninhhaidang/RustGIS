@@ -4716,7 +4716,8 @@ fn keep_shared_vertical(out: &mut Dataset, input: &Dataset, other: &Dataset) {
     }
 }
 
-/// Values of a remainder, using the same feature and zone bounds as the cut.
+/// Values of a remainder, using the same feature and zone bounds as the cut, from the source edges
+/// that can reach it: the rest of a large feature would only take memory (#6307).
 fn restore_zone_values<'a>(
     notices: &mut crate::source_values::Notices,
     made: &Geometry,
@@ -4731,7 +4732,8 @@ fn restore_zone_values<'a>(
     let Some(g) = own.geometry() else { return Ok(None) };
     let domain = zones.clone().fold(projected_extent(&g), |extent, z| extent.union(&merc_extent(&z.poly)));
     let others = overlay.into_iter().flat_map(|layer| zones.clone().filter_map(|z| layer.features.row(z.row)));
-    notices.restore(made, std::iter::once(own).chain(others), domain, tool)
+    let scope = crate::source_values::search_extent(projected_extent(made), domain);
+    notices.restore_near(made, std::iter::once(own).chain(others), domain, scope, tool)
 }
 
 /// A feature's part outside the zones that cut it, for [`cut`] and [`outside`], which find those
@@ -14971,6 +14973,61 @@ mod tests {
             for (actual, expected) in zm.m().unwrap().iter().zip(expected_m) {
                 assert!((actual - expected).abs() < 1e-10);
             }
+        }
+    }
+
+    /// A remainder takes its values from the edges near it alone: the same as from every edge of the
+    /// feature and the zone, and within a limit that all of those are past (#6307).
+    #[test]
+    fn a_remainder_looks_up_only_the_edges_near_it() {
+        let c = Coord::new;
+        let _plane = crate::convert::install(crate::convert::run_plane_for(Crs::WebMercator));
+        let vertical = rustgis_data::crs_block::CrsBlock::of_epsg(5703).unwrap();
+        // A strip whose vertices are nearly all on the side the zone takes, as the zone's are.
+        let strip = |from: f64, to: f64, (low, high): (f64, f64), n: u32, corner: f64| {
+            let mut ring: Vec<Coord> = (0..n).map(|i| c(from + (to - from) * f64::from(i) / f64::from(n), low)).collect();
+            ring.extend([c(corner, low), c(corner, high), c(from, high), c(from, low)]);
+            Geometry::Polygon(vec![vec![ring]])
+        };
+        let layer = |name: &str, g: Geometry| {
+            let mut ds = Dataset::new(name, GeometryType::Polygon, vec![]);
+            ds.record_vertical(Some(vertical.clone()));
+            let (mut z, mut m) = (Vec::new(), Vec::new());
+            g.for_each_coord(|at| {
+                z.push(at.x + 2.0 * at.y);
+                m.push(at.x);
+            });
+            ds.push_next_shape(Some(Shape::with_zm(g, Zm::new(Some(z), Some(m)).unwrap()).unwrap()), vec![]);
+            ds
+        };
+        let input = layer("input", strip(0.0, 800.0, (0.0, 100.0), 400, 1000.0));
+        let zone = layer("zone", strip(-10.0, 800.0, (-10.0, 110.0), 400, 900.0));
+        let map = Map(HashMap::from([("input".into(), input.clone()), ("zone".into(), zone.clone())]));
+        for tool in ["erase", "update"] {
+            let run = |scratch| {
+                let made = rustgis_data::threads::within_share(1, scratch, || match tool {
+                    "erase" => erase_on(&map, &serde_json::json!({"input":"input","erase":"zone"}), Some(1)),
+                    _ => update_on(&map, &serde_json::json!({"input":"input","update":"zone"}), Some(1)),
+                });
+                made.map(|made| match made.output {
+                    Output::Layer(layer) => layer,
+                    _ => panic!("a layer"),
+                })
+            };
+            let made = run(usize::MAX).unwrap();
+            let rest = made.features.geometry(0).unwrap().into_owned();
+            let rows = input.features.rows().chain(zone.features.rows());
+            let domain =
+                projected_extent(&input.features.geometry(0).unwrap()).union(&projected_extent(&zone.features.geometry(0).unwrap()));
+            let every = crate::source_values::Notices::default().restore_in(&rest, rows, domain, crate::convert::to_plane, tool);
+            assert_eq!(made.features.zm(0).as_deref(), every.unwrap().as_ref(), "{tool}");
+            assert!(made.features.zm(0).unwrap().m().unwrap().iter().all(|m| (899.0..1001.0).contains(m)), "{tool}");
+            // Room for a few dozen vertices, of the 800 there are.
+            let within = run(16 << 10).unwrap();
+            assert_eq!(within.features.zm(0), made.features.zm(0), "{tool}");
+            // A remainder past the limit by itself is refused, with the way out.
+            let refused = run(1).err().unwrap();
+            assert!(refused.contains("split a large one"), "{tool}: {refused}");
         }
     }
 

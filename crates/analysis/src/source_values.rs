@@ -110,7 +110,9 @@ struct Window {
 
 impl Window {
     fn too_many(tool: &str) -> String {
-        format!("{tool}: source edges need too much scratch memory to restore heights and measures; work on fewer features at once")
+        format!(
+            "{tool}: source edges need too much scratch memory to restore heights and measures; work on fewer features at once, or split a large one"
+        )
     }
 }
 
@@ -438,18 +440,6 @@ impl Notices {
         (!text.is_empty()).then(|| LossMessage { code: LossCode::DroppedZm, text: format!("{tool}: {}", text.join("; ")) })
     }
 
-    /// Sources are in precedence order. The first candidate providing an ordinate wins.
-    /// `domain` is the bounds of the overlay in its working plane.
-    pub(crate) fn restore<'a>(
-        &mut self,
-        made: &Geometry,
-        rows: impl Iterator<Item = RowRef<'a>>,
-        domain: Extent,
-        tool: &str,
-    ) -> Result<Option<Zm>, String> {
-        self.restore_in(made, rows, domain, crate::convert::to_plane, tool)
-    }
-
     /// Union keeps the input's ordinates when the overlay has a different vertical system.
     /// Look up the blocked source only to report the output vertices where it could fill a gap.
     pub(crate) fn restore_with_blocked_overlay(
@@ -465,6 +455,9 @@ impl Notices {
         self.restore_rows(made, std::iter::once(input), domain, window, crate::convert::to_plane, tool)
     }
 
+    /// Sources are in precedence order. The first candidate providing an ordinate wins.
+    /// `domain` is the bounds of the overlay in its working plane, and `scope` the piece's own
+    /// ([`search_extent`]): only source edges that can reach it are looked up.
     pub(crate) fn restore_near<'a>(
         &mut self,
         made: &Geometry,
@@ -475,17 +468,6 @@ impl Notices {
     ) -> Result<Option<Zm>, String> {
         let window = RestoreWindow { extent: Some(scope), ..RestoreWindow::default() };
         self.restore_rows(made, rows, domain, window, crate::convert::to_plane, tool)
-    }
-
-    pub(crate) fn restore_in<'a>(
-        &mut self,
-        made: &Geometry,
-        rows: impl Iterator<Item = RowRef<'a>>,
-        domain: Extent,
-        project: impl Fn(Coord) -> Coord,
-        tool: &str,
-    ) -> Result<Option<Zm>, String> {
-        self.restore_rows(made, rows, domain, RestoreWindow::default(), project, tool)
     }
 
     fn restore_rows<'a>(
@@ -622,6 +604,20 @@ impl Notices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Notices {
+        /// [`Notices::restore_near`] looking up every source edge.
+        pub(crate) fn restore_in<'a>(
+            &mut self,
+            made: &Geometry,
+            rows: impl Iterator<Item = RowRef<'a>>,
+            domain: Extent,
+            project: impl Fn(Coord) -> Coord,
+            tool: &str,
+        ) -> Result<Option<Zm>, String> {
+            self.restore_rows(made, rows, domain, RestoreWindow::default(), project, tool)
+        }
+    }
 
     fn overlay_fixture(own: Geometry, z: Vec<f64>, m: Vec<f64>, made: &Geometry) -> (Zm, Notices) {
         use rustgis_data::{GeometryType, Shape};
