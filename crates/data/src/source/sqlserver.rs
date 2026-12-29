@@ -429,16 +429,14 @@ fn check_ca(config: &Config) -> Result<()> {
 }
 
 /// The deadline includes TCP, TLS, authentication and session setup, also after a dropped client.
+/// Cancel is looked at every 100 ms meanwhile.
 fn open_on(rt: &tokio::runtime::Runtime, config: &Config, password: Option<&str>) -> Result<(Client, u32, String, u32)> {
     check_ca(config)?;
-    rt.block_on(async {
-        tokio::time::timeout(config.connect_timeout, async {
-            let mut client = open_client(config, password).await?;
-            let (major, schema, compatibility) = session(&mut client).await?;
-            Ok((client, major, schema, compatibility))
-        })
-        .await
-    })
+    rt.block_on(within(config.connect_timeout, async {
+        let mut client = open_client(config, password).await?;
+        let (major, schema, compatibility) = session(&mut client).await?;
+        Ok((client, major, schema, compatibility))
+    }))?
     .map_err(|_| DataError::Format(format!("couldn't connect within {} s", config.connect_timeout.as_secs())))?
     .map_err(|e| err(e).redact_secret(password.unwrap_or("")))
 }
@@ -448,11 +446,27 @@ fn connect_blocking(config: &Config, password: Option<&str>) -> Result<(tokio::r
     super::tls_provider();
     let rt =
         tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().map_err(|e| DataError::Format(e.to_string()))?;
-    let (client, major, schema, compatibility) = open_on(&rt, config, password)?;
+    let opened = open_on(&rt, config, password);
+    let (rt, (client, major, schema, compatibility)) = or_let_go(rt, opened)?;
     Ok((rt, client, major, schema, compatibility))
 }
 
+/// `rt` with what it opened. After a failure it is let go without waiting: a name lookup runs on a
+/// thread of its own that nothing can stop, and dropping the runtime would wait for its answer.
+fn or_let_go<T>(rt: tokio::runtime::Runtime, opened: Result<T>) -> Result<(tokio::runtime::Runtime, T)> {
+    match opened {
+        Ok(opened) => Ok((rt, opened)),
+        Err(e) => {
+            rt.shutdown_background();
+            Err(e)
+        }
+    }
+}
+
 impl Conn {
+    /// `sql`'s rows, or `None` when they take longer than `secs`. Cancel is looked at every 100 ms
+    /// of the wait. A statement given up either way closes its connection, as a walk's does
+    /// ([`Conn::walk`]), and the next one opens another.
     fn query_within(&self, sql: &str, params: &[&str], secs: u64) -> Result<Option<Vec<Row>>> {
         let mut guard = self.client.lock().unwrap_or_else(|e| e.into_inner());
         for attempt in 0..2 {
@@ -460,16 +474,20 @@ impl Conn {
                 *guard = Some(open_on(&self.rt, &self.config, self.password.as_deref())?.0);
             }
             let client = guard.as_mut().ok_or_else(|| DataError::Format("not connected".into()))?;
-            let result = self.rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(secs), async {
-                    let mut q = tiberius::Query::new(sql);
-                    for p in params {
-                        q.bind(*p);
-                    }
-                    q.query(client).await?.into_first_result().await
-                })
-                .await
-            });
+            let result = self.rt.block_on(within(Duration::from_secs(secs), async {
+                let mut q = tiberius::Query::new(sql);
+                for p in params {
+                    q.bind(*p);
+                }
+                q.query(client).await?.into_first_result().await
+            }));
+            let result = match result {
+                Ok(result) => result,
+                Err(cancelled) => {
+                    *guard = None;
+                    return Err(cancelled);
+                }
+            };
             match result {
                 Err(_) => {
                     *guard = None;
@@ -505,9 +523,8 @@ impl Conn {
     fn walk(&self, sql: &str, params: &[&str], idle: Duration, mut row: impl FnMut(Row) -> Result<()>) -> Result<()> {
         let secret = self.password.as_deref().unwrap_or("");
         // Tokio lets threads `block_on` one current-thread runtime at once, so a shared client's
-        // statements run beside this one. `open_on` doesn't check Cancel during sign-in (bounded
-        // by `connect_timeout`); `progress::check()` runs right after so no statement is sent if
-        // Cancel was pressed meanwhile.
+        // statements run beside this one. `progress::check()` runs right after the sign-in, so no
+        // statement is sent if Cancel was pressed as it ended.
         if let Ok((mut own, ..)) = open_on(&self.rt, &self.config, self.password.as_deref()) {
             crate::progress::check()?;
             return self.walk_on(&mut own, sql, params, idle, &mut row).map_err(|failed| {
@@ -581,8 +598,18 @@ enum Walked {
     Failed(DataError),
 }
 
+/// Awaits `work` for at most `limit` (an elapsed error past it), looking at Cancel every 100 ms
+/// meanwhile, which fails it.
+async fn within<T>(
+    limit: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> Result<std::result::Result<T, tokio::time::error::Elapsed>> {
+    awaited(tokio::time::timeout(limit, work), Duration::MAX).await
+}
+
 /// Awaits `work`, looking at Cancel every 100 ms meanwhile, and fails once it has waited `idle`.
 async fn awaited<T>(work: impl std::future::Future<Output = T>, idle: Duration) -> Result<T> {
+    crate::progress::check()?;
     let mut work = std::pin::pin!(work);
     let started = tokio::time::Instant::now();
     loop {
@@ -676,7 +703,8 @@ fn connect_with(address: &str, ask: bool, given: Option<&str>) -> Result<Arc<Con
 /// The geodatabase the connection's database holds, read once per connection; None when it holds
 /// none or the catalog isn't readable (the reason is kept for [`geodatabase_problem`], not
 /// returned: the database then browses as plain SQL Server). A failure to tell whether there is
-/// one at all is kept as the problem but not cached, so the next call asks again.
+/// one at all is kept as the problem but not cached, so the next call asks again; Cancel is
+/// neither kept nor cached.
 pub fn geodatabase(conn: &Conn) -> Option<Arc<super::geodatabase::Catalog>> {
     if let Some(cached) = conn.geodatabase.get() {
         return cached.clone();
@@ -689,6 +717,7 @@ pub fn geodatabase(conn: &Conn) -> Option<Arc<super::geodatabase::Catalog>> {
     }
     // The error texts come from `Conn::query`, which redacts the password.
     let (catalog, problem) = match gdb::detect_owner(conn) {
+        Err(DataError::Cancelled) => return None,
         Err(e) => {
             *held = Some(e.to_string());
             return None;
@@ -696,6 +725,7 @@ pub fn geodatabase(conn: &Conn) -> Option<Arc<super::geodatabase::Catalog>> {
         Ok(None) => (None, None),
         Ok(Some(owner)) => match gdb::read_catalog(conn, &owner) {
             Ok(c) => (Some(Arc::new(c)), None),
+            Err(DataError::Cancelled) => return None,
             Err(e) => (None, Some(e.to_string())),
         },
     };
@@ -1248,6 +1278,7 @@ impl SqlServerSource {
             }
             src.check_zm();
         }
+        crate::progress::check()?;
         Ok(src)
     }
 
@@ -1790,6 +1821,160 @@ mod tests {
             assert!(shared_res.is_err());
             assert!(walked.is_err());
         });
+    }
+
+    /// The next message sent, a packet of at most a few KB, whatever it holds.
+    fn read_message(stream: &mut std::net::TcpStream) {
+        use std::io::Read;
+        let mut header = [0u8; 8];
+        stream.read_exact(&mut header).unwrap();
+        let mut rest = vec![0; usize::from(u16::from_be_bytes([header[2], header[3]])) - header.len()];
+        stream.read_exact(&mut rest).unwrap();
+    }
+
+    /// Sends `payload` as a whole TDS response.
+    fn send_response(stream: &mut std::net::TcpStream, payload: &[u8]) {
+        use std::io::Write;
+        let len = u16::try_from(payload.len() + 8).unwrap().to_be_bytes();
+        stream.write_all(&[&[4, 1, len[0], len[1], 0, 0, 1, 0], payload].concat()).unwrap();
+    }
+
+    /// Cancel ends a wait for the server within a moment, while it signs in and while it runs a
+    /// statement, and the connection it was waiting on is let go (#6214).
+    #[test]
+    fn cancel_ends_a_wait_for_the_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = Conn {
+            config: config(&format!("mssql://sa@127.0.0.1:{port}/gis?encrypt=false&connect-timeout=30")).unwrap(),
+            password: Some("secret".into()),
+            major: 16,
+            schema: "dbo".into(),
+            compatibility: 160,
+            rt: tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().unwrap(),
+            client: Mutex::new(None),
+            geodatabase: OnceLock::new(),
+            geodatabase_problem: Mutex::new(None),
+        };
+        for signed_in in [false, true] {
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            std::thread::scope(|s| {
+                let (conn, stop) = (&conn, cancel.clone());
+                let asked = std::thread::Builder::new()
+                    .spawn_scoped(s, move || {
+                        if signed_in {
+                            // Without the encryption a sign-in of the app's asks for at least once.
+                            let mut cfg = tiberius::Config::new();
+                            cfg.encryption(tiberius::EncryptionLevel::NotSupported);
+                            cfg.authentication(tiberius::AuthMethod::sql_server("sa", "secret"));
+                            let client = conn.rt.block_on(async {
+                                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                                Client::connect(cfg, tcp.compat_write()).await
+                            });
+                            *conn.client.lock().unwrap() = Some(client.unwrap());
+                        }
+                        let _run = crate::progress::also_stop_when(stop);
+                        let started = std::time::Instant::now();
+                        (conn.query_within("SELECT 1", &[], 60), started.elapsed())
+                    })
+                    .unwrap();
+                let mut server = super::super::client_pool::accepted_within(&listener, Duration::from_secs(10)).unwrap();
+                server.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                read_message(&mut server);
+                if signed_in {
+                    // The version, and no encryption offered.
+                    send_response(&mut server, &[0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2]);
+                    read_message(&mut server);
+                    // The login taken (TDS 7.4), and the response done.
+                    send_response(&mut server, &[0xad, 10, 0, 1, 0x74, 0, 0, 4, 0, 16, 0, 0, 0, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                    // The statement, never answered.
+                    read_message(&mut server);
+                }
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                let (answer, took) = asked.join().unwrap();
+                let why = answer.err().map(|e| e.to_string()).unwrap_or_default();
+                assert!(why.contains("cancelled"), "signed in: {signed_in}: {why}");
+                assert!(took < Duration::from_secs(20), "{took:?}");
+                assert!(conn.client.lock().unwrap().is_none(), "the client is let go");
+            });
+        }
+    }
+
+    /// A sign-in given up doesn't wait for a name lookup still running (#6214).
+    #[test]
+    fn a_failed_sign_in_does_not_wait_for_a_name_lookup() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().unwrap();
+        let (running, started) = std::sync::mpsc::channel();
+        let (answer, lookup) = std::sync::mpsc::channel::<()>();
+        // What a lookup is to the runtime: a blocking task, already on its thread.
+        let _looking = rt.spawn_blocking(move || {
+            running.send(()).unwrap();
+            let _ = lookup.recv_timeout(Duration::from_secs(20));
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        let began = std::time::Instant::now();
+        assert!(matches!(or_let_go::<()>(rt, Err(DataError::Cancelled)), Err(DataError::Cancelled)));
+        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+        drop(answer);
+    }
+
+    /// Cancelling while the enterprise geodatabase catalog is being read does not permanently cache
+    /// `None` or record `"cancelled"` as the geodatabase problem (#6214).
+    #[test]
+    fn cancel_during_geodatabase_catalog_is_not_cached() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conn = Conn {
+            config: config(&format!("mssql://sa@127.0.0.1:{port}/gis?encrypt=false&connect-timeout=30")).unwrap(),
+            password: Some("secret".into()),
+            major: 16,
+            schema: "dbo".into(),
+            compatibility: 160,
+            rt: tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().unwrap(),
+            client: Mutex::new(None),
+            geodatabase: OnceLock::new(),
+            geodatabase_problem: Mutex::new(None),
+        };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let (conn, stop) = (&conn, cancel.clone());
+            let asked = std::thread::Builder::new()
+                .spawn_scoped(s, move || {
+                    let mut cfg = tiberius::Config::new();
+                    cfg.encryption(tiberius::EncryptionLevel::NotSupported);
+                    cfg.authentication(tiberius::AuthMethod::sql_server("sa", "secret"));
+                    let client = conn.rt.block_on(async {
+                        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                        Client::connect(cfg, tcp.compat_write()).await
+                    });
+                    *conn.client.lock().unwrap() = Some(client.unwrap());
+                    let _run = crate::progress::also_stop_when(stop);
+                    geodatabase_tables(conn).map(|_| ())
+                })
+                .unwrap();
+            let mut server = super::super::client_pool::accepted_within(&listener, Duration::from_secs(10)).unwrap();
+            server.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            read_message(&mut server);
+            send_response(&mut server, &[0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xff, 16, 0, 0, 0, 0, 0, 2]);
+            read_message(&mut server);
+            send_response(&mut server, &[0xad, 10, 0, 1, 0x74, 0, 0, 4, 0, 16, 0, 0, 0, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            // Answer `detect_owner` with one NVARCHAR row: "sde".
+            read_message(&mut server);
+            send_response(
+                &mut server,
+                &[
+                    0x81, 1, 0, 0, 0, 0, 0, 1, 0, 0xe7, 6, 0, 0x09, 0x04, 0xd0, 0, 0x34, 0, // COLMETADATA
+                    0xd1, 6, 0, b's', 0, b'd', 0, b'e', 0, // ROW "sde"
+                    0xfd, 0, 0, 0xc1, 0, 1, 0, 0, 0, 0, 0, 0, 0, // DONE
+                ],
+            );
+            // `read_catalog`'s first query arrives, never answered; Cancel fires.
+            read_message(&mut server);
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(matches!(asked.join().unwrap(), Err(DataError::Cancelled)), "not a database without a geodatabase");
+        });
+        assert!(conn.geodatabase.get().is_none(), "cancelled catalog read must not poison the OnceLock");
+        assert!(current_problem(&conn).is_none(), "cancelled catalog read must not record a problem");
     }
 
     /// Only an address that signs in as the Windows user is kept as one projects may sign in to,

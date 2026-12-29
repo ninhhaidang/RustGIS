@@ -346,9 +346,8 @@ impl Conn {
     /// connecting again.
     fn walk<T>(&self, f: impl FnOnce(&mut mysql::Conn) -> Result<T>) -> Result<T> {
         let redact = |e: DataError| e.redact_secret(self.password.as_deref().unwrap_or(""));
-        // `reopen()` is synchronous and doesn't check Cancel during sign-in (`connect_timeout`
-        // bounds TCP connect; a silent peer holds the read up to the 150 s read timeout).
-        // `progress::check()` runs right after so no statement is sent if Cancel was pressed.
+        // `progress::check()` runs right after the sign-in, so no statement is sent if Cancel was
+        // pressed as it ended.
         if let Ok((mut own, _)) = self.reopen() {
             crate::progress::check()?;
             return f(&mut own).map_err(redact);
@@ -412,7 +411,31 @@ fn open_client(config: &Config, password: Option<&str>) -> Result<((mysql::Conn,
     connect_client(config, password).map_err(|e| e.redact_secret(password.unwrap_or("")))
 }
 
+/// [`sign_in`], on a thread of its own: the driver doesn't look at Cancel, which is looked at here
+/// every 100 ms meanwhile. A sign-in given up ends by itself, at its read timeout at the latest,
+/// and its connection is closed then. Without a thread it is waited for here.
 fn connect_client(config: &Config, password: Option<&str>) -> Result<((mysql::Conn, Server), bool)> {
+    crate::progress::check()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (own, secret) = (config.clone(), password.map(str::to_string));
+    let started = std::thread::Builder::new().name("mysql sign-in".into()).spawn(move || {
+        let _ = tx.send(sign_in(&own, secret.as_deref()));
+    });
+    if started.is_err() {
+        return sign_in(config, password);
+    }
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(signed_in) => return signed_in,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => crate::progress::check()?,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(DataError::Format("the sign-in ended without an answer".into()));
+            }
+        }
+    }
+}
+
+fn sign_in(config: &Config, password: Option<&str>) -> Result<((mysql::Conn, Server), bool)> {
     let (c, plain) = connect_tls(config, password, Duration::from_secs(STATEMENT_TIMEOUT + 30))?;
     Ok((session(c)?, plain))
 }
@@ -1032,6 +1055,7 @@ impl MysqlSource {
                 src.info.notes.push("the table's extent couldn't be measured in time: zooming to the layer does nothing");
             }
         }
+        crate::progress::check()?;
         Ok(src)
     }
 
@@ -1592,6 +1616,36 @@ mod tests {
         });
     }
 
+    /// Cancel ends the wait for a server that takes a connection and says nothing (#6214).
+    #[test]
+    fn cancel_ends_a_sign_in() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = config(&format!("mysql://me@127.0.0.1:{port}/gis?ssl-mode=DISABLED")).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let stop = cancel.clone();
+            let asked = std::thread::Builder::new()
+                .spawn_scoped(s, || {
+                    let _run = crate::progress::also_stop_when(stop);
+                    let started = std::time::Instant::now();
+                    (connect_client(&config, None).err().map(|e| e.to_string()).unwrap_or_default(), started.elapsed())
+                })
+                .unwrap();
+            let _silent = super::super::client_pool::accepted_within(&listener, Duration::from_secs(10)).unwrap();
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            let (why, took) = asked.join().unwrap();
+            assert!(why.contains("cancelled"), "{why}");
+            assert!(took < Duration::from_secs(20), "{took:?}");
+        });
+        // Already cancelled: returns immediately without opening a connection.
+        let _run = crate::progress::also_stop_when(cancel);
+        let why = connect_client(&config, None).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(why.contains("cancelled"), "{why}");
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "no connection should be opened after Cancel");
+    }
+
     /// Sends `payload` as packet `seq` of the MySQL protocol.
     fn send_packet(stream: &mut std::net::TcpStream, seq: u8, payload: &[u8]) {
         use std::io::Write;
@@ -1611,7 +1665,7 @@ mod tests {
 
     /// Signs a client in as a server with no password would, and answers the one question the
     /// driver then asks, the largest packet.
-    fn sign_in(stream: &mut std::net::TcpStream) {
+    fn greet(stream: &mut std::net::TcpStream) {
         // Protocol 10: version, thread, scramble, capabilities (protocol 4.1, secure connection,
         // plugin auth), character set, status, the rest of the scramble and the plugin's name.
         let greeting =
@@ -1636,7 +1690,7 @@ mod tests {
             .spawn(move || {
                 let next = || super::super::client_pool::accepted_within(&listener, Duration::from_secs(10)).unwrap();
                 let mut shared = next();
-                sign_in(&mut shared);
+                greet(&mut shared);
                 // The kill's own connection, refused as at the server's connection limit.
                 drop(next());
                 let statement = read_packet(&mut shared);
@@ -1670,7 +1724,7 @@ mod tests {
                     let mut shared = super::super::client_pool::accepted_within(&listener, Duration::from_secs(10)).unwrap();
                     // Stop listening immediately so any TLS reconnect gets ECONNREFUSED without waiting.
                     drop(listener);
-                    sign_in(&mut shared);
+                    greet(&mut shared);
                     let mut rest = Vec::new();
                     let _ = std::io::Read::read_to_end(&mut shared, &mut rest);
                     rest
