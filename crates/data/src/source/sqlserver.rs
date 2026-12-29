@@ -987,6 +987,14 @@ struct Projection {
     left_out: Vec<(String, String)>,
 }
 
+/// The WKB a row's shape is read from: curves made straight, any other shape as it is, since
+/// `STCurveToLine` drops the heights and measures even of a shape without curves (seen on SQL
+/// Server 2022). `MinDbCompatibilityLevel` is 100 for what SQL Server 2008 could hold, so with no
+/// curve in it; it is higher for a curve, and for a geography larger than a hemisphere.
+fn shape_sql(g: &str) -> String {
+    format!("CASE WHEN {g}.MinDbCompatibilityLevel() = 100 THEN {g}.AsBinaryZM() ELSE {g}.STCurveToLine().AsBinaryZM() END")
+}
+
 /// Gives every source column a positional name before adding row-number and count columns.
 /// Original names remain only in the table projection and field metadata.
 fn projection(geometry: &str, columns: impl IntoIterator<Item = (String, String)>, key: Option<&str>) -> (Vec<Field>, Projection) {
@@ -1024,7 +1032,7 @@ fn projection(geometry: &str, columns: impl IntoIterator<Item = (String, String)
     let numbered = pk.is_none();
     let order = pk.as_ref().map(|(name, _)| format!("ORDER BY t.{name}")).unwrap_or_else(|| "ORDER BY (SELECT NULL)".into());
     let id = pk.map(|(_, alias)| format!("CAST({alias} AS BIGINT)")).unwrap_or_else(|| "[rustgis rn]".into());
-    let mut select = vec![id, "i0.STCurveToLine().STAsBinary()".into()];
+    let mut select = vec![id, shape_sql("i0")];
     select.extend(casts);
     (fields, Projection { select, numbered, order, raw: raw.join(", "), columns: compared, left_out })
 }
@@ -1216,7 +1224,8 @@ impl SqlServerSource {
                 indexed: false,
                 notes,
                 zm_dropped: false,
-                crs_block: None,
+                // A table says what its heights are in by its SRID alone, as in PostGIS.
+                crs_block: crate::raster::heights::said_by_code(reproject.crs),
             },
             conn,
             table,
@@ -1242,8 +1251,9 @@ impl SqlServerSource {
         Ok(src)
     }
 
-    /// Notes the Z and M values reading drops: `STAsBinary` writes x and y only. Counts the rows
-    /// with them within the probe timeout, and says so when that count fails or runs out of time.
+    /// Notes the Z and M values reading drops: those of curves, which the server makes straight
+    /// without them. Counts the rows within the probe timeout, and says so when that count fails or
+    /// runs out of time.
     fn check_zm(&mut self) {
         // Through what the rows are read from: a versioned class's edits aren't in its own table.
         let sql = zm_probe(&self.from, &ident(&self.table.column), &self.filter(None));
@@ -1371,14 +1381,21 @@ impl SqlServerSource {
     /// A row read as a feature: the id, the geometry (as the table holds it, in its own system)
     /// and the fields, in the order of the select, with the geometry's box in longitude/latitude
     /// (`None` for one with no place there, [`Reproject::read`]). `None` without an id or a
-    /// geometry RustGIS reads. A value of a date field that isn't a date RustGIS holds is null, counted in `unread` ([`Batch::unread_dates`]).
-    /// Last, whether the geometry kept only some of its parts ([`wkb::decode_parts`]).
-    fn row_feature(&self, r: &Row, unread: &mut Vec<usize>) -> Option<(Feature, Option<Extent>, bool)> {
-        let id = id_of(at(r, 0))?;
-        let (geometry, part) = wkb::decode_parts(bytes_of(at(r, 1))?)?;
-        let super::Placed { geometry, lonlat } = self.reproject.read(geometry)?;
-        let attrs = self.info.fields.iter().enumerate().map(|(k, f)| attr_of(f.ty, at(r, k + 2), unread, k)).collect();
-        Some((Feature::new(id, Some(geometry), attrs), lonlat, part))
+    /// geometry RustGIS reads; no memory for its heights is an error, not a row to skip. A value of
+    /// a date field that isn't a date RustGIS holds is null, counted in `unread`
+    /// ([`Batch::unread_dates`]).
+    fn row_feature(&self, r: &Row, unread: &mut Vec<usize>) -> Result<Option<Decoded>> {
+        let (Some(id), Some(body)) = (id_of(at(r, 0)), bytes_of(at(r, 1))) else { return Ok(None) };
+        let Some((geometry, part)) = wkb::decode_parts(body) else { return Ok(None) };
+        let (shape, infinite) = wkb::shape(geometry, body)?;
+        let mut feature = Feature::with_shape(id, Some(shape), Vec::new());
+        // Its vertices stay as they are, so its heights and measures do.
+        let Some(super::Placed { geometry, lonlat }) = feature.geometry.take().and_then(|g| self.reproject.read(g)) else {
+            return Ok(None);
+        };
+        feature.geometry = Some(geometry);
+        feature.attrs = self.info.fields.iter().enumerate().map(|(k, f)| attr_of(f.ty, at(r, k + 2), unread, k)).collect();
+        Ok(Some(Decoded { feature, lonlat, part, infinite }))
     }
 
     /// Reads what a request asks for, each statement timing out after `timeout` seconds (else the
@@ -1433,15 +1450,16 @@ impl SqlServerSource {
         for r in &rows {
             // Dates that aren't ones are counted in the rows kept.
             let mut unread = Vec::new();
-            let Some((f, lonlat, part)) = self.row_feature(r, &mut unread) else {
+            let Some(row) = self.row_feature(r, &mut unread)? else {
                 out.skipped += 1;
                 continue;
             };
             // Kept as the table holds it, placed in longitude/latitude to compare with the view.
-            if Reproject::within(lonlat.as_ref(), req.extent.as_ref()) {
+            if Reproject::within(row.lonlat.as_ref(), req.extent.as_ref()) {
                 super::add_unread_dates(&mut out.unread_dates, &unread);
-                part_kept += usize::from(part);
-                out.features.push(f);
+                out.notes.count_infinite_zm(row.infinite.into());
+                part_kept += usize::from(row.part);
+                out.features.push(row.feature);
             }
         }
         out.complete = stride(matched, limit) <= 1 && rows.len() as u64 >= matched;
@@ -1482,13 +1500,14 @@ impl SqlServerSource {
             let body = bytes_of(at(&r, 1));
             let held = super::split::check_server_wkb(&sink, body)?;
             let mut unread = Vec::new();
-            match self.row_feature(&r, &mut unread) {
+            match self.row_feature(&r, &mut unread)? {
                 None => out.skipped += 1,
                 // Kept as the table holds it, placed in longitude/latitude to compare with the box.
-                Some((f, lonlat, part)) => {
-                    if Reproject::within(lonlat.as_ref(), req.extent.as_ref()) {
+                Some(row) => {
+                    if Reproject::within(row.lonlat.as_ref(), req.extent.as_ref()) {
                         super::add_unread_dates(&mut out.unread_dates, &unread);
-                        part_kept += usize::from(super::split::push(&mut sink, f, part, body, held, false)?);
+                        out.notes.count_infinite_zm(row.infinite.into());
+                        part_kept += usize::from(super::split::push(&mut sink, row.feature, row.part, body, held, true)?);
                     }
                 }
             }
@@ -1500,13 +1519,23 @@ impl SqlServerSource {
     }
 }
 
-/// The query that counts the rows of `from` matching `filter` whose geometry column `g` has Z or M
-/// values.
-fn zm_probe(from: &str, g: &str, filter: &str) -> String {
-    format!("SELECT COUNT_BIG(*) FROM {from} t WHERE {filter} AND ({g}.HasZ = 1 OR {g}.HasM = 1)")
+/// A row read as a feature ([`SqlServerSource::row_feature`]), with its geometry's box in
+/// longitude/latitude, whether it kept only some of its parts ([`wkb::decode_parts`]) and whether
+/// it had an infinite height or measure ([`wkb::shape`]).
+struct Decoded {
+    feature: Feature,
+    lonlat: Option<Extent>,
+    part: bool,
+    infinite: bool,
 }
 
-/// Records what the Z/M count found: rows with Z or M values mark the source (with the count when
+/// The query that counts the rows of `from` matching `filter` whose geometry column `g` has Z or M
+/// values that reading leaves out: those `STCurveToLine` is asked for ([`shape_sql`]).
+fn zm_probe(from: &str, g: &str, filter: &str) -> String {
+    format!("SELECT COUNT_BIG(*) FROM {from} t WHERE {filter} AND {g}.MinDbCompatibilityLevel() > 100 AND ({g}.HasZ = 1 OR {g}.HasM = 1)")
+}
+
+/// Records what the Z/M count found: rows losing Z or M values mark the source (with the count when
 /// the server gave one), none says nothing, and a count that failed (`Err`) or ran out of time
 /// (`Ok(None)`) gets a note saying the table wasn't checked and why.
 fn note_zm(info: &mut SourceInfo, probe: Result<Option<Option<u64>>>) {
@@ -1514,10 +1543,10 @@ fn note_zm(info: &mut SourceInfo, probe: Result<Option<Option<u64>>>) {
         Ok(Some(Some(0))) => {}
         Ok(Some(n)) => info.drop_zm(n),
         Ok(None) => info.notes.push(format!(
-            "the table couldn't be checked for Z or M values (heights or measures) within {PROBE_TIMEOUT} s: any it has are dropped, as RustGIS keeps x and y only"
+            "the table couldn't be checked for curves with Z or M values (heights or measures) within {PROBE_TIMEOUT} s: any theirs are dropped as the server makes them straight"
         )),
         Err(e) => info.notes.push(format!(
-            "the table couldn't be checked for Z or M values (heights or measures): {e}; any it has are dropped, as RustGIS keeps x and y only"
+            "the table couldn't be checked for curves with Z or M values (heights or measures): {e}; any theirs are dropped as the server makes them straight"
         )),
     }
 }
@@ -1985,11 +2014,21 @@ mod tests {
         assert_eq!(box_text(&Extent::new(0.0, 0.0, f64::INFINITY, 1.0), false), None);
     }
 
+    /// The geometry is asked for with its heights and measures, and only a curve is made straight.
     #[test]
-    fn zm_probe_counts_heights_and_measures() {
+    fn rows_are_read_with_heights_and_measures() {
+        let (_, p) = projection("g", [("id".to_string(), "int".to_string()), ("g".to_string(), "geometry".to_string())], Some("id"));
+        assert_eq!(
+            p.select[1],
+            "CASE WHEN i0.MinDbCompatibilityLevel() = 100 THEN i0.AsBinaryZM() ELSE i0.STCurveToLine().AsBinaryZM() END"
+        );
+    }
+
+    #[test]
+    fn zm_probe_counts_curves_with_heights_or_measures() {
         assert_eq!(
             zm_probe("[dbo].[t]", "[g]", "[g] IS NOT NULL AND [g].STSrid = 4326"),
-            "SELECT COUNT_BIG(*) FROM [dbo].[t] t WHERE [g] IS NOT NULL AND [g].STSrid = 4326 AND ([g].HasZ = 1 OR [g].HasM = 1)"
+            "SELECT COUNT_BIG(*) FROM [dbo].[t] t WHERE [g] IS NOT NULL AND [g].STSrid = 4326 AND [g].MinDbCompatibilityLevel() > 100 AND ([g].HasZ = 1 OR [g].HasM = 1)"
         );
     }
 
@@ -2226,22 +2265,49 @@ mod tests {
         // Names of their own, so the test never touches an existing table: CREATE TABLE fails on one.
         let tag = std::process::id();
         let (zm_name, flat_name) = (format!("rustgis_zm_test_{tag}"), format!("rustgis_flat_test_{tag}"));
-        for (name, rows) in
-            [(&zm_name, &["POINT (1 2 3)", "POINT (1 2 NULL 4)", "POINT (5 6)"][..]), (&flat_name, &["POINT (1 2)", "POINT (5 6)"])]
-        {
+        for (name, rows) in [
+            (
+                &zm_name,
+                &[
+                    "POINT (1 2 3)",
+                    "POINT (1 2 NULL 4)",
+                    "POINT (5 6)",
+                    "LINESTRING (0 0 1 7, 1 0 NULL 8, 1 1 3 9)",
+                    "CIRCULARSTRING (0 0 5 7, 1 1 5 8, 2 0 5 9)",
+                ][..],
+            ),
+            (&flat_name, &["POINT (1 2)", "POINT (5 6)"]),
+        ] {
             run(&format!("CREATE TABLE dbo.{name} (id INT PRIMARY KEY IDENTITY, g geometry)"));
             let values = rows.iter().map(|w| format!("(geometry::STGeomFromText('{w}', 4326))")).collect::<Vec<_>>().join(", ");
             run(&format!("INSERT INTO dbo.{name} (g) VALUES {values}"));
         }
-        let open = |name: &str| {
+        let open = |name: &str, family: Family| {
             let t = find_table(&conn, name).unwrap_or_else(|e| panic!("{e}"));
-            SqlServerSource::open(conn.clone(), t, Some(Family::Points), None).unwrap_or_else(|e| panic!("{e}")).info
+            let src = SqlServerSource::open(conn.clone(), t, Some(family), None).unwrap_or_else(|e| panic!("{e}"));
+            let (ds, report) = crate::source::materialize(&src).unwrap_or_else(|e| panic!("{e}"));
+            let zm: Vec<_> = (0..ds.features.len())
+                .map(|k| {
+                    let zm = ds.features.zm(k);
+                    (zm.as_deref().and_then(crate::Zm::z).map(<[f64]>::to_vec), zm.as_deref().and_then(crate::Zm::m).map(<[f64]>::to_vec))
+                })
+                .collect();
+            (src.info, report, zm)
         };
-        let zm = open(&zm_name);
-        let flat = open(&flat_name);
+        let (points, points_report, points_zm) = open(&zm_name, Family::Points);
+        let (lines, lines_report, lines_zm) = open(&zm_name, Family::Lines);
+        let (flat, flat_report, flat_zm) = open(&flat_name, Family::Points);
         run(&format!("DROP TABLE dbo.{zm_name}; DROP TABLE dbo.{flat_name}"));
-        assert!(zm.zm_dropped && zm.notes.says(&crate::zm_note(Some(2))), "{:?}", zm.notes);
-        assert!(!flat.zm_dropped && !flat.notes.iter().any(|n| n.contains("Z or M")), "{:?}", flat.notes);
+        let said = |r: &crate::ReadReport| r.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedZm));
+        assert_eq!(points_zm, [(Some(vec![3.0]), None), (None, Some(vec![4.0])), (None, None)]);
+        assert!(!points.zm_dropped && !said(&points_report), "{:?}", points.notes);
+        assert_eq!(lines_zm[0].0.as_deref().map(|z| (z[0], z[1].is_nan(), z[2])), Some((1.0, true, 3.0)));
+        assert_eq!(lines_zm[0].1.as_deref(), Some(&[7.0, 8.0, 9.0][..]));
+        // The server drops an arc's values as it makes it straight, which is said.
+        assert_eq!(lines_zm[1], (None, None));
+        assert!(lines.zm_dropped && lines.notes.says(&crate::zm_note(Some(1))) && said(&lines_report), "{:?}", lines.notes);
+        assert_eq!(flat_zm, [(None, None), (None, None)]);
+        assert!(!flat.zm_dropped && !said(&flat_report), "{:?}", flat.notes);
     }
 
     /// A walk hands on every row a complete read gives, with the same ids, for a table with a key
