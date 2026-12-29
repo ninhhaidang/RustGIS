@@ -14011,6 +14011,105 @@ fn a_task_or_notebook_changed_or_cancelled_while_worked_out_adds_nothing() {
     }
 }
 
+/// One cell's run lands though another cell changed meanwhile, as Shift+Enter moves on to the
+/// next; not when the cell itself changed or another took its place (#1056).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cell_worked_out_lands_after_another_cell_changed() {
+    use rustgis_analysis::control::Control;
+    let p = json!({"notebook": "Dots", "cell": 2});
+    for (change, edit, lands) in [
+        ("notebook.addCell", json!({"source": "map.zoomIn {}"}), true),
+        ("notebook.editCell", json!({"cell": 1, "source": "# nothing"}), true),
+        ("notebook.editCell", json!({"cell": 2, "source": "# nothing"}), false),
+        ("notebook.moveCell", json!({"cell": 2, "to": 0}), false),
+    ] {
+        let mut s = world_with_items();
+        let layers = s.map().layers.len();
+        let read = crate::cmd::reads::read_ahead(&mut s, "notebook.run", &p).unwrap().run(&Control::stoppable()).unwrap();
+        s.run(change, &edit).unwrap();
+        let landed = crate::cmd::reads::read_land(&mut s, read);
+        assert_eq!(landed.is_ok(), lands, "{change} {edit}: {landed:?}");
+        assert_eq!(s.map().layers.len() > layers, lands, "{change} {edit}");
+    }
+    // Another cell with its source isn't taken for it once it moved.
+    let mut s = world_with_items();
+    let source = s.project.notebooks.iter().find(|nb| nb.name == "Dots").unwrap().cells[2].source.clone();
+    s.run("notebook.addCell", &json!({"notebook": "Dots", "source": source, "at": 2})).unwrap();
+    let p = json!({"notebook": "Dots", "cell": 3});
+    let read = crate::cmd::reads::read_ahead(&mut s, "notebook.run", &p).unwrap().run(&Control::stoppable()).unwrap();
+    s.run("notebook.moveCell", &json!({"notebook": "Dots", "cell": 3, "to": 0})).unwrap();
+    let landed = crate::cmd::reads::read_land(&mut s, read);
+    assert!(landed.is_err_and(|e| e.contains("changed since it was prepared")));
+}
+
+/// Cells move, count their runs and forget their outputs; a Jupyter file keeps the counts (#1056).
+#[test]
+fn notebook_cells_move_count_their_runs_and_clear() {
+    let mut s = world();
+    s.run("notebook.new", &json!({"name": "Cells"})).unwrap();
+    s.run("notebook.editCell", &json!({"cell": 1, "source": "map.zoomIn {}"})).unwrap();
+    s.run("notebook.addCell", &json!({"source": "no.such.command"})).unwrap();
+    s.run("notebook.run", &Value::Null).unwrap();
+    s.run("notebook.run", &json!({"cell": 1})).unwrap();
+    let counts = |s: &Session| s.project.notebooks[0].cells.iter().map(|c| c.run_count()).collect::<Vec<_>>();
+    assert_eq!(counts(&s), [None, Some(3), Some(2)]);
+
+    // The counts are in the .ipynb file, and carry on from it.
+    let bytes = crate::cmd::notebook::notebook_file(&mut s, 0, true).unwrap();
+    let file: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!((&file["cells"][1]["execution_count"], &file["cells"][2]["execution_count"]), (&json!(3), &json!(2)));
+    let mut other = world();
+    other.run("notebook.open", &json!({"text": String::from_utf8(bytes).unwrap()})).unwrap();
+    assert_eq!(counts(&other), [None, Some(3), Some(2)]);
+    other.run("notebook.run", &json!({"cell": 1})).unwrap();
+    assert_eq!(counts(&other), [None, Some(4), Some(2)]);
+
+    // A moved cell takes its output along, and the notebook stays the user's own.
+    s.run("notebook.moveCell", &json!({"cell": 2, "to": 0})).unwrap();
+    assert_eq!(counts(&s), [Some(2), None, Some(3)]);
+    assert!(s.item_trusted("notebook", "Cells"));
+    assert!(s.run("notebook.moveCell", &json!({"cell": 0, "to": 3})).unwrap_err().contains("0 to 2"));
+    assert!(s.run("notebook.moveCell", &json!({"cell": 0})).is_err());
+
+    assert_eq!(s.run("notebook.clearOutputs", &json!({"cell": 0})).unwrap()["cleared"], 1);
+    assert_eq!(counts(&s), [None, None, Some(3)]);
+    assert_eq!(s.run("notebook.clearOutputs", &Value::Null).unwrap()["cleared"], 1);
+    assert!(s.project.notebooks[0].cells.iter().all(|c| c.output.is_none() && !c.error && c.run_count().is_none()));
+    assert_eq!(s.run("notebook.clearOutputs", &Value::Null).unwrap()["cleared"], 0);
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.project.notebooks[0].cells[2].output.is_some(), "clearing can be undone");
+
+    // A Python notebook's images are outputs too.
+    let text = json!({"nbformat": 4, "metadata": {"kernelspec": {"name": "python3"}}, "cells": [{"cell_type": "code", "source": "1", "execution_count": 7,
+        "outputs": [{"output_type": "display_data", "data": {"image/png": "AAAA"}}]}]});
+    s.run("notebook.open", &json!({"text": text.to_string()})).unwrap();
+    assert_eq!(s.run("notebook.clearOutputs", &Value::Null).unwrap()["cleared"], 1);
+    let nb = s.project.notebooks.last().unwrap();
+    assert!(nb.cells[0].images().is_empty() && nb.cells[0].run_count().is_none());
+}
+
+/// Results read as `key: value` with every value there; what isn't a whole result is as it was.
+#[test]
+fn notebook_results_read_as_text() {
+    use crate::cmd::notebook::readable_output as read;
+    assert_eq!(
+        read("map.zoomIn: done\nselect.all: {\"selected\":2,\"layer\":\"Cities\"}"),
+        "map.zoomIn: done\nselect.all: layer: Cities, selected: 2"
+    );
+    assert_eq!(read("a.b: [1,2.5,null,true]\na.b: {}\na.b: []"), "a.b: 1, 2.5, none, true\na.b: none\na.b: none");
+    assert_eq!(
+        read(r#"a.b: {"fields":["name","pop"],"rows":[{"n":1},{"n":[2,[3]]}],"text":"x\ny"}"#),
+        "a.b:\n  fields: name, pop\n  rows:\n    1: n: 1\n    2:\n      n:\n        1: 2\n        2: 3\n  text: \"x\\ny\""
+    );
+    for whole in ["a.b: {\"cut\":", "no command: {\"a\":1}", "Traceback: failed", "plain"] {
+        assert_eq!(read(whole), whole);
+    }
+    let deep = format!("a.b: {}1{}", "[".repeat(100), "]".repeat(100));
+    assert_eq!(read(&deep).matches('[').count(), 100 - 6, "deeper levels stay JSON");
+}
+
 /// The copy knows a task or notebook is the user's own: a step that reads a file runs there too,
 /// and the run here takes its tool's result.
 #[cfg(not(target_arch = "wasm32"))]
@@ -18634,7 +18733,7 @@ fn jupyter_python_notebooks_survive_open_and_save() {
     let saved: Value = serde_json::from_slice(&crate::cmd::notebook::notebook_file(&mut s, i, true).unwrap()).unwrap();
     let cell = &saved["cells"][0];
     assert_eq!(cell["id"], "go");
-    assert_eq!(cell["execution_count"], Value::Null);
+    assert_eq!(cell["execution_count"], 8, "the run after the file's 7");
     let text = crate::cmd::notebook::jupyter_text(&cell["outputs"][0]["text"]);
     assert!(text.starts_with("map.goToXY") && !text.contains("old"), "{text}");
     s.run("notebook.remove", &json!({"notebook": i})).unwrap();

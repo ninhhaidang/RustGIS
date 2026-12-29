@@ -417,7 +417,9 @@ nldi.navigate comid? lon? lat? mode? distance? source? name? answer?
 nldi.sources comid? lon? lat? mode? answer?
 notebook.activate notebook
 notebook.addCell notebook? kind? source? at?
+notebook.clearOutputs notebook? cell?
 notebook.editCell notebook? cell source
+notebook.moveCell notebook? cell to
 notebook.new name?
 notebook.open path? text? data?
 notebook.remove notebook?

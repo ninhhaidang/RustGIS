@@ -125,7 +125,7 @@ fn durable_identifier_addresses_are_cleaned_and_counted() {
     project.notebooks.push(Notebook {
         name: "Identifiers".into(),
         jupyter: None,
-        cells: vec![Cell { kind: CellKind::Code, source, output: None, error: false, jupyter: None }],
+        cells: vec![Cell { kind: CellKind::Code, source, output: None, error: false, jupyter: None, ran: None }],
     });
     project.tasks.push(Task {
         name: "Identifiers".into(),
@@ -232,6 +232,7 @@ fn marked() -> Session {
             output: Some(format!("source {url}")),
             error: true,
             jupyter: None,
+            ran: None,
         }],
     });
     let mut pres = Presentation::default();
@@ -359,7 +360,7 @@ fn durable_clean_and_opaque_content_keep_their_meaning() {
     let notebook = Notebook {
         name: "Python".into(),
         jupyter: Some(std::sync::Arc::new(json!({"metadata":{"kernelspec":{"language":"python"}}}))),
-        cells: vec![Cell { kind: CellKind::Code, source: source.clone(), output: None, error: false, jupyter: None }],
+        cells: vec![Cell { kind: CellKind::Code, source: source.clone(), output: None, error: false, jupyter: None, ran: None }],
     };
     let (text, report) = durable::output_owned(notebook, |n| serde_json::to_string(n).map_err(|e| e.to_string())).unwrap();
     assert!(text.contains(SECRET) && report.notices().is_empty());

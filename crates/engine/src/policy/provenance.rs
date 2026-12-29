@@ -55,7 +55,7 @@ impl Session {
     pub(super) fn trust_editor(&self, id: &str, p: &Value) -> Option<(&'static str, String, bool)> {
         let kind = match id {
             "task.addStep" | "task.editStep" | "task.moveStep" | "task.removeStep" => "task",
-            "notebook.addCell" | "notebook.editCell" | "notebook.removeCell" => "notebook",
+            "notebook.addCell" | "notebook.editCell" | "notebook.moveCell" | "notebook.removeCell" => "notebook",
             "model.save" => "model",
             _ => return None,
         };

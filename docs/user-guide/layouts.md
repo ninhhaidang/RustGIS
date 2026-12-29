@@ -1977,9 +1977,17 @@ previews, edits and plays it.
 
 **Analyze › New Notebook** starts a notebook of text and command cells; **Add and Open** opens a
 RustGIS (`.rgisnb`) or Jupyter (`.ipynb`) notebook. A command cell runs one command per line
-(`id {json}` or `id={json}`, as in scripts) and shows each command's result beneath it. Notebooks save in
-either format. On the desktop, a run's tools, routes, simulations and queries are worked out in the
-background first, as a script's are: the status bar shows **Run Cells** and **Cancel**, and a
+(`id {json}` or `id={json}`, as in scripts) and shows each command's result beneath it, as
+`name: value`. The number beside a cell that ran (**Commands [3]**) counts the notebook's runs, as in
+Jupyter; an `.ipynb` file keeps it, and a project or `.rgisnb` file keeps only the numbers a cell
+came with from Jupyter.
+**Shift+Enter** runs the cell and goes on to the next, adding one after the last. A text cell shows
+its Markdown (one longer than 20,000 characters shows its source): **Edit** or a double-click opens
+it for writing, and Shift+Enter or a click elsewhere closes it. **Move Up** and **Move Down** rearrange the
+cells, and **Clear Outputs** forgets every result (`notebook.moveCell` and `notebook.clearOutputs` in
+scripts).
+Notebooks save in either format. On the desktop, a run's tools, routes, simulations and queries are
+worked out in the background first, as a script's are: the status bar shows **Run Cells** and **Cancel**, and a
 cancelled run adds nothing. From the first command of any other kind, the rest holds the window until
 it finishes. The Notebook pane opens beside the map, on half of the room right of the left
 pane (at least 320 points where the window allows); drag its edge to give the notebook or the

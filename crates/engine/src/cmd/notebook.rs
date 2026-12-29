@@ -45,6 +45,10 @@ pub struct Cell {
     /// copy the outputs (images included).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jupyter: Option<Arc<Value>>,
+    /// Which run of the notebook's cells this one's output is from, as Jupyter counts them.
+    /// Saved in a Jupyter notebook only, whose format has a field for it.
+    #[serde(skip)]
+    pub ran: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +62,31 @@ pub enum CellKind {
 
 impl Cell {
     fn new(kind: CellKind, source: &str) -> Cell {
-        Cell { kind, source: source.chars().take(MAX_SOURCE).collect(), output: None, error: false, jupyter: None }
+        Cell { kind, source: source.chars().take(MAX_SOURCE).collect(), output: None, error: false, jupyter: None, ran: None }
+    }
+
+    /// Which run its output is from: here, else as its Jupyter file says.
+    pub fn run_count(&self) -> Option<u64> {
+        self.ran.or_else(|| self.jupyter.as_deref()?.get("execution_count")?.as_u64())
+    }
+
+    /// Whether it has something [`Cell::clear_output`] clears.
+    fn has_output(&self) -> bool {
+        let kept = self.jupyter.as_deref().and_then(|j| j.get("outputs")).and_then(Value::as_array);
+        self.kind == CellKind::Code && (self.output.is_some() || self.run_count().is_some() || kept.is_some_and(|o| !o.is_empty()))
+    }
+
+    /// Forgets its output, its Jupyter ones included, and which run they are from.
+    fn clear_output(&mut self) {
+        (self.output, self.error, self.ran) = (None, false, None);
+        self.drop_jupyter_outputs();
+    }
+
+    fn drop_jupyter_outputs(&mut self) {
+        if let Some(j) = self.jupyter.as_mut().map(Arc::make_mut).and_then(Value::as_object_mut) {
+            j.remove("outputs");
+            j.insert("execution_count".into(), Value::Null);
+        }
     }
 
     /// The PNG images (base64, possibly with line breaks) among the cell's Jupyter outputs,
@@ -229,6 +257,38 @@ pub fn commands() -> Vec<C> {
         .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .when(need_notebook)
         .params(r#"{"notebook"?, "cell": index}"#),
+        C::new("notebook.moveCell", "Move Cell", "Notebook", |s, p| {
+            let (i, k) = cell_of(s, p)?;
+            let nb = s.project.notebooks.get_mut(i).ok_or("no notebook")?;
+            let to = p.get("to").and_then(Value::as_u64).and_then(|to| usize::try_from(to).ok()).ok_or("to is required")?;
+            if to >= nb.cells.len() {
+                return Err(format!("to must be from 0 to {}", nb.cells.len() - 1));
+            }
+            let cell = nb.cells.remove(k);
+            nb.cells.insert(to, cell);
+            Ok(json!({"cell": to}))
+        })
+        .roles(&[])
+        .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        .when(need_notebook)
+        .params(r#"{"notebook"?, "cell": index, "to": index it ends up at}"#),
+        C::new("notebook.clearOutputs", "Clear Outputs", "Notebook", |s, p| {
+            let i = index(s, p)?;
+            let one = if p.get("cell").is_some_and(|c| !c.is_null()) { Some(cell_of(s, p)?.1) } else { None };
+            let nb = s.project.notebooks.get_mut(i).ok_or("no notebook")?;
+            let mut cleared = 0;
+            for (k, c) in nb.cells.iter_mut().enumerate() {
+                if one.is_none_or(|one| one == k) && c.has_output() {
+                    c.clear_output();
+                    cleared += 1;
+                }
+            }
+            Ok(json!({"cleared": cleared}))
+        })
+        .roles(&[])
+        .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        .when(need_notebook)
+        .params(r#"{"notebook"?, "cell"?: index (default: every cell)}"#),
         C::new("notebook.run", "Run Cells", "Notebook", run)
             .read_ahead("Run Cells", false, prepare_run)
             .roles(&[])
@@ -361,12 +421,33 @@ fn run_taking(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(ran) = super::reads::take::<super::gp::RanAheads>(s, NOTEBOOK_AHEAD) {
         s.item_name("notebook", p)?;
-        if ran.item != super::workflows::item_snapshot(s, NOTEBOOK_AHEAD, p) {
+        let now = super::workflows::item_snapshot(s, NOTEBOOK_AHEAD, p);
+        let cell = p.get("cell").and_then(Value::as_u64).and_then(|k| usize::try_from(k).ok());
+        if !still_what_ran(ran.item.as_ref(), now.as_ref(), cell) {
             return Err("the notebook changed since it was prepared: run it again".into());
         }
         return super::gp::taking(s, ran, |s| run_trusted(s, p));
     }
     run_trusted(s, p)
+}
+
+/// Whether the notebook `now` is still the one that ran, both as [`super::workflows::item_snapshot`]
+/// takes them. Of one cell's run, only that cell: the next can be written meanwhile. One with the
+/// same source elsewhere could be in its place, so then no cell may have changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn still_what_ran(ran: Option<&(String, Value)>, now: Option<&(String, Value)>, cell: Option<usize>) -> bool {
+    let (Some((name, ran)), Some((name_now, now))) = (ran, now) else { return ran.is_none() && now.is_none() };
+    if name != name_now || ran.get("language") != now.get("language") {
+        return false;
+    }
+    let the_only = |item: &Value| -> bool {
+        let Some(cells) = item.get("cells").and_then(Value::as_array) else { return false };
+        cell.and_then(|k| cells.get(k)).is_some_and(|c| cells.iter().filter(|other| *other == c).count() == 1)
+    };
+    match cell {
+        Some(k) if the_only(ran) && the_only(now) => ran.get("cells").and_then(|c| c.get(k)) == now.get("cells").and_then(|c| c.get(k)),
+        _ => ran.get("cells") == now.get("cells"),
+    }
 }
 
 /// [`run_cells`], under the narrowed authority of a notebook that isn't the user's own.
@@ -441,7 +522,9 @@ fn run_cells(s: &mut Session, p: &Value) -> CmdResult {
         let text = if failed { rustgis_data::diagnostics::Redacted::new(&text).into_string() } else { text };
         // Into the cell that ran, which a command removing or adding cells may have moved: the
         // cell with its source nearest to where it was.
+        let mut count = 1;
         let ran_cell = find(s).and_then(|i| s.project.notebooks.get_mut(i)).and_then(|nb| {
+            count = nb.cells.iter().filter_map(Cell::run_count).max().unwrap_or(0).saturating_add(1);
             let at = nb.cells.iter().enumerate().filter(|(_, c)| c.source == script).min_by_key(|(n, _)| n.abs_diff(k))?.0;
             nb.cells.get_mut(at)
         });
@@ -449,11 +532,9 @@ fn run_cells(s: &mut Session, p: &Value) -> CmdResult {
             // Scrubbed before the cut, so no part of a login binding a result quoted is kept.
             c.output = Some(text.chars().take(MAX_OUTPUT).collect());
             c.error = failed;
+            c.ran = Some(count);
             // The Jupyter outputs are from an earlier run; this one's output replaces them.
-            if let Some(j) = c.jupyter.as_mut().map(Arc::make_mut).and_then(Value::as_object_mut) {
-                j.remove("outputs");
-                j.insert("execution_count".into(), Value::Null);
-            }
+            c.drop_jupyter_outputs();
         }
         ran += 1;
         if failed {
@@ -476,6 +557,71 @@ fn untrusted_line(s: &Session, script: &str) -> Option<usize> {
         let params: Value = serde_json::from_str(rest.trim()).unwrap_or(Value::Null);
         super::items::touches_files(s, id, &params).then_some(n + 1)
     })
+}
+
+/// The most levels of a result [`readable_output`] lays out; deeper ones stay JSON.
+const READABLE_LEVELS: usize = 6;
+
+/// A command cell's output for reading: each result's JSON (`id: {…}`) as `key: value`, on one
+/// line when short, else a line each. Every value is there; a line that isn't a whole result (an
+/// error, an output cut at its limit, another language's) is as it was.
+pub fn readable_output(output: &str) -> String {
+    let mut out = String::with_capacity(output.len());
+    for line in output.lines() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let result = line.split_once(": ").filter(|(id, rest)| !id.contains(' ') && rest.starts_with(['{', '[']));
+        match result.and_then(|(id, rest)| Some((id, serde_json::from_str::<Value>(rest).ok()?))) {
+            Some((id, v)) => readable_entry(&mut out, 0, id, &v),
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// A value without parts as text, a list of such, or an object of such: what fits on a line.
+fn on_a_line(v: &Value, nested: bool) -> Option<String> {
+    let all = |parts: Vec<Option<String>>| parts.into_iter().collect::<Option<Vec<_>>>().map(|p| p.join(", "));
+    Some(match v {
+        Value::Null => "none".into(),
+        Value::String(t) if t.contains('\n') => return None,
+        Value::String(t) => t.clone(),
+        Value::Array(a) if a.is_empty() => "none".into(),
+        Value::Object(o) if o.is_empty() => "none".into(),
+        // Inside another value, a list or object without its brackets would run into what follows.
+        Value::Array(_) | Value::Object(_) if nested => return None,
+        Value::Array(a) => all(a.iter().map(|v| on_a_line(v, true)).collect())?,
+        Value::Object(o) => all(o.iter().map(|(k, v)| Some(format!("{k}: {}", on_a_line(v, true)?))).collect())?,
+        other => other.to_string(),
+    })
+}
+
+/// `name: value` at `level`, its parts on lines of their own beneath it when they don't fit.
+fn readable_entry(out: &mut String, level: usize, name: &str, v: &Value) {
+    use std::fmt::Write;
+    let indent = "  ".repeat(level);
+    let short = on_a_line(v, false).filter(|t| t.chars().count() <= 80 || !(v.is_array() || v.is_object()));
+    let _ = match (short, v) {
+        (Some(line), _) => write!(out, "{indent}{name}: {line}"),
+        (None, Value::Object(o)) if level < READABLE_LEVELS => {
+            let _ = write!(out, "{indent}{name}:");
+            for (k, v) in o {
+                out.push('\n');
+                readable_entry(out, level + 1, k, v);
+            }
+            Ok(())
+        }
+        (None, Value::Array(a)) if level < READABLE_LEVELS => {
+            let _ = write!(out, "{indent}{name}:");
+            for (k, v) in a.iter().enumerate() {
+                out.push('\n');
+                readable_entry(out, level + 1, &(k + 1).to_string(), v);
+            }
+            Ok(())
+        }
+        (None, v) => write!(out, "{indent}{name}: {v}"),
+    };
 }
 
 /// Text of a Jupyter field: a string or a list of lines.
@@ -678,7 +824,7 @@ fn jupyter_file(nb: &Notebook) -> Value {
                         .collect();
                     cell.insert("outputs".into(), json!(outputs));
                 }
-                cell.entry("execution_count").or_insert(Value::Null);
+                cell.insert("execution_count".into(), json!(c.run_count()));
             } else {
                 cell.remove("outputs");
                 cell.remove("execution_count");
@@ -725,7 +871,7 @@ impl crate::durable::Durable for Notebook {
         use crate::durable::Leaf;
         let Self { name: _, cells, jupyter: _ } = self;
         let commands = self.language().is_none();
-        for (i, Cell { kind, source, output, error: _, jupyter: _ }) in cells.iter().enumerate() {
+        for (i, Cell { kind, source, output, error: _, jupyter: _, ran: _ }) in cells.iter().enumerate() {
             if commands && *kind == CellKind::Code {
                 p.script(Leaf::CellSource(i), source);
             }

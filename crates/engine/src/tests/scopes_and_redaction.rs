@@ -449,6 +449,7 @@ fn duckdb_sql_and_add_sql_strip_secrets_across_saves_and_peers() {
             output: None,
             error: false,
             jupyter: None,
+            ran: None,
         }],
     });
     wf.push_gp_record(crate::GpRecord {
