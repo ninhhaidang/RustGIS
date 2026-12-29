@@ -2369,6 +2369,7 @@ fn find(s: &mut Session, p: &Value) -> CmdResult {
     let text = ps(p, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or("text is required")?.to_lowercase();
     let path = locator_path(s, p)?;
     let body = super::items::read_text(&json!({"path": path}))?;
+    crate::project::check_format(&body, "locator")?;
     let loc: Locator = serde_json::from_str(&body).map_err(|e| format!("not a RustGIS locator: {e}"))?;
     let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(10).clamp(1, 100) as usize;
     // Exact, then prefix, then word prefix, then anywhere.

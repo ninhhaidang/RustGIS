@@ -350,16 +350,7 @@ fn opened_capabilities(kind: Opened, text: &str, depth: usize, reads: &OpenedRea
             .unwrap_or_default(),
         Opened::Notebook => crate::cmd::notebook::parse(text, "Notebook")
             .ok()
-            .filter(|notebook| notebook.language().is_none())
-            .map(|notebook| {
-                let lines = notebook
-                    .cells
-                    .iter()
-                    .filter(|cell| cell.kind == crate::cmd::notebook::CellKind::Code)
-                    .flat_map(|cell| cell.source.lines().take(crate::cmd::workflows::MAX_SCRIPT_LINES))
-                    .filter_map(|line| crate::script_line(line)?.ok());
-                commands_capabilities_at(lines, depth, reads)
-            })
+            .map(|notebook| notebook_requires(&notebook, depth, reads))
             .unwrap_or_default(),
         Opened::Styles => style_file_items(text).map(|styles| style_capabilities(&styles)).unwrap_or_default(),
         Opened::LayerFile => {
@@ -372,6 +363,37 @@ fn opened_capabilities(kind: Opened, text: &str, depth: usize, reads: &OpenedRea
             .map(|()| layer_text_requires(text).unwrap_or_else(|| map_text_requires(text, depth, reads)))
             .unwrap_or_default(),
     }
+}
+
+/// What the lines of a notebook's command cells require; a notebook in another language, nothing.
+fn notebook_requires(notebook: &crate::cmd::notebook::Notebook, depth: usize, reads: &OpenedReads) -> Vec<&'static str> {
+    if notebook.language().is_some() {
+        return Vec::new();
+    }
+    let lines = notebook
+        .cells
+        .iter()
+        .filter(|cell| cell.kind == crate::cmd::notebook::CellKind::Code)
+        .flat_map(|cell| cell.source.lines().take(crate::cmd::workflows::MAX_SCRIPT_LINES))
+        .filter_map(|line| crate::script_line(line)?.ok());
+    commands_capabilities_at(lines, depth, reads)
+}
+
+/// The notebook file of `notebook`, for the file `out` describes.
+pub(crate) fn notebook_json(notebook: &crate::cmd::notebook::Notebook, out: Output<'_>) -> Result<Vec<u8>, String> {
+    pretty_with_needs(notebook_requires(notebook, 0, &OpenedReads::default()), notebook, out)
+}
+
+/// The presentation file of `presentation`, for the file `out` describes.
+pub(crate) fn presentation_json(presentation: &rustgis_map::presentation::Presentation, out: Output<'_>) -> Result<Vec<u8>, String> {
+    let requires = if presentation_uses_text_statistics(presentation) { vec!["layout-text-statistics"] } else { Vec::new() };
+    pretty_with_needs(requires, presentation, out)
+}
+
+/// `value` with a header listing what it `requires`; without one when that is nothing, as such
+/// files were always written.
+fn pretty_with_needs<T: Serialize>(requires: Vec<&'static str>, value: &T, out: Output<'_>) -> Result<Vec<u8>, String> {
+    if requires.is_empty() { out.json_pretty(value) } else { out.json_pretty(&Item { format: FORMAT, requires, value }) }
 }
 
 /// What the layer file in `text` requires, a group's or one layer's; `None` for text that is

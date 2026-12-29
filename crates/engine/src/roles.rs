@@ -418,8 +418,8 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
     let Some(text) = v.as_str().filter(|s| s.len() as u64 <= crate::project::max_bytes()) else { return invalid(v, report) };
     // One this RustGIS wouldn't read, or would rewrite without what it doesn't know, stays as
     // written. Only project and map readers read format 2 and refuse a document for what it
-    // requires; for the others it is a format past `FORMAT`. A task's and a model's
-    // readers do look at `requires`, so their cleaned copies keep it (`task_document` puts it and
+    // requires; for the others it is a format past `FORMAT`. The others' readers do look at
+    // `requires`, so their cleaned copies keep it (`task_document` and `headed` put it and
     // `format` back; `model_document` keeps its envelope).
     if crate::project::kept_as_written(text, matches!(kind, Document::Project | Document::Map)) {
         report.unchecked = report.unchecked.saturating_add(1);
@@ -432,8 +432,10 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
             project => project,
         },
         Document::Task => Ok(task_document(text, depth)),
-        Document::Presentation => text_document::<rustgis_map::presentation::Presentation>(text, depth),
-        Document::Notebook => Ok(crate::cmd::notebook::durable_document(text, depth)),
+        Document::Presentation => {
+            text_document::<rustgis_map::presentation::Presentation>(text, depth).map(|cleaned| cleaned.and_then(|c| headed(text, c)))
+        }
+        Document::Notebook => Ok(crate::cmd::notebook::durable_document(text, depth).and_then(|c| headed(text, c))),
         Document::Model => Ok(model_document(text, depth)),
     };
     match result {
@@ -449,6 +451,30 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
             Some(Value::String(WITHHELD.into()))
         }
     }
+}
+
+/// Document `text` as `cleaned`, with the `format` and `requires` its typed copy doesn't have put
+/// back: without them, an older RustGIS would open it and drop what it can't read, saying nothing.
+/// A header that holds a credential withholds the document, as a task's does.
+fn headed(text: &str, (clean, report): (String, Report)) -> Result<(String, Report), String> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        format: Option<Value>,
+        requires: Option<Value>,
+    }
+    let Header { format, requires } = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let header = [("format", format), ("requires", requires)];
+    if header.iter().filter_map(|(_, v)| v.as_ref()).any(suspicious) {
+        return Ok((WITHHELD.into(), Report { withheld: report.withheld.saturating_add(1), ..report }));
+    }
+    if clean == text || header.iter().all(|(_, v)| v.is_none()) {
+        return Ok((clean, report));
+    }
+    let mut rewritten: Value = serde_json::from_str(&clean).map_err(|e| e.to_string())?;
+    if let Some(o) = rewritten.as_object_mut() {
+        o.extend(header.into_iter().filter_map(|(key, v)| Some((key.to_owned(), v?))));
+    }
+    Ok((rewritten.to_string(), report))
 }
 
 /// Uses the owning type's ordinary deserializer, without losing unchanged text representation. The

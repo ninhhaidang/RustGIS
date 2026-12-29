@@ -858,8 +858,7 @@ pub fn notebook_file(s: &mut Session, i: usize, jupyter: bool) -> Result<Vec<u8>
 pub(super) fn notebook_within(s: &mut Session, i: usize, jupyter: bool, out: super::exports::Output<'_>) -> Result<Vec<u8>, String> {
     let nb = s.project.notebooks.get_mut(i).ok_or("no notebook")?;
     let (bytes, report) = crate::durable::output(nb, None, |nb| {
-        let v = if jupyter { jupyter_file(nb) } else { serde_json::to_value(nb).map_err(|e| e.to_string())? };
-        out.json_pretty(&v)
+        if jupyter { out.json_pretty(&jupyter_file(nb)) } else { crate::project::capabilities::notebook_json(nb, out) }
     })?;
     crate::durable::notify(s, &report);
     Ok(bytes)

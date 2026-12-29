@@ -83,8 +83,11 @@ same files. New and changed code follows these rules; not every existing reader 
   (`rustgis_shortcuts` version 1) and saved keymap preferences list `requires` whenever any saved
   binding's `params` need a capability (using an object envelope `{"requires", "bindings"}` in
   preferences so older builds expecting a plain array refuse instead of misinterpreting them), and
-  refuse unknown capabilities on load (#2642). Presentation and notebook readers
-  don't check `requires` yet. A release reads
+  refuse unknown capabilities on load (#2642). A presentation (`.rgispres`) or notebook
+  (`.rgisnb`) saved on its own has the header only when it needs a capability. Reports, bookmarks,
+  colour ramps and locators hold nothing that needs one yet, so they are written without a header,
+  but their readers refuse one they don't know. A deep learning package has its version in
+  `package.json`. A release reads
   `.rgis` format 2 before any writes it (`READ_FORMAT` and `CAPABILITIES` in
   `crates/engine/src/project.rs`), so what is added to format 2 after that comes with a capability
   name, added to `CAPABILITIES` where it is read.

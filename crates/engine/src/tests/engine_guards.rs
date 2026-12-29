@@ -678,6 +678,39 @@ fn web_map_and_locator_notify_when_feature_limit_is_reached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A notebook and a presentation saved on their own list what an older reader would lose, and
+/// nothing when there is nothing (#2008).
+#[test]
+fn saved_notebooks_and_presentations_list_what_they_require() {
+    let mut s = Session::new(Project::default());
+    let file = |s: &mut Session, kind: &str| -> Value {
+        serde_json::from_slice(&crate::cmd::items::item_bytes(s, kind, &json!({})).unwrap().1).unwrap()
+    };
+    s.run("notebook.new", &json!({"name": "N"})).unwrap();
+    s.run("presentation.new", &json!({"name": "P", "title": "Plain"})).unwrap();
+    for kind in ["notebook", "presentation"] {
+        let plain = file(&mut s, kind);
+        assert!(plain.get("requires").is_none() && plain.get("format").is_none(), "{plain}");
+    }
+    s.project.notebooks[0].cells.push(crate::cmd::notebook::Cell {
+        kind: crate::cmd::notebook::CellKind::Code,
+        source: r#"layout.update {"id": 1, "text": "{count:Cities}"}"#.into(),
+        output: None,
+        error: false,
+        jupyter: None,
+        ran: None,
+    });
+    let map = s.map().name.clone();
+    s.project.presentations[0].pages[0].title = "{count:Cities}".into();
+    s.project.presentations[0].pages[0].kind =
+        rustgis_map::presentation::PageKind::Map { map, center: rustgis_geom::Coord { x: 0.0, y: 0.0 }, width_m: 1e6 };
+    for (kind, open) in [("notebook", "notebook.open"), ("presentation", "presentation.import")] {
+        let saved = file(&mut s, kind);
+        assert_eq!(saved["requires"], json!(["layout-text-statistics"]), "{kind}");
+        s.run(open, &json!({"text": saved.to_string()})).unwrap();
+    }
+}
+
 /// Fix 7: All five document readers refuse future `format` / unknown `requires`, and
 /// `notebook.open` refuses future Jupyter `nbformat` major versions.
 #[test]
@@ -703,6 +736,32 @@ fn future_format_and_nbformat_files_are_refused() {
             err.contains("newer RustGIS") || err.contains("future-feature"),
             "dl.import should refuse future format/requires, got: {err}"
         );
+    }
+
+    // So do a colour ramp file and a locator, and a deep learning package by its own version.
+    let dir = std::env::temp_dir().join(format!("rustgis-newer-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("newer.rgisloc").display().to_string();
+    for payload in [&future_format, &future_requires] {
+        std::fs::write(&path, payload).unwrap();
+        for (cmd, p) in [("ramp.add", json!({"text": payload})), ("locator.find", json!({"locator": path, "text": "a"}))] {
+            let err = s.run(cmd, &p).unwrap_err();
+            assert!(err.contains("newer RustGIS") || err.contains("future-feature"), "{cmd}: {err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let package = |about: Value| {
+        let entries = [("model.json".into(), b"{}".to_vec()), ("package.json".into(), about.to_string().into_bytes())];
+        json!({"data": base64::engine::general_purpose::STANDARD.encode(rustgis_data::zip::write(&entries).unwrap())})
+    };
+    for version in [json!(2), json!("2"), json!(1.5)] {
+        let err = s.run("dl.import", &package(json!({"version": version}))).unwrap_err();
+        assert!(err.contains(&format!("has version {version}")), "{err}");
+    }
+    // The version written, and none, get as far as the model.
+    for about in [json!({"version": 1}), json!({})] {
+        let err = s.run("dl.import", &package(about)).unwrap_err();
+        assert!(err.contains("not a deep learning package"), "{err}");
     }
 
     // Jupyter nbformat > 4 must be refused rather than silently downgraded to 4.

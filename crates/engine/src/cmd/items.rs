@@ -200,6 +200,9 @@ pub fn commands() -> Vec<C> {
                 None => None,
             };
             let file = ps(p, "path").or(ps(p, "file"));
+            if format.unwrap_or_else(|| RampFormat::detect(file, &text)) == RampFormat::Json {
+                crate::project::check_format(text.trim_start_matches('\u{feff}'), "colour ramp file")?;
+            }
             let ramps = read_ramps(&text, file, format, ps(p, "name"), kind)?;
             if let Some(r) = ramps.iter().find(|r| Ramp::from_name(r.name()).is_some()) {
                 return Err(format!("'{}' is the name of a built-in colour scheme; rename the ramp", r.name()));

@@ -366,7 +366,7 @@ pub fn presentation_file(s: &mut Session, i: usize) -> Result<Vec<u8>, String> {
 /// [`presentation_file`] for the file `out` describes.
 pub(super) fn presentation_within(s: &mut Session, i: usize, out: super::exports::Output<'_>) -> Result<Vec<u8>, String> {
     let pres = s.project.presentations.get_mut(i).ok_or("no presentation")?;
-    let (bytes, report) = crate::durable::output(pres, None, |p| out.json_pretty(p))?;
+    let (bytes, report) = crate::durable::output(pres, None, |p| crate::project::capabilities::presentation_json(p, out))?;
     crate::durable::notify(s, &report);
     Ok(bytes)
 }
