@@ -2195,6 +2195,7 @@ pub(crate) fn ahead_on_copy_with_sql(
     let requests = s.diagnostics.capture();
     super::reads::ahead(name, command.into(), move || {
         let mut copy = Session::new(project);
+        copy.copied_rows = copy.project.maps.iter().flat_map(|m| &m.layers).map(|l| l.dataset.features.allocation_key()).collect();
         copy.requests_into = Some(requests);
         copy.trusted_models = trusted;
         copy.trusted_tasks = trusted_tasks;

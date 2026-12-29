@@ -14241,6 +14241,54 @@ fn a_script_reads_ahead_a_layer_a_tool_before_it_updated() {
     }
 }
 
+/// A script that updates a layer held in Web Mercator and then converts labels takes the annotation
+/// made ahead: the rows its copy and this map each converted are equal, not shared (#6133). With the
+/// layer changed here meanwhile its lines run again, so the annotation shows it as it is now.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_converts_labels_beside_a_layer_a_line_before_it_updated() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::raster::Crs::WebMercator;
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType};
+    use rustgis_geom::Coord;
+    for (converted, changed, updates) in
+        [("Roads", false, true), ("Towns", false, true), ("Roads", true, true), ("Towns", true, true), ("Roads", true, false)]
+    {
+        let mut s = Session::new(Project::default());
+        for (name, y) in [("Roads", 45.0), ("Towns", 45.3)] {
+            let mut ds = Dataset::new(name, GeometryType::Polyline, vec![Field::new("n", FieldType::Integer)]);
+            for x in [10.0, 11.0] {
+                let line = vec![Coord::new(x, y), Coord::new(x + 0.5, y + 0.1)];
+                ds.push(Some(Geometry::Line(vec![line])), vec![rustgis_data::Value::Int(1)]);
+            }
+            ds.hold_as(WebMercator, Some(WebMercator)).unwrap();
+            crate::cmd::layer::add_dataset(&mut s, ds);
+            s.run("labels.by", &json!({"layer": name, "text": "n"})).unwrap();
+        }
+        s.run("map.zoomFull", &json!({})).unwrap();
+        let update = json!({"tool": "calculateGeometry", "params": {"input": "Roads"}});
+        let convert = format!("labels.convert {}", json!({"layer": converted}));
+        let script = if updates { format!("gp.run {update}\n{convert}") } else { convert };
+        let read = crate::cmd::reads::read_ahead(&mut s, "script.run", &json!({"script": script})).unwrap();
+        let read = std::thread::spawn(move || read.run(&Control::new())).join().unwrap().unwrap();
+        if changed {
+            s.run("edit.setValue", &json!({"layer": converted, "row": 1, "field": "n", "value": 2})).unwrap();
+        }
+        let landed = crate::cmd::reads::read_land(&mut s, read);
+        if !updates {
+            // No line before it to run again: what was made ahead is refused.
+            assert!(landed.unwrap_err().contains("convert again"));
+            continue;
+        }
+        landed.unwrap();
+        let made = &s.map().layer_by_name(&format!("{converted} Annotation")).unwrap().dataset;
+        let text = made.field_index("TEXT").unwrap();
+        let mut said: Vec<_> = made.features.rows().map(|row| row.value(text) == rustgis_data::ValueRef::Text("2")).collect();
+        said.sort_unstable();
+        assert_eq!(said, [false, changed], "{converted}");
+    }
+}
+
 /// #4714: Check Fit and Compare All are made ahead on a thread, as the Georeference pane's Apply is: what
 /// lands is what the command answers here, a Cancel stops it, and a wrong request is refused as it starts.
 #[cfg(not(target_arch = "wasm32"))]

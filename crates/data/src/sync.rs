@@ -383,6 +383,96 @@ pub fn native_digest(ds: &crate::Dataset) -> crate::Result<u64> {
     Ok(hashes(ds, false, true, None, None, crate::threads::max())?.1.unwrap_or_default())
 }
 
+/// A hash of `rows` as they are in memory, to compare with another of this run and never saved:
+/// each row's id, geometry, heights, measures and values in order, numbers by their bits. Rows
+/// that hash the same are taken for the same ones, without keeping either beside the other. Made
+/// in pieces on several threads, the same however many there are; it looks at Cancel
+/// between rows, by the vertices and values hashed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn rows_hash(rows: &crate::Features) -> crate::Result<u64> {
+    rows_hash_on(rows, crate::threads::max())
+}
+
+/// Rows per piece of [`rows_hash`]. Fewer than two pieces are hashed on the calling thread alone.
+#[cfg(not(target_arch = "wasm32"))]
+const HASH_ROWS: usize = 4096;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn rows_hash_on(rows: &crate::Features, threads: usize) -> crate::Result<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let pieces = rows.len().div_ceil(HASH_ROWS);
+    let piece = |k: usize| {
+        let mut h = DefaultHasher::new();
+        let mut pace = Pace::default();
+        let start = k.saturating_mul(HASH_ROWS);
+        for row in (start..start.saturating_add(HASH_ROWS).min(rows.len())).filter_map(|i| rows.row(i)) {
+            pace.row(row)?;
+            hash_row(&mut h, row);
+        }
+        Ok(h.finish())
+    };
+    let mut whole = DefaultHasher::new();
+    rows.len().hash(&mut whole);
+    crate::source::parquet::on_threads(pieces, threads.min(pieces).max(1), &piece)?.hash(&mut whole);
+    Ok(whole.finish())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hash_row(h: &mut impl std::hash::Hasher, row: crate::RowRef<'_>) {
+    use crate::{Coord, Geometry, ValueRef};
+    use std::hash::Hash;
+    fn places(h: &mut impl std::hash::Hasher, coords: &[Coord]) {
+        h.write_usize(coords.len());
+        for c in coords {
+            h.write_u64(c.x.to_bits());
+            h.write_u64(c.y.to_bits());
+        }
+    }
+    fn parts(h: &mut impl std::hash::Hasher, parts: &[Vec<Coord>]) {
+        h.write_usize(parts.len());
+        parts.iter().for_each(|p| places(h, p));
+    }
+    row.id().hash(h);
+    match row.geometry().as_deref() {
+        None => h.write_u8(0),
+        Some(Geometry::Point(c)) => {
+            h.write_u8(1);
+            places(h, std::slice::from_ref(c));
+        }
+        Some(Geometry::MultiPoint(p)) => {
+            h.write_u8(2);
+            places(h, p);
+        }
+        Some(Geometry::Line(p)) => {
+            h.write_u8(3);
+            parts(h, p);
+        }
+        Some(Geometry::Polygon(p)) => {
+            h.write_u8(4);
+            h.write_usize(p.len());
+            p.iter().for_each(|rings| parts(h, rings));
+        }
+    }
+    let zm = row.zm();
+    for numbers in [zm.as_ref().and_then(|zm| zm.z()), zm.as_ref().and_then(|zm| zm.m())] {
+        numbers.map(<[f64]>::len).hash(h);
+        numbers.into_iter().flatten().for_each(|n| h.write_u64(n.to_bits()));
+    }
+    let values = row.values();
+    h.write_usize(values.len());
+    for value in values {
+        match value {
+            ValueRef::Null => h.write_u8(0),
+            ValueRef::Int(n) => (1u8, n).hash(h),
+            ValueRef::Float(n) => (2u8, n.to_bits()).hash(h),
+            ValueRef::Text(t) => (3u8, t).hash(h),
+            ValueRef::Bool(b) => (4u8, b).hash(h),
+            ValueRef::Date(d) => (5u8, d).hash(h),
+            ValueRef::DateTime(t) => (6u8, t).hash(h),
+        }
+    }
+}
+
 /// The digests of `ds`: its [`rows_digest`] (its geometry in longitude/latitude) when `lonlat`,
 /// and its [`native_digest`] (as held) when `native`, in one pass over the rows; its fields and
 /// values in `order` when one is given ([`Synced::digest_of_in`]), and a row's geometry as `rewrite`
@@ -1363,6 +1453,54 @@ mod tests {
         assert_eq!(sync.unwrap().changed(&path).unwrap(), ["a.geojson"]);
         let ((), sync) = FileSync::around(&path, || ()).unwrap();
         assert!(sync.unwrap().changed(&path).unwrap().is_empty());
+    }
+
+    /// Two layers made apart hash the same, on any number of threads, and any one difference in a
+    /// row, its id included, is told.
+    #[test]
+    fn a_rows_hash_is_the_rows_to_the_bit_on_any_number_of_threads() {
+        use crate::{Coord, Feature, Features, Geometry, Shape, Value, Zm};
+        let n = HASH_ROWS * 2 + 7;
+        let made = |change: Option<(usize, Feature)>| -> Features {
+            let mut rows: Vec<_> = (0..n)
+                .map(|i| {
+                    Feature::new(
+                        i as u64,
+                        Some(Geometry::Point(Coord::new(i as f64, 1.0))),
+                        vec![Value::Int(i as i64), Value::Text("a".into())],
+                    )
+                })
+                .collect();
+            if let Some((i, row)) = change {
+                rows[i] = row;
+            }
+            rows.into()
+        };
+        let whole = rows_hash_on(&made(None), 1).unwrap();
+        for threads in [2, 5] {
+            assert_eq!(rows_hash_on(&made(None), threads).unwrap(), whole);
+        }
+        let at = Coord::new(5000.0, 1.0);
+        let point = || Some(Geometry::Point(at));
+        let values = || vec![Value::Int(5000), Value::Text("a".into())];
+        assert_eq!(rows_hash(&made(Some((5000, Feature::new(5000, point(), values()))))).unwrap(), whole);
+        let high = Shape::with_zm(Geometry::Point(at), Zm::new(Some(vec![2.0]), None).unwrap()).unwrap();
+        for other in [
+            Feature::new(5001, point(), values()),
+            Feature::new(5000, None, values()),
+            Feature::new(5000, Some(Geometry::MultiPoint(vec![at])), values()),
+            Feature::new(5000, Some(Geometry::Point(Coord::new(5000.0, 1.0 + f64::EPSILON))), values()),
+            Feature::with_shape(5000, Some(high), values()),
+            Feature::new(5000, point(), vec![Value::Float(5000.0), Value::Text("a".into())]),
+            Feature::new(5000, point(), vec![Value::Int(5000), Value::Text("b".into())]),
+            Feature::new(5000, point(), vec![Value::Int(5000), Value::Null]),
+        ] {
+            assert_ne!(rows_hash(&made(Some((5000, other.clone())))).unwrap(), whole, "{other:?}");
+        }
+        let mut short = made(None).into_iter().collect::<Vec<_>>();
+        short.pop();
+        assert_ne!(rows_hash(&short.into()).unwrap(), whole);
+        assert!(rows_hash(&Features::default()).is_ok());
     }
 
     #[test]
