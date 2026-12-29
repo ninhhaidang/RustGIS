@@ -758,7 +758,7 @@ loss_codes! {
     ApproximatedZm => (
         "approximated.zm",
         Approximated,
-        "A Z (height) or M (measure) value was worked out between the values of the vertices beside it, not read from the data, or a new vertex was left without one where they have none.",
+        "A Z (height) or M (measure) value was worked out between the values of the vertices beside it, not read from the data, or a new vertex was left without one where they have none or it lies on no edge.",
         "Give the vertex its measured height or measure where it matters: a value worked out is the one a straight edge between its neighbours has there."
     ),
     ApproximatedCurve => (

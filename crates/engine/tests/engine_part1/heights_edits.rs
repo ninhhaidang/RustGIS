@@ -1,6 +1,6 @@
 //! Edits of features that have heights (Z) and measures (M) (#726): an edit of a feature's own
-//! vertices keeps each vertex's values with it, and one that gives it another shape drops them
-//! and says so. A feature in x and y alone is edited without a word about either.
+//! vertices, a cut or a reshape keeps each vertex's values with it, and one that gives it another
+//! shape drops them and says so. A feature in x and y alone is edited without a word about either.
 
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Shape, Value, Zm, ZmDrops, raster::Crs};
@@ -353,4 +353,84 @@ fn merged_and_exploded_points_keep_their_heights() {
     let (_, said) = run(&mut s, "edit.explode", json!({}));
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(all(&s), vec![(Some(vec![7.0]), Some(vec![1.0])), (Some(vec![8.0]), Some(vec![2.0])), (Some(vec![9.0]), Some(vec![3.0]))]);
+}
+
+/// Cut Polygon and Reshape leave the polygon's own vertices their heights and measures, and work out
+/// those where the line crosses an edge; the line's other vertices have none. Both are said once,
+/// and nothing for a polygon in x and y alone. The layer in longitude/latitude, in a geographic
+/// system edited through it, and in one edited in its own grid; Undo puts the values back.
+#[test]
+fn a_cut_or_reshaped_polygon_keeps_its_heights() {
+    let ring = [(10.0, 45.0), (10.02, 45.0), (10.02, 45.01), (10.0, 45.01), (10.0, 45.0)];
+    let polygon = || Geometry::Polygon(vec![vec![ring.iter().map(|(x, y)| Coord::new(*x, *y)).collect()]]);
+    let (heights, measures) = (vec![0.0, 10.0, 20.0, 30.0, 0.0], vec![1.0, 2.0, 3.0, 4.0, 1.0]);
+    // Checks that each vertex of a row has the height and measure of its place on the ring: along the
+    // south side, or back along the north one, and none off it. Returns how many have none.
+    let check = |s: &Session, row: usize| -> usize {
+        let ds = &s.map().layer_by_name("lines").unwrap().dataset;
+        let row = ds.features.row(row).unwrap();
+        let (own, zm) = (row.geometry().unwrap(), row.zm().unwrap());
+        let (mut i, mut none) = (0, 0);
+        ds.feature_to_lonlat(row.id(), &own).unwrap().for_each_coord(&mut |c: Coord| {
+            let (z, m) = (zm.z().unwrap()[i], zm.m().unwrap()[i]);
+            i += 1;
+            let (east, north) = ((c.x - 10.0) / 0.02, (c.y - 45.0) / 0.01);
+            let want = match north {
+                n if n.abs() < 0.01 => 10.0 * east,
+                n if (n - 1.0).abs() < 0.01 => 30.0 - 10.0 * east,
+                _ => {
+                    assert!(z.is_nan() && m.is_nan(), "{c:?}: {z}, {m}");
+                    none += 1;
+                    return;
+                }
+            };
+            assert!((z - want).abs() < 0.02 && (m - (1.0 + want / 10.0)).abs() < 0.02, "{c:?}: {z}, {m}, not {want}");
+        });
+        assert_eq!(i, zm.vertices());
+        none
+    };
+    let rows = |s: &Session| s.map().layer_by_name("lines").unwrap().dataset.features.len();
+    let across = json!({"type": "LineString", "coordinates": [[10.005, 44.9], [10.005, 45.005], [10.005, 45.1]]});
+    let bump = json!({"type": "LineString", "coordinates": [[10.005, 45.002], [10.005, 44.99], [10.015, 44.99], [10.015, 45.002]]});
+    for held in [None, Some(4258), Some(32632)] {
+        for tall in [true, false] {
+            let make = || {
+                let mut s = crate::common::new_session(rustgis_engine::Project::default());
+                let mut ds = Dataset::new("lines", GeometryType::Polygon, Vec::new());
+                ds.push(Some(polygon()), Vec::new());
+                if let Some(held) = held {
+                    ds.hold_in(Crs::from_epsg(held).unwrap()).unwrap();
+                }
+                if tall {
+                    let zm = Zm::new(Some(heights.clone()), Some(measures.clone())).unwrap();
+                    let shape = Shape::with_zm(ds.features.geometry(0).unwrap().into_owned(), zm).unwrap();
+                    ds.features.set_shape(0, Some(shape), &mut ZmDrops::default());
+                }
+                rustgis_engine::cmd::layer::add_dataset(&mut s, ds);
+                select(&mut s, &[0]);
+                s
+            };
+            for (cmd, line) in [("edit.cutPolygon", &across), ("edit.reshape", &bump)] {
+                let mut s = make();
+                let before = geometry(&s, 0);
+                let (_, said) = run(&mut s, cmd, json!({"line": line}));
+                if !tall {
+                    assert!(said.is_empty() && z(&s, 0).is_none(), "{cmd}, {held:?}: {said:?}");
+                    continue;
+                }
+                let codes: Vec<_> = said.iter().map(|(code, _)| *code).collect();
+                assert_eq!(codes, [Some(LossCode::ApproximatedZm); 2], "{cmd}, {held:?}: {said:?}");
+                assert!(said[0].1.contains("1 feature(s) got") && said[1].1.contains("1 feature(s) have new"), "{said:?}");
+                if cmd == "edit.reshape" {
+                    assert_eq!((rows(&s), check(&s, 0)), (1, 2), "{held:?}");
+                } else {
+                    assert_eq!((rows(&s), check(&s, 0), check(&s, 1)), (2, 1, 1), "{held:?}");
+                    assert_ne!(geometry(&s, 0), geometry(&s, 1), "{held:?}");
+                }
+                s.run("edit.undo", &serde_json::Value::Null).unwrap();
+                assert_eq!((z(&s, 0), m(&s, 0)), (Some(heights.clone()), Some(measures.clone())), "{cmd}, {held:?}: undone");
+                assert_eq!((rows(&s), geometry(&s, 0)), (1, before), "{cmd}, {held:?}: undone");
+            }
+        }
+    }
 }

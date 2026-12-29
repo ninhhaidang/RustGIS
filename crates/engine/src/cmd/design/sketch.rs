@@ -67,6 +67,7 @@ pub(super) fn cut_polygon(s: &mut Session, p: &Value) -> CmdResult {
 fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super::OwnGrid>, source: Option<&Value>) -> CmdResult {
     let l = s.map().layer(id).ok_or("no such layer")?;
     let mut cut_up = Vec::new();
+    let mut made = MadeHeights::default();
     let (mut missed, mut work, mut unplaced) = (0, 0, 0);
     // Only a cut in longitude/latitude converts the polygons.
     let to = if own.is_none() { Some(l.dataset.shown_conversion()?) } else { None };
@@ -76,14 +77,15 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
             // The plane is the layer's only while the cut is worked out.
             let cut = {
                 let _plane = rustgis_analysis::convert::install(rustgis_analysis::convert::run_plane_for(grid.crs));
-                l.dataset.features.geometry(r).map(|g| sketch_edit::cut_polygon(&g, line, &mut work)).transpose()?.flatten()
+                f.geometry().map(|g| sketch_edit::cut_polygon(&g, f.zm().as_deref(), line, &mut work)).transpose()?.flatten()
             };
             match cut {
-                Some(pieces) => {
-                    for g in &pieces {
-                        super::super::edit::validate(g)?;
+                Some(cut) => {
+                    for piece in &cut.pieces {
+                        super::super::edit::validate(piece.geometry())?;
                     }
-                    cut_up.push((r, f, pieces));
+                    made.count(cut.given, cut.merged);
+                    cut_up.push((r, f, cut.pieces));
                 }
                 None => missed += 1,
             }
@@ -101,12 +103,13 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
             },
             None => None,
         };
-        match lonlat.map(|g| sketch_edit::cut_polygon(&g, line, &mut work)).transpose()?.flatten() {
-            Some(pieces) => {
-                for g in &pieces {
-                    super::super::edit::validate(g)?;
+        match lonlat.map(|g| sketch_edit::cut_polygon(&g, f.zm().as_deref(), line, &mut work)).transpose()?.flatten() {
+            Some(cut) => {
+                for piece in &cut.pieces {
+                    super::super::edit::validate(piece.geometry())?;
                 }
-                cut_up.push((r, f, pieces));
+                made.count(cut.given, cut.merged);
+                cut_up.push((r, f, cut.pieces));
             }
             None => missed += 1,
         }
@@ -115,14 +118,22 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     // once for every piece.
     // Worked out in the layer's own coordinates, the pieces are written as they are.
     let mut cuts = Vec::new();
+    let mut drops = rustgis_data::ZmDrops::default();
     if own.is_some() {
         cuts = cut_up.into_iter().map(|(r, f, pieces)| (r, f.to_feature(), pieces)).collect();
     } else {
         let originals: Vec<std::borrow::Cow<'_, Geometry>> = cut_up.iter().filter_map(|(_, f, _)| f.geometry()).collect();
         let originals: Vec<&Geometry> = originals.iter().map(|g| &**g).collect();
-        let held = super::held_places(s, id, &originals, &cut_up.iter().flat_map(|(_, _, pieces)| pieces).collect::<Vec<_>>());
+        let held = super::held_places(
+            s,
+            id,
+            &originals,
+            &cut_up.iter().flat_map(|(_, _, pieces)| pieces).map(rustgis_data::Shape::geometry).collect::<Vec<_>>(),
+        );
         for (r, f, pieces) in cut_up {
-            let pieces = pieces.into_iter().map(|g| l.dataset.edit_from_lonlat(g, &held)).collect::<Result<Vec<_>, _>>()?;
+            // Converted vertex for vertex, so each keeps its height and measure.
+            let own = |piece: rustgis_data::Shape| piece.moved_by(|g| l.dataset.edit_from_lonlat(g, &held), &mut drops);
+            let pieces = pieces.into_iter().map(own).collect::<Result<Vec<_>, _>>()?;
             cuts.push((r, f.to_feature(), pieces));
         }
     }
@@ -135,16 +146,15 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let (mut changes, mut selection) = (Vec::new(), Vec::new());
-    let mut drops = rustgis_data::ZmDrops::default();
     for (r, before, pieces) in cuts {
         let mut pieces = pieces.into_iter();
         if let Some(first) = pieces.next() {
-            l.dataset.features.set_geometry(r, Some(first), &mut drops);
+            l.dataset.features.set_shape(r, Some(first), &mut drops);
         }
         changes.push(Change { before: Some(before.clone()), row: Some(r) });
         selection.push(r);
         for g in pieces {
-            l.dataset.push(Some(g), before.as_row().values().map(|v| v.to_value()).collect());
+            l.dataset.push_shape(Some(g), before.as_row().values().map(|v| v.to_value()).collect());
             let row = l.dataset.features.len() - 1;
             changes.push(Change { before: None, row: Some(row) });
             selection.push(row);
@@ -156,11 +166,12 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     // Each new piece is listed after the row it was cut from: put back in row order.
     l.normalize_selection();
     l.touch_geometry();
-    crate::cmd::edit::say_zm_drops(s, &drops, "Cut Polygon");
     // The pieces are the feature cut up, not new features: no creation defaults.
     let applied = apply_with(s, id, changes, false);
     // Said whatever `apply` answered (a non-atomic plugin step keeps the pieces when it refuses),
     // and after it, so notices from the layer's rules can't push it out of the list.
+    crate::cmd::edit::say_zm_drops(s, &drops, "Cut Polygon");
+    made.say(s, "Cut Polygon");
     crate::cmd::edit::say_dropped_heights(s, source);
     applied?;
     if missed > 0 {
@@ -172,6 +183,44 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     Ok(json!({"cut": cut, "pieces": pieces, "missed": missed}))
 }
 
+/// How many features got vertices whose heights or measures (#726) no source gave as they are.
+#[derive(Default)]
+struct MadeHeights {
+    interpolated: usize,
+    missing: usize,
+    merged: usize,
+}
+
+const EDGE_INTERPOLATED: &str =
+    "{what}: {n} feature(s) got Z or M values (heights or measures) interpolated along their edges, where the line crosses them";
+const LINE_MISSING: &str = "{what}: {n} feature(s) have new vertices with no Z or M value (height or measure), where the line drawn is off their edges or a vertex beside it has none";
+const PLACE_MERGED: &str =
+    "{what}: {n} feature(s) had vertices at one place with different Z or M values (heights or measures), and only one vertex's were kept";
+
+impl MadeHeights {
+    fn count(&mut self, given: rustgis_data::Inserted, merged: bool) {
+        self.interpolated += usize::from(given.interpolated);
+        self.missing += usize::from(given.missing);
+        self.merged += usize::from(merged);
+    }
+
+    /// Says each count there is, in notices the edit's rollback takes back with it.
+    fn say(&self, s: &mut Session, what: &'static str) {
+        use crate::notice_text::NoticeText;
+        use rustgis_data::loss::LossCode;
+        let counted = |text, n: usize| NoticeText::format(text, [("what", NoticeText::term(what)), ("n", n.to_string().into())]);
+        for (code, text, n) in [
+            (LossCode::ApproximatedZm, EDGE_INTERPOLATED, self.interpolated),
+            (LossCode::ApproximatedZm, LINE_MISSING, self.missing),
+            (LossCode::DroppedZm, PLACE_MERGED, self.merged),
+        ] {
+            if n > 0 {
+                s.notify_loss(code, counted(text, n));
+            }
+        }
+    }
+}
+
 /// Reshapes the one selected line or polygon with a line drawn across its boundary.
 pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
     let line = line(p)?;
@@ -181,34 +230,39 @@ pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
     let r = *r;
     let f = l.dataset.features.row(r).ok_or("no such row")?;
     let own = f.geometry().ok_or("the feature has no shape")?;
-    let (reshaped, holes_removed) = match super::OwnGrid::of(l) {
+    let zm = f.zm();
+    let mut drops = rustgis_data::ZmDrops::default();
+    let (reshaped, (holes_removed, given, merged)) = match super::OwnGrid::of(l) {
         // Held in a projected system: reshaped in its own plane, the line converted into it, and
         // written as it is (#2032 C2f-7).
         Some(grid) => {
             let line = super::line_in_own(s, id, &line)?;
             let _plane = rustgis_analysis::convert::install(rustgis_analysis::convert::run_plane_for(grid.crs));
-            let done = sketch_edit::reshape(&own, &line)?;
-            super::super::edit::validate(&done.geometry)?;
-            (done.geometry, done.holes_removed)
+            let done = sketch_edit::reshape(&own, zm.as_deref(), &line)?;
+            super::super::edit::validate(done.shape.geometry())?;
+            (done.shape, (done.holes_removed, done.given, done.merged))
         }
         // Reshaped in longitude/latitude, from the layer's own coordinates, and written back in
         // them, what the line left (or snapped to) as stored.
         None => {
             let lonlat = l.dataset.feature_to_lonlat(f.id(), &own)?;
-            let done = sketch_edit::reshape(&lonlat, &line)?;
-            super::super::edit::validate(&done.geometry)?;
-            let held = super::held_places(s, id, &[&own], &[&done.geometry]);
-            (l.dataset.edit_from_lonlat(done.geometry, &held)?, done.holes_removed)
+            let done = sketch_edit::reshape(&lonlat, zm.as_deref(), &line)?;
+            super::super::edit::validate(done.shape.geometry())?;
+            let held = super::held_places(s, id, &[&own], &[done.shape.geometry()]);
+            let shape = done.shape.moved_by(|g| l.dataset.edit_from_lonlat(g, &held), &mut drops)?;
+            (shape, (done.holes_removed, done.given, done.merged))
         }
     };
     let before = f.to_feature();
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-    let mut drops = rustgis_data::ZmDrops::default();
-    l.dataset.features.set_geometry(r, Some(reshaped), &mut drops);
+    l.dataset.features.set_shape(r, Some(reshaped), &mut drops);
     l.touch_geometry();
-    crate::cmd::edit::say_zm_drops(s, &drops, "Reshape");
     let applied = apply(s, id, vec![Change { before: Some(before), row: Some(r) }]);
     // As in Cut Polygon: whatever `apply` answered, and after it.
+    crate::cmd::edit::say_zm_drops(s, &drops, "Reshape");
+    let mut made = MadeHeights::default();
+    made.count(given, merged);
+    made.say(s, "Reshape");
     crate::cmd::edit::say_dropped_heights(s, p.get("line"));
     applied?;
     let n = holes_removed;

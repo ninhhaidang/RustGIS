@@ -129,6 +129,15 @@ impl Taken {
         Ok(())
     }
 
+    /// Takes none for a vertex that no source gives any.
+    pub(crate) fn take_none(&mut self, tool: &str) -> Result<(), String> {
+        for into in [&mut self.z, &mut self.m].into_iter().flatten() {
+            into.try_reserve(1).map_err(|e| format!("{tool}: not enough memory for heights and measures: {e}"))?;
+            into.push(f64::NAN);
+        }
+        Ok(())
+    }
+
     /// Those taken at the places `at` among them, in that order.
     pub(crate) fn picked(self, at: &[usize], tool: &str) -> Result<Zm, String> {
         picked(&self.zm(tool)?, at, tool)

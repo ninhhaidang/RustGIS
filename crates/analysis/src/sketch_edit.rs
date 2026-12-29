@@ -5,11 +5,14 @@
 //! geometry and the line are in that system's coordinates, and the work is in its own plane, in
 //! metres east and north of its grid: a cut or a reshape meets the layer's segments where they
 //! run straight, in the layer's own coordinates.
+//!
+//! A cut or a reshape keeps the heights and measures of the vertices it keeps, and works out those
+//! of its points on an edge along that edge; the drawn line's other vertices have none (#726).
 
 use std::collections::HashMap;
 
 use geo::Validation;
-use rustgis_data::Geometry;
+use rustgis_data::{Geometry, Inserted, Shape, Zm};
 use rustgis_geom::{Coord, lonlat_to_merc, merc_to_lonlat};
 
 /// Points closer than this (Web Mercator metres) are one point: a vertex snapped onto a boundary meets it.
@@ -56,22 +59,42 @@ fn from_m(m: Coord) -> Coord {
     Coord::new((e * yn - n * ye) / det, (xe * n - xn * e) / det)
 }
 
-/// A point in metres ([`to_m`]) and the coordinates it came from: longitude/latitude, or a
-/// projected system's own in its plane.
+/// Where a vertex of an edit's result has its height and measure from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Origin {
+    /// The feature's vertex of this number, in its order.
+    Vertex(usize),
+    /// Along the edge between two of its vertices, this far (0 to 1).
+    Edge([usize; 2], f64),
+    /// The drawn line, off the feature's edges: it has none.
+    Drawn,
+}
+
+/// Where a point `t` of the way from `a` to `b`, two vertices of one path, is from.
+fn along(a: Pt, b: Pt, t: f64) -> Origin {
+    match (a.from, b.from) {
+        (Origin::Vertex(a), Origin::Vertex(b)) => Origin::Edge([a, b], t),
+        _ => Origin::Drawn,
+    }
+}
+
+/// A point in metres ([`to_m`]), the coordinates it came from (longitude/latitude, or a
+/// projected system's own in its plane) and where its height is from.
 #[derive(Clone, Copy, Debug)]
 struct Pt {
     m: Coord,
     ll: Coord,
+    from: Origin,
 }
 
 impl Pt {
     /// An input vertex: its coordinates kept as given.
     fn of(ll: Coord) -> Pt {
-        Pt { m: to_m(ll), ll }
+        Pt { m: to_m(ll), ll, from: Origin::Drawn }
     }
     /// A new point worked out in metres.
     fn at(m: Coord) -> Pt {
-        Pt { m, ll: from_m(m) }
+        Pt { m, ll: from_m(m), from: Origin::Drawn }
     }
 }
 
@@ -103,6 +126,51 @@ fn project_ring(ring: &[Coord]) -> Result<Vec<Pt>, String> {
         r.push(first);
     }
     Ok(r)
+}
+
+/// Numbers `path`, the feature's vertices from its `first`, `stored` of them: a closing point
+/// [`project_ring`] added is the ring's first vertex again.
+fn number(path: &mut [Pt], first: usize, stored: usize) {
+    for (i, p) in path.iter_mut().enumerate() {
+        p.from = Origin::Vertex(first + if i < stored { i } else { 0 });
+    }
+}
+
+/// The coordinates of a path.
+fn coords(path: &[Pt]) -> Vec<Coord> {
+    path.iter().map(|p| p.ll).collect()
+}
+
+/// `geometry` with the heights and measures its vertices have `from` those of the feature, `zm`,
+/// adding to `given` what the edit's own vertices got. `what` names the edit in an error.
+fn with_heights(geometry: Geometry, zm: Option<&Zm>, from: &[Origin], given: &mut Inserted, what: &str) -> Result<Shape, String> {
+    use crate::heights::{Between, Taken, between, misplaced};
+    let Some(zm) = zm else { return Ok(Shape::flat(geometry)) };
+    let mut taken = Taken::like(zm);
+    let mut said = Between::default();
+    for from in from {
+        match *from {
+            Origin::Vertex(i) => taken.take(Some(zm), i..i.saturating_add(1), false, what)?,
+            Origin::Edge(ends, t) => {
+                let one = between(zm, ends, t, &mut said).ok_or_else(|| misplaced(what))?;
+                taken.take(Some(&one), 0..1, false, what)?;
+            }
+            Origin::Drawn => {
+                taken.take_none(what)?;
+                given.missing = true;
+            }
+        }
+    }
+    given.interpolated |= said.interpolated > 0;
+    given.missing |= said.missing > 0;
+    taken.shape(geometry, what)
+}
+
+/// Whether one of the pairs of the feature's vertices `merged` into one had different heights or
+/// measures, of which the result has only one's.
+fn differ(zm: Option<&Zm>, merged: &[(usize, usize)]) -> bool {
+    let lists = [zm.and_then(Zm::z), zm.and_then(Zm::m)];
+    merged.iter().any(|&(a, b)| lists.iter().flatten().any(|v| !crate::heights::same(v.get(a).copied(), v.get(b).copied())))
 }
 
 /// Twice the signed area of a ring in metres (positive anticlockwise).
@@ -169,6 +237,8 @@ fn meet(a: (Coord, Coord), b: (Coord, Coord)) -> Vec<(f64, f64, Coord)> {
 struct Nodes {
     pts: Vec<Pt>,
     grid: HashMap<(i64, i64), Vec<usize>>,
+    /// The feature's vertices left out for another of its own at their place, with that one.
+    merged: Vec<(usize, usize)>,
 }
 
 impl Nodes {
@@ -176,22 +246,37 @@ impl Nodes {
     fn cell(m: Coord) -> (i64, i64) {
         ((m.x / EPS).floor() as i64, (m.y / EPS).floor() as i64)
     }
-    /// The node at `p`: an earlier one within [`EPS`] (keeping its exact coordinates), or a new one.
-    fn add(&mut self, p: Pt) -> usize {
-        let (cx, cy) = Nodes::cell(p.m);
+    /// The first node found within [`EPS`] of `m`.
+    fn find(&self, m: Coord) -> Option<usize> {
+        let (cx, cy) = Nodes::cell(m);
         for dx in -1..=1 {
             for dy in -1..=1 {
                 // Saturating: an absurd coordinate's cell sits at the edge of the grid.
                 for &i in self.grid.get(&(cx.saturating_add(dx), cy.saturating_add(dy))).into_iter().flatten() {
-                    if self.pts.get(i).is_some_and(|q| dist(q.m, p.m) <= EPS) {
-                        return i;
+                    if self.pts.get(i).is_some_and(|q| dist(q.m, m) <= EPS) {
+                        return Some(i);
                     }
                 }
             }
         }
+        None
+    }
+    /// The node at `p`: an earlier one within [`EPS`] (keeping its exact coordinates), or a new one.
+    fn add(&mut self, p: Pt) -> usize {
+        if let Some(i) = self.find(p.m) {
+            if let Some(q) = self.pts.get_mut(i) {
+                match (q.from, p.from) {
+                    // The drawn line's point on one of the feature's edges.
+                    (Origin::Drawn, from) => q.from = from,
+                    (Origin::Vertex(kept), Origin::Vertex(left)) if kept != left => self.merged.push((left, kept)),
+                    _ => {}
+                }
+            }
+            return i;
+        }
         self.pts.push(p);
         let i = self.pts.len() - 1;
-        self.grid.entry((cx, cy)).or_default().push(i);
+        self.grid.entry(Nodes::cell(p.m)).or_default().push(i);
         i
     }
     /// Node `i` in metres (the origin for an index that isn't one, which the graph never asks).
@@ -287,13 +372,24 @@ fn faces(nodes: &Nodes, edges: &[Edge]) -> (Vec<usize>, Vec<Vec<usize>>) {
     (face, cycles)
 }
 
-/// One polygon (outer ring, then holes) cut by a line: its pieces, or `None` when the line
-/// doesn't divide it.
-fn cut_part(rings: &[Vec<Coord>], line: &[Pt], work: &mut usize) -> Result<Option<Vec<Vec<Vec<Coord>>>>, String> {
+/// A piece of a cut polygon: its rings, and where each vertex's height is from.
+struct Piece {
+    rings: Vec<Vec<Coord>>,
+    from: Vec<Origin>,
+}
+
+/// The pieces of a cut polygon, and [`Nodes::merged`].
+type Pieces = (Vec<Piece>, Vec<(usize, usize)>);
+
+/// One polygon (outer ring, then holes) of a feature, its vertices numbered from `first`, cut by a
+/// line: its pieces, or `None` when the line doesn't divide it.
+fn cut_part(rings: &[Vec<Coord>], mut first: usize, line: &[Pt], work: &mut usize) -> Result<Option<Pieces>, String> {
     // Rings as metres, the outer one anticlockwise and holes clockwise: the inside on the left.
     let mut rs: Vec<Vec<Pt>> = Vec::new();
-    for (i, r) in rings.iter().enumerate() {
-        let mut r = project_ring(r)?;
+    for (i, stored) in rings.iter().enumerate() {
+        let mut r = project_ring(stored)?;
+        number(&mut r, first, stored.len());
+        first += stored.len();
         let a = area2(&r);
         if (i == 0) != (a > 0.0) {
             r.reverse();
@@ -371,7 +467,8 @@ fn cut_part(rings: &[Vec<Coord>], line: &[Pt], work: &mut usize) -> Result<Optio
         let mut ids = vec![nodes.add(s.a)];
         for (t, c) in &s.at {
             if *t > 0.0 && *t < 1.0 {
-                ids.push(nodes.add(Pt::at(*c)));
+                let from = if s.ring { along(s.a, s.b, *t) } else { Origin::Drawn };
+                ids.push(nodes.add(Pt { from, ..Pt::at(*c) }));
             }
         }
         ids.push(nodes.add(s.b));
@@ -469,7 +566,10 @@ fn cut_part(rings: &[Vec<Coord>], line: &[Pt], work: &mut usize) -> Result<Optio
             None => return Err("the cut couldn't be worked out for this polygon".into()),
         }
     }
-    Ok(Some(out.into_iter().map(|rings| rings.into_iter().map(|r| r.into_iter().map(|p| p.ll).collect()).collect()).collect()))
+    let pieces = out
+        .into_iter()
+        .map(|rings| Piece { from: rings.iter().flatten().map(|p| p.from).collect(), rings: rings.iter().map(|r| coords(r)).collect() });
+    Ok(Some((pieces.collect(), nodes.merged)))
 }
 
 /// Whether a polygon is valid (simple rings, holes inside, no overlaps), in metres.
@@ -559,20 +659,35 @@ fn sketch(line: &[Coord]) -> Result<Vec<Pt>, String> {
     Ok(pts)
 }
 
-/// Cuts a polygon feature along a line drawn across it. Returns `None` when the line divides no
-/// part of it; otherwise its new shapes, the largest piece first with the parts the line didn't
-/// cross, then each other piece on its own. `work` counts the segment pairs compared so far in
+/// A polygon feature cut up ([`cut_polygon`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cut {
+    /// The largest piece with the parts the line didn't cross, then each other piece on its own.
+    pub pieces: Vec<Shape>,
+    /// What the vertices the cut made got for a height or measure.
+    pub given: Inserted,
+    /// Vertices at one place had different heights or measures, and the pieces have one's.
+    pub merged: bool,
+}
+
+/// Cuts a polygon feature, its heights and measures `zm`, along a line drawn across it. Returns
+/// `None` when the line divides no part of it. `work` counts the segment pairs compared so far in
 /// this edit, across every feature it cuts; past 50 million the edit is refused.
-pub fn cut_polygon(g: &Geometry, line: &[Coord], work: &mut usize) -> Result<Option<Vec<Geometry>>, String> {
+pub fn cut_polygon(g: &Geometry, zm: Option<&Zm>, line: &[Coord], work: &mut usize) -> Result<Option<Cut>, String> {
     let Geometry::Polygon(parts) = g else { return Ok(None) };
     let mut line = sketch(line)?;
     settle_ends(&mut line, &paths_of(g)?);
-    let mut pieces: Vec<Vec<Vec<Coord>>> = Vec::new();
-    let mut kept: Vec<Vec<Vec<Coord>>> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut kept: Vec<Piece> = Vec::new();
+    let mut merged = false;
+    let mut next = 0;
     for part in parts {
-        match cut_part(part, &line, work)? {
-            Some(p) => {
-                if valid(part) && !p.iter().all(|q| valid(q)) {
+        let first = next;
+        next += part.iter().map(Vec::len).sum::<usize>();
+        match cut_part(part, first, &line, work)? {
+            Some((p, left_out)) => {
+                merged |= differ(zm, &left_out);
+                if valid(part) && !p.iter().all(|q| valid(&q.rings)) {
                     return Err(
                         "cutting there would leave an invalid shape (the line may touch a hole or a corner without crossing it): draw it again"
                             .into(),
@@ -580,17 +695,26 @@ pub fn cut_polygon(g: &Geometry, line: &[Coord], work: &mut usize) -> Result<Opt
                 }
                 pieces.extend(p);
             }
-            None => kept.push(part.clone()),
+            None => kept.push(Piece { rings: part.clone(), from: (first..next).map(Origin::Vertex).collect() }),
         }
     }
     if pieces.is_empty() {
         return Ok(None);
     }
-    let largest = pieces.iter().enumerate().max_by(|a, b| polygon_area(a.1).total_cmp(&polygon_area(b.1))).map_or(0, |(i, _)| i);
-    let first = pieces.remove(largest);
-    let mut out = vec![Geometry::Polygon(std::iter::once(first).chain(kept).collect())];
-    out.extend(pieces.into_iter().map(|p| Geometry::Polygon(vec![p])));
-    Ok(Some(out))
+    let largest =
+        pieces.iter().enumerate().max_by(|a, b| polygon_area(&a.1.rings).total_cmp(&polygon_area(&b.1.rings))).map_or(0, |(i, _)| i);
+    let mut first = vec![pieces.remove(largest)];
+    first.extend(kept);
+    let mut given = Inserted { interpolated: false, missing: false };
+    let mut shape = |parts: Vec<Piece>| {
+        let from: Vec<Origin> = parts.iter().flat_map(|p| p.from.iter().copied()).collect();
+        with_heights(Geometry::Polygon(parts.into_iter().map(|p| p.rings).collect()), zm, &from, &mut given, "Cut Polygon")
+    };
+    let mut out = vec![shape(first)?];
+    for p in pieces {
+        out.push(shape(vec![p])?);
+    }
+    Ok(Some(Cut { pieces: out, given, merged }))
 }
 
 /// Where a drawn line meets a path: (position along the line, position along the path, point),
@@ -623,9 +747,36 @@ fn vertex_at(path: &[Pt], r: f64, m: Coord) -> Option<Pt> {
 }
 
 /// Where a drawn line meets a path, `(position on line, position on path, point)`: the path's
-/// vertex there, else the line's (a snapped point), else a new point.
+/// vertex there, else the line's (a snapped point), else a new point; the last two with their
+/// height from the path's edge.
 fn meeting(path: &[Pt], line: &[Pt], hit: &(f64, f64, Coord)) -> Pt {
-    vertex_at(path, hit.1, hit.2).or_else(|| vertex_at(line, hit.0, hit.2)).unwrap_or_else(|| Pt::at(hit.2))
+    vertex_at(path, hit.1, hit.2).unwrap_or_else(|| {
+        let edge = hit.1.floor() as usize;
+        let from = match (path.get(edge), path.get(edge.saturating_add(1))) {
+            (Some(a), Some(b)) => along(*a, *b, hit.1.fract()),
+            (Some(a), None) => a.from,
+            _ => Origin::Drawn,
+        };
+        Pt { from, ..vertex_at(line, hit.0, hit.2).unwrap_or_else(|| Pt::at(hit.2)) }
+    })
+}
+
+/// The drawn line from where it first meets a path to where it last does, `ends`, with both: a
+/// vertex of it that lies on the path has its height from there too.
+fn drawn(path: &[Pt], line: &[Pt], hits: &[(f64, f64, Coord)], ends: [&(f64, f64, Coord); 2]) -> Vec<Pt> {
+    let mut out = vec![meeting(path, line, ends[0])];
+    // The meetings by place, so a long line isn't compared with each of them.
+    let mut met = Nodes::default();
+    for h in hits {
+        met.add(Pt { m: h.2, ..meeting(path, line, h) });
+    }
+    out.extend(between(line, ends[0].0, ends[1].0).into_iter().map(|p| {
+        // Looked up, not added: a vertex off the path isn't a meeting for the next one.
+        let on = met.find(p.m).and_then(|i| met.pts.get(i));
+        Pt { from: on.map_or(p.from, |on| on.from), ..p }
+    }));
+    out.push(meeting(path, line, ends[1]));
+    out
 }
 
 /// A path's vertices strictly between positions `from` and `to`, in that direction.
@@ -674,49 +825,67 @@ fn round_ring(ring: &[Pt], from: f64, to: f64, forward: bool) -> Vec<Pt> {
     out
 }
 
-/// Reshapes one feature with a line drawn across its boundary. A polygon's boundary between the
+/// Reshapes one feature, its heights and measures `zm`, with a line drawn across its boundary. A polygon's boundary between the
 /// line's first and last crossings of one ring is replaced by the line, keeping the larger of
 /// the two shapes this could make; a line's stretch between two crossings is replaced, or with
 /// one crossing, its shorter end. Holes left wholly outside a reshaped outer ring were in the
 /// part reshaped away: they are removed, and counted.
-pub fn reshape(g: &Geometry, line: &[Coord]) -> Result<Reshaped, String> {
+pub fn reshape(g: &Geometry, zm: Option<&Zm>, line: &[Coord]) -> Result<Reshaped, String> {
     let mut line = sketch(line)?;
     settle_ends(&mut line, &paths_of(g)?);
     match g {
         Geometry::Polygon(parts) => {
             // The whole shape against the line, before any ring is compared.
             within_work(parts.iter().flatten().map(Vec::len).sum(), line.len())?;
+            let mut next = 0;
             for (pi, part) in parts.iter().enumerate() {
+                let first_of_part = next;
                 for (ri, ring) in part.iter().enumerate() {
-                    let r = project_ring(ring)?;
+                    let first = next;
+                    next += ring.len();
+                    let mut r = project_ring(ring)?;
+                    number(&mut r, first, ring.len());
                     let hits = crossings(&line, &r);
                     let (Some(p), Some(q)) = (hits.first(), hits.last()) else { continue };
                     if hits.len() < 2 {
                         continue;
                     }
-                    let (pp, qp) = (meeting(&r, &line, p), meeting(&r, &line, q));
                     // The drawn stretch, starting and ending on the ring (on its own vertices
                     // where the line meets one).
-                    let mut drawn = vec![pp];
-                    drawn.extend(between(&line, p.0, q.0));
-                    drawn.push(qp);
-                    let make = |forward: bool| -> Vec<Coord> {
-                        let mut c: Vec<Coord> = drawn.iter().map(|p| p.ll).collect();
-                        c.extend(round_ring(&r, q.1, p.1, forward).into_iter().map(|p| p.ll));
-                        c.push(pp.ll);
+                    let drawn = drawn(&r, &line, &hits, [p, q]);
+                    let make = |forward: bool| -> Vec<Pt> {
+                        let mut c = drawn.clone();
+                        c.extend(round_ring(&r, q.1, p.1, forward));
+                        c.extend(drawn.first());
                         c
                     };
                     let (a, b) = (make(true), make(false));
-                    let size = |c: &[Coord]| area2_ll(c).abs();
+                    let size = |c: &[Pt]| area2_ll(&coords(c)).abs();
                     // The larger shape: a bigger outer ring, or a smaller hole.
                     let mut new = if (size(&a) >= size(&b)) == (ri == 0) { a } else { b };
-                    if (area2_ll(&new) > 0.0) != (area2(&r) > 0.0) {
+                    if (area2_ll(&coords(&new)) > 0.0) != (area2(&r) > 0.0) {
                         new.reverse();
                     }
+                    // Where each ring's heights are from, in step with the rings.
+                    let mut at = first_of_part;
+                    let mut from: Vec<Vec<Origin>> = part
+                        .iter()
+                        .map(|r| {
+                            at += r.len();
+                            (at - r.len()..at).map(Origin::Vertex).collect()
+                        })
+                        .collect();
+                    // A ring stored closed has its first vertex twice, and one of them is kept if its
+                    // place is.
+                    let ends = (first + ring.len().saturating_sub(1), first);
+                    let closed = ring.len() == r.len() && ring.len() > 1;
+                    let kept = new.iter().any(|p| p.from == Origin::Vertex(ends.0) || p.from == Origin::Vertex(ends.1));
+                    let merged = closed && kept && differ(zm, &[ends]);
                     let mut part = part.clone();
                     let part_len = part.len();
-                    if let Some(slot) = part.get_mut(ri) {
-                        *slot = new;
+                    if let (Some(slot), Some(slot_from)) = (part.get_mut(ri), from.get_mut(ri)) {
+                        *slot = coords(&new);
+                        *slot_from = new.iter().map(|p| p.from).collect();
                     }
                     // A hole the new outer ring leaves wholly outside was in the area cut away.
                     if ri == 0
@@ -725,11 +894,16 @@ pub fn reshape(g: &Geometry, line: &[Coord]) -> Result<Reshaped, String> {
                         // Every hole vertex against the new outer ring, within the budget.
                         within_work(part.iter().skip(1).map(Vec::len).sum(), part.first().map_or(0, Vec::len))?;
                         let mut k = 0;
+                        let mut keep = Vec::with_capacity(part.len());
                         part.retain(|r| {
                             k += 1;
                             let hole: Vec<Pt> = r.iter().map(|c| Pt::of(*c)).collect();
-                            k == 1 || hole.iter().any(|p| inside(p.m, &outer)) || outer.iter().any(|o| touches(&hole, o))
+                            let kept = k == 1 || hole.iter().any(|p| inside(p.m, &outer)) || outer.iter().any(|o| touches(&hole, o));
+                            keep.push(kept);
+                            kept
                         });
+                        let mut keep = keep.into_iter();
+                        from.retain(|_| keep.next().unwrap_or(true));
                     }
                     let holes_removed = part_len - part.len();
                     if part.first().is_some_and(|o| o.len() < 4) || !valid(&part) {
@@ -757,20 +931,32 @@ pub fn reshape(g: &Geometry, line: &[Coord]) -> Result<Reshaped, String> {
                         }
                     }
                     let mut parts = parts.clone();
+                    let after: usize = parts.iter().skip(pi + 1).flatten().map(Vec::len).sum();
+                    let all: usize = parts.iter().flatten().map(Vec::len).sum();
                     if let Some(slot) = parts.get_mut(pi) {
                         *slot = part;
                     }
-                    return Ok(Reshaped { geometry: Geometry::Polygon(parts), holes_removed });
+                    let from = (0..first_of_part).map(Origin::Vertex).chain(from.into_iter().flatten());
+                    let from: Vec<Origin> = from.chain((all - after..all).map(Origin::Vertex)).collect();
+                    return reshaped(Geometry::Polygon(parts), zm, &from, holes_removed, merged);
                 }
             }
             Err("draw the line across the polygon's boundary, leaving and coming back".into())
         }
         Geometry::Line(parts) => {
             within_work(parts.iter().map(Vec::len).sum(), line.len())?;
+            let mut next = 0;
             let found: Vec<(usize, Vec<Pt>, Vec<(f64, f64, Coord)>)> = parts
                 .iter()
                 .enumerate()
-                .map(|(i, p)| project(p).map(|r| (i, r.clone(), crossings(&line, &r))))
+                .map(|(i, p)| {
+                    let first = next;
+                    next += p.len();
+                    let mut r = project(p)?;
+                    number(&mut r, first, p.len());
+                    let hits = crossings(&line, &r);
+                    Ok((i, r, hits))
+                })
                 .collect::<Result<Vec<_>, String>>()?
                 .into_iter()
                 .filter(|(_, _, h)| !h.is_empty())
@@ -779,10 +965,7 @@ pub fn reshape(g: &Geometry, line: &[Coord]) -> Result<Reshaped, String> {
             let Some((pi, r, hits)) = pick else { return Err("draw the line from a point on the line".into()) };
             let new: Vec<Pt> = match (hits.first(), hits.last()) {
                 (Some(p), Some(q)) if hits.len() >= 2 => {
-                    let (pp, qp) = (meeting(r, &line, p), meeting(r, &line, q));
-                    let mut drawn = vec![pp];
-                    drawn.extend(between(&line, p.0, q.0));
-                    drawn.push(qp);
+                    let drawn = drawn(r, &line, hits, [p, q]);
                     let (start, end, drawn) = if p.1 <= q.1 { (p.1, q.1, drawn) } else { (q.1, p.1, drawn.into_iter().rev().collect()) };
                     let mut c: Vec<Pt> = r.iter().enumerate().filter(|(k, _)| (*k as f64) < start - 1e-9).map(|(_, p)| *p).collect();
                     c.extend(drawn);
@@ -817,20 +1000,35 @@ pub fn reshape(g: &Geometry, line: &[Coord]) -> Result<Reshaped, String> {
                 return Err("reshaping there would leave no line".into());
             }
             let mut parts = parts.clone();
+            let before: usize = parts.iter().take(*pi).map(Vec::len).sum();
+            let all: usize = parts.iter().map(Vec::len).sum();
+            let from = (0..before).map(Origin::Vertex).chain(new.iter().map(|p| p.from));
+            let from: Vec<Origin> = from.chain((before + r.len()..all).map(Origin::Vertex)).collect();
             if let Some(slot) = parts.get_mut(*pi) {
-                *slot = new.into_iter().map(|p| p.ll).collect();
+                *slot = coords(&new);
             }
-            Ok(Reshaped { geometry: Geometry::Line(parts), holes_removed: 0 })
+            reshaped(Geometry::Line(parts), zm, &from, 0, false)
         }
         _ => Err("only lines and polygons can be reshaped".into()),
     }
 }
 
+/// `geometry` with its vertices' heights and measures ([`with_heights`]), as [`reshape`] gives it.
+fn reshaped(geometry: Geometry, zm: Option<&Zm>, from: &[Origin], holes_removed: usize, merged: bool) -> Result<Reshaped, String> {
+    let mut given = Inserted { interpolated: false, missing: false };
+    let shape = with_heights(geometry, zm, from, &mut given, "Reshape")?;
+    Ok(Reshaped { shape, holes_removed, given, merged })
+}
+
 /// A reshaped feature's new shape, and how many holes it lost (left outside its new outer ring).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reshaped {
-    pub geometry: Geometry,
+    pub shape: Shape,
     pub holes_removed: usize,
+    /// What the vertices the reshape made got for a height or measure.
+    pub given: Inserted,
+    /// A ring's first and closing point had different heights or measures, and it has one's.
+    pub merged: bool,
 }
 
 /// A path traced along a feature's edge, and how far (Web Mercator metres, which exceed ground
@@ -897,6 +1095,23 @@ pub fn trace(g: &Geometry, from: Coord, to: Coord, part: Option<usize>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::cut_polygon`] in x and y alone.
+    fn cut_polygon(g: &Geometry, line: &[Coord], work: &mut usize) -> Result<Option<Vec<Geometry>>, String> {
+        let cut = super::cut_polygon(g, None, line, work)?;
+        Ok(cut.map(|c| c.pieces.into_iter().map(|s| s.into_parts().0).collect()))
+    }
+
+    /// A reshape in x and y alone.
+    #[derive(Debug)]
+    struct Flat {
+        geometry: Geometry,
+        holes_removed: usize,
+    }
+
+    fn reshape(g: &Geometry, line: &[Coord]) -> Result<Flat, String> {
+        super::reshape(g, None, line).map(|r| Flat { geometry: r.shape.into_parts().0, holes_removed: r.holes_removed })
+    }
 
     /// A longitude/latitude.
     fn c(x: f64, y: f64) -> Coord {
@@ -1092,5 +1307,133 @@ mod tests {
         assert_eq!(t.path.len(), 2, "the short way along ring 1: {:?}", t.path);
         assert_eq!(t.path[0], c(5.0, 0.0));
         assert!((t.path[1].x - 5.0).abs() < 1e-9 && (t.path[1].y - 0.5).abs() < 1e-9, "{:?}", t.path);
+    }
+
+    /// The height every vertex of the features below has, by its place.
+    fn slope(c: Coord) -> f64 {
+        1.0 + 3.0 * c.x + 50.0 * c.y
+    }
+
+    /// `g`'s vertices with the height [`slope`] gives, and their measures the same less 7.
+    fn sloped(g: &Geometry) -> Zm {
+        let mut z = Vec::new();
+        g.for_each_coord(&mut |c| z.push(slope(c)));
+        let m = z.iter().map(|z| z - 7.0).collect();
+        Zm::new(Some(z), Some(m)).unwrap()
+    }
+
+    /// Checks that every vertex of `shape` has its place's height and measure, but for those at
+    /// `without`, which have none; returns how many have none.
+    fn check(shape: &Shape, without: &[Coord]) -> usize {
+        let zm = shape.zm().expect("it keeps its heights");
+        let (mut i, mut none) = (0, 0);
+        shape.geometry().for_each_coord(&mut |c| {
+            let (z, m) = (zm.z().unwrap()[i], zm.m().unwrap()[i]);
+            i += 1;
+            if without.iter().any(|w| dist(*w, c) < 1e-9) {
+                assert!(z.is_nan() && m.is_nan(), "{c:?}: {z}, {m}");
+                none += 1;
+            } else {
+                // Edges are straight in Web Mercator, so a place along one is a hair off in latitude.
+                assert!((z - slope(c)).abs() < 0.01 && (m - (slope(c) - 7.0)).abs() < 0.01, "{c:?}: {z}, {m}");
+            }
+        });
+        none
+    }
+
+    #[test]
+    fn a_cut_keeps_heights_and_works_out_those_on_the_edges() {
+        // A second part clear of the line, one with a hole across it (its rings turning either
+        // way, one of them stored open), and a third clear of it.
+        let mut hole = square(0.4, 0.4, 0.6, 0.6);
+        hole.pop();
+        let mut outer = square(0.0, 0.0, 1.0, 1.0);
+        outer.reverse();
+        let g = Geometry::Polygon(vec![vec![square(3.0, 0.0, 4.0, 1.0)], vec![outer, hole], vec![square(5.0, 0.0, 6.0, 1.0)]]);
+        let bend = c(0.5, 0.2);
+        let line = [c(0.45, -1.0), bend, c(0.5, 2.0)];
+        let cut = super::cut_polygon(&g, Some(&sloped(&g)), &line, &mut 0).unwrap().unwrap();
+        assert_eq!(cut.pieces.len(), 2);
+        assert!(cut.pieces.iter().all(|p| check(p, &[bend]) == 1));
+        assert_eq!((cut.given, cut.merged), (Inserted { interpolated: true, missing: true }, false));
+        // The same shapes as without heights.
+        let flat = cut_polygon(&g, &line, &mut 0).unwrap().unwrap();
+        assert!(cut.pieces.iter().map(Shape::geometry).eq(&flat));
+
+        // Cut from corner to corner, no vertex is new.
+        let g = Geometry::Polygon(vec![vec![square(0.0, 0.0, 1.0, 1.0)]]);
+        let cut = super::cut_polygon(&g, Some(&sloped(&g)), &[c(0.0, 0.0), c(1.0, 1.0)], &mut 0).unwrap().unwrap();
+        assert!(cut.pieces.iter().all(|p| check(p, &[]) == 0));
+        assert_eq!((cut.given, cut.merged), (Inserted { interpolated: false, missing: false }, false));
+    }
+
+    #[test]
+    fn a_cut_says_when_one_of_two_heights_at_a_place_is_left_out() {
+        // A step: two vertices at (1, 1), one above the other.
+        let g = Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(1.0, 1.0), c(0.0, 1.0), c(0.0, 0.0)]]]);
+        let line = [c(0.3, -1.0), c(0.3, 2.0)];
+        for (top, merged) in [(9.0, true), (2.0, false)] {
+            let zm = Zm::new(Some(vec![0.0, 1.0, 2.0, top, 4.0, 0.0]), None).unwrap();
+            assert_eq!(super::cut_polygon(&g, Some(&zm), &line, &mut 0).unwrap().unwrap().merged, merged, "{top}");
+        }
+    }
+
+    #[test]
+    fn a_reshape_says_when_one_of_a_rings_two_end_heights_is_left_out() {
+        let g = Geometry::Polygon(vec![vec![square(0.0, 0.0, 10.0, 10.0)]]);
+        let ends = |last: f64| Zm::new(Some(vec![1.0, 2.0, 3.0, 4.0, last]), None).unwrap();
+        // One leaves the corner the ring starts and ends at, the other cuts it off.
+        let (keeps, cuts_off) = ([c(4.0, -1.0), c(4.0, 2.0), c(6.0, 2.0), c(6.0, -1.0)], [c(2.0, -1.0), c(2.0, 2.0), c(-1.0, 2.0)]);
+        for (line, last, merged) in [(&keeps[..], 9.0, true), (&keeps[..], 1.0, false), (&cuts_off[..], 9.0, false)] {
+            assert_eq!(super::reshape(&g, Some(&ends(last)), line).unwrap().merged, merged, "{line:?}, {last}");
+        }
+    }
+
+    #[test]
+    fn a_drawn_vertex_beside_another_still_has_the_height_of_its_place() {
+        // Metres along the equator. The third vertex is off the line, the fourth on it by less than
+        // the tolerance, and they are within it of each other.
+        let m = |x: f64, y: f64| from_m(Coord::new(x, y));
+        let g = Geometry::Line(vec![vec![m(0.0, 0.0), m(10.0, 0.0)]]);
+        let line = [m(1.0, 0.0), m(5.0, 0.0), m(4.9993, 0.0011), m(4.9997, 0.0007), m(9.0, 0.0)];
+        let zm = Zm::new(Some(vec![0.0, 10.0]), None).unwrap();
+        let done = super::reshape(&g, Some(&zm), &line).unwrap();
+        let z = done.shape.zm().unwrap().z().unwrap();
+        assert!(z.len() == 7 && z[3].is_nan() && (z[4] - 5.0).abs() < 0.01, "{z:?}");
+    }
+
+    #[test]
+    fn a_reshape_keeps_heights_and_works_out_those_on_the_edges() {
+        let given = Inserted { interpolated: true, missing: true };
+        let parts = vec![vec![square(3.0, 0.0, 4.0, 1.0)], vec![square(0.0, 0.0, 1.0, 1.0), square(0.4, 0.4, 0.6, 0.6)]];
+        let g = Geometry::Polygon(parts.into_iter().chain([vec![square(5.0, 0.0, 6.0, 1.0)]]).collect());
+        // The outer ring, moved out, and the hole, made larger.
+        for (line, holes) in
+            [([c(0.2, 0.1), c(0.2, -1.0), c(0.8, -1.0), c(0.8, 0.1)], 1), ([c(0.45, 0.45), c(0.45, 0.3), c(0.55, 0.3), c(0.55, 0.45)], 1)]
+        {
+            let done = super::reshape(&g, Some(&sloped(&g)), &line).unwrap();
+            assert_eq!(check(&done.shape, &line), 2, "{line:?}");
+            assert_eq!((done.given, done.merged, done.holes_removed), (given, false, 0));
+            let Geometry::Polygon(parts) = done.shape.geometry() else { panic!("a polygon") };
+            assert_eq!(parts[1].len(), 1 + holes);
+        }
+        // Reshaped away, a hole takes its heights with it.
+        let holed = Geometry::Polygon(vec![vec![square(0.0, 0.0, 1.0, 1.0), square(0.7, 0.4, 0.8, 0.6)], vec![square(3.0, 0.0, 4.0, 1.0)]]);
+        let line = [c(0.6, -1.0), c(0.6, 2.0)];
+        let done = super::reshape(&holed, Some(&sloped(&holed)), &line).unwrap();
+        assert_eq!((done.holes_removed, check(&done.shape, &[])), (1, 0));
+        assert_eq!(done.given, Inserted { interpolated: true, missing: false });
+
+        // Lines: a stretch, touching the line again on the way, then an end, of the second part.
+        let flat = |y: f64, x: &[f64]| x.iter().map(|x| c(*x, y)).collect::<Vec<_>>();
+        let g = Geometry::Line(vec![flat(5.0, &[0.0, 1.0]), flat(0.0, &[0.0, 1.0, 2.0, 3.0]), flat(7.0, &[0.0, 1.0])]);
+        let (up, down) = (c(0.7, 0.3), c(1.8, 0.3));
+        for (line, without) in
+            [(vec![c(0.5, 0.0), up, c(1.0, 0.0), down, c(2.5, 0.0)], vec![up, down]), (vec![c(2.5, 0.0), c(2.5, 1.0)], vec![c(2.5, 1.0)])]
+        {
+            let done = super::reshape(&g, Some(&sloped(&g)), &line).unwrap();
+            assert_eq!(check(&done.shape, &without), without.len(), "{line:?}");
+            assert_eq!((done.given, done.merged), (given, false));
+        }
     }
 }

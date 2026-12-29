@@ -181,7 +181,9 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   pieces; a zigzag line can make several. The pieces keep the original's attributes. The
   original row keeps the largest piece, together with any parts of a multipart polygon that the
   line missed; every other piece becomes a feature of its own, and the pieces end up selected.
-  Holes the line misses stay in the piece around them. A line that stops inside a polygon cuts
+  Holes the line misses stay in the piece around them. The vertices of the polygon keep their
+  heights and measures; where the line crosses an edge, they are interpolated along it, and the
+  line's other vertices have none, each with a notice. A line that stops inside a polygon cuts
   nothing there; a line end within a centimetre of an edge counts as on it. When the cut
   succeeds, a notice says how many selected features the line didn't cut (`missed` in the
   result). A line that cuts none of them gives an error instead.
@@ -191,7 +193,8 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   first and last crossings is replaced by the line, keeping whichever of the two possible shapes is
   larger. A hole left wholly outside the new boundary goes with the part reshaped away, and a notice
   says how many (`holesRemoved` in the result). A reshape that would make the boundary cross itself,
-  or a hole cross its outer ring, is refused. For a line, the stretch between two crossings is
+  or a hole cross its outer ring, is refused. Heights and measures are kept as Cut Polygon keeps
+  them. For a line, the stretch between two crossings is
   replaced. A drawn line that crosses only once replaces the shorter end, so start on the line and
   draw out to extend or redirect an end (`edit.reshape={"line": …}`).
 - **Trace** (Edit › Features): while drawing a feature, a cut or a reshape, click a point on a line
