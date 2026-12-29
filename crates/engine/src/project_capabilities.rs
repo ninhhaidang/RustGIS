@@ -1028,6 +1028,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("tile-resampling", command_resamples_tiles),
     ("tile-source-style", command_styles_tiles),
     ("pmtiles-flavour", command_chooses_flavour),
+    ("raster-mosaic-operator", command_settles_overlaps),
     ("tile-mask", command_masks_tiles),
     ("earth-engine-source", command_computes_in_earth_engine),
     ("earth-engine-composite", command_composites_in_earth_engine),
@@ -1697,6 +1698,16 @@ fn command_chooses_flavour(id: &str, params: &Value) -> bool {
     match id {
         "map.addTiles" => params.get("flavour").is_some_and(|v| !v.is_null()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_chooses_flavour)),
+        _ => false,
+    }
+}
+
+/// A mosaic whose overlaps don't go to the first input (#2595): an older reader warns that it
+/// ignores `operator` and keeps the first one's values.
+fn command_settles_overlaps(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.mosaic" => params.get("operator").is_some_and(|v| !v.is_null() && v != "first"),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_settles_overlaps)),
         _ => false,
     }
 }
@@ -6546,6 +6557,19 @@ mod tests {
         }
     }
 
+    /// A saved mosaic that settles its overlaps otherwise than by the first input (#2595) keeps
+    /// asking for that once read and saved again.
+    #[test]
+    fn a_mosaic_operator_is_required_by_the_task_that_sets_it() {
+        let project = Project::from_json(include_str!("../../../schema/fixtures/raster_mosaic_operator.rgis")).unwrap();
+        assert_eq!(project.tasks[0].steps[0].params["operator"], "mean");
+        assert_eq!(serde_json::to_value(project).unwrap()["requires"], json!(["raster-mosaic-operator"]));
+        for (operator, needed) in [(json!("last"), true), (json!("first"), false), (json!(null), false)] {
+            let script = json!({"script": format!("raster.mosaic {}", json!({"inputs": ["a", "b"], "operator": operator}))});
+            assert_eq!(command_settles_overlaps("script.run", &script), needed, "{script}");
+        }
+    }
+
     #[test]
     fn raster_pmtiles_format_is_required_only_beyond_png() {
         let project = Project::from_json(include_str!("../../../schema/fixtures/raster_pmtiles_format.rgis")).unwrap();
@@ -7166,6 +7190,10 @@ mod tests {
             (&[], "map.addTiles", json!({"layers": ["roads"]})),
             (&["pmtiles-flavour"], "map.addTiles", json!({"flavour": "light"})),
             (&[], "map.addTiles", json!({"flavour": null})),
+            (&["raster-mosaic-operator"], "raster.mosaic", json!({"inputs": ["a", "b"], "operator": "mean"})),
+            (&[], "raster.mosaic", json!({"inputs": ["a", "b"], "operator": "first"})),
+            (&[], "raster.mosaic", json!({"inputs": ["a", "b"], "operator": null})),
+            (&[], "raster.mosaic", json!({"inputs": ["a", "b"]})),
             (&["tile-mask"], "map.setTiles", json!({"index": 0, "mask": "Countries"})),
             (&["earth-engine-source"], "ee.add", json!({"expression": {"result": "0", "values": {"0": {}}}})),
             (&["earth-engine-source"], "ee.renew", json!({})),

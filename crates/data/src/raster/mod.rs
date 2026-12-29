@@ -1117,6 +1117,11 @@ pub fn alpha_max(data_type: &str) -> f32 {
     }
 }
 
+/// Whether a pixel type ([`Raster::data_type`]) holds whole numbers only.
+pub fn whole_number_type(data_type: &str) -> bool {
+    matches!(data_type, "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64")
+}
+
 /// Whether an alpha value draws its cell fully see-through, as the map draws it: an alpha of no
 /// value (`valid` false: NaN, or the raster's no-data), or one under half a 256th of `opaque` (the
 /// pixel type's [`alpha_max`]), which is nothing in 8 bits.

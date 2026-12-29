@@ -17,6 +17,7 @@ mod graphics_delete;
 #[cfg(not(target_arch = "wasm32"))]
 mod held_databases;
 mod label_keys;
+mod mosaic_operator;
 mod own_grid_edits;
 mod own_segments;
 mod qgis_atlas;

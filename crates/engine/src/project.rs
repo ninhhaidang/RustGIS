@@ -243,6 +243,7 @@ pub const CAPABILITIES: &[&str] = &[
     "tile-resampling",
     "tile-source-style",
     "pmtiles-flavour",
+    "raster-mosaic-operator",
     "tile-mask",
     "earth-engine-source",
     "earth-engine-composite",

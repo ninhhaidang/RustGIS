@@ -384,6 +384,10 @@ A saved `map.addTiles` step choosing a Protomaps basemap `flavour` requires `pmt
 An older reader would replay it with the automatic style. The tile layer itself keeps ordinary
 `styleLayers` and needs no new capability.
 
+A saved `raster.mosaic` step whose `operator` isn't `first` requires `raster-mosaic-operator`. An
+older reader would warn that it ignores the key and keep the first input's value in every overlap.
+`"first"` and `null` need nothing.
+
 Projects and map files that keep what an Earth Engine layer shows (`earthEngine` on a tile layer or a
 raster read from a box, written by `ee.add`) require `earth-engine-source`, as do saved `ee.add` steps
 with an expression and `ee.renew` steps. Saved `ee.composite` steps require `earth-engine-composite`.

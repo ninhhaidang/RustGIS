@@ -117,6 +117,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("raster.project", json!({"layer": dem, "crs": 32632, "cellSize": 200, "extent": "Squares", "resampling": "mode"})),
         ("raster.rasterize", json!({"layer": "Squares", "field": "name", "cellSize": 0.0005, "path": out("burned.tif")})),
         ("raster.mosaic", json!({"inputs": ["dem_later", out("tile.tif"), dem], "path": out("mosaic.tif")})),
+        ("raster.mosaic", json!({"inputs": ["dem_later", dem], "operator": "mean"})),
         ("stac.addMosaic", json!({"path": out("tiles.json")})),
         (
             "dl.classify",

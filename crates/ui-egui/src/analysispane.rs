@@ -546,11 +546,13 @@ pub struct ZonalStatsForm {
 /// The Mosaic Rasters section's inputs (#2907).
 #[derive(Default)]
 pub struct MosaicForm {
-    /// The rasters to join, in order (the first with data wins where they overlap): a layer's name,
+    /// The rasters to join, in order (the first with data wins where they overlap, or `operator` settles it): a layer's name,
     /// or a file's path (`true`), read as the mosaic runs and not added to the map.
     pub inputs: Vec<(String, bool)>,
     /// The layer Add puts at the end of the list.
     pub add: String,
+    /// What a cell takes where the rasters overlap, one of [`MOSAIC_OPERATORS`]; empty: the first.
+    pub operator: &'static str,
     /// The result's name; empty: the command's own, the first input's with `_mosaic`.
     pub name: String,
     /// The GeoTIFF to write; empty: none.
@@ -4323,12 +4325,27 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-/// The Mosaic Rasters section (#2907): the rasters to join, in order, the result's name, and on the
+/// `raster.mosaic`'s operators (#2595), the default first.
+const MOSAIC_OPERATORS: [&str; 5] = ["first", "last", "mean", "min", "max"];
+
+/// An operator of [`MOSAIC_OPERATORS`] in the interface's language: its name and what it does.
+fn mosaic_operator_text(operator: &str) -> (&'static str, &'static str) {
+    match operator {
+        "last" => (tl!("Last"), tl!("Where tiles overlap, the last in the list with data wins.")),
+        "mean" => (tl!("Mean"), tl!("Where tiles overlap, a cell takes the mean of those with data.")),
+        "min" => (tl!("Minimum"), tl!("Where tiles overlap, a cell takes the least value of those with data.")),
+        "max" => (tl!("Maximum"), tl!("Where tiles overlap, a cell takes the greatest value of those with data.")),
+        _ => (tl!("First"), tl!("Where tiles overlap, the first in the list with data wins.")),
+    }
+}
+
+/// The Mosaic Rasters section (#2907): the rasters to join, in order, what a cell takes where they
+/// overlap, the result's name, and on the
 /// desktop a GeoTIFF to write or none. There it runs on a thread of its own ([`run`]), its progress
 /// and Cancel below.
 fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
     heading(ui, "Join tiles of one grid into one raster");
-    ui.label(egui::RichText::new(tl!("Where tiles overlap, the first in the list with data wins.")).small().weak());
+    ui.label(egui::RichText::new(mosaic_operator_text(app.workflow.mosaic.operator).1).small().weak());
     let opened = (app.session.opened, app.session.map().name.to_ascii_lowercase());
     let owner = opened.clone();
     let m = &mut app.workflow.mosaic;
@@ -4421,6 +4438,22 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         format!("{n}_mosaic")
     });
     ui.horizontal(|ui| {
+        let label = ui.label(tl!("Overlap"));
+        egui::ComboBox::from_id_salt("wf_mosaic_operator")
+            .selected_text(mosaic_operator_text(m.operator).0)
+            .show_ui(ui, |ui| {
+                for operator in MOSAIC_OPERATORS {
+                    let (name, does) = mosaic_operator_text(operator);
+                    let chosen = mosaic_operator_text(m.operator).0 == name;
+                    if ui.selectable_label(chosen, name).on_hover_text(does).clicked() {
+                        m.operator = operator;
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+    ui.horizontal(|ui| {
         let label = ui.label(tl!("Name"));
         ui.add(egui::TextEdit::singleline(&mut m.name).hint_text(crate::i18n::shaped(&named)).desired_width(160.0)).labelled_by(label.id);
     });
@@ -4461,6 +4494,10 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         if clash.is_some() { tl!("Another layer has a listed layer's name: rename one of them") } else { tl!("Add two or more rasters") };
     if button.on_disabled_hover_text(why).clicked() {
         let mut p = json!({"inputs": app.workflow.mosaic.inputs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()});
+        // The default is left out: the step then runs in an older RustGIS too.
+        if !matches!(app.workflow.mosaic.operator, "" | "first") {
+            p["operator"] = json!(app.workflow.mosaic.operator);
+        }
         if !app.workflow.mosaic.name.trim().is_empty() {
             p["name"] = json!(app.workflow.mosaic.name.trim());
         }
@@ -10896,6 +10933,61 @@ mod tests {
         assert!(h.state().workflow.job.is_none());
         drop(h);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The Overlap list (#2595) says what the operator chosen does, and Mosaic runs with it; the
+    /// default sends none.
+    #[test]
+    fn a_mosaic_runs_with_the_operator_its_section_shows() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        for (choose, sent, value) in [(None, Value::Null, 1.0), (Some("Mean"), json!("mean"), 1.5), (Some("Last"), json!("last"), 2.0)] {
+            let mut app = RustGisApp::with_sample();
+            for (name, v) in [("west", 1.0), ("east", 2.0)] {
+                let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.1, pixel_height: -0.1 };
+                let r = Raster::new(name, 4, 4, vec![vec![v; 16]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+                let bytes = geotiff::write(&r, 0).unwrap();
+                let layer = rustgis_engine::map::RasterLayer::from_bytes(r, format!("{name}.tif"), bytes);
+                rustgis_engine::cmd::raster::add_raster(&mut app.session, name, layer).unwrap();
+            }
+            app.workflow.section = "mosaic";
+            app.workflow.mosaic.inputs = vec![("west".into(), false), ("east".into(), false)];
+            app.workflow.mosaic.name = "joined".into();
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 900.0)).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                        return;
+                    }
+                    workflows(app, ui, &Tokens::light());
+                },
+                app,
+            );
+            h.run();
+            h.get_by_label("Where tiles overlap, the first in the list with data wins.");
+            if let Some(name) = choose {
+                h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Overlap").click();
+                h.run();
+                h.get_by_label(name).click();
+                h.run();
+                assert!(h.query_by_label("Where tiles overlap, the first in the list with data wins.").is_none());
+            }
+            h.get_by_label("Mosaic").click();
+            h.run_steps(2);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while land_job(h.state_mut()) {
+                assert!(std::time::Instant::now() < end, "the run never landed");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the mosaic to land
+            }
+            let app = h.state();
+            assert!(app.workflow.error.is_none(), "{:?}", app.workflow.error);
+            let layer = app.session.map().layer_by_name("joined").expect("the mosaic");
+            let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
+            assert_eq!(r.bands[0].data[5], value, "{choose:?}");
+            let ran = app.session.log.entries().filter(|e| e.command == "raster.mosaic").last().expect("the run's record").params.clone();
+            assert_eq!(ran.get("operator").cloned().unwrap_or(Value::Null), sent, "{choose:?}");
+        }
     }
 
     /// Another project opening, or another map shown, leaves the Mosaic list's layers, a

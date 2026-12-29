@@ -1,0 +1,257 @@
+//! Mosaic Rasters' `operator`: which value a cell takes where the inputs overlap (#2595).
+use super::*;
+use rustgis_data::loss::LossCode;
+use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+
+/// `bands` on 10 m cells, `cols` wide, the first column being the grid's `at`-th.
+fn tile(name: &str, at: usize, cols: usize, bands: &[&[f32]], nodata: Option<f64>, data_type: &str) -> Raster {
+    let gt = GeoTransform { origin_x: 400_000.0 + 10.0 * at as f64, origin_y: 5_200_040.0, pixel_width: 10.0, pixel_height: -10.0 };
+    let rows = bands[0].len() / cols;
+    let bands = bands.iter().map(|b| b.to_vec()).collect();
+    Raster::new(name, cols as u32, rows as u32, bands, gt, Crs::Epsg(32633), nodata, ColorHint::Gray, data_type).unwrap()
+}
+
+fn session(rasters: impl IntoIterator<Item = Raster>) -> Session {
+    let mut s = new_session(Project::default());
+    for r in rasters {
+        let (name, bytes) = (r.name.clone(), rustgis_data::raster::geotiff::write_all(&r).unwrap());
+        let layer = rustgis_map::RasterLayer::from_bytes(r, format!("{name}.tif"), bytes);
+        rustgis_engine::cmd::raster::add_raster(&mut s, &name, layer).unwrap();
+    }
+    s
+}
+
+/// The mosaic of `inputs` by `operator`.
+fn mosaic(s: &mut Session, inputs: &[&str], operator: &str) -> Raster {
+    let v = s.run("raster.mosaic", &json!({"inputs": inputs, "operator": operator, "name": operator})).unwrap();
+    raster(s, &v)
+}
+
+fn raster(s: &Session, v: &Value) -> Raster {
+    let l = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap();
+    (**l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap()).clone()
+}
+
+/// A band's values, no-data as `None`.
+fn values(r: &Raster, band: usize) -> Vec<Option<f32>> {
+    r.bands[band].data.iter().map(|v| r.is_valid(*v).then_some(*v)).collect()
+}
+
+const OPERATORS: [&str; 5] = ["first", "last", "mean", "min", "max"];
+
+/// The two DEMs of #2595: they overlap by three columns and differ there by 1 to 2.5 m.
+#[test]
+fn each_operator_settles_the_overlap_and_first_is_the_default() {
+    let cells = |f: &dyn Fn(usize, usize) -> f32| (0..24).map(|i| f(i % 6, i / 6)).collect::<Vec<f32>>();
+    let west = cells(&|c, _| 100.0 + c as f32);
+    let east = cells(&|c, r| 104.0 + c as f32 + 0.5 * r as f32);
+    let mut s = session([tile("west", 0, 6, &[&west], Some(-9999.0), "Float32"), tile("east", 3, 6, &[&east], Some(-9999.0), "Float32")]);
+    let inputs = ["west", "east"];
+    for (operator, overlap) in [
+        ("first", [103.0, 104.0, 105.0]),
+        ("last", [105.5, 106.5, 107.5]),
+        ("mean", [104.25, 105.25, 106.25]),
+        ("min", [103.0, 104.0, 105.0]),
+        ("max", [105.5, 106.5, 107.5]),
+    ] {
+        let m = mosaic(&mut s, &inputs, operator);
+        assert_eq!((m.width, m.height, m.data_type.as_str(), m.nodata), (9, 4, "Float32", Some(-9999.0)));
+        assert_eq!(&m.bands[0].data[27..30], &[100.0, 101.0, 102.0], "{operator}: west alone");
+        assert_eq!(&m.bands[0].data[30..33], &overlap, "{operator}: the overlap");
+        assert_eq!(&m.bands[0].data[33..36], &[108.5, 109.5, 110.5], "{operator}: east alone");
+    }
+    // Last is first with the inputs the other way round.
+    let (last, turned) = (mosaic(&mut s, &inputs, "last"), mosaic(&mut s, &["east", "west"], "first"));
+    assert_eq!(last.bands[0].data, turned.bands[0].data);
+    // No operator, or null, is first.
+    let first = mosaic(&mut s, &inputs, "first");
+    for p in [json!({"inputs": inputs}), json!({"inputs": inputs, "operator": null})] {
+        let v = s.run("raster.mosaic", &p).unwrap();
+        assert_eq!(raster(&s, &v).bands[0].data, first.bands[0].data, "{p}");
+    }
+    // The file written holds the same cells.
+    let path = std::env::temp_dir().join(format!("rustgis-mosaic-operator-{}.tif", std::process::id()));
+    s.run("raster.mosaic", &json!({"inputs": inputs, "operator": "mean", "path": path.display().to_string()})).unwrap();
+    let written = rustgis_data::raster::read_path(&path).unwrap();
+    assert_eq!(&written.bands[0].data[30..33], &[104.25, 105.25, 106.25]);
+    // An input read from a file takes part as a layer does.
+    let from_file = mosaic(&mut s, &[&path.display().to_string(), "east"], "max");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(&from_file.bands[0].data[27..36], &[100.0, 101.0, 102.0, 105.5, 106.5, 107.5, 108.5, 109.5, 110.5]);
+}
+
+/// Each input's no-data value is its own, NaN is none, and a cell counts band by band.
+#[test]
+fn cells_without_a_value_never_count_and_bands_stand_alone() {
+    let nan = f32::NAN;
+    let mut s = session([
+        tile("a", 0, 5, &[&[-1.0, 10.0, nan, -1.0, 7.0], &[5.0, 5.0, 5.0, 5.0, -1.0]], Some(-1.0), "Float32"),
+        tile("b", 0, 5, &[&[-1.0, 40.0, 3.0, -9.0, -9.0], &[-9.0, 8.0, nan, 1.0, -9.0]], Some(-9.0), "Float32"),
+        tile("c", 0, 5, &[&[2.0, 25.0, nan, nan, 9.0], &[8.0, 2.0, nan, 3.0, nan]], None, "Float32"),
+    ]);
+    // b's -1 is a value, though it is a's no-data value: it counts, here towards a mean and below 2.
+    let some = |v: [f32; 5]| v.map(|v| (!v.is_nan()).then_some(v)).to_vec();
+    for (operator, one, two) in [
+        ("last", [2.0, 25.0, 3.0, nan, 9.0], [8.0, 2.0, 5.0, 3.0, nan]),
+        ("mean", [0.5, 25.0, 3.0, nan, 8.0], [6.5, 5.0, 5.0, 3.0, nan]),
+        ("max", [2.0, 40.0, 3.0, nan, 9.0], [8.0, 8.0, 5.0, 5.0, nan]),
+    ] {
+        let m = mosaic(&mut s, &["a", "b", "c"], operator);
+        assert_eq!((values(&m, 0), values(&m, 1)), (some(one), some(two)), "{operator}");
+    }
+    let m = mosaic(&mut s, &["b", "a", "c"], "min");
+    assert_eq!((values(&m, 0), values(&m, 1)), (some([-1.0, 10.0, 3.0, nan, 7.0]), some([5.0, 2.0, 5.0, 1.0, nan])));
+}
+
+/// The losses `run` says of `code`.
+fn losses(s: &mut Session, code: LossCode, run: impl FnOnce(&mut Session)) -> Vec<String> {
+    let mark = s.notice_mark();
+    run(s);
+    s.notices_since(mark).iter().filter(|n| n.loss() == Some(code)).map(|n| n.text.clone()).collect()
+}
+
+/// A mosaic of whole numbers stays one: what comes out with decimals is rounded, and said with a
+/// count. Sums don't run out of range.
+#[test]
+fn whole_number_types_are_kept_and_rounding_is_said() {
+    let big = f32::MAX;
+    let mut s = session([
+        tile("i1", 0, 4, &[&[1.0, -1.0, 32767.0, 5.0]], Some(-32768.0), "Int16"),
+        tile("i2", 0, 4, &[&[2.0, -2.0, 32767.0, 5.0]], Some(-32768.0), "Int16"),
+        tile("i3", 0, 4, &[&[2.0, -2.0, 32767.0, 7.0]], Some(-32768.0), "Int16"),
+        // Labelled whole, as a resampled raster is, but holding a decimal.
+        tile("half", 0, 4, &[&[1.5, -1.0, 32767.0, 5.0]], Some(-32768.0), "Int16"),
+        tile("m1", 0, 2, &[&[big, -big]], None, "Float32"),
+        tile("m2", 0, 2, &[&[big, -big]], None, "Float64"),
+        tile("u1", 0, 2, &[&[65535.0, 0.0]], None, "UInt16"),
+        tile("u2", 0, 2, &[&[65535.0, 1.0]], None, "UInt16"),
+        // 2^60 and its opposite cancel out, leaving what the ones beside them add.
+        tile("up", 0, 2, &[&[2f32.powi(60), 0.0]], None, "Int64"),
+        tile("down", 0, 2, &[&[-2f32.powi(60), 0.0]], None, "Int64"),
+        tile("one", 0, 2, &[&[1.0, 0.0]], None, "Int64"),
+    ]);
+    for (inputs, operator, want, rounded) in [
+        (&["i1", "i2"][..], "mean", [2.0, -2.0, 32767.0, 5.0], 2),
+        (&["i1", "i2", "i3"], "mean", [2.0, -2.0, 32767.0, 6.0], 3),
+        (&["i2", "i3"], "mean", [2.0, -2.0, 32767.0, 6.0], 0),
+        (&["i2", "half"], "last", [2.0, -1.0, 32767.0, 5.0], 1),
+        (&["half", "i2"], "last", [2.0, -2.0, 32767.0, 5.0], 0),
+    ] {
+        let mut made = None;
+        let said = losses(&mut s, LossCode::ChangedRounded, |s| made = Some(mosaic(s, inputs, operator)));
+        let m = made.unwrap();
+        assert_eq!((m.data_type.as_str(), m.bands[0].data.as_slice()), ("Int16", &want[..]), "{inputs:?} {operator}");
+        let text = format!("{operator}: {rounded} value(s) rounded to whole numbers, which is what Int16 holds");
+        assert_eq!(said, if rounded > 0 { vec![text] } else { vec![] }, "{inputs:?} {operator}");
+    }
+    let m = mosaic(&mut s, &["m1", "m2"], "mean");
+    assert_eq!(m.bands[0].data, [big, -big]);
+    let m = mosaic(&mut s, &["u1", "u2"], "mean");
+    assert_eq!((m.data_type.as_str(), m.bands[0].data.as_slice()), ("UInt16", &[65535.0, 1.0][..]));
+    for order in [["up", "one", "down", "one"], ["up", "down", "one", "one"]] {
+        assert_eq!(mosaic(&mut s, &order, "mean").bands[0].data, [1.0, 0.0], "{order:?}");
+    }
+}
+
+/// One mosaic can't hold what an operator picks of unlike pixel types (a decimal or -5 among
+/// bytes, alpha opaque at 1 and at 255), so they are refused; `first` joins them as it did.
+#[test]
+fn unlike_pixel_types_are_refused_with_an_operator() {
+    let tiles = [("bytes", "UInt8"), ("shorts", "Int16"), ("floats", "Float32")];
+    let mut s = session(tiles.map(|(name, data_type)| tile(name, 0, 2, &[&[1.0, 2.0]], None, data_type)));
+    for inputs in [["bytes", "shorts"], ["bytes", "floats"], ["floats", "shorts"]] {
+        for operator in &OPERATORS[1..] {
+            let layers = s.map().layers.len();
+            let e = s.run("raster.mosaic", &json!({"inputs": inputs, "operator": operator})).unwrap_err();
+            assert!(e.contains("one pixel type") && e.contains("Band Math"), "{operator}: {e}");
+            assert_eq!(s.map().layers.len(), layers);
+        }
+        mosaic(&mut s, &inputs, "first");
+    }
+    // The way out the refusal gives.
+    let p = json!({"layer": "bytes", "function": "bandMath", "expression": "b1", "name": "decimal"});
+    s.run("raster.function", &p).unwrap();
+    assert_eq!(mosaic(&mut s, &["decimal", "floats"], "mean").data_type, "Float32");
+}
+
+/// A mean of class numbers is no class, so it is refused, by a colour table or by names; the
+/// others keep one of the classes there.
+#[test]
+fn a_mean_of_classes_is_refused() {
+    let mut table = tile("table", 0, 2, &[&[1.0, 3.0]], None, "UInt8");
+    table.color = ColorHint::Palette(vec![[0, 0, 0, 255], [9, 9, 9, 255], [50, 50, 50, 255], [90, 90, 90, 255]]);
+    let mut named = tile("named", 0, 2, &[&[3.0, 1.0]], None, "UInt8");
+    named.bands[0].classes = ["", "Forest", "Water", "Town"].map(String::from).to_vec();
+    let mut s = session([table, named, tile("plain", 0, 2, &[&[2.0, 2.0]], None, "UInt8")]);
+    for inputs in [["table", "plain"], ["plain", "named"]] {
+        let layers = s.map().layers.len();
+        let e = s.run("raster.mosaic", &json!({"inputs": inputs, "operator": "mean"})).unwrap_err();
+        assert!(e.contains("classes") && e.contains("first, last, min or max"), "{e}");
+        assert_eq!(s.map().layers.len(), layers);
+    }
+    assert_eq!(mosaic(&mut s, &["table", "named"], "last").bands[0].data, [3.0, 1.0]);
+    assert_eq!(mosaic(&mut s, &["table", "named"], "max").bands[0].data, [3.0, 3.0]);
+}
+
+/// The see-through cells of an image with alpha, a clip's collar of zeros say, are none: they
+/// don't win `last` or `min`, nor darken a mean. A band beside the colours keeps its own cells.
+#[test]
+fn see_through_cells_never_count() {
+    let image = |name: &str, red: &[f32], alpha: &[f32]| {
+        let mut r = tile(name, 0, 4, &[red, red, red, alpha, red], None, "UInt8");
+        r.color = ColorHint::Rgb { alpha: true };
+        r
+    };
+    let mut s = session([
+        image("under", &[100.0, 50.0, 0.0, 9.0], &[255.0, 255.0, 0.0, 255.0]),
+        image("over", &[0.0, 60.0, 0.0, 10.0], &[0.0, 255.0, 0.0, 200.0]),
+    ]);
+    for (operator, red, alpha, beside) in [
+        ("last", [100.0, 60.0, 10.0], [255.0, 255.0, 200.0], 0.0),
+        ("mean", [100.0, 55.0, 10.0], [255.0, 255.0, 228.0], 50.0),
+        ("min", [100.0, 50.0, 9.0], [255.0, 255.0, 200.0], 0.0),
+        ("max", [100.0, 60.0, 10.0], [255.0, 255.0, 255.0], 100.0),
+    ] {
+        let m = mosaic(&mut s, &["under", "over"], operator);
+        let at = |b: usize| [0, 1, 3].map(|i| m.bands[b].data[i]);
+        assert_eq!((at(0), at(3), m.bands[4].data[0]), (red, alpha, beside), "{operator}");
+        let hidden = m.see_through_cells(0).unwrap();
+        assert_eq!([0, 1, 2, 3].map(hidden), [false, false, true, false], "{operator}: see-through in both");
+    }
+}
+
+/// A value that comes out as the mosaic's no-data value (the first input's) can't be told from
+/// none: said, counted and coded, and only then.
+#[test]
+fn a_value_that_comes_out_as_no_data_is_said() {
+    let mut s =
+        session([tile("a", 0, 3, &[&[-1.0, 5.0, 6.0]], Some(0.0), "Float32"), tile("b", 0, 3, &[&[1.0, 0.0, 7.0]], None, "Float32")]);
+    for (operator, lost) in [("mean", 1), ("last", 1), ("min", 1), ("max", 0)] {
+        let said = losses(&mut s, LossCode::DroppedValue, |s| {
+            let m = mosaic(s, &["a", "b"], operator);
+            assert_eq!(values(&m, 0).iter().filter(|v| v.is_none()).count(), lost, "{operator}");
+        });
+        let want = format!("{operator}: {lost} value(s) equal 0, the mosaic's no-data value (a's), and read as no-data");
+        assert_eq!(said, if lost > 0 { vec![want] } else { vec![] }, "{operator}");
+    }
+}
+
+/// An operator that isn't one is refused before any input is read, and none lifts the grid's rules.
+#[test]
+fn an_unknown_operator_is_refused_and_the_grid_still_has_to_match() {
+    let mut coarse = tile("coarse", 0, 2, &[&[1.0, 2.0]], None, "Float32");
+    coarse.transform.pixel_width = 20.0;
+    let mut other = tile("other", 0, 2, &[&[1.0, 2.0]], None, "Float32");
+    other.crs = Crs::Epsg(32632);
+    let mut s = session([tile("a", 0, 2, &[&[1.0, 2.0]], None, "Float32"), coarse, other]);
+    for operator in [json!("blend"), json!(""), json!("Mean"), json!(1), json!(["min"])] {
+        let e = s.run("raster.mosaic", &json!({"inputs": ["a", "gone.tif"], "operator": operator})).unwrap_err();
+        assert!(e.contains("operator is first, last, mean, min or max"), "{operator}: {e}");
+    }
+    for operator in OPERATORS {
+        for (other, why) in [("coarse", "resample them"), ("other", "reproject them")] {
+            let e = s.run("raster.mosaic", &json!({"inputs": ["a", other], "operator": operator})).unwrap_err();
+            assert!(e.contains(why), "{operator}: {e}");
+        }
+    }
+}

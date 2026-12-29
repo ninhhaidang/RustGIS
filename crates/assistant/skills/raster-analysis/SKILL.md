@@ -16,7 +16,8 @@ Based on the RustGIS user guide, Analysis › Imagery (`read_doc` `{"page": "use
    for two dates to compare, give both the same `bbox` and `cellSize` (then compare their coordinate system and cell
    size with `raster.info`: scenes in different UTM zones can still differ).
    Tiles of one grid (the same coordinate system and cell size) join with `raster.mosaic` `{"inputs": [A, B]}`, which
-   refuses others. For a series of dates use `cube.reduce` or `cube.trend`, described in `user-guide/analysis.md`
+   refuses others; where they overlap the first wins, or `"operator"`: `last`, `mean`, `min` or `max` (say, `mean` for two
+   DEMs). For a series of dates use `cube.reduce` or `cube.trend`, described in `user-guide/analysis.md`
    under Trend analysis and Summarising a data cube over time; `stac.addCube` only draws the dates on the time slider.
 2. **One grid.** Rasters are compared cell by cell, so put them on one grid first. `raster.change` puts the second
    raster's cells onto the first's by nearest neighbour and says so: when the two differ in coordinate system or
