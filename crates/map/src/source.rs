@@ -2585,7 +2585,7 @@ impl SourceLayer {
     /// project, returning a plain notice when features disappeared and updating `saved_count`.
     /// Keeps the check pending when the open reports no count; skips embedded uploads and live
     /// databases.
-    fn take_saved_count_drop_note(&mut self, current: Option<u64>) -> Option<rustgis_data::loss::Note> {
+    fn check_saved_feature_count(&mut self, current: Option<u64>) -> Option<rustgis_data::loss::Note> {
         if self.embedded.is_some() || self.is_database() {
             self.saved_count_checked = true;
             return None;
@@ -2602,7 +2602,7 @@ impl SourceLayer {
     /// Records the one-time saved-count check for an already opened source after the owning
     /// layer has accepted its schema.
     pub(crate) fn record_saved_count_drop(&mut self) {
-        if let Some(note) = self.take_saved_count_drop_note(self.info().and_then(|i| i.count)) {
+        if let Some(note) = self.check_saved_feature_count(self.info().and_then(|i| i.count)) {
             self.saw_read_notes(&[note]);
         }
     }
@@ -2617,7 +2617,7 @@ impl SourceLayer {
                 self.handle = new.handle;
                 self.conversion_info = new.conversion_info;
                 self.conversion_notes_unsaid = self.conversion_info.as_ref().map(|info| info.notes.clone()).unwrap_or_default();
-                if let Some(note) = self.take_saved_count_drop_note(self.info().and_then(|i| i.count)) {
+                if let Some(note) = self.check_saved_feature_count(self.info().and_then(|i| i.count)) {
                     self.conversion_notes_unsaid.push(note);
                 }
                 self.conversion_notes_said = None;
@@ -3335,7 +3335,7 @@ impl SourceLayer {
                 let mut notes = s.info().notes.clone();
                 let count = s.info().count;
                 self.handle = Some(s);
-                if let Some(note) = self.take_saved_count_drop_note(count) {
+                if let Some(note) = self.check_saved_feature_count(count) {
                     notes.push(note);
                 }
                 self.forget_window();
@@ -6314,19 +6314,19 @@ mod tests {
     }
 
     #[test]
-    fn take_saved_count_drop_note_keeps_check_pending_when_count_is_unknown() {
+    fn check_saved_feature_count_keeps_check_pending_when_count_is_unknown() {
         let mut src = super::SourceLayer { path: Some("pts.fgb".into()), saved_count: Some(5), ..Default::default() };
-        assert!(src.take_saved_count_drop_note(None).is_none());
+        assert!(src.check_saved_feature_count(None).is_none());
         assert_eq!(src.saved_count, Some(5));
         assert!(!src.saved_count_checked);
 
-        let note = src.take_saved_count_drop_note(Some(4)).expect("expected drop note once count is known");
+        let note = src.check_saved_feature_count(Some(4)).expect("expected drop note once count is known");
         assert!(note.loss.is_none());
         assert_eq!(note.text, "4 features, 5 when the project was saved");
         assert_eq!(src.saved_count, Some(4));
         assert!(src.saved_count_checked);
 
-        assert!(src.take_saved_count_drop_note(Some(2)).is_none());
+        assert!(src.check_saved_feature_count(Some(2)).is_none());
         assert_eq!(src.saved_count, Some(2));
     }
 
