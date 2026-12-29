@@ -121,7 +121,8 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_model)
         .params(r#"{"model": name}"#),
-        C::new("imagery.hostedImagery", "Create Hosted Imagery", "Imagery › Imagery Sharing", hosted).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().when(need_raster).params(
+        C::new("imagery.hostedImagery", "Create Hosted Imagery", "Imagery › Imagery Sharing", |s, p| super::exports::write_here(s, p, "imagery.hostedImagery"))
+            .export("Create Hosted Imagery", hosted_work).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().when(need_raster).params(
             r#"{"layer": raster name|id, "path": "*.zip" (z/x/y.png tiles, tiles.json and a viewer page), "minZoom"?: 0..22, "maxZoom"?: 0..22 (default: the raster's resolution)}"#,
         ),
     ]
@@ -436,8 +437,8 @@ fn tile_bounds(z: u32, x: u32, y: u32) -> (f64, f64, f64, f64) {
 }
 
 /// Cuts a raster into XYZ web map tiles (PNG, transparent outside the raster).
-fn hosted(s: &mut Session, p: &Value) -> CmdResult {
-    super::exports::file_command(s, "imagery.hostedImagery", p, |s, out| {
+fn hosted_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
+    super::exports::copied_export(s, p, &[], |s, p, out| {
         let (bytes, mut info) = hosted_within(s, p, out)?;
         info["path"] = json!(out.path);
         Ok(super::exports::Made::new(bytes, info))
@@ -511,7 +512,9 @@ pub(super) fn hosted_within(s: &mut Session, p: &Value, out: super::exports::Out
     map.layers = vec![layer];
     let mut parts = out.parts();
     let (mut held, mut n) = (0usize, 0usize);
+    rustgis_data::progress::begin(jobs.len());
     for (z, x, y) in &jobs {
+        rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
         let (min_x, min_y, max_x, max_y) = tile_bounds(*z, *x, *y);
         let camera = rustgis_map::Camera {
             center: Coord::new((min_x + max_x) / 2.0, (min_y + max_y) / 2.0),

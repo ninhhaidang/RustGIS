@@ -30,6 +30,33 @@ fn copy_of(s: &Session) -> impl FnOnce() -> (ReadRows, Session) + Send + 'static
             source.leave_unsaid();
         }
     }
+    copy_with(s, project)
+}
+
+/// Makes a copy of `s` to make an export's file from, on another thread: [`copy_of`], with what
+/// else an item's writer reads (the folder a project is saved in, session-only constructions, the
+/// open presentation and report, the reliefs to say of once they land). Its layers say again what their reads lose, as each output
+/// reports its own losses ([`rustgis_map::Map::detach_output`]).
+pub(crate) fn output_copy(s: &Session) -> impl FnOnce() -> (ReadRows, Session) + Send + 'static {
+    let mut project = s.project.clone();
+    for m in &mut project.maps {
+        m.detach_output();
+    }
+    let (path, constructions) = (s.path.clone(), s.constructions.clone());
+    let (presentation, report) = (s.active_presentation, s.active_report);
+    let landing = s.reliefs_landing.clone();
+    let copy = copy_with(s, project);
+    move || {
+        let (rows, mut copy) = copy();
+        copy.reliefs_landing = landing;
+        (copy.path, copy.constructions) = (path, constructions);
+        (copy.active_presentation, copy.active_report) = (presentation, report);
+        (rows, copy)
+    }
+}
+
+/// A copy of `s` holding `project`, a copy of its project with the reads left to `s`.
+fn copy_with(s: &Session, project: crate::project::Project) -> impl FnOnce() -> (ReadRows, Session) + Send + 'static {
     let (extensions, connections, web_logins) = (s.extensions().clone(), s.connections.clone(), s.web_logins.borrowing_open());
     let selections: Vec<(String, String)> =
         s.database_logins.web_selections().into_iter().map(|(origin, id)| (origin.to_string(), id.to_string())).collect();

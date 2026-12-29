@@ -269,7 +269,7 @@ fn a_file_s_themes_are_bounded_and_named_with_notices() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn map_files_keep_themes_and_a_mobile_package_says_it_leaves_them_out() {
-    let dir = std::env::temp_dir().join(format!("rustgis-map-themes-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rustgis-map-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let mut s = super::world();
@@ -387,7 +387,7 @@ fn theme_notices_can_be_translated() {
     assert_eq!(keys(&mut s, "map.theme.apply", json!({"name": "a"})), [true, true]);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let path = std::env::temp_dir().join(format!("rustgis-theme-notice-{}.rgismpk", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rustgis-mobile-notice-{}.rgismpk", std::process::id()));
         assert_eq!(keys(&mut s, "map.package", json!({"path": path.to_str(), "mobile": true})), [true]);
         std::fs::remove_file(path).ok();
     }

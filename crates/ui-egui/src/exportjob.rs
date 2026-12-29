@@ -734,6 +734,96 @@ mod tests {
         assert!(list_contents_within(&path_str, 15).is_none());
     }
 
+    /// Save Item asks for the file first, then starts the command that writes a large item on the
+    /// export worker, of the layer that was active when it was asked for. A file not
+    /// chosen starts nothing, and an item that can't be made is refused before it is asked for.
+    #[test]
+    fn save_item_starts_the_export_worker_once_its_file_is_chosen() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let dir = tempfile::tempdir().unwrap();
+        let choose = |to: Option<String>| crate::dialogs::PICKED.with(|p| *p.borrow_mut() = to);
+        choose(None);
+        assert_eq!(app.run("ui.saveItem", json!({"kind": "map"})).unwrap(), Value::Null);
+        assert!(app.export_job.is_none(), "no file, no export");
+        let e = app.run("ui.saveItem", json!({"kind": "gpPackage"})).unwrap_err();
+        assert!(e.contains("no geoprocessing has been run yet"), "{e}");
+        let countries = app.session.map().layer_by_name("Countries").unwrap().id;
+        app.session.active_layer = Some(countries);
+        // Refused before the file is asked for: one waiting to be chosen isn't taken.
+        choose(Some(dir.path().join("never.obj").display().to_string()));
+        let e = app.run("ui.saveItem", json!({"kind": "obj", "heightField": "nothing"})).unwrap_err();
+        assert!(e.contains("no field 'nothing'"), "{e}");
+        assert!(crate::dialogs::PICKED.with(|p| p.borrow().is_some()), "asked where to save a refused model");
+        for (kind, file, command, started) in [
+            ("map", "m.rgismap", "map.save", "Save Map File"),
+            ("layer", "l.rgislyr", "layer.save", "Save Layer File"),
+            ("projectPackage", "p.rgispkg", "project.package", "Package Project"),
+            ("mapPackage", "m.rgismpk", "map.package", "Package Map"),
+            ("mobilePackage", "phone.rgismpk", "map.package", "Package Map"),
+            ("obj", "c.stl", "share.export3d", "Export To 3D File"),
+        ] {
+            let path = dir.path().join(file);
+            choose(Some(path.display().to_string()));
+            app.session.active_layer = Some(countries);
+            assert_eq!(app.run("ui.saveItem", json!({"kind": kind})).unwrap()["started"], started, "{kind}");
+            assert!(app.export_job.is_some(), "{kind}");
+            app.session.active_layer = None;
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while land(&mut app) {
+                assert!(std::time::Instant::now() < end, "{kind} never landed");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the export worker publishes completion to its polled slot
+            }
+            assert!(path.is_file(), "{kind}: {:?}", app.session.notices);
+            if kind == "obj" {
+                assert!(std::fs::read(&path).unwrap().starts_with(b"#"), "an OBJ, whatever its name");
+            }
+            let ran = app.session.log.entries().last().unwrap();
+            assert_eq!((ran.command.as_str(), ran.ok), (command, true));
+            let given: Value = serde_json::from_str(&ran.params.to_string()).unwrap();
+            assert_eq!(given["mobile"] == true, kind == "mobilePackage", "{given}");
+            if kind == "obj" {
+                assert_eq!(given["layer"], countries, "{given}");
+            }
+        }
+    }
+
+    /// Export Mesh refuses what it can before it asks for a file, says a refusal once its pane shows
+    /// another section too, and doesn't use a file chosen for a layer that is another by then; a
+    /// layer elsewhere whose file is gone isn't said to be missing from the mesh.
+    #[test]
+    fn export_mesh_is_refused_before_its_file_is_asked_for() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dem.obj");
+        let choose = || crate::dialogs::PICKED.with(|p| *p.borrow_mut() = Some(path.display().to_string()));
+        let asked = || crate::dialogs::PICKED.with(|p| p.borrow().is_none());
+        choose();
+        crate::analysispane::export_mesh(&mut app, "mesh.obj", json!({"layer": ""}));
+        assert!(app.workflow.error.take().is_some() && !asked() && app.export_job.is_none());
+        let grid = "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2 3\n4 5 6\n7 8 9\n";
+        app.session.run("layer.addDataText", &json!({"fileName": "dem.asc", "text": grid})).unwrap();
+        let dem = app.session.map().layers.iter().find(|l| l.raster.is_some()).unwrap().name.clone();
+        let points = dir.path().join("sites.shp");
+        app.session.run("share.exportLayer", &json!({"layer": "Cities", "path": points})).unwrap();
+        app.session.run("layer.addData", &json!({"path": points, "name": "gone", "stream": true})).unwrap();
+        app.session.map_mut().layers.iter_mut().find(|l| l.name == "gone").unwrap().source.as_mut().unwrap().error = Some("gone".into());
+        // Said once of the map itself.
+        app.session.notice_landed_rasters();
+        let mark = app.session.notice_mark();
+        crate::analysispane::export_mesh(&mut app, "mesh.obj", json!({"layer": dem}));
+        assert!(asked() && app.workflow.error.is_none() && app.export_job.is_some(), "{:?}", app.workflow.error);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while land(&mut app) {
+            assert!(std::time::Instant::now() < end, "the mesh never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the export worker publishes completion to its polled slot
+        }
+        assert!(path.is_file());
+        let said: Vec<_> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(said.iter().any(|t| t.starts_with("Exported ")) && !said.iter().any(|t| t.contains("gone")), "{said:?}");
+    }
+
     /// Print draws the page on another thread and opens it once it is written; a second one waits
     /// for the first, whose file it would remove.
     #[test]

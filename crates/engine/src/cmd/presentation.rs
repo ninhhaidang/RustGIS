@@ -174,30 +174,36 @@ pub fn commands() -> Vec<C> {
         .view()
         .when(need_presentation)
         .params(r#"{"presentation"?, "path": "*.rgispres"}"#),
-        C::new("presentation.export", "Export Presentation", "Publish › Output", |s, p| {
-            super::exports::file_command(s, "presentation.export", p, |s, out| {
-                let path = out.path;
-                let i = index(s, p)?;
-                let dpi = f(p, "dpi").unwrap_or(120.0).clamp(48.0, 300.0);
-                let lower = path.to_ascii_lowercase();
-                let format = if lower.ends_with(".html") || lower.ends_with(".htm") {
-                    "html"
-                } else if lower.ends_with(".png") {
-                    "png"
-                } else if lower.ends_with(".pdf") {
-                    "pdf"
-                } else {
-                    return Err("export to a .pdf, .html or .png file".into());
-                };
-                let (bytes, pages) = export_within(s, i, format, dpi, out)?;
-                let answer = json!({"path": path, "pages": pages, "bytes": bytes.len()});
-                Ok(super::exports::Made::new(bytes, answer))
-            })
-        }).inputs(export_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("presentation.export", "Export Presentation", "Publish › Output", |s, p| super::exports::write_here(s, p, "presentation.export"))
+        .export("Export Presentation", export_work)
+        .inputs(export_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .view()
         .when(need_presentation)
         .params(r#"{"presentation"?, "path": "*.pdf|*.html (a self-contained slideshow, videos playable)|*.png (the first page)", "dpi"?: 48..300}"#),
     ]
+}
+
+/// `presentation.export`: a presentation's pages to a PDF, an HTML slideshow or the first page's
+/// PNG, drawn from a copy of the session.
+fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
+    let i = index(s, p)?;
+    let dpi = f(p, "dpi").unwrap_or(120.0).clamp(48.0, 300.0);
+    let lower = ps(p, "path").ok_or("path is required")?.to_ascii_lowercase();
+    let format = if lower.ends_with(".html") || lower.ends_with(".htm") {
+        "html"
+    } else if lower.ends_with(".png") {
+        "png"
+    } else if lower.ends_with(".pdf") {
+        "pdf"
+    } else {
+        return Err("export to a .pdf, .html or .png file".into());
+    };
+    let draws: Vec<u64> = drawn_maps(s, i, format).map(|m| m.instance_id()).collect();
+    super::exports::copied_export(s, p, &draws, move |s, _, out| {
+        let (bytes, pages) = export_within(s, i, format, dpi, out)?;
+        let answer = json!({"path": out.path, "pages": pages, "bytes": bytes.len()});
+        Ok(super::exports::Made::new(bytes, answer))
+    })
 }
 
 /// Derives generated labels from the public address before extracting a path or host. User
@@ -535,17 +541,21 @@ pub fn export_bytes(s: &mut Session, i: usize, format: &str, dpi: f64) -> Result
     export_within(s, i, format, dpi, super::exports::Output::UNLIMITED)
 }
 
+/// The maps the pages of presentation `i` show, in a file of `format` (a PNG holds the first page).
+fn drawn_maps<'a>(s: &'a Session, i: usize, format: &str) -> impl Iterator<Item = &'a rustgis_map::Map> {
+    let pages = if format == "png" { 1 } else { usize::MAX };
+    s.project
+        .presentations
+        .get(i)
+        .into_iter()
+        .flat_map(move |p| p.pages.iter().take(pages))
+        .filter_map(|page| if let PageKind::Map { map, .. } = &page.kind { Some(page_map(s, map)) } else { None })
+}
+
 /// [`export_bytes`] for the file `out` describes: a downloaded file, and the pages of a PDF or
 /// slideshow as they are drawn, are stopped as they pass its room.
 fn export_within(s: &mut Session, i: usize, format: &str, dpi: f64, out: super::exports::Output<'_>) -> Result<(Vec<u8>, usize), String> {
-    let revision = |s: &Session| {
-        rustgis_render::archive_revisions(s.project.presentations.get(i).into_iter().flat_map(|p| {
-            p.pages
-                .iter()
-                .take(if format == "png" { 1 } else { usize::MAX })
-                .filter_map(|page| if let PageKind::Map { map, .. } = &page.kind { Some(page_map(s, map)) } else { None })
-        }))
-    };
+    let revision = |s: &Session| rustgis_render::archive_revisions(drawn_maps(s, i, format));
     let before = revision(s);
     // The frames whose credits the pages cut off, each named by its page ([`page_credited`]).
     let mut credits = Vec::new();
@@ -612,7 +622,9 @@ fn export_bytes_inner(
     let (mut frames_pictured, mut pages_pictured) = (Vec::new(), Vec::new());
     // What the page budget does to its pages' resolution, each said once (#3463).
     let mut scale_notes = Vec::<String>::new();
+    rustgis_data::progress::begin(n);
     for k in 0..n {
+        rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
         if let Some(note) = page_scale(s, i, k, dpi, if format == "pdf" { "PDF" } else { "PNG" })
             && !scale_notes.contains(&note)
         {

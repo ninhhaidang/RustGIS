@@ -3809,6 +3809,7 @@ mod tests {
                 "data.convert" => json!({"path": "sites.geojson", "format": "geojson"}),
                 "ee.signIn" => json!({"project": "read-job-test", "serviceAccountKey": "missing.json"}),
                 "script.run" => json!({"script": "edit.addField {\"table\":\"records\",\"name\":\"result\"}"}),
+                "imagery.mesh" => json!({"layer": dem_id, "path": "dem.obj"}),
                 "info.fileLayers" => json!({"path": "layers.lpk"}),
                 "layer.addDatabase" => json!({"database": "layers.duckdb"}),
                 "layer.addDataBytes" => json!({"fileName": "grid.asc"}),

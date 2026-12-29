@@ -1668,6 +1668,34 @@ impl RasterLayer {
         matches!(self.style.renderer, RasterRenderer::Rgb { red: r, green: g, blue: b } if (r, g, b) == (red, green, blue))
     }
 
+    /// Whether what reading its pixels lost, or why it failed, has been said ([`Self::lost_unsaid`],
+    /// [`Self::error_unsaid`]).
+    pub fn has_said_reading(&self) -> bool {
+        self.lost_said || self.error_said
+    }
+
+    /// `copy`, made of this layer, has said what reading its pixels lost or why it failed: not said
+    /// again here, unless it was read again since.
+    pub fn reading_said_by(&mut self, copy: &RasterLayer) {
+        // One whose read ended meanwhile takes its pixels now: they are said unread until then.
+        self.poll_reload();
+        let same = match (&self.data, &copy.data) {
+            (Some(own), Some(copied)) => {
+                let of = "telling whether two layers hold one read";
+                Arc::ptr_eq(own.preview_ok(of), copied.preview_ok(of))
+            }
+            _ => false,
+        };
+        if same && copy.lost_said {
+            self.lost_said = true;
+            self.look_lost = None;
+            self.palette_lost = false;
+        }
+        if copy.error_said && self.error == copy.error {
+            self.error_said = true;
+        }
+    }
+
     /// What reading its pixels left out (`Raster::lost`) or repairing its style changed, the
     /// first time it is asked for after they landed, so it is said once: as the layer is added,
     /// as its project opens, or when they land later (the browser).

@@ -72,7 +72,7 @@ use picture::*;
 pub(in crate::cmd) use picture::{PICTURE_ADDRESS, picture_named};
 mod page;
 use page::*;
-mod preview;
+pub(crate) mod preview;
 pub use preview::*;
 mod profile;
 use profile::*;

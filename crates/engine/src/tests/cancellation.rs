@@ -222,6 +222,16 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("share.saveWebScene", json!({})),
         ("share.saveWebLinkChart", json!({})),
         ("share.upload", json!({"path": out("upload-src.txt")})),
+        ("share.export3d", json!({"layer": "Squares", "path": out("squares.obj")})),
+        ("presentation.export", json!({"path": out("slides.pdf"), "dpi": 36})),
+        ("time.export", json!({"path": out("steps.zip"), "width": 64, "height": 64})),
+        ("imagery.hostedImagery", json!({"layer": dem, "maxZoom": 8, "path": out("tiles.zip")})),
+        ("imagery.mesh", json!({"layer": dem, "path": out("mesh.obj")})),
+        ("map.save", json!({"path": out("saved.rgismap")})),
+        ("layer.save", json!({"layer": "Cities", "path": out("saved.rgislyr")})),
+        ("project.package", json!({"path": out("saved.rgispkg")})),
+        ("map.package", json!({"path": out("saved.rgismpk")})),
+        ("gp.package", json!({"path": out("results.rgisgpk")})),
     ];
     // Background exports that aren't run here, and why.
     let exempt = [
@@ -265,6 +275,15 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     let mut animated = session(&s);
     animated.run("animation.add", &Value::Null).unwrap();
     animated.run("animation.add", &json!({"seconds": 1})).unwrap();
+    // Two slides, two time steps and a run to package, each on a copy as the others need none.
+    let mut slides = session(&s);
+    slides.run("presentation.new", &json!({"name": "Slides"})).unwrap();
+    slides.run("presentation.mapPage", &json!({})).unwrap();
+    slides.run("presentation.mapPage", &json!({})).unwrap();
+    let mut timed = session(&s);
+    timed.run("time.set", &json!({"dates": ["2001-01-01", "2001-02-01"], "date": "2001-01-01"})).unwrap();
+    let mut ran = session(&s);
+    ran.run("gp.run", &json!({"tool": "buffer", "params": {"input": "Squares", "distance": 10}})).unwrap();
     // Small fixture for Share As, Manage re-share, and Upload background exports (#2922).
     let mut shared = Session::new(Project::default());
     {
@@ -307,6 +326,12 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             &bands
         } else if *command == "animation.export" {
             &animated
+        } else if *command == "presentation.export" {
+            &slides
+        } else if *command == "time.export" {
+            &timed
+        } else if *command == "gp.package" {
+            &ran
         } else if matches!(
             *command,
             "share.webMap"

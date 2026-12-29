@@ -113,10 +113,14 @@ pub fn play(app: &mut RustGisApp) -> Result<Value, String> {
 
 /// Exports the steps as an animated GIF.
 pub fn export(app: &mut RustGisApp) -> Result<Value, String> {
-    if app.services.download.is_some() {
+    if cfg!(target_arch = "wasm32") {
         return Err("exporting time animations needs the desktop app".into());
     }
     let name = crate::i18n::fmt("{map} time.gif", &[("map", &app.session.map().name)]);
+    // A phone offers the file to save.
+    if app.services.download.is_some() {
+        return app.run_offering("time.export", &name, json!({}), None);
+    }
     let owner = crate::dialogs::MapOwner::of(&app.session);
     app.ask_save(&name, &["gif"], tl!("Animated GIF"), move |app, picked| {
         let Some(path) = picked else { return Ok(Value::Null) };

@@ -95,7 +95,8 @@ pub fn commands() -> Vec<C> {
         .when(need_slider)
         .params(r#"{"by"?: steps (default 1; negative goes back), "wrap"?: bool (past the end starts over)}"#),
         C::new("time.info", "Time Slider", "View › Time", |s, _| Ok(info(s))).roles(&[]).effects(crate::policy::Effects::NONE).view(),
-        C::new("time.export", "Export Time Animation", "View › Time", export).inputs(export_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("time.export", "Export Time Animation", "View › Time", |s, p| super::exports::write_here(s, p, "time.export"))
+            .export("Export Time Animation", export_work).inputs(export_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()
             .when(need_slider)
             .params(r#"{"path": "*.gif" | "*.zip" (PNG frames), "width"?: px (64 to 1920, 640 by default), "height"?: px (64 to 1080, 400 by default), "speed"?: milliseconds a GIF's frame shows for (16 to 60000; default: the slider's), "from"?, "to"?: dates (default: the whole span)} (a size or speed outside its range is refused)"#),
@@ -352,32 +353,30 @@ pub(crate) fn export_reach(input: &super::InputContext<'_>, p: &Value) -> crate:
     reach
 }
 
-/// Renders every step (or those from `from` to `to`) and writes them as a GIF or a zip of PNGs.
-fn export(s: &mut Session, p: &Value) -> CmdResult {
-    let written = s.notice_mark();
-    // Files are written by the desktop app; the browser's go through its services.
+/// The work that renders every step (or those from `from` to `to`) to a GIF or a zip of PNGs,
+/// written where the export runs.
+fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
+    // The browser leaves the encoder out ([`frames`]); a phone's file is offered to save.
     if cfg!(target_arch = "wasm32") {
         return Err("exporting time animations needs the desktop app".into());
     }
-    let path = ps(p, "path").ok_or("path is required (a .gif, or a .zip of PNG frames)")?.to_string();
-    let lower = path.to_ascii_lowercase();
+    let lower = ps(p, "path").ok_or("path is required (a .gif, or a .zip of PNG frames)")?.to_ascii_lowercase();
     let gif = lower.ends_with(".gif");
     if !gif && !lower.ends_with(".zip") {
         return Err("path must end in .gif (an animation) or .zip (PNG frames)".into());
     }
-    let ExportFrames { saved, steps, width: w, height: h, speed } = export_frames(s.map(), p)?;
-    // Its steps keep the view: all frames hold as much of it (#4600).
-    let middle = super::share::middle_only(
-        "The time animation",
-        &format!("{w:.0} × {h:.0} frames"),
-        "they show",
-        super::share::view_held(s.map().camera, s.view_size, Some(w), Some(h)),
-        false,
-    );
-    // Each frame shows the view's extent, as Export Map does. The slider comes back however the
-    // frames end (an error, or a panic the session catches).
-    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        frames(s, "The time animation", steps.len(), (w, h, 96.0), gif.then_some(speed), |s, i| {
+    let ExportFrames { steps, width: w, height: h, speed, .. } = export_frames(s.map(), p)?;
+    super::exports::copied_export(s, p, &[s.map().instance_id()], move |s, _, out| {
+        // Its steps keep the view: all frames hold as much of it (#4600).
+        let middle = super::share::middle_only(
+            "The time animation",
+            &format!("{w:.0} × {h:.0} frames"),
+            "they show",
+            super::share::view_held(s.map().camera, s.view_size, Some(w), Some(h)),
+            false,
+        );
+        // Each frame shows the view's extent, as Export Map does.
+        let bytes = frames(s, "The time animation", steps.len(), (w, h, 96.0), gif.then_some(speed), |s, i| {
             if let (Some(sl), Some(t)) = (s.map_mut().time.as_mut(), steps.get(i)) {
                 sl.current = *t;
             }
@@ -385,20 +384,10 @@ fn export(s: &mut Session, p: &Value) -> CmdResult {
             // Zarr layers that follow the slider read this step's slice, here: each frame draws
             // its own step.
             super::zarr::follow_time_now(s);
-        })
-    }));
-    s.map_mut().time = Some(saved);
-    s.map_mut().apply_time();
-    // The step it is back at, read here: a command after the export may read the layer.
-    super::zarr::follow_time_now(s);
-    let bytes = made.map_err(|payload| crate::bug("Exporting the time steps", payload.as_ref()))??;
-    rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
-    // Said of a file written.
-    if let Some(note) = middle {
-        s.say(note);
-    }
-    s.retain_written_notices(written);
-    Ok(json!({"path": path, "frames": steps.len(), "bytes": bytes.len()}))
+        })?;
+        let answer = json!({"path": out.path, "frames": steps.len(), "bytes": bytes.len()});
+        Ok(super::exports::Made { notes: middle.into_iter().collect(), ..super::exports::Made::new(bytes, answer) })
+    })
 }
 
 /// The browser build doesn't export (files go through the app's services there), so it leaves

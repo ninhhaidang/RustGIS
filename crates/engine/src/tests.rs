@@ -29946,7 +29946,14 @@ fn a_project_raster_downloaded_in_the_background_says_its_losses_once_it_lands()
     use rustgis_data::raster::cog::{Example, example_with};
     let clean = example_with(&Example { size: 64, tile: 16, classes: true, ..Example::default() });
     let lossy = example_with(&Example { size: 64, tile: 16, classes: true, no_table: true, ..Example::default() });
-    for (bucket, file, want) in [("s3-landing-lossy", lossy, 1), ("s3-landing-clean", clean, 0)] {
+    // Said by a time animation that waits for it to land too, and then not said again of the map.
+    // One whose file can't be written says it as well.
+    for (bucket, file, want, export) in [
+        ("s3-landing-lossy", lossy.clone(), 1, None),
+        ("s3-landing-clean", clean, 0, None),
+        ("s3-landing-exported", lossy.clone(), 1, Some(true)),
+        ("s3-landing-unwritten", lossy, 1, Some(false)),
+    ] {
         let pixels = rustgis_data::raster::read_bytes("classes.tif", &file).unwrap();
         let base = serve_s3_together(vec![("classes.tif", file)]);
         let mut s = Session::new(Project::default());
@@ -29970,6 +29977,17 @@ fn a_project_raster_downloaded_in_the_background_says_its_losses_once_it_lands()
             t.notices_since(mark).iter().filter(|n| n.text.ends_with("it is a palette image with no colour table: drawn grey")).count()
         };
         assert_eq!(said(&t), 0, "said before it landed");
+        if let Some(written) = export {
+            t.run("time.set", &json!({"dates": ["2001-01-01", "2001-02-01"], "date": "2001-01-01"})).unwrap();
+            let dir = std::env::temp_dir().join(format!("rustgis-landing-steps-{}", std::process::id()));
+            if written {
+                std::fs::create_dir_all(&dir).unwrap();
+            }
+            let ran = t.run("time.export", &json!({"path": dir.join("steps.zip"), "width": 64, "height": 64}));
+            assert_eq!(ran.is_ok(), written, "{ran:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(said(&t), 1, "{:?}", t.notices_since(mark));
+        }
         draw_until(&mut t, |t| rl(t).data.is_some());
         assert!(rl(&t).data.is_some(), "{:?}", rl(&t).error);
         assert_eq!(said(&t), want, "{:?}", t.notices_since(mark));
@@ -47364,6 +47382,70 @@ fn raster_tools_run_on_another_thread() {
     assert!(runs_in_background("raster.editPixels").is_none());
 }
 
+/// A presentation says nothing of a layer whose source had failed when none of its pages shows that
+/// layer's map, and isn't written without it when one does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_presentation_reports_failed_layers_of_the_maps_it_shows() {
+    let mut s = world();
+    let dir = std::env::temp_dir().join(format!("rustgis-deck-failed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shp = dir.join("sites.shp");
+    s.run("share.exportLayer", &json!({"layer": "Cities", "path": shp})).unwrap();
+    s.run("layer.addData", &json!({"path": shp, "name": "gone", "stream": true})).unwrap();
+    for part in ["shp", "shx", "dbf", "prj"] {
+        std::fs::remove_file(shp.with_extension(part)).unwrap();
+    }
+    s.map_mut().layers.iter_mut().find(|l| l.name == "gone").unwrap().source.as_mut().unwrap().error = Some("gone".into());
+    s.notice_landed_rasters();
+    s.run("presentation.new", &json!({"name": "Deck"})).unwrap();
+    let deck = json!({"path": dir.join("deck.pdf"), "dpi": 48});
+    let mark = s.notice_mark();
+    s.run("presentation.export", &deck).unwrap();
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("gone")), "a title page shows no map: {:?}", s.notices_since(mark));
+    s.run("presentation.mapPage", &json!({})).unwrap();
+    let e = s.run("presentation.export", &deck).unwrap_err();
+    assert!(e.contains("gone: could not read"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What a saving command would save is told apart from another map, layer or group that has taken
+/// its name since.
+#[test]
+fn what_an_item_save_names_is_told_apart_from_its_namesake() {
+    use crate::cmd::items::{saved_by, saves};
+    let mut s = world();
+    s.run("group.add", &json!({"name": "Places", "layers": ["Cities"]})).unwrap();
+    s.run("map.new", &json!({"name": "Second"})).unwrap();
+    s.run("map.activate", &json!({"name": s.project.maps[0].name.clone()})).unwrap();
+    let group = json!({"kind": "layer", "group": "Places"});
+    let (command, params, name) = saved_by(&s, "layer", &group).unwrap().unwrap();
+    assert!((command, params.get("format")) == ("layer.save", None) && name.starts_with("Places"), "{params} {name}");
+    let (places, second) = (saves(&s, command, &params), saves(&s, "map.save", &json!({"map": "Second"})));
+    assert!(!places.is_empty() && !second.is_empty());
+    assert_eq!(saves(&s, command, &params), places);
+    s.run("group.set", &json!({"group": "Places", "name": "Was"})).unwrap();
+    assert!(saves(&s, command, &params).is_empty());
+    // An empty group removed, and another given its id and its name: past the last id, a new one
+    // takes the lowest that is free.
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Lakes").unwrap().id = u32::MAX;
+    let empty = json!({"group": "Empty"});
+    let mut add = || {
+        s.run("group.add", &json!({"name": "Empty"})).unwrap();
+        let saved = (s.map().groups.iter().find(|g| g.name == "Empty").unwrap().id, saves(&s, command, &empty));
+        s.run("group.remove", &empty).unwrap();
+        saved
+    };
+    let (was, again) = (add(), add());
+    assert!(was.0 == again.0 && was.1 != again.1, "{was:?} {again:?}");
+    s.run("group.add", &json!({"name": "Places", "layers": ["Rivers"]})).unwrap();
+    assert_ne!(saves(&s, command, &params), places);
+    s.project.maps[1].name = "Was".into();
+    s.project.maps[0].name = "Second".into();
+    assert_ne!(saves(&s, "map.save", &json!({"map": "Second"})), second);
+    assert!(saved_by(&s, "obj", &json!({"layer": "Cities"})).unwrap().unwrap().1["format"] == "obj");
+}
+
 /// Export Features and Export Raster written on another thread, as the app writes them (#1291
 /// step 3): the file, the answer and what the export says are those of one written here, nothing
 /// is said until it lands, and one cancelled before it starts writes nothing (a cancel in the
@@ -47388,6 +47470,10 @@ fn exports_run_on_another_thread() {
     s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
     s.run("animation.add", &Value::Null).unwrap();
     s.run("animation.add", &json!({"seconds": 1})).unwrap();
+    s.run("presentation.new", &json!({"name": "Slides"})).unwrap();
+    s.run("presentation.mapPage", &json!({})).unwrap();
+    s.run("time.set", &json!({"dates": ["2001-01-01", "2001-02-01"], "date": "2001-01-01"})).unwrap();
+    s.run("gp.run", &json!({"tool": "buffer", "params": {"input": "Cities", "distance": 1000}})).unwrap();
     for (command, file, p) in [
         ("animation.export", "animation.zip", json!({"fps": 2, "width": 64, "height": 64})),
         ("data.convert", "converted.geojson", json!({"layer": "Cities", "format": "geojson"})),
@@ -47402,6 +47488,16 @@ fn exports_run_on_another_thread() {
         ("share.exportLayer", "countries.gpkg", json!({"layer": "Countries", "crs": "EPSG:3857"})),
         ("share.exportRaster", "dem.tif", json!({"layer": dem})),
         ("share.exportRaster", "dem_cog.tif", json!({"layer": dem, "cog": true})),
+        ("share.export3d", "countries.stl", json!({"layer": "Countries"})),
+        ("presentation.export", "slides.png", json!({"dpi": 48})),
+        ("time.export", "steps.zip", json!({"width": 64, "height": 64})),
+        ("imagery.hostedImagery", "tiles.zip", json!({"layer": dem, "maxZoom": 8})),
+        ("imagery.mesh", "dem.obj", json!({"layer": dem})),
+        ("map.save", "map.rgismap", json!({})),
+        ("layer.save", "cities.rgislyr", json!({"layer": "Cities"})),
+        ("project.package", "all.rgispkg", json!({})),
+        ("map.package", "map.rgismpk", json!({"mobile": true})),
+        ("gp.package", "results.rgisgpk", json!({})),
     ] {
         assert!(runs_in_background(command).is_some(), "{command}");
         let (here, there, cancelled) = (at(&format!("here_{file}")), at(&format!("there_{file}")), at(&format!("cancelled_{file}")));

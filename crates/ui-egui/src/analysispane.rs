@@ -2771,6 +2771,29 @@ fn settle_section(app: &mut RustGisApp) {
     }
 }
 
+/// Asks where to save the mesh of the raster `params` names, then writes it on another thread. A
+/// refusal is shown in the pane that asked, or as a notice once it shows another section.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn export_mesh(app: &mut RustGisApp, name: &str, mut params: Value) {
+    let section = app.workflow.section;
+    // By its id, as another raster may take its name while the file is asked for.
+    if let Ok(id) = app.session.layer_id(&params) {
+        params["layer"] = json!(id);
+    }
+    let asked = app.ask_export("imagery.mesh", params, name, ("obj", tl!("3D mesh")), move |app, ran| {
+        let error = ran.as_ref().err().cloned();
+        if app.workflow.section == section {
+            app.workflow.error = error;
+        } else if let Some(error) = error {
+            app.session.notify(error, true);
+        }
+        ran
+    });
+    if app.workflow.section == section {
+        app.workflow.error = asked.err();
+    }
+}
+
 /// Draws the active workflow form; raster functions share their step parameters with the
 /// Function Editor so Apply and Add Step honor the same choices.
 pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
@@ -4001,25 +4024,8 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     if app.services.download.is_some() {
                         app.workflow.error = app.run_offering("imagery.mesh", &name, params, None).err();
                     } else {
-                        match app.session.run("imagery.mesh", &params) {
-                            Ok(v) => {
-                                let bytes = v["text"].as_str().unwrap_or("").as_bytes().to_vec();
-                                let section = app.workflow.section;
-                                let _ = app.ask_save(&name, &["obj"], tl!("3D mesh"), move |app, picked| {
-                                    let Some(path) = picked else { return Ok(Value::Null) };
-                                    let error = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes)
-                                        .err()
-                                        .map(|e| e.to_string());
-                                    if app.workflow.section == section {
-                                        app.workflow.error = error;
-                                    } else if let Some(error) = error {
-                                        app.session.notify(error, true);
-                                    }
-                                    Ok(Value::Null)
-                                });
-                            }
-                            Err(e) => app.workflow.error = Some(e),
-                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        export_mesh(app, &name, params);
                     }
                 }
             }

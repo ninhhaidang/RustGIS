@@ -171,7 +171,8 @@ pub fn commands() -> Vec<C> {
         C::new("imagery.mosaic", "Build Mosaic", "Imagery › Ortho Mapping", mosaic).inputs(workspace_mosaic_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Build Mosaic", mosaic_work)
             .params(r#"{"name": workspace, "ran"?: (internal: a raster the app has worked out)}"#),
-        C::new("imagery.mesh", "Export Mesh", "Imagery › Reality Mapping", mesh).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("imagery.mesh", "Export Mesh", "Imagery › Reality Mapping", mesh)
+            .export("Export Mesh", mesh_work).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()
             .params(r#"{"layer": elevation raster name|id, "path"?: "*.obj" (the text is returned without one), "step"?: pixels between vertices}"#),
     ]
@@ -5502,10 +5503,25 @@ fn mosaic_crs(w: &Workspace, imgs: &[Arc<Raster>]) -> Result<(Crs, Option<String
 
 /// A surface model as a triangle mesh (Wavefront OBJ), in metres from its south-west corner.
 fn mesh(s: &mut Session, p: &Value) -> CmdResult {
-    let written = s.notice_mark();
-    if ps(p, "path").is_some_and(|path| !path.to_ascii_lowercase().ends_with(".obj")) {
-        return Err("the mesh is written to an .obj file".into());
+    if ps(p, "path").is_some() {
+        return super::exports::write_here(s, p, "imagery.mesh");
     }
+    let (r, step, overview_loss) = mesh_grid(s, p)?;
+    let mut obj = Vec::new();
+    let (v, faces) = write_surface(&mut obj, &r, step)?;
+    let text = String::from_utf8(obj).map_err(|e| e.to_string())?;
+    if let Some(message) = overview_loss {
+        s.notify_loss(LossCode::ApproximatedOverview, message);
+    }
+    Ok(json!({"text": text, "vertices": v, "faces": faces}))
+}
+
+/// A mesh's grid, the cells between two of its vertices, and what is lost when the grid is an
+/// overview.
+type MeshGrid = (Arc<Raster>, i64, Option<crate::notice_text::NoticeText>);
+
+/// What `imagery.mesh` builds its mesh from.
+fn mesh_grid(s: &Session, p: &Value) -> Result<MeshGrid, String> {
     let r = raster(s, p, "building a mesh from the held elevation grid")?;
     // The mesh is laid out in metres on the ground, which a scan has none of.
     r.require_coordinates_coded()?;
@@ -5515,39 +5531,26 @@ fn mesh(s: &mut Session, p: &Value) -> CmdResult {
         return Err("the mesh would be too large; use a larger step".into());
     }
     let overview_loss = super::raster::overview_inputs([((), raster_name(s.map(), p)?, r.as_ref())]);
-    match ps(p, "path") {
-        Some(_) if s.downloads_files() => super::exports::download_command(s, "imagery.mesh", p, |s, out| {
-            let mut counts = (0, 0);
-            let obj = out.file(|w| {
-                counts = write_surface(w, &r, step)?;
-                Ok(())
-            })?;
-            let answer = json!({"path": out.path, "vertices": counts.0, "faces": counts.1});
-            if let Some(message) = overview_loss {
-                s.notify_loss(LossCode::ApproximatedOverview, message);
-            }
-            Ok(super::exports::Made::new(obj, answer))
-        }),
-        Some(path) => {
-            let mut obj = Vec::new();
-            let (v, faces) = write_surface(&mut obj, &r, step)?;
-            rustgis_data::io::write_atomic(std::path::Path::new(path), &obj).map_err(|e| super::exports::io_error(&e, path))?;
-            if let Some(message) = overview_loss {
-                s.notify_loss(LossCode::ApproximatedOverview, message);
-            }
-            s.retain_written_notices(written);
-            Ok(json!({"path": path, "vertices": v, "faces": faces}))
-        }
-        None => {
-            let mut obj = Vec::new();
-            let (v, faces) = write_surface(&mut obj, &r, step)?;
-            let text = String::from_utf8(obj).map_err(|e| e.to_string())?;
-            if let Some(message) = overview_loss {
-                s.notify_loss(LossCode::ApproximatedOverview, message);
-            }
-            Ok(json!({"text": text, "vertices": v, "faces": faces}))
-        }
+    Ok((r, step, overview_loss))
+}
+
+/// `imagery.mesh` with a `path`: the mesh written there.
+fn mesh_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
+    if ps(p, "path").is_some_and(|path| !path.to_ascii_lowercase().ends_with(".obj")) {
+        return Err("the mesh is written to an .obj file".into());
     }
+    let (r, step, overview_loss) = mesh_grid(s, p)?;
+    super::exports::copied_export(s, p, &[], move |s, _, out| {
+        let mut counts = (0, 0);
+        let obj = out.file(|w| {
+            counts = write_surface(w, &r, step)?;
+            Ok(())
+        })?;
+        if let Some(message) = overview_loss {
+            s.notify_loss(LossCode::ApproximatedOverview, message);
+        }
+        Ok(super::exports::Made::new(obj, json!({"path": out.path, "vertices": counts.0, "faces": counts.1})))
+    })
 }
 
 /// Writes surface model `r`, every `step`th cell, to `w` as an OBJ mesh, a line at a time: how
@@ -5560,6 +5563,7 @@ fn write_surface(w: &mut dyn std::io::Write, r: &Raster, step: i64) -> Result<(u
     let mut ids = vec![0usize; (nc * nr) as usize];
     let mut v = 0usize;
     for j in 0..nr {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         for i in 0..nc {
             if let Some(z) = r.value(0, i * step, j * step) {
                 v += 1;
@@ -5573,6 +5577,7 @@ fn write_surface(w: &mut dyn std::io::Write, r: &Raster, step: i64) -> Result<(u
     let id = |i: i64, j: i64| ids.get((j * nc + i) as usize).copied().unwrap_or(0);
     let mut faces = 0;
     for j in 0..nr - 1 {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         for i in 0..nc - 1 {
             let (a, b2, c, d) = (id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
             if a > 0 && b2 > 0 && c > 0 {
