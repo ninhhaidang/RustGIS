@@ -183,3 +183,131 @@ fn a_page_that_cannot_be_drawn_says_nothing_of_its_dpi() {
         }
     }
 }
+
+/// A page of `(w, h)` mm with the frame "Map" of map "m" 5 mm in from its edges.
+fn framed(w: f64, h: f64) -> Layout {
+    let mut layout = Layout::new("Page", w, h);
+    let frame = serde_json::from_value(serde_json::json!({"MapFrame": {
+        "map": "m", "center": {"x": 0, "y": 0}, "scale": 5_500_000, "border_width": 0
+    }}))
+    .unwrap();
+    layout.add("Map", (5.0, 5.0, w - 10.0, h - 10.0), frame);
+    layout
+}
+
+/// A map whose only layer is two green squares, 20 degrees to each side of 0, 0 along `across` (the
+/// equator) or along the meridian.
+fn two_squares(across: bool) -> Map {
+    use rustgis_data::{Dataset, Geometry};
+    let green = Rgba::rgb(0x20, 0x90, 0x30);
+    let mut ds = Dataset::new("Squares", rustgis_data::GeometryType::Polygon, Vec::new());
+    for at in [-20.0, 20.0] {
+        let (x, y) = if across { (at, 0.0) } else { (0.0, at) };
+        let ring = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)];
+        let ring = ring.map(|(dx, dy)| rustgis_geom::Coord::new(x + dx, y + dy)).to_vec();
+        ds.push(Some(Geometry::Polygon(vec![vec![ring]])), Vec::new());
+    }
+    let mut layer = rustgis_map::Layer::new(1, ds);
+    layer.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol {
+        fill: green,
+        stroke: green,
+        ..rustgis_map::Symbol::default_for(rustgis_data::GeometryType::Polygon, 1)
+    });
+    let mut map = Map::new("m");
+    map.add_layer(layer);
+    map
+}
+
+/// A frame past the longest side a map is drawn at shows all of its map, each place where a small
+/// picture of the same page has it, and isn't cut at that side (#6212).
+#[test]
+fn a_frame_past_the_side_limit_is_drawn_whole() {
+    for across in [true, false] {
+        let layout = if across { framed(1000.0, 15.0) } else { framed(15.0, 1000.0) };
+        // Where the first square starts and the last one ends along the page, in mm.
+        let ends = |dpi: f64| {
+            let pm = render(&layout, &mut [two_squares(across)], dpi, &PageInfo::default()).unwrap();
+            let long = if across { pm.width() } else { pm.height() };
+            let green = |i: u32| {
+                let p = if across { pm.pixel(i, pm.height() / 2) } else { pm.pixel(pm.width() / 2, i) }.unwrap();
+                p.green() > 100 && p.red() < 100
+            };
+            let mm = 1000.0 / f64::from(long);
+            let first = (0..long).find(|&i| green(i)).expect("a square");
+            let last = (0..long).rev().find(|&i| green(i)).expect("a square");
+            (long, f64::from(first) * mm, f64::from(last) * mm)
+        };
+        let (long, first, last) = ends(300.0);
+        assert!(long > crate::MAX_SIDE, "{long}");
+        let (_, small_first, small_last) = ends(72.0);
+        assert!(small_last > 800.0, "{small_last}");
+        assert!((first - small_first).abs() < 0.8 && (last - small_last).abs() < 0.8, "{first} {last}, not {small_first} {small_last}");
+    }
+}
+
+/// In the browser the page itself is lowered at these resolutions.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_frame_drawn_below_the_pages_dpi_says_so() {
+    let a3 = framed(420.0, 297.0);
+    // 410 mm at 8192 pixels is 507.5 dpi.
+    let why = "drawn at a lower resolution than the page, as a frame's map holds at most 8192 pixels a side: \"Map\" (1) at 507 dpi";
+    for (format, what) in
+        [("PNG", ""), ("PDF", "the pictures and the detail of the vectors of "), ("SVG", "the pictures and the detail of the vectors of ")]
+    {
+        assert_eq!(page_scale_notice(&a3, 400.0, format), None, "{format}");
+        assert_eq!(page_scale_notice(&a3, 600.0, format).unwrap(), format!("In the {format}, {what}1 map frame(s) are {why}"));
+    }
+    // A hidden frame isn't drawn.
+    let mut hidden = a3.clone();
+    hidden.elements[0].visible = false;
+    assert_eq!(page_scale_notice(&hidden, 600.0, "PNG"), None);
+}
+
+/// A region past the page's edge is drawn cut to the page, so a frame it meets out there isn't named.
+#[test]
+fn a_region_says_nothing_of_a_frame_off_the_page() {
+    let mut layout = framed(1010.0, 30.0);
+    (layout.width, layout.height) = (100.0, 100.0);
+    let mut said = |x: f64, region: [f64; 4]| {
+        layout.elements[0].x = x;
+        region_scale_notice(&layout, 300.0, region, "PNG")
+    };
+    let across = [90.0, 0.0, 50.0, 20.0];
+    assert_eq!(said(110.0, across), None);
+    let on_it = said(95.0, across).unwrap();
+    assert!(on_it.ends_with("\"Map\" (1) at 208 dpi"), "{on_it}");
+    // None of this region is on the page.
+    assert_eq!(said(95.0, [100.0, 0.0, 50.0, 20.0]), None);
+}
+
+/// A map frame doesn't turn, so one with a rotation set all the same is named once, at the dpi of
+/// one without.
+#[test]
+fn a_frame_with_a_rotation_set_is_named_once() {
+    let mut layout = framed(1000.0, 15.0);
+    let upright = page_scale_notice(&layout, 300.0, "PNG").unwrap();
+    layout.elements[0].rotation = 30.0;
+    assert_eq!(turn_of(&layout.elements[0]), None);
+    assert_eq!(page_scale_notice(&layout, 300.0, "PNG").unwrap(), upright);
+    assert_eq!(upright.matches("\"Map\" (1)").count(), 1, "{upright}");
+}
+
+/// A page lowered itself says its own dpi, and then the frame's, lower still.
+#[test]
+fn a_lowered_page_says_a_frame_drawn_lower_still() {
+    let said = page_scale_notice(&framed(5000.0, 20.0), 150.0, "PNG").unwrap();
+    assert!(said.starts_with("The PNG is drawn at 60 dpi, not the 150 dpi asked: "), "{said}");
+    assert!(said.ends_with(": \"Map\" (1) at 41 dpi"), "{said}");
+}
+
+/// A region has a resolution of its own, and says only the frames in it.
+#[test]
+fn a_region_says_a_frame_it_draws_below_its_dpi() {
+    let mut layout = framed(1000.0, 15.0);
+    layout.height = 200.0;
+    let said = region_scale_notice(&layout, 300.0, [900.0, 0.0, 50.0, 15.0], "PNG").unwrap();
+    assert!(said.ends_with("\"Map\" (1) at 210 dpi"), "{said}");
+    assert_eq!(region_scale_notice(&layout, 300.0, [900.0, 100.0, 50.0, 15.0], "PNG"), None);
+    assert_eq!(region_scale_notice(&layout, 200.0, [900.0, 0.0, 50.0, 15.0], "PNG"), None);
+}

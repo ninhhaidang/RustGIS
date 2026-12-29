@@ -192,7 +192,7 @@ fn layout_page_themed(
     for (_, note) in colorbars {
         s.say_warning(note);
     }
-    // A region has a budget of its own: of it, only what it draws a turned element below.
+    // A region has a budget of its own: of it, only the turned elements and map frames drawn below it.
     let drawn_page = rustgis_render::layout::anchored_page(&layout, &s.project.maps);
     say_page_scale(
         s,

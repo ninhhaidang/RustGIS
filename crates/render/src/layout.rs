@@ -159,7 +159,8 @@ pub fn render(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageInfo) -> R
 /// left, cut to the page), drawn at `dpi` rather than cut out of a whole page drawn smaller: a
 /// closer look at small text. Its scale is the region's own, lowered only when the region's
 /// picture passes the page budget ([`MAX_SIDE`], `MAX_PIXELS`), not the whole page's. A frame the
-/// region meets is drawn whole and placed, as on the page; one it doesn't meet isn't drawn (its
+/// region meets is drawn whole and placed, as on the page, at a lower scale when its own map would pass
+/// [`crate::MAX_SIDE`] ([`region_scale_notice`] says so); one it doesn't meet isn't drawn (its
 /// view still serves legends and extent indicators), unless a table or chart reads it. The caller checks the region meets the page.
 pub fn render_region(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageInfo, region: [f64; 4]) -> Result<Pixmap, String> {
     // Tables and charts read their frame's features as its drawing reads them (a streamed
@@ -379,9 +380,9 @@ pub fn page_scale_notice(layout: &Layout, dpi: f64, format: &str) -> Option<Stri
     let asked = asked_scale(dpi);
     let (w, h, k) = page_geometry(layout, dpi);
     // Not `k < asked`: the side limits give `k` back an ulp short on every ordinary page.
-    let turned = turned_scale_notice(layout, k, [0.0, 0.0, layout.width, layout.height], format);
+    let elements = element_scale_notice(layout, k, [0.0, 0.0, layout.width, layout.height], format);
     if !(k.is_finite() && k > 0.0 && k < asked * (1.0 - 1e-6)) {
-        return turned;
+        return elements;
     }
     let dpi_of = |k: f64| k * 96.0 / PT_PER_MM;
     // The dpi drawn at is floored, as Capture To Clipboard says it; the one asked is rounded.
@@ -392,9 +393,9 @@ pub fn page_scale_notice(layout: &Layout, dpi: f64, format: &str) -> Option<Stri
     } else {
         format!("The {format}'s pictures and the detail of its vectors are drawn at {drawn} dpi, not the {wanted} dpi asked: {limits}")
     };
-    // A turned element can be drawn lower still.
-    Some(match turned {
-        Some(turned) => format!("{page}. {turned}"),
+    // A turned element or a map frame can be drawn lower still.
+    Some(match elements {
+        Some(elements) => format!("{page}. {elements}"),
         None => page,
     })
 }
@@ -447,10 +448,65 @@ fn turned_scale_notice(layout: &Layout, k: f64, area: [f64; 4], format: &str) ->
     })
 }
 
+/// The physical pixels a point a map frame of `w` × `h` points is drawn at on a page of `ppp`: the
+/// page's own, lowered for a frame whose picture would pass the page's pixel budget or the longest
+/// side a map is drawn at ([`crate::MAX_SIDE`]), which would cut its map short (#6212). The picture
+/// is then scaled up to the frame.
+fn frame_scale(ppp: f64, w: f64, h: f64) -> f64 {
+    ppp.min((MAX_PIXELS / (w * h).max(1.0)).sqrt()).min(f64::from(crate::MAX_SIDE) / w.max(h).max(1.0)).max(0.01)
+}
+
+/// What drawing `area` of a page, in millimetres, at `k` pixels a millimetre does to its map frames
+/// too large to be drawn at the page's resolution ([`frame_scale`]): each with the dpi it is drawn
+/// at, or `None` when there is none. A map frame doesn't turn ([`rustgis_map::layout::Element::rotation`]),
+/// so [`turned_scale_notice`] never names one. This reads the layout alone, so it can name a frame
+/// whose map is missing from the project, which is drawn as a placeholder.
+fn frame_scale_notice(layout: &Layout, k: f64, area: [f64; 4], format: &str) -> Option<String> {
+    let lowered: Vec<String> = layout
+        .elements
+        .iter()
+        .filter(|e| e.visible && matches!(e.kind, ElementKind::MapFrame { .. }) && meets(e, area, 0.0))
+        .filter_map(|e| {
+            let ppp = k / PT_PER_MM;
+            let drawn = frame_scale(ppp, e.w * PT_PER_MM, e.h * PT_PER_MM);
+            (drawn < ppp * (1.0 - 1e-6)).then(|| format!("\"{}\" ({}) at {:.0} dpi", e.name, e.id, (drawn * 96.0).floor()))
+        })
+        .collect();
+    (!lowered.is_empty()).then(|| {
+        let (n, side) = (lowered.len(), crate::MAX_SIDE);
+        let what = if format == "PNG" { "" } else { "the pictures and the detail of the vectors of " };
+        // On the desktop a map as large as its sides allow is still within the pixel budget.
+        let in_all = if MAX_PIXELS < f64::from(side) * f64::from(side) {
+            format!(" and {:.0} million pixels in all", MAX_PIXELS / 1e6)
+        } else {
+            String::new()
+        };
+        format!(
+            "In the {format}, {what}{n} map frame(s) are drawn at a lower resolution than the page, as a frame's map holds at most {side} pixels a side{in_all}: {}",
+            lowered.join(", ")
+        )
+    })
+}
+
+/// What [`turned_scale_notice`] and [`frame_scale_notice`] say of `area`, in one text.
+fn element_scale_notice(layout: &Layout, k: f64, area: [f64; 4], format: &str) -> Option<String> {
+    let said: Vec<String> =
+        [turned_scale_notice(layout, k, area, format), frame_scale_notice(layout, k, area, format)].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(". "))
+}
+
 /// [`page_scale_notice`] for the `region` of a page drawn at `dpi` ([`render_region`]), which has a
-/// budget of its own: only the turned elements in it that are drawn below its resolution.
+/// budget of its own: only the turned elements and the map frames in it that are drawn below its
+/// resolution. Its part off the page isn't drawn, so what is only there isn't named.
 pub fn region_scale_notice(layout: &Layout, dpi: f64, region: [f64; 4], format: &str) -> Option<String> {
-    turned_scale_notice(layout, region_scale(dpi, region[2], region[3]), region, format)
+    let [x, y, w, h] = region;
+    let (x0, y0) = (x.max(0.0), y.max(0.0));
+    let (w_on, h_on) = ((x + w).min(layout.width) - x0, (y + h).min(layout.height) - y0);
+    if w_on <= 0.0 || h_on <= 0.0 {
+        return None;
+    }
+    // The scale is the whole region's, as it is drawn.
+    element_scale_notice(layout, region_scale(dpi, w, h), [x0, y0, w_on, h_on], format)
 }
 
 /// How far beyond its box, in millimetres, an element is first drawn for a picture
@@ -908,8 +964,7 @@ fn draw_page(
                 // This frame's fills go under all its outlines, so none hides another's.
                 let fills: Vec<_> = outlines.iter().filter_map(|(_, i, _, globe, ring)| Some((ring.as_slice(), *globe, i.fill?))).collect();
                 let Some(map) = maps.get_mut(mi) else { continue };
-                // A frame larger than the page budget is drawn at a lower resolution and scaled up.
-                let fppp = ppp.min((MAX_PIXELS / (fw * fh).max(1.0)).sqrt()).max(0.01);
+                let fppp = frame_scale(ppp, fw, fh);
                 let view = View { width: fw, height: fh, pixels_per_point: fppp, camera: cam, sky: false };
                 // A frame shaped by a layer's polygons is cut to them as they lie on it (#3457);
                 // when they can't shape it, it is drawn as its rectangle, and that is said.

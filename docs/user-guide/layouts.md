@@ -1833,7 +1833,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   A page that would pass 12,000 pixels a side, or 100 million pixels in all (25 million in the
   browser), is drawn at a lower dpi, and the export says which, with the loss code
   [`approximated.resolution`](loss-codes.md#approximated.resolution): a PNG at that dpi, a PDF's or
-  SVG's pictures and the detail of its vectors.
+  SVG's pictures and the detail of its vectors. A map frame that would pass 8,192 pixels a side is
+  drawn whole at a lower dpi than the rest of the page, and the export says that too.
   **Print** opens the PDF in the system viewer on desktop; **Save Layout File** and
   **Import Layout** move layouts between projects (`.rgislayout`).
 - **Capture To Clipboard** copies an image of the current page at 192 dpi, with any text still being

@@ -111,3 +111,25 @@ fn a_browsers_layout_download_says_it() {
         }
     }
 }
+
+/// A page inside the limit with a map frame past the longest side a map is drawn at: the export
+/// says the frame's dpi, with the same loss code, and nothing where the frame fits (#6212).
+#[test]
+fn a_layout_export_says_the_dpi_of_a_frame_drawn_lower_than_its_page() {
+    let dir = Dir::new("scale-frame");
+    let mut s = strip();
+    s.run("layout.page", &json!({"width": 1000, "height": 20})).unwrap();
+    s.run("layout.addFrame", &json!({"x": 0, "y": 0, "w": 1000, "h": 20})).unwrap();
+    for (dpi, said) in [(300.0, 1), (200.0, 0)] {
+        for ext in ["png", "pdf", "svg"] {
+            let mark = s.notice_mark();
+            s.run("layout.export", &json!({"path": dir.0.join(format!("page.{ext}")), "dpi": dpi})).unwrap();
+            let notes: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("map frame(s) are drawn")).collect();
+            assert_eq!(notes.len(), said, "{ext} at {dpi}: {notes:?}");
+            assert!(
+                notes.iter().all(|n| n.text.ends_with("at 208 dpi") && n.loss() == Some(LossCode::ApproximatedResolution)),
+                "{notes:?}"
+            );
+        }
+    }
+}
