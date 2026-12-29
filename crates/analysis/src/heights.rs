@@ -1,6 +1,6 @@
 //! The heights (Z) and measures (M) of what a tool writes (#726): those of the vertices it keeps,
 //! taken along with them, and those of a place between two vertices, worked out along their edge.
-//! No tool makes one up: a result has heights only where every feature it is made of had them.
+//! A tool leaves a value missing wherever its source gives none.
 use rustgis_data::loss::{LossCode, LossMessage};
 use rustgis_data::{Coord, Dataset, Geometry, RowRef, Shape, Value, Zm};
 use std::ops::Range;
@@ -21,6 +21,8 @@ pub enum Heights {
     KeepsIfJoinedHave,
     /// It writes places along its input's edges.
     Interpolates,
+    /// It restores the values along the source paths of a cut feature.
+    FollowsSource,
     /// It works in x and y.
     Drops,
 }
@@ -38,6 +40,9 @@ impl Heights {
                 "Keeps heights (Z) and measures (M) where every line joined has them; otherwise drops those of the lines joined, with a notice. Where the ends joined have different ones, keeps the first line's, with a notice."
             }
             Heights::Interpolates => "Interpolates heights (Z) and measures (M) along the edges of its input, with a notice.",
+            Heights::FollowsSource => {
+                "Keeps heights (Z) and measures (M) at source vertices and interpolates them along source edges. Values from a second layer require the same recorded vertical system. Interpolated or missing values are counted."
+            }
             Heights::Drops => "Works in x and y: drops heights (Z) and measures (M), with a notice.",
         }
     }
@@ -61,18 +66,13 @@ pub(crate) fn of_tool(id: &str) -> Option<Heights> {
         | "zonalStats"
         | "getisOrdGiStar"
         | "simplify" => Heights::Keeps,
-        "checkGeometry" | "repairGeometry" | "clip" | "erase" | "bendLines" => Heights::KeepsUnchanged,
+        "checkGeometry" | "repairGeometry" | "bendLines" => Heights::KeepsUnchanged,
         "merge" | "convexHull" => Heights::KeepsIfAllHave,
         "unsplitLine" => Heights::KeepsIfJoinedHave,
         "pointsAlongLines" => Heights::Interpolates,
+        "clip" | "erase" | "intersect" | "identity" | "union" | "symmetricalDifference" | "update" | "split" => Heights::FollowsSource,
         "featureEnvelopeToPolygon"
         | "buffer"
-        | "intersect"
-        | "identity"
-        | "union"
-        | "symmetricalDifference"
-        | "update"
-        | "split"
         | "dissolve"
         | "traceNetwork"
         | "serviceArea"
@@ -138,6 +138,16 @@ impl Taken {
         Ok(())
     }
 
+    pub(crate) fn take_values(&mut self, [z, m]: [f64; 2], tool: &str) -> Result<(), String> {
+        for (into, value) in [(&mut self.z, z), (&mut self.m, m)] {
+            if let Some(into) = into {
+                into.try_reserve(1).map_err(|e| no_memory(tool, &e))?;
+                into.push(value);
+            }
+        }
+        Ok(())
+    }
+
     /// Those taken at the places `at` among them, in that order.
     pub(crate) fn picked(self, at: &[usize], tool: &str) -> Result<Zm, String> {
         picked(&self.zm(tool)?, at, tool)
@@ -153,7 +163,7 @@ impl Taken {
     }
 
     /// Those taken, put together with the room for both asked for first.
-    fn zm(mut self, tool: &str) -> Result<Zm, String> {
+    pub(crate) fn zm(mut self, tool: &str) -> Result<Zm, String> {
         // `Zm::new` puts the measures after the heights, in the heights' own list.
         if let (Some(z), Some(m)) = (&mut self.z, &self.m) {
             z.try_reserve_exact(m.len()).map_err(|e| format!("{tool}: not enough memory for heights and measures: {e}"))?;
@@ -272,45 +282,16 @@ pub(crate) fn between(zm: &Zm, ends: [usize; 2], t: f64, said: &mut Between) -> 
     Some(made)
 }
 
-/// The heights and measures of the features a tool that cuts in x and y (Clip, Erase) leaves whole.
-#[derive(Default)]
-pub(crate) struct Unchanged {
-    kept: usize,
-    cut: usize,
-}
-
-impl Unchanged {
-    /// Those of `row` for `made`, what the tool writes of it: none, and counted, when it isn't the
-    /// feature whole.
-    pub(crate) fn of(&mut self, row: RowRef<'_>, made: &Geometry, tool: &str) -> Result<Option<Zm>, String> {
-        let (Some(zm), Some(own)) = (row.zm(), row.geometry()) else { return Ok(None) };
-        let zm = match whole(&own, made) {
-            Some(Whole::Same) => Some(zm.into_owned()),
-            Some(Whole::Rings(at)) => Some(picked(&zm, &at, tool)?),
-            None => None,
-        };
-        self.kept += usize::from(zm.is_some());
-        self.cut += usize::from(zm.is_none());
-        Ok(zm)
-    }
-
-    /// The features cut, as a `dropped.zm` loss beside those kept; `None` when it kept none, which
-    /// the run says of every tool.
-    pub(crate) fn said(&self, tool: &str) -> Option<LossMessage> {
-        if self.kept == 0 { None } else { dropped(tool, self.cut, "the tool cut them, in x and y") }
-    }
-}
-
 /// How `made` is a feature's own geometry.
-enum Whole {
+pub(crate) enum Whole {
     Same,
-    /// Its rings, some of them closed or wound the other way: which of its vertices those are.
-    Rings(Vec<usize>),
+    /// Source vertex positions, in the order in which the output kept them.
+    Vertices(Vec<usize>),
 }
 
 /// Whether `made` is `own` whole: the same vertices, or a polygon's with a ring closed or wound the
 /// other way.
-fn whole(own: &Geometry, made: &Geometry) -> Option<Whole> {
+pub(crate) fn whole(own: &Geometry, made: &Geometry) -> Option<Whole> {
     if own == made {
         return Some(Whole::Same);
     }
@@ -336,7 +317,38 @@ fn whole(own: &Geometry, made: &Geometry) -> Option<Whole> {
         }
         start += own.len();
     }
-    Some(Whole::Rings(at))
+    Some(Whole::Vertices(at))
+}
+
+/// The overlay point filters keep points in source order. Use that order even when two of the
+/// surviving points have the same coordinates and different values.
+pub(crate) fn retained_vertices(own: &Geometry, made: &Geometry, tool: &str) -> Result<Option<Whole>, String> {
+    if let Some(kept) = whole(own, made) {
+        return Ok(Some(kept));
+    }
+    let Geometry::MultiPoint(own) = own else { return Ok(None) };
+    let wanted: &[Coord] = match made {
+        Geometry::Point(point) => std::slice::from_ref(point),
+        Geometry::MultiPoint(points) => points,
+        _ => return Ok(None),
+    };
+    if wanted.is_empty() || wanted.len() >= own.len() {
+        return Ok(None);
+    }
+    let mut positions = Vec::new();
+    positions.try_reserve_exact(wanted.len()).map_err(|e| no_memory(tool, &e))?;
+    for (i, point) in own.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            crate::control::check()?;
+        }
+        if wanted.get(positions.len()) == Some(point) {
+            positions.push(i);
+            if positions.len() == wanted.len() {
+                return Ok(Some(Whole::Vertices(positions)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// `n` features whose heights and measures a tool dropped, and why, as a `dropped.zm` loss; `None`
@@ -404,7 +416,7 @@ mod tests {
         let closed: Vec<Coord> = open.iter().chain(open.first()).copied().collect();
         let turned: Vec<Coord> = hole.iter().rev().copied().collect();
         let made = Geometry::Polygon(vec![vec![closed.clone(), turned.clone()]]);
-        let Some(Whole::Rings(at)) = whole(&own, &made) else { panic!("whole") };
+        let Some(Whole::Vertices(at)) = whole(&own, &made) else { panic!("whole") };
         assert_eq!(at, [0, 1, 2, 0, 6, 5, 4, 3]);
         assert!(matches!(whole(&own, &own), Some(Whole::Same)));
         // A vertex moved, one more, or a ring less is not the feature whole.

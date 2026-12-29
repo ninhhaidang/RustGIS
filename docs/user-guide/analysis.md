@@ -682,13 +682,18 @@ Use these ids in `gp.run`'s `tool` parameter (`gp.tools` lists the available too
   are dropped, with a notice. Minimum Bounding Geometry gives a hull the values of the vertices it
   runs through (where several are at one place, the first's), and the one hull of a whole layer has
   them when every feature in it does.
-- *Keeps those of the features it leaves unchanged*: Repair Geometry, Check Geometry, Clip, Erase
-  and Bend Lines. A repaired, cut or bent feature has none, nor has one written without its
-  geometry, with a notice.
+- *Keeps those of the features it leaves unchanged*: Repair Geometry, Check Geometry and Bend
+  Lines. A repaired or bent feature has none, nor has one written without its geometry, with a
+  notice.
+- *Keeps source values and interpolates along source edges*: Clip, Erase, Intersect, Identity,
+  Union, Symmetrical Difference, Update and Split. Where both layers give a value the input
+  feature's value takes precedence. A cut vertex can use the other layer's value when both layers
+  record the same vertical system. A vertex without a source value is left empty. The run counts
+  interpolated and missing values.
 - *Interpolates them along the edge*: Points Along Lines, with a notice. Between a vertex with a
   height and one without, a point has none.
 - *Drops them*, with a notice: every other tool that makes features from its input's, such as
-  Buffer, Intersect and Dissolve, which work in x and y.
+  Buffer and Dissolve, which work in x and y.
 
 No tool makes up a height, and one the data doesn't give is never written as 0. A result's heights
 are recorded in the vertical system of the layer they came from. Heights are not converted: when

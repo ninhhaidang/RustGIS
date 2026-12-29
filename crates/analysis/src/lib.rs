@@ -39,6 +39,7 @@ pub mod rasterops;
 mod repair;
 pub mod selection;
 pub mod sketch_edit;
+mod source_values;
 mod stats;
 pub mod tissot;
 mod tools;
