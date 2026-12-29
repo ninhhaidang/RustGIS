@@ -1543,6 +1543,30 @@ fn pam_companions_reserve_streamed_output_names_until_installation() {
     }
 }
 
+/// A raster written ahead isn't added when the link it was asked for at leads to another file by
+/// the time it lands (#6138): no layer, and neither file is replaced.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[test]
+fn a_raster_written_ahead_is_not_added_once_its_link_leads_elsewhere() {
+    let folder = dir("staged-link-moved");
+    let bytes = rustgis_data::raster::cog::example(32, 16);
+    let (one, two, link) = (folder.join("one.tif"), folder.join("two.tif"), folder.join("link.tif"));
+    std::fs::write(&one, b"one").unwrap();
+    std::fs::write(&two, b"two").unwrap();
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    let data = rustgis_data::raster::geotiff::read(std::io::Cursor::new(&bytes), "linked").unwrap();
+    let layer = rustgis_map::RasterLayer::from_path(data, link.display().to_string());
+    let file = rustgis_data::io::stage_atomic(&link, &bytes).unwrap();
+    let made = crate::cmd::workflows::made_layer("linked".into(), layer, None, None).committing(file, Vec::new());
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+    let mut session = Session::new(Project::default());
+    let error = crate::cmd::workflows::add_made(&mut session, made).unwrap_err();
+    assert!(error.contains("link.tif") && error.contains("Nothing was replaced"), "{error}");
+    assert!(session.map().layer_by_name("linked").is_none());
+    assert_eq!((std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn pam_companions_prevent_installation_of_non_tiled_outputs() {

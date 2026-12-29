@@ -2508,7 +2508,9 @@ pub fn replace_atomic_with<T, E: From<std::io::Error>>(
 pub fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<StagedWrite> {
     use std::io::Write;
     crate::open_guard::check(path)?;
-    stage_at(link_target(path)?, 8 << 10, |w| w.write_all(bytes)).map(|(staged, ())| staged)
+    let (mut staged, ()) = stage_at(link_target(path)?, 8 << 10, |w| w.write_all(bytes))?;
+    staged.asked = Some(path.to_path_buf());
+    Ok(staged)
 }
 
 /// [`stage_atomic`] for a write that streams: `write` fills the file beside the destination (a
@@ -2519,7 +2521,9 @@ pub fn stage_streamed<T, E: From<std::io::Error>>(
 ) -> std::result::Result<(StagedWrite, T), E> {
     crate::open_guard::check(path)?;
     // A streamed write (a raster's tiles) goes through a buffer of a megabyte.
-    stage_at(link_target(path)?, 1 << 20, write)
+    let (mut staged, value) = stage_at(link_target(path)?, 1 << 20, write)?;
+    staged.asked = Some(path.to_path_buf());
+    Ok((staged, value))
 }
 
 /// [`stage_streamed`] to a destination nothing holds yet: it is reserved first, an empty file
@@ -2678,6 +2682,7 @@ fn open_staged_mode(
     #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets a mode on the staged file"))]
     let mut staged = StagedWrite {
         path,
+        asked: None,
         tmp: Some(tmp),
         reserved: None,
         folder: None,
@@ -2754,6 +2759,8 @@ fn sync_staged(out: std::io::BufWriter<std::fs::File>) -> std::io::Result<()> {
 /// [`stage_streamed_new`] reserved for it.
 pub struct StagedWrite {
     path: std::path::PathBuf,
+    /// The path asked for, which led to `path` when it was staged.
+    asked: Option<std::path::PathBuf>,
     tmp: Option<std::path::PathBuf>,
     /// Mode copied to the temporary file before writing.
     #[cfg(unix)]
@@ -2812,8 +2819,25 @@ impl StagedWrite {
         std::fs::File::open(self.tmp.as_ref().ok_or(std::io::ErrorKind::NotFound)?)
     }
 
+    /// Refuses a path that leads to another file than when this was staged, as a symbolic link
+    /// pointed elsewhere meanwhile does: the file would replace the one it led to then, while the
+    /// path, which a layer keeps, names the other (#6138).
+    fn check_link(&self) -> std::io::Result<()> {
+        let Some(asked) = &self.asked else { return Ok(()) };
+        let now = link_target(asked)?;
+        if now == self.path {
+            return Ok(());
+        }
+        Err(std::io::Error::other(format!(
+            "{} leads to {} now, not to {} as when the file was started. Nothing was replaced: write the file again",
+            asked.display(),
+            now.display(),
+            self.path.display()
+        )))
+    }
+
     /// Installs the staged file, checking Cancel just before the rename. The previous file
-    /// remains in place if installation fails.
+    /// remains in place if installation fails, or if the path asked for leads elsewhere by now.
     pub fn commit(self) -> std::io::Result<()> {
         self.commit_inner(None)
     }
@@ -2828,6 +2852,7 @@ impl StagedWrite {
         if crate::progress::check().is_err() {
             return Err(std::io::Error::other(DataError::Cancelled));
         }
+        self.check_link()?;
         if let Some(tmp) = &self.tmp {
             // A file written as it goes takes a while: a mode the destination was given meanwhile
             // is the one installed, not the one copied at staging. Mounts that can't chmod need no
@@ -14691,6 +14716,49 @@ mod tests {
         assert_eq!(std::fs::read(&link)?, b"managed file");
         assert_eq!(std::fs::read(&real)?, b"forty links");
         std::fs::remove_dir_all(root)
+    }
+
+    /// A staged file isn't installed once the link it was asked for at leads to another file, or
+    /// a link took the place of a plain path (#6138). Left alone, it is written through the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_write_is_refused_once_its_link_leads_elsewhere() -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::symlink;
+        type Stage = fn(&Path) -> std::io::Result<StagedWrite>;
+        let stages: [Stage; 2] =
+            [|path| stage_atomic(path, b"new"), |path| stage_streamed(path, |out| out.write_all(b"new")).map(|(staged, ())| staged)];
+        for stage in stages {
+            let root = tempfile::tempdir()?;
+            let (one, two, link) = (root.path().join("one.tif"), root.path().join("two.tif"), root.path().join("link.tif"));
+            std::fs::write(&one, b"one")?;
+            std::fs::write(&two, b"two")?;
+            symlink("one.tif", &link)?;
+
+            let staged = stage(&link)?;
+            std::fs::remove_file(&link)?;
+            symlink("two.tif", &link)?;
+            let refused = staged.commit().unwrap_err().to_string();
+            assert!(refused.contains("one.tif") && refused.contains("two.tif"), "{refused}");
+            assert_eq!((std::fs::read(&one)?, std::fs::read(&two)?), (b"one".to_vec(), b"two".to_vec()));
+            assert_eq!(std::fs::read_dir(root.path())?.count(), 3, "a temp file was left behind");
+
+            stage(&link)?.commit()?;
+            assert_eq!((std::fs::read(&one)?, std::fs::read(&two)?), (b"one".to_vec(), b"new".to_vec()));
+            assert!(std::fs::symlink_metadata(&link)?.file_type().is_symlink());
+
+            // A plain path a link took the place of: neither the link nor its file is replaced.
+            let staged = stage(&one)?;
+            std::fs::remove_file(&one)?;
+            symlink("two.tif", &one)?;
+            std::fs::write(&two, b"two")?;
+            let refused = staged.commit().unwrap_err().to_string();
+            assert!(refused.contains("two.tif"), "{refused}");
+            assert_eq!(std::fs::read_dir(root.path())?.count(), 3, "a temp file was left behind");
+            assert!(std::fs::symlink_metadata(&one)?.file_type().is_symlink());
+            assert_eq!(std::fs::read(&two)?, b"two");
+        }
+        Ok(())
     }
 
     /// A private file stays private when saved over, and a new file still gets the usual mode.
