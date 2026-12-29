@@ -6718,11 +6718,25 @@ impl Session {
         }
     }
 
-    /// Saved model revisions reachable through project Undo or Redo. The
-    /// Designer uses these to retire old confirmations when history is pruned.
+    /// Project snapshots held by Undo, Redo and retained checkpoints.
+    fn history_projects(&self) -> impl Iterator<Item = &Project> {
+        let kept = self.undo_memory.checkpoints.iter().map(|c| &c.project);
+        self.undo.iter().chain(&self.redo).map(|step| &step.0).chain(kept)
+    }
+
+    /// Saved model revisions reachable through project Undo or Redo.
     pub fn model_history_revisions<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u64> + 'a {
-        let kept = self.undo_memory.checkpoints.iter().map(move |c| c.project.model_revision(name));
-        self.undo.iter().chain(&self.redo).map(move |step| step.0.model_revision(name)).chain(kept)
+        self.history_projects().map(move |p| p.model_revision(name))
+    }
+
+    /// A rename can change the input names without changing the model revision.
+    /// Borrow the reachable graphs so the Designer can recognize intermediate
+    /// spellings even when several renames occurred between canvas refreshes.
+    pub fn model_history<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (u64, Option<&'a project::ModelGraph>)> + 'a {
+        self.history_projects().filter_map(move |p| {
+            let model = p.models.iter().find(|m| m.name.eq_ignore_ascii_case(name))?;
+            Some((p.model_revision(name), model.graph.as_ref()))
+        })
     }
 
     /// How many changes can be undone.
