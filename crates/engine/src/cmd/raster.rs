@@ -2493,7 +2493,7 @@ pub(crate) fn bytes_is_jpeg2000(p: &Value) -> bool {
 }
 
 /// Imports base64 file contents, applying the platform's upload cap before decoding.
-fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
+pub(crate) fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
     use base64::Engine;
     let encoding = super::layer::dbf_encoding(p)?;
     let raw_name = match p.get("fileName") {
@@ -2534,6 +2534,22 @@ fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
             ByteRead { drawn: Some(DownloadRead::Page(raster)), encoding: encoding.as_deref(), ..Default::default() },
         );
     }
+    // A GeoPackage upload the desktop app read ahead: its bytes and tables, added as a download's.
+    #[cfg(not(target_arch = "wasm32"))]
+    if raster::is_gpkg_name(&name)
+        && let Some(read) = super::reads::take::<GpkgBytes>(s, &gpkg_bytes_key(&name, p))
+    {
+        let (bytes, tables) = read?;
+        let drawn = Some(DownloadRead::Gpkg(Box::new(tables)));
+        return add_named_bytes_read(
+            s,
+            p,
+            name,
+            bytes,
+            b(p, "zoom"),
+            ByteRead { drawn, encoding: encoding.as_deref(), ..Default::default() },
+        );
+    }
     // A Parquet, FlatGeobuf, or point cloud upload the desktop app read ahead: its bytes, opening
     // and rows.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2563,6 +2579,17 @@ type SourceBytes = Result<(Arc<Vec<u8>>, Result<super::layer::OpenedRead, String
 #[cfg(not(target_arch = "wasm32"))]
 type AsciiBytes = Result<(Vec<u8>, Raster), String>;
 
+/// What `layer.addDataBytes` reads of a GeoPackage ahead: its bytes, and the tables the command adds.
+#[cfg(not(target_arch = "wasm32"))]
+type GpkgBytes = Result<(Arc<Vec<u8>>, super::layer::GpkgBytesRead), String>;
+
+/// The key of [`GpkgBytes`]: the table `"layer"` names, `"stream"` and `"crs"` (a drawing is always
+/// copied) are part of the read.
+#[cfg(not(target_arch = "wasm32"))]
+fn gpkg_bytes_key(name: &str, p: &Value) -> String {
+    format!("gpkg-bytes:{}", json!([name, p.get("layer"), p.get("stream"), p.get("crs")]))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn ascii_bytes_key(name: &str, crs: Option<&str>) -> String {
     format!("ascii-bytes:{}", json!([name, crs.map(str::trim).filter(|c| !c.is_empty())]))
@@ -2582,9 +2609,9 @@ fn bytes_key(name: &str, p: &Value) -> String {
     format!("bytes:{name}")
 }
 
-/// `layer.addDataBytes`'s read of an ASCII grid, Parquet file or point cloud, made ahead on a thread of its own in the desktop
-/// app (#3539): its contents decoded and opened, and read whole when they are a standalone table
-/// or a GeoParquet the command loads rather than reads in place. Other files, files past the
+/// `layer.addDataBytes`'s read of an ASCII grid, GeoPackage, Parquet file or point cloud, made ahead on a thread of its own in the desktop
+/// app (#3539): its contents decoded and opened, and read whole when they are a standalone table,
+/// a GeoPackage's raster tables, or features the command loads rather than reads in place. Other files, files past the
 /// upload limit and a "fields" that isn't a list are left to the command, which reads or refuses
 /// them as it runs (the command line, Python and the browser read where the command runs too).
 #[cfg(not(target_arch = "wasm32"))]
@@ -2612,6 +2639,18 @@ pub(crate) fn add_bytes_ahead(p: &Value) -> Option<super::reads::ReadWork> {
     }
     if (super::layer::fields_given(p).is_some() || super::layer::columns_asked(p)) && !super::layer::is_parquet_name(&name) {
         return None;
+    }
+    if raster::is_gpkg_name(&name) {
+        let (data, key) = (data.to_string(), gpkg_bytes_key(&name, p));
+        // What `read_gpkg_bytes` reads of the command's parameters, not its data.
+        let asked = json!({"layer": p.get("layer"), "stream": p.get("stream"), "crs": p.get("crs")});
+        return Some(super::reads::ahead("Add Data", key, move || -> GpkgBytes {
+            use base64::Engine;
+            let bytes = Arc::new(base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| format!("data: {e}"))?);
+            drop(data);
+            let tables = super::layer::read_gpkg_bytes(&name, &bytes, &asked, true)?;
+            Ok((bytes, tables))
+        }));
     }
     let fields = super::layer::chosen_fields(p).ok()?;
     let lidar = rustgis_data::lidar::is_lidar_name(&name);
@@ -2652,12 +2691,16 @@ fn open_cloud(
 }
 
 /// Whether the desktop app sends `layer.addDataBytes` with `p` to its read queue: a Parquet,
-/// FlatGeobuf, ASCII grid or point cloud, unless the command refuses them at once (a scan). The
-/// queue reads them ahead ([`add_bytes_ahead`]) unless they pass the upload limit or "fields" isn't
-/// a list, which the command then refuses as it runs.
+/// FlatGeobuf, GeoPackage, ASCII grid or point cloud, unless the command refuses them at once (a scan). The
+/// queue reads them ahead ([`add_bytes_ahead`]) unless they pass the upload limit, "fields" isn't
+/// a list, or "fields" or "columns" are given for a file that isn't Parquet: those the command
+/// then refuses as it runs, reading nothing (an ASCII grid it reads there).
 pub fn reads_bytes_ahead(p: &Value) -> bool {
     ps(p, "fileName").and_then(bytes_file_name).is_some_and(|name| {
-        (super::layer::is_opened_ahead(name) || rustgis_data::lidar::is_lidar_name(name) || raster::is_ascii_name(name))
+        (super::layer::is_opened_ahead(name)
+            || raster::is_gpkg_name(name)
+            || rustgis_data::lidar::is_lidar_name(name)
+            || raster::is_ascii_name(name))
             && wants_scan(p, name).is_ok()
     })
 }

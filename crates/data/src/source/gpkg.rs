@@ -136,11 +136,15 @@ pub struct GpkgUpload {
 }
 
 impl GpkgUpload {
-    /// Writes the upload once; inspection and the eventual source use this same database.
+    /// Writes the upload once; inspection and the eventual source use this same database. Cancel is
+    /// looked at between the pieces written.
     pub fn new(bytes: &[u8]) -> Result<Self> {
         use std::io::Write;
         let mut copy = tempfile::Builder::new().prefix("rustgis-").suffix(".gpkg").tempfile()?;
-        copy.write_all(bytes)?;
+        for piece in bytes.chunks(8 << 20) {
+            crate::progress::check()?;
+            copy.write_all(piece)?;
+        }
         copy.flush()?;
         let conn = crate::provenance::without(|| open_db(copy.path()))?;
         Ok(Self { conn, copy })

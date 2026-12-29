@@ -24391,6 +24391,81 @@ fn add_download_reads_copied_sources_ahead() {
     }
 }
 
+/// A GeoPackage upload's tables are read on the read thread, and land as the command reads them
+/// where it runs; one it refuses lands the same refusal.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_uploaded_geopackage_is_read_ahead() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = scaled_dir("upload-gpkg-ahead");
+    let path = dir.0.join("sites.gpkg");
+    write_mixed_collection_gpkg(&path);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        add_tiles_pyramid_table(&conn, "photo");
+    }
+    let good = STANDARD.encode(std::fs::read(&path).unwrap());
+    let outcome = |s: &Session, mark| {
+        let layers: Vec<_> = s
+            .map()
+            .layers
+            .iter()
+            .map(|l| {
+                let raster = l.raster.as_ref().map(|r| (r.subdataset.clone(), r.preview_ok("test").unwrap().width));
+                (l.name.clone(), l.dataset.geometry_type, l.dataset.features.clone(), raster)
+            })
+            .collect();
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+        (layers, notices)
+    };
+    for (data, extra, layers) in [
+        (&good, json!({}), Some(3)),
+        (&good, json!({"stream": true}), None),
+        (&good, json!({"layer": "photo"}), Some(1)),
+        (&good, json!({"layer": "C", "name": "Named", "encoding": "1252"}), Some(2)),
+        // A drawing's system: always copied, whatever `stream` says, and refused or added alike.
+        (&good, json!({"layer": "C", "stream": true, "crs": "ENGINEERING"}), None),
+        (&good, json!({"layer": "missing"}), Some(0)),
+        (&"!!!!".to_string(), json!({}), Some(0)),
+        (&STANDARD.encode(b"not a database"), json!({}), Some(0)),
+    ] {
+        let mut p = extra.clone();
+        p["fileName"] = json!("sites.gpkg");
+        p["data"] = json!(data);
+        assert!(crate::cmd::raster::reads_bytes_ahead(&p), "{extra}: enters the read queue");
+        let mut inline = Session::new(Project::default());
+        let mark = inline.notice_mark();
+        let expected = inline.run("layer.addDataBytes", &p);
+        if let Some(n) = layers {
+            assert_eq!(inline.map().layers.len(), n, "{extra}: {expected:?}");
+        }
+
+        let mut s = Session::new(Project::default());
+        let from = s.notice_mark();
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addDataBytes", &p).unwrap();
+        assert!(ahead.reads(), "{extra}: read ahead");
+        let read = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+        assert_eq!(crate::cmd::reads::read_land(&mut s, read), expected, "{extra}");
+        assert!(s.read_ahead.is_none(), "{extra}: the read was taken");
+        assert_eq!(outcome(&s, from), outcome(&inline, mark), "{extra}");
+
+        // The command itself takes the read, rather than reading again: looked at before the
+        // landing lets go of what is left.
+        let ready = crate::cmd::raster::add_bytes_ahead(&p).unwrap().run_here().unwrap();
+        let mut s = Session::new(Project::default());
+        let _ = crate::cmd::reads::placing(&mut s, Some(ready), |s| {
+            assert!(s.read_ahead.is_some());
+            let result = crate::cmd::raster::add_bytes::<{ 1 << 29 }>(s, &p);
+            assert!(s.read_ahead.is_none(), "{extra}: the command left the read");
+            result
+        });
+    }
+    // What the command refuses at once isn't read.
+    let mut s = Session::new(Project::default());
+    let p = json!({"fileName": "sites.gpkg", "data": good, "fields": ["n"]});
+    assert!(!crate::cmd::reads::read_ahead(&mut s, "layer.addDataBytes", &p).unwrap().reads());
+}
+
 /// A saved project's GeoPackage raster layer (an upload kept in the project, its table as the
 /// subdataset) reopens through the GeoPackage reader.
 #[cfg(not(target_arch = "wasm32"))]

@@ -610,6 +610,12 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         }
         let data = base64::engine::general_purpose::STANDARD.encode(rustgis_data::source::parquet::write(&table).unwrap());
         read(&s, "layer.addDataBytes", &json!({"fileName": "t.parquet", "data": data}));
+        // And a GeoPackage's features and raster tables (#5183).
+        let path = out("upload.gpkg");
+        super::write_mixed_collection_gpkg(std::path::Path::new(&path));
+        super::add_tiles_pyramid_table(&rusqlite::Connection::open(&path).unwrap(), "photo");
+        let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+        read(&s, "layer.addDataBytes", &json!({"fileName": "sites.gpkg", "data": data}));
     }
     read(&s, "table.statistics", &json!({"layer": "Cities", "field": "pop_max"}));
     // Zooming to a layer read in place from a database with a definition query asks it for the

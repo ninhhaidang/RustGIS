@@ -6830,6 +6830,10 @@ pub(super) fn read_gpkg_bytes(label: &str, bytes: &[u8], p: &Value, ahead: bool)
             None => err(e),
         })?;
         let whole = if ahead { copied_read(&mut src, None, p, None) } else { None };
+        // Here, so that saying its codes as it lands reads no column on the window thread.
+        if let Some(Ok(rows)) = &whole {
+            super::missing_codes::look_through([rows]);
+        }
         read.feature = Some((Box::new(src), whole));
     }
     Ok(read)
