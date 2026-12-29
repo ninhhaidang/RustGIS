@@ -171,6 +171,7 @@ impl Session {
             ScopedRead::AmbiguousAreas => native && cmd::design::measures_ambiguous_areas(self, id, params),
             ScopedRead::Package => native && cmd::layer::lists_package_ahead(params),
             ScopedRead::Export => native && cmd::exports::writes_off_the_window(self, id, params),
+            ScopedRead::SearchArea => native && cmd::stac_area::makes_ahead(id, params),
         }
     }
 

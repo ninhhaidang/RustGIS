@@ -4213,6 +4213,8 @@ mod tests {
                 "raster.moveScan" => json!({"turn": 30}),
                 "raster.spectral" => json!({"layer": dem_id}),
                 "select.all" | "select.switch" => json!({"layer": 1}),
+                "stac.area" => json!({"path": "area.geojson"}),
+                "stac.search" | "stac.exportScript" => json!({"intersects": "selection", "buffer": 5}),
                 "select.byAttributes" => json!({"layer": 1, "where": "site = 1"}),
                 "select.layerFromSelection" => json!({"layer": many_id}),
                 "style.apply" => json!({"layer": polygon_id, "name": "Areas"}),

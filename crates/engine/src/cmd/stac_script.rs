@@ -36,6 +36,8 @@ pub fn commands() -> Vec<C> {
             .effects(crate::policy::Effects::NONE)
             .null_path_in_memory()
             .view()
+            .scoped_read(crate::ScopedRead::SearchArea)
+            .read_ahead("Make Search Area", true, super::stac_area::ahead)
             .params(
                 r#"{"as"?: "python" (default, pystac-client)|"notebook" (.ipynb)|"bash" (curl)|"cmd" (Windows, curl)|"r" (httr2)|"rust" (ureq), "path"?: ".py, .ipynb, .sh, .cmd or .bat, .r, .rs file to write the script to as well, as its kind says (replaced when it is there)", "url"?: the API's address (as stac.search takes it), "collections"?: ids, "bbox"?: [west, south, east, north]|"view", "intersects"?: "selection"|a GeoJSON geometry, "layer"?, "buffer"?, "unit"?, "datetime"?, "limit"?, "maxCloud"?, "sortby"?, "connection"?: refused, a script holds no login, "anonymous"?: bool (the search sends no saved login, so none is refused)} → {fileName, text, kind, url: the address the script searches, path?: the file written}. The script holds the search stac.search describes and always asks with a POST of its body (the pane GETs a search with no area). It holds no login: a connection or an address with a password or a token is refused, and so is a static catalog, which has no search to ask."#,
             ),
@@ -123,8 +125,8 @@ struct Request {
 }
 
 /// Writes the search the STAC pane describes as a script. It runs on the calling thread: building
-/// the body is a few lines of JSON, and a selection area reads at most `area::MAX_FEATURES` features'
-/// geometries, the same bounded read `stac.area` makes on the calling thread.
+/// the body is a few lines of JSON, a selection area reads at most `area::MAX_FEATURES` features'
+/// geometries, and an area that is widened is made ahead (`stac_area::ahead`).
 fn export(s: &mut Session, p: &Value) -> CmdResult {
     // `ps` reads a key that isn't text as absent, which would write another kind, search another
     // API or drop the date: refused, as `bbox` of a wrong type is.
