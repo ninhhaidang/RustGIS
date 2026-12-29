@@ -199,6 +199,10 @@ its own coordinates keeps them, and a notice says when the world file places it 
 notice and not read: an external `.tif.ovr` isn't read for a GeoTIFF by itself either. On the desktop, `layer.addData` of a zip's path reads the member in the background;
 `layer.addUrl`, `layer.addDownload` and uploads read it as the command runs. Add Data's file list and dropping a zip can't pick a member yet: they add the zip's layers and name its GeoTIFFs.
 
+The raster tables of a GeoPackage inside a zip aren't added either: its feature and attribute tables
+are, and a notice counts and names the rasters. Unzip it and add the
+GeoPackage by itself on the desktop, as the web app doesn't read raster tables.
+
 A tiled GeoTIFF (a cloud-optimised one) is read in place rather than downloaded: its header
 first, then, by HTTP range requests, only the parts the map needs. It is a raster layer like a
 GeoTIFF file, saved by its address: the Symbology pane, the raster commands (`raster.symbology`,
