@@ -360,6 +360,9 @@ mod identify_tests {
         assert!(!reach(&s, &copy).contains(Effect::Files), "a scan never fitted is copied from its pixels");
         s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef = Some(json!({}));
         assert!(reach(&s, &copy).contains(Effect::Files), "a fitted one is copied from its file");
+        let mut saved = copy.clone();
+        saved["path"] = json!("out.tif");
+        assert!(reach(&s, &saved).contains(Effect::Files), "a named copy that writes its file reads and writes files");
         let mut p = copy.clone();
         p["transform"] = serde_json::Value::Null;
         assert!(!reach(&s, &p).contains(Effect::Files), "a null transform is not given: the call is refused");

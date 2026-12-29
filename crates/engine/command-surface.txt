@@ -519,7 +519,7 @@ raster.gcpFit points transform? compare? leaveOneOut?
 raster.gcpRead text format? offset? limit?
 raster.gcpWrite points crs format transform? target? offset? limit?
 raster.georefPixel layer lon lat
-raster.georeference layer points? extent? transform? pointsCrs? crs? resampling? cellSize? name? path? keepSource?
+raster.georeference layer points? extent? transform? pointsCrs? crs? resampling? cellSize? name? path? cog? keepSource?
 raster.imageGrid layer?
 raster.index layer index red? green? blue? nir? swir? name? ran?
 raster.info layer?

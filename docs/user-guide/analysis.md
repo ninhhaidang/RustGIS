@@ -3133,7 +3133,10 @@ commands described here aren't on the tab or part of the extension, and run whet
   is refused. The limit follows the free memory, counting a warp still under way, so a second warp may
   come out coarser than it would alone, or be refused. The result replaces the layer's raster, or
   becomes a new layer with `name`; `path` also writes it as a cloud-optimised GeoTIFF, which then is the layer's
-  file. A raster opened from an overview is warped at that reduced resolution, and the result says
+  file (`cog: false` writes a plain GeoTIFF instead). On a fitted scan, `name` with `path` makes the layer from the
+  scan's file and writes that file in one step, leaving the scan as it is. A `path` can't be a file the session reads:
+  the layer's own file, another layer's or table's source, or the open project.
+  A raster opened from an overview is warped at that reduced resolution, and the result says
   so. Class names are kept with `nearest`; under `bilinear` or `cubic` they are removed with a
   notice naming the affected bands, because the values can be mixed. Palette images use `nearest`.
   In the pane the control points are a table: **Add Row** adds a row (its box switches the point

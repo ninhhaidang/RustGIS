@@ -6682,7 +6682,7 @@ pub(in crate::cmd) fn refuse_own_source(s: &Session, path: &std::path::Path) -> 
                     layer.dataset.source.as_deref(),
                     layer.raster.as_ref().and_then(|raster| raster.path.as_deref()),
                 ];
-                if sources.into_iter().flatten().any(|source| names_file(source, &destination)) {
+                if sources.into_iter().flatten().any(|source| names_file(rustgis_map::paths::local_path(source), &destination)) {
                     return Err(format!("destination is the source of layer '{}'; choose a different output file", layer.name));
                 }
             }
@@ -6695,7 +6695,7 @@ pub(in crate::cmd) fn refuse_own_source(s: &Session, path: &std::path::Path) -> 
             }
         }
         for table in &s.project.tables {
-            if table.dataset.source.as_deref().is_some_and(|source| names_file(source, &destination)) {
+            if table.dataset.source.as_deref().is_some_and(|source| names_file(rustgis_map::paths::local_path(source), &destination)) {
                 return Err(format!("destination is the source of table '{}'; choose a different output file", table.dataset.name));
             }
         }

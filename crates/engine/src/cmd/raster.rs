@@ -4940,6 +4940,47 @@ pub(crate) fn every_band_bytes(r: &Raster, path: &str, most: usize) -> Result<Ve
     })
 }
 
+/// The plain file of band `bi` of `r` (every band when `every`), encoded in memory for `path` and held to `most` bytes (what the
+/// memory plans for: [`plain_room`]): a raster too large for it is refused with the way out, not left to run the computer out
+/// of memory.
+pub(crate) fn plain_bytes(r: &Raster, bi: usize, every: bool, path: &str, most: usize) -> Result<Vec<u8>, String> {
+    let limit = Limit::new(most);
+    let encoded = if every { raster::geotiff::write_all_within(r, &limit) } else { raster::geotiff::write_within(r, bi, &limit) };
+    encoded.map_err(|why| {
+        if limit.passed() {
+            format!(
+                "{path}: a plain GeoTIFF would take more than the {} MiB there is memory for; leave cog out for a cloud-optimised file, which is written in pieces, or write a smaller raster",
+                super::exports::mib(most)
+            )
+        } else {
+            why.code().map_or_else(|| why.to_string(), |code| code.message(&why))
+        }
+    })
+}
+
+/// What the memory plans for a plain file encoded in memory: about the raster's own size again.
+pub(crate) fn plain_room() -> usize {
+    #[cfg(test)]
+    if let Some(room) = PLAIN_ROOM.with(std::cell::Cell::get) {
+        return room;
+    }
+    rustgis_data::memory::planned(256 << 20, usize::MAX, 1)
+}
+
+/// The plain file a warp's result is written as, encoded in memory under [`plain_room`], and whether it holds every band: a grey
+/// picture's alpha band is what hides the cells outside it, so it is written with it (a cloud-optimised file keeps both), and
+/// the other layouts are written as [`plain_bytes`] writes them.
+pub(crate) fn plain_file(r: &Raster, path: &str) -> Result<(Vec<u8>, bool), String> {
+    let every = matches!(r.color, rustgis_data::raster::ColorHint::GrayAlpha);
+    Ok((plain_bytes(r, 0, every, path, plain_room())?, every))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test says the memory plans for a plain file, on its own thread.
+    pub(crate) static PLAIN_ROOM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// [`every_band_bytes`] with explicit pixel-type / NoData options.
 fn every_band_bytes_as(
     r: &Raster,
@@ -5030,13 +5071,14 @@ pub(super) fn write_cog_staged(
     Ok((wrote_geotiff(r, bi, false, path, Some(cog), band_hint, None)?, staged))
 }
 
-/// [`write_geotiff_with_guidance`]'s plain GeoTIFF, written beside `path` and put in its place when
+/// [`write_geotiff_with_guidance`]'s plain GeoTIFF (every band of `r` when `every`), written beside `path` and put in its place when
 /// the returned file is committed, as [`write_cog_staged`]'s is. It is encoded in memory first, as
 /// `share.exportRaster`'s plain one is, unless `encoded` is that file already; Cancel is looked at as
 /// it is encoded and every megabyte written.
-pub(super) fn write_plain_staged(
+pub(crate) fn write_plain_staged(
     r: &Raster,
     bi: usize,
+    every: bool,
     path: &str,
     band_hint: &str,
     encoded: Option<&[u8]>,
@@ -5044,6 +5086,7 @@ pub(super) fn write_plain_staged(
     use std::io::Write;
     let bytes: std::borrow::Cow<'_, [u8]> = match encoded {
         Some(bytes) => bytes.into(),
+        None if every => raster::geotiff::write_all(r).map_err(|e| super::exports::data_error(&e, path))?.into(),
         None => raster::geotiff::write(r, bi).map_err(|e| super::exports::data_error(&e, path))?.into(),
     };
     let look = || rustgis_data::progress::check().map_err(std::io::Error::other);
@@ -5055,7 +5098,7 @@ pub(super) fn write_plain_staged(
         look()
     })
     .map_err(|e: std::io::Error| super::exports::io_error(&e, path))?;
-    Ok((wrote_geotiff(r, bi, false, path, None, band_hint, None)?, staged))
+    Ok((wrote_geotiff(r, bi, every, path, None, band_hint, None)?, staged))
 }
 
 /// Formats an unsigned integer with comma thousands separators (`159101` → `"159,101"`).
@@ -5246,10 +5289,16 @@ fn wrote_with_note(
     }
 }
 
-/// Writes a tool's raster file, a Cloud Optimized GeoTIFF, and reports the same export notes as
-/// `share.exportRaster`.
-pub(super) fn write_and_report(s: &mut Session, r: &Raster, bi: usize, path: &str) -> Result<Value, String> {
-    let wrote = write_geotiff_with_guidance(r, bi, true, path, RESULT_BAND)?;
+/// Writes a tool's raster file, a Cloud Optimized GeoTIFF (a plain one when `cog` is false), and reports the same export
+/// notes as `share.exportRaster`.
+pub(super) fn write_and_report(s: &mut Session, r: &Raster, bi: usize, path: &str, cog: bool) -> Result<Value, String> {
+    let wrote = if cog {
+        write_geotiff_with_guidance(r, bi, true, path, RESULT_BAND)?
+    } else {
+        let (bytes, every) = plain_file(r, path)?;
+        rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| super::exports::io_error(&e, path))?;
+        wrote_geotiff(r, bi, every, path, None, RESULT_BAND, None)?
+    };
     for note in wrote.notes {
         s.say_written(note);
     }

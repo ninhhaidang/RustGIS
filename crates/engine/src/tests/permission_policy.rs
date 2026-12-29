@@ -4732,6 +4732,34 @@ fn a_scoped_warp_that_writes_a_file_is_approved_first_and_staged_ahead() {
     assert!(s.map().layer_by_name("written").is_some());
 }
 
+/// #6172: a fitted scan's layer made and its file written in one job, asked by the Assistant or MCP, waits for approval before
+/// anything is prepared, and once approved lands the layer and the file together.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_warp_of_a_fitted_scan_that_writes_its_file_is_approved_first_and_lands_with_it() {
+    use rustgis_analysis::control::Control;
+    let folder = TempFolder::new("scoped-fitted-save");
+    let file = folder.0.join("saved.tif");
+    let mut s = Session::new(Project::default());
+    super::move_scan::add_scan(&mut s, 1);
+    let points = json!([[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]);
+    s.run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "keepSource": true})).unwrap();
+    let params = json!({"layer": "portrait", "transform": "affine", "points": points, "name": "saved", "path": file.display().to_string()});
+    let call = Call::command("raster.georeference", params);
+    let (scope, _) = assistant(6172);
+    assert!(matches!(s.review(&scope, &call), Outcome::NeedsApproval(_)), "the file it writes asks");
+    let refused = s.start_scoped_archive_read(scope.clone(), &call, None).err().expect("a file write needs approval");
+    assert!(refused.contains("approval-required"), "{refused}");
+    assert!(!file.exists() && std::fs::read_dir(&folder.0).unwrap().next().is_none(), "nothing was prepared");
+    let read =
+        s.start_scoped_archive_read(scope.clone(), &call, Some(pending(&s, &scope, &call).allow())).unwrap().run(&Control::new()).unwrap();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(there["path"], json!(file.display().to_string()));
+    assert!(rustgis_data::raster::read_path(&file).is_ok(), "the file is there");
+    assert!(s.map().layer_by_name("saved").is_some());
+    assert!(s.map().layer_by_name("portrait").unwrap().raster.as_ref().unwrap().georef.is_some(), "the scan keeps its fit");
+}
+
 /// A declaration can opt an additional command into scoped preparation only deliberately.
 #[test]
 fn scoped_background_read_declarations_have_the_reviewed_ids() {

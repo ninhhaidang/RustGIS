@@ -582,6 +582,25 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         "raster.georeference",
         &json!({"layer": dem, "transform": "affine", "name": "warped_file", "path": out("warped.tif"), "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
     );
+    // The same file as a plain GeoTIFF, and a fitted scan's layer made and its file written in one job (#6172).
+    read(
+        &s,
+        "raster.georeference",
+        &json!({"layer": dem, "transform": "affine", "name": "plain_file", "cog": false, "path": out("plain.tif"), "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
+    );
+    {
+        let mut fitted = Session::new(s.project.clone());
+        super::move_scan::add_scan(&mut fitted, 1);
+        let points = json!([[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]);
+        fitted
+            .run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "keepSource": true}))
+            .unwrap();
+        read(
+            &fitted,
+            "raster.georeference",
+            &json!({"layer": "portrait", "transform": "affine", "name": "saved", "path": out("saved.tif"), "points": points}),
+        );
+    }
     // Turning a scan makes new pixels from its file on a thread, a Cancel reaching its rows and leaving the scan as it was.
     {
         let mut scanned = Session::new(s.project.clone());
