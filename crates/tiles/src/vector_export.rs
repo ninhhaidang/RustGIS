@@ -749,7 +749,7 @@ mod tests {
         let b = export(&ds, &[], 0, 0, "source_id")?;
         assert_eq!(a.bytes, b.bytes);
         assert_eq!(&a.bytes[..8], b"PMTiles\x03");
-        assert_eq!(&a.bytes[97..102], &[1, 1, 1, 0, 0]);
+        assert_eq!(&a.bytes[97..102], &[2, 1, 1, 0, 0]);
         let tile = only_tile(&a.bytes)?;
         let layer = &tile.layers[0];
         assert_eq!(layer.name, "source_id");
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(f.prop("ratio"), Some(&mvt::Value::Number(1.25)));
         assert_eq!(f.prop("active"), Some(&mvt::Value::Bool(true)));
         assert_eq!(f.prop("empty"), None);
-        let meta: serde_json::Value = serde_json::from_slice(section(&a.bytes, 24)?).map_err(|e| e.to_string())?;
+        let meta: serde_json::Value = serde_json::from_slice(&mvt::inflate(section(&a.bytes, 24)?)?).map_err(|e| e.to_string())?;
         assert_eq!(meta["vector_layers"][0]["id"], "source_id");
         assert_eq!(meta["vector_layers"][0]["fields"]["active"], "Boolean");
         assert_eq!(meta["bounds"], serde_json::json!([20.0, 30.0, 20.0, 30.0]));

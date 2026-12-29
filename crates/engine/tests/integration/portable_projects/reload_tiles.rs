@@ -374,6 +374,26 @@ fn invalid_raster_and_unreadable_tile_pages_do_not_evict_retained_mbtiles() {
     }
 }
 
+/// A written archive with its root directory and metadata uncompressed, for a test to edit them.
+fn uncompressed(bytes: &[u8]) -> Vec<u8> {
+    let at = |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap()) as usize;
+    assert_eq!((bytes[97], at(48)), (2, 0), "the writer gzips directories, and this one has no leaves");
+    // A gzip header without options is 10 bytes, and the checksum and length after the data 8.
+    let section = |offset: usize| {
+        let stored = &bytes[at(offset)..at(offset) + at(offset + 8)];
+        miniz_oxide::inflate::decompress_to_vec(&stored[10..stored.len() - 8]).unwrap()
+    };
+    let (root, meta) = (section(8), section(24));
+    let mut head = bytes[..127].to_vec();
+    head[97] = 1;
+    let meta_at = 127 + root.len();
+    let data_at = meta_at + meta.len();
+    for (offset, value) in [(16, root.len()), (24, meta_at), (32, meta.len()), (40, data_at), (56, data_at)] {
+        head[offset..offset + 8].copy_from_slice(&(value as u64).to_le_bytes());
+    }
+    [&head, &root, &meta, &bytes[at(56)..]].concat()
+}
+
 fn write_leaf_archive(path: &Path, corrupt: bool) {
     let archive = pmtiles::NewArchive {
         tile_type: pmtiles::TileType::Png,
@@ -381,7 +401,7 @@ fn write_leaf_archive(path: &Path, corrupt: bool) {
         bounds: [-180.0, -85.0, 180.0, 85.0],
         metadata: json!({"attribution":"Leaf credits"}),
     };
-    let bytes = pmtiles::write(vec![(0, 0, 0, picture([0, 255, 0, 255]))], &archive).unwrap();
+    let bytes = uncompressed(&pmtiles::write(vec![(0, 0, 0, picture([0, 255, 0, 255]))], &archive).unwrap());
     let number = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
     let mut leaf = bytes[number(8)..number(8) + number(16)].to_vec();
     if corrupt {
@@ -759,7 +779,7 @@ fn archive_observation_begins_in_worker_not_when_work_is_queued() {
     }
 }
 
-/// Move the writer's uncompressed root index into a leaf and optionally add an intermediate
+/// Move an uncompressed root index into a leaf and optionally add an intermediate
 /// directory. All pointer fields are small fixture constants; tile payloads remain unchanged.
 fn pmtiles_with_leaf_pointer(bytes: &[u8], pointer_id: u8, nested: bool) -> Vec<u8> {
     let at = |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap()) as usize;
@@ -806,6 +826,7 @@ fn unreachable_pmtiles_runs_reject_reload_and_repair_without_losing_retained_dat
                 metadata: json!({"attribution":"Valid reachable runs"}),
             };
             let valid = pmtiles::write(vec![(0, 0, 0, picture([0, 255, 0, 255])), (1, 0, 0, picture([0, 0, 255, 255]))], &archive).unwrap();
+            let valid = uncompressed(&valid);
             assert_eq!(&valid[127..132], &[2, 0, 1, 1, 1], "fixture must contain two adjacent single-tile runs");
             let (invalid, corrected, expected) = if defect == "overlap" {
                 let mut overlapping = valid.clone();

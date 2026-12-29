@@ -322,8 +322,8 @@ pub struct NewArchive {
 }
 
 /// Writes a PMTiles (v3) archive of `tiles` (zoom, x, y, bytes): clustered, identical tiles
-/// stored once, its directories uncompressed, in leaf directories when the root would pass the
-/// first 16 KB. Tiles given twice keep the last.
+/// stored once, its directories and metadata gzipped (some readers take no others), in leaf
+/// directories when the root would pass the first 16 KB. Tiles given twice keep the last.
 pub fn write(tiles: Vec<(u8, u32, u32, Vec<u8>)>, a: &NewArchive) -> Result<Vec<u8>, String> {
     // Metadata that can't be written is said before anything about the tiles.
     let limit = Limit::none();
@@ -358,6 +358,9 @@ fn is_address(z: u8, x: u32, y: u32) -> bool {
 fn not_a_tile(z: u8, x: u32, y: u32) -> String {
     format!("{z}/{x}/{y} isn't a tile (zoom 0–30, x and y below 2^zoom)")
 }
+
+/// The most entries of a root directory without leaves in an archive written.
+const MAX_ROOT_ENTRIES: usize = 16_384;
 
 /// The bytes of an archive's header.
 const HEADER: usize = 127;
@@ -404,7 +407,7 @@ pub struct Builder<'a> {
     data: Buffer<'a>,
     limit: &'a Limit,
     entries: Vec<Entry>,
-    /// The least the directories come to, for the entries so far.
+    /// The least the directories come to before they are gzipped, for the entries so far.
     directory: usize,
     /// Where each tile stored lies in the data (offset, length), by the hash of its bytes.
     stored: HashMap<u64, Vec<(u64, u64)>>,
@@ -462,9 +465,12 @@ impl<'a> Builder<'a> {
             }
         };
         self.last = Some(id);
+        let same_zoom = self.zooms.is_some_and(|zooms| zooms.1 == z);
         self.zooms = Some((self.zooms.map_or(z, |zooms| zooms.0), z));
-        // The same tile right after the previous one: a longer run.
-        if let Some(e) = self.entries.last_mut()
+        // The same tile right after the previous one: a longer run. It ends with its zoom, as
+        // `pmtiles verify` takes the archive's last zoom from where the last run starts.
+        if same_zoom
+            && let Some(e) = self.entries.last_mut()
             && e.offset == offset
             && e.length == length
             && e.tile_id + e.run_length == id
@@ -473,7 +479,8 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         // What it takes of the directories, as [`write_dir`] writes it: leaves take no less, so many
-        // of one tile's bytes are refused here, before the directories are made.
+        // of one tile's bytes are refused here, before the directories are made. They are gzipped
+        // only once made, so this holds the memory they take to the limit, not the file's size.
         let after = self.entries.last();
         let next = after.is_some_and(|e| e.offset + e.length == offset);
         let parts = [id - after.map_or(0, |e| e.tile_id), 1, length, if next { 0 } else { offset + 1 }];
@@ -496,20 +503,26 @@ impl<'a> Builder<'a> {
         let Some((min_zoom, max_zoom)) = self.zooms else { return Err("an archive needs at least one tile".into()) };
         let entries = std::mem::take(&mut self.entries);
         let addressed: u64 = entries.iter().map(|e| e.run_length).sum();
-        // The root directory, or leaves of more entries each until the root fits.
-        let mut root = write_dir(&entries);
+        let meta = gzip(&meta)?;
+        if meta.len() > MAX_BYTES {
+            return Err("PMTiles metadata exceeds the 16 MiB limit".into());
+        }
+        // The root directory, or leaves of more entries each until the root fits, gzipped. Entries in
+        // step gzip to almost nothing, so a root is held to a number of them too: a reader reads it whole.
+        let mut root = if entries.len() <= MAX_ROOT_ENTRIES { gzip(&write_dir(&entries))? } else { Vec::new() };
         let mut leaves = Vec::new();
         let mut per_leaf = 4096usize;
-        while HEADER + root.len() > HEAD as usize {
+        while root.is_empty() || HEADER + root.len() > HEAD as usize {
             leaves.clear();
             let mut index = Vec::new();
             for chunk in entries.chunks(per_leaf) {
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 let Some(first) = chunk.first() else { continue };
-                let leaf = write_dir(chunk);
+                let leaf = gzip(&write_dir(chunk))?;
                 index.push(Entry { tile_id: first.tile_id, offset: leaves.len() as u64, length: leaf.len() as u64, run_length: 0 });
                 leaves.extend(leaf);
             }
-            root = write_dir(&index);
+            root = gzip(&write_dir(&index))?;
             per_leaf = per_leaf.checked_mul(2).ok_or("too many tiles")?;
         }
         let root_at = HEADER as u64;
@@ -541,8 +554,8 @@ impl<'a> Builder<'a> {
             TileType::Webp => 4,
             TileType::Avif => 5,
         };
-        // Clustered; directories uncompressed; tiles as given.
-        h.extend_from_slice(&[1, 1, if a.gzipped_tiles { 2 } else { 1 }, tile_type, min_zoom, max_zoom]);
+        // Clustered; directories and metadata gzipped; tiles as given.
+        h.extend_from_slice(&[1, 2, if a.gzipped_tiles { 2 } else { 1 }, tile_type, min_zoom, max_zoom]);
         let e7 = |v: f64, max: f64| ((v.clamp(-max, max) * 1e7).round() as i32).to_le_bytes();
         let [w, so, e, n] = a.bounds;
         for (v, max) in [(w, 180.0), (so, 90.0), (e, 180.0), (n, 90.0)] {
@@ -561,6 +574,12 @@ impl<'a> Builder<'a> {
         self.data.prepend(&head).map_err(|e| e.to_string())?;
         Ok(self.data.into_inner())
     }
+}
+
+/// `bytes` gzipped, with no time, so the same tiles make the same file.
+fn gzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(bytes).and_then(|()| out.finish()).map_err(|e| e.to_string())
 }
 
 /// A directory: delta-coded tile ids, then run lengths, lengths and offsets (0 for "right after
@@ -1498,7 +1517,8 @@ pub(crate) mod tests {
     use super::*;
 
     /// Many tiles of two payloads take two bytes of data and a large directory: refused as the
-    /// tiles are added, before the directories are made, and the same archive fits its own size.
+    /// tiles are added, before the directories are made and gzipped. The limit is of what they take
+    /// before that, so the archive fits it though the file is smaller.
     #[test]
     fn an_archives_directories_are_held_to_its_limit_as_tiles_are_added() {
         let about = NewArchive {
@@ -1517,11 +1537,61 @@ pub(crate) mod tests {
             archive.finish(&about).map_err(|_| usize::MAX)
         };
         let whole = build(&Limit::none()).unwrap();
-        assert_eq!(build(&Limit::new(whole.len())).unwrap(), whole);
-        assert_eq!(build(&Limit::new(whole.len() - 1)), Err(usize::MAX));
+        let info = parse_head(&whole).unwrap().0;
+        let directory = write_dir(&info.root).len();
+        assert!(whole.len() < directory / 4, "{} of {directory}", whole.len());
+        assert_eq!(build(&Limit::new(HEADER + directory)).unwrap(), whole);
         // Half the room: stopped at about half the tiles.
-        let half = build(&Limit::new(whole.len() / 2)).unwrap_err();
+        let half = build(&Limit::new((HEADER + directory) / 2)).unwrap_err();
         assert!((1500..2500).contains(&half), "{half}");
+    }
+
+    /// What other readers need of an archive: gzipped directories and metadata (#6316), and a run
+    /// that ends with its zoom (#6317).
+    #[test]
+    fn archives_are_written_for_readers_that_take_less_than_the_spec() {
+        let about = NewArchive {
+            tile_type: TileType::Png,
+            gzipped_tiles: false,
+            bounds: [-180.0, -85.0, 180.0, 85.0],
+            metadata: serde_json::json!({"name": "flat"}),
+        };
+        let section = |bytes: &[u8], at: usize| {
+            let (from, length) = (u64_at(bytes, at).unwrap() as usize, u64_at(bytes, at + 8).unwrap() as usize);
+            bytes[from..from + length].to_vec()
+        };
+        let all = |max: u8| (0..=max).flat_map(|z| (0..1u32 << z).flat_map(move |x| (0..1u32 << z).map(move |y| (z, x, y))));
+        let flat = write(all(2).map(|(z, x, y)| (z, x, y, vec![7])).collect(), &about).unwrap();
+        assert_eq!(flat[97], 2, "gzip");
+        for at in [8, 24] {
+            // Gzip, with no time.
+            assert_eq!(section(&flat, at)[..8], [0x1f, 0x8b, 8, 0, 0, 0, 0, 0]);
+        }
+        assert_eq!(gunzip(&section(&flat, 24)).unwrap(), br#"{"name":"flat"}"#);
+        let entries = parse_dir(&gunzip(&section(&flat, 8)).unwrap()).unwrap();
+        assert_eq!(entries.iter().map(|e| (e.tile_id, e.offset, e.run_length)).collect::<Vec<_>>(), [(0, 0, 1), (1, 0, 4), (5, 0, 16)]);
+        // Tiles addressed, entries and contents.
+        assert_eq!([72, 80, 88].map(|at| u64_at(&flat, at).unwrap()), [21, 3, 1]);
+
+        // Tiles in step would fit in the root however many they are: past its most entries, in
+        // leaves, each gzipped by itself.
+        let first = |count: u64| {
+            let tiles = all(7).filter(|&(z, x, y)| tile_id(z, x, y) < count);
+            write(tiles.map(|(z, x, y)| (z, x, y, vec![(tile_id(z, x, y) % 2) as u8])).collect(), &about).unwrap()
+        };
+        let most = MAX_ROOT_ENTRIES as u64;
+        assert_eq!([most, most + 1].map(|count| u64_at(&first(count), 48).unwrap() > 0), [false, true]);
+        let many = first(21_845);
+        let root = parse_dir(&gunzip(&section(&many, 8)).unwrap()).unwrap();
+        let leaves = section(&many, 40);
+        let mut ids = Vec::new();
+        for leaf in &root {
+            assert_eq!(leaf.run_length, 0);
+            let leaf = &leaves[leaf.offset as usize..(leaf.offset + leaf.length) as usize];
+            assert!(leaf.starts_with(&[0x1f, 0x8b]));
+            ids.extend(parse_dir(&gunzip(leaf).unwrap()).unwrap().iter().map(|e| (e.tile_id, e.offset)));
+        }
+        assert_eq!(ids, (0..21_845).map(|id| (id, id % 2)).collect::<Vec<_>>());
     }
 
     #[test]
@@ -2373,8 +2443,9 @@ pub(crate) mod tests {
                 let written = write(vec![(0, 0, 0, b"tile".to_vec())], &bounded);
                 if len == MAX_BYTES {
                     let bytes = written.unwrap();
-                    let (_, _, meta_len) = parse_head(&bytes).unwrap();
-                    assert_eq!(meta_len, MAX_BYTES as u64);
+                    let (_, meta_at, meta_len) = parse_head(&bytes).unwrap();
+                    let stored = &bytes[meta_at as usize..(meta_at + meta_len) as usize];
+                    assert_eq!(gunzip(stored).unwrap().len(), MAX_BYTES);
                     let p = dir.join("metadata-limit.pmtiles");
                     std::fs::write(&p, &bytes).unwrap();
                     #[cfg(not(target_arch = "wasm32"))]

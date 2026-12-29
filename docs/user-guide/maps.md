@@ -679,7 +679,8 @@ The gallery also offers these tile layers.
 Present PMTiles metadata must be complete, decodable and a JSON object; malformed metadata or a
 stored metadata section over **16 MiB** refuses ordinary loading, repair and reload rather than
 silently losing credits or source-layer information. RustGIS's PMTiles writer enforces the same
-metadata limit. This is not a limit on the archive's total size; absent metadata remains supported.
+metadata limit, and gzips an archive's directories and metadata, as some other readers take no other
+form. This is not a limit on the archive's total size; absent metadata remains supported.
 MBTiles metadata names and values must be text: unreadable or NULL metadata cells also produce an
 error rather than being silently skipped. Native MBTiles loading, repair and reload refuse more
 than **1,000 metadata rows** rather than silently omitting later rows.

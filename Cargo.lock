@@ -5669,6 +5669,7 @@ dependencies = [
  "base64 0.23.1",
  "brotli 9.0.0",
  "brotli-decompressor 6.0.1",
+ "flate2",
  "geo 0.33.1",
  "getrandom 0.4.4",
  "image",
