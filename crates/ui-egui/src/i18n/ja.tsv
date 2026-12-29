@@ -299,7 +299,7 @@ Add a raster's profile beside the map frame, along one of its section lines.	マ
 Add a rectangle, to frame or highlight part of the page.	ページの一部を囲んだり強調したりする四角形を追加します。
 Add a report file, or a report template for the selected layer.	レポート ファイル、または選択したレイヤーのレポート テンプレートを追加します。
 Add a scale bar for the map frame.	マップ フレームの縮尺記号を追加します。
-add a second map first (Data › New Map)	先に 2 つ目のマップを追加してください ([データ] › [新しいマップ])
+add a second map first (Home › New Map)	先に 2 つ目のマップを追加してください ([ホーム] › [新しいマップ])
 Add a second map frame first	先に 2 つ目のマップ フレームを追加してください
 Add a spectral index of the item's bands, for the part of the map in view	アイテムのバンドからスペクトル指数を作成し、表示中のマップ範囲に追加します
 Add a straight line.	直線を追加します。

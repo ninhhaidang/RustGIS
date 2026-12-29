@@ -8798,7 +8798,7 @@ impl RustGisApp {
                             .enumerate()
                             .find(|(i, _)| *i != active)
                             .map(|(_, m)| m.name.clone())
-                            .ok_or("add a second map first (Data › New Map)")?,
+                            .ok_or("add a second map first (Home › New Map)")?,
                     ),
                 };
                 // Asked for where it goes, the second map is to be shown: the active one isn't.

@@ -301,7 +301,7 @@ Add a raster's profile beside the map frame, along one of its section lines.	在
 Add a rectangle, to frame or highlight part of the page.	添加矩形，用于框出或突出显示页面的一部分。
 Add a report file, or a report template for the selected layer.	添加报表文件，或所选图层的报表模板。
 Add a scale bar for the map frame.	为地图框添加比例尺。
-add a second map first (Data › New Map)	请先添加第二个地图（“数据 › 新建地图”）
+add a second map first (Home › New Map)	请先添加第二个地图（“主页 › 新建地图”）
 Add a second map frame first	请先添加第二个地图框
 Add a spectral index of the item's bands, for the part of the map in view	根据该条目的波段生成光谱指数，并添加到当前地图范围
 Add a straight line.	添加直线。
