@@ -98,6 +98,14 @@ pub fn own_east_north(dx: f64, dy: f64) -> (f64, f64) {
     (dx * xe + dy * ye, dx * xn + dy * yn)
 }
 
+/// A geometry's extent in the run's plane, without a copy of it. A coordinate that isn't finite is
+/// left out, as [`rustgis_geom::Extent::expand`] does.
+pub(crate) fn projected_extent(g: &Geometry) -> rustgis_geom::Extent {
+    let mut ext = rustgis_geom::Extent::EMPTY;
+    g.for_each_coord(|c| ext.expand(to_plane(c)));
+    ext
+}
+
 /// A place of a run's geometry in its plane ([`plane`]): in the analysis plane for
 /// longitude/latitude, as it is in a projected system's own.
 pub fn to_plane(c: Coord) -> Coord {
