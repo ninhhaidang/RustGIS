@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use rustgis_data::error::ErrorCode;
+use rustgis_data::loss::Note;
+use rustgis_data::raster::grads;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType};
 use rustgis_map::color::RampKind;
 use rustgis_map::palette::{RampFormat, read_ramps};
@@ -554,11 +556,13 @@ pub(crate) const MAX_EMBED: u64 = rustgis_data::zip::MAX_TOTAL as u64 / 2;
 
 /// A raster layer with its file embedded (so the copy stands alone), within what's left of
 /// `budget`. A file that doesn't fit stays linked by its path, as does one the open guard the
-/// layer kept refuses (#4005).
+/// layer kept refuses (#4005). So does a GrADS descriptor, which alone wouldn't open: it names a
+/// data file beside it (#6434).
 pub(crate) fn embed_layer(mut l: Layer, budget: &mut u64) -> Layer {
     if let Some(rl) = &mut l.raster
         && rl.embedded.is_none()
         && let Some(path) = rl.path.clone()
+        && !grads::is_descriptor_name(&path)
         && let Ok(bytes) = rl.open_guard.with(|| crate::project::read_file(Path::new(&path), *budget))
     {
         *budget -= bytes.len() as u64;
@@ -573,6 +577,13 @@ fn embedded_map(m: &Map, budget: &mut u64) -> Map {
     let mut m = m.clone();
     m.layers = m.layers.into_iter().map(|l| embed_layer(l, budget)).collect();
     m
+}
+
+/// What a map or layer file says of the GrADS layers among `layers`, once embedded, which
+/// [`embed_layer`] leaves linked; `None` when there are none.
+fn grads_linked<'a>(what: &str, holder: &str, layers: impl Iterator<Item = &'a Layer>) -> Option<String> {
+    let names: Vec<&str> = layers.filter(|l| l.linked_file().is_some_and(grads::is_descriptor_name)).map(|l| l.name.as_str()).collect();
+    linked_said(what, holder, &names, &[])
 }
 
 /// Most names a package's notice of what it left linked lists; the rest are counted.
@@ -2852,6 +2863,7 @@ fn item_output_within(
                 read.is_some_and(|id| map.layers.iter().any(|x| x.id == id))
             };
             construction_notes.extend(unsaved_joins(map.layers.iter(), held));
+            construction_notes.extend(grads_linked("Save Map File", "the map file", map.layers.iter()).map(Note::plain));
             let name = map.name.clone();
             (name, durable_bytes_with(s, map, |map| crate::project::map_file_within(map, out))?)
         }
@@ -2868,6 +2880,7 @@ fn item_output_within(
             }
             let layer = embed_layer(l, &mut MAX_EMBED.clone());
             construction_notes.extend(unsaved_joins(std::iter::once(&layer), |_, _| false));
+            construction_notes.extend(grads_linked("Save Layer File", "the layer file", std::iter::once(&layer)).map(Note::plain));
             let name = layer.name.clone();
             (name, durable_bytes_with(s, layer, |layer| crate::project::layer_file_within(layer, out))?)
         }

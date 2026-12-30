@@ -1023,3 +1023,35 @@ fn a_web_page_is_known_past_its_prolog() {
     assert!(is_html_page(&long.iter().flat_map(|u| u.to_be_bytes()).collect::<Vec<_>>()));
     assert!(!is_html_page(after(1 << 20).as_bytes()));
 }
+
+/// A GrADS layer added by path stays linked in the files that embed rasters: its descriptor alone
+/// would not open, as the data file beside it isn't brought (#6434). Each file says so.
+#[test]
+fn a_package_keeps_a_grads_layer_linked_and_says_so() {
+    let dir = std::env::temp_dir().join(format!("rustgis-grads-package-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("S1.ctl"), RAIN).unwrap();
+    std::fs::write(dir.join("S1.bin"), cells()).unwrap();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path("S1.ctl")})).unwrap();
+
+    for (command, file, mut q) in [
+        ("project.package", "p.rgispkg", json!({})),
+        ("map.package", "m.mpkx.rgismpk", json!({})),
+        ("map.save", "m.rgismap", json!({})),
+        ("layer.save", "l.rgislyr", json!({"layer": "S1"})),
+    ] {
+        q["path"] = json!(path(file));
+        let mark = s.notice_mark();
+        s.run(command, &q).unwrap_or_else(|e| panic!("{command}: {e}"));
+        let notices = s.notices_since(mark);
+        assert_eq!(said(&s, mark, "1 layer(s) stay linked to files outside"), 1, "{command}: {notices:?}");
+    }
+
+    let mut t = Session::new(Project::default());
+    t.run("project.open", &json!({"path": path("p.rgispkg")})).unwrap();
+    let grid = t.map().layer_by_name("S1").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture"));
+    assert_eq!(grid.unwrap().value(0, 1, 0), Some(603.0));
+    std::fs::remove_dir_all(&dir).ok();
+}
