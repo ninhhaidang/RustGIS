@@ -33,7 +33,8 @@ pub struct Join {
     pub from_table: Option<bool>,
     /// The id of that table or layer, so the project read again finds it under another name, or
     /// beside another that has its name. Looked up only as a project file is read, opened or
-    /// imported from: in a layer file or a saved map the number names something else.
+    /// imported from, and for a layer of the same file as a saved map is imported: elsewhere the
+    /// number names something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_id: Option<u32>,
     /// What the engine has worked out; not saved.

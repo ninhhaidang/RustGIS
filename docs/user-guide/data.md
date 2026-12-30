@@ -471,9 +471,9 @@ the layer's rows and the joined side, and an export keeps the values as fields o
 leaves them out. `layer.removeJoin` and `layer.removeAllJoins` take them away. Layers read in place,
 and layers edited in a GeoPackage or PostGIS table, can't have joins. A saved project keeps which
 table or layer is joined, so a rename, or another layer given its name, changes nothing. A layer
-file, a saved map (`.rgismap`) or a layer copied elsewhere finds the joined side by its name, among
-tables for a join of a table and among layers for a join of a layer. A map imported from a project
-(`.rgis`) reads a joined layer that comes with it, and finds a joined table by name. A layer copied,
+file or a layer copied elsewhere finds the joined side by its name, among tables for a join of a
+table and among layers for a join of a layer. A map imported from a project (`.rgis`) or a saved map
+(`.rgismap`) reads a joined layer that comes with it, and finds a joined table by name. A layer copied,
 saved in a group file or taken offline together with the layer it joins reads that copy.
 A definition query or display filter that can no longer read a joined field, as after that column is
 deleted, filters nothing, and a notice says so.

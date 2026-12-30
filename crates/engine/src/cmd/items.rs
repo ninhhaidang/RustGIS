@@ -687,6 +687,8 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             // into raster layers, matching project loading so trimmed tile names still match and
             // ambiguity across COG and non-COG tiles is preserved.
             let mut theme_repairs = m.repair_themes();
+            // While its ids are the file's own, before tile layers become layers below (#6383).
+            super::join::bind_saved_layers(&mut m);
             let mut tile_names_cut = 0usize;
             for t in &mut m.tiles {
                 let trimmed = t.name.trim();

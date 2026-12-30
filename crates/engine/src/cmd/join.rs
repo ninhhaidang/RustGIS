@@ -117,30 +117,48 @@ fn find<'a>(layers: &'a [Layer], tables: &'a [Table], target: &Layer, join: &Joi
 /// gives it: before ids that are repeated are given anew, and before anything of it goes elsewhere,
 /// where the same number would name something else. What follows goes by runtime identity.
 pub(crate) fn bind_saved_sources(project: &mut Project) {
-    // An id that two of them have names neither.
-    fn by_id(all: impl Iterator<Item = (u32, u64)>) -> HashMap<u32, u64> {
-        let mut found = HashMap::new();
-        for (id, instance) in all {
-            found.entry(id).and_modify(|held| *held = 0).or_insert(instance);
-        }
-        found
-    }
     let Project { maps, tables, offline_areas, .. } = project;
     let tables = by_id(tables.iter().map(|t| (t.id, t.instance_id())));
     for map in maps.iter_mut().chain(offline_areas.iter_mut().map(|a| &mut a.data)) {
-        let layers = by_id(map.layers.iter().map(|l| (l.id, l.instance_id())));
-        for layer in map.layers.iter_mut().filter(|l| !l.joins.is_empty()) {
-            for join in layer.joins.iter_mut().take(MAX_JOINS) {
-                // A kind that isn't said leaves two ids to choose from, and 0 is no id.
-                join.applied.bound = match (join.from_id, join.from_table) {
-                    (Some(id @ 1..), Some(table)) => if table { &tables } else { &layers }.get(&id).copied().unwrap_or(0),
-                    _ => 0,
-                };
-                // An id that names nothing is not kept: an offline area is never worked out to put
-                // it right, and a repeated number goes to another table as the file is opened.
-                if join.applied.bound == 0 {
-                    join.from_id = None;
-                }
+        bind_map(map, Some(&tables));
+    }
+}
+
+/// [`bind_saved_sources`] for a map file, which holds no tables: its joins of layers only. A table's
+/// id would name some other table of the project it goes into, so those keep going by name.
+pub(crate) fn bind_saved_layers(map: &mut Map) {
+    bind_map(map, None);
+}
+
+/// Each id that one of `all` has, with that one's runtime identity: an id two have names neither (0).
+fn by_id(all: impl Iterator<Item = (u32, u64)>) -> HashMap<u32, u64> {
+    let mut found = HashMap::new();
+    for (id, instance) in all {
+        found.entry(id).and_modify(|held| *held = 0).or_insert(instance);
+    }
+    found
+}
+
+/// Binds each join of `map`'s layers to what its saved id names: a layer of the map, or one of
+/// `tables` when they came with it.
+fn bind_map(map: &mut Map, tables: Option<&HashMap<u32, u64>>) {
+    let layers = by_id(map.layers.iter().map(|l| (l.id, l.instance_id())));
+    for layer in map.layers.iter_mut().filter(|l| !l.joins.is_empty()) {
+        for join in layer.joins.iter_mut().take(MAX_JOINS) {
+            // A kind that isn't said leaves two ids to choose from, and 0 is no id.
+            let read_from = match join.from_table {
+                Some(true) => tables,
+                Some(false) => Some(&layers),
+                None => None,
+            };
+            join.applied.bound = match join.from_id {
+                Some(id @ 1..) => read_from.and_then(|h| h.get(&id)).copied().unwrap_or(0),
+                _ => 0,
+            };
+            // An id that names nothing is not kept: an offline area is never worked out to put
+            // it right, and a repeated number goes to another table as the file is opened.
+            if join.applied.bound == 0 {
+                join.from_id = None;
             }
         }
     }
@@ -1578,9 +1596,11 @@ mod tests {
     fn a_join_from_a_file_goes_by_name_not_by_id() {
         let out = Folder::new("by-name");
         let (layer, project) = (out.file("areas.rgislyr"), out.file("p.rgis"));
+        let map = out.file("m.rgismap");
         let mut s = joined_session();
         s.run("layer.save", &json!({"layer": "areas", "path": layer})).unwrap();
         s.run("project.saveAs", &json!({"path": project})).unwrap();
+        s.run("map.save", &json!({"path": map})).unwrap();
         // The table of the saved id is another one here.
         let mut other = Session::new(Project::default());
         for (name, csv) in [("wrong", "code,people\n1,-1\n2,-2\n"), ("census", CENSUS)] {
@@ -1594,6 +1614,11 @@ mod tests {
         let imported = &other.project.maps[1].layers[0];
         assert_eq!(imported.joins[0].from_id, Some(census));
         assert_eq!(imported.dataset.fields.last().unwrap().name, "census.people");
+        assert_eq!(imported.dataset.value(0, imported.dataset.fields.len() - 1).to_string(), "120");
+        // A map file holds no tables.
+        other.run("map.import", &json!({"path": map})).unwrap();
+        let imported = &other.project.maps[2].layers[0];
+        assert_eq!(imported.joins[0].from_id, Some(census));
         assert_eq!(imported.dataset.value(0, imported.dataset.fields.len() - 1).to_string(), "120");
     }
 
@@ -1645,21 +1670,21 @@ mod tests {
         assert_eq!(people(&s).unwrap(), ["120", "240", ""]);
     }
 
-    /// A map imported from a project brings the layer its join reads, found by the saved id; a saved
-    /// map's join goes by name, which two have here.
+    /// A map imported from a project or a map file brings the layer its join reads, found by the
+    /// saved id, though two have its name (#6383).
     #[test]
-    fn an_imported_projects_map_reads_the_joined_layer_by_its_id() {
+    fn an_imported_map_reads_the_joined_layer_by_its_id() {
         let out = Folder::new("import-names");
         let (project, map) = (out.file("p.rgis"), out.file("m.rgismap"));
         let mut s = shared_name_session();
         s.run("project.saveAs", &json!({"path": project})).unwrap();
         s.run("map.save", &json!({"path": map})).unwrap();
-        for (path, read) in [(project, Some(["120", "240", ""])), (map, None)] {
+        for path in [project, map] {
             let mut other = Session::new(Project::default());
             other.run("map.import", &json!({"path": path})).unwrap();
             other.project.active_map = 1;
             other.refresh_joins();
-            assert_eq!(people(&other), read.map(|r| r.map(String::from).to_vec()), "{path}");
+            assert_eq!(people(&other).unwrap(), ["120", "240", ""], "{path}");
         }
     }
 
