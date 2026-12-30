@@ -3242,7 +3242,12 @@ commands described here aren't on the tab or part of the extension, and run whet
   Data Source relinks it, keeping the fit.
   The pane fits the points by itself with the chosen transformation, once they, the transformation, the points' system and the scan have
   stayed as they are for a moment (so typing a cell makes one fit), and shows the RMSE and each point's residual and
-  leave-one-out error (the browser leaves the leave-one-out error to **Compare All**); it asks for no fit while fewer points are switched on than the transformation needs, a cell isn't a number yet or
+  leave-one-out error (the browser leaves the leave-one-out error to **Compare All**); in the table each point of the fit has its offset
+  in the file's pixels along the columns and rows (*dX*, *dY*), the length of it (*Residual*, with a bar as long as the
+  furthest point's) and the error of the fit made without it (*Without*); the furthest point is in the warning colour,
+  and a dash is a point the fit can't place (or whose error without it isn't known). As the dock narrows *Without* goes first,
+  then *dX* and *dY*, then the bar. A click on a row selects its row, as a click on its mark does, and a click on a mark
+  brings its row into view in the table. The pane asks for no fit while fewer points are switched on than the transformation needs, a cell isn't a number yet or
   there are more than 1000 points, and says why. A spline of more than 250 points isn't fitted by
   itself: use **Compare All** or Apply. A fit stopped with Cancel waits for a point, the layer or the points' system to change
   (not for another transformation) and says so. **Compare All** shows the RMSE and leave-one-out
