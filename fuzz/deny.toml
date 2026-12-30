@@ -28,6 +28,10 @@ allow = [
     "Zlib",
 ]
 
+# As in the workspace's deny.toml: terrio's licence names MPL-2.0 for one file of its point clouds,
+# which the `hdf4` feature alone doesn't build.
+exceptions = [{ crate = "terrio", allow = ["MPL-2.0"] }]
+
 [licenses.private]
 # RustGIS's own crates and this one (`publish = false`).
 ignore = true

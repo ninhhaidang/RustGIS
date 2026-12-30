@@ -96,7 +96,7 @@ pub(crate) fn data_extensions() -> Vec<&'static str> {
         .copied()
         .chain(parts)
         // Styles picked beside their data, geotagged photos, tile packages and rasters.
-        .chain(["qml", "jpg", "jpeg", "mbtiles", "tif", "tiff", "asc", "grb", "grib", "grb2", "grib2"])
+        .chain(["qml", "jpg", "jpeg", "mbtiles", "tif", "tiff", "asc", "grb", "grib", "grb2", "grib2", "hdf"])
         .chain(ELEVATION_EXTENSIONS)
         .collect()
 }

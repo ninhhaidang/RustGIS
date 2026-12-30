@@ -445,7 +445,7 @@ impl Before {
                         && s.raster_defaults != rustgis_map::RasterDefaults::default()
                         && crate::cmd::ps(params, "fileName")
                             .and_then(crate::cmd::raster::bytes_file_name)
-                            .is_some_and(rustgis_data::raster::is_raster_name)
+                            .is_some_and(|name| rustgis_data::raster::is_raster_name(name) || rustgis_data::raster::hdf4::is_hdf_name(name))
                     {
                         // This style is an app preference, outside the recovered project.
                         Some(Stop::RasterStyle)

@@ -182,7 +182,10 @@ fn size_refusal(name: &str, len: Option<u64>, limit: u64) -> String {
     }
     let dbf = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("dbf"));
     let table = is_delimited_name(name) || crate::sheets::is_sheet_name(name) || dbf;
-    let raster = crate::raster::is_raster_name(name) || crate::raster::is_jpeg2000_name(name) || crate::mbtiles::is_mbtiles_name(name);
+    let raster = crate::raster::is_raster_name(name)
+        || crate::raster::is_jpeg2000_name(name)
+        || crate::raster::hdf4::is_hdf_name(name)
+        || crate::mbtiles::is_mbtiles_name(name);
     let end = if table || raster || crate::source::is_source_name(name) { SPLIT_SIZE_LIMIT_END } else { VECTOR_SIZE_LIMIT_END };
     format!("{name}{FILE_SIZE_LIMIT_START}{size}{FILE_SIZE_LIMIT}{}{end}", limit >> 20)
 }
@@ -341,6 +344,7 @@ pub fn sniff_extension(bytes: &[u8]) -> Option<&'static str> {
     });
     Some(match bytes {
         [b'P', b'A', b'R', b'1', ..] => "parquet",
+        _ if crate::raster::hdf4::is_hdf4(bytes) => "hdf",
         [b'f', b'g', b'b', ..] => "fgb",
         [b'I', b'I', 42 | 43, 0, ..] | [b'M', b'M', 0, 42 | 43, ..] => "tif",
         [b'P', b'K', 3, 4, ..] => "zip",

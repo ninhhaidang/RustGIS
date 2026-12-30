@@ -26,6 +26,7 @@ pub mod geotiff;
 pub mod gpkg;
 pub mod grads;
 pub mod grib;
+pub mod hdf4;
 pub mod heights;
 pub mod hgt;
 mod image_grid;
@@ -2716,6 +2717,8 @@ fn read_path_placing_in(path: &Path, world: bool, crs: Option<&str>, grids: bool
         // A GrADS descriptor and the data file it names beside it, read a row at a time.
         "ctl" => grads::read_file(path)?,
         #[cfg(not(target_arch = "wasm32"))]
+        "hdf" if hdf4::is_hdf4_file(path) => return read_hdf4(path, None, crs).map(|(r, _)| r),
+        #[cfg(not(target_arch = "wasm32"))]
         _ if gdal::is_gdal_raster_name(&path.to_string_lossy()) => {
             // Converted once to a GeoTIFF in the cache; the layer still names this file.
             return read_converted(path, &gdal::convert(path, None, None)?);
@@ -3163,6 +3166,10 @@ fn read_path_with_placing_in(path: &Path, subdataset: Option<&str>, crs: Option<
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
+    if hdf4::is_hdf4_file(path) {
+        return read_hdf4(path, subdataset, crs).map(|(r, _)| r);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if (subdataset.is_some() || crs.is_some()) && gdal::is_gdal_raster_name(&path.to_string_lossy()) {
         return read_converted(path, &gdal::convert(path, subdataset, crs)?);
     }
@@ -3266,6 +3273,25 @@ pub fn elevation_ignores_path(path: &str, subdataset: Option<&str>, crs: Option<
     elevation_ignores(path, subdataset, crs)
 }
 
+/// Reads an HDF4 file and the short name of the raster read ([`hdf4::read_path`]). One that reader
+/// refuses goes through GDAL, as every `.hdf` file did: one GDAL converted before opens from that
+/// copy, even where GDAL isn't installed any more.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_hdf4(path: &Path, subdataset: Option<&str>, crs: Option<&str>) -> Result<(Raster, Option<String>)> {
+    match hdf4::read_path(path, subdataset, crs) {
+        Ok(read) => Ok((read.raster, read.subdataset)),
+        Err(DataError::Cancelled) => Err(DataError::Cancelled),
+        // A file the run's guard refuses isn't read through GDAL either.
+        Err(DataError::Io(e)) if crate::open_guard::refusal(&e) => Err(DataError::Io(e)),
+        // GDAL's own refusal says less of the file than the first.
+        Err(e) => match gdal::convert(path, subdataset, crs) {
+            Ok(c) => read_converted(path, &c).map(|r| (r, c.subdataset)),
+            Err(DataError::Cancelled) => Err(DataError::Cancelled),
+            Err(_) => Err(e),
+        },
+    }
+}
+
 /// Reads the GeoTIFF GDAL converted `path` to, named and sourced as `path` (and its subdataset).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_converted(path: &Path, c: &gdal::Converted) -> Result<Raster> {
@@ -3307,6 +3333,22 @@ pub fn read_converted(path: &Path, c: &gdal::Converted) -> Result<Raster> {
 /// what the file lacks or gets wrong. One line a raster, whatever its size.
 pub(crate) fn assumed_wgs84_note(why: &str) -> String {
     format!("{why}; its coordinates look like longitude/latitude, so it's read as WGS 84")
+}
+
+/// Whether a longitude/latitude grid runs from 0 to 360 round the world, so it is moved to
+/// -180–180 (or half wouldn't draw). Its west edge is half a cell before 0 when its cell centres
+/// start there (a 2.5° grid's at -1.25). A regional grid past 180° isn't: it would become a
+/// mostly empty global raster at its own cell size.
+pub(crate) fn wraps(extent: [f64; 4], cell: Option<f64>) -> bool {
+    let slack = cell.unwrap_or(0.0).clamp(1.0, 10.0);
+    extent[2] > 180.5 && extent[0] >= -slack && extent[2] - extent[0] >= 300.0
+}
+
+/// Whether corner coordinates look like longitude/latitude (0–360 longitudes included), with half
+/// a cell of slack at the poles.
+pub(crate) fn looks_geographic(e: [f64; 4]) -> bool {
+    let [w, s, east, n] = e;
+    w >= -181.0 && east <= 361.0 && s >= -92.0 && n <= 92.0 && w < east && s < n
 }
 
 /// The stand-in transform of a scan of `w` × `h` pixels: square pixels, the longer side one degree,
@@ -3778,6 +3820,9 @@ pub fn read_bytes_page(file_name: &str, bytes: &[u8], page: Option<&str>, place:
             return Err(DataError::Unsupported(GPKG_RASTER_DESKTOP_ONLY.into()));
         }
     }
+    if hdf4::is_hdf_name(file_name) {
+        return hdf4::read_bytes(file_name, bytes, page, None).map(|read| read.raster);
+    }
     if !is_pdf_name(file_name) {
         return read_bytes(file_name, bytes);
     }
@@ -3888,6 +3933,9 @@ pub fn read_shared_page_with_crs(
     if is_ascii_name(file_name) {
         return read_ascii_bytes(file_name, &bytes, crs);
     }
+    if hdf4::is_hdf_name(file_name) {
+        return hdf4::read_bytes(file_name, &bytes, page, crs).map(|read| read.raster);
+    }
     // A TIFF opened as a scan, or given a system (#4500), as a file on disk is.
     let given = crs.map(str::trim).filter(|c| !c.is_empty() && place);
     let sparse = cog::Sparse::is_container(&bytes);
@@ -3975,7 +4023,7 @@ fn ascii_crs(text: &str) -> Result<(Crs, Vec<crate::loss::Note>)> {
 /// Reads a raster from a file's name and bytes (a browser upload); a PDF's first page.
 pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<Raster> {
     // A GeoPackage's first raster table; `read_bytes_page` reads it without coming back here.
-    if is_pdf_name(file_name) || is_gpkg_name(file_name) {
+    if is_pdf_name(file_name) || is_gpkg_name(file_name) || hdf4::is_hdf_name(file_name) {
         return read_bytes_page(file_name, bytes, None, true);
     }
     let p = Path::new(file_name);

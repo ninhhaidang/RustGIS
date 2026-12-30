@@ -25,6 +25,9 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
+# terrio's licence names MPL-2.0 for one file of its point clouds (`selfadjoint.rs`), which the
+# `hdf4` feature alone doesn't build. No other crate may bring it.
+exceptions = [{ crate = "terrio", allow = ["MPL-2.0"] }]
 
 [licenses.private]
 # RustGIS's own apps and xtask (`publish = false`).

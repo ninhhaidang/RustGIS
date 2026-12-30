@@ -31,6 +31,8 @@ jiff-tzdb = { workspace = true }
 tiff = { workspace = true, features = ["webp", "zstd"] }
 weezl.workspace = true
 terrio-crs = { workspace = true }
+# HDF4 and HDF-EOS2 (MODIS) rasters (#396).
+terrio = { workspace = true }
 miniz_oxide = { workspace = true }
 roxmltree = { workspace = true }
 quick-xml = { workspace = true }

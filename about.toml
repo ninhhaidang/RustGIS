@@ -34,6 +34,11 @@ ignore-transitive-dependencies = false
 [private]
 ignore = true
 
+# MPL-2.0 is for one file of its point clouds, which the `hdf4` feature alone doesn't build: see
+# `exceptions` in deny.toml.
+[terrio]
+accepted = ["MPL-2.0"]
+
 # webpki 0.22 (through mysql) is ISC-style; its Cargo.toml names no licence.
 [webpki.clarify]
 license = "ISC"

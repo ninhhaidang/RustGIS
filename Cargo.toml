@@ -95,7 +95,8 @@ zstd = { version = "0.14", default-features = false }
 # Rust (opengeos/RustGIS#2032). From opengeos/terrio until a release after terrio-crs 0.5.0 carries
 # the tables of EPSG v13.108 (PROJ 9.9.1, opengeos/terrio#2264) and datum shifts at a point's
 # height between compound systems (opengeos/terrio#2277).
-terrio-crs = { git = "https://github.com/opengeos/terrio", rev = "b8928481333b707a0b72bd3701fb1b9d9c00ad52", default-features = false }
+terrio-crs = { git = "https://github.com/opengeos/terrio", rev = "f98dbe8699a1c8098683dd7795ae952560e2d92d", default-features = false }
+terrio = { git = "https://github.com/opengeos/terrio", rev = "f98dbe8699a1c8098683dd7795ae952560e2d92d", default-features = false, features = ["hdf4"] }
 base64 = "0.23"
 # Deflate for PDF image streams.
 miniz_oxide = "0.9"

@@ -117,7 +117,7 @@ pub fn commands() -> Vec<C> {
             }
         })
             .read_ahead("Add Data", true, |_, p, _| Ok(add_bytes_ahead(p).into()))
-            .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.las|.laz|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank); a GeoParquet's geometry column (as layer.addData)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "columns"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)", "scaled"?: bool (as layer.addData)}"#),
+            .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hdf (HDF4, such as MODIS)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.las|.laz|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, one of an HDF4 file's rasters by name, or a PDF's page number (the first when left out or blank); a GeoParquet's geometry column (as layer.addData)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "columns"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)", "scaled"?: bool (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?: 0..90, "zFactor"?: 0.001..1000 (shadedRelief: altitude, zFactor, shadow, sky, fill and ambient outside their range are brought into it, and said), "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rockHachures"?: {"from"?: 0..89|null, "spacing"?: 0.5..50, "length"?: 0.2..50, "width"?: 0.05..10, "color"?: #RRGGBB} | false (shadedRelief: rock hachures, short strokes run downhill on ground steeper than from degrees (without the Z factor; null, the default: the rock's to, else 40), seeded spacing mm apart on the page (default 1.2) at any scale, each length mm long (default 3) or until the slope falls below from, width points wide (default 0.25), color (default #4A4440); drawn over the relief and under the layers above, vector in PDF and SVG unless the layer is masked or toned; a generalised relief's hachures follow the smoothed heights; not drawn on a raster read in place, and web tiles refuse a layer with them; left out, kept; an object's missing keys keep the current ones or the defaults; false or null, none, the default), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light (after it on a toned relief, so a slope that is fully rock is the rock colour), from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "zScaling"?: "none"|"adjusted"|null (shadedRelief: "adjusted" lights with a Z factor that grows as the map zooms out, zFactor + p^zPower × zPixelFactor, p being the ground size of a drawn pixel in metres at the view's centre (never below the DEM's cell), so the relief doesn't flatten; applies to the sun's and the fill light, while cast shadows and the sky keep zFactor; left out, kept; null or "none", the default: zFactor at every scale), "zPower"?: 0..2|null (shadedRelief, adjusted: the power of p, default 0.664; refused without "adjusted"), "zPixelFactor"?: 0..1000|null (shadedRelief, adjusted: the term's factor, default 0.024; refused without "adjusted"), "tones"?: {"shadow"?: #RRGGBB, "flat"?: #RRGGBB, "highlight"?: #RRGGBB} | null (shadedRelief, grey: the relief drawn from flat ground to its shadow and its highlight, each mixed in linear light: flat ground draws the flat color (default white) at any sun altitude, a slope turned from the sun goes toward the shadow color (default the flat color at a quarter of its light) and the sun's brightest light toward the highlight color (default white); rock, haze and the layer's enhancements still apply; makes the relief grey, and is refused beside an explicit "ramp", "sunColor" or "shadowColor", which color it too; left out, kept; a new object replaces the whole, a color left out or null is its default; null or false, the default: none), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
@@ -1467,10 +1467,10 @@ pub fn ascii_crs<'a>(p: &'a Value, name: &str) -> Result<Option<&'a str>, String
     crs_text(p)
 }
 
-/// The explicit CRS of a raster file added by path: an ASCII grid's ([`ascii_crs`]), or a TIFF's not
-/// opened as a scan, which places one whose own system doesn't (#4500).
+/// The explicit CRS of a raster file added by path: an ASCII grid's ([`ascii_crs`]), or that of an HDF4
+/// file or a TIFF not opened as a scan, which places one whose own system doesn't (#4500).
 pub fn given_crs<'a>(p: &'a Value, name: &str, scan: bool) -> Result<Option<&'a str>, String> {
-    if raster::is_tiff_name(name) && !scan {
+    if raster::is_tiff_name(name) && !scan || raster::hdf4::is_hdf_name(name) {
         return crs_text(p);
     }
     ascii_crs(p, name)
@@ -1675,9 +1675,9 @@ pub(crate) fn pdf_page(path: &str, p: &Value) -> Result<Option<String>, String> 
 }
 
 /// Whether a whole file downloaded from `url` is read off the frame before it is added
-/// (`layer.addDownload` with `p`): a PDF page, GRIB raster, ASCII grid, Parquet, FlatGeobuf,
+/// (`layer.addDownload` with `p`): a PDF page, GRIB or HDF4 raster, ASCII grid, Parquet, FlatGeobuf,
 /// GeoPackage or point cloud.
-/// Returns its file name, page, whether it is placed by its coordinates, and whether to read
+/// Returns its file name, page (or HDF4 raster), whether it is placed by its coordinates, and whether to read
 /// a PDF page as its layers (#3442).
 /// `None` for anything else, or a page that can't be read here, which `layer.addDownload` reads
 /// (or refuses) as it adds it.
@@ -1700,11 +1700,12 @@ pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Opti
     let name = super::layer::url_file_name(url, bytes).ok().filter(|n| {
         (raster::PDF_PAGES && raster::is_pdf_name(n))
             || raster::grib::is_grib_name(n)
+            || raster::hdf4::is_hdf_name(n)
             || raster::is_ascii_name(n)
             || reads_rows(n)
             || (raster::grads::is_descriptor_name(n) && raster::grads::is_pack(bytes))
     })?;
-    let page = pdf_page(&name, p).ok()?;
+    let page = if raster::hdf4::is_hdf_name(&name) { layer_text(p).ok()?.map(str::to_string) } else { pdf_page(&name, p).ok()? };
     let scan = wants_scan(p, &name).ok()?;
     let layers = wants_pdf_layers(&name, p, page.as_deref(), scan).ok()?;
     Some((name, page, !scan, layers))
@@ -2396,21 +2397,26 @@ pub(crate) fn read_key(path: &str, page: Option<&str>, scan: bool, scaled: bool,
     format!("{kind}:{path}")
 }
 
-/// A raster GDAL converts and the conversion it read.
+/// A raster GDAL converts (or an HDF4 one read natively) and its subdataset.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) type GdalRead = Result<(rustgis_data::raster::gdal::Converted, Raster), String>;
+pub(crate) type GdalRead = Result<(Option<String>, Raster), String>;
 
 /// The raster GDAL converts from `path` (`layer` its subdataset, `crs` a coordinate system the
-/// file doesn't say), with the conversion. The system given is counted here: read back from the
-/// converted file, it is that file's.
+/// file doesn't say), with the subdataset read. The system given is counted here: read back from
+/// the converted file, it is that file's. An HDF4 file (MODIS) is read without GDAL (#396).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_gdal(path: &str, layer: Option<&str>, crs: Option<&str>, scaled: bool) -> GdalRead {
     use rustgis_data::raster::gdal;
     crs.map(super::count_typed_crs).transpose()?;
-    let c = gdal::convert(Path::new(path), layer, crs).map_err(|e| e.with_context(path))?;
-    let mut r = raster::read_converted(Path::new(path), &c).map_err(|e| e.with_context(path))?;
+    let file = Path::new(path);
+    let read = if raster::hdf4::is_hdf4_file(file) {
+        raster::read_hdf4(file, layer, crs).map(|(r, subdataset)| (subdataset, r))
+    } else {
+        gdal::convert(file, layer, crs).and_then(|c| raster::read_converted(file, &c).map(|r| (c.subdataset, r)))
+    };
+    let (subdataset, mut r) = read.map_err(|e| e.with_context(path))?;
     rustgis_map::raster::physical_units(&mut r, scaled);
-    Ok((c, r))
+    Ok((subdataset, r))
 }
 
 /// The key [`add_gdal_path`]'s read of `path` is taken by (see [`super::reads`]).
@@ -2421,24 +2427,17 @@ pub(crate) fn gdal_key(path: &str, scaled: bool) -> String {
 
 /// Adds a raster already converted and read by GDAL ([`read_gdal`]), without running GDAL again.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn add_gdal_read(
-    s: &mut Session,
-    p: &Value,
-    path: &str,
-    scaled: bool,
-    c: rustgis_data::raster::gdal::Converted,
-    r: Raster,
-) -> CmdResult {
-    let text = |k: &str| ps(p, k).map(str::trim).filter(|v| !v.is_empty());
+pub(crate) fn add_gdal_read(s: &mut Session, p: &Value, path: &str, scaled: bool, subdataset: Option<String>, r: Raster) -> CmdResult {
     // What converting found (a system GDAL assumed, variables not added) is in `r.lost`
     // ([`raster::read_converted`]), said once with the layer's other losses by `read_notices`.
-    let name = text("name").map(str::to_string).unwrap_or_else(|| r.name.clone());
+    let name = text(p, "name").map(str::to_string).unwrap_or_else(|| r.name.clone());
     // A project names the file itself, with the subdataset and coordinate system chosen, and
     // converts it again (from the cache, while it is there) when it opens.
     let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
     let mut rl = RasterLayer::from_path(r, full).with_scaled(scaled);
-    rl.subdataset = c.subdataset.clone();
-    rl.crs = text("crs").map(str::to_string);
+    rl.subdataset = subdataset;
+    // One that isn't text is refused here too: a geodatabase's rasters land without `add_gdal_path`.
+    rl.crs = crs_text(p)?.map(str::to_string);
     add_file_raster(s, &name, rl, None, None)
 }
 
@@ -2446,13 +2445,53 @@ pub(crate) fn add_gdal_read(
 /// subdataset (a NetCDF variable) and `"crs"` gives a coordinate system the file doesn't say.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn add_gdal_path(s: &mut Session, p: &Value, path: &str) -> CmdResult {
-    let text = |k: &str| ps(p, k).map(str::trim).filter(|v| !v.is_empty());
-    let scaled = super::layer::scaled(p);
-    let (c, r) = match super::reads::take::<GdalRead>(s, &gdal_key(path, scaled)) {
+    let (scaled, layer, crs) = (super::layer::scaled(p), layer_text(p)?, crs_text(p)?);
+    let (subdataset, r) = match super::reads::take::<GdalRead>(s, &gdal_key(path, scaled)) {
         Some(read) => read,
-        None => read_gdal(path, text("layer"), text("crs"), scaled),
+        None => read_gdal(path, layer, crs, scaled),
     }?;
-    add_gdal_read(s, p, path, scaled, c, r)
+    add_gdal_read(s, p, path, scaled, subdataset, r)
+}
+
+/// Adds an uploaded or downloaded HDF4 file's raster (`"layer"` names it, `"crs"` a coordinate
+/// system it doesn't say), as [`add_gdal_path`] does by path. The project keeps the file. `drawn`:
+/// the raster, when it was read off the frame ([`download_page`], [`add_bytes_ahead`]).
+fn add_hdf4_bytes(
+    s: &mut Session,
+    p: &Value,
+    name: String,
+    bytes: Arc<Vec<u8>>,
+    zoom: Option<bool>,
+    drawn: Option<DownloadRead>,
+) -> CmdResult {
+    let (layer, crs) = (layer_text(p)?, crs_text(p)?);
+    let mut r = match drawn {
+        Some(DownloadRead::Page(r)) => r,
+        _ => raster::hdf4::read_bytes(&name, &bytes, layer, crs).map_err(|e| e.with_context(&name))?.raster,
+    };
+    // The one read, so that opening the project doesn't name the file's others again.
+    let subdataset = raster::hdf4::subdataset_of(&name, &r);
+    let scaled = super::layer::scaled(p);
+    rustgis_map::raster::physical_units(&mut r, scaled);
+    let title = text(p, "name").map_or_else(|| r.name.clone(), str::to_string);
+    let mut rl = RasterLayer::from_shared(r, name, bytes).with_scaled(scaled);
+    rl.subdataset = subdataset;
+    rl.crs = crs.map(str::to_string);
+    add_file_raster(s, &title, rl, zoom, None)
+}
+
+/// The `"layer"` parameter's text, which names a raster of the file, trimmed; `None` when absent,
+/// null or blank. A number isn't one: it is refused rather than another raster read.
+fn layer_text(p: &Value) -> Result<Option<&str>, String> {
+    match p.get("layer") {
+        None | Some(Value::Null | Value::String(_)) => Ok(text(p, "layer")),
+        Some(_) => Err("layer must be the name of one of the file's rasters, as text, or null".into()),
+    }
+}
+
+/// A text parameter given, trimmed.
+fn text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
+    ps(p, key).map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// Adds an uploaded or downloaded JPEG 2000 raster, converted by GDAL to a GeoTIFF that the project
@@ -2521,8 +2560,8 @@ pub(crate) fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdRe
         return Err(rustgis_data::io::file_too_large(&name, decoded_len(data) as u64, LIMIT as u64));
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if raster::is_ascii_name(&name)
-        && let Some(read) = super::reads::take::<AsciiBytes>(s, &ascii_bytes_key(&name, ps(p, "crs")))
+    if let Some(key) = grid_bytes_key(&name, p)
+        && let Some(read) = super::reads::take::<GridBytes>(s, &key)
     {
         let (bytes, raster) = read?;
         return add_named_bytes_read(
@@ -2576,8 +2615,9 @@ fn decoded_len(data: &str) -> usize {
 #[cfg(not(target_arch = "wasm32"))]
 type SourceBytes = Result<(Arc<Vec<u8>>, Result<super::layer::OpenedRead, String>), String>;
 
+/// What is read of an ASCII grid or HDF4 file ahead: its bytes and its raster.
 #[cfg(not(target_arch = "wasm32"))]
-type AsciiBytes = Result<(Vec<u8>, Raster), String>;
+type GridBytes = Result<(Vec<u8>, Raster), String>;
 
 /// What `layer.addDataBytes` reads of a GeoPackage ahead: its bytes, and the tables the command adds.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2595,6 +2635,16 @@ fn ascii_bytes_key(name: &str, crs: Option<&str>) -> String {
     format!("ascii-bytes:{}", json!([name, crs.map(str::trim).filter(|c| !c.is_empty())]))
 }
 
+/// The key of `layer.addDataBytes`'s read of an ASCII grid or HDF4 file made ahead: what its raster
+/// depends on. `None` for other files.
+#[cfg(not(target_arch = "wasm32"))]
+fn grid_bytes_key(name: &str, p: &Value) -> Option<String> {
+    if raster::hdf4::is_hdf_name(name) {
+        return Some(format!("hdf4-bytes:{}", json!([name, text(p, "layer"), text(p, "crs"), super::layer::scaled(p)])));
+    }
+    raster::is_ascii_name(name).then(|| ascii_bytes_key(name, ps(p, "crs")))
+}
+
 /// The key of `layer.addDataBytes`'s read of `name` made ahead (see [`super::reads`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn bytes_key(name: &str, p: &Value) -> String {
@@ -2609,7 +2659,7 @@ fn bytes_key(name: &str, p: &Value) -> String {
     format!("bytes:{name}")
 }
 
-/// `layer.addDataBytes`'s read of an ASCII grid, GeoPackage, Parquet file or point cloud, made ahead on a thread of its own in the desktop
+/// `layer.addDataBytes`'s read of an ASCII grid, HDF4 file, GeoPackage, Parquet file or point cloud, made ahead on a thread of its own in the desktop
 /// app (#3539): its contents decoded and opened, and read whole when they are a standalone table,
 /// a GeoPackage's raster tables, or features the command loads rather than reads in place. Other files, files past the
 /// upload limit and a "fields" that isn't a list are left to the command, which reads or refuses
@@ -2625,7 +2675,7 @@ pub(crate) fn add_bytes_ahead(p: &Value) -> Option<super::reads::ReadWork> {
     {
         let (data, crs) = (data.to_string(), ascii_crs(p, &name).ok()?.map(str::to_string));
         let key = ascii_bytes_key(&name, crs.as_deref());
-        return Some(super::reads::ahead("Add Data", key, move || -> AsciiBytes {
+        return Some(super::reads::ahead("Add Data", key, move || -> GridBytes {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| format!("data: {e}"))?;
             drop(data);
@@ -2633,8 +2683,29 @@ pub(crate) fn add_bytes_ahead(p: &Value) -> Option<super::reads::ReadWork> {
             Ok((bytes, raster))
         }));
     }
+    if raster::hdf4::is_hdf_name(&name)
+        && decoded_len(data) <= MAX_UPLOAD_BYTES
+        && wants_scan(p, &name).is_ok()
+        && bytes_source_options(p, &name).is_ok()
+    {
+        // One that isn't text is refused where the command runs.
+        layer_text(p).and(crs_text(p)).ok()?;
+        let key = grid_bytes_key(&name, p)?;
+        let given = |key| text(p, key).map(str::to_string);
+        let (data, layer, crs, scaled) = (data.to_string(), given("layer"), given("crs"), super::layer::scaled(p));
+        return Some(super::reads::ahead("Add Data", key, move || -> GridBytes {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| format!("data: {e}"))?;
+            drop(data);
+            let read = raster::hdf4::read_bytes(&name, &bytes, layer.as_deref(), crs.as_deref()).map_err(|e| e.with_context(&name))?;
+            let mut raster = read.raster;
+            // Scaled here, as its cells are gone over: as it lands, there is nothing left to scale.
+            rustgis_map::raster::physical_units(&mut raster, scaled);
+            Ok((bytes, raster))
+        }));
+    }
     // An ASCII grid the branch above left (one given "fields") is read where the command runs.
-    if !reads_bytes_ahead(p) || raster::is_ascii_name(&name) || decoded_len(data) > MAX_UPLOAD_BYTES {
+    if !reads_bytes_ahead(p) || grid_bytes_key(&name, p).is_some() || decoded_len(data) > MAX_UPLOAD_BYTES {
         return None;
     }
     if (super::layer::fields_given(p).is_some() || super::layer::columns_asked(p)) && !super::layer::is_parquet_name(&name) {
@@ -2691,7 +2762,7 @@ fn open_cloud(
 }
 
 /// Whether the desktop app sends `layer.addDataBytes` with `p` to its read queue: a Parquet,
-/// FlatGeobuf, GeoPackage, ASCII grid or point cloud, unless the command refuses them at once (a scan). The
+/// FlatGeobuf, GeoPackage, HDF4, ASCII grid or point cloud, unless the command refuses them at once (a scan). The
 /// queue reads them ahead ([`add_bytes_ahead`]) unless they pass the upload limit, "fields" isn't
 /// a list, or "fields" or "columns" are given for a file that isn't Parquet: those the command
 /// then refuses as it runs, reading nothing (an ASCII grid it reads there).
@@ -2700,7 +2771,8 @@ pub fn reads_bytes_ahead(p: &Value) -> bool {
         (super::layer::is_opened_ahead(name)
             || raster::is_gpkg_name(name)
             || rustgis_data::lidar::is_lidar_name(name)
-            || raster::is_ascii_name(name))
+            || raster::is_ascii_name(name)
+            || raster::hdf4::is_hdf_name(name))
             && wants_scan(p, name).is_ok()
     })
 }
@@ -2730,7 +2802,7 @@ pub(crate) fn ascii_text_key(name: &str, crs: Option<&str>) -> String {
 /// The ASCII grid `layer.addDataText` reads ahead with `p`, taken where the command runs.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn take_ascii_text(s: &mut Session, p: &Value, name: &str) -> Option<Result<(Vec<u8>, Raster), String>> {
-    super::reads::take::<AsciiBytes>(s, &ascii_text_key(name, ps(p, "crs")))
+    super::reads::take::<GridBytes>(s, &ascii_text_key(name, ps(p, "crs")))
 }
 
 /// Whether the desktop app sends `layer.addDataText` with `p` to its read queue: an ASCII grid's
@@ -2752,7 +2824,7 @@ pub(crate) fn add_text_ahead(p: &Value) -> Option<super::reads::ReadWork> {
     let crs = ascii_crs(p, &name).ok()?.map(str::to_string);
     let text = ps(p, "text")?.to_string();
     let key = ascii_text_key(&name, crs.as_deref());
-    Some(super::reads::ahead("Add Data", key, move || -> AsciiBytes {
+    Some(super::reads::ahead("Add Data", key, move || -> GridBytes {
         let bytes = text.into_bytes();
         let raster = raster::read_ascii_bytes(&name, &bytes, crs.as_deref()).map_err(|e| e.with_context(&name))?;
         Ok((bytes, raster))
@@ -2926,7 +2998,7 @@ pub(crate) fn add_named_bytes_read(
     let photo = !scan && rustgis_data::photo::is_photo_name(&name);
     let member = super::layer::zip_member_layer(p, &name).is_some();
     let gpkg = raster::is_gpkg_name(&name);
-    if photo || !(raster::is_jpeg2000_name(&name) || raster::is_raster_name(&name) || member || gpkg) {
+    if photo || !(raster::is_jpeg2000_name(&name) || raster::is_raster_name(&name) || raster::hdf4::is_hdf_name(&name) || member || gpkg) {
         super::layer::scaled_ignored(s, p, super::layer::scaled_ignored_because(&name));
     }
     if photo {
@@ -2939,6 +3011,9 @@ pub(crate) fn add_named_bytes_read(
         return add_jpeg2000_bytes(s, p, &name, Arc::unwrap_or_clone(bytes), zoom);
         #[cfg(target_arch = "wasm32")]
         return Err(JPEG2000_WEB_LIMITATION.into());
+    }
+    if raster::hdf4::is_hdf_name(&name) {
+        return add_hdf4_bytes(s, p, name, bytes, zoom, drawn);
     }
     if raster::is_raster_name(&name) {
         let crs = given_crs(p, &name, scan)?;

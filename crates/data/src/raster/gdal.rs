@@ -15,6 +15,7 @@ use crate::{DataError, Result};
 
 /// Raster file types read through GDAL ([`super::GDAL_RASTER_EXTENSIONS`]).
 pub use super::{GDAL_RASTER_EXTENSIONS as EXTENSIONS, is_gdal_raster_name};
+use super::{looks_geographic, wraps};
 
 /// Most subdatasets listed from one file.
 const MAX_SUBDATASETS: usize = 256;
@@ -557,22 +558,6 @@ fn describe(input: &std::ffi::OsStr, drivers: &[&str], workspace: Option<(&Path,
         _ => None,
     };
     Ok(Described { has_srs, geographic, extent, cell })
-}
-
-/// Whether a longitude/latitude grid runs from 0 to 360 round the world, so it is moved to
-/// -180–180 (or half wouldn't draw). Its west edge is half a cell before 0 when its cell centres
-/// start there (a 2.5° grid's at -1.25). A regional grid past 180° isn't: it would become a
-/// mostly empty global raster at its own cell size.
-fn wraps(extent: [f64; 4], cell: Option<f64>) -> bool {
-    let slack = cell.unwrap_or(0.0).clamp(1.0, 10.0);
-    extent[2] > 180.5 && extent[0] >= -slack && extent[2] - extent[0] >= 300.0
-}
-
-/// Whether corner coordinates look like longitude/latitude (0–360 longitudes included), with half
-/// a cell of slack at the poles.
-fn looks_geographic(e: [f64; 4]) -> bool {
-    let [w, s, east, n] = e;
-    w >= -181.0 && east <= 361.0 && s >= -92.0 && n <= 92.0 && w < east && s < n
 }
 
 /// The short name of a subdataset: the part after its last `:` (a NetCDF variable's name).
