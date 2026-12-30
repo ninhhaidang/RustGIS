@@ -1353,6 +1353,26 @@ fn symbol_by(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"size": b.size, "fill": b.fill, "stroke": b.stroke, "strokeWidth": b.stroke_width, "angle": b.angle}))
 }
 
+/// What each stroke of `after` was `before`, one for one, as strokes are added, moved and removed: the
+/// same one, at its place or another, else, where there are as many, the one at its place that is none
+/// of the others. None for an added one, a copy too.
+fn earlier_strokes(before: &[LineStroke], after: &[LineStroke]) -> Vec<Option<LineStroke>> {
+    let mut left: Vec<Option<LineStroke>> = before.iter().copied().map(Some).collect();
+    let mut was = vec![None; after.len()];
+    for same_place in [true, false] {
+        for (i, (st, was)) in after.iter().zip(&mut was).enumerate().filter(|(_, (_, was))| was.is_none()) {
+            let same = left.iter_mut().enumerate().find(|(j, l)| **l == Some(*st) && (i == *j || !same_place));
+            *was = same.and_then(|(_, l)| l.take());
+        }
+    }
+    if before.len() == after.len() {
+        for (was, left) in was.iter_mut().zip(left) {
+            *was = was.or(left);
+        }
+    }
+    was
+}
+
 /// `layer.lineStrokes`: sets a line layer's stacked strokes, or one class's own.
 fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
     let mut adjusted = 0usize;
@@ -1387,8 +1407,6 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
     let mut unseen_arrows = 0;
     // The same of its gradient.
     let (mut unread_gradient_keys, mut seen_gradient_keys) = (Vec::new(), std::collections::HashSet::new());
-    let mut undrawn_gradients = 0;
-    let mut undrawn_colors = 0;
     for (i, v) in list.iter().enumerate() {
         let o = v.as_object().ok_or_else(|| format!("stroke {} is not an object", i + 1))?;
         let color = match o.get("color") {
@@ -1472,8 +1490,6 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
         let was = before.get(i).copied().unwrap_or_default();
         let drawn_as_marks = arrow.is_some() || marks.last().is_some_and(Option::is_some);
         undrawn_line_keys += usize::from(drawn_as_marks && (cap != was.cap || join != was.join || dash != was.dash));
-        undrawn_gradients += usize::from(drawn_as_marks && gradient.is_some() && (gradient != was.gradient || was.fade().is_some()));
-        undrawn_colors += usize::from(!drawn_as_marks && gradient.is_some() && color.is_some() && color != was.color);
         strokes.push(LineStroke { color, width, offset, cap, join, level, dash, markers: None, arrow, gradient });
     }
     // Every stroke's markers read without their images first, then those checked: a call refused
@@ -1501,6 +1517,16 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
     for (st, m) in strokes.iter_mut().zip(marks) {
         if let (Some(LineMarkers { mark: LineMark::Marker(marker), .. }), Some(m)) = (st.markers.as_mut(), m) {
             keep_font(marker, m);
+        }
+    }
+    // Gradients that markers or an arrow now leave undrawn, and colours a gradient now does.
+    let (mut undrawn_gradients, mut undrawn_colors) = (0, 0);
+    for (st, was) in strokes.iter().zip(earlier_strokes(&before, &strokes)) {
+        let was = was.unwrap_or_default();
+        if st.fade().is_some() {
+            undrawn_colors += usize::from(st.color.is_some() && st.color != was.color);
+        } else if st.gradient.is_some() {
+            undrawn_gradients += usize::from(st.gradient != was.gradient || was.fade().is_some());
         }
     }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;

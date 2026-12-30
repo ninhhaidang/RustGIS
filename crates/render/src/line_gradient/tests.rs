@@ -315,6 +315,25 @@ fn a_selected_line_keeps_its_colours_over_one_halo() {
     assert_eq!((halo.red(), halo.green(), halo.blue()), (crate::SELECTION.r(), crate::SELECTION.g(), crate::SELECTION.b()));
 }
 
+/// A gradient of one colour is drawn as a plain stroke, so merged lines that meet end to end join
+/// for it as they do for that: its dashes run on over the place they meet.
+#[test]
+fn a_gradient_of_one_colour_merges_as_a_plain_stroke() {
+    let dash = Some(rustgis_map::symbology::Dash::new(&[30.0, 20.0]).unwrap());
+    let merged = |gradient: Option<LineGradient>| {
+        let st = LineStroke { color: Some(RED), gradient, dash, cap: LineCap::Butt, ..stroke(8.0) };
+        let mut map = line(&[&[(-150.0, 0.0), (10.0, 0.0)]], st);
+        // The other way round: they end at the same place.
+        let ends = [(150.0, 0.0), (10.0, 0.0)].map(|(x, y)| merc_to_lonlat(Coord::new(x, y))).to_vec();
+        map.layers[0].dataset.push(Some(Geometry::Line(vec![ends])), Vec::new());
+        map.layers[0].merged = true;
+        drawn(&mut map, (0.0, 0.0), 1.0)
+    };
+    let plain = merged(None);
+    assert!(merged(Some(LineGradient { from: RED, to: RED })) == plain);
+    assert!(merged(Some(FADE)) != plain);
+}
+
 /// A PDF or SVG keeps a fading line as pictures, which it says once a layer, by its code; a line in
 /// one colour stays a vector and says nothing, and neither does the map on screen.
 #[test]

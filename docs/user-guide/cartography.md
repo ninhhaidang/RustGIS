@@ -586,14 +586,18 @@ also reports excess strokes under `dropped.over-limit`; each stack keeps its fir
 Finite marker angles wrap to the equivalent turn without a loss notice.
 
 A stroke can change colour along the line, to show the direction of a flow, a route or a river:
-by command, `"gradient"` on a stroke gives its colour at the line's first vertex and at its last.
-The colour follows the distance along the line, not its vertices, and stays where it is as the map
-zooms and pans. A line of several parts fades once, through its parts in turn; lines merged
-with **Merge features** each fade on their own, and so does each piece of one that the edge of a
-world map cuts. In a PDF or an SVG
-such a stroke is a picture, not a vector, and a notice says so. A shared web style, web layer, web
-map or web scene leaves out every stacked stroke, this one too, which a notice also says. Markers and arrows don't take a gradient, which the
-command says:
+**Gradient** › **Along the line** gives it two colours, where the line starts and where it ends. It
+starts with a tint of the stroke's own **Color**, which is kept, greyed out, until the gradient is
+turned off. Every class drawn with the stroke fades in the same two colours, also where its
+**Color** is **From symbol**: pick a class in **Strokes for** to give it a gradient of its own.
+The colour follows the distance along the line, not its vertices, and stays where it is
+as the map zooms and pans. The patches of the Layers and Symbology panes and a layout's legend fade
+too. A line of several parts fades once, through its parts in turn; lines merged with **Merge
+features** each fade on their own, and so does each piece of one that the edge of a world map cuts.
+In a PDF or an SVG such a stroke is a picture, not a vector, and a notice says so. A shared web
+style, web layer, web map or web scene leaves out every stacked stroke, this one too, which a notice
+also says. Markers and arrows don't take a gradient, so a stroke drawn as them has no such row, and
+keeps the gradient it had. By command, `"gradient"` on a stroke:
 
 ```text
 layer.lineStrokes={"layer":"Rivers","strokes":[{"width":3,"gradient":{"from":"#B3E5FC","to":"#01579B"}}]}
