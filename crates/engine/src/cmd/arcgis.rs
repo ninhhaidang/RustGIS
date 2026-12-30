@@ -252,9 +252,13 @@ mod tests {
 
     /// Static token sign-out reports local sign-out with `notRevoked`; OAuth sign-out starts
     /// remote revocation; mixed sign-out keeps both the OAuth revocation state and the unrevoked
-    /// static token note.
+    /// static token note. Signing out changes the account of the whole process, which cancels a save
+    /// running beside it, so this runs in an instance of its own.
     #[test]
     fn sign_out_distinguishes_local_forget_from_portal_revocation() {
+        if crate::tests::isolate_process_test("cmd::arcgis::tests::sign_out_distinguishes_local_forget_from_portal_revocation") {
+            return;
+        }
         let mut s = Session::new(crate::Project::default());
         let server = "https://signout-token-test.invalid/server/rest/services/A/MapServer";
         let root = arcgis_auth::add_token(server, "synthetic-signout-token").unwrap();
