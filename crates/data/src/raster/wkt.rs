@@ -356,6 +356,29 @@ pub(crate) fn vertical_recorded(text: &str, crs: Option<Crs>, notes: &mut crate:
 /// of a geographic or projected 3D system, above the ellipsoid of its datum. `Some(false)` when it
 /// isn't in metres and up. `None` in x and y alone and for a geocentric system.
 fn own_height_axis(text: &str) -> Option<bool> {
+    if plainly_flat(text) { None } else { read_height_axis(text) }
+}
+
+/// Whether the system in `text` is seen to be in x and y alone without looking it up: a WKT1
+/// `GEOGCS` or `PROJCS` that names no third axis, `LINUNIT`, code or PROJ string, nor "3D" (Esri's
+/// `North_American_1983_3D` has no axis to tell it by). Most `.prj` files are, and terrio-crs reads
+/// its whole EPSG table (8 MB) and indexes it to identify a text without a code (#6377).
+fn plainly_flat(text: &str) -> bool {
+    /// Whether nothing in `n` ([`MAX_DEPTH`] deep at most, as parsed) can give a height or name
+    /// another system.
+    fn plain(n: &Node) -> bool {
+        let telling = ["AUTHORITY", "ID", "EXTENSION", "LINUNIT", "VERTCS", "VERT_CS"];
+        !telling.iter().any(|k| n.name.eq_ignore_ascii_case(k)) && n.nodes().all(plain)
+    }
+    let Ok((root, _)) = parse_to(text) else { return false };
+    ["GEOGCS", "PROJCS"].iter().any(|k| root.name.eq_ignore_ascii_case(k))
+        && root.nodes().filter(|n| n.name.eq_ignore_ascii_case("AXIS")).count() <= 2
+        && !root.title().to_ascii_uppercase().contains("3D")
+        && plain(&root)
+}
+
+/// [`own_height_axis`] as terrio-crs reads the system.
+fn read_height_axis(text: &str) -> Option<bool> {
     let system = spatial_ref_of_wkt(horizontal_text(text));
     if system.is_geocentric() || !system.has_height() {
         return None;
@@ -6353,6 +6376,55 @@ pub(crate) mod tests {
         for flat in [utm, GEOG_4326, WGS84_WKT2, &geocentric] {
             assert_eq!(recorded(flat), (None, 0), "{flat}");
         }
+    }
+
+    /// An ordinary `.prj` is seen to give no height without terrio-crs, which reads its whole EPSG
+    /// table to tell (#6377); a text that may give one is left to it. Both answer alike for every
+    /// ESRI system and one in 20 of EPSG's, with their codes and, as a `.prj` has them, without.
+    #[test]
+    fn a_plain_prj_gives_no_height_without_being_looked_up() {
+        /// `n` without the codes on it and in it.
+        fn uncoded(n: Node) -> Node {
+            let items = n.items.into_iter().filter_map(|item| match item {
+                Item::Node(n) => (!n.name.eq_ignore_ascii_case("AUTHORITY")).then(|| Item::Node(uncoded(n))),
+                other => Some(other),
+            });
+            Node { items: items.collect(), name: n.name }
+        }
+        let prjs = include_str!("esri_datum_corpus.tsv").lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').nth(5).unwrap());
+        for text in prjs.chain([GEOG_4326, ESRI_32631]) {
+            assert!(plainly_flat(text), "{text}");
+            assert_eq!(read_height_axis(text), None, "{text}");
+        }
+        for (from, to) in [
+            (r#"GEOGCS["GCS_WGS_1984""#, r#"GEOGCS["GCS_WGS_1984_3D""#),
+            ("33]]", r#"33],AUTHORITY["EPSG","4979"]]"#),
+            ("33]]", r#"33],LINUNIT["Meter",1.0]]"#),
+            ("33]]", r#"33],EXTENSION["PROJ4","+proj=longlat +datum=WGS84 +geoidgrids=a.gtx"]]"#),
+            ("33]]", r#"33],AXIS["Lat",NORTH],AXIS["Lon",EAST],AXIS["h",UP]]"#),
+            ("33]]", "33]"),
+        ] {
+            let text = GEOG_4326.replace(from, to);
+            assert_ne!(text, GEOG_4326);
+            assert!(!plainly_flat(&text), "{text}");
+        }
+        let codes = |authority: &str| {
+            let query = terrio_crs::CrsQuery { authorities: vec![authority.into()], include_deprecated: true, ..Default::default() };
+            terrio_crs::list_crs(&query).into_iter().map(|e| e.code).collect::<Vec<u32>>()
+        };
+        let esri = codes("ESRI").into_iter().map(terrio_crs::SpatialRef::from_esri);
+        let epsg = codes("EPSG").into_iter().step_by(20).map(terrio_crs::SpatialRef::from_epsg);
+        let mut flat = 0;
+        for system in esri.chain(epsg).flatten() {
+            let Some(coded) = system.to_wkt1_strict() else { continue };
+            let mut plain = String::new();
+            write_node(&uncoded(parse(&coded).unwrap()), &mut plain);
+            for text in [coded, plain] {
+                assert_eq!(own_height_axis(&text), read_height_axis(&text), "{text}");
+                flat += usize::from(plainly_flat(&text));
+            }
+        }
+        assert!(flat > 2000, "{flat}");
     }
 
     /// A compound system (`COMPD_CS`, WKT2's `COMPOUNDCRS`) is read as its horizontal part, and a
