@@ -1273,10 +1273,43 @@ impl Layer {
     /// The ids of the selected features: those of the selected rows, and for a layer read in place
     /// those parked for its next read (a project just opened, its view not yet read).
     pub fn selected_ids(&self) -> std::collections::HashSet<u64> {
-        let mut ids: std::collections::HashSet<u64> =
-            self.selection.iter().filter_map(|r| self.dataset.features.row(*r)).map(|f| f.id()).collect();
-        ids.extend(self.source.iter().flat_map(|src| src.saved_selection.iter().copied()));
-        ids
+        self.iter_selected_ids().collect()
+    }
+
+    /// [`Self::selected_ids`] one at a time, for a caller that checks Cancel as it gathers them.
+    pub fn iter_selected_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let rows = self.selection.iter().filter_map(|r| self.dataset.features.row(*r)).map(|f| f.id());
+        rows.chain(self.source.iter().flat_map(|src| src.saved_selection.iter().copied()))
+    }
+
+    /// How many features are selected, those parked for the next read included, without gathering
+    /// their ids: cheap enough for every frame. Counts stored selection entries as they are without
+    /// resolving stale rows, which [`Self::iter_selected_ids`] filters out during export.
+    pub fn selected_count(&self) -> usize {
+        self.selection.len() + self.source.as_ref().map_or(0, |src| src.saved_selection.len())
+    }
+
+    /// Clears visible row selections and any parked streamed-layer feature ids.
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+        if let Some(source) = &mut self.source {
+            source.saved_selection.clear();
+        }
+    }
+
+    /// True when a streamed layer's source has no stable key (`numbers_rows`), so view feature ids
+    /// (which depend on spatial or query filtering) do not match an unnarrowed export traversal.
+    pub fn unstable_selection_ids(&self) -> Result<bool, String> {
+        let Some(src) = &self.source else { return Ok(false) };
+        if src.has_unstable_row_ids() {
+            return Ok(true);
+        }
+        if !src.is_open()
+            && let Some(copy) = self.open_source()?
+        {
+            return Ok(copy.has_unstable_row_ids());
+        }
+        Ok(false)
     }
 
     /// Replaces a streamed layer's features, keeping the selection by feature id, except that a
@@ -6237,10 +6270,7 @@ impl Map {
     /// Clears visible row selections and ids parked for a streamed layer's next compatible read.
     pub fn clear_selection(&mut self) {
         for l in &mut self.layers {
-            l.selection.clear();
-            if let Some(source) = &mut l.source {
-                source.saved_selection.clear();
-            }
+            l.clear_selection();
         }
     }
 
@@ -7664,6 +7694,7 @@ mod tests {
             assert!(layer.dataset.features.is_empty());
             assert!(layer.selection.is_empty());
             assert_eq!(layer.selected_ids(), selected, "a refused window must retain its selected ids");
+            assert_eq!(layer.selected_count(), 1, "the parked ids are counted");
         }
         layer.dataset.fields[0].name = "rank".into();
         layer.sync_source(&view, true);

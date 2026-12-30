@@ -145,6 +145,8 @@ pub struct Dialogs {
     /// Export Features' choice to reorder a GeoParquet's rows by location (`None`: the version's
     /// default, on for 2.0).
     pub spatial_order: Option<bool>,
+    /// Export Features writes the selected features alone.
+    pub selected_only: bool,
     /// Export Orbit's file picker is open: the button stays disabled until it answers.
     pub orbit_picking: bool,
     /// The request id owning `orbit_picking`, so a stale answer cannot clear a newer picker.
@@ -603,6 +605,7 @@ impl Dialogs {
                 self.gpkg_mode = "newFile";
                 self.geoparquet = "1.1";
                 self.spatial_order = None;
+                self.selected_only = false;
                 self.export_layer = active.map(|l| (l.id, l.instance_id()));
                 // The GeoPackage table's name.
                 self.text = active.map(|l| l.name.clone()).unwrap_or_default();
@@ -1710,6 +1713,23 @@ fn numbered_labels<'a>(items: impl Iterator<Item = (u32, &'a str)> + Clone) -> V
         .collect()
 }
 
+/// Export Features' choice to write the selected features alone, with how many there are. It can
+/// be ticked while there are some; ticked, it stays so when they are cleared, and the export says
+/// that nothing is selected rather than writing every feature.
+fn selected_only_choice(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    // The dialog's layer, not one with its id in another map.
+    let layer = app.dialogs.export_layer.and_then(|(id, instance)| app.session.map().layer(id).filter(|l| l.instance_id() == instance));
+    let selected = layer.map_or(0, |l| l.selected_count());
+    ui.label("");
+    ui.horizontal(|ui| {
+        let enabled = selected > 0 || app.dialogs.selected_only;
+        ui.add_enabled(enabled, egui::Checkbox::new(&mut app.dialogs.selected_only, tl!("Selected Features Only")));
+        let count = crate::i18n::fmt("{n} selected", &[("n", &selected.to_string())]);
+        ui.label(egui::RichText::new(count).small().weak());
+    });
+    ui.end_row();
+}
+
 /// Export Features (the active layer) and Export Table (`table`: a standalone table), in a format
 /// picked here (a file's type isn't changed by the filter chosen in a save dialog, and the web
 /// app has no save dialog).
@@ -1723,6 +1743,9 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
             ui.label(crate::i18n::shaped(&app.dialogs.layer));
         }
         ui.end_row();
+        if !table {
+            selected_only_choice(app, ui);
+        }
         let geometry = !table
             || app
                 .dialogs
@@ -1815,6 +1838,9 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
         if let Some((id, instance)) = target {
             p[key] = json!(id);
             p["instance"] = json!(instance);
+        }
+        if !table && app.dialogs.selected_only {
+            p["selectedOnly"] = json!(true);
         }
         if into_existing {
             p["mode"] = json!(app.dialogs.gpkg_mode);

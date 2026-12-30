@@ -1300,6 +1300,14 @@ pub static TOOLS: &[ToolSpec] = &[
         summary: "Copies the (selected) features of a layer to a new layer.",
         params: &[
             P { name: "input", label: "Input Features", kind: K::Layer, required: true, default: "", help: "" },
+            P {
+                name: "selectedOnly",
+                label: "Selected Features Only",
+                kind: K::Bool,
+                required: false,
+                default: "true",
+                help: "Copy only the selected features when the layer has a selection. Off: every feature its definition query keeps, whatever is selected (a processing extent still applies).",
+            },
             P { name: "where", label: "Expression", kind: K::Expression, required: false, default: "", help: "" },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
@@ -13019,7 +13027,12 @@ fn tabulate_intersection_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, 
 
 fn export_features(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
-    let mut rs = rows(inp, p, "input", ds);
+    // `selectedOnly` false: every row the definition query keeps, whatever is selected. A table
+    // given by its id has its selection set aside by the run.
+    let whole = p.get("selectedOnly").and_then(Json::as_bool) == Some(false);
+    let by_name = p.get("input").is_some_and(|v| !v.is_number());
+    let sel = if whole && by_name { inp.query_rows(s(p, "input")) } else { selection_of(inp, p, "input") };
+    let mut rs: Vec<usize> = selected_rows(sel, ds.features.len()).collect();
     let w = s(p, "where").trim();
     if !w.is_empty() {
         let e = rustgis_data::query::parse_with_diagnostics(w, ds)?;

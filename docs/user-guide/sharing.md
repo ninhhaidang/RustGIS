@@ -89,6 +89,11 @@ coordinate system by default, and the project's (see
 its own, which the export says (GeoParquet too); the `crs` parameter chooses another. Export Features writes the
 features the layer's definition query keeps and reports how many it leaves out. For a streamed
 layer, it applies the query to the whole source, including features outside the current view.
+**Selected Features Only** in the dialog (`"selectedOnly": true`) writes only the selected features
+that the query keeps. It is off by default, and an export that leaves a selection unused says so.
+With nothing selected, or when the query hides every selected feature, it writes no file and says why.
+The **Export Features** tool in the Tools pane copies the selected features of a layer that has a
+selection unless its own **Selected Features Only** is turned off.
 A feature with a place that can't be given in the system written (one far past where the
 layer's own system reaches, exported in WGS 84) is written without its geometry, and the export
 says how many; a format that holds only features with geometry leaves it out. Copy, Data

@@ -354,8 +354,8 @@ pub trait Inputs {
         &[]
     }
     /// The rows of a layer a tool told to read every feature whatever is selected reads (Check
-    /// Geometry's `selectedOnly: false`): those its definition query keeps. Empty means every row,
-    /// as where there is no definition query.
+    /// Geometry's and Export Features' `selectedOnly: false`): those its definition query keeps.
+    /// Empty means every row, as where there is no definition query.
     fn query_rows(&self, _layer: &str) -> &[usize] {
         &[]
     }
@@ -1354,12 +1354,13 @@ impl<'a> LoopsRead<'a> {
 
     /// Each layer or table whose geometry reaches the output of the run of `spec` with `p`
     /// ([`contributes_geometry`]), once, with the rows it reads ([`Inputs::selection`],
-    /// [`Inputs::table_selection`], [`Inputs::query_rows`] when Check Geometry ignores the
-    /// selection, or every row when that is empty or [`reads_all_rows`]): those of both when two
-    /// parameters name it.
+    /// [`Inputs::table_selection`], [`Inputs::query_rows`] when `selectedOnly` is false and it
+    /// ignores the selection, or every row when that is empty or [`reads_all_rows`]): those of both
+    /// when two parameters name it.
     fn contributing(&self, spec: &ToolSpec, p: &Value) -> Vec<Contributing<'a>> {
         let mut reads: Vec<Contributing<'a>> = Vec::new();
-        let ignored_selection = spec.id == "checkGeometry" && p.get("selectedOnly").and_then(Value::as_bool) == Some(false);
+        let ignored_selection =
+            matches!(spec.id, "checkGeometry" | "exportFeatures") && p.get("selectedOnly").and_then(Value::as_bool) == Some(false);
         let mut push =
             |key: SourceKey, ds: Option<&'a Dataset>, these: Option<&'a [usize]>| match reads.iter_mut().find(|read| read.key == key) {
                 Some(read) => match (read.rows.as_mut(), these) {

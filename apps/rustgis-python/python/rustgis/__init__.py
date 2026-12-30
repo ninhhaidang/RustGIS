@@ -446,6 +446,7 @@ class Layer:
         geoparquet: Optional[str] = None,
         covering: Optional[bool] = None,
         spatial_order: Optional[bool] = None,
+        selected_only: Optional[bool] = None,
     ) -> Any:
         """Writes the layer's features to a file (``share.exportLayer``).
 
@@ -471,6 +472,8 @@ class Layer:
                 reads of an area skip more of the file (reordered in 2.0 and kept in 1.1 when
                 left out; kept, with a notice, for a layer written from its source a chunk at a
                 time or a definition query that reads @row_number).
+            selected_only: Whether to write only the selected features that the definition query
+                keeps; refused when there are none (every feature it keeps when left out).
         """
         params: Dict[str, Any] = {"layer": self.id, "path": self.session._path(path)}
         if crs is not None:
@@ -485,6 +488,8 @@ class Layer:
             params["covering"] = covering
         if spatial_order is not None:
             params["spatialOrder"] = spatial_order
+        if selected_only is not None:
+            params["selectedOnly"] = selected_only
         return self.session.run("share.exportLayer", params)
 
     def __eq__(self, other: object) -> bool:

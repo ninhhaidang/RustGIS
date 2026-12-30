@@ -3993,6 +3993,13 @@ impl SourceLayer {
         false
     }
 
+    /// True when the opened source has no stable key ([`FeatureSource::numbers_rows`]) or a
+    /// renumber is pending, so view feature ids (numbered after spatial or query filtering) do not
+    /// match an unnarrowed whole-source traversal.
+    pub(crate) fn has_unstable_row_ids(&self) -> bool {
+        self.renumber_pending || self.handle.as_ref().is_some_and(|h| h.numbers_rows())
+    }
+
     /// Drops disposable view rows while retaining decisions about the unchanged full source.
     pub(crate) fn reset_window(&mut self) {
         self.row_order = None;

@@ -208,6 +208,31 @@ impl Cache {
     pub(crate) fn export_notes(&self, map: u64, layer: &rustgis_map::Layer) -> Result<Vec<rustgis_data::loss::Note>, String> {
         self.output_notes(std::iter::once((map, layer)))
     }
+    /// [`Self::export_notes`] for an export of the features with these ids alone.
+    pub(crate) fn export_notes_of(
+        &self,
+        map: u64,
+        layer: &rustgis_map::Layer,
+        ids: &std::collections::HashSet<u64>,
+    ) -> Result<Vec<rustgis_data::loss::Note>, String> {
+        let mut counts = Counts::default();
+        if self.len > 0 {
+            self.count_layer(map, layer, |id| ids.contains(&id), &mut counts)?;
+        }
+        Ok(counts.notes())
+    }
+    /// Counts the constructions among the features of `layer` whose ids `keep` takes.
+    fn count_layer(&self, map: u64, layer: &rustgis_map::Layer, keep: impl Fn(u64) -> bool, counts: &mut Counts) -> Result<(), String> {
+        for (row, feature) in layer.dataset.features.rows().enumerate() {
+            if row.is_multiple_of(256) {
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            }
+            if keep(feature.id()) {
+                self.count_feature(map, layer, feature, counts);
+            }
+        }
+        Ok(())
+    }
     /// Count only unchanged, live constructions from the output's source layers. Exports call
     /// this on their worker. Document writers call it in their existing synchronous durable
     /// transaction, before output, with the same cancellation context as serialization.
@@ -221,12 +246,7 @@ impl Cache {
         let mut counts = Counts::default();
         for (map, layer) in layers {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            for (row, feature) in layer.dataset.features.rows().enumerate() {
-                if row.is_multiple_of(256) {
-                    rustgis_data::progress::check().map_err(|e| e.to_string())?;
-                }
-                self.count_geometry(map, layer, feature.id(), feature.geometry().as_deref(), &mut counts);
-            }
+            self.count_layer(map, layer, |_| true, &mut counts)?;
         }
         Ok(counts.notes())
     }

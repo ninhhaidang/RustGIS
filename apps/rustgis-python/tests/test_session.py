@@ -389,7 +389,7 @@ def test_a_layer_is_the_same_after_a_rename(sample):
     assert "removed" in repr(cities)
 
 
-def test_styling_filtering_and_selection(sample):
+def test_styling_filtering_and_selection(sample, tmp_path):
     countries = sample["Countries"].style("graduated", field="pop_est", classes=5)
     assert "Graduated" in countries.info["renderer"]
     cities = sample["Cities"]
@@ -397,8 +397,12 @@ def test_styling_filtering_and_selection(sample):
     assert n == cities.selected > 0
     selected = cities.to_geojson(selected=True)["features"]
     assert len(selected) == n and all(f["properties"]["pop_max"] > 10_000_000 for f in selected)
+    out = tmp_path / "big.geojson"
+    assert cities.to_file(out, selected_only=True)["features"] == n
     cities.clear_selection()
     assert cities.selected == 0 and cities.to_geojson(selected=True)["features"] == []
+    with pytest.raises(rustgis.RustGISError, match="no features are selected"):
+        cities.to_file(out, selected_only=True)
     cities.filter("pop_max > 10000000")
     assert cities.info["definitionQuery"]
     cities.filter(None)
