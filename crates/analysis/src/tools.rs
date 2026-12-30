@@ -38,6 +38,7 @@ use crate::convert::{
     from_line, from_multipolygon, from_point, polygon_not_finite, reaches_poles, to_geo, to_multiline, to_multipoint, to_multipolygon,
 };
 use crate::convert::{projected_extent, projected_row_extent};
+use crate::edge_index::EdgeIndex;
 use crate::geodesic::{PARALLEL_FEATURES, VERTEX_BUDGET_ERROR, geodesic_buffer_with_limit};
 use crate::{Inputs, Output, OutputLayer, ParamKind as K, ParamSpec as P, ToolResult, ToolSpec};
 
@@ -8785,6 +8786,8 @@ fn select_by_location_on(
         // The selectors reaching each pole, where they meet whatever else reaches it (#1033).
         let at_poles = AtPoles::new(selectors.iter().map(|(_, _, at)| *at));
         storage.charge(index.storage_bytes().saturating_add(at_poles.storage_bytes()))?;
+        // Last, as a selector whose index is past the budget is tested without one.
+        let edges = EdgeIndexes::new(selectors.iter().map(|(g, _, _)| g), &storage)?;
         let bounded_checks = selectors.len() > ExtentIndex::MAX_LINEAR_FEATURES;
         // How many selectors may still be tested: the run's demand for them is the same however its
         // features are shared among threads, so whether it runs out is too.
@@ -8801,7 +8804,7 @@ fn select_by_location_on(
                         // Stop the candidate traversal; this sentinel is never used as a match.
                         return true;
                     }
-                    selectors.get(i).is_some_and(|(s, e, _)| e.intersects(&ext) && s.intersects(&gg))
+                    selectors.get(i).is_some_and(|(s, e, _)| e.intersects(&ext) && geo_meets(s, edges.of(i), &gg))
                 });
             if exhausted {
                 return Err(format!(
@@ -8830,6 +8833,12 @@ fn select_by_location_on(
             AtPoles::default()
         };
         let nearby = Nearby { feats: &selectors, index: &index };
+        let edges = if rel == JoinMatch::Intersects {
+            let budget = BufferStorage::new(bytes);
+            EdgeIndexes::new(selectors.iter().map(|s| &s.geo), &budget)?
+        } else {
+            EdgeIndexes::default()
+        };
         let eval = |g: &Geometry| -> Result<bool, String> {
             match rel {
                 JoinMatch::Intersects | JoinMatch::Contains | JoinMatch::Within => {
@@ -8838,7 +8847,9 @@ fn select_by_location_on(
                     let t_poles = poles(&t_ext);
                     Ok((rel == JoinMatch::Intersects && at_poles.any(t_poles))
                         || index.any_candidate(&t_ext, |i| {
-                            selectors.get(i).is_some_and(|j| spatial_match(rel, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, poles(&j.ext)))
+                            selectors
+                                .get(i)
+                                .is_some_and(|j| spatial_match(rel, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, edges.of(i), poles(&j.ext)))
                         }))
                 }
                 JoinMatch::CentreIn => Ok(interior_point(g).is_some_and(|pt| {
@@ -13291,9 +13302,83 @@ fn geo_contains(a: &geo::Geometry<f64>, b: &geo::Geometry<f64>) -> bool {
     }
 }
 
+/// The edge indexes of a tool's selecting or join features, each with its feature's place in the
+/// tool's list, in that order. Only the features indexed are held.
+#[derive(Default)]
+struct EdgeIndexes<'g>(Vec<(usize, EdgeIndex<'g>)>);
+
+impl<'g> EdgeIndexes<'g> {
+    /// Indexes the detailed ones of `features` ([`EdgeIndex::new`]) that fit in `storage`.
+    /// Estimates each index and any vector growth before allocating, dropping any that don't fit.
+    fn new(features: impl Iterator<Item = &'g geo::Geometry<f64>>, storage: &BufferStorage) -> Result<Self, String> {
+        let mut held: Vec<(usize, EdgeIndex<'g>)> = Vec::new();
+        let entry_size = std::mem::size_of::<(usize, EdgeIndex<'_>)>();
+        for (i, g) in features.enumerate() {
+            let Some(est) = EdgeIndex::estimate_bytes(g, crate::control::check)? else { continue };
+            let old_cap = held.capacity();
+            let grow_cap = if held.len() == old_cap { old_cap.saturating_mul(2).max(4) } else { old_cap };
+            let grow_bytes = grow_cap.saturating_sub(old_cap).saturating_mul(entry_size);
+            let pre = est.saturating_add(grow_bytes);
+            if storage.charge(pre).is_err() {
+                continue;
+            }
+            let index = match EdgeIndex::new(g, crate::control::check) {
+                Ok(Some(index)) => index,
+                Ok(None) => {
+                    storage.release(pre);
+                    continue;
+                }
+                Err(e) => {
+                    storage.release(pre);
+                    return Err(e.into());
+                }
+            };
+            let actual_index = index.storage_bytes();
+            if actual_index > est {
+                if storage.charge(actual_index - est).is_err() {
+                    storage.release(pre);
+                    continue;
+                }
+            } else {
+                storage.release(est - actual_index);
+            }
+            if grow_cap > old_cap {
+                if held.try_reserve_exact(grow_cap - held.len()).is_err() {
+                    storage.release(actual_index.saturating_add(grow_bytes));
+                    continue;
+                }
+                let actual_grow = held.capacity().saturating_sub(old_cap).saturating_mul(entry_size);
+                if actual_grow > grow_bytes {
+                    if storage.charge(actual_grow - grow_bytes).is_err() {
+                        // `held`'s extra capacity stays allocated; release only the dropped index.
+                        storage.release(actual_index);
+                        continue;
+                    }
+                } else {
+                    storage.release(grow_bytes - actual_grow);
+                }
+            }
+            held.push((i, index));
+        }
+        Ok(Self(held))
+    }
+
+    /// The index of the feature at `i`, when it has one.
+    fn of(&self, i: usize) -> Option<&EdgeIndex<'g>> {
+        let at = self.0.binary_search_by_key(&i, |(i, _)| *i).ok()?;
+        self.0.get(at).map(|(_, index)| index)
+    }
+}
+
+/// Whether `a`, with its index when it has one, meets `b`; without an answer from it, geo's for `a`
+/// with `b`, in that order.
+fn geo_meets(a: &geo::Geometry<f64>, a_edges: Option<&EdgeIndex<'_>>, b: &geo::Geometry<f64>) -> bool {
+    a_edges.and_then(|e| e.meets(b)).unwrap_or_else(|| a.intersects(b))
+}
+
 /// Whether two features satisfy a spatial predicate (`Intersects`, `Contains`, or `Within`),
-/// given their extents, plane geometries, and reached poles. Shared by Spatial Join and Select
-/// Layer By Location so both tools agree.
+/// given their extents, plane geometries, the second's edges where indexed, and reached poles.
+/// Shared by Spatial Join and Select Layer By Location so both tools agree.
 fn spatial_match(
     mode: JoinMatch,
     t_ext: &Extent,
@@ -13301,12 +13386,18 @@ fn spatial_match(
     t_poles: (bool, bool),
     j_ext: &Extent,
     j_geo: &geo::Geometry<f64>,
+    j_edges: Option<&EdgeIndex<'_>>,
     j_poles: (bool, bool),
 ) -> bool {
     match mode {
         JoinMatch::Contains => extent_contains(t_ext, j_ext) && geo_contains(t_geo, j_geo),
         JoinMatch::Within => extent_contains(j_ext, t_ext) && geo_contains(j_geo, t_geo),
-        _ => meet_at_a_pole(t_poles, j_poles) || (t_ext.intersects(j_ext) && t_geo.intersects(j_geo)),
+        _ => {
+            // The target first where the index leaves it to geo, whose answer for a vertex that
+            // isn't finite depends on the order.
+            let meet = || j_edges.and_then(|e| e.meets(t_geo)).unwrap_or_else(|| t_geo.intersects(j_geo));
+            meet_at_a_pole(t_poles, j_poles) || (t_ext.intersects(j_ext) && meet())
+        }
     }
 }
 
@@ -13963,6 +14054,12 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
 
         let index = ExtentIndex::with_checks(join_geoms.iter().map(|j| j.ext), crate::control::check)?;
         let nearby = Nearby { feats: &join_geoms, index: &index };
+        let edges = if mode == JoinMatch::Intersects {
+            let budget = BufferStorage::new(max_buffer_bytes());
+            EdgeIndexes::new(join_geoms.iter().map(|j| &j.geo), &budget)?
+        } else {
+            EdgeIndexes::default()
+        };
         // For Intersects and Center In, the join features reaching each pole.
         let joins_at_poles = if matches!(mode, JoinMatch::Intersects | JoinMatch::CentreIn) {
             AtPoles::new(join_geoms.iter().map(|j| poles(&j.ext)))
@@ -14014,8 +14111,8 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
                             joins_at_poles.add_to(t_poles, cand_buf);
                             if !cand_buf.is_empty() {
                                 let t_geo = t_geo();
-                                for j in cand_buf.iter().copied().filter_map(at) {
-                                    if spatial_match(mode, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, poles(&j.ext)) {
+                                for (i, j) in cand_buf.iter().filter_map(|&i| Some((i, at(i)?))) {
+                                    if spatial_match(mode, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, edges.of(i), poles(&j.ext)) {
                                         matches.push((j.row, None));
                                     }
                                 }
@@ -28456,6 +28553,117 @@ mod tests {
         assert_eq!(select(serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within"})), vec![2, 3]);
         assert_eq!(select(serde_json::json!({"input": "polys", "select": "pts", "relationship": "Contains"})), vec![0, 1]);
         assert_eq!(select(serde_json::json!({"input": "pts", "select": "polys", "relationship": "Intersects"})), vec![2, 3, 4]);
+    }
+
+    /// geo doesn't answer the same in both orders where a vertex isn't finite, so without an index's
+    /// answer the target goes first, as it did before there was one.
+    #[test]
+    fn a_damaged_target_meets_what_it_met_before_the_index() {
+        use geo::{Coord, LineString, MultiLineString, MultiPolygon, Polygon};
+        let nan = f64::NAN;
+        let at = |x: f64, y: f64| Coord { x, y };
+        let line = |c: Vec<Coord<f64>>| geo::Geometry::MultiLineString(MultiLineString(vec![LineString(c)]));
+        let area = |c: Vec<Coord<f64>>| geo::Geometry::MultiPolygon(MultiPolygon(vec![Polygon::new(LineString(c), vec![])]));
+        let spots = [0.0, 1.0, 2.0, 3.0].map(|x| [0.0, 1.0, 2.0, 3.0].map(|y| at(x, y))).concat();
+        let mut targets = Vec::new();
+        for &c in &spots {
+            for bad in [at(nan, 1.0), at(1.0, nan), at(nan, nan)] {
+                targets.push(line(vec![c, bad]));
+                targets.push(line(vec![bad, c]));
+                targets.push(area(vec![c, at(3.0, 0.5), bad, c]));
+            }
+        }
+        let mut joined = Vec::new();
+        for &a in &spots {
+            for &b in &spots {
+                joined.push(line(vec![a, b]));
+                joined.push(area(vec![a, b, at(1.5, 2.5), a]));
+            }
+        }
+        let mut detailed: Vec<_> = (0..300).map(|i| at(f64::from(i) / 100.0, 1.0)).collect();
+        detailed.push(at(0.0, 3.0));
+        detailed.push(at(0.0, 1.0));
+        joined.push(area(detailed));
+        let ext = Extent::new(0.0, 0.0, 3.0, 3.0);
+        let mut one_way = [0, 0];
+        for t in &targets {
+            for j in &joined {
+                let edges = EdgeIndex::new(j, crate::control::check).unwrap();
+                let direct = t.intersects(j);
+                let kind = usize::from(matches!(t, geo::Geometry::MultiPolygon(_)));
+                one_way[kind] += usize::from(direct != j.intersects(t));
+                let met = spatial_match(JoinMatch::Intersects, &ext, t, (false, false), &ext, j, edges.as_ref(), (false, false));
+                assert_eq!(met, direct, "{t:?} with {j:?}");
+            }
+        }
+        assert!(one_way.iter().all(|&n| n > 0), "the order matters for lines and areas here: {one_way:?}");
+    }
+
+    /// Intersects against a detailed outline goes through its edges' index (#6273), and selects and
+    /// joins what comparing every edge does, with a distance or without.
+    #[test]
+    fn a_detailed_outline_selects_and_joins_what_every_edge_says() {
+        let ring = |x: f64, y: f64, r: f64, wave: f64, n: usize| -> Vec<Coord> {
+            let at = |i: usize| {
+                let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+                let r = r * (1.0 + wave * (40.0 * a).sin());
+                Coord::new(x + r * a.cos(), y + r * a.sin())
+            };
+            (0..=n).map(at).collect()
+        };
+        let mut outline = Dataset::new("outline", GeometryType::Polygon, vec![]);
+        outline.push(Some(Geometry::Polygon(vec![vec![ring(-43.0, -20.0, 1.0, 0.05, 3000), ring(-43.0, -20.0, 0.4, 0.05, 900)]])), vec![]);
+        // A small one beside it, tested without an index.
+        outline.push(Some(sq(-41.8, -20.0, 0.1)), vec![]);
+        let mut feats = Dataset::new("feats", GeometryType::Polygon, vec![]);
+        for i in 0..24 {
+            for j in 0..24 {
+                let (x, y) = (-44.3 + 0.12 * f64::from(i), -21.3 + 0.11 * f64::from(j));
+                feats.push(Some(Geometry::Polygon(vec![vec![ring(x, y, 0.05, 0.0, 30)]])), vec![]);
+            }
+        }
+        let meets = |shapes: &[geo::Geometry<f64>]| -> Vec<usize> {
+            let hit = |r: &usize| {
+                let g = to_geo(&feats.features.geometry(*r).unwrap());
+                shapes.iter().any(|s| s.intersects(&g))
+            };
+            (0..feats.features.len()).filter(hit).collect()
+        };
+        let shapes: Vec<Geometry> = (0..2).map(|r| outline.features.geometry(r).unwrap().into_owned()).collect();
+        let plain: Vec<_> = shapes.iter().map(to_geo).collect();
+        let full = BufferStorage::new(MAX_BUFFER_BYTES);
+        let held = EdgeIndexes::new(plain.iter().rev().chain(&plain), &full).unwrap();
+        assert_eq!([0, 1, 2, 3, 4].map(|i| held.of(i).is_some()), [false, true, true, false, false], "only the outline is indexed");
+        // Verify first-push 4-slot Vec capacity is charged alongside the index bytes.
+        let one_est = EdgeIndex::estimate_bytes(&plain[0], || Ok::<_, String>(())).unwrap().unwrap();
+        let four_slots = 4 * std::mem::size_of::<(usize, EdgeIndex<'_>)>();
+        let short_of_four = BufferStorage::new(one_est + 2 * std::mem::size_of::<(usize, EdgeIndex<'_>)>());
+        assert!(EdgeIndexes::new(plain.iter(), &short_of_four).unwrap().of(0).is_none(), "initial 4-slot Vec capacity must fit");
+        let exact_one = BufferStorage::new(one_est + four_slots);
+        let kept_one = EdgeIndexes::new(plain.iter().chain(&plain), &exact_one).unwrap();
+        assert!(kept_one.of(0).is_some() && kept_one.of(2).is_none(), "second outline dropped past budget");
+        let zero_budget = BufferStorage::new(0);
+        assert!(EdgeIndexes::new(plain.iter(), &zero_budget).unwrap().of(0).is_none(), "and not past the budget");
+        let buffered: Vec<_> = shapes
+            .iter()
+            .map(|g| to_geo(geodesic_buffer_with_limit(g, 5_000.0, MAX_BUFFER_VERTICES).unwrap().geometry.as_ref().unwrap()))
+            .collect();
+        let (near, nearer) = (meets(&plain), meets(&buffered));
+        assert!(near.len() > 100 && nearer.len() > near.len() && nearer.len() < 576, "{} and {}", near.len(), nearer.len());
+
+        let m = Map(HashMap::from([("outline".to_string(), outline), ("feats".to_string(), feats.clone())]));
+        let select = |p: serde_json::Value, bytes: usize| match select_by_location_with_limits(&m, &p, MAX_BUFFER_VERTICES, bytes) {
+            Ok(ToolResult { output: Output::Selection { rows, .. }, .. }) => rows,
+            other => panic!("expected a selection: {:?}", other.err()),
+        };
+        let zero = serde_json::json!({"input": "feats", "select": "outline", "relationship": "Intersects"});
+        assert_eq!(select(zero.clone(), MAX_BUFFER_BYTES), near);
+        assert_eq!(select(zero, 0), near, "unbuffered select falls back cleanly when index budget is 0");
+        let far =
+            serde_json::json!({"input": "feats", "select": "outline", "relationship": "Intersects", "distance": 5, "units": "Kilometers"});
+        assert_eq!(select(far, MAX_BUFFER_BYTES), nearer);
+        let join = serde_json::json!({"target": "feats", "join": "outline", "keepAll": "Keep only matching"});
+        assert_eq!(layer(crate::run("spatialJoin", &m, &join).unwrap()).features.len(), near.len());
     }
 
     #[test]

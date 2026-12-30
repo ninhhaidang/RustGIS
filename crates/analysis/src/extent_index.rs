@@ -893,6 +893,24 @@ impl ExtentIndex {
         })
     }
 
+    /// Estimated retained heap memory of a packed tree over `len` finite extents (0 below
+    /// [`Self::MAX_LINEAR_FEATURES`], where no tree is built).
+    pub(crate) fn estimated_storage_bytes(len: usize) -> usize {
+        if len <= Self::MAX_LINEAR_FEATURES || u32::try_from(len).is_err() {
+            return 0;
+        }
+        let mut nodes = len.div_ceil(NODE);
+        let mut total = len
+            .saturating_mul(std::mem::size_of::<u32>())
+            .saturating_add(nodes.saturating_mul(std::mem::size_of::<Node>()))
+            .saturating_add(std::mem::size_of::<[[u64; 2]; 128]>());
+        while nodes > 1 {
+            nodes = nodes.div_ceil(NODE);
+            total = total.saturating_add(nodes.saturating_mul(std::mem::size_of::<Node>()));
+        }
+        total
+    }
+
     /// Whether `b` holds every feature's extent.
     pub(crate) fn covered_by(&self, b: &Extent) -> bool {
         extent_contains(b, &self.total)

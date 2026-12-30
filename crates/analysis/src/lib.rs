@@ -20,6 +20,7 @@ pub mod control;
 pub mod convert;
 pub mod density;
 pub mod dggs;
+mod edge_index;
 pub(crate) mod extent_index;
 pub mod findings;
 pub mod geodesic;
