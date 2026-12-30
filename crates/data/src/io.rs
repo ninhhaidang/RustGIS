@@ -18706,8 +18706,12 @@ mod tests {
         for wkt in [None, Some("wkt".to_owned())] {
             let options = CsvOptions { wkt, delimiter: Some(b','), ..CsvOptions::default() };
             let read = |mut limit| read_csv_with_budget(Cow::Borrowed(&text), "line", &options, &mut limit);
-            // Growing the coordinate vector needs space for its old and new storage at once.
-            assert!(matches!(read(256 << 10), Err(DataError::Format(e)) if e.contains("memory budget")));
+            // The 8,193rd vertex grows the coordinate vector from 8,192 to 16,384 vertices, and the old
+            // storage is live while it is copied. This limit holds the row, the new storage and half
+            // the old: it would pass if growth charged the new storage alone.
+            let replaced = allocation_block(8192 * size_of::<Coord>());
+            let limit = text.len() + allocation_block(16384 * size_of::<Coord>()) + replaced / 2;
+            assert!(matches!(read(limit), Err(DataError::Format(e)) if e.contains("memory budget")));
             // The line fits without materializing a buffer of all its tokens.
             let (ds, report) = read(512 << 10).unwrap();
             assert_eq!(ds.features.len(), 1);
