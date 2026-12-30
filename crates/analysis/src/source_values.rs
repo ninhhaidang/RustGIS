@@ -578,15 +578,17 @@ impl Vertex {
     }
 }
 
+/// What one row offers at a place: for each dimension its best match, one with a value there before
+/// any without (a line may pass the place twice, with a value on one visit only).
 struct RowMatches {
-    best: Option<Match>,
+    best: [Option<Match>; 2],
     first: [f64; 2],
     differs: [bool; 2],
 }
 
 impl Default for RowMatches {
     fn default() -> Self {
-        Self { best: None, first: [f64::NAN; 2], differs: [false; 2] }
+        Self { best: [None; 2], first: [f64::NAN; 2], differs: [false; 2] }
     }
 }
 
@@ -601,8 +603,14 @@ impl RowMatches {
                 }
             }
         }
-        if self.best.as_ref().is_none_or(|best| matched.cmp(best).is_gt()) {
-            self.best = Some(matched);
+        for ((axis, best), value) in self.best.iter_mut().enumerate().zip(matched.values) {
+            let better = |best: &Match| {
+                let known = best.values.get(axis).is_some_and(|v| v.is_finite());
+                value.is_finite().cmp(&known).then_with(|| matched.cmp(best)).is_gt()
+            };
+            if best.as_ref().is_none_or(better) {
+                *best = Some(matched);
+            }
         }
     }
 }
@@ -631,14 +639,16 @@ impl Default for Placed {
 
 impl Placed {
     fn add(&mut self, row: RowMatches, candidates: Range<usize>) {
-        let Some(found) = row.best else { return };
-        for (dimension, matched) in self.vertex_dimensions.iter_mut().zip(found.vertex_dimensions) {
-            *dimension |= matched;
-        }
         let slots = self.values.iter_mut().zip(&mut self.between).zip(&mut self.offers).zip(&mut self.roundoff);
-        for (((((slot, between), offers), roundoff), (value, error)), differs) in
-            slots.zip(found.values.into_iter().zip(found.roundoff)).zip(row.differs)
-        {
+        let slots = slots.zip(&mut self.vertex_dimensions).enumerate();
+        for (((axis, ((((slot, between), offers), roundoff), at_vertex)), found), differs) in slots.zip(row.best).zip(row.differs) {
+            let Some(found) = found else { continue };
+            let (Some(&value), Some(&error), Some(&vertex)) =
+                (found.values.get(axis), found.roundoff.get(axis), found.vertex_dimensions.get(axis))
+            else {
+                continue;
+            };
+            *at_vertex |= vertex;
             if slot.is_nan() && value.is_finite() {
                 *slot = value;
                 *between = found.between;
@@ -721,6 +731,7 @@ fn count_unkept(
     Ok(count)
 }
 
+#[derive(Clone, Copy)]
 struct Match {
     vertex: bool,
     vertex_dimensions: [bool; 2],
@@ -1896,6 +1907,41 @@ mod tests {
             .unwrap();
         assert_eq!(restored.z().unwrap(), [0.0, 10.0, 20.0]);
         assert_eq!(whole.coincident, 0);
+    }
+
+    /// A line that passes a place twice gives it each value it has there, from whichever visit has
+    /// one, and says which of two different ones it lost (#6369).
+    #[test]
+    fn an_empty_value_never_hides_a_real_one_at_the_same_place() {
+        let c = Coord::new;
+        let nan = f64::NAN;
+        let repeated = Geometry::Line(vec![vec![c(0.0, 0.0), c(0.5, 0.2), c(0.5, 0.2), c(1.0, 0.0)]]);
+        let made = Geometry::Line(vec![vec![c(0.0, 0.0), c(0.5, 0.2), c(1.0, 0.0)]]);
+        for ([z1, z2], [m1, m2], [z, m], lost) in [
+            ([nan, 7.0], [1.0, 1.0], [7.0, 1.0], 0),
+            ([7.0, nan], [1.0, 1.0], [7.0, 1.0], 0),
+            // Each from the visit that has it.
+            ([nan, 7.0], [3.0, nan], [7.0, 3.0], 0),
+            ([nan, 7.0], [3.0, 4.0], [7.0, 3.0], 1),
+            ([nan, nan], [1.0, 1.0], [nan, 1.0], 0),
+        ] {
+            let source = source_fixture(repeated.clone(), Some(vec![0.0, z1, z2, 10.0]), Some(vec![0.0, m1, m2, 2.0]));
+            for overlay in [false, true] {
+                let mut said = Notices::default();
+                let rows = source.features.rows();
+                let same = std::convert::identity;
+                let values = if overlay {
+                    said.restore_in(&made, rows, made.extent(), same, "Clip").unwrap()
+                } else {
+                    said.restore_unrounded(&made, rows, same, "Dissolve").unwrap()
+                };
+                let values = values.unwrap();
+                let bits = |v: &[f64]| v.iter().map(|v| if v.is_nan() { None } else { Some(*v) }).collect::<Vec<_>>();
+                assert_eq!(bits(values.z().unwrap()), bits(&[0.0, z, 10.0]), "{z1} {z2}, overlay {overlay}");
+                assert_eq!(bits(values.m().unwrap()), bits(&[0.0, m, 2.0]), "{m1} {m2}, overlay {overlay}");
+                assert_eq!((said.coincident, said.interpolated, said.missing), (lost, 0, 0), "{z1} {z2} {m1} {m2}, overlay {overlay}");
+            }
+        }
     }
 
     #[test]

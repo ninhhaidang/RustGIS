@@ -15632,6 +15632,31 @@ mod tests {
         let heights: Vec<_> = out.features.rows().map(|row| row.zm().as_deref().and_then(Zm::z).map(|z| z[0])).collect();
         assert_eq!(heights, [Some(100.0), None, Some(102.0)]);
 
+        // Nor does it say any were dropped when it writes only features that had none (#6369).
+        let beside = poly_layer("mask", &[(10.005, 44.9, 10.015, 45.1)], &[]);
+        let clip_flat = Map(HashMap::from([("pts".to_string(), tall_pts.clone()), ("mask".to_string(), beside)]));
+        let clipped_flat = crate::run("clip", &clip_flat, &serde_json::json!({"input": "pts", "clip": "mask"})).unwrap();
+        let Output::Layer(out) = &clipped_flat.output else { panic!("a layer") };
+        assert!(out.features.len() == 1 && out.features.zm(0).is_none(), "the middle point alone");
+        assert!(zm_losses(&clipped_flat).is_empty(), "{:?}", clipped_flat.losses);
+
+        // A vertex given twice, once without a height, keeps the one it has.
+        let twice = vec![Coord::new(0.0, 0.0), Coord::new(0.5, 0.2), Coord::new(0.5, 0.2), Coord::new(1.0, 0.0)];
+        let mut line = Dataset::new("line", GeometryType::Polyline, Vec::new());
+        let zm = Zm::new(Some(vec![0.0, f64::NAN, 7.0, 10.0]), None).unwrap();
+        line.push_next_shape(Some(Shape::with_zm(Geometry::Line(vec![twice]), zm).unwrap()), Vec::new());
+        let around = poly_layer("mask", &[(-1.0, -1.0, 0.75, 1.0)], &[]);
+        let both = Map(HashMap::from([("line".to_string(), line), ("mask".to_string(), around)]));
+        for (tool, params) in
+            [("dissolve", serde_json::json!({"input": "line"})), ("clip", serde_json::json!({"input": "line", "clip": "mask"}))]
+        {
+            let made = crate::run(tool, &both, &params).unwrap();
+            let Output::Layer(out) = &made.output else { panic!("a layer") };
+            let zm = out.features.zm(0).unwrap();
+            assert_eq!(zm.z().unwrap().get(..2), Some(&[0.0, 7.0][..]), "{tool}");
+            assert!(zm_losses(&made).is_empty(), "{tool}: {:?}", made.losses);
+        }
+
         // Summarize Within (countPoints): polygons always read all rows despite selection, and are
         // written with their heights; XYZ points inside XY polygons do not trigger a false drop.
         let two_tall_polys = poly_layer("polys", &[(9.99, 44.99, 10.005, 45.01), (10.005, 44.99, 10.03, 45.01)], &[0, 1]);
