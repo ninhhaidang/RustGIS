@@ -13000,14 +13000,16 @@ mod env_extent_tests {
         assert_eq!(kept.features.zm(0).as_deref().and_then(rustgis_data::Zm::m), Some(&[3.25][..]));
         assert!(!s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedZm)));
 
-        // Without an extent, both contribute so the agreement rule drops Z and M with a notice.
+        // Without an extent, both rows contribute and keep their own dimensions.
         s.project.gp_env.extent = None;
         let mark = s.notice_mark();
         s.run("gp.run", &json!({"tool": "merge", "params": {"inputs": ["A", "B"], "output": "MergedBoth"}})).unwrap();
-        let dropped = &s.map().layer_by_name("MergedBoth").unwrap().dataset;
-        assert_eq!(dropped.features.len(), 2);
-        assert_eq!(dropped.features.zm(0), None);
-        assert!(s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedZm)));
+        let kept = &s.map().layer_by_name("MergedBoth").unwrap().dataset;
+        assert_eq!(kept.features.len(), 2);
+        assert_eq!(kept.features.zm(0).as_deref().and_then(rustgis_data::Zm::z), Some(&[12.5][..]));
+        assert_eq!(kept.features.zm(0).as_deref().and_then(rustgis_data::Zm::m), Some(&[3.25][..]));
+        assert_eq!(kept.features.zm(1), None);
+        assert!(!s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedZm)));
     }
 
     #[test]

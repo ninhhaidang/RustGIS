@@ -79,6 +79,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
     crate::control::begin(input_rows.len());
     let mut pace = crate::control::Pace::default();
     let mut lines = Vec::new();
+    let mut has_values = false;
     for (done, r) in input_rows.into_iter().enumerate() {
         crate::control::check()?;
         crate::control::reached(done);
@@ -90,6 +91,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
             not_lines += 1;
             continue;
         }
+        has_values |= ds.features.row(r).is_some_and(|f| f.has_zm());
         lines.push(r);
     }
     // Of the lines alone: a feature left out doesn't change how their values compare.
@@ -123,6 +125,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
     (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     out.held_in = ds.coord_crs();
 
+    let mut heights = crate::source_values::Notices::with_conflicts();
     let mut rounded = Rounded::new(requests.len());
     let mut no_shape = 0usize;
     let mut unplaced = 0usize;
@@ -170,7 +173,45 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
             rounded.count_texts(ds, &records, &requests, false)?;
             attrs.extend(statistic_values(ds, &records, &requests, false, separator, &mut rounded)?);
         }
-        out.push(shape, attrs);
+        if let Some(geometry) = shape {
+            let zm = if has_values {
+                let mut dimensions = [false; 2];
+                let mut source_count = 0usize;
+                for &row in &records {
+                    if pace.stop(1) {
+                        return Err(crate::control::Cancelled.into());
+                    }
+                    if let Some(row) = ds.features.row(row)
+                        && let Some(zm) = row.zm()
+                    {
+                        dimensions[0] |= zm.z().is_some();
+                        dimensions[1] |= zm.m().is_some();
+                        source_count = source_count.saturating_add(row.coord_count());
+                    }
+                }
+                let lists = dimensions.into_iter().filter(|active| *active).count();
+                let storage = crate::heights::bytes_for_dimensions(lists, geometry.coord_count());
+                let bytes = retained_bytes.saturating_add(usize::try_from(storage).unwrap_or(usize::MAX));
+                if bytes > budget {
+                    heights.oversized();
+                    None
+                } else {
+                    records.sort_unstable();
+                    let values =
+                        heights.restore_dissolve(&geometry, records.iter().filter_map(|&r| ds.features.row(r)), None, source_count)?;
+                    if values.is_some() {
+                        retained_bytes = bytes;
+                    }
+                    values
+                }
+            } else {
+                None
+            };
+            out.try_push_next_shape(crate::heights::shape(geometry, zm, "Dissolve")?, attrs)
+                .map_err(|e| crate::heights::no_memory("Dissolve", &e))?;
+        } else {
+            out.push(None, attrs);
+        }
     }
 
     let n = out.features.len();
@@ -245,6 +286,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
     let (said, rounded) = rounded_notice(&rounded, out.fields.get(first_added..).unwrap_or_default());
     messages.extend(said);
     losses.extend(rounded);
+    losses.extend(heights.losses("Dissolve"));
     Ok(ToolResult { findings: None, losses, output: Output::Layer(out), messages })
 }
 

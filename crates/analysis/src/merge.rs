@@ -1,7 +1,7 @@
 //! Append vector layers without changing their geometry or losing attribute types.
 use crate::heights::Taken;
 use crate::{Inputs, Output, ToolResult};
-use rustgis_data::{Coord, Dataset, Field, Geometry, GeometryType, Shape, Value, Zm};
+use rustgis_data::{Coord, Dataset, Field, Geometry, GeometryType, Value};
 use serde_json::Value as Json;
 use std::collections::TryReserveError;
 
@@ -91,32 +91,6 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
         n.checked_add(count).ok_or("Merge has too many features")
     })?;
     let no_memory = |e: TryReserveError| format!("Merge: not enough memory for {n} features: {e}");
-    // The merged layer has heights only where every layer it is made of has them, and likewise
-    // measures (#726): a layer without a geometry to give takes nothing from the others.
-    let (mut z, mut m) = (true, true);
-    for (i, ds) in layers.iter().enumerate() {
-        let name = names.get(i).copied().unwrap_or("");
-        if inputs.is_empty_selection(name) {
-            continue;
-        }
-        let selection = selected(i);
-        let all = 0..if selection.is_empty() { ds.features.len() } else { 0 };
-        let (mut shaped, mut has_z, mut has_m) = (false, false, false);
-        for row in selection.iter().copied().chain(all).filter_map(|row| ds.features.row(row)) {
-            if pace.stop(1) {
-                return Err(crate::control::Cancelled.into());
-            }
-            shaped |= row.has_geometry();
-            has_z |= row.zm().as_deref().and_then(Zm::z).is_some();
-            has_m |= row.zm().as_deref().and_then(Zm::m).is_some();
-            if has_z && has_m {
-                break;
-            }
-        }
-        z &= has_z || !shaped;
-        m &= has_m || !shaped;
-    }
-    let mut zm_dropped = 0usize;
     crate::control::begin(n);
     crate::control::check()?;
     // No row has been written yet, so initialize the width from the mapped schema.
@@ -150,26 +124,20 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
                 Err(CloneGeometryError::Reserve(e)) => return Err(no_memory(e)),
             };
             let shape = match (geometry, feature.zm()) {
-                (Some(geometry), Some(zm)) => {
-                    let (has_z, has_m) = (zm.z().is_some(), zm.m().is_some());
-                    zm_dropped += usize::from((has_z && !z) || (has_m && !m));
-                    let mut taken = Taken::new(has_z && z, has_m && m);
+                (Some(g), Some(zm)) => {
+                    let mut taken = Taken::like(&zm);
                     taken.take(Some(&zm), 0..zm.vertices(), false, "Merge")?;
-                    Some(taken.shape(geometry, "Merge")?)
+                    Some(taken.shape(g, "Merge")?)
                 }
-                (geometry, _) => geometry.map(Shape::flat),
+                (geometry, _) => geometry.map(rustgis_data::Shape::flat),
             };
-            out.push_next_shape(shape, attrs);
+            out.try_push_next_shape(shape, attrs).map_err(no_memory)?;
             crate::control::advance(1);
         }
     }
     Ok(ToolResult {
         findings: None,
-        losses: side_loss
-            .into_iter()
-            .chain(crate::heights::dropped("Merge", zm_dropped, "not every layer merged has them"))
-            .chain(zone_loss)
-            .collect(),
+        losses: side_loss.into_iter().chain(zone_loss).collect(),
         output: Output::Layer(out),
         messages: vec![format!("Merge: {n} features from {} layers", layers.len())],
     })
@@ -510,7 +478,8 @@ mod tests {
     }
 
     #[test]
-    fn merge_zm_skips_empty_selection_input() {
+    fn merge_zm_keeps_rows_in_mixed_layers() {
+        use rustgis_data::{Shape, Zm};
         let mut a = Dataset::new("A", GeometryType::Point, vec![]);
         let zm = Zm::new(Some(vec![12.5]), Some(vec![3.25])).unwrap();
         a.push_next_shape(Some(Shape::with_zm(Geometry::Point(Coord::new(0.0, 0.0)), zm).unwrap()), vec![]);
@@ -534,8 +503,12 @@ mod tests {
         let res_both = crate::run("merge", &inputs, &params).unwrap();
         let Output::Layer(out_both) = res_both.output else { panic!("expected layer") };
         assert_eq!(out_both.features.len(), 2);
-        assert_eq!(out_both.features.zm(0), None);
-        assert!(res_both.losses.iter().any(|l| l.code == rustgis_data::loss::LossCode::DroppedZm));
+        assert_eq!(out_both.features.zm(0).as_deref().and_then(Zm::z), Some(&[12.5][..]));
+        assert_eq!(out_both.features.zm(0).as_deref().and_then(Zm::m), Some(&[3.25][..]));
+        assert!(out_both.features.zm(1).is_none());
+        assert_eq!(out_both.features.layer_zm().z, rustgis_data::HowMany::Some);
+        assert_eq!(out_both.features.layer_zm().m, rustgis_data::HowMany::Some);
+        assert!(res_both.losses.iter().all(|l| l.code != rustgis_data::loss::LossCode::DroppedZm));
     }
 
     /// A ring with a place that can't be given in longitude/latitude is counted apart, and the
