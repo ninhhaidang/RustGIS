@@ -2457,6 +2457,14 @@ needs different list syntax, and check the tool's own help for what a weight fie
   (`Flow streams`, `Flow basins`). A name a layer or table already has gets a number
   (`Contours 2`), and a name you typed that gets one is said in the messages. From the command
   line it is the same `output` key: `"params":{"input":"dem","output":"Slope 30 m"}`.
+- RustGIS refuses tools that write an output folder because it can't keep the files
+  inside it. Run those tools directly in GeoLibre on your computer. Set `--output_dir`
+  (`--output_directory` for LiDAR tools such as **Select Tiles By Polygon**) to the folder you want.
+  For example, **Raster to XYZ Tiles** and **Split By Attributes** can run as
+  `geolibre raster_to_tiles --input=dem.tif --output_dir=tiles --min_zoom=3 --max_zoom=4`
+  and `geolibre split_by_attributes --input=features.geojson --fields=group --output_dir=groups`
+  (where `group` is a field in the input). For a single tile archive, use RustGIS's built-in
+  **Raster to PMTiles** (`rasterToPmtiles`).
 - Each run is a separate `geolibre` process, so a tool that fails can't take RustGIS down.
 - From the command line: `gp.run={"tool":"geolibre:slope","params":{"input":"dem"}}`;
   `gp.tools` lists every tool's parameters, `gp.geolibre` shows the runner in use and

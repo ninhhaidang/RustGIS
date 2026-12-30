@@ -126,6 +126,20 @@ pub fn is_geolibre_tool(spec: &rustgis_analysis::ToolSpec) -> bool {
     }
 }
 
+/// The standalone tool id and folder argument when GeoLibre writes a folder of results.
+pub fn geolibre_output_folder(spec: &'static rustgis_analysis::ToolSpec) -> Option<(&'static str, &'static str)> {
+    #[cfg(feature = "geolibre")]
+    {
+        let id = spec.id.strip_prefix(rustgis_geolibre::PREFIX)?;
+        Some((id, rustgis_geolibre::ResolvedTool::capture(spec).ok()?.output_folder()?))
+    }
+    #[cfg(not(feature = "geolibre"))]
+    {
+        let _ = spec;
+        None
+    }
+}
+
 /// Whether the GeoLibre tools are available. Natively: the runner in use, its version and tool
 /// count. In the browser (`web`): whether the WASI runner's tools have been loaded.
 pub fn geolibre_status() -> Value {
