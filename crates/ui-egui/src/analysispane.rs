@@ -9121,7 +9121,7 @@ mod tests {
             let mut app = RustGisApp::with_sample();
             app.reads_off_frame = true;
             app.workflow.section = section;
-            app.follow_project_reads();
+            app.follow_project_replacement();
             // Answered, still read, and still read with another section shown meanwhile.
             for (answered, away) in [(true, false), (false, false), (false, true)] {
                 run(&mut app, command, asked.clone());
@@ -9133,13 +9133,13 @@ mod tests {
                     app.workflow.section = "interop";
                 }
                 app.session.run("project.new", &json!({})).unwrap();
-                app.follow_project_reads();
+                app.follow_project_replacement();
                 landed(&mut app);
                 assert_eq!((app.workflow.rows_request.1, &app.workflow.result, &app.workflow.error), (None, &None, &None));
                 app = RustGisApp::with_sample();
                 app.reads_off_frame = true;
                 app.workflow.section = section;
-                app.follow_project_reads();
+                app.follow_project_replacement();
             }
 
             // A thread that doesn't start refuses the read, to retry: it isn't made on the window.

@@ -368,7 +368,7 @@ mod tests {
         app.session.opened += 1;
         add(&mut app, 0, &source, &profile);
         assert!(said(&app).1 && said(&app).0.contains("project has changed"), "{:?}", said(&app));
-        app.follow_project_reads();
+        app.follow_project_replacement();
         assert!(app.ws.profile.is_none() && app.ws.profile_source.is_none());
     }
 
