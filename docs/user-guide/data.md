@@ -219,7 +219,8 @@ With `12,5` in the column, `1,234` means 1.234.
 When the field stays text, both accept a decimal point or a single decimal comma. In text,
 `1,234` means 1.234 and `1,234.5` gives no point. If commas separate the columns, quote the
 cell (`"1,234"`). When a column with grouped-looking values stays text, a notice names the
-column and counts the cells whose commas were read as decimal marks to place points.
+column and counts the cells whose commas were read as decimal marks to place points. XY Table To
+Point counts them too. A comma that can only be a decimal mark (`-18,48261`) isn't counted.
 
 **Numbers written with thousands separators.** A delimited-text column whose values are all
 plain numbers or grouped numbers (`"12,345"`, `"1,234,567.5"`, or `"1.234.567,5"` with `.` as the

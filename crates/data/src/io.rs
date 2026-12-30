@@ -7106,7 +7106,7 @@ where
                         if let Some(i) = col
                             && matches!(
                                 attrs.get(i),
-                                Some(Value::Text(t)) if grouped_shape(t.trim(), COMMA_THOUSANDS).is_some_and(|s| s.groups > 0)
+                                Some(Value::Text(t)) if comma_may_group(t)
                             )
                         {
                             *count += 1;
@@ -7457,6 +7457,12 @@ fn grouped_shape(v: &str, g: Grouping) -> Option<GroupedShape> {
     }
     let first_fits = if groups == 0 { !has_leading_zero(first) } else { first.len() <= 3 && !first.starts_with('0') };
     first_fits.then_some(GroupedShape { groups, decimal: fraction.is_some() })
+}
+
+/// Whether the commas of a number written as `v` can be thousands separators (`1,234`), so that
+/// reading one as a decimal mark is a choice to say. `-18,48261` and `0,125` can only be decimals.
+pub fn comma_may_group(v: &str) -> bool {
+    grouped_shape(v.trim(), COMMA_THOUSANDS).is_some_and(|shape| shape.groups > 0)
 }
 
 /// `v` as plain number text: no thousands separators, a `.` for the decimal one.

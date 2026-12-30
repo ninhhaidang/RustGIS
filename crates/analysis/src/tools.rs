@@ -7623,6 +7623,11 @@ fn xy_table_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut out = copy_schema(ds, out_name(p, format!("{}_Points", ds.name)), GeometryType::Point);
     // Rows with numbers in both fields, and those of them that land on the globe.
     let (mut read, mut placed, mut total) = (0usize, 0usize, 0usize);
+    // The cells of each field that placed a point by a comma that may be a thousands separator.
+    let mut commas = vec![(xi, 0usize)];
+    if yi != xi {
+        commas.push((yi, 0));
+    }
     for (n, r) in rows(inp, p, "input", ds).into_iter().enumerate() {
         if n % 4096 == 0 {
             crate::control::check()?;
@@ -7638,7 +7643,13 @@ fn xy_table_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         let pt = xy
             .map(|(x, y)| Coord::new(x, y))
             .filter(|&c| to.to_lonlat_unnoted(c).is_some_and(|l| l.is_finite() && l.x.abs() <= 180.0 && l.y.abs() <= max_lat));
-        placed += usize::from(pt.is_some());
+        if pt.is_some() {
+            placed += 1;
+            for (field, count) in &mut commas {
+                let grouped = matches!(ds.value(r, *field), ValueRef::Text(t) if rustgis_data::io::comma_may_group(t));
+                *count += usize::from(grouped);
+            }
+        }
         // A row without a usable position stays in the layer's table, without a point.
         out.push_next(pt.map(Geometry::Point), f.values().map(|v| v.to_value()).collect());
     }
@@ -7659,6 +7670,15 @@ fn xy_table_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         });
     }
     let mut messages = vec![format!("XY Table To Point: {placed} points")];
+    let cells: usize = commas.iter().map(|(_, count)| count).sum();
+    if cells > 0 {
+        let named = commas.iter().filter(|(_, count)| *count > 0).filter_map(|(field, _)| ds.fields.get(*field));
+        let names = named.map(|f| format!("'{}'", f.name)).collect::<Vec<_>>().join(" and ");
+        let cells = if cells == 1 { "1 coordinate cell".to_string() } else { format!("{cells} coordinate cells") };
+        messages.push(format!(
+            "XY Table To Point: commas in {cells} of {names} were read as decimal marks, though they may be thousands separators (1,234 is read as 1.234)"
+        ));
+    }
     let mut losses: Vec<rustgis_data::loss::LossMessage> = Vec::new();
     if crs_text.is_empty() {
         losses.push(rustgis_data::loss::LossMessage {
@@ -23143,6 +23163,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Points placed by a comma that may be a thousands separator are said once, with the cells and
+    /// their fields (#6378). One that can only be a decimal isn't, nor a row that got no point.
+    #[test]
+    fn xy_table_to_point_says_which_commas_it_read_as_decimals() {
+        let said = |rows: &[[&str; 2]], x: &str, y: &str| {
+            let fields = vec![Field::new("lon", FieldType::Text), Field::new("lat", FieldType::Text)];
+            let mut table = Dataset::new("t", GeometryType::None, fields);
+            for row in rows {
+                table.push(None, row.iter().map(|t| Value::Text((*t).into())).collect());
+            }
+            let m = Map(HashMap::from([("t".to_string(), table)]));
+            let made = crate::run("xyTableToPoint", &m, &serde_json::json!({"input": "t", "x": x, "y": y, "crs": "EPSG:4326"})).unwrap();
+            made.messages.into_iter().filter(|m| m.contains("comma")).collect::<Vec<_>>()
+        };
+        let text = |cells: &str| {
+            vec![format!(
+                "XY Table To Point: commas in {cells} were read as decimal marks, though they may be thousands separators (1,234 is read as 1.234)"
+            )]
+        };
+        let one = [["1,113", "10"], [" -1,250 ", "20"], ["n/a", "1,500"]];
+        assert_eq!(said(&one, "lon", "lat"), text("2 coordinate cells of 'lon'"));
+        assert_eq!(said(&[["1,113", "10,5"], ["2.5", "1,250"]], "lon", "lat"), text("2 coordinate cells of 'lon' and 'lat'"));
+        assert_eq!(said(&[["1,113", "1,113"]], "lat", "lat"), text("1 coordinate cell of 'lat'"));
+        // Decimals only: more or fewer than three digits after it, or a zero before it.
+        assert!(said(&[["-18,48261", "10,5"], ["0,125", "1.125"]], "lon", "lat").is_empty());
+        // Off the globe: no point was placed by it.
+        assert!(said(&[["1", "2"], ["1,113", "95"]], "lon", "lat").is_empty());
     }
 
     #[test]
