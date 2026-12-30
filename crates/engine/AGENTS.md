@@ -34,3 +34,13 @@ These rules add to the root [AGENTS.md](../../AGENTS.md).
   looks often.
 - In the browser, GeoLibre tools run asynchronously (`external_start` → `Services::geolibre_run` →
   `gp.finish`), never as a blocking call.
+
+## Tests
+- **New tests using only exported engine APIs (e.g., `Session::run`) go in `crates/engine/tests/`**,
+  as a child module of an existing target (no new top-level `tests/*.rs`): `layout_suite` (layouts),
+  `engine_part1` (layers, selection, labels, styles), `engine_part2` (import, rasters, providers),
+  or `integration` (cross-command workflows, persistence). Open sessions via `tests/common/mod.rs`
+  (`new_session`; add `#[path = "../common/mod.rs"] mod common;` to `integration/main.rs` first).
+- **New internal tests:** put module-private tests in their owning module, or crate-internal tests
+  in a submodule under `crates/engine/src/tests/` (declare `mod` in `src/tests.rs`; don't add new
+  test bodies to `src/tests.rs`).
