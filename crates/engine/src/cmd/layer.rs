@@ -32,7 +32,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("layer.addData", "Add Data", "Home › Add", add_data).inputs(add_data_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Data", false, add_data_prepare)
-            .params(r#"{"path": "string; an Arc/Info binary grid (a folder holding hdr.adf, or that hdr.adf; integer cells, no CCITT blocks, read as WGS 84 longitude/latitude) is a raster layer; a File Geodatabase (a .gdb folder; not in the browser) added whole puts the layers of each feature dataset in a group of its name, and leaves out its network datasets' internal tables; an ArcGIS package (.ppkx, .mpkx, .lpkx, .mpk, .lpk; not in the browser) is unpacked to the packages folder (RustGIS/Packages among the documents, or RUSTGIS_PACKAGES_DIR), or the folder an earlier open unpacked it to is reused, and the data in its commondata/ and its newest version folder (p30, v107) is added, what isn't data said; in the desktop and phone apps a large tiled GeoTIFF on this computer can answer before its overview is read, with \"pending\": true and null width and height, while the map draws its tiles (the command line and Python wait for it)", "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage layer or table (a raster or attribute table too), GDAL, HDF4 (.hdf, such as MODIS), DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a GeoParquet of several geometry columns, one of them, as info.fileLayers lists them (the main one when left out; needed when that one can't be read), read as a layer named after the file and the column, its other geometry columns left out as for the main one; for an ArcGIS package, a dataset by its path inside it (p30/chile.gdb) or one of its layers (p30/chile.gdb/roads), as info.fileLayers lists them (every dataset when left out); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "layers"?: "[strings]: several layers by those names (as \"layer\" takes them), added in one request, so one Undo step takes them all away; one that isn't found or fails is said and the others are added; not together with \"layer\". Not in the browser, which takes one \"layer\" at a time. For a GeoPackage, File Geodatabase, DuckDB database, GeoParquet of several geometry columns or file GDAL reads, and for datasets or layers of an ArcGIS package, which is looked through once, the datasets named sized together (each file once, as every dataset of a package is; one dataset named by itself isn't)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count; a zipped Shapefile linked in a zip past 8 MiB (desktop) is unpacked once to a private cache folder and read there, the project keeping the zip's path", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo with a GPS position, a GeoTIFF (whatever its GeoTIFF tags say, one whose system can't be placed too) or a GeoPDF, as a picture with no coordinates; a JPEG with no GPS position and no world file opens as a scan with no coordinates), "crs"?: "EPSG:… (or WKT, or ENGINEERING for a local engineering drawing in metres, which goes in a map of its own) for Shapefile coordinates (overrides .prj), an ESRI ASCII grid (.asc: overrides its .prj, said when that names another system; kept when the project reopens), LAS or LAZ coordinates (overrides the file's CRS; for a virtual point cloud (.vpc) of LAS or LAZ tiles, every tile's), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), a GeoTIFF (.tif, also uploaded) that names no coordinate system or only a local one (LOCAL_CS) that can't be placed (read in it, said; a file naming its own usable system keeps it, and the one given is said set aside; kept when the project reopens; not with \"as\": \"scan\"), a GeoParquet (its coordinates read in it whatever the file declares, a system the file declares that differs said set aside; kept when the project reopens), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "columns"?: "[paths]: of a GeoParquet, nested columns read as fields too, kept with the layer: a struct's field by its dotted path (names.primary), and a list, map or struct by its path (address_levels) as one Text field holding the value's JSON text; a path the file hasn't, or a column that can't be read, is said", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs", "undef"?: "bool: a GrADS descriptor's (.ctl) cells equal to its UNDEF are no data, true by default; false keeps them as values, the grid then having no no-data value, and the notice counting them says they are kept. The layer keeps the choice when any cell was UNDEF, so a saved project reads them so again. Said ignored for any other file", "ctl"?: "a GrADS descriptor's text (what a .ctl file holds, at most 1 MiB) for a data file published without one (.bin, .dat, .grd…): the file is read with it whole at its first variable, level and time, its DSET line and OPTIONS template set aside (said), \"undef\" applying as to a .ctl, and kept in the project as a GeoTIFF (the file and the text aren't kept); null is the same as left out; refused for a .ctl, a file of another format RustGIS reads (GDAL's rasters too; .dat and .grd are read with it), or with any of \"as\", \"bbox\", \"bytes\", \"cog\", \"cube\", \"dates\", \"service\", \"allPages\", \"coverage\", \"layers\" or \"stream\" given (and not false); \"x\", \"y\", \"wkt\", \"delimiter\", \"where\", \"cellSize\", \"paperSpace\", \"blocks\", \"pdfLayers\", \"start\", \"end\", \"unit\", \"interval\", \"format\", \"bounds\" and \"coverageCrs\" given are said ignored, as are \"layer\", \"crs\" and \"scaled\""}"#),
+            .params(r#"{"path": "string; an Arc/Info binary grid (a folder holding hdr.adf, or that hdr.adf; integer cells, no CCITT blocks, read as WGS 84 longitude/latitude) is a raster layer; a File Geodatabase (a .gdb folder; not in the browser) added whole puts the layers of each feature dataset in a group of its name, and leaves out its network datasets' internal tables; an ArcGIS package (.ppkx, .mpkx, .lpkx, .mpk, .lpk; not in the browser) is unpacked to the packages folder (RustGIS/Packages among the documents, or RUSTGIS_PACKAGES_DIR), or the folder an earlier open unpacked it to is reused, and the data in its commondata/ and its newest version folder (p30, v107) is added, what isn't data said; in the desktop and phone apps a large tiled GeoTIFF on this computer can answer before its overview is read, with \"pending\": true and null width and height, while the map draws its tiles (the command line and Python wait for it)", "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage layer or table (a raster or attribute table too), GDAL, HDF4 (.hdf, such as MODIS), DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a GeoParquet of several geometry columns, one of them, as info.fileLayers lists them (the main one when left out; needed when that one can't be read), read as a layer named after the file and the column, its other geometry columns left out as for the main one; for an ArcGIS package, a dataset by its path inside it (p30/chile.gdb) or one of its layers (p30/chile.gdb/roads), as info.fileLayers lists them (every dataset when left out); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "layers"?: "[strings]: several layers by those names (as \"layer\" takes them), added in one request, so one Undo step takes them all away; one that isn't found or fails is said and the others are added; not together with \"layer\". Not in the browser, which takes one \"layer\" at a time. For a GeoPackage, File Geodatabase, DuckDB database, GeoParquet of several geometry columns or file GDAL reads, and for datasets or layers of an ArcGIS package, which is looked through once, the datasets named sized together (each file once, as every dataset of a package is; one dataset named by itself isn't)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count; a zipped Shapefile linked in a zip past 8 MiB (desktop) is unpacked once to a private cache folder and read there, the project keeping the zip's path", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo with a GPS position, a GeoTIFF (whatever its GeoTIFF tags say, one whose system can't be placed too) or a GeoPDF, as a picture with no coordinates; a JPEG with no GPS position and no world file opens as a scan with no coordinates), "crs"?: "EPSG:… (or WKT, or ENGINEERING for a local engineering drawing in metres, which goes in a map of its own) for Shapefile coordinates (overrides .prj), an ESRI ASCII grid (.asc: overrides its .prj, said when that names another system; kept when the project reopens), LAS or LAZ coordinates (overrides the file's CRS; for a virtual point cloud (.vpc) of LAS or LAZ tiles, every tile's), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), a GeoTIFF (.tif, also uploaded) that names no coordinate system or only a local one (LOCAL_CS) that can't be placed (read in it, said; a file naming its own usable system keeps it, and the one given is said set aside; kept when the project reopens; not with \"as\": \"scan\"), a GeoParquet (its coordinates read in it whatever the file declares, a system the file declares that differs said set aside; kept when the project reopens), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "columns"?: "[paths]: of a GeoParquet, nested columns read as fields too, kept with the layer: a struct's field by its dotted path (names.primary), and a list, map or struct by its path (address_levels) as one Text field holding the value's JSON text; a path the file hasn't, or a column that can't be read, is said", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs", "undef"?: "bool: a GrADS descriptor's (.ctl) cells equal to its UNDEF are no data, true by default; false keeps them as values, the grid then having no no-data value, and the notice counting them says they are kept. The layer keeps the choice when any cell was UNDEF, so a saved project reads them so again. Said ignored for any other file", "ctl"?: "a GrADS descriptor's text (what a .ctl file holds, at most 1 MiB) for a data file published without one (.bin, .dat, .grd…): the file is read with it whole at its first variable, level and time, its DSET line and OPTIONS template set aside (said), \"undef\" applying as to a .ctl, and kept in the project as a GeoTIFF (the file and the text aren't kept); null is the same as left out; refused for a .ctl, a file of another format RustGIS reads (GDAL's rasters too; .dat and .grd are read with it), or with any of \"as\", \"bbox\", \"bytes\", \"cog\", \"cube\", \"dates\", \"service\", \"allPages\", \"coverage\", \"layers\" or \"stream\" given (and not false); \"x\", \"y\", \"wkt\", \"delimiter\", \"where\", \"cellSize\", \"paperSpace\", \"blocks\", \"pdfLayers\", \"start\", \"end\", \"unit\", \"interval\", \"format\", \"bounds\" and \"coverageCrs\" given are said ignored, as are \"layer\", \"crs\" and \"scaled\"", "credit"?: "text (at most 500 characters: who the data is from, as layer.credit): kept on each layer added, or on the tile layer of a tile archive in place of its own; \"\" for none, null or left out for what the file says, such as a GeoTIFF's copyright; said ignored when only tables are added, as \"\" is for a tile archive"}"#),
         C::new("layer.addPhotos", "Add Photos", "Home › Add", add_photos).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Photos", true, prepare_add_photos)
             .params(
@@ -635,19 +635,10 @@ pub fn commands() -> Vec<C> {
         .when(need_layer)
         .params(r#"{"layer"?, "value": 0..100}"#),
         C::new("layer.credit", "Credit", "Layer Properties › Source", |s, p| {
-            let credit = match p.get("credit") {
-                None => return Err("credit is required: text, \"\" for none, or null for what the file says".into()),
-                Some(Value::Null) => None,
-                Some(Value::String(t)) => {
-                    let t = t.trim();
-                    let n = t.chars().count();
-                    if n > rustgis_map::MAX_CREDIT {
-                        return Err(format!("credit is {n} characters; a layer's credit is at most {}", rustgis_map::MAX_CREDIT));
-                    }
-                    Some(t.to_string())
-                }
-                Some(_) => return Err("credit is text, \"\" for none, or null for what the file says".into()),
-            };
+            if p.get("credit").is_none() {
+                return Err("credit is required: text, \"\" for none, or null for what the file says".into());
+            }
+            let credit = credit_given(p)?;
             let id = s.layer_id(p)?;
             let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
             l.credit = credit;
@@ -3599,7 +3590,65 @@ pub(crate) fn scaled(p: &Value) -> bool {
 /// own read where it has one ([`with_style_beside_ahead`]); in the browser a picked file has no
 /// folder to look in, so nothing is applied there. A style the run's open guard refuses stops the
 /// add, saying why, and nothing is added (`qgis::style_refused`, #4005).
+///
+/// `credit` is kept on what the file adds ([`with_credit`]).
 fn add_data(s: &mut Session, p: &Value) -> CmdResult {
+    with_credit(s, p, add_data_styled)
+}
+
+/// Runs `add` and gives `p`'s `credit` to each layer it adds, on whichever map it lands, as
+/// `layer.credit` gives it, or to the tile layer a tile archive is added as, in place of the
+/// archive's own. Checked before anything is read, and said ignored where there is nothing to give it to.
+pub(crate) fn with_credit(s: &mut Session, p: &Value, add: impl FnOnce(&mut Session, &Value) -> CmdResult) -> CmdResult {
+    let Some(credit) = credit_given(p)? else { return add(s, p) };
+    // By instance: a layer's id is its map's own, and a file's layers can land on several (#1971).
+    let before: std::collections::HashSet<u64> =
+        s.project.maps.iter().flat_map(|m| &m.layers).map(rustgis_map::Layer::instance_id).collect();
+    let result = add(s, p)?;
+    // An archive is one tile layer, at the place on the map in view the add answers with: a new one,
+    // or in place of the same archive's.
+    let at = result["index"].as_u64().and_then(|at| usize::try_from(at).ok());
+    let archive = |t: &&mut rustgis_map::TileLayer| {
+        matches!(t.kind, rustgis_map::TileKind::PmTiles | rustgis_map::TileKind::MbTiles) && result["name"] == t.name.as_str()
+    };
+    if let Some(tile) = at.and_then(|at| s.map_mut().tiles.get_mut(at)).filter(archive) {
+        if credit.is_empty() {
+            s.notify("\"credit\": \"\" ignored: a tile archive's own credit is always shown", false);
+        } else {
+            tile.attribution = credit;
+        }
+        return Ok(result);
+    }
+    let mut added = false;
+    for l in s.project.maps.iter_mut().flat_map(|m| &mut m.layers).filter(|l| !before.contains(&l.instance_id())) {
+        l.credit = Some(credit.clone());
+        added = true;
+    }
+    if !added {
+        s.notify("\"credit\" ignored: no layer was added to give it to", false);
+    }
+    Ok(result)
+}
+
+/// The `credit` a command gives a layer: its text, trimmed ("" for none), or None, for what the
+/// file says, where it is null or left out.
+pub(super) fn credit_given(p: &Value) -> Result<Option<String>, String> {
+    match p.get("credit") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(t)) => {
+            let t = t.trim();
+            let n = t.chars().count();
+            if n > rustgis_map::MAX_CREDIT {
+                return Err(format!("credit is {n} characters; a layer's credit is at most {}", rustgis_map::MAX_CREDIT));
+            }
+            Ok(Some(t.to_string()))
+        }
+        Some(_) => Err("credit is text, \"\" for none, or null for what the file says".into()),
+    }
+}
+
+/// Add Data with the QGIS style beside the file, without the `credit` ([`add_data`]).
+fn add_data_styled(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
     {
         // A picked file has no folder, so there is no style beside it to read: said when asked.
@@ -3647,6 +3696,8 @@ fn add_data(s: &mut Session, p: &Value) -> CmdResult {
 /// ([`super::packages::ahead`]), or the file's own read ([`add_data_ahead`]), each with the QGIS
 /// style beside the file ([`with_style_beside_ahead`]).
 fn add_data_prepare(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    // Refused before the read, not after it.
+    credit_given(p)?;
     #[cfg(not(target_arch = "wasm32"))]
     if ps(p, "path").is_some_and(super::packages::is_package) {
         let embedded_only = super::qgis::style_pictures_embedded_only(s);
@@ -18798,6 +18849,15 @@ mod geodatabase_tests {
             .flat_map(|m| m.groups.iter().map(|g| g.children.iter().filter_map(|id| m.layer(*id).map(|l| l.name.as_str())).collect()))
             .collect();
         assert_eq!(grouped, [["pipes"]], "{out}");
+
+        // A credit given (#5081) goes to each layer added, on either map, and to none there before.
+        s.run("layer.addData", &json!({"path": gdb.display().to_string(), "credit": "Survey Office"})).unwrap();
+        let mut credits: Vec<(&str, Option<&str>)> =
+            s.project.maps.iter().flat_map(|m| m.layers.iter().map(|l| (l.name.as_str(), l.credit.as_deref()))).collect();
+        credits.sort_unstable();
+        let own = Some("Survey Office");
+        let want = [("pipes", None), ("pipes (2)", own), ("roads", None), ("roads", own), ("yard", None), ("yard (2)", own)];
+        assert_eq!(credits, want);
 
         // A package says the same of the geodatabase it holds, and of a dataset added after it.
         use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};

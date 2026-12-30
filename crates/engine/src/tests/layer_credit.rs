@@ -67,6 +67,119 @@ fn a_layers_credit_follows_the_tile_layers_credits() {
     assert_eq!(exported(&mut s, &dir, "both.tif"), "© Tiles | Boundaries: Example Agency");
 }
 
+/// `layer.addData`'s `credit`: kept on each layer the file adds, as `layer.credit` would, and undone
+/// with them.
+#[test]
+fn add_data_gives_its_layers_the_credit_given() {
+    let dir = Dir::new("credit-add");
+    let point = r#"{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [11.0, 41.0]}}"#;
+    let sites = dir.0.join("sites.geojson");
+    std::fs::write(&sites, format!(r#"{{"type": "FeatureCollection", "features": [{point}]}}"#)).unwrap();
+    let mut s = gridded(Some("Survey Office"));
+    s.run("layer.addData", &json!({"path": sites.display().to_string(), "credit": "  Data: Example Agency  "})).unwrap();
+    let credits = |s: &Session| s.map().layers.iter().map(|l| l.credit_shown().map(str::to_string)).collect::<Vec<_>>();
+    let shown =
+        |s: &Session, name: &str| s.map().layers.iter().filter(|l| l.name.starts_with(name)).map(|l| l.credit.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&s, "sites"), [Some("Data: Example Agency".to_string())]);
+    assert_eq!(shown(&s, "Grid"), [None], "a layer already there keeps its own");
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(credits(&s), [Some("Survey Office".to_string())], "one step");
+    // Over what the file says: none for "", the file's for null.
+    let grid = dir.0.join("grid.tif");
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 42.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let mut r = Raster::new("grid", 2, 2, vec![vec![1.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    r.copyright = Some("Survey Office".into());
+    std::fs::write(&grid, geotiff::write(&r, 0).unwrap()).unwrap();
+    for (credit, want) in [(json!("Own"), Some("Own")), (json!(""), None), (json!(null), Some("Survey Office"))] {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": grid.display().to_string(), "credit": credit})).unwrap();
+        assert_eq!(credits(&s), [want.map(str::to_string)], "{credit}");
+    }
+}
+
+/// A credit `layer.credit` would refuse stops the add before anything is added, and one given for a
+/// file that adds no layer is said ignored.
+#[test]
+fn add_data_refuses_a_credit_it_cant_keep_and_says_one_with_no_layer() {
+    let dir = Dir::new("credit-add-refused");
+    let table = dir.0.join("names.csv");
+    std::fs::write(&table, "name,people\nA,1\nB,2\n").unwrap();
+    let table = table.display().to_string();
+    let mut s = Session::new(Project::default());
+    let long = "x".repeat(rustgis_map::MAX_CREDIT + 1);
+    let refused = s.run("layer.addData", &json!({"path": table, "credit": long})).unwrap_err();
+    assert_eq!(refused, "credit is 501 characters; a layer's credit is at most 500");
+    assert!(s.run("layer.addData", &json!({"path": table, "credit": 7})).is_err());
+    assert!(s.project.tables.is_empty() && s.map().layers.is_empty(), "nothing added");
+    for (credit, said) in [(json!("Example Agency"), 1), (json!(null), 0)] {
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": table, "credit": credit})).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(notices.iter().filter(|n| n.contains("credit")).count(), said, "{credit}: {notices:?}");
+    }
+}
+
+/// A tile archive is a tile layer, which takes the credit in place of the archive's own, added again
+/// too; "" can't take that away, and is said ignored.
+#[test]
+fn add_data_gives_a_tile_archives_layer_the_credit() {
+    let dir = Dir::new("credit-add-tiles");
+    let mut s = super::layout_credits::credited_with(&dir, "Archive Agency");
+    let path = dir.0.join("tiles.mbtiles");
+    let copy = dir.0.join("copy.mbtiles");
+    std::fs::copy(&path, &copy).unwrap();
+    let layers: Vec<_> = s.map().layers.iter().map(|l| l.credit.clone()).collect();
+    for (file, credit, kept, said) in [
+        (&copy, "Example Agency", ["Example Agency", ""], 0),
+        (&copy, "Other Agency", ["Other Agency", ""], 0),
+        (&copy, "", ["", ""], 1),
+        (&path, "Example Agency", ["Example Agency", ""], 0),
+    ] {
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": file.display().to_string(), "credit": credit})).unwrap();
+        assert_eq!(s.map().tiles.iter().map(|t| t.attribution.as_str()).collect::<Vec<_>>(), kept, "{file:?} {credit}");
+        assert_eq!(s.map().layers.iter().map(|l| l.credit.clone()).collect::<Vec<_>>(), layers);
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(notices.iter().filter(|n| n.contains("credit")).count(), said, "{credit}: {notices:?}");
+    }
+}
+
+/// A file given by its contents, as the Python notebook map gives a small one, keeps its credit too.
+#[test]
+fn add_data_bytes_gives_its_layer_the_credit() {
+    use base64::Engine;
+    let point = r#"{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [10.0, 40.0]}}"#;
+    let data = base64::engine::general_purpose::STANDARD.encode(format!(r#"{{"type": "FeatureCollection", "features": [{point}]}}"#));
+    let mut s = Session::new(Project::default());
+    let add = |credit: serde_json::Value| json!({"fileName": "sites.geojson", "data": data, "credit": credit});
+    assert!(s.run("layer.addDataBytes", &add(json!(7))).is_err());
+    assert!(s.map().layers.is_empty(), "nothing added");
+    s.run("layer.addDataBytes", &add(json!(" Example Agency "))).unwrap();
+    assert_eq!(s.map().layers[0].credit.as_deref(), Some("Example Agency"));
+}
+
+/// An app that reads off its window refuses such a credit before it reads the grid, too.
+#[test]
+fn a_refused_credit_starts_no_read_ahead() {
+    use base64::Engine;
+    let grid = "ncols 2\nnrows 1\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n";
+    let dir = Dir::new("credit-ahead");
+    let path = dir.0.join("grid.asc");
+    std::fs::write(&path, grid).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(grid);
+    let mut s = Session::new(Project::default());
+    for (command, mut p) in [
+        ("layer.addData", json!({"path": path.display().to_string()})),
+        ("layer.addDataBytes", json!({"fileName": "grid.asc", "data": data})),
+    ] {
+        p["credit"] = json!("Example Agency");
+        assert!(crate::cmd::reads::read_ahead(&mut s, command, &p).unwrap().reads(), "{command}");
+        p["credit"] = json!(7);
+        let refused = crate::cmd::reads::read_ahead(&mut s, command, &p).err();
+        assert_eq!(refused.as_deref(), Some("credit is text, \"\" for none, or null for what the file says"), "{command}");
+    }
+}
+
 #[test]
 fn layer_credit_refuses_what_it_cant_keep_and_undoes() {
     let mut s = gridded(None);
@@ -146,4 +259,15 @@ fn the_layer_credit_fixture_opens_with_its_credit() {
     let p = Project::from_json(include_str!("../../../../schema/fixtures/layer_credit.rgis")).unwrap();
     assert_eq!(p.map().layers[0].credit.as_deref(), Some("Sites: Example Survey Office"));
     assert_eq!(serde_json::to_value(&p).unwrap()["requires"], json!(["layer-credit"]));
+}
+
+/// A step that adds data with its credit isn't one a reader of `layer.credit` alone runs whole.
+#[test]
+fn the_add_data_credit_fixture_runs_with_its_credit() {
+    let p = Project::from_json(include_str!("../../../../schema/fixtures/add_data_credit.rgis")).unwrap();
+    assert_eq!(serde_json::to_value(&p).unwrap()["requires"], json!(["add-data-credit"]));
+    let step = p.tasks[0].steps[0].clone();
+    let mut s = Session::new(p);
+    s.run(&step.command, &step.params).unwrap();
+    assert_eq!(s.map().layers[0].credit.as_deref(), Some("Survey Office"));
 }

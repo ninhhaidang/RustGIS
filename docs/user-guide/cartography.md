@@ -1450,7 +1450,9 @@ ribbon and the layer's right-click menu. A tab per topic shows one part at a tim
   its Copyright tag. A credit too long for the credit line (500 characters) is left out of it,
   and the export says so. A GeoTIFF's copyright fills it until you type one; left
   empty, the layer shows none, and **Use the File's Credit** goes back to the file's
-  (`layer.credit`).
+  (`layer.credit`). A script can give it as the data is added: `layer.addData` with `"credit"`
+  sets it on each layer the file adds,
+  or on the tile layer of a PMTiles or MBTiles archive.
 - **Display**: the visibility range (**Out Beyond**, **In Beyond**, **Clear Limits**),
   **Transparency**, **Layer Blend**, **Masking**, a raster's **Tone** or a feature layer's
   **Reference scale**, and the **Depth priority** that View › Scene › Raise and Lower Priority change (a
