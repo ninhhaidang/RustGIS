@@ -134,65 +134,66 @@ pub fn refusal(s: &Session, command: &str, p: &Value) -> Option<String> {
     start(s, p).err()
 }
 
+/// The commands that write their file at `path`.
+pub(crate) const AT_PATH: &[&str] = &[
+    "share.exportRaster",
+    "share.exportMap",
+    "share.exportLayer",
+    "share.exportTable",
+    "share.export3d",
+    "layout.export",
+    "report.export",
+    "presentation.export",
+    "project.saveTemplate",
+    "project.package",
+    "map.save",
+    "map.package",
+    "gp.package",
+    "layer.save",
+    "offline.package",
+    "data.convert",
+    "map.exportOrbit",
+    "map.exportBlock",
+    "map.extractTiles",
+    "time.export",
+    "layout.save",
+    "report.save",
+    "report.saveTemplate",
+    "presentation.save",
+    "notebook.save",
+    "style.save",
+    "style.exportQgis",
+    "ramp.save",
+    "task.save",
+    "bookmark.save",
+    "raster.saveCurve",
+    "project.newTemplate",
+    "dl.package",
+    "imagery.hostedImagery",
+    "imagery.mesh",
+    "model.export",
+    "animation.export",
+    "share.webMap",
+    "share.webLayer",
+    "share.webStyle",
+    "share.locator",
+    "share.geodataService",
+    "share.webTool",
+    "share.webScene",
+    "share.linkChart",
+    "project.exportLog",
+    "raster.georeference",
+    "raster.project",
+    "raster.rasterize",
+    "raster.mosaic",
+];
+
 /// The parameter naming the file a command or tool writes, and that file as given (#4005): its
 /// admission binds it, so the writers check it again as they write it ([`rustgis_data::open_guard`]),
 /// whether or not the command can list every other file it reads. A tool that makes a file writes
 /// it at its `output` ([`super::gp::writes_files`]). `None` for anything else, and for a tool that
 /// writes its file under its own name.
 pub(crate) fn destination<'a>(id: &str, params: &'a Value, tool: Option<&rustgis_analysis::ToolSpec>) -> Option<(&'static str, &'a str)> {
-    /// The commands that write their file at `path`.
-    const AT_PATH: &[&str] = &[
-        "share.exportRaster",
-        "share.exportMap",
-        "share.exportLayer",
-        "share.exportTable",
-        "share.export3d",
-        "layout.export",
-        "report.export",
-        "presentation.export",
-        "project.saveTemplate",
-        "project.package",
-        "map.save",
-        "map.package",
-        "gp.package",
-        "layer.save",
-        "offline.package",
-        "data.convert",
-        "map.exportOrbit",
-        "map.exportBlock",
-        "map.extractTiles",
-        "time.export",
-        "layout.save",
-        "report.save",
-        "report.saveTemplate",
-        "presentation.save",
-        "notebook.save",
-        "style.save",
-        "style.exportQgis",
-        "ramp.save",
-        "task.save",
-        "bookmark.save",
-        "raster.saveCurve",
-        "project.newTemplate",
-        "dl.package",
-        "imagery.hostedImagery",
-        "imagery.mesh",
-        "model.export",
-        "animation.export",
-        "share.webMap",
-        "share.webLayer",
-        "share.webStyle",
-        "share.locator",
-        "share.geodataService",
-        "share.webTool",
-        "share.webScene",
-        "share.linkChart",
-        "project.exportLog",
-        "raster.georeference",
-        "raster.project",
-        "raster.rasterize",
-        "raster.mosaic",
-    ];
     let key = match tool {
         Some(spec) if super::gp::writes_files(spec) => "output",
         Some(_) => return None,
@@ -206,6 +207,23 @@ pub(crate) fn destination<'a>(id: &str, params: &'a Value, tool: Option<&rustgis
     let given = params.get(key)?.as_str()?;
     let path = if key == "path" && id != "raster.mosaic" { given } else { given.trim() };
     (!given.trim().is_empty()).then_some((key, path))
+}
+
+/// Refuses a `file:` URL as the file a command or tool writes, before it does any work (#6330): the
+/// writers take a path as given, so they would look for a folder named `file:`.
+pub(crate) fn refuse_url_output(id: &str, params: &Value, tool: Option<&rustgis_analysis::ToolSpec>) -> Result<(), String> {
+    let path = match id {
+        // They write at `path` too, but aren't bound by [`destination`].
+        "project.save" | "project.saveAs" | "project.sessionScript" | "gp.historyCode" | "gp.historyScript" | "stac.exportScript" => {
+            params.get("path").and_then(Value::as_str)
+        }
+        "snapshot" => crate::policy::snapshot_save_path(params),
+        _ => destination(id, params, tool).map(|(_, path)| path),
+    };
+    if path.is_some_and(|path| path.trim().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))) {
+        return Err("give a plain filesystem path for the output, not a file: URL".into());
+    }
+    Ok(())
 }
 
 /// Puts an export's finished file where it goes: written at `path`, or, when it is downloaded

@@ -1222,6 +1222,9 @@ impl<'a> Builder<'a> {
                 self.capture_source(key)?;
             }
         }
+        if !self.s.downloads_files() {
+            crate::cmd::exports::refuse_url_output(n.id(), params, tool)?;
+        }
         // The file an export writes is bound even where its other files can't all be listed
         // (#4005). A refusal keeps its reason: the file's place doesn't replace it.
         if !self.s.downloads_files()

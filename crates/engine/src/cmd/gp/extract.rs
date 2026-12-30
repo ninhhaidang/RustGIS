@@ -36,12 +36,25 @@ fn prepare(s: &Session, p: &Value) -> Result<(String, Job), String> {
         }
     } else {
         // The archive reader accepts file URLs, but the writer uses the path as given.
-        if path.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
-            return Err("give a plain filesystem path for the .pmtiles output, not a file: URL".into());
-        }
+        exports::refuse_url_output("map.extractTiles", p, None)?;
         pmtiles::check_local(path)?;
         #[cfg(not(target_arch = "wasm32"))]
-        super::refuse_own_source(s, std::path::Path::new(path))?;
+        {
+            let file = std::path::Path::new(path);
+            // The reader takes a Windows path anywhere; elsewhere it would be a file of that name.
+            if !file.is_absolute() {
+                return Err(format!("{path} isn't a full path on this computer: give one for the .pmtiles output"));
+            }
+            super::refuse_own_source(s, file)?;
+            // Now, not once the tiles have been downloaded.
+            if let Some(folder) = file.parent() {
+                match std::fs::metadata(folder) {
+                    Ok(meta) if meta.is_dir() => {}
+                    Ok(_) => return Err(format!("{}: isn't a folder for the .pmtiles output", folder.display())),
+                    Err(e) => return Err(exports::io_error(&e, path)),
+                }
+            }
+        }
     }
     let zoom = |key| tiles::zoom_level(p, key)?.ok_or_else(|| format!("give {key} as a whole zoom level 0–24"));
     let bounds = <[f64; 4] as serde::Deserialize>::deserialize(p.get("bounds").unwrap_or(&Value::Null))
