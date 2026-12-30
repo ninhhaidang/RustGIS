@@ -686,6 +686,65 @@ fn a_geolibre_file_input_created_in_the_same_plugin_command_is_refused() {
     rustgis_plugins::unload(id);
 }
 
+/// Inverse PCA's `pca_report` is text that may name a table or layer, which is refused like any
+/// other input when the same command made it (#5948). One there before the command is read as ever.
+#[test]
+fn a_geolibre_report_made_in_the_same_plugin_command_is_refused() {
+    if isolate_process_test("tests::geolibre_left::a_geolibre_report_made_in_the_same_plugin_command_is_refused") {
+        return;
+    }
+    external_load_manifests(
+        &json!([{
+            "id": "inverse_pca", "display_name": "Inverse PCA", "params": [
+                {"name": "inputs", "data_kind": "raster", "io_role": "input", "required": true, "schema": {"cardinality": "multiple"}},
+                {"name": "pca_report", "data_kind": "json", "io_role": "input", "required": true,
+                 "schema": {"kind": "input", "mode": "existing", "dataset": {"kind": "json"}, "cardinality": "single"}},
+                {"name": "output", "data_kind": "raster", "io_role": "output"}
+            ]
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let id = "eng-gl-report-same-call";
+    let rows = json!({"fileName": "report.csv", "text": "component\n1\n", "name": "report"});
+    let points = json!({"fileName": "report.csv", "text": "lon,lat,component\n1,2,1\n", "name": "report"});
+    let inverse = json!({"tool": "geolibre:inverse_pca", "params": {"inputs": "scene", "pca_report": "report"}});
+    let mut wrong = Vec::new();
+    for (what, made) in [("table", &rows), ("layer", &points)] {
+        for before in [false, true] {
+            let mut s = Session::new(Project::default());
+            s.run("layer.addDataBytes", &json!({"fileName": "scene.tif", "data": utm_tiff_b64()})).unwrap();
+            if before {
+                s.run("layer.addDataText", made).unwrap();
+            }
+            s.geolibre_runs_left = true;
+            let run = json!({"op": "gp.run", "params": inverse});
+            let add = json!({"op": "layer.addDataText", "params": made});
+            let wasm = rustgis_plugins::testing::wasm_with_host_calls(&if before { vec![run] } else { vec![add, run] });
+            let manifest = rustgis_plugins::testing::manifest(id, &["edit", "files"]);
+            let zip = rustgis_plugins::testing::zip_of(&[("plugin.json", manifest.as_bytes()), ("plugin.wasm", &wasm)]);
+            rustgis_plugins::load(rustgis_plugins::Package::from_zip(&zip).unwrap(), "test").unwrap();
+
+            let answer = s.run_leaving_downloads(&format!("plugin:{id}/h"), &json!({}));
+            let refused = answer.as_ref().is_err_and(|e| e.contains(&format!("{what} 'report' was created in this plugin command")));
+            if refused == before || (!before && (!s.started.is_empty() || s.next_geolibre_run().is_some())) {
+                wrong.push(format!("{what}, before {before}: {answer:?}"));
+            }
+            rustgis_plugins::unload(id);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // Nor can one script do both: a plugin that could run one would bind the report before it is made.
+    let mut s = Session::new(Project::default());
+    let package = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package(id, &["edit", "files"])).unwrap();
+    rustgis_plugins::load(package, "test").unwrap();
+    let script = format!("layer.addDataText {rows}\ngp.run {inverse}");
+    let err = s.run_leaving_downloads(&format!("plugin:{id}/f"), &json!({"op": "script.run", "params": {"script": script}})).unwrap_err();
+    assert!(err.contains("cannot run 'script.run'"), "{err}");
+    rustgis_plugins::unload(id);
+}
+
 #[test]
 fn an_unloaded_geolibre_call_without_permission_reports_the_permission_error() {
     if isolate_process_test("tests::geolibre_left::an_unloaded_geolibre_call_without_permission_reports_the_permission_error") {

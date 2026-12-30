@@ -1794,6 +1794,10 @@ impl Session {
     /// Layer and table targets bound on the currently executing `gp.run` tool node, so a deferred
     /// GeoLibre run can refuse inputs created during the same plugin command before staging.
     /// Returns `None` if the expected `gp.run` tool child is missing so callers fail closed.
+    ///
+    /// What the command made is a `Layer` or `Table` here, as each of a plugin's calls is bound once
+    /// those before it ran. Names of what is still to be made (`Target::MadeDataset` and the like)
+    /// come only in a plan of several steps, a script's or a model's, which plugins can't run.
     pub(crate) fn current_tool_targets(&self) -> Option<(Vec<(u64, u32, u64)>, Vec<u32>)> {
         let node = self.policy.nodes.last().and_then(|n| n.children.first())?;
         let mut layers = Vec::new();
