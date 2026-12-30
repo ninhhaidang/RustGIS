@@ -111,6 +111,31 @@ fn writer(account: &str) -> Result<Option<std::fs::File>, SecretError> {
     connection_lock(&home)
 }
 
+/// Hold the same writer through lookup, ownership check and save. No replacement predicate
+/// means a move: it requires both coordination and a vacant account, even for the same owner.
+fn write_connection(
+    held: Option<std::fs::File>,
+    value: &Secret,
+    replace: Option<&dyn Fn(&Secret) -> bool>,
+    entry: impl FnOnce() -> Result<keyring_core::Entry, SecretError>,
+) -> Result<bool, SecretError> {
+    if held.is_none() && replace.is_none() {
+        return Ok(false);
+    }
+    let entry = entry()?;
+    match entry.get_password() {
+        Ok(previous) => {
+            if !replace.is_some_and(|accepts| accepts(&Secret::new(previous))) {
+                return Ok(false);
+            }
+        }
+        Err(keyring_core::Error::NoEntry) => {}
+        Err(e) => return Err(map_error(e)),
+    }
+    entry.set_password(value.expose()).map_err(map_error)?;
+    Ok(true)
+}
+
 impl SecretStore for Keychain {
     fn load(&self, account: &str) -> Result<Option<Secret>, SecretError> {
         match self.entry(account)?.get_password() {
@@ -125,14 +150,12 @@ impl SecretStore for Keychain {
         self.entry(account)?.set_password(value.expose()).map_err(map_error)
     }
 
+    fn remember_connection(&self, account: &str, value: &Secret, replace: &dyn Fn(&Secret) -> bool) -> Result<bool, SecretError> {
+        write_connection(writer(account)?, value, Some(replace), || self.entry(account))
+    }
+
     fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
-        let Some(_held) = writer(account)? else { return Ok(false) };
-        let entry = self.entry(account)?;
-        match entry.get_password() {
-            Ok(_) => Ok(false),
-            Err(keyring_core::Error::NoEntry) => entry.set_password(value.expose()).map(|()| true).map_err(map_error),
-            Err(e) => Err(map_error(e)),
-        }
+        write_connection(writer(account)?, value, None, || self.entry(account))
     }
 
     fn delete(&self, account: &str) -> Result<(), SecretError> {
@@ -158,6 +181,32 @@ mod tests {
         std::fs::remove_dir(path).unwrap();
         std::fs::remove_dir(home).unwrap();
         assert!(lock.unwrap().is_none());
+    }
+
+    #[test]
+    fn remember_holds_the_writer_while_checking_ownership_but_only_moves_require_it() {
+        let home = std::env::temp_dir().join(format!("rustgis-remember6223-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
+        let entry = || keyring_core::Entry::new_in_store(&store, SERVICE, "connection/synthetic6223").map_err(map_error);
+        let first = Secret::new("RGSYNTH_first6223");
+        let next = Secret::new("RGSYNTH_next6223");
+        let path = home.join(".rustgis-connections.lock");
+        std::fs::create_dir(&path).unwrap();
+        assert!(!write_connection(connection_lock(&home).unwrap(), &first, None, entry).unwrap());
+        assert!(write_connection(connection_lock(&home).unwrap(), &first, Some(&|_| false), entry).unwrap());
+        assert!(!write_connection(connection_lock(&home).unwrap(), &next, Some(&|_| false), entry).unwrap());
+        std::fs::remove_dir(&path).unwrap();
+
+        let replace = |previous: &Secret| {
+            assert_eq!(connection_lock(&home).unwrap_err(), busy());
+            previous == &first
+        };
+        assert!(write_connection(connection_lock(&home).unwrap(), &next, Some(&replace), entry).unwrap());
+        assert!(!write_connection(connection_lock(&home).unwrap(), &first, None, entry).unwrap());
+        assert_eq!(entry().unwrap().get_password().unwrap(), next.expose());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(home).unwrap();
     }
 
     #[test]

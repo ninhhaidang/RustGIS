@@ -241,12 +241,8 @@ fn save_login(store: Store<'_>, c: &Connection, secret: &str, replace: bool) -> 
         return store.save_new_connection(&account, &value).unwrap_or(false);
     }
     let _held = STORE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match store.load(&account) {
-        Ok(Some(previous)) if owner(&previous, c, Some(&origin)) == Owner::Other => return false,
-        Err(_) => return false,
-        _ => {}
-    }
-    store.save(&account, &value).is_ok()
+    // A different process can claim this id right up to the store acquiring its writer lock.
+    store.remember_connection(&account, &value, &|previous| owner(previous, c, Some(&origin)) != Owner::Other).unwrap_or(false)
 }
 
 /// What deleting the login saved for a web connection did.

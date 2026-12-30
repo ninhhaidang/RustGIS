@@ -75,6 +75,17 @@ pub trait SecretStore: Send + Sync {
     fn load(&self, account: &str) -> Result<Option<Secret>, SecretError>;
     /// Stores `value` for `account`, replacing any earlier one.
     fn save(&self, account: &str, value: &Secret) -> Result<(), SecretError>;
+    /// Ordinary Remember: save if absent or `replace` accepts the current login. The predicate
+    /// must not call the store. Stores shared between writers should hold their writer lock
+    /// across the read, decision and write; the default is for stores without coordination.
+    /// This best-effort operation is not a substitute for [`Self::save_new_connection`].
+    fn remember_connection(&self, account: &str, value: &Secret, replace: &dyn Fn(&Secret) -> bool) -> Result<bool, SecretError> {
+        if self.load(account)?.as_ref().is_some_and(|previous| !replace(previous)) {
+            return Ok(false);
+        }
+        self.save(account, value)?;
+        Ok(true)
+    }
     /// Creates a connection login only if its account is empty, without racing other writers.
     /// `false` means occupied or unsupported. Never emulate this with separate load/save calls.
     fn save_new_connection(&self, account: &str, _value: &Secret) -> Result<bool, SecretError> {
@@ -128,6 +139,10 @@ impl<S: SecretStore> SecretStore for Reporting<S> {
         self.call(account, |inner| inner.save(account, value))
     }
 
+    fn remember_connection(&self, account: &str, value: &Secret, replace: &dyn Fn(&Secret) -> bool) -> Result<bool, SecretError> {
+        self.call(account, |inner| inner.remember_connection(account, value, replace))
+    }
+
     fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
         self.call(account, |inner| inner.save_new_connection(account, value))
     }
@@ -140,7 +155,7 @@ impl<S: SecretStore> SecretStore for Reporting<S> {
 /// An in-memory store for tests of code that uses secrets; never a fallback for the OS store.
 #[derive(Default)]
 pub struct MemorySecrets {
-    values: Mutex<BTreeMap<String, String>>,
+    values: Mutex<BTreeMap<String, Secret>>,
     fail: Option<SecretError>,
 }
 
@@ -161,7 +176,7 @@ impl SecretStore for MemorySecrets {
         if let Some(error) = &self.fail {
             return Err(error.clone());
         }
-        Ok(self.values.lock().unwrap_or_else(|e| e.into_inner()).get(account).cloned().map(Secret::new))
+        Ok(self.values.lock().unwrap_or_else(|e| e.into_inner()).get(account).cloned())
     }
 
     fn save(&self, account: &str, value: &Secret) -> Result<(), SecretError> {
@@ -169,19 +184,25 @@ impl SecretStore for MemorySecrets {
         if let Some(error) = &self.fail {
             return Err(error.clone());
         }
-        self.values.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_string(), value.expose().to_string());
+        self.values.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_string(), value.clone());
         Ok(())
     }
 
-    fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
+    fn remember_connection(&self, account: &str, value: &Secret, replace: &dyn Fn(&Secret) -> bool) -> Result<bool, SecretError> {
         check_account(account)?;
         if let Some(error) = &self.fail {
             return Err(error.clone());
         }
         let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
-        let std::collections::btree_map::Entry::Vacant(slot) = values.entry(account.to_string()) else { return Ok(false) };
-        slot.insert(value.expose().to_string());
+        if values.get(account).is_some_and(|previous| !replace(previous)) {
+            return Ok(false);
+        }
+        values.insert(account.to_string(), value.clone());
         Ok(true)
+    }
+
+    fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
+        self.remember_connection(account, value, &|_| false)
     }
 
     fn delete(&self, account: &str) -> Result<(), SecretError> {

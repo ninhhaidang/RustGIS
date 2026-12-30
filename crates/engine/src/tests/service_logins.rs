@@ -1234,6 +1234,61 @@ fn move_token_failed_activation_leaves_the_connection_and_store_untouched() {
 }
 
 #[test]
+fn remember_checks_the_owner_that_claimed_the_account_just_before_the_write() {
+    // The competing process claims an empty account just before our writer gets in.
+    // A separate load before acquiring the writer would still see an empty account.
+    struct Competing {
+        store: MemorySecrets,
+        claim: Secret,
+    }
+    impl Competing {
+        fn writer(&self, account: &str) -> &MemorySecrets {
+            assert!(self.store.save_new_connection(account, &self.claim).unwrap());
+            &self.store
+        }
+    }
+    impl SecretStore for Competing {
+        fn load(&self, account: &str) -> Result<Option<Secret>, SecretError> {
+            self.store.load(account)
+        }
+        fn save(&self, account: &str, value: &Secret) -> Result<(), SecretError> {
+            self.writer(account).save(account, value)
+        }
+        fn remember_connection(&self, account: &str, value: &Secret, replace: &dyn Fn(&Secret) -> bool) -> Result<bool, SecretError> {
+            self.writer(account).remember_connection(account, value, replace)
+        }
+        fn delete(&self, account: &str) -> Result<(), SecretError> {
+            self.store.delete(account)
+        }
+    }
+
+    let origin = "https://remember6223.example";
+    for claimant in ["https://other6223.example", origin] {
+        let claim = Secret::new(
+            json!({"version":1,"origin":claimant,"auth":"header","user":"","keyName":"X-Key","secret":"RGSYNTH_claim6223"}).to_string(),
+        );
+        let competing = Competing { store: MemorySecrets::new(), claim: claim.clone() };
+        let store = Arc::new(rustgis_data::secrets::Reporting::new(competing, |e| panic!("{e}")));
+        let mut s = session(Some(store.clone()));
+        let id = new(&mut s, json!({"kind":"wms","address":origin,"auth":"header","keyName":"X-Key"}));
+        let result = s.run("connection.login", &json!({"id":id,"apiKey":"RGSYNTH_typed6223","remember":true})).unwrap();
+        assert_eq!(header(&bound(&mut s, &id, origin)).unwrap().1, "RGSYNTH_typed6223");
+        let account = format!("connection/{id}");
+        if claimant != origin {
+            assert_eq!(result["warning"], web::NOT_REMEMBERED);
+            assert!(!s.connections.find(&id).unwrap().remembered);
+            assert_eq!(store.load(&account).unwrap(), Some(claim));
+        } else {
+            assert!(result["warning"].is_null());
+            assert!(s.connections.find(&id).unwrap().remembered);
+            let mut later = session(Some(store));
+            later.load_connections(&s.connections.to_json());
+            assert_eq!(header(&bound(&mut later, &id, origin)).unwrap().1, "RGSYNTH_typed6223");
+        }
+    }
+}
+
+#[test]
 fn failed_replacement_remember_keeps_the_old_saved_login_and_the_new_session_login() {
     let store = Arc::new(CountingStore::default());
     let mut s = session(Some(store.clone()));
