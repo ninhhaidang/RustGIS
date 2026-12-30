@@ -176,6 +176,8 @@ geometry, and EWKT's `SRID=`). With no projected coordinate system or explicit c
 RustGIS compares complete longitude/latitude and X/Y pairs regardless of column order.
 X/Y includes planar aliases such as easting/northing. RustGIS counts in-range, non-0,0 positions
 for each pair, preferring longitude/latitude when the counts are equal and nonzero.
+A comma in X or Y could group thousands of metres, so that row does not count towards X/Y
+when the pairs compete. X/Y is still used if it has numbers and longitude/latitude is empty.
 That pair is used for the whole file. Automatic detection keeps X/Y and longitude/latitude
 separate. If it finds candidate names for both axes but no matching pair or WKT column,
 the file opens as a table with a notice naming the candidates so you can choose x and y.
@@ -208,9 +210,16 @@ the table's name beside it (`input_name`). The **XY Table To Point** tool
 ([Geoprocessing](analysis.md), and a table's right-click menu) makes points of a table already in
 the project, from two fields of coordinates and their coordinate system. The points keep the table's
 numbers, held in that system, which exports use by default; a row whose numbers have no place in
-longitude/latitude gets no point. In a coordinate field of text, XY Table To Point reads a single
-comma as the decimal separator (`1,234` is 1.234) and never reads thousands separators; that is
-separate from how a delimited-text file's columns are read, below.
+longitude/latitude gets no point.
+
+Add Data places points from the same field values as XY Table To Point. In a numeric column,
+the grouping rules below apply. For example, with `1.5` in the column, `1,234` means 1234.
+With `12,5` in the column, `1,234` means 1.234.
+
+When the field stays text, both accept a decimal point or a single decimal comma. In text,
+`1,234` means 1.234 and `1,234.5` gives no point. If commas separate the columns, quote the
+cell (`"1,234"`). When a column with grouped-looking values stays text, a notice names the
+column and counts the cells whose commas were read as decimal marks to place points.
 
 **Numbers written with thousands separators.** A delimited-text column whose values are all
 plain numbers or grouped numbers (`"12,345"`, `"1,234,567.5"`, or `"1.234.567,5"` with `.` as the

@@ -119,7 +119,7 @@ pub(crate) fn read_with_hint(
 /// is read from when none are given, respecting the supplied coordinate system.
 pub fn columns(bytes: &[u8], sheet: Option<&str>, crs: Option<crate::raster::Crs>) -> Result<Columns> {
     let g = grid(bytes, sheet)?;
-    columns_of(&g.headers, &g.rows, crs)
+    columns_of(&g.headers, &g.rows, crs, &g.dates)
 }
 
 /// A sheet as text: the workbook's sheets, the one picked, its column names and its rows.
@@ -1289,6 +1289,17 @@ mod tests {
             let _ = read(&book[..cut], "t", None, &CsvOptions::default());
             let _ = columns(&book[..cut], None, None);
         }
+    }
+
+    #[test]
+    fn csv_point_fields_skip_typed_dates_in_a_competing_sheet_pair() {
+        // Even a malformed date that looks numeric is never a numeric attribute.
+        let dated = r#"<c t="d"><v>1,25</v></c>"#;
+        let book = xlsx(&[("Dates", &[&["X", "Y", "Longitude", "Latitude"], &["2", "3", dated, "4"]])]);
+        let c = columns(&book, None, None).unwrap();
+        assert_eq!((c.x.as_deref(), c.y.as_deref()), (Some("X"), Some("Y")));
+        let (ds, _) = read(&book, "t", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.features[0].geometry, Some(crate::Geometry::Point(crate::Coord::new(2.0, 3.0))));
     }
 
     /// Spreadsheet defaults respect a projected CRS just as the delimited reader does.

@@ -646,6 +646,48 @@ impl Value {
     }
 }
 
+/// A coordinate from a table cell: a number, or text holding one, written with a decimal point
+/// or (when it has no point) a single decimal comma, as spreadsheets in many languages do. A comma
+/// never separates thousands: `1,234` is 1.234 (refusing it would refuse `1234,567` too), and
+/// `1,234.5` is not a number.
+pub fn coordinate<'a>(v: impl Into<ValueRef<'a>>) -> Option<f64> {
+    let n = match v.into() {
+        ValueRef::Int(i) => i as f64,
+        ValueRef::Float(f) => f,
+        ValueRef::Text(t) => {
+            let t = t.trim();
+            match t.parse::<f64>() {
+                Ok(n) => n,
+                Err(_) => {
+                    let (whole, fraction) = t.split_once(',')?;
+                    if t.contains('.') || fraction.contains(',') {
+                        return None;
+                    }
+                    // Common coordinates fit on the stack. A longer cell can
+                    // use at most one fallibly allocated copy within scratch.
+                    let mut short = [0u8; 64];
+                    let mut long = Vec::new();
+                    let plain = if let Some(bytes) = short.get_mut(..t.len()) {
+                        bytes.copy_from_slice(t.as_bytes());
+                        bytes
+                    } else {
+                        if crate::memory::allocation_block(t.len()) > crate::memory::thread_scratch() {
+                            return None;
+                        }
+                        long.try_reserve_exact(t.len()).ok()?;
+                        long.extend_from_slice(t.as_bytes());
+                        long.as_mut_slice()
+                    };
+                    *plain.get_mut(whole.len())? = b'.';
+                    std::str::from_utf8(plain).ok()?.parse().ok()?
+                }
+            }
+        }
+        ValueRef::Null | ValueRef::Bool(_) | ValueRef::Date(_) | ValueRef::DateTime(_) => return None,
+    };
+    n.is_finite().then_some(n)
+}
+
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.view().fmt(f)

@@ -26,6 +26,7 @@ use geo::{
 use rustgis_data::loss::Note;
 use rustgis_data::overlay::{Overlay as _, union_all};
 use rustgis_data::raster::{Crs, Transformer};
+use rustgis_data::value::coordinate;
 use rustgis_data::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Measure, Shape, Value, ValueRef, Zm};
 use rustgis_geom::Extent;
 use serde_json::Value as Json;
@@ -7557,27 +7558,6 @@ fn points_along_lines(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
         r.losses.push(dropped(format!("{TOOL}: {without_segments} line or polygon feature(s) without measurable segments skipped")));
     }
     Ok(r)
-}
-
-/// A coordinate from a table cell: a number, or text holding one, written with a decimal point
-/// or (when it has no point) a single decimal comma, as spreadsheets in many languages do. A comma
-/// never separates thousands: `1,234` is 1.234 (refusing it would refuse `1234,567` too), and
-/// `1,234.5` is not a number.
-fn coordinate<'a>(v: impl Into<ValueRef<'a>>) -> Option<f64> {
-    let n = match v.into() {
-        ValueRef::Int(i) => i as f64,
-        ValueRef::Float(f) => f,
-        ValueRef::Text(t) => {
-            let t = t.trim();
-            match t.parse::<f64>() {
-                Ok(n) => n,
-                Err(_) if !t.contains('.') && t.matches(',').count() == 1 => t.replace(',', ".").parse().ok()?,
-                Err(_) => return None,
-            }
-        }
-        ValueRef::Null | ValueRef::Bool(_) | ValueRef::Date(_) | ValueRef::DateTime(_) => return None,
-    };
-    n.is_finite().then_some(n)
 }
 
 /// The rows looked at to tell whether a text field holds numbers.
