@@ -309,6 +309,16 @@ impl InputFields {
     }
 }
 
+/// Adds `fields` to the collection made from `ds`: its fields in the layer's order, under the
+/// names its features' `properties` have, which a JSON object gives sorted by name (#6349).
+fn add_fields(gj: &mut Value, ds: &rustgis_data::Dataset) {
+    let names = rustgis_data::io::geojson_names(&ds.fields);
+    let fields = ds.fields.iter().zip(names).map(|(f, name)| json!({"name": name, "type": format!("{:?}", f.ty)}));
+    if let Some(o) = gj.as_object_mut() {
+        o.insert("fields".into(), fields.collect());
+    }
+}
+
 /// The layer `name`, given as the parameter `key`, as a GeoJSON FeatureCollection: its selected
 /// features when it has a selection (tools honour a selection like the built-in ones do).
 fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, zm: exchange::Asked, fields: &mut InputFields) -> Result<Value, String> {
@@ -335,10 +345,12 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, zm: exchange::Asked
             if let Some(o) = gj.as_object_mut() {
                 o.insert("crs".into(), json!({"type": "name", "properties": {"name": "ENGINEERING"}}));
             }
+            add_fields(&mut gj, sent);
             exchange::add(&mut gj, sent, own, sent.coord_crs(), zm);
             return Ok(gj);
         }
         let mut gj = rustgis_data::io::to_geojson(&*sent.in_lonlat()?);
+        add_fields(&mut gj, sent);
         // Converted row for row, each keeping its measures.
         exchange::add(&mut gj, sent, own, rustgis_data::raster::Crs::LonLat, zm);
         Ok(gj)
@@ -438,6 +450,7 @@ fn layer_geojson_in(
     if let (Some(m), Some(o)) = (member, gj.as_object_mut()) {
         o.insert("crs".into(), m);
     }
+    add_fields(&mut gj, &sent);
     exchange::add(&mut gj, &sent, own.unwrap_or(ds), crs, zm);
     Ok(gj)
 }

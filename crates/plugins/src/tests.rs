@@ -547,6 +547,40 @@ fn tools_join_the_geoprocessing_tools() {
     crate::unload("unit-tools");
 }
 
+/// #6349: `properties` come sorted by name, so a tool's layer lists its fields in their order, in
+/// longitude/latitude and in an asked system, and a collection returned with the list reads cleanly.
+#[test]
+fn a_tools_layer_lists_its_fields_in_the_layers_order() {
+    use rustgis_data::Dataset;
+    struct One(Dataset);
+    impl rustgis_analysis::Inputs for One {
+        fn dataset(&self, _: &str) -> Option<&Dataset> {
+            Some(&self.0)
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+    }
+    let text = r#"{"type":"Feature","properties":{"b":1,"a":"x"},"geometry":{"type":"Point","coordinates":[3,4]}}"#;
+    let (ds, _) = rustgis_data::io::read_geojson(text, "pts").unwrap();
+    let inputs = One(ds);
+    for (id, crs) in [("unit-fields", None), ("unit-fields-crs", Some("3857"))] {
+        let mut manifest: Value = serde_json::from_str(&testing::manifest(id, &[])).unwrap();
+        if let Some(crs) = crs {
+            manifest["tools"][0]["params"][0]["crs"] = json!(crs);
+        }
+        let bytes = testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &testing::wasm())]);
+        let plugin = crate::load(Package::from_zip(&bytes).unwrap(), "test").unwrap();
+        let job = crate::tools::prepare_pinned(&plugin, "m", &inputs, &json!({"input": "pts"})).unwrap();
+        let sent = &job.request["layers"]["pts"];
+        assert_eq!(sent["fields"], json!([{"name": "b", "type": "Integer"}, {"name": "a", "type": "Text"}]), "{id}");
+        let (back, notes) = rustgis_data::io::read_geojson(&sent.to_string(), "back").unwrap();
+        assert_eq!(back.features.len(), 1, "{id}");
+        assert!(notes.messages.is_empty(), "{id}: {notes:?}");
+        crate::unload(id);
+    }
+}
+
 /// A tool receives both values and reports changes once for full layers and selections.
 #[test]
 fn geojson_input_renames_reach_the_plugin_tool_result() {
@@ -575,6 +609,8 @@ fn geojson_input_renames_reach_the_plugin_tool_result() {
             if sent {
                 assert_eq!(job.request["layers"]["pts"]["features"][0]["properties"], json!({"v":3,"v_1":4}));
                 assert_eq!(job.request["layers"]["PTS"], job.request["layers"]["pts"]);
+                // The list names them as the properties do (#6349).
+                assert_eq!(job.request["layers"]["pts"]["fields"][1], json!({"name":"v_1","type":"Integer"}));
             }
             let result = job.run(&crate::tools::Control::default()).unwrap();
             let changed: Vec<_> = result.losses.iter().filter(|m| m.code == rustgis_data::loss::LossCode::ChangedFieldName).collect();
