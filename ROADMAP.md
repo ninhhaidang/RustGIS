@@ -108,15 +108,12 @@ features build on.
 - Recovering a project with an invalid date
   ([#853](https://github.com/opengeos/RustGIS/issues/853) has the plan for dates; the date types,
   files, database providers and a time zone for a field's date-times without one are in).
-- Heights and measures in the formats and tools that still leave them out, and a way to convert a
-  layer's heights to another vertical system, the rest of Phase 1 of
-  [#726](https://github.com/opengeos/RustGIS/issues/726) (projects, GeoPackage, FlatGeobuf,
-  GeoParquet, Shapefile, File Geodatabase, PostGIS, SQL Server, ArcGIS layers, CSV and workbook
-  WKT columns, GML, sources read through GDAL or DuckDB and several tools keep both today.
-  GeoJSON, TopoJSON, KML, GPX, LandXML, supported DXF entities and city-model lines keep heights.
-  [Data formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in a
-  GeoParquet 1.1 export, multipatch measures and the curves of SQL Server or GDAL. Heights above
-  the ellipsoid are converted when a layer goes to another datum).
+- A way to convert a layer's heights to another vertical system, the rest of Phase 1 of
+  [#726](https://github.com/opengeos/RustGIS/issues/726). The formats that can hold heights and
+  measures now keep them, and so do the tools whose results follow their input's own vertices and
+  edges. [Data formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in
+  a GeoParquet 1.1 export, multipatch measures and the curves of SQL Server or GDAL. Heights above
+  the ellipsoid are converted when a layer goes to another datum.
 - Persistent attribute joins and virtual fields. _Decide first_ (they change `Feature`; needs an
   issue).
 

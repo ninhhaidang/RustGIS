@@ -568,13 +568,25 @@ pub fn default_export_in(ds: &Dataset, path: &str, project: Option<Crs>) -> (Crs
 /// by the direct operation between the two ([`Crs::to`]). A copy as it is when it holds them in
 /// `crs`. Fails on a coordinate the system can't hold, naming its feature.
 pub fn project(ds: &Dataset, crs: Crs) -> Result<Dataset> {
+    project_for(ds, crs, crate::ZmHeld::Both)
+}
+
+fn export_conversion(ds: &Dataset, crs: Crs, held: crate::ZmHeld) -> Result<crate::raster::Reprojection> {
+    if held.writes_heights_as_held() {
+        ds.coord_crs().to(crs).map_err(DataError::Format)
+    } else {
+        ds.conversion_to(crs).map_err(DataError::Format)
+    }
+}
+
+fn project_for(ds: &Dataset, crs: Crs, held: crate::ZmHeld) -> Result<Dataset> {
     let from = ds.coord_crs();
     if crs == from {
         return Ok(ds.clone());
     }
     ds.engineering_line(crs).map_err(DataError::Format)?;
     let mut out = ds.clone();
-    let to = ds.conversion_to(crs).map_err(DataError::Format)?;
+    let to = export_conversion(ds, crs, held)?;
     crate::progress::begin(out.features.len());
     // A run of rows at a time, so the copy holds one run built beside its geometry.
     out.features.try_geometry_runs(|rows, _| project_each(rows, &to, true))?;
@@ -586,12 +598,12 @@ pub fn project(ds: &Dataset, crs: Crs) -> Result<Dataset> {
 /// written without its geometry, rather than failing the export; returns how many were
 /// ([`unplaced_export_note`]).
 pub fn project_leaving_out(ds: &Dataset, crs: Crs) -> Result<(Dataset, usize)> {
-    project_leaving_out_placed(ds, crs).map(|(out, unplaced, _)| (out, unplaced))
+    project_leaving_out_placed(ds, crs, crate::ZmHeld::Both).map(|(out, unplaced, _)| (out, unplaced))
 }
 
 /// [`project_leaving_out`], also giving the box of the places converted, in `crs`: `None` when
 /// nothing was converted (the dataset is in `crs`, or the conversion is the identity).
-fn project_leaving_out_placed(ds: &Dataset, crs: Crs) -> Result<(Dataset, usize, Option<rustgis_geom::Extent>)> {
+fn project_leaving_out_placed(ds: &Dataset, crs: Crs, held: crate::ZmHeld) -> Result<(Dataset, usize, Option<rustgis_geom::Extent>)> {
     let from = ds.coord_crs();
     if crs == from {
         return Ok((ds.clone(), 0, None));
@@ -599,7 +611,7 @@ fn project_leaving_out_placed(ds: &Dataset, crs: Crs) -> Result<(Dataset, usize,
     // A local engineering drawing is written only in its own metres (#1971).
     ds.engineering_line(crs).map_err(DataError::Format)?;
     let mut out = ds.clone();
-    let to = ds.conversion_to(crs).map_err(DataError::Format)?;
+    let to = export_conversion(ds, crs, held)?;
     crate::progress::begin(out.features.len());
     let (mut unplaced, mut placed) = (0usize, rustgis_geom::Extent::EMPTY);
     out.features.try_geometry_runs(|rows, _| {
@@ -1227,7 +1239,7 @@ pub fn write_bytes_in(ds: &Dataset, ext: &str, crs: Crs) -> Result<(Vec<u8>, usi
     if crs == ds.coord_crs() {
         return projected_bytes(ds, &ext, crs);
     }
-    projected_bytes(&project(ds, crs)?, &ext, crs)
+    projected_bytes(&project_for(ds, crs, crate::ZmHeld::of(&ext))?, &ext, crs)
 }
 
 /// [`write_bytes_in`] for an export (named `name` in its notes): a feature with a place `crs`
@@ -1272,7 +1284,7 @@ pub fn write_bytes_noted_within(
     ds.engineering_line(crs).map_err(DataError::Format)?;
     if limit.bounded() {
         if let Some(ByteWriter::Text(writer)) = write_spec(&ext).map(|write| write.bytes) {
-            let to = ds.conversion_to(crs).map_err(DataError::Format)?;
+            let to = export_conversion(ds, crs, crate::ZmHeld::of(&ext))?;
             // A layer of no features never looks at Cancel as it is written.
             crate::progress::check()?;
             let tally = Cell::default();
@@ -1283,7 +1295,7 @@ pub fn write_bytes_noted_within(
         }
         copy_fits(ds, crs, limit)?;
     }
-    let (projected, unplaced, placed) = project_leaving_out_placed(ds, crs)?;
+    let (projected, unplaced, placed) = project_leaving_out_placed(ds, crs, crate::ZmHeld::of(&ext))?;
     let (bytes, left_out, dbf_notes) = projected_bytes_within(&projected, &ext, (crs, layout), limit, Some(name))?;
     let notes = unplaced_export_note(name, &ds.name, unplaced, crs).into_iter().chain(dbf_notes).collect();
     Ok((bytes, left_out, notes, lonlat_extent_placed(ds, crs, placed)?))
@@ -1407,6 +1419,14 @@ impl<'a> Row<'a> {
         self.moved.as_ref().map(Cow::Borrowed).or_else(|| self.row.zm())
     }
 
+    /// The heights with the row's geometry, borrowed from storage when held there.
+    pub(crate) fn heights(&self) -> Option<&[f64]> {
+        match &self.moved {
+            Some(zm) => zm.z(),
+            None => self.row.zm_lists().0,
+        }
+    }
+
     /// Its value in field `field`, or Null where it has none.
     pub(crate) fn value(&self, field: usize) -> ValueRef<'a> {
         self.row.value(field)
@@ -1467,9 +1487,10 @@ impl<'a> Walk<'a> {
     }
 
     /// Converted by `to`, its [`Dataset::lonlat_conversion`], and `heights`, its
-    /// [`Dataset::heights_to`] there, as its copy in longitude/latitude is.
-    fn in_lonlat(ds: &'a Dataset, to: &'a crate::raster::Reprojection, heights: &'a crate::raster::heights::HeightsTo) -> Self {
-        Walk { features: &ds.features, convert: (!to.is_identity()).then_some((to, Convert::LonLat)), heights: Some(heights) }
+    /// [`Dataset::heights_to`] there, as its copy in longitude/latitude is. With no height
+    /// conversion, only its places move.
+    fn in_lonlat(ds: &'a Dataset, to: &'a crate::raster::Reprojection, heights: Option<&'a crate::raster::heights::HeightsTo>) -> Self {
+        Walk { features: &ds.features, convert: (!to.is_identity()).then_some((to, Convert::LonLat)), heights }
     }
 
     /// Each feature's row in turn, counted in `tally` when there is one. Only a converted one's
@@ -1546,14 +1567,15 @@ pub struct LonLatText {
 
 /// [`text_bytes_within`] for a dataset held in any system: the file its copy in longitude/latitude
 /// ([`Dataset::in_lonlat_leaving_out`]) gives, each feature converted as it is written, so that
-/// copy is never held.
+/// copy is never held. KML and GPX write height numbers as held.
 pub fn text_bytes_in_lonlat_within(ds: &Dataset, format: &str, name_field: Option<usize>, limit: &Limit) -> Result<LonLatText> {
     let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
-    let heights = ds.heights_to(Crs::LonLat).checked().map_err(DataError::of_conversion)?;
+    let heights =
+        if matches!(format, "kml" | "gpx") { None } else { Some(ds.heights_to(Crs::LonLat).checked().map_err(DataError::of_conversion)?) };
     crate::progress::check()?;
     let tally = Cell::default();
     let mut out = limit.buffer();
-    let input = TextInput { ds, walk: Walk::in_lonlat(ds, &to, &heights), tally: &tally, name_field, crs: Crs::LonLat };
+    let input = TextInput { ds, walk: Walk::in_lonlat(ds, &to, heights.as_ref()), tally: &tally, name_field, crs: Crs::LonLat };
     let made = text_format(format).write(input, &mut out);
     let Tally { unplaced, without_geometry, gpx_left_out, .. } = tally.get();
     limit.whole(made.map(|_| LonLatText { bytes: out.into_inner(), unplaced, without_geometry, gpx_left_out }))
@@ -1785,11 +1807,13 @@ fn write_path_as(
     } else if fed.is_some() || in_writer {
         // A local engineering drawing is written only in its own metres (#1971).
         ds.engineering_line(crs).map_err(DataError::Format)?;
-        to = ds.conversion_to(crs).map_err(DataError::Format)?;
+        to = export_conversion(ds, crs, crate::ZmHeld::of(&ext))?;
         placing = Some(Placing::converting(&to, leaving_out));
         ds
     } else {
-        (projected, unplaced, placed) = if leaving_out { project_leaving_out_placed(ds, crs)? } else { (project(ds, crs)?, 0, None) };
+        let held = crate::ZmHeld::of(&ext);
+        (projected, unplaced, placed) =
+            if leaving_out { project_leaving_out_placed(ds, crs, held)? } else { (project_for(ds, crs, held)?, 0, None) };
         &projected
     };
     // Compute any fallback extent before writing so Cancel never discards a committed file or
@@ -3069,7 +3093,7 @@ impl Serialize for Position<'_> {
 }
 
 /// The heights of the next `n` vertices, taken off the front of `z`.
-fn next_heights<'a>(z: &mut Option<&'a [f64]>, n: usize) -> Option<&'a [f64]> {
+pub(crate) fn next_heights<'a>(z: &mut Option<&'a [f64]>, n: usize) -> Option<&'a [f64]> {
     let (these, rest) = (*z)?.split_at_checked(n)?;
     *z = Some(rest);
     Some(these)
@@ -5509,7 +5533,7 @@ fn geojson_in_lonlat(ds: &Dataset, items: bool, out: &mut (impl std::io::Write +
     let heights = ds.heights_to(Crs::LonLat).checked().map_err(DataError::of_conversion)?;
     crate::progress::check()?;
     let tally = Cell::default();
-    write_geojson_of(ds, Walk::in_lonlat(ds, &to, &heights).rows(Some(&tally)), items, None, out)?;
+    write_geojson_of(ds, Walk::in_lonlat(ds, &to, Some(&heights)).rows(Some(&tally)), items, None, out)?;
     Ok(tally.get().unplaced)
 }
 
@@ -12830,9 +12854,8 @@ pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>
             notes
         }
         Losses::Kml => {
-            let placed = written_with_geometry(ds)?;
-            let mut losses = XmlLosses::new(&ds.fields);
-            losses.count(ds.features.rows().zip(placed).filter_map(|(row, placed)| placed.then_some(row)))?;
+            let mut losses = XmlLosses::new(&ds.fields, false);
+            losses.count_written(ds)?;
             losses.kml_notes(&ds.fields, name_field, target)
         }
         Losses::Gpx => gpx_notes(ds, name_field, target)?,
@@ -12855,7 +12878,7 @@ fn csv_losses_in_lonlat(ds: &Dataset, to: &crate::raster::Reprojection) -> Resul
     let mut losses = CsvLosses::none_yet(ds.geometry_type, &ds.fields);
     let tally = Cell::default();
     let heights = ds.heights_to(Crs::LonLat).checked().map_err(DataError::of_conversion)?;
-    for feature in Walk::in_lonlat(ds, to, &heights).rows(Some(&tally)) {
+    for feature in Walk::in_lonlat(ds, to, Some(&heights)).rows(Some(&tally)) {
         crate::progress::check()?;
         losses.count(&feature, ds.geometry_type, &Some);
     }
@@ -12891,7 +12914,6 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
     let Some(to) = to.filter(|to| !to.is_identity()) else {
         return Ok(TextLosses::of(ds.features.rows(), &ds.fields, ds.geometry_type, ext, name_field));
     };
-    let heights = ds.heights_to(Crs::LonLat);
     let mut losses = TextLosses::default();
     // Converted a run at a time, on several threads where that pays; only their geometry is.
     let mut rows = ds.features.rows().peekable();
@@ -12901,9 +12923,7 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
         run.clear();
         for row in rows.by_ref().take(8192) {
             crate::progress::check()?;
-            if let Some(g) = row.geometry() {
-                g.for_each_coord(|_| vertices = vertices.saturating_add(1));
-            }
+            vertices = vertices.saturating_add(row.coord_count());
             run.push(row);
             if vertices >= 1 << 16 {
                 break;
@@ -12912,11 +12932,7 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
         let mut placed: Vec<crate::Feature> =
             run.iter().map(|f| crate::Feature::new(f.id(), f.geometry().map(Cow::into_owned), Vec::new())).collect();
         project_each_leaving_out(&mut placed, &to, false)?;
-        let rows = run.iter().zip(placed).map(|(f, p)| {
-            // Written without its geometry too where a height of it can't be given there.
-            let geometry = p.geometry.filter(|_| f.geometry().is_some_and(|g| heights.of(&g, f.zm().as_deref()).is_ok()));
-            Row { id: f.id(), geometry: geometry.map(Cow::Owned), row: *f, moved: None }
-        });
+        let rows = run.iter().zip(placed).map(|(f, p)| Row { id: f.id(), geometry: p.geometry.map(Cow::Owned), row: *f, moved: None });
         losses += TextLosses::of_rows(rows, &ds.fields, ds.geometry_type, ext, name_field);
     }
     Ok(losses)
@@ -12925,30 +12941,74 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
 /// Whole-layer XML losses that depend on which attributes and geometry were written.
 pub(crate) struct XmlLosses {
     values: Vec<usize>,
+    gpx: bool,
+    ele_field: Option<usize>,
+    matched_elevation: bool,
     polygons: usize,
     holes: usize,
+    holes_with_heights: usize,
     multipoints: usize,
 }
 
 impl XmlLosses {
-    pub(crate) fn new(fields: &[Field]) -> Self {
-        Self { values: vec![0; fields.len()], polygons: 0, holes: 0, multipoints: 0 }
+    pub(crate) fn new(fields: &[Field], gpx: bool) -> Self {
+        let ele_field = if gpx { fields.iter().position(|f| f.name == "ele") } else { None };
+        Self {
+            values: vec![0; fields.len()],
+            gpx,
+            ele_field,
+            matched_elevation: false,
+            polygons: 0,
+            holes: 0,
+            holes_with_heights: 0,
+            multipoints: 0,
+        }
+    }
+
+    /// The GPX reader keeps a waypoint's elevation in both its shape and the `ele` field.
+    /// A field value numerically equal to what its waypoint writes is still present in the file.
+    /// Of a multipoint, each of its waypoints writes it.
+    fn matching_elevation(z: Option<&[f64]>, value: ValueRef<'_>) -> bool {
+        z.is_some_and(|z| !z.is_empty() && z.iter().all(|z| Self::is_elevation(*z, value)))
+    }
+
+    fn is_elevation(z: f64, value: ValueRef<'_>) -> bool {
+        match value {
+            ValueRef::Float(ele) => z == ele,
+            // Casting the field to f64 could round a large integer to the same height.
+            ValueRef::Int(ele) => z.fract() == 0.0 && z as i128 == i128::from(ele),
+            _ => false,
+        }
+    }
+
+    fn count_written(&mut self, ds: &Dataset) -> Result<()> {
+        // Counts only: a missing grid's loss is reported by the writer.
+        let to = ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(DataError::of_conversion)?;
+        self.count(ds.features.rows(), |g| to.is_identity() || Dataset::converted_to_lonlat(&to, g).is_some())
     }
 
     /// Counts the rows with geometry in output coordinates, before XML serialization.
-    pub(crate) fn count<'a>(&mut self, rows: impl Iterator<Item = crate::RowRef<'a>>) -> Result<()> {
+    pub(crate) fn count<'a>(&mut self, rows: impl Iterator<Item = crate::RowRef<'a>>, placed: impl Fn(&Geometry) -> bool) -> Result<()> {
         for row in rows {
             crate::progress::check()?;
-            let Some(geometry) = row.geometry() else { continue };
-            for (count, value) in self.values.iter_mut().zip(row.values()) {
-                *count += usize::from(!value.is_null());
+            let Some(geometry) = row.geometry().filter(|g| placed(g)) else { continue };
+            let point_ele = self.ele_field.filter(|_| matches!(&*geometry, Geometry::Point(_) | Geometry::MultiPoint(_)));
+            let z = if point_ele.is_some() || self.gpx && matches!(&*geometry, Geometry::Polygon(_)) { row.zm_lists().0 } else { None };
+            for (field, (count, value)) in self.values.iter_mut().zip(row.values()).enumerate() {
+                let matching = point_ele == Some(field) && Self::matching_elevation(z, value);
+                self.matched_elevation |= matching;
+                *count += usize::from(!value.is_null() && !matching);
             }
             match &*geometry {
-                Geometry::Polygon(polys) => {
+                Geometry::Polygon(polys) if self.gpx => {
                     self.polygons += 1;
                     self.holes += polys.iter().map(|rings| rings.len().saturating_sub(1)).sum::<usize>();
+                    if let Some(z) = z {
+                        self.holes_with_heights +=
+                            crate::interop::gpx_rings(polys, Some(z)).filter(|(outer, _, z)| !outer && crate::any_xml_height(*z)).count();
+                    }
                 }
-                Geometry::MultiPoint(v) if v.len() > 1 => self.multipoints += 1,
+                Geometry::MultiPoint(v) if self.gpx && v.len() > 1 => self.multipoints += 1,
                 _ => {}
             }
         }
@@ -13013,13 +13073,16 @@ impl XmlLosses {
             .iter()
             .zip(&self.values)
             .enumerate()
-            .filter(|(k, _)| Some(*k) != name_field)
+            .filter(|(k, (_, lost))| {
+                let ele_written = self.matched_elevation && Some(*k) == self.ele_field && **lost == 0;
+                Some(*k) != name_field && !ele_written
+            })
             .map(|(_, (f, n))| (*n == 0, f.name.as_str()))
             .collect();
         fields.sort_by_key(|(empty, _)| *empty);
         let lost_values = fields.iter().any(|(empty, _)| !empty);
         let fields: Vec<_> = fields.into_iter().map(|(_, name)| name).collect();
-        let Self { polygons, holes, multipoints, .. } = *self;
+        let Self { polygons, holes, holes_with_heights, multipoints, .. } = *self;
         if !fields.is_empty() {
             let names: Vec<_> = fields.iter().take(5).map(|s| format!("'{}'", dbf_notice_name(s))).collect();
             let more = if fields.len() > 5 { format!(" and {} more", fields.len() - 5) } else { String::new() };
@@ -13038,8 +13101,9 @@ impl XmlLosses {
                 1 => ", and 1 hole left out".to_string(),
                 n => format!(", and {n} holes left out"),
             };
+            let heights = if holes_with_heights > 0 { format!(" ({holes_with_heights} with heights)") } else { String::new() };
             // Written as their outlines; what is lost are the holes, when there are any.
-            let text = format!("{target}: GPX has no areas, so {what} written as tracks along their outer edges{left}");
+            let text = format!("{target}: GPX has no areas, so {what} written as tracks along their outer edges{left}{heights}");
             notes.push(if holes > 0 {
                 crate::loss::Note::loss(crate::loss::LossCode::DroppedRing, text)
             } else {
@@ -13068,23 +13132,6 @@ fn xml_name_field_note(fields: &[Field], name_field: Option<usize>, target: &str
     names_note(std::slice::from_ref(field), vec!["name"], target, what)
 }
 
-/// Per feature of `ds`, whether a KML or GPX file of it writes the feature with its geometry: it has one, with a
-/// place in longitude/latitude. The writer leaves out the geometry of a feature held in another
-/// system whose place can't be given there.
-/// One pass over the features, looking at Cancel between them.
-fn written_with_geometry(ds: &Dataset) -> Result<Vec<bool>> {
-    // A check of each, none kept: not a missing grid's loss.
-    let to = ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(DataError::of_conversion)?;
-    let to = (!to.is_identity()).then_some(to);
-    ds.features
-        .rows()
-        .map(|f| {
-            crate::progress::check()?;
-            Ok(f.geometry().is_some_and(|g| to.as_ref().is_none_or(|to| Dataset::converted_to_lonlat(to, &g).is_some())))
-        })
-        .collect()
-}
-
 /// Features a GPX file of `ds` leaves out: those without geometry, and multipoints without a
 /// point, which give no waypoint.
 pub fn gpx_left_out(ds: &Dataset) -> usize {
@@ -13102,9 +13149,8 @@ pub(crate) fn gpx_leaves_out(g: Option<&Geometry>) -> bool {
 
 /// What a GPX file of `ds` can't hold, each feature named from field `name_field`.
 pub fn gpx_notes(ds: &Dataset, name_field: Option<usize>, target: &str) -> Result<Vec<crate::loss::Note>> {
-    let placed = written_with_geometry(ds)?;
-    let mut losses = XmlLosses::new(&ds.fields);
-    losses.count(ds.features.rows().zip(placed).filter_map(|(row, placed)| placed.then_some(row)))?;
+    let mut losses = XmlLosses::new(&ds.fields, true);
+    losses.count_written(ds)?;
     Ok(losses.gpx_notes(&ds.fields, name_field, target))
 }
 
@@ -21558,7 +21604,7 @@ mod tests {
             ("zip", Crs::LonLat, 4, 4),
         ];
         for (ext, crs, lost, left_out) in cases {
-            let (whole, unplaced, placed) = project_leaving_out_placed(&ds, crs).unwrap();
+            let (whole, unplaced, placed) = project_leaving_out_placed(&ds, crs, crate::ZmHeld::Both).unwrap();
             assert_eq!(unplaced, lost, "{ext}");
             let made = match ext {
                 "fgb" => crate::source::fgb::write_in(&whole, crs).unwrap(),

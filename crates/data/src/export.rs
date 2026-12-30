@@ -463,6 +463,7 @@ fn write_chunks_as(
         GeometryType::None => first_kind(src, 1 << 20)?,
         t => t,
     };
+    let zm_held = if matches!(ext, "parquet" | "geoparquet") { layout.zm_held() } else { crate::ZmHeld::of(ext) };
     // From the system the source gives its features in.
     let held = src.coord_crs();
     // Heights that can't be converted with their places refuse the export once a feature has one.
@@ -470,11 +471,18 @@ fn write_chunks_as(
         (None, None)
     } else {
         let to = held.to(crs).map_err(DataError::Format)?;
-        let rows =
-            Dataset { held_in: held, crs_block: layer.crs_block.clone(), ..Dataset::new(layer.name.clone(), layer.geometry_type, vec![]) };
-        match rows.height_conversion_of_rows(crs) {
-            Ok(heights) => (Some(to.at_heights(heights)), None),
-            Err(e) => (Some(to), Some(e)),
+        if zm_held.writes_heights_as_held() {
+            (Some(to), None)
+        } else {
+            let rows = Dataset {
+                held_in: held,
+                crs_block: layer.crs_block.clone(),
+                ..Dataset::new(layer.name.clone(), layer.geometry_type, vec![])
+            };
+            match rows.height_conversion_of_rows(crs) {
+                Ok(heights) => (Some(to.at_heights(heights)), None),
+                Err(e) => (Some(to), Some(e)),
+            }
         }
     };
     // The longitude/latitude of a place, for the count of those Web Mercator can't hold.
@@ -495,7 +503,6 @@ fn write_chunks_as(
     let mut beyond_web_mercator = 0usize;
     let mut unplaced = 0usize;
     let mut null_numbers = 0usize;
-    let zm_held = if matches!(ext, "parquet" | "geoparquet") { layout.zm_held() } else { crate::ZmHeld::of(ext) };
     // Features whose heights or measures the format leaves out, and those with heights at some of
     // their vertices only.
     let (mut zm_left_out, mut in_part) = (0usize, 0usize);
@@ -638,7 +645,7 @@ fn write_chunks_as(
             }
             // Of the geometries that are written.
             in_part = in_part.saturating_add(zm_held.heights_in_part(chunk.iter().map(Feature::as_row)));
-            heights = heights || (zm_held != crate::ZmHeld::Neither && chunk.iter().map(Feature::as_row).any(crate::has_height));
+            heights = heights || chunk.iter().map(Feature::as_row).any(|row| zm_held.writes_height(row));
             total = total.saturating_add(chunk.len());
             null_numbers = null_numbers.saturating_add(numbers_written_as_null(chunk.iter().map(Feature::as_row), &layer.fields, ext));
             if ext == "csv" {

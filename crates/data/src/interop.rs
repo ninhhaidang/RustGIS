@@ -60,24 +60,44 @@ fn feature_place(layer: &str, feature: u64, what: &str) -> String {
     format!("{layer}, feature id {feature}, {what}")
 }
 
-/// KML coordinate tuples, space-separated.
-fn write_kml_coords(out: &mut impl Write, pts: &[Coord]) -> std::io::Result<()> {
+/// A coordinate's finite height, when given.
+fn height(z: Option<&[f64]>, i: usize) -> Option<f64> {
+    z.and_then(|z| z.get(i)).copied().filter(|z| z.is_finite())
+}
+
+const KML_ABSOLUTE: &[u8] = b"<altitudeMode>absolute</altitudeMode>";
+
+/// KML coordinate tuples, space-separated. An omitted third number leaves the height missing.
+fn write_kml_coords(out: &mut impl Write, pts: &[Coord], z: Option<&[f64]>) -> crate::Result<()> {
     for (i, c) in pts.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            crate::progress::check()?;
+        }
         if i > 0 {
             out.write_all(b" ")?;
         }
-        write!(out, "{},{}", c.x, c.y)?;
+        if let Some(z) = height(z, i) {
+            write!(out, "{},{},{z}", c.x, c.y)?;
+        } else {
+            write!(out, "{},{}", c.x, c.y)?;
+        }
     }
     Ok(())
 }
 
-/// A KML point.
-fn write_kml_point(out: &mut impl Write, c: &Coord) -> std::io::Result<()> {
-    write!(out, "<Point><coordinates>{},{}</coordinates></Point>", c.x, c.y)
+fn write_kml_point(out: &mut impl Write, c: &Coord, z: Option<f64>) -> std::io::Result<()> {
+    if let Some(z) = z {
+        out.write_all(b"<Point>")?;
+        out.write_all(KML_ABSOLUTE)?;
+        write!(out, "<coordinates>{},{},{z}</coordinates></Point>", c.x, c.y)
+    } else {
+        write!(out, "<Point><coordinates>{},{}</coordinates></Point>", c.x, c.y)
+    }
 }
 
 /// A geometry as KML; one of other than a single part is a `MultiGeometry`.
-fn write_kml_geometry(out: &mut impl Write, g: &Geometry) -> std::io::Result<()> {
+fn write_kml_geometry(out: &mut impl Write, g: &Geometry, mut z: Option<&[f64]>) -> crate::Result<()> {
+    use crate::io::next_heights;
     let multi = match g {
         Geometry::Point(_) => false,
         Geometry::MultiPoint(_) => true,
@@ -88,26 +108,40 @@ fn write_kml_geometry(out: &mut impl Write, g: &Geometry) -> std::io::Result<()>
         out.write_all(b"<MultiGeometry>")?;
     }
     match g {
-        Geometry::Point(c) => write_kml_point(out, c)?,
+        Geometry::Point(c) => write_kml_point(out, c, height(z, 0))?,
         Geometry::MultiPoint(v) => {
-            for c in v {
-                write_kml_point(out, c)?;
+            for (i, c) in v.iter().enumerate() {
+                if i.is_multiple_of(4096) {
+                    crate::progress::check()?;
+                }
+                write_kml_point(out, c, height(z, i))?;
             }
         }
         Geometry::Line(parts) => {
             for p in parts {
-                out.write_all(b"<LineString><coordinates>")?;
-                write_kml_coords(out, p)?;
+                let z = next_heights(&mut z, p.len());
+                if crate::any_xml_height(z) {
+                    out.write_all(b"<LineString>")?;
+                    out.write_all(KML_ABSOLUTE)?;
+                    out.write_all(b"<coordinates>")?;
+                } else {
+                    out.write_all(b"<LineString><coordinates>")?;
+                }
+                write_kml_coords(out, p, z)?;
                 out.write_all(b"</coordinates></LineString>")?;
             }
         }
         Geometry::Polygon(polys) => {
             for rings in polys {
+                let mut z = if z.is_some() { next_heights(&mut z, rings.iter().map(Vec::len).sum()) } else { None };
                 out.write_all(b"<Polygon>")?;
+                if crate::any_xml_height(z) {
+                    out.write_all(KML_ABSOLUTE)?;
+                }
                 for (i, ring) in rings.iter().enumerate() {
                     let side = if i == 0 { "outerBoundaryIs" } else { "innerBoundaryIs" };
                     write!(out, "<{side}><LinearRing><coordinates>")?;
-                    write_kml_coords(out, ring)?;
+                    write_kml_coords(out, ring, next_heights(&mut z, ring.len()))?;
                     write!(out, "</coordinates></LinearRing></{side}>")?;
                 }
                 out.write_all(b"</Polygon>")?;
@@ -185,16 +219,21 @@ pub(crate) fn write_kml_rows<'a>(
 ) -> crate::Result<()> {
     // KML's description is text. Other types and differently-cased columns stay in
     // ExtendedData, where the reader preserves their values and reports name collisions.
-    let description = ds.fields.iter().position(|f| f.name == "description" && f.ty == crate::FieldType::Text);
+    let description_field = ds.fields.iter().position(|f| f.name == "description" && f.ty == crate::FieldType::Text);
+    let mut values = Vec::with_capacity(ds.fields.len());
     for f in rows {
         crate::progress::step(1)?;
         let Some(g) = f.geometry.as_deref() else { continue };
-        let name = name_field.map_or_else(|| f.id.to_string().into(), |fi| f.value(fi).file_text());
-        let description = match description.map(|fi| f.value(fi)) {
+        values.clear();
+        values.extend(f.values().take(ds.fields.len()));
+        values.resize(ds.fields.len(), crate::ValueRef::Null);
+        let value = |i| values.get(i).copied().unwrap_or(crate::ValueRef::Null);
+        let name = name_field.map_or_else(|| f.id.to_string().into(), |fi| value(fi).file_text());
+        let description = match description_field.map(value) {
             Some(crate::ValueRef::Text(text)) => Some(text),
             _ => None,
         };
-        let data = || ds.fields.iter().zip(f.values()).filter(|(_, v)| !v.is_null());
+        let data = || ds.fields.iter().zip(values.iter().copied()).filter(|(_, v)| !v.is_null());
         // All the placemark's text is checked before any of it is written.
         if let Some(text) = description {
             check_xml(text, "KML", || feature_place(&ds.name, f.id, "description"))?;
@@ -232,14 +271,14 @@ pub(crate) fn write_kml_rows<'a>(
             out.write_all(b"</value></Data>")?;
         }
         if !std::mem::replace(named, true) {
-            for (_, fd) in ds.fields.iter().enumerate().filter(|&(i, _)| f.value(i).is_null()) {
+            for (fd, _) in ds.fields.iter().zip(&values).filter(|(_, v)| v.is_null()) {
                 out.write_all(b"<Data name=\"")?;
                 write_xml(out, &fd.name, true)?;
                 out.write_all(b"\"/>")?;
             }
         }
         out.write_all(b"</ExtendedData>")?;
-        write_kml_geometry(out, g)?;
+        write_kml_geometry(out, g, f.heights())?;
         out.write_all(b"</Placemark>\n")?;
     }
     Ok(())
@@ -262,19 +301,42 @@ pub(crate) fn finish_kml(ds: &Dataset, named: bool, out: &mut impl Write) -> cra
 }
 
 /// A GPX track segment of `pts`.
-fn write_gpx_segment(out: &mut impl Write, pts: &[Coord]) -> std::io::Result<()> {
+fn write_gpx_segment(out: &mut impl Write, pts: &[Coord], z: Option<&[f64]>) -> crate::Result<()> {
     out.write_all(b"<trkseg>")?;
-    for c in pts {
-        write!(out, "<trkpt lat=\"{}\" lon=\"{}\"/>", c.y, c.x)?;
+    for (i, c) in pts.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            crate::progress::check()?;
+        }
+        if let Some(z) = height(z, i) {
+            write!(out, "<trkpt lat=\"{}\" lon=\"{}\"><ele>{z}</ele></trkpt>", c.y, c.x)?;
+        } else {
+            write!(out, "<trkpt lat=\"{}\" lon=\"{}\"/>", c.y, c.x)?;
+        }
     }
-    out.write_all(b"</trkseg>")
+    out.write_all(b"</trkseg>")?;
+    Ok(())
 }
 
 /// A GPX waypoint named `name`, which [`check_xml`] has passed.
-fn write_gpx_waypoint(out: &mut impl Write, c: &Coord, name: &str) -> std::io::Result<()> {
-    write!(out, "<wpt lat=\"{}\" lon=\"{}\"><name>", c.y, c.x)?;
+fn write_gpx_waypoint(out: &mut impl Write, c: &Coord, name: &str, z: Option<f64>) -> std::io::Result<()> {
+    if let Some(z) = z {
+        write!(out, "<wpt lat=\"{}\" lon=\"{}\"><ele>{z}</ele><name>", c.y, c.x)?;
+    } else {
+        write!(out, "<wpt lat=\"{}\" lon=\"{}\"><name>", c.y, c.x)?;
+    }
     write_xml(out, name, false)?;
     out.write_all(b"</name></wpt>\n")
+}
+
+/// Polygon rings in storage order, with their heights. GPX writes the first ring of each polygon.
+pub(crate) fn gpx_rings<'a>(
+    polys: &'a [Vec<Vec<Coord>>],
+    mut z: Option<&'a [f64]>,
+) -> impl Iterator<Item = (bool, &'a [Coord], Option<&'a [f64]>)> {
+    polys
+        .iter()
+        .flat_map(|rings| rings.iter().enumerate())
+        .map(move |(i, ring)| (i == 0, ring.as_slice(), crate::io::next_heights(&mut z, ring.len())))
 }
 
 /// The start of a GPX track named `name`, which [`check_xml`] has passed.
@@ -346,24 +408,30 @@ pub(crate) fn write_gpx_rows<'a>(
         }
         let name = name_field.map_or_else(|| f.id.to_string().into(), |fi| f.value(fi).file_text());
         check_xml(&name, "GPX", || feature_place(&ds.name, f.id, "name"))?;
+        let mut z = f.heights();
         match g {
-            Geometry::Point(c) if !tracks => write_gpx_waypoint(out, c, &name)?,
+            Geometry::Point(c) if !tracks => write_gpx_waypoint(out, c, &name, height(z, 0))?,
             Geometry::MultiPoint(v) if !tracks => {
-                for c in v {
-                    write_gpx_waypoint(out, c, &name)?;
+                for (i, c) in v.iter().enumerate() {
+                    if i.is_multiple_of(4096) {
+                        crate::progress::check()?;
+                    }
+                    write_gpx_waypoint(out, c, &name, height(z, i))?;
                 }
             }
             Geometry::Line(parts) if tracks => {
                 write_gpx_track_start(out, &name)?;
                 for p in parts {
-                    write_gpx_segment(out, p)?;
+                    write_gpx_segment(out, p, crate::io::next_heights(&mut z, p.len()))?;
                 }
                 out.write_all(b"</trk>\n")?;
             }
             Geometry::Polygon(polys) if tracks => {
                 write_gpx_track_start(out, &name)?;
-                for ring in polys.iter().filter_map(|r| r.first()) {
-                    write_gpx_segment(out, ring)?;
+                for (outer, ring, z) in gpx_rings(polys, z) {
+                    if outer {
+                        write_gpx_segment(out, ring, z)?;
+                    }
                 }
                 out.write_all(b"</trk>\n")?;
             }

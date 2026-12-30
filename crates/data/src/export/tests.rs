@@ -1159,3 +1159,47 @@ fn geoparquet_rows_reordered_by_location() {
     assert_eq!(ns(&numbered), (0..10).collect::<Vec<_>>());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn xml_export_heights_streamed_and_whole_preserve_numbers_in_feet() {
+    use crate::loss::LossCode;
+    use crate::{Shape, Zm, ZmDrops};
+    let dir = folder("xml-export-heights");
+    let mut ds = Dataset::new("heights", GeometryType::Polyline, vec![]);
+    let utm = Crs::from_epsg(26911).unwrap();
+    ds.held_in = utm;
+    ds.crs = Some(utm);
+    ds.crs_block = Some(crate::crs_block::CrsBlock::of_epsg(6360).unwrap());
+    let line = Geometry::Line(vec![vec![Coord::new(300_000.0, 4_200_000.0), Coord::new(300_050.0, 4_200_030.0)]]);
+    let point = Geometry::Point(Coord::new(300_000.0, 4_200_000.0));
+    for (row, (geometry, z, m)) in [(line, vec![f64::NAN, 12.5], Some(vec![8.0, 9.0])), (point, vec![0.0], None)].into_iter().enumerate() {
+        ds.push(Some(geometry.clone()), vec![]);
+        let shape = Shape::with_zm(geometry, Zm::new(Some(z), m).unwrap()).unwrap();
+        ds.features.set_shape(row, Some(shape), &mut ZmDrops::default());
+    }
+    let mut source = Runs::new(&ds, 1);
+    source.held = utm;
+    for ext in ["kml", "kmz", "gpx"] {
+        let path = dir.join(format!("streamed.{ext}"));
+        let streamed = write_chunks_in(&source, &ds, &path, Crs::LonLat, 1).unwrap();
+        let (whole, _) = crate::io::write_bytes_in(&ds, ext, Crs::LonLat).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(bytes, whole, "{ext}");
+        let notes = streamed.format_notes;
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.loss == Some(LossCode::DroppedVerticalCrs) && note.text.contains("ftUS") && note.text.contains("metres")),
+            "{notes:?}"
+        );
+        assert!(notes.iter().any(|note| note.loss == Some(LossCode::DroppedZm) && note.text.contains("1 feature(s)")), "{notes:?}");
+        assert_eq!(notes.iter().filter(|note| note.text.contains("read as 0")).count(), usize::from(ext != "gpx"));
+        if ext != "kmz" {
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.contains(if ext == "gpx" { "<ele>12.5</ele>" } else { ",12.5</coordinates>" }), "{text}");
+            let converted = crate::io::text_bytes_in_lonlat_within(&ds, ext, None, &crate::capped::Limit::none()).unwrap();
+            assert!(String::from_utf8(converted.bytes).unwrap().contains("12.5"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

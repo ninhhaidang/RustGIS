@@ -206,7 +206,8 @@ These are known limits. Where RustGIS can tell one applies, it says so:
   Geodatabase's multipatches hold heights in fields and lose measures. SQL Server loses the
   values of curves and geographies larger than a hemisphere. GDAL loses the measures and some
   heights of [layers with curves](data-formats.md). GeoJSON, TopoJSON and KML keep vertex
-  heights. GML boxes and envelopes become flat rings and report the loss of their ordinates.
+  heights. KML, KMZ and GPX write heights on export and report measures left out. GML boxes and
+  envelopes become flat rings and report the loss of their ordinates.
   LandXML, supported DXF entities and city-model lines keep vertex heights. City-model footprints
   keep their height ranges as fields. A compound system places data by its horizontal part.
   Layer Properties › Source shows whether none, some or all of a layer's features have heights
@@ -223,9 +224,12 @@ These are known limits. Where RustGIS can tell one applies, it says so:
   definition without a code (GeoParquet still needs an EPSG code for the horizontal system). An
   export to GeoJSON, a Shapefile or a PostGIS table can't, and says so, unless the Shapefile's
   coordinate system or the table's own SRID is a compound one that gives it. So does any export when
-  the system exported to names another vertical one. A vertical system EPSG doesn't have can't be
-  recorded, and other readers don't keep theirs: a raster `.prj`, a GDAL `.aux.xml`, a raster
-  GeoPackage, a File Geodatabase layer without heights, PDF, LAS or LAZ WKT record, or a Zarr store.
+  the system exported to names another vertical one. KML and KMZ write absolute heights as held
+  and report when those heights are in a system other than EGM96 or their system is unknown. GPX
+  writes the numbers as held and reports that elevations are read as metres without a vertical
+  system. A vertical system EPSG doesn't have can't be recorded, and other readers don't keep
+  theirs: a raster `.prj`, a GDAL `.aux.xml`, a raster GeoPackage, a File Geodatabase layer without
+  heights, PDF, LAS or LAZ WKT record, or a Zarr store.
   Each says so ([`dropped.vertical-crs`](loss-codes.md#dropped.vertical-crs)), on another body than
   the Earth too, where a vertical system written after the body's own (`…],VERTCS[…]`, as Esri
   writes it) is refused instead, with the reason. Some don't say it yet, such as a GeoTIFF or LAS

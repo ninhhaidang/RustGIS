@@ -11,11 +11,11 @@ use super::Feed;
 pub(super) fn write(ds: &Dataset, path: &Path, ext: &str, feed: &mut Feed<'_>) -> Result<(usize, crate::loss::Notes)> {
     let name = name_field(ds);
     let mut left_out = 0;
-    let mut xml = XmlLosses::new(&ds.fields);
+    let mut xml = XmlLosses::new(&ds.fields, ext == "gpx");
     let mut text = TextLosses::default();
     let mut count = |chunk: &[Feature]| -> Result<()> {
         left_out += chunk.iter().filter(|f| if ext == "gpx" { gpx_leaves_out(f.geometry.as_ref()) } else { f.geometry.is_none() }).count();
-        xml.count(chunk.iter().map(Feature::as_row))?;
+        xml.count(chunk.iter().map(Feature::as_row), |_| true)?;
         text += TextLosses::of(chunk.iter().map(Feature::as_row), &ds.fields, ds.geometry_type, ext, name);
         Ok(())
     };

@@ -109,7 +109,8 @@ fn an_export_counts_the_heights_and_measures_it_leaves_out() {
     let notes = |layers: &[&Dataset], format: &str| {
         crate::export_notes_holding(layers.iter().map(|ds| (*ds, ds.extent())), "out", Crs::LonLat, ZmHeld::of(format))
     };
-    for format in ["csv", "kml", "gpx"] {
+    {
+        let format = "csv";
         let said = notes(&[&mixed], format);
         assert_eq!(said.len(), 1, "{format}: {said:?}");
         assert_eq!(said[0].loss, Some(LossCode::DroppedZm));
@@ -136,6 +137,17 @@ fn an_export_counts_the_heights_and_measures_it_leaves_out() {
         assert_eq!(said.len(), 1, "{format}: {said:?}");
         assert_eq!(said[0].text, "out: 1 feature(s) of wells have M values (measures), which are left out: it holds x, y and heights only");
         assert!(notes(&[&heights, &flat], format).is_empty());
+    }
+    for format in ["kml", "kmz", "gpx"] {
+        let said = notes(&[&mixed], format);
+        assert_eq!(said.len(), 2, "{format}: {said:?}");
+        assert!(said.iter().any(|note| note.loss == Some(LossCode::DroppedVerticalCrs)), "{format}: {said:?}");
+        let measures = said.iter().find(|note| note.loss == Some(LossCode::DroppedZm)).unwrap();
+        assert_eq!(
+            measures.text,
+            "out: 1 feature(s) of wells have M values (measures), which are left out: it holds x, y and heights only"
+        );
+        assert!(notes(&[&flat], format).is_empty());
     }
     assert!(crate::zm_left_out_note([&mixed], "out", ZmHeld::Both).is_none());
 }
@@ -390,4 +402,117 @@ fn an_export_says_heights_above_the_layers_own_ellipsoid() {
     }
     let said = written(etrs89, etrs89, ZmHeld::Both).unwrap();
     assert!(said.contains("(heights above the ellipsoid of its own datum) isn't written"), "{said}");
+}
+
+fn xml_heights_fixture() -> Dataset {
+    let mut ds = Dataset::new("heights", GeometryType::Polyline, vec![]);
+    let line = Geometry::Line(vec![vec![c(10.0, 48.0), c(10.0, 48.0), c(11.0, 49.0), c(12.0, 50.0)]]);
+    let zm = Zm::new(Some(vec![-5.0, 0.0, f64::NAN, 6.0]), Some(vec![9.0, 8.0, 7.0, 6.0])).unwrap();
+    ds.push(Some(line.clone()), vec![]);
+    ds.features.set_shape(0, Some(Shape::with_zm(line, zm).unwrap()), &mut ZmDrops::default());
+    push(&mut ds, Geometry::Point(c(1.0, 2.0)), |_| 12.0, false);
+    ds.crs_block = Some(crate::crs_block::CrsBlock::of_epsg(5773).unwrap());
+    ds
+}
+
+#[test]
+fn xml_export_heights_kml_and_kmz_round_trip() {
+    let ds = xml_heights_fixture();
+    for extension in ["kml", "kmz"] {
+        let (bytes, _) = crate::io::write_bytes(&ds, extension).unwrap();
+        let layers = crate::kml::read(&format!("heights.{extension}"), &bytes).unwrap();
+        assert_eq!(layers.len(), 2, "{extension}");
+        for layer in layers {
+            let written = &layer.dataset;
+            let zm = written.features.zm(0).expect("KML round trip keeps vertex heights");
+            let z = zm.z().unwrap();
+            match written.geometry_type {
+                GeometryType::Point => assert_eq!(z, [12.0]),
+                GeometryType::Polyline => {
+                    assert_eq!(z.len(), 4);
+                    assert_eq!((z[0], z[1], z[3]), (-5.0, 0.0, 6.0));
+                    assert!(z[2].is_nan());
+                }
+                other => panic!("unexpected geometry {other:?}"),
+            }
+            assert!(zm.m().is_none());
+            assert_eq!(written.crs_block, ds.crs_block);
+        }
+        let notes = crate::export_notes_holding([(&ds, ds.extent())], "out", Crs::LonLat, ZmHeld::of(extension));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes.iter().any(|note| note.loss.is_none() && note.text.contains("1 feature(s)") && note.text.contains("read as 0")));
+        assert!(notes.iter().any(|note| note.loss == Some(LossCode::DroppedZm) && note.text.contains("1 feature(s)")));
+    }
+}
+
+#[test]
+fn xml_export_heights_gpx_round_trips_elevations() {
+    let ds = xml_heights_fixture();
+    let text = crate::interop::to_gpx(&ds, None).unwrap();
+    assert!(text.contains("<wpt lat=\"2\" lon=\"1\"><ele>12</ele><name>"), "{text}");
+    assert!(text.contains("<trkpt lat=\"49\" lon=\"11\"/>"), "{text}");
+    let layers = crate::gpx::read("heights.gpx", text.as_bytes()).unwrap();
+    let layer = |suffix: &str| &layers.iter().find(|(ds, _)| ds.name.ends_with(suffix)).unwrap().0;
+    let heights = |ds: &Dataset| {
+        ds.features
+            .rows()
+            .flat_map(|row| {
+                let z = row.zm().and_then(|z| z.z().map(<[f64]>::to_vec)).unwrap_or_else(|| vec![f64::NAN]);
+                z.into_iter().map(|z| z.is_finite().then_some(z))
+            })
+            .collect::<Vec<_>>()
+    };
+    let waypoints = layer("waypoints");
+    let track = [Some(-5.0), Some(0.0), None, Some(6.0)];
+    assert_eq!(heights(waypoints), [Some(12.0)]);
+    assert_eq!(heights(layer(" tracks")), track);
+    assert_eq!(heights(layer("track points")), track);
+
+    let ele = waypoints.field_index("ele").unwrap();
+    assert_eq!(waypoints.features.value(0, ele).as_f64(), Some(12.0));
+    let reexported = crate::interop::to_gpx(waypoints, crate::io::name_field(waypoints)).unwrap();
+    assert_eq!(reexported.matches("<ele>").count(), 1, "{reexported}");
+    assert!(reexported.contains("<ele>12</ele>"), "{reexported}");
+    let notes = |ds: &Dataset| crate::io::gpx_notes(ds, crate::io::name_field(ds), "out").unwrap();
+    let supported = notes(waypoints);
+    assert!(supported.iter().all(|note| !note.text.contains("'ele'")), "{supported:?}");
+    let mut differing = waypoints.clone();
+    differing.features.set_value(0, ele, crate::Value::Int(13));
+    let lost = notes(&differing);
+    assert!(lost.iter().any(|note| note.loss == Some(LossCode::DroppedValue) && note.text.contains("'ele'")), "{lost:?}");
+
+    // Of a multipoint, only where every waypoint of it writes the value.
+    for (z, kept) in [([12.0, 12.0], true), ([12.0, 9.0], false)] {
+        let mut points = Dataset::new("points", GeometryType::Point, vec![crate::Field::new("ele", crate::FieldType::Double)]);
+        let zm = Zm::new(Some(z.to_vec()), None).unwrap();
+        let shape = Shape::with_zm(Geometry::MultiPoint(vec![c(1.0, 2.0), c(3.0, 4.0)]), zm).unwrap();
+        points.push_shape(Some(shape), vec![crate::Value::Float(12.0)]);
+        let said = notes(&points);
+        assert_eq!(said.iter().all(|note| !note.text.contains("'ele'")), kept, "{z:?}: {said:?}");
+    }
+
+    let notes = crate::export_notes_holding([(&ds, ds.extent())], "out", Crs::LonLat, ZmHeld::of("gpx"));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes.iter().any(|note| note.loss == Some(LossCode::DroppedVerticalCrs) && note.text.contains("read as metres")));
+    assert!(notes.iter().any(|note| note.loss == Some(LossCode::DroppedZm) && note.text.contains("1 feature(s)")));
+}
+
+#[test]
+fn xml_export_heights_follow_polygon_rings_and_parts() {
+    let mut ds = Dataset::new("heights", GeometryType::Polygon, vec![]);
+    let hole = vec![c(0.5, 0.1), c(0.75, 0.1), c(0.75, 0.2), c(0.5, 0.1)];
+    let polygon = Geometry::Polygon(vec![vec![ring(0.0), hole], vec![ring(20.0)]]);
+    push(&mut ds, polygon, |i| (i / 4 + 1) as f64, false);
+    let kml = crate::interop::to_kml(&ds, None).unwrap();
+    let layers = crate::kml::read("polygons.kml", kml.as_bytes()).unwrap();
+    assert_eq!(
+        layers[0].dataset.features.zm(0).expect("KML keeps heights on both outer and inner rings").z().unwrap(),
+        [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0]
+    );
+    let gpx = crate::interop::to_gpx(&ds, None).unwrap();
+    assert_eq!(gpx.matches("<ele>1</ele>").count(), 4);
+    assert!(!gpx.contains("<ele>2</ele>"));
+    assert_eq!(gpx.matches("<ele>3</ele>").count(), 4);
+    let notes = crate::io::gpx_notes(&ds, None, "out").unwrap();
+    assert!(notes.iter().any(|note| note.loss == Some(LossCode::DroppedRing) && note.text.contains("1 with heights")), "{notes:?}");
 }

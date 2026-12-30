@@ -1,5 +1,4 @@
-//! Exports, copies and saves of features with heights (Z) and measures (M) (#726): GeoJSON holds
-//! the heights, and every other way out says how many features lose theirs.
+//! Exports, copies and saves count the features whose heights (Z) or measures (M) are left out (#726).
 
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm, ZmDrops};
@@ -29,7 +28,6 @@ fn run(s: &mut Session, id: &str, p: &Value) -> (Value, Vec<String>) {
     (answer, said)
 }
 
-const NEITHER: &str = "2 feature(s) of Boreholes have Z or M values (heights or measures), which are left out: it holds x and y only";
 const HEIGHTS: &str = "1 feature(s) of Boreholes have M values (measures), which are left out: it holds x, y and heights only";
 
 #[test]
@@ -37,35 +35,38 @@ fn an_export_keeps_heights_in_geojson_and_counts_what_a_format_leaves_out() {
     let dir = dir("files");
     let mut s = session();
     s.active_layer = Some(s.map().layers[0].id);
-    for ext in ["geojson", "json", "gpkg", "shp", "fgb", "parquet", "kml", "gpx"] {
+    for ext in ["geojson", "json", "gpkg", "shp", "fgb", "parquet", "kml", "kmz", "gpx"] {
         let path = dir.join(format!("out.{ext}")).to_string_lossy().into_owned();
         let (_, said) = run(&mut s, "share.exportLayer", &json!({"path": path}));
-        let expected = if matches!(ext, "geojson" | "json" | "parquet") { HEIGHTS } else { NEITHER };
         if matches!(ext, "gpkg" | "fgb" | "shp") {
             assert!(said.is_empty(), "{said:?}");
             continue;
         }
-        assert_eq!(said, [format!("{path}: {expected}")], "{ext}");
+        assert_eq!(said, [format!("{path}: {HEIGHTS}")], "{ext}");
         // The same through the text conversion, to a file and as text.
         if matches!(ext, "geojson" | "kml" | "gpx") {
             let path = dir.join(format!("converted.{ext}")).to_string_lossy().into_owned();
             let (_, said) = run(&mut s, "data.convert", &json!({"format": ext, "path": path}));
-            assert_eq!(said, [format!("{path}: {expected}")], "{ext}");
+            let written = std::fs::read_to_string(&path).unwrap();
+            match ext {
+                "kml" => assert!(written.contains("175,-41,0 175,-41,-12.5 175,-41,-40"), "{written}"),
+                "gpx" => assert!(written.contains("<ele>-12.5</ele>"), "{written}"),
+                _ => {}
+            }
+            assert_eq!(said, [format!("{path}: {HEIGHTS}")], "{ext}");
             let (_, said) = run(&mut s, "data.convert", &json!({"format": ext}));
-            assert_eq!(said, [format!("Boreholes: {expected}")], "{ext}");
+            assert_eq!(said, [format!("Boreholes: {HEIGHTS}")], "{ext}");
         }
     }
     // With a definition query the features are written a chunk at a time, those it keeps counted.
     // It leaves out the line with heights alone, which isn't counted.
     s.map_mut().layers[0].definition_query = Some("name <> 'heights only'".into());
-    let neither = NEITHER.replacen('2', "1", 1);
-    for ext in ["geojson", "gpkg", "fgb", "parquet", "kml", "gpx"] {
+    for ext in ["geojson", "gpkg", "fgb", "parquet", "kml", "kmz", "gpx"] {
         let path = dir.join(format!("queried.{ext}")).to_string_lossy().into_owned();
         let (_, said) = run(&mut s, "share.exportLayer", &json!({"path": path}));
         let expected = match ext {
             "gpkg" | "fgb" => Vec::new(),
-            "geojson" | "parquet" => vec![format!("{path}: {HEIGHTS}")],
-            _ => vec![format!("{path}: {neither}")],
+            _ => vec![format!("{path}: {HEIGHTS}")],
         };
         assert_eq!(said, expected, "{ext} with a query");
     }

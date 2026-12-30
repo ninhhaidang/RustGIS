@@ -957,3 +957,38 @@ fn a_compound_system_is_added_to_a_geopackage_with_wkt2_definitions() {
         assert_eq!(conn.query_row(count, [], |r| r.get::<_, i64>(0)).unwrap(), entries, "{name}");
     }
 }
+
+#[test]
+fn xml_export_heights_read_by_gdal() {
+    use crate::{Shape, Zm, ZmDrops};
+    if !crate::source::gdal::test_runs().unwrap() {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut ds = Dataset::new("elevation", GeometryType::Polyline, vec![]);
+    let line = Geometry::Line(vec![vec![Coord::new(10.0, 48.0), Coord::new(11.0, 49.0), Coord::new(12.0, 50.0)]]);
+    ds.push(Some(line.clone()), vec![]);
+    let shape = Shape::with_zm(line, Zm::new(Some(vec![-5.0, f64::NAN, 2.0]), None).unwrap()).unwrap();
+    ds.features.set_shape(0, Some(shape), &mut ZmDrops::default());
+
+    for path in export(&ds, "kml", Crs::LonLat, dir.path()) {
+        let (_, rows) = read(Gdal, &path, Crs::LonLat);
+        let coords = &rows[0].1["coordinates"];
+        assert_eq!(coords[0], json!([10.0, 48.0, -5.0]));
+        assert_eq!(coords[2], json!([12.0, 50.0, 2.0]));
+    }
+    for path in export(&ds, "gpx", Crs::LonLat, dir.path()) {
+        let ext = Command::new(crate::source::gdal::program("ogrinfo").unwrap())
+            .args(["-json", "-features", "-ro"])
+            .arg(&path)
+            .arg("track_points")
+            .output()
+            .unwrap();
+        assert!(ext.status.success(), "{}", String::from_utf8_lossy(&ext.stderr));
+        let report: Json = serde_json::from_slice(&ext.stdout).unwrap();
+        let points = report["layers"][0]["features"].as_array().unwrap();
+        let elevations: Vec<_> = points.iter().map(|point| point["properties"]["ele"].clone()).collect();
+        assert_eq!(elevations, [json!(-5.0), Json::Null, json!(2.0)]);
+    }
+}
