@@ -1422,8 +1422,36 @@ fn project_choices_wait_for_a_new_connection_after_undo_with_no_candidates() {
     assert_eq!(s.s3_pending.len(), 1);
     assert!(s.s3_pending[0].candidates.is_empty());
     assert_eq!(s.notices_since(mark).iter().filter(|n| n.text.contains("1 pending S3")).count(), 1);
+    // A translation gets the sentence and its count apart (#6407).
+    assert_translatable(&s, mark, "pending S3", "1");
     let id = saved(&mut s, "replacement", &p.srv.base, "sv-proj-wait", "keys");
     assert_eq!(s.s3_pending[0].candidates, [id.as_str()]);
     assert_eq!(s.run("connection.resolveS3", &json!({"source":source,"id":id})).unwrap_err(), s3_keys::NONE_SAVED);
     assert_eq!(p.srv.requests(), requests);
+}
+
+#[test]
+fn s3_saved_waiting_choice_for_an_unopened_project_is_translatable() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::tests::isolate_process_test("s3_saved_tests::s3_saved_waiting_choice_for_an_unopened_project_is_translatable") {
+        return;
+    }
+    let p = saved_project("sv-peer-wait");
+    let mut s = reopened(&p, &p.store, 1);
+    // As read for a caller that may not use saved logins by itself: nothing is bound.
+    s.project = Project::from_json(&p.text).unwrap();
+    let mark = s.notice_mark();
+    s.with_scope(crate::policy::Scope::peer(), crate::s3_connections::resolve_project_s3).unwrap();
+    assert_translatable(&s, mark, "S3 bucket(s) that saved connections could read", "1");
+}
+
+/// The one notice since `mark` holding `words` gives a front end its template, with `count` apart.
+fn assert_translatable(s: &Session, mark: u64, words: &str, count: &str) {
+    let notices = s.notices_since(mark);
+    let notice = notices.iter().find(|n| n.text.contains(words)).unwrap();
+    let translated = notice.translated(|key, args| {
+        assert!(key.starts_with("{count} ") && args.iter().any(|(name, value)| *name == "count" && &**value == count), "{key}");
+        format!("<{key}>")
+    });
+    assert!(translated.is_some_and(|t| t.starts_with("<{count} ") && t.contains(words)), "{}", notice.text);
 }
