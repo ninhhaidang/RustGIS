@@ -1362,7 +1362,8 @@ fn symbol_by(s: &mut Session, p: &Value) -> CmdResult {
 
 /// What each stroke of `after` was `before`, one for one, as strokes are added, moved and removed: the
 /// same one, at its place or another, else, where there are as many, the one at its place that is none
-/// of the others. None for an added one, a copy too. Also returns the unmatched strokes of `before` at
+/// of the others, or, when only one changed, the one left, wherever the others moved. None for an
+/// added one, a copy too. Also returns the unmatched strokes of `before` at
 /// their original positions.
 fn earlier_strokes(before: &[LineStroke], after: &[LineStroke]) -> (Vec<Option<LineStroke>>, Vec<Option<LineStroke>>) {
     let mut left: Vec<Option<LineStroke>> = before.iter().copied().map(Some).collect();
@@ -1374,10 +1375,9 @@ fn earlier_strokes(before: &[LineStroke], after: &[LineStroke]) -> (Vec<Option<L
         }
     }
     if before.len() == after.len() {
-        for (was, left) in was.iter_mut().zip(&mut left) {
-            if was.is_none() {
-                *was = left.take();
-            }
+        let one = was.iter().filter(|was| was.is_none()).count() == 1;
+        for (i, was) in was.iter_mut().enumerate().filter(|(_, was)| was.is_none()) {
+            *was = if one { left.iter_mut().find_map(Option::take) } else { left.get_mut(i).and_then(Option::take) };
         }
     }
     (was, left)

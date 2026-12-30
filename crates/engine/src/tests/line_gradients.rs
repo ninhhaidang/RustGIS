@@ -198,6 +198,8 @@ fn moved_strokes_dont_say_it_again_and_copies_do() {
     for (kept, text) in [(fading, unseen), (marked, undrawn), (lettered, undrawn)] {
         let mut wider = kept.clone();
         wider["width"] = json!(4);
+        let mut widest = kept.clone();
+        widest["width"] = json!(6);
         let calls = [
             (json!({"strokes": [plain, kept]}), true),
             (json!({"strokes": [other, kept]}), false),
@@ -206,6 +208,9 @@ fn moved_strokes_dont_say_it_again_and_copies_do() {
             (json!({"strokes": [kept]}), false),
             (json!({"strokes": [wider]}), false),
             (json!({"strokes": [wider, wider]}), true),
+            (json!({"strokes": [kept, wider]}), false),
+            // One moved to the place of one that is changed.
+            (json!({"strokes": [wider, widest]}), false),
             (json!({"index": 0, "strokes": [wider]}), true),
             (json!({"index": 0, "strokes": [kept]}), false),
         ];
@@ -222,7 +227,10 @@ fn moved_strokes_dont_say_it_again_and_copies_do() {
     // A cap too, which markers don't draw with.
     let capped = json!({"cap": "flat", "markers": {"mark": "circle"}});
     let wider = json!({"cap": "flat", "width": 4, "markers": {"mark": "circle"}});
+    let widest = json!({"cap": "flat", "width": 6, "markers": {"mark": "circle"}});
     let reset = json!({"markers": {"mark": "circle"}});
+    let wide_reset = json!({"width": 4, "markers": {"mark": "circle"}});
+    let flat_line = json!({"cap": "flat"});
     let calls = [
         (json!({"strokes": [capped]}), true),
         (json!({"strokes": [plain, capped]}), false),
@@ -239,6 +247,13 @@ fn moved_strokes_dont_say_it_again_and_copies_do() {
         // Inserting a default marker stroke before a moved capped stroke does not notify.
         (json!({"strokes": [capped]}), true),
         (json!({"strokes": [reset, capped]}), false),
+        // One moved to the place of one that is changed: its cap kept, then left out.
+        (json!({"strokes": [capped, wider]}), true),
+        (json!({"strokes": [wider, widest]}), false),
+        (json!({"strokes": [widest, reset]}), true),
+        // One removed, another moved, and one made wider: it isn't taken for the one removed.
+        (json!({"strokes": [flat_line, plain, reset]}), false),
+        (json!({"strokes": [plain, wide_reset]}), false),
         (json!({"index": 0, "strokes": [capped]}), true),
     ];
     for (mut call, want) in calls {
