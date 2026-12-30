@@ -8204,12 +8204,11 @@ struct SimplifiedRow {
 /// Worst-case per-worker scratch for simplifying a polygon feature and checking its validity:
 /// 10x coordinate bytes (160 B/coord for simplifier buffers or `s.geometry` plus one validity sweep
 /// and relate headroom) plus pairwise contact-set storage (bounded by [`crate::validity::MAX_CONTACTS`]).
-fn polygon_simplify_scratch(g: &Geometry) -> usize {
-    let base = coord_bytes(g).saturating_mul(10);
-    let pairs = match g {
-        Geometry::Polygon(parts) => parts.len().saturating_mul(parts.len().saturating_sub(1)) / 2,
-        _ => 0,
-    };
+/// Counted where the row is kept, building no geometry.
+fn polygon_simplify_scratch(row: rustgis_data::RowRef<'_>) -> usize {
+    let (parts, _, coords) = row.counts();
+    let base = coords.saturating_mul(std::mem::size_of::<geo::Coord<f64>>()).saturating_mul(10);
+    let pairs = if row.kind() == Some(GeometryType::Polygon) { parts.saturating_mul(parts.saturating_sub(1)) / 2 } else { 0 };
     let contacts = pairs.min(crate::validity::MAX_CONTACTS).saturating_mul(32);
     base.saturating_add(contacts)
 }
@@ -8220,8 +8219,8 @@ fn largest_polygon_simplify_bytes(ds: &Dataset, rows: &[usize]) -> Result<usize,
     let mut largest = 0;
     for &row in rows {
         crate::control::check()?;
-        if let Some(g) = ds.features.geometry(row) {
-            largest = largest.max(polygon_simplify_scratch(&g));
+        if let Some(f) = ds.features.row(row) {
+            largest = largest.max(polygon_simplify_scratch(f));
         }
         crate::control::advance(1);
     }
@@ -16790,7 +16789,10 @@ mod tests {
         assert_eq!(made_invalid_within(&dense_notch, &simplified, crate::validity::MAX_WORK), kinds);
         // Many-part polygons include pairwise contact storage in the worker scratch estimate.
         let many_parts = Geometry::Polygon((0..200).map(|_| vec![square.clone()]).collect());
-        assert!(polygon_simplify_scratch(&many_parts) > coord_bytes(&many_parts) * 10);
+        assert!(
+            polygon_simplify_scratch(rustgis_data::Feature::new(1, Some(many_parts.clone()), vec![]).as_row())
+                > coord_bytes(&many_parts) * 10
+        );
         let mut all = SimplifyNotes::default();
         all.add(&notes);
         all.add(&notes);

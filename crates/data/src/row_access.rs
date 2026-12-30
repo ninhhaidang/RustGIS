@@ -811,6 +811,10 @@ impl Features {
     ///
     /// When the room to build a piece again is refused, its rows are written one at a time, as
     /// [`Features::set_shape`] writes them.
+    ///
+    /// The commands that write rows with it run on the UI thread, and it takes no Cancel check:
+    /// they edit the session's layer, which only that thread changes, and stopping partway would
+    /// leave some rows written with no Undo step.
     pub fn set_shapes(&mut self, shapes: impl IntoIterator<Item = (usize, Option<Shape>)>, drops: &mut ZmDrops) {
         let len = self.len();
         let mut shapes = shapes.into_iter().filter(|(row, _)| *row < len).peekable();
