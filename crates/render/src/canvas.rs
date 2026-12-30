@@ -21,6 +21,7 @@ use tiny_skia::{
 };
 
 use crate::bands::{Bands, PixelOp};
+use crate::line_gradient::{Cell, Made};
 use crate::shadow::Pad;
 use crate::vector::{self, Brush, Clip, Drawing, GlyphRun};
 
@@ -58,9 +59,17 @@ struct Recording {
     decorative: bool,
     /// How far past the canvas a picture kept of one thing is cut ([`Canvas::keep_past`]).
     past: Pad,
+    /// The pictures of strokes that fade along their lines not made yet, each with where it goes,
+    /// while a layer is drawn ([`Canvas::begin_bands`]): made several at a time, on threads.
+    waiting: Option<Vec<(Cell, Transform)>>,
+    /// The memory they take, and their pixels will.
+    waiting_bytes: usize,
     /// A feature is open ([`Canvas::next_feature`]).
     feature: bool,
 }
+
+/// The most memory the pictures waiting in a recording may take ([`Recording::waiting_bytes`]).
+const MAX_WAITING_BYTES: usize = 128 << 20;
 
 #[cfg(test)]
 thread_local! {
@@ -213,6 +222,8 @@ impl Canvas {
                 hatch: None,
                 decorative: false,
                 past: Pad::default(),
+                waiting: None,
+                waiting_bytes: 0,
                 feature: false,
             })),
             alloc_failed: false,
@@ -273,12 +284,16 @@ impl Canvas {
     }
 
     /// Keeps what is drawn from now on for bands, drawn on several threads (see [`crate::bands`]),
-    /// on a large canvas that draws pixels; on a recording or small one, or in the browser, nothing
-    /// changes. Ended by [`Canvas::end_bands`]; anything that touches the pixels meanwhile first
-    /// draws what is kept, so the order stays.
+    /// on a large canvas that draws pixels. On a recording only strokes that fade along their lines
+    /// wait ([`Canvas::fade`]); on a small canvas, or in the browser, nothing does. Ended by
+    /// [`Canvas::end_bands`]; anything that touches the pixels meanwhile first draws what is kept,
+    /// so the order stays.
     pub(crate) fn begin_bands(&mut self) {
         if self.rec.is_none() && self.bands.is_none() && crate::bands::applies(self.pm.width(), self.pm.height()) {
             self.bands = Some(Box::default());
+        }
+        if let Some(r) = self.rec.as_mut().filter(|_| !cfg!(target_arch = "wasm32")) {
+            r.waiting.get_or_insert_default();
         }
     }
 
@@ -286,6 +301,10 @@ impl Canvas {
     pub(crate) fn end_bands(&mut self) {
         self.draw_kept();
         self.bands = None;
+        self.make_waiting();
+        if let Some(r) = &mut self.rec {
+            r.waiting = None;
+        }
     }
 
     /// Starts a feature of a layer whose features blend with each other (#2521), ending the one
@@ -350,12 +369,68 @@ impl Canvas {
 
     /// Draws what is kept for bands, if anything, keeping on.
     fn draw_kept(&mut self) {
+        let mut faded = Made::looking(self.pictured);
         // (What lacks a feature is no layer's picture.)
         if let Some(b) = &mut self.bands
-            && !b.draw(&mut self.pm)
+            && !b.draw_faded(&mut self.pm, &mut faded)
         {
             self.mark_allocation_failed();
         }
+        self.note_faded(&faded);
+    }
+
+    /// Notes what came of the pictures of strokes that fade along their lines.
+    fn note_faded(&mut self, faded: &Made) {
+        self.alloc_failed |= faded.failed;
+        if faded.drew {
+            crate::approximations::fade_pictured();
+        }
+    }
+
+    /// Draws `cell`, a picture of a stroke that fades along its line: with the rest of the layer's
+    /// where they wait ([`Canvas::begin_bands`]), at once elsewhere.
+    pub(crate) fn fade(&mut self, cell: Cell) {
+        let mut now = Some(cell);
+        if let Some(b) = &mut self.bands {
+            now = now.and_then(|cell| b.fade(cell, self.pad.left, self.pad.top));
+            self.draw_kept_if_full();
+        } else if self.rec.as_ref().is_some_and(|r| r.waiting.is_some() && r.dirty) {
+            // What the pixels hold lies beneath it.
+            self.flush();
+        }
+        let Some(cell) = now else { return };
+        if let Some(r) = &mut self.rec
+            && let Some(waiting) = &mut r.waiting
+        {
+            r.waiting_bytes += cell.bytes() + cell.width as usize * cell.height as usize * 4;
+            waiting.push((cell, r.ts));
+            if r.waiting_bytes >= MAX_WAITING_BYTES {
+                self.make_waiting();
+            }
+            return;
+        }
+        let mut came = Made::looking(self.pictured || self.is_recording());
+        if let Some(picture) = cell.picture(0..cell.height, &mut came) {
+            self.draw_pixmap(cell.x, cell.y, picture.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        self.note_faded(&came);
+    }
+
+    /// Makes the pictures waiting in a recording and places them, in order.
+    fn make_waiting(&mut self) {
+        let Some(r) = &mut self.rec else { return };
+        let cells = r.waiting.as_mut().map(std::mem::take).unwrap_or_default();
+        if cells.is_empty() {
+            return;
+        }
+        r.waiting_bytes = 0;
+        let mut faded = Made::looking(true);
+        for (pixels, (cell, ts)) in crate::bands::compressed(cells.iter().map(|c| &c.0), &mut faded).into_iter().zip(&cells) {
+            if let Some(pixels) = pixels {
+                r.drawing.image_compressed(pixels, ts.pre_translate(cell.x as f32, cell.y as f32), 1.0, false);
+            }
+        }
+        self.note_faded(&faded);
     }
 
     /// Draws what is kept once it has grown past its limit.
@@ -363,9 +438,11 @@ impl Canvas {
         let Some(b) = self.bands.as_mut().filter(|b| b.full()) else { return };
         if b.in_feature() {
             if let Some(own) = try_canvas_pixmap(self.pm.width(), self.pm.height()) {
-                if !b.draw_within_feature(&mut self.pm, own) {
+                let mut faded = Made::looking(self.pictured);
+                if !b.draw_within_feature(&mut self.pm, own, &mut faded) {
                     self.mark_allocation_failed();
                 }
+                self.note_faded(&faded);
                 return;
             }
             self.mark_allocation_failed();
@@ -809,6 +886,7 @@ impl Canvas {
 
     /// Places what the pixels hold since they were last placed, cropped to it, and clears them.
     fn flush(&mut self) {
+        self.make_waiting();
         let Some(r) = &mut self.rec else { return };
         if !r.dirty {
             return;

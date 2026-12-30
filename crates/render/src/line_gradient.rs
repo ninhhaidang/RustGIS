@@ -9,8 +9,9 @@
 use crate::{Canvas, Coord, Ctx, Globe, V3, clip_line, offset_polyline_at, paint};
 use rustgis_map::{LineGradient, Rgba};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use tiny_skia::{
-    BlendMode, LineCap, LineJoin, Path, PathBuilder, PathSegment, Pixmap, PixmapPaint, PremultipliedColorU8, Stroke, Transform,
+    BlendMode, LineCap, LineJoin, Paint, Path, PathBuilder, PathSegment, Pixmap, PixmapPaint, PremultipliedColorU8, Stroke, Transform,
 };
 
 /// The side of the pictures a line is drawn in, in pixels: those it doesn't reach are never made,
@@ -213,6 +214,10 @@ fn over_ground(run: &[Coord]) -> (Vec<Coord>, Vec<f64>) {
 /// is drawn wrong in the last one of a picture it leaves.
 const MARGIN: u32 = 2;
 
+/// The tallest picture whose edge is drawn whole when only some of its rows are made: the ones of
+/// a stroke up to about 40 pixels wide.
+const WHOLE_EDGE: u32 = 128;
+
 /// Draws `along` in `g`'s colours with `stroke`, `shift` pixels to the right of its direction,
 /// dashed in `dash` pixels.
 pub(crate) fn draw(pm: &mut Canvas, along: &Along, g: LineGradient, stroke: &Stroke, dash: Option<&[f32]>, shift: f32) {
@@ -227,54 +232,131 @@ pub(crate) fn draw(pm: &mut Canvas, along: &Along, g: LineGradient, stroke: &Str
     let reach = stroke.width / 2.0 * if stroke.line_join == LineJoin::Miter { stroke.miter_limit.max(1.5) } else { 1.5 } + 2.0;
     let Some(area) = shown(pm, &ink, reach) else { return };
     let cell = if pm.is_recording() { RECORDED_CELL } else { CELL.max(2.0 * reach).ceil().min(RECORDED_CELL) };
-    let shades: [PremultipliedColorU8; 256] = std::array::from_fn(|i| {
-        let [r, g, b, a] = g.from.lerp(g.to, i as f64 / 255.0).0;
-        tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply()
-    });
     // Coloured as far as the pixels its edge is blended in and, where it has corners, their tips.
     let near = stroke.width / 2.0 + 1.2;
-    // Past a flat end only the pixels it is blended in: beyond them lies what another dash draws.
-    let past = if stroke.line_cap == LineCap::Butt { 1.0 } else { near };
-    let tips = stroke.line_cap == LineCap::Square || matches!(stroke.line_join, LineJoin::Miter | LineJoin::MiterClip);
-    for (at, ink) in by_cell(&ink, area, reach, cell) {
+    let look = Arc::new(Look {
+        shades: std::array::from_fn(|i| {
+            let [r, g, b, a] = g.from.lerp(g.to, i as f64 / 255.0).0;
+            tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply()
+        }),
+        near,
+        // Past a flat end only the pixels it is blended in: beyond them lies what another dash draws.
+        past: if stroke.line_cap == LineCap::Butt { 1.0 } else { near },
+        reach,
+        tips: stroke.line_cap == LineCap::Square || matches!(stroke.line_join, LineJoin::Miter | LineJoin::MiterClip),
+        edge: paint(Rgba::rgb(0, 0, 0), 1.0),
+        stroke: Stroke { dash: None, ..stroke.clone() },
+    });
+    for (at, ink) in by_cell(ink, area, reach, cell) {
         let (x, y) = (area.0 + at.0 as f32 * cell, area.1 + at.1 as f32 * cell);
-        let (w, h) = ((area.2 - x).min(cell), (area.3 - y).min(cell));
-        let picture = || crate::canvas::try_alloc_pixmap(w as u32, h as u32);
-        let edges = || crate::canvas::try_alloc_pixmap(w as u32 + 2 * MARGIN, h as u32 + 2 * MARGIN);
-        let (Some(mut colours), Some(mut mask)) = (picture(), edges()) else {
-            pm.mark_allocation_failed();
-            return;
+        let (width, height) = ((area.2 - x).min(cell) as u32, (area.3 - y).min(cell) as u32);
+        pm.fade(Cell { look: look.clone(), ink, x: x as i32, y: y as i32, width, height });
+    }
+}
+
+/// What the pictures of one stroke share.
+struct Look {
+    shades: [PremultipliedColorU8; 256],
+    stroke: Stroke,
+    /// Its edge's paint, smoothed or not as the thread that draws the layer is set, which the ones
+    /// that make the pictures aren't.
+    edge: Paint<'static>,
+    /// How far from the line, and past its ends, its colours go, and, for a stroke with corners
+    /// (`tips`), how far those of what is left without one.
+    near: f32,
+    past: f32,
+    reach: f32,
+    tips: bool,
+}
+
+/// One picture of a stroke that fades along its line, still to be made: with no other's help, so a
+/// canvas makes those of many lines on several threads and lays them down in order (#6346).
+pub(crate) struct Cell {
+    look: Arc<Look>,
+    /// The stretches of the line that reach it.
+    ink: Vec<Vec<At>>,
+    /// Its top left on the canvas, in pixels.
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// What came of the pictures made ([`Cell::picture`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Made {
+    /// Whether to look for colour in them: they end up in a recording, which says so.
+    pub(crate) check_colour: bool,
+    /// One had some.
+    pub(crate) drew: bool,
+    /// Memory ran out for one.
+    pub(crate) failed: bool,
+}
+
+impl Made {
+    pub(crate) fn looking(check_colour: bool) -> Made {
+        Made { check_colour, ..Made::default() }
+    }
+}
+
+impl Cell {
+    /// The memory it takes while it waits.
+    pub(crate) fn bytes(&self) -> usize {
+        // What it shares counted as its own: a short line is one picture.
+        self.ink.iter().fold(std::mem::size_of::<Self>() + std::mem::size_of::<Look>(), |n, run| {
+            n + std::mem::size_of_val(run.as_slice()) + std::mem::size_of_val(run)
+        })
+    }
+
+    /// Its `rows`; `None` when they stay empty, or memory runs out ([`Made::failed`]).
+    pub(crate) fn picture(&self, rows: std::ops::Range<u32>, made: &mut Made) -> Option<Pixmap> {
+        let look = &*self.look;
+        let rows = rows.start..rows.end.min(self.height);
+        let (width, height) = (self.width, rows.end.checked_sub(rows.start).filter(|h| *h > 0)?);
+        let (x, y) = (self.x as f32, self.y as f32);
+        // Its edge is drawn whole where it is small, so rows made apart are those of the whole: a
+        // line about a pixel wide takes its steps from where it enters a picture.
+        let edges = if self.height <= WHOLE_EDGE { 0..self.height } else { rows.clone() };
+        let (Some(mut colours), Some(mut mask)) = (
+            crate::canvas::try_alloc_pixmap(width, height),
+            crate::canvas::try_alloc_pixmap(width.saturating_add(2 * MARGIN), edges.end - edges.start + 2 * MARGIN),
+        ) else {
+            made.failed = true;
+            return None;
         };
-        let to = Transform::from_translate(-x, -y);
-        for (reach, past, over) in [(near, past, true), (reach, reach, false)].into_iter().take(1 + usize::from(tips)) {
-            for run in &ink {
-                colour(&mut colours, run, (x, y), (reach, past), over, &shades);
+        for (reach, past, over) in
+            [(look.near, look.past, true), (look.reach, look.reach, false)].into_iter().take(1 + usize::from(look.tips))
+        {
+            for run in &self.ink {
+                colour(&mut colours, run, (x, y, rows.start), (reach, past), over, &look.shades);
             }
         }
         let mut pb = PathBuilder::new();
-        ink.iter().for_each(|run| add(&mut pb, run));
-        let Some(edge) = pb.finish() else { continue };
-        mask.stroke_path(
-            &edge,
-            &paint(Rgba::rgb(0, 0, 0), 1.0),
-            &Stroke { dash: None, ..stroke.clone() },
-            to.post_translate(MARGIN as f32, MARGIN as f32),
-            None,
-        );
+        self.ink.iter().for_each(|run| add(&mut pb, run));
+        let edge = pb.finish()?;
+        let to = Transform::from_translate(MARGIN as f32 - x, MARGIN as f32 - y - edges.start as f32);
+        mask.stroke_path(&edge, &look.edge, &look.stroke, to, None);
         let cut = PixmapPaint { blend_mode: BlendMode::DestinationIn, ..PixmapPaint::default() };
-        colours.draw_pixmap(-(MARGIN as i32), -(MARGIN as i32), mask.as_ref(), &cut, Transform::identity(), None);
-        if (pm.is_recording() || pm.pictured) && colours.pixels().iter().any(|p| p.alpha() > 0) {
-            crate::approximations::fade_pictured();
-        }
-        pm.draw_pixmap(x as i32, y as i32, colours.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        let up = MARGIN as i32 + rows.start.saturating_sub(edges.start) as i32;
+        colours.draw_pixmap(-(MARGIN as i32), -up, mask.as_ref(), &cut, Transform::identity(), None);
+        made.drew |= made.check_colour && colours.pixels().iter().any(|p| p.alpha() > 0);
+        Some(colours)
     }
 }
 
 /// Colours the pixels within `reach` of `run` by the place on it they are beside, the later one
 /// where it crosses itself: over what is there, or only what has no colour yet. Its ends give theirs
-/// `past` pixels on. (`x`, `y`) is the picture's corner.
-fn colour(pm: &mut Pixmap, run: &[At], (x, y): (f32, f32), (reach, past): (f32, f32), over: bool, shades: &[PremultipliedColorU8; 256]) {
-    let (width, height) = (pm.width() as usize, pm.height() as usize);
+/// `past` pixels on. (`x`, `y`) is the corner of the
+/// whole picture, and `first` the first row of it that `pm` holds.
+fn colour(
+    pm: &mut Pixmap,
+    run: &[At],
+    (x, y, first): (f32, f32, u32),
+    (reach, past): (f32, f32),
+    over: bool,
+    shades: &[PremultipliedColorU8; 256],
+) {
+    let (width, height, first) = (pm.width() as usize, pm.height() as usize, first as usize);
     let pixels = pm.pixels_mut();
     // A long stretch in parts, not to look at every pixel of the box around it.
     let part = (4.0 * reach).max(8.0);
@@ -288,9 +370,10 @@ fn colour(pm: &mut Pixmap, run: &[At], (x, y): (f32, f32), (reach, past): (f32, 
                 let (p, q) = (a + d * k0, a + d * k1);
                 ((p.min(q) - reach).floor().max(0.0) as usize, ((p.max(q) + reach).ceil().max(0.0) as usize).min(most))
             };
-            let ((x0, x1), (y0, y1)) = (across(ax, dx, width), across(ay, dy, height));
-            for py in y0..y1 {
-                let Some(row) = pixels.get_mut(py * width + x0..py * width + x1) else { break };
+            let ((x0, x1), (y0, y1)) = (across(ax, dx, width), across(ay, dy, first + height));
+            for py in y0.max(first)..y1 {
+                let from = (py - first) * width;
+                let Some(row) = pixels.get_mut(from + x0..from + x1) else { break };
                 let fy = py as f32 + 0.5 - ay;
                 for (px, pixel) in (x0..).zip(row) {
                     let fx = px as f32 + 0.5 - ax;
@@ -336,16 +419,16 @@ fn shown(pm: &Canvas, lines: &[Vec<At>], reach: f32) -> Option<(f32, f32, f32, f
 
 /// For each cell of `area` that `lines` come within `reach` pixels of, the stretches of them that
 /// do: stroked alone, they cover the cell as the whole lines would.
-fn by_cell(lines: &[Vec<At>], area: (f32, f32, f32, f32), reach: f32, cell: f32) -> BTreeMap<(u32, u32), Vec<Vec<At>>> {
+fn by_cell(lines: Vec<Vec<At>>, area: (f32, f32, f32, f32), reach: f32, cell: f32) -> BTreeMap<(u32, u32), Vec<Vec<At>>> {
     let (cols, rows) = (((area.2 - area.0) / cell).ceil(), ((area.3 - area.1) / cell).ceil());
     if cols <= 1.0 && rows <= 1.0 {
-        return BTreeMap::from([((0, 0), lines.to_vec())]);
+        return BTreeMap::from([((0, 0), lines)]);
     }
     let mut out: BTreeMap<(u32, u32), Vec<Vec<At>>> = BTreeMap::new();
     // Where each cell's last stretch stops, to be carried on from there.
     let mut stops: HashMap<(u32, u32), usize> = HashMap::new();
     let mut n = 0;
-    for line in lines {
+    for line in &lines {
         n += 1;
         for w in line.windows(2) {
             let (a, b) = (w[0], w[1]);

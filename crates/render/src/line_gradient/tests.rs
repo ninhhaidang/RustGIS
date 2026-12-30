@@ -369,3 +369,183 @@ fn a_recorded_line_replays_the_same() {
     }
     assert!([(200, 94), (200, 105), (44, 100), (355, 100)].iter().all(|&(x, y)| along(&kept, x, y).is_none()));
 }
+
+/// Many lines of every kind of stroke, on `pm`: thin and wide, dashed, mitred, crossing themselves
+/// and each other, and, with `every`, very wide ones and plain ones between them.
+fn many(pm: &mut crate::Canvas, every: bool) {
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 40) as f32 / (1u64 << 24) as f32
+    };
+    for i in 0..300 {
+        let (mut x, mut y) = (random() * w * 1.1 - 0.05 * w, random() * h * 1.1 - 0.05 * h);
+        let mut path = tiny_skia::PathBuilder::new();
+        path.move_to(x, y);
+        for _ in 0..=random().mul_add(12.0, 1.0) as u32 {
+            (x, y) = (x + (random() - 0.5) * 120.0, y + (random() - 0.5) * 120.0);
+            path.line_to(x, y);
+        }
+        let path = path.finish().unwrap();
+        let mut stroke = tiny_skia::Stroke { width: [0.8, 2.0, 9.0, if every { 40.0 } else { 20.0 }][i % 4], ..Default::default() };
+        if i % 3 == 0 {
+            stroke.line_join = tiny_skia::LineJoin::Round;
+            stroke.line_cap = tiny_skia::LineCap::Round;
+        }
+        if every && i % 7 == 0 {
+            pm.stroke_path(&path, &crate::paint(Rgba::rgb(0, 120, 0), 0.7), &stroke, tiny_skia::Transform::identity(), None);
+            continue;
+        }
+        let g = LineGradient { from: Rgba::new(255, 0, 0, 200), to: BLUE };
+        super::draw(pm, &super::Along::of_path(&path), g, &stroke, (i % 5 == 0).then_some(&[14.0, 6.0][..]), (i % 2) as f32 * 5.0);
+    }
+}
+
+/// A frame large enough for bands draws the same on one thread as on several and, but for plain
+/// lines and very wide ones, whose edges a band cuts, as with each line drawn at once (#6346).
+#[test]
+fn several_threads_draw_the_same_as_one() {
+    let drawn = |waits: bool, every: bool| {
+        let mut pm = crate::Canvas::new(1100, 1000).unwrap();
+        if waits {
+            pm.begin_bands();
+        }
+        many(&mut pm, every);
+        assert_eq!(pm.kept_bytes() > 0, waits);
+        pm.end_bands();
+        assert!(!pm.allocation_failed());
+        pm.into_pixmap()
+    };
+    // Smoothed, and not, as the fast display draws.
+    for (every, smooth) in [(true, true), (false, true), (true, false), (false, false)] {
+        let _smooth = crate::Antialias::set(smooth);
+        let several = drawn(true, every);
+        assert!(several.pixels().iter().filter(|p| p.alpha() > 0).count() > 50_000);
+        assert!(several.data() == rustgis_data::threads::within_share(1, usize::MAX, || drawn(true, every)).data());
+        let blended = several.pixels().iter().filter(|p| (1..199).contains(&p.alpha())).count();
+        assert!(every || (blended > 0) == smooth, "{blended}");
+        if !every {
+            assert!(several.data() == drawn(false, every).data());
+        }
+    }
+}
+
+/// A recording keeps the same pictures on one thread as on several, in their place among what else
+/// is drawn, as when each is kept at once (#6346).
+#[test]
+fn several_threads_record_the_same_as_one() {
+    let recorded = |waits: bool| {
+        let mut pm = crate::Canvas::recording(1100, 1000).unwrap();
+        if waits {
+            pm.begin_bands();
+        }
+        many(&mut pm, true);
+        // Drawn on the pixels, over one that waits and under another.
+        for y in [300.0, 500.0] {
+            let mut path = tiny_skia::PathBuilder::new();
+            path.move_to(100.0, y);
+            path.line_to(1000.0, y);
+            let path = path.finish().unwrap();
+            let stroke = tiny_skia::Stroke { width: 30.0, ..Default::default() };
+            super::draw(&mut pm, &super::Along::of_path(&path), FADE, &stroke, None, 0.0);
+            pm.pixels().fill_rect(
+                tiny_skia::Rect::from_xywh(400.0, 250.0, 60.0, 400.0).unwrap(),
+                &crate::paint(Rgba::rgb(0, 0, 0), 1.0),
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+        pm.end_bands();
+        let drawing = pm.into_drawing().unwrap();
+        let mut replayed = Pixmap::new(1100, 1000).unwrap();
+        assert!(drawing.replay_onto(&mut replayed, tiny_skia::Transform::identity()));
+        (drawing.cost(), replayed)
+    };
+    let (cost, several) = recorded(true);
+    let (one_cost, one) = rustgis_data::threads::within_share(1, usize::MAX, || recorded(true));
+    let (at_once_cost, at_once) = recorded(false);
+    assert!(cost == one_cost && cost == at_once_cost, "{cost} {one_cost} {at_once_cost}");
+    assert!(several.data() == one.data() && several.data() == at_once.data());
+}
+
+/// Features that blend with each other hold gradients whole, each one picture or several, alone or
+/// with other strokes: as each feature drawn apart and laid down with the blend.
+#[test]
+fn blended_features_hold_their_gradients_whole() {
+    let blend = rustgis_map::effects::Blend::Multiply;
+    let mut together = crate::Canvas::new(500, 400).unwrap();
+    let mut apart = Pixmap::new(500, 400).unwrap();
+    for (n, ends) in
+        [[(20.0, 20.0), (480.0, 380.0)], [(20.0, 380.0), (480.0, 20.0)], [(100.0, 127.5), (130.0, 127.5)]].into_iter().enumerate()
+    {
+        let mut path = tiny_skia::PathBuilder::new();
+        path.move_to(ends[0].0, ends[0].1);
+        path.line_to(ends[1].0, ends[1].1);
+        let path = path.finish().unwrap();
+        let feature = |pm: &mut crate::Canvas| {
+            let wide = |width| tiny_skia::Stroke { width, ..Default::default() };
+            if n == 1 {
+                pm.stroke_path(&path, &crate::paint(Rgba::rgb(0, 120, 0), 1.0), &wide(24.0), tiny_skia::Transform::identity(), None);
+            }
+            super::draw(pm, &super::Along::of_path(&path), FADE, &wide(12.0), None, 0.0);
+        };
+        together.next_feature(blend);
+        feature(&mut together);
+        let mut own = crate::Canvas::new(500, 400).unwrap();
+        feature(&mut own);
+        let paint = tiny_skia::PixmapPaint { blend_mode: crate::blend_mode(blend), ..Default::default() };
+        apart.draw_pixmap(0, 0, own.pixmap().as_ref(), &paint, tiny_skia::Transform::identity(), None);
+    }
+    together.end_features();
+    together.end_bands();
+    // (A feature's plain stroke is cut at a band's edge.)
+    let most = together.pixmap().data().iter().zip(apart.data()).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(most <= Some(3), "{most:?}");
+}
+
+/// A masked layer's pictures drawn in bands say they are pictures in the file, once.
+#[test]
+fn a_banded_gradient_says_it_is_a_picture() {
+    for pictured in [true, false] {
+        crate::approximations::take();
+        let mut pm = crate::Canvas::new(1100, 1000).unwrap();
+        pm.pictured = pictured;
+        pm.begin_bands();
+        many(&mut pm, true);
+        pm.end_bands();
+        assert_eq!(crate::approximations::take().len(), usize::from(pictured));
+    }
+}
+
+/// A picture there is no memory for fails the canvas, waiting or not.
+#[test]
+fn a_picture_past_memory_fails_the_canvas() {
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(0.0, 0.0);
+    path.line_to(9.0, 9.0);
+    let path = path.finish().unwrap();
+    for (waits, side) in [(false, 1000), (true, 1000), (false, 1100), (true, 1100)] {
+        // Recorded at 1000 pixels, drawn on a plain canvas at 1100.
+        let recorded = side == 1000;
+        let mut pm = if recorded { crate::Canvas::recording(side, side) } else { crate::Canvas::new(side, side) }.unwrap();
+        if waits {
+            pm.begin_bands();
+        }
+        let look = super::Look {
+            shades: [tiny_skia::PremultipliedColorU8::TRANSPARENT; 256],
+            stroke: tiny_skia::Stroke::default(),
+            edge: tiny_skia::Paint::default(),
+            near: 1.0,
+            past: 1.0,
+            reach: 1.0,
+            tips: false,
+        };
+        let ink = super::Along::of_path(&path).0.into_iter().map(|(_, p)| p).collect();
+        pm.fade(super::Cell { look: std::sync::Arc::new(look), ink, x: 0, y: 0, width: u32::MAX, height: 64 });
+        pm.end_bands();
+        assert!(pm.allocation_failed(), "{recorded} {waits}");
+    }
+}

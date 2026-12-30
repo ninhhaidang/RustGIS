@@ -441,7 +441,16 @@ impl Drawing {
         if !transform.is_finite() || opacity.is_nan() || opacity <= 0.0 {
             return;
         }
-        let Some(pixels) = Pixels::new(image) else { return };
+        if let Some(pixels) = Pixels::new(image) {
+            self.image_compressed(pixels, transform, opacity, smooth);
+        }
+    }
+
+    /// [`Drawing::image`] of a picture compressed already.
+    pub(crate) fn image_compressed(&mut self, pixels: Pixels, transform: Transform, opacity: f32, smooth: bool) {
+        if !transform.is_finite() || opacity.is_nan() || opacity <= 0.0 {
+            return;
+        }
         self.cost += pixels.cost() + 300;
         self.push(Item::Image(Image { pixels: Arc::new(pixels), transform, opacity: opacity.min(1.0), smooth, shared: false }));
     }
