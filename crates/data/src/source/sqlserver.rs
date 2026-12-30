@@ -1579,45 +1579,17 @@ fn first_count(rows: &[Row]) -> Option<u64> {
 /// A server predicate for a boundable view, or an intentional whole-table read. Projection
 /// refusal is an error before compatibility and whole-table shortcuts can discard the predicate.
 fn native_window(req: &Request, all: Extent, reproject: &Reproject, geography: bool, compatibility: u32) -> Result<Option<String>> {
-    let Some(e) = req.extent else { return Ok(None) };
-    let native = reproject.database_extent(&e)?;
-    // At level 100 geography polygons cannot exceed a hemisphere; use local filtering instead.
+    let Some(native) = super::spatial_window::native_extent(req, all, reproject)? else { return Ok(None) };
+    // At level 100 geography polygons cannot exceed a hemisphere. Filter locally.
     if geography && compatibility <= 100 {
-        return Ok(None);
-    }
-    if !all.is_empty() && e.min_x <= all.min_x && e.min_y <= all.min_y && e.max_x >= all.max_x && e.max_y >= all.max_y {
         return Ok(None);
     }
     Ok(box_text(&native, geography))
 }
 
-/// A finite polygon literal. Geography needs a counter-clockwise ring, clear of poles and the
-/// antimeridian, with subdivided geodesic edges and latitude padding as in the MySQL provider.
 fn box_text(n: &Extent, geographic: bool) -> Option<String> {
-    if n.is_empty() || ![n.min_x, n.min_y, n.max_x, n.max_y].iter().all(|v| v.is_finite()) {
-        return None;
-    }
-    let steps = if geographic { ((n.width() / 10.0).ceil() as usize).clamp(1, 36) } else { 1 };
-    let pad = if geographic { (n.width() / steps as f64).to_radians().powi(2).to_degrees() / 16.0 } else { 0.0 };
-    let (a, b, c, d) = if geographic {
-        (n.min_x.max(-179.9999), (n.min_y - pad).max(-89.9999), n.max_x.min(179.9999), (n.max_y + pad).min(89.9999))
-    } else {
-        (n.min_x, n.min_y, n.max_x, n.max_y)
-    };
-    if a > c || b > d {
-        return None;
-    }
-    let (a, b, c, d) = (
-        if geographic && a == c { a - 1e-9 } else { a },
-        if geographic && b == d { b - 1e-9 } else { b },
-        if c > a || geographic { c } else { a + 1e-9 },
-        if d > b || geographic { d } else { b + 1e-9 },
-    );
-    let x = |i: usize| a + (c - a) * i as f64 / steps as f64;
-    let mut ring: Vec<String> = (0..=steps).map(|i| format!("{} {b}", x(i))).collect();
-    ring.extend((0..=steps).map(|i| format!("{} {d}", x(steps - i))));
-    ring.push(format!("{a} {b}"));
-    Some(format!("POLYGON(({}))", ring.join(", ")))
+    use super::spatial_window::{Bounds, polygon};
+    polygon(n, if geographic { Bounds::SqlGeography } else { Bounds::Planar })
 }
 
 impl FeatureSource for SqlServerSource {

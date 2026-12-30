@@ -46,6 +46,8 @@ mod server_table;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shp;
 #[cfg(not(target_arch = "wasm32"))]
+mod spatial_window;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sqlserver;
 
 use crate::raster::{Crs, Transformer};

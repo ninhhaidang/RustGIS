@@ -1240,45 +1240,13 @@ impl MysqlSource {
 /// A request's native query polygon, or no predicate for an intentional whole-table read.
 /// Refuse a box the projection cannot bound before considering the whole-table shortcut.
 fn native_window(req: &Request, all: Extent, reproject: &Reproject) -> Result<Option<String>> {
-    let Some(e) = req.extent else { return Ok(None) };
-    let native = reproject.database_extent(&e)?;
-    // The table extent can be sampled; retain the existing shortcut for a view containing it.
-    if !all.is_empty() && e.min_x <= all.min_x && e.min_y <= all.min_y && e.max_x >= all.max_x && e.max_y >= all.max_y {
-        return Ok(None);
-    }
+    let Some(native) = super::spatial_window::native_extent(req, all, reproject)? else { return Ok(None) };
     Ok(box_text(&native, reproject.is_lonlat()))
 }
 
-/// A box in a column's coordinates as a polygon's text, only finite numbers (it goes into the SQL
-/// as a literal; `lonlat`: geographic, held in range and kept from MySQL's geodesic edges);
-/// `None` for an empty or unbounded one.
-fn box_text(n: &Extent, lonlat: bool) -> Option<String> {
-    if n.is_empty() || ![n.min_x, n.min_y, n.max_x, n.max_y].iter().all(|v| v.is_finite()) {
-        return None;
-    }
-    // MySQL takes a geographic polygon's edges as geodesics, which leave a parallel toward
-    // its pole, into the box on one side: a point every 10 degrees keeps them within a
-    // tenth of a degree (the sagitta, at most Δλ²/16 radians), and the box is padded by
-    // that. (A point every degree is ten times slower to query.)
-    let steps = if lonlat { ((n.width() / 10.0).ceil() as usize).clamp(1, 36) } else { 1 };
-    let pad = if lonlat { (n.width() / steps as f64).to_radians().powi(2).to_degrees() / 16.0 } else { 0.0 };
-    // Geographic coordinates out of range fail on MySQL.
-    let (a, b, c, d) = if lonlat {
-        (n.min_x.max(-180.0), (n.min_y - pad).max(-90.0), n.max_x.min(180.0), (n.max_y + pad).min(90.0))
-    } else {
-        (n.min_x, n.min_y, n.max_x, n.max_y)
-    };
-    // A box clamped to nothing (wholly past ±180°) has no ring; one of no width or height is
-    // given a little, so its ring is a polygon.
-    if a > c || b > d {
-        return None;
-    }
-    let (c, d) = (if c > a { c } else { a + 1e-9 }, if d > b { d } else { b + 1e-9 });
-    let x = |i: usize| a + (c - a) * i as f64 / steps as f64;
-    let mut ring: Vec<String> = (0..=steps).map(|i| format!("{} {b}", x(i))).collect();
-    ring.extend((0..=steps).map(|i| format!("{} {d}", x(steps - i))));
-    ring.push(format!("{a} {b}"));
-    Some(format!("POLYGON(({}))", ring.join(", ")))
+fn box_text(n: &Extent, geographic: bool) -> Option<String> {
+    use super::spatial_window::{Bounds, polygon};
+    polygon(n, if geographic { Bounds::MysqlGeographic } else { Bounds::Planar })
 }
 
 impl MysqlSource {
