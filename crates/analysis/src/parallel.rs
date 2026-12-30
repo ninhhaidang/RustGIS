@@ -121,7 +121,7 @@ pub(crate) fn for_each_row<T: Send, S>(
             while !failed.load(Ordering::Relaxed) && !control::cancelled() {
                 // The lock is held only to take rows; a poisoned one means a thread panicked.
                 if let Ok(mut r) = rows.lock() {
-                    let take = (r.len() / threads.saturating_mul(BATCH)).clamp(1, BATCH);
+                    let take = shared_take(r.len(), threads);
                     taken.extend(r.by_ref().take(take));
                 }
                 if taken.is_empty() {
@@ -185,12 +185,30 @@ pub(crate) fn try_map_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
     try_map_by(items.len(), threads, BATCH, true, scratch, |state, i| f(state, i, &items[i]))
 }
 
+/// The items each of `threads` threads takes at a time from `left` items: one each when there are
+/// few per thread, so long items lying together are shared out, up to [`BATCH`] when there are
+/// many, so cheap items don't wait on taking them.
+fn shared_take(left: usize, threads: usize) -> usize {
+    (left / threads.max(1).saturating_mul(BATCH)).clamp(1, BATCH)
+}
+
+/// [`try_map_on`], each thread taking [`shared_take`] items at a time: every thread gets work from
+/// a short run of long items, which batches of [`BATCH`] would leave to a few.
+pub(crate) fn try_map_shared_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
+    items: &[T],
+    threads: usize,
+    scratch: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
+) -> Result<Vec<R>, E> {
+    try_map_by(items.len(), threads, shared_take(items.len(), threads), true, scratch, |state, i| f(state, i, &items[i]))
+}
+
 /// The items each thread makes per run of [`try_map_runs_on`]: enough that starting the threads
 /// costs nothing beside them, few enough that what a run holds is small beside a large layer.
 /// Small in tests, so they cross from one run to the next.
 const RUN_PER_THREAD: usize = if cfg!(test) { 2 } else { 4096 };
 
-/// [`try_map_on`] a run of items at a time, each run's results handed to `sink` in order, with
+/// [`try_map_shared_on`] a run of items at a time, each run's results handed to `sink` in order, with
 /// their item, before the next run is made: the same calls of `sink` in the same order as after
 /// one [`try_map_on`] of them all, without holding every item's result at once. A tool whose
 /// results become its output's rows thus holds its output once and a run of results beside it,
@@ -205,7 +223,7 @@ pub(crate) fn try_map_runs_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
     let run = threads.max(1).saturating_mul(RUN_PER_THREAD);
     for (k, chunk) in items.chunks(run).enumerate() {
         let start = k.saturating_mul(run);
-        let made = try_map_on(chunk, threads, &scratch, |s, i, t| f(s, start.saturating_add(i), t))?;
+        let made = try_map_shared_on(chunk, threads, &scratch, |s, i, t| f(s, start.saturating_add(i), t))?;
         for (t, r) in chunk.iter().zip(made) {
             sink(t, r)?;
         }
@@ -362,6 +380,20 @@ impl Drop for StopOnPanic<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A short run of long items is taken an item at a time, so every thread gets some; a long
+    /// run [`BATCH`] at a time. The results are in their order either way.
+    #[test]
+    fn a_short_run_is_shared_an_item_at_a_time() {
+        assert_eq!(shared_take(8, 8), 1);
+        assert_eq!(shared_take(8 * BATCH * 2 - 1, 8), 1);
+        assert_eq!(shared_take(8 * BATCH * 4, 8), 4);
+        assert_eq!(shared_take(1 << 20, 8), BATCH);
+        assert_eq!(shared_take(0, 0), 1);
+        let items: Vec<usize> = (0..40).collect();
+        let made = try_map_shared_on(&items, 4, || (), |_, i, &n| Ok::<_, Cancelled>((i, n * 2))).unwrap();
+        assert_eq!(made, items.iter().map(|&n| (n, n * 2)).collect::<Vec<_>>());
+    }
 
     /// Runs hand their results on in order, with each item's own index, on any number of threads,
     /// and each run's results go to the sink before the next run is made: the results never all

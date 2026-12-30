@@ -3722,56 +3722,96 @@ enum ClipMask {
 /// batch. Small in tests, so they cross from one batch to the next.
 const CLIP_BATCH: usize = if cfg!(test) { 16 } else { 4096 };
 
-/// `items` in batches of up to `most`, and, when their results wait for the writer with heights and
-/// measures, of up to `bytes` in all by `size`, an item's coordinates: the values double what a
-/// batch of large features holds (#6331). An item larger than that is a batch of its own.
-fn batches<T>(items: &[T], most: usize, bytes: Option<usize>, size: impl Fn(&T) -> usize) -> impl Iterator<Item = &[T]> {
+/// `items` in batches of up to `most`, held to `limit` by `size`, an item's coordinates. An item
+/// larger than the limit is a batch of its own.
+fn batches<T>(items: &[T], most: usize, limit: BatchLimit, size: impl Fn(&T) -> usize) -> impl Iterator<Item = &[T]> {
     let mut left = items;
     std::iter::from_fn(move || {
-        let mut n = left.len().min(most.max(1));
-        if let Some(bytes) = bytes {
-            let mut held = 0usize;
-            let fits = |item| {
-                held = held.saturating_add(size(item));
-                held <= bytes
-            };
-            n = left.iter().take(n).map(fits).take_while(|fits| *fits).count().max(n.min(1));
-        }
+        let (mut taken, mut held) = (0usize, 0usize);
+        let n = left
+            .iter()
+            .take(most.max(1))
+            .take_while(|item| {
+                let after = held.saturating_add(size(item));
+                let takes = taken == 0 || limit.takes(taken, after);
+                if takes {
+                    (taken, held) = (taken + 1, after);
+                }
+                takes
+            })
+            .count();
         let (batch, rest) = left.split_at_checked(n)?;
         left = rest;
         (!batch.is_empty()).then_some(batch)
     })
 }
 
-/// The coordinates a batch of [`batches`] may hold: with their values, as many bytes again, they
-/// come to a quarter of the scratch memory.
-fn valued_batch(valued: bool) -> Option<usize> {
-    valued.then(|| crate::parallel::scratch_budget() / 8)
+/// The coordinates a batch of [`batches`] or [`push_batch`] takes in. The pieces cut from them
+/// wait until the batch is written, and the output copies them into its own buffers, so what they
+/// held stays with the allocator for the next batch beside the output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BatchLimit {
+    /// The bytes past which a batch closes whatever it holds.
+    hard: usize,
+    /// The bytes past which a batch closes once it holds `floor` items.
+    soft: usize,
+    /// The items a batch takes in before `soft` closes it.
+    floor: usize,
 }
 
-/// Adds `item` of `bytes` coordinates to `batch`, flushing it first when `item` would push a
-/// valued batch past `limit`, and flushing after once `batch` reaches `most` items or `limit`
-/// bytes. Matches [`batches`]: an item larger than `limit` runs in a batch of its own.
+impl BatchLimit {
+    /// Whether a batch of `items` items takes in one more, coming to `after` bytes.
+    fn takes(self, items: usize, after: usize) -> bool {
+        after <= self.hard && (after <= self.soft || items < self.floor)
+    }
+
+    /// Whether a batch of `items` items holding `held` bytes takes in no more.
+    fn full(self, items: usize, held: usize) -> bool {
+        held >= self.hard || (items >= self.floor && held >= self.soft)
+    }
+}
+
+/// The limit of a batch made on `threads` threads. It closes past [`BATCH_BYTES`] once it holds
+/// [`BATCH_ITEMS_PER_THREAD`] items a thread, so large features still keep every thread busy, and
+/// at a quarter of the scratch memory whatever it holds. With heights and measures (`valued`),
+/// as many bytes again, that is an eighth of it by the coordinates (#6331).
+fn batch_limit(valued: bool, threads: usize) -> BatchLimit {
+    BatchLimit {
+        hard: crate::parallel::scratch_budget() / if valued { 8 } else { 4 },
+        soft: BATCH_BYTES,
+        floor: threads.max(1).saturating_mul(BATCH_ITEMS_PER_THREAD),
+    }
+}
+
+/// The coordinates [`batch_limit`] lets a batch take in once it holds enough items: past this, a
+/// smaller batch adds no time, and its pieces stay a small part of a large layer.
+const BATCH_BYTES: usize = 32 << 20;
+
+/// The items a batch holds for each of its threads before [`BATCH_BYTES`] closes it. Its threads
+/// share a short batch an item at a time ([`crate::parallel::try_map_shared_on`]), so a few each
+/// keep them busy.
+const BATCH_ITEMS_PER_THREAD: usize = 4;
+
+/// Adds `item` of `bytes` coordinates to `batch`, flushing it first when `limit` doesn't take
+/// `item` in, and flushing after once `batch` reaches `most` items or is full. Matches
+/// [`batches`]: an item larger than the limit runs in a batch of its own.
 fn push_batch<T>(
     batch: &mut Vec<T>,
     held: &mut usize,
     item: T,
     bytes: usize,
     most: usize,
-    limit: Option<usize>,
+    limit: BatchLimit,
     mut flush: impl FnMut(&[T]) -> Result<(), String>,
 ) -> Result<(), String> {
-    if let Some(limit) = limit
-        && !batch.is_empty()
-        && held.saturating_add(bytes) > limit
-    {
+    if !batch.is_empty() && !limit.takes(batch.len(), held.saturating_add(bytes)) {
         flush(batch)?;
         batch.clear();
         *held = 0;
     }
     batch.push(item);
     *held = held.saturating_add(bytes);
-    if batch.len() >= most.max(1) || limit.is_some_and(|limit| *held >= limit) {
+    if batch.len() >= most.max(1) || limit.full(batch.len(), *held) {
         flush(batch)?;
         batch.clear();
         *held = 0;
@@ -4204,9 +4244,9 @@ fn clip_on_with_budget(
         }
         let height_sources = crate::source_values::Sources::default();
         let coordinates = |&r: &usize| row_coord_bytes(ds, r);
-        let limit = valued_batch(compatible || crate::source_values::has_values(ds));
+        let limit = batch_limit(compatible || crate::source_values::has_values(ds), most_threads);
         for batch in batches(input_rows, most_threads.saturating_mul(CLIP_BATCH), limit, coordinates) {
-            let unions = crate::parallel::try_map_on(
+            let unions = crate::parallel::try_map_shared_on(
                 batch,
                 most_threads,
                 || (),
@@ -4214,7 +4254,12 @@ fn clip_on_with_budget(
             )?;
             // The batch's threads, by its largest union too.
             let largest_union = unions.into_iter().max().unwrap_or(0);
-            let clip_threads = threads_for(batch.len(), feature_work.saturating_add(largest_mask.max(largest_union))).min(most_threads);
+            // Sized by every input feature, not the batch's: a batch cut short by its bytes is
+            // shared by the threads a feature at a time.
+            let clip_threads = threads_for(input_rows.len(), feature_work.saturating_add(largest_mask.max(largest_union)))
+                .min(most_threads)
+                .min(batch.len())
+                .max(1);
             // Single candidates reuse their normalized mask. Each thread keeps eight recent multi-mask
             // unions, so alternating neighbourhoods can reuse work too, the least recently used going
             // first; the threads' unions together stay within their share of the scratch memory.
@@ -4370,7 +4415,7 @@ fn clip_on_with_budget(
                 said.restore_near(&height_sources, c, std::iter::once(f).chain(others), domain, scope, "Clip")
             };
             let restorer = crate::source_values::Restorer::new(clip_threads, &height_sources);
-            let clipped = crate::parallel::try_map_on(
+            let clipped = crate::parallel::try_map_shared_on(
                 batch,
                 clip_threads,
                 || MaskCache::new(cache_cap),
@@ -4529,7 +4574,7 @@ fn outside_each<'a>(
     let mut heights = crate::source_values::Notices::default();
     let height_sources = crate::source_values::Sources::default();
     let restorer = crate::source_values::Restorer::new(threads, &height_sources);
-    for batch in batches(input_rows, usize::MAX, valued_batch(overlay.is_some() || crate::source_values::has_values(ds)), |&r| {
+    for batch in batches(input_rows, usize::MAX, batch_limit(overlay.is_some() || crate::source_values::has_values(ds), threads), |&r| {
         row_coord_bytes(ds, r)
     }) {
         crate::parallel::try_map_runs_on(
@@ -5082,11 +5127,12 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
             }
         }
     };
-    for batch in
-        batches(&input_rows, usize::MAX, valued_batch(crate::source_values::has_values(ds) || crate::source_values::has_values(ov)), |&r| {
-            row_coord_bytes(ds, r)
-        })
-    {
+    for batch in batches(
+        &input_rows,
+        usize::MAX,
+        batch_limit(crate::source_values::has_values(ds) || crate::source_values::has_values(ov), workers),
+        |&r| row_coord_bytes(ds, r),
+    ) {
         crate::parallel::try_map_runs_on(
             batch,
             workers,
@@ -5208,7 +5254,7 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
         for batch in batches(
             &pairs,
             usize::MAX,
-            valued_batch(crate::source_values::has_values(ds) || crate::source_values::has_values(ov)),
+            batch_limit(crate::source_values::has_values(ds) || crate::source_values::has_values(ov), workers),
             |(z, _)| kept_union_bytes(&[], &z.poly),
         ) {
             crate::parallel::try_map_runs_on(
@@ -5779,6 +5825,9 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
         .saturating_mul(2)
         .saturating_add(putting_back_bytes(largest_polygon).max(line_putting_back_bytes(largest_line)))
         .saturating_add(if points { points_left_bytes(largest_feature) } else { 0 });
+    // The most threads that make parts, sized by every part: a batch of them cut short by its
+    // bytes is shared by the threads a part at a time.
+    let part_most = threads_for(pairs, part_work);
     let mut layers = Vec::new();
     let mut heights = crate::source_values::Notices::default();
     let mut empty = 0usize;
@@ -5830,7 +5879,7 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
         // Every feature each area meets, area by area in order, their parts made on several
         // threads [`SPLIT_PART_CHUNK`] at a time and added to their layers in that order.
         let mut make = |work: &[(usize, usize)], outs: &mut Vec<Dataset>, rounded: &mut Vec<bool>| -> Result<(), String> {
-            let part_threads = threads_for(work.len(), part_work);
+            let part_threads = part_most.min(work.len()).max(1);
             let restorer = crate::source_values::Restorer::new(part_threads, &height_sources);
             let part_of = |ai: usize, li: usize| {
                 let own = located.get(li).and_then(|(r, _)| ds.features.geometry(*r));
@@ -5863,7 +5912,7 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
                 let others = relevant_masks.iter().filter_map(|&i| zones.get(i)).filter_map(|z| sp.features.row(z.row));
                 said.restore_near(&height_sources, c, std::iter::once(f).chain(others), domain, scope, "Split")
             };
-            let parts = crate::parallel::try_map_on(work, part_threads, Vec::new, |relevant_masks, _, &(ai, li)| {
+            let parts = crate::parallel::try_map_shared_on(work, part_threads, Vec::new, |relevant_masks, _, &(ai, li)| {
                 let Some((c, overlaid)) = part_of(ai, li)? else { return Ok::<_, String>(None) };
                 let mut zm = None;
                 if let Some(f) = located.get(li).and_then(|(r, _)| ds.features.row(*r))
@@ -5890,12 +5939,12 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
             Ok(())
         };
         let mut work: Vec<(usize, usize)> = Vec::new();
-        let limit = valued_batch(compatible || crate::source_values::has_values(ds));
+        let limit = batch_limit(compatible || crate::source_values::has_values(ds), part_most);
         let mut held = 0usize;
         for (ai, (_, _, ext, reached)) in batch.iter().enumerate() {
             met_by(ext, *reached, &mut cand_buf)?;
             for &li in &cand_buf {
-                let bytes = limit.map_or(0, |_| located.get(li).map_or(0, |(r, _)| row_coord_bytes(ds, *r)));
+                let bytes = located.get(li).map_or(0, |(r, _)| row_coord_bytes(ds, *r));
                 push_batch(&mut work, &mut held, (ai, li), bytes, SPLIT_PART_CHUNK, limit, |work| make(work, &mut outs, &mut rounded))?;
             }
         }
@@ -15769,14 +15818,42 @@ mod tests {
         }
     }
 
+    /// A batch's pieces wait for the writer with or without heights and measures, so small
+    /// features are held to [`BATCH_BYTES`] either way; large ones still give every thread a few,
+    /// unless heights and measures would take more than the scratch memory allows (#6331).
+    #[test]
+    fn a_batch_takes_in_a_bounded_share_of_coordinates_and_enough_items_for_its_threads() {
+        let threads = 8;
+        let flat = batch_limit(false, threads);
+        assert_eq!(
+            flat,
+            BatchLimit { hard: crate::parallel::scratch_budget() / 4, soft: BATCH_BYTES, floor: threads * BATCH_ITEMS_PER_THREAD }
+        );
+        assert_eq!(batch_limit(true, threads).hard, crate::parallel::scratch_budget() / 8);
+        let lens = |sizes: &[usize], limit| batches(sizes, usize::MAX, limit, |&n| n).map(<[usize]>::len).collect::<Vec<_>>();
+        // Features of 256 KiB: held to the bytes, as many as fit.
+        assert_eq!(lens(&vec![256 << 10; 300], flat), [128, 128, 44]);
+        // Features of 4 MiB: enough for the threads, not 8 of them in 32 MiB.
+        let floor = threads * BATCH_ITEMS_PER_THREAD;
+        let roomy = BatchLimit { hard: usize::MAX, ..flat };
+        assert_eq!(lens(&vec![4 << 20; floor * 2 + 1], roomy), [floor, floor, 1]);
+        // Even features past the bytes on their own.
+        assert_eq!(lens(&vec![BATCH_BYTES * 2; floor + 1], roomy), [floor, 1]);
+        // The scratch memory's share closes a batch whatever it holds, with values or without.
+        let scarce = BatchLimit { hard: 10, ..flat };
+        assert_eq!(lens(&[6, 6, 6], scarce), [1, 1, 1]);
+        assert_eq!(lens(&[flat.hard / 3; 7], flat), [3, 3, 1]);
+    }
+
     #[test]
     fn batches_are_held_to_a_count_and_with_values_to_their_bytes() {
         let sizes = [3usize, 3, 3, 20, 1, 1, 1, 1, 1];
-        let made = |most, bytes| batches(&sizes, most, bytes, |&n| n).map(<[usize]>::to_vec).collect::<Vec<_>>();
-        let streamed = |items: &[usize], most, limit| {
+        let limit = |hard: Option<usize>| BatchLimit { hard: hard.unwrap_or(usize::MAX), soft: usize::MAX, floor: 0 };
+        let made = |most, bytes: Option<usize>| batches(&sizes, most, limit(bytes), |&n| n).map(<[usize]>::to_vec).collect::<Vec<_>>();
+        let streamed = |items: &[usize], most, bytes: Option<usize>| {
             let (mut buf, mut held, mut out) = (Vec::new(), 0usize, Vec::new());
             for &item in items {
-                push_batch(&mut buf, &mut held, item, item, most, limit, |b| {
+                push_batch(&mut buf, &mut held, item, item, most, limit(bytes), |b| {
                     out.push(b.to_vec());
                     Ok(())
                 })
@@ -15791,7 +15868,7 @@ mod tests {
         // The one past the limit is on its own, and none is left out.
         assert_eq!(made(4, Some(6)), [vec![3, 3], vec![3], vec![20], vec![1; 4], vec![1]]);
         assert_eq!(made(usize::MAX, Some(0)).len(), sizes.len());
-        assert_eq!(batches(&[] as &[usize], 4, Some(6), |&n| n).count(), 0);
+        assert_eq!(batches(&[] as &[usize], 4, limit(Some(6)), |&n| n).count(), 0);
         // Streaming batching (Split) matches slice batching, including flushing before an item
         // that would push the batch past the byte limit.
         assert_eq!(streamed(&sizes, 4, None), made(4, None));
@@ -15799,6 +15876,20 @@ mod tests {
         assert_eq!(streamed(&sizes, usize::MAX, Some(0)), made(usize::MAX, Some(0)));
         assert_eq!(streamed(&[48, 48], 4, Some(64)), [vec![48], vec![48]]);
         assert_eq!(streamed(&[], 4, Some(6)), Vec::<Vec<usize>>::new());
+        // A floor of items before the soft limit closes a batch, streamed as sliced.
+        let floored = BatchLimit { hard: usize::MAX, soft: 6, floor: 3 };
+        let sliced: Vec<Vec<usize>> = batches(&sizes, 8, floored, |&n| n).map(<[usize]>::to_vec).collect();
+        assert_eq!(sliced, [vec![3, 3, 3], vec![20, 1, 1], vec![1, 1, 1]]);
+        let (mut buf, mut held, mut out) = (Vec::new(), 0usize, Vec::new());
+        for &item in &sizes {
+            push_batch(&mut buf, &mut held, item, item, 8, floored, |b| {
+                out.push(b.to_vec());
+                Ok(())
+            })
+            .unwrap();
+        }
+        out.push(buf);
+        assert_eq!(out, sliced);
     }
 
     /// Heights and measures are restored on the threads that cut: the same values and the same
