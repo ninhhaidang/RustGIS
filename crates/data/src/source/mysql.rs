@@ -15,7 +15,8 @@
 //! `LIMIT`, and statements time out.
 
 use super::pg_where::{self, Dialect, Kind};
-use super::{Batch, Family, FeatureSource, Narrowed, Reproject, Request, SourceInfo, clamp_limit, stride};
+use super::server_table::ServerTable;
+use super::{Batch, Family, FeatureSource, Narrowed, Reproject, Request, SourceInfo, stride};
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
 use mysql::prelude::Queryable;
 use rustgis_geom::Extent;
@@ -1017,7 +1018,7 @@ impl MysqlSource {
         select.extend(casts);
 
         let family = family.or(table.declared_family());
-        let mut src = MysqlSource {
+        let src = MysqlSource {
             info: SourceInfo {
                 name: table.label(),
                 format: if server.mariadb { "MariaDB" } else { "MySQL" },
@@ -1045,18 +1046,29 @@ impl MysqlSource {
             columns,
             pushed: None,
         };
-        src.info.indexed = src.has_index();
-        let estimate = src.row_estimate();
-        src.info.count = src.count_rows(estimate);
-        src.check_other_srid(estimate);
-        if src.info.count != Some(0) {
-            src.info.extent = src.measure();
-            if src.info.extent.is_empty() {
-                src.info.notes.push("the table's extent couldn't be measured in time: zooming to the layer does nothing");
-            }
-        }
-        crate::progress::check()?;
-        Ok(src)
+        src.finish_open()
+    }
+}
+
+impl ServerTable for MysqlSource {
+    const PROBE_SECONDS: u64 = PROBE_TIMEOUT;
+    const SAMPLE_ROWS: usize = EXTENT_SAMPLE;
+
+    fn metadata(&mut self) -> &mut SourceInfo {
+        &mut self.info
+    }
+
+    fn projection(&self) -> &Reproject {
+        &self.reproject
+    }
+
+    fn window(&self, req: &Request) -> Result<Option<String>> {
+        native_window(req, self.info.extent, &self.reproject)
+    }
+
+    fn inspect_rows(&mut self, estimate: Option<u64>) {
+        self.info.count = self.count_rows(estimate);
+        self.check_other_srid(estimate);
     }
 
     /// The table's spatial index on the column, if it has one (a view has none of its own).
@@ -1090,6 +1102,12 @@ impl MysqlSource {
             .flatten()
     }
 
+    fn sample(&self, req: &Request, limit: usize, window: Option<&str>, timeout: Option<u64>) -> Result<Batch> {
+        self.fetch_sample(req, limit, window, timeout)
+    }
+}
+
+impl MysqlSource {
     /// Counts rows omitted only because an unconstrained column carries another SRID. Large tables
     /// (at or above [`EXACT_COUNT_BELOW`]) and tables whose row count already timed out skip the
     /// scan and say only that rows in another SRID are left out; a completed zero is silent.
@@ -1151,21 +1169,6 @@ impl MysqlSource {
                 self.conn.with(|c| c.query_first::<Option<u64>, _>(sql.as_str())).ok().flatten().flatten()
             }
         }
-    }
-
-    /// The table's extent in longitude/latitude, from an evenly spread sample of its rows (all of
-    /// them for a table that isn't large).
-    fn measure(&self) -> Extent {
-        let Ok(b) = self.read_within(&Request { extent: None, limit: EXTENT_SAMPLE, own: None }, Some(PROBE_TIMEOUT)) else {
-            return Extent::EMPTY;
-        };
-        // Read in the table's own system: each placed in longitude/latitude, vertex by vertex.
-        b.features
-            .into_iter()
-            .filter_map(|f| f.geometry)
-            .filter_map(|g| self.reproject.read(g))
-            .filter_map(|p| p.lonlat)
-            .fold(Extent::EMPTY, |e, l| e.union(&l))
     }
 
     /// The `WHERE` condition: a geometry, of the family read, in `window` (a polygon's text from
@@ -1279,27 +1282,13 @@ fn box_text(n: &Extent, lonlat: bool) -> Option<String> {
 }
 
 impl MysqlSource {
-    /// Reads what a request asks for, each statement timing out after `timeout` seconds when
-    /// given (else the session's). Refuses unbounded views before sampling on the server.
-    fn read_within(&self, req: &Request, timeout: Option<u64>) -> Result<Batch> {
+    fn fetch_sample(&self, req: &Request, limit: usize, window: Option<&str>, timeout: Option<u64>) -> Result<Batch> {
+        let mut out = Batch::default();
         let timed = |sql: String| match timeout {
             Some(secs) => self.conn.server.timed(&sql, secs),
             None => sql,
         };
-        let limit = clamp_limit(req.limit);
-        let mut out = Batch::default();
-        // A geographic table has nothing past ±180°/±90° (a view panned off the world).
-        if self.reproject.is_lonlat()
-            && let Some(e) = req.extent
-            && !e.intersects(&Extent::new(-180.0, -90.0, 180.0, 90.0))
-        {
-            return Ok(out);
-        }
-        let window = native_window(req, self.info.extent, &self.reproject)?;
-        if limit == 0 {
-            return Ok(out);
-        }
-        let filter = self.filter(window.as_deref());
+        let filter = self.filter(window);
         let from = self.table.sql_from();
         let cols: Vec<String> = self.select.iter().enumerate().map(|(i, e)| format!("{e} AS c{i}")).collect();
         // A sample keeps every `step`-th row, numbered on the server, so only those are converted

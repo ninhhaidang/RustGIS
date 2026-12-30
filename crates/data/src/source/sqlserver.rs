@@ -5,7 +5,8 @@
 //! and keyless ids use server-side row numbers, so only the kept rows cross the network.
 
 use super::pg_where::{self, Dialect, Kind};
-use super::{Batch, Family, FeatureSource, Narrowed, Reproject, Request, SourceInfo, clamp_limit, stride};
+use super::server_table::ServerTable;
+use super::{Batch, Family, FeatureSource, Narrowed, Reproject, Request, SourceInfo, stride};
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
 use rustgis_geom::Extent;
 use std::collections::{HashMap, HashSet};
@@ -1242,7 +1243,7 @@ impl SqlServerSource {
         if projection.numbered {
             notes.push("no single-column integer key: features are numbered as read, so their ids can change from one read to the next");
         }
-        let mut src = SqlServerSource {
+        let src = SqlServerSource {
             info: SourceInfo {
                 name,
                 format: "SQL Server",
@@ -1267,19 +1268,29 @@ impl SqlServerSource {
             reproject,
             pushed: None,
         };
-        src.info.indexed = src.has_index();
-        let estimate = src.row_estimate();
-        src.info.count = src.count_rows(estimate);
-        src.check_other_srid(estimate);
-        if src.info.count != Some(0) {
-            src.info.extent = src.measure();
-            if src.info.extent.is_empty() {
-                src.info.notes.push("the table's extent couldn't be measured in time: zooming to the layer does nothing");
-            }
-            src.check_zm();
-        }
-        crate::progress::check()?;
-        Ok(src)
+        src.finish_open()
+    }
+}
+
+impl ServerTable for SqlServerSource {
+    const PROBE_SECONDS: u64 = PROBE_TIMEOUT;
+    const SAMPLE_ROWS: usize = EXTENT_SAMPLE;
+
+    fn metadata(&mut self) -> &mut SourceInfo {
+        &mut self.info
+    }
+
+    fn projection(&self) -> &Reproject {
+        &self.reproject
+    }
+
+    fn window(&self, req: &Request) -> Result<Option<String>> {
+        native_window(req, self.info.extent, &self.reproject, self.geography, self.conn.compatibility)
+    }
+
+    fn inspect_rows(&mut self, estimate: Option<u64>) {
+        self.info.count = self.count_rows(estimate);
+        self.check_other_srid(estimate);
     }
 
     /// Notes the Z and M values reading drops: those of curves, which the server makes straight
@@ -1315,6 +1326,12 @@ impl SqlServerSource {
         .flatten()
     }
 
+    fn sample(&self, req: &Request, limit: usize, window: Option<&str>, timeout: Option<u64>) -> Result<Batch> {
+        self.fetch_sample(req, limit, window, timeout)
+    }
+}
+
+impl SqlServerSource {
     /// Counts rows omitted only because their row-level SRID differs from the first geometry's
     /// (including when the inferred SRID is 0, since [`Self::filter`] still enforces `STSrid = 0`),
     /// within the same bound as the other opening probes. Large tables and tables whose row count
@@ -1364,19 +1381,6 @@ impl SqlServerSource {
                     .and_then(|r| first_count(&r))
             }
         }
-    }
-
-    fn measure(&self) -> Extent {
-        let Ok(b) = self.read_within(&Request { extent: None, limit: EXTENT_SAMPLE, own: None }, Some(PROBE_TIMEOUT)) else {
-            return Extent::EMPTY;
-        };
-        // Read in the table's own system: each placed in longitude/latitude, vertex by vertex.
-        b.features
-            .into_iter()
-            .filter_map(|f| f.geometry)
-            .filter_map(|g| self.reproject.read(g))
-            .filter_map(|p| p.lonlat)
-            .fold(Extent::EMPTY, |e, l| e.union(&l))
     }
 
     /// The `WHERE` condition of `t`: a geometry in the SRID read, of the family read, in `window` when
@@ -1429,27 +1433,13 @@ impl SqlServerSource {
         Ok(Some(Decoded { feature, lonlat, part, infinite }))
     }
 
-    /// Reads what a request asks for, each statement timing out after `timeout` seconds (else the
-    /// statement timeout); values that aren't dates are counted in the rows kept.
-    /// A bounded server sample; an unplaceable view errors before any whole-table shortcut.
-    fn read_within(&self, req: &Request, timeout: Option<u64>) -> Result<Batch> {
-        let limit = clamp_limit(req.limit);
+    fn fetch_sample(&self, req: &Request, limit: usize, window: Option<&str>, timeout: Option<u64>) -> Result<Batch> {
         let mut out = Batch::default();
-        if self.reproject.is_lonlat()
-            && let Some(e) = req.extent
-            && !e.intersects(&Extent::new(-180.0, -90.0, 180.0, 90.0))
-        {
-            return Ok(out);
-        }
         let secs = timeout.unwrap_or(STATEMENT_TIMEOUT);
         let bound = self.bound();
         let bound: Vec<&str> = bound.iter().map(String::as_str).collect();
         let query = |sql: &str| self.conn.query_within(sql, &bound, secs)?.ok_or_else(|| timed_out(secs));
-        let window = native_window(req, self.info.extent, &self.reproject, self.geography, self.conn.compatibility)?;
-        if limit == 0 {
-            return Ok(out);
-        }
-        let filter = self.filter(window.as_deref());
+        let filter = self.filter(window);
         let from = &self.from;
         let cols = self.projection.select.iter().enumerate().map(|(i, e)| format!("{e} AS c{i}")).collect::<Vec<_>>().join(", ");
         let numbered = |every: &str| {

@@ -42,6 +42,8 @@ pub mod read_budget;
 pub mod remote;
 pub mod sdefile;
 #[cfg(not(target_arch = "wasm32"))]
+mod server_table;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod shp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sqlserver;
