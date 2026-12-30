@@ -1919,7 +1919,7 @@ Draw at its place in the stack, the bottom stroke first	Yığındaki yerinde çi
 Draw boxes; drag the paddle to rotate, corners to resize. Space or middle-drag pans.	Kutu çizin; döndürmek için kolu, boyutlandırmak için köşeleri sürükleyin. Space veya orta tuşla sürükleme kaydırır.
 Draw circle features from centre to edge; drag the radius handle to resize. Space or middle-drag pans.	Merkezden kenara daire detayları çizin; boyutlandırmak için yarıçap tutamacını sürükleyin. Space veya orta tuşla sürükleme kaydırır.
 Draw each outline with its feature's top fill, over it	Her dış çizgiyi detayın üst dolgusuyla, onun üzerine çiz
-Draw every feature's fills of one level before the next, so one level's fills and outlines stay over another's where polygons overlap or meet	Üst üste binen veya birleşen çokgenlerde bir düzeyin dolgularının ve dış çizgilerinin diğerinin üstünde kalması için, sonraki düzeye geçmeden önce her detayın o düzeydeki dolgularını çiz
+Draw every feature's fills of one level before the next, so one level's fills and outlines stay over another's where polygons overlap or meet	Üst üste binen veya birleşen poligonlarda bir düzeyin dolgularının ve dış çizgilerinin diğerinin üstünde kalması için, sonraki düzeye geçmeden önce her detayın o düzeydeki dolgularını çiz
 Draw every feature's strokes of one level before the next, so casings join under the cores where lines meet	Her detayın bir düzeydeki konturlarını bir sonrakinden önce çiz; böylece çizgiler buluştuğunda kaplamalar çekirdeklerin altında birleşir
 Draw every feature.	Her detayı çiz.
 Draw every label, over the others where they crowd, rather than leaving some out.	Bazılarını dışarıda bırakmak yerine, sıkıştıkları yerde diğerlerinin üzerine de olsa her etiketi çiz.
@@ -3101,7 +3101,7 @@ Keeps the username and password in the system's credential store, so RustGIS sig
 Kept in the order you give them, with ▲ and ▼	Verdiğiniz sırada, ▲ ve ▼ ile korunur
 Kernel Density	Çekirdek Yoğunluğu
 Kernel Type	Çekirdek Türü
-Key	Key
+Key	Anahtar
 Keyboard\nShortcuts	Klavye\nKısayolları
 Keyboard Shortcuts	Klavye Kısayolları
 Keyboard shortcuts	Klavye kısayolları
@@ -3566,7 +3566,7 @@ Merge elevation rasters into a surface model and export a 3D mesh.	Yükseklik ra
 Merge Features	Detayları Birleştir
 Merge features	Detayları birleştir
 Merge Rules	Birleştirme Kuralları
-Merges polygons or lines that share a field value into one feature per value.	Bir alan değerini paylaşan çokgenleri veya çizgileri değer başına tek bir detayda birleştirir.
+Merges polygons or lines that share a field value into one feature per value.	Bir alan değerini paylaşan poligonları veya çizgileri değer başına tek bir detayda birleştirir.
 Message to the agent	Ajana mesaj
 Message to the Assistant	Asistan'a mesaj
 Messages	Mesajlar
@@ -3587,7 +3587,7 @@ Min %	Min %
 Min must be less than Max	Min, Maks'tan küçük olmalı
 Min must not be more than Max	Min, Maks'tan büyük olmamalı
 Min X	Min X
-min x, min y, max x, max y	min x, min y, max x, max y
+min x, min y, max x, max y	min x, min y, maks x, maks y
 Min Y	Min Y
 Minimum	En az
 Minimum Bounding Geometry	En Küçük Sınırlayıcı Geometri
@@ -4988,7 +4988,7 @@ Restore	Geri Yükle
 Restore Checkpoint	Geri Dönüş Noktasını Yükle
 Restore Fill	Dolguyu Geri Yükle
 Restore From Archive	Arşivden Geri Yükle
-Restore polygon fills hidden by No Fill, keeping their colors and outlines.	Dolgu Yok ile gizlenen çokgen dolgularını renkleri ve kenar çizgileriyle birlikte geri yükler.
+Restore polygon fills hidden by No Fill, keeping their colors and outlines.	Dolgu Yok ile gizlenen poligon dolgularını renkleri ve kenar çizgileriyle birlikte geri yükler.
 Restore unsaved changes?	Kaydedilmemiş değişiklikler geri yüklensin mi?
 Restored unsaved changes to {name}. Save to keep them.	{name} için kaydedilmemiş değişiklikler geri yüklendi. Korumak için kaydedin.
 Restoring changes…	Değişiklikler geri yükleniyor…
@@ -7514,7 +7514,7 @@ Write the mosaic to a GeoTIFF too	Mozaiği bir GeoTIFF'e de yaz
 Write the number of points on each cluster.	Her kümenin üzerine nokta sayısını yaz.
 Writes a separate two-vertex line for each consecutive vertex pair of a line layer.	Bir çizgi katmanının ardışık her köşe çifti için ayrı bir iki köşeli çizgi yazar.
 Writes a table of the invalid features, changing nothing, with what Repair Geometry would make of each under its two rules, Shells Minus Holes (smh_) and Even-Odd (eo_): what it would write in repairs, the repaired area on the ground in square metres, parts and holes; the area Even-Odd adds to (eo_added_m2) and takes from (eo_removed_m2) the Shells Minus Holes result; and whether the rules differ. Read it to choose the rule before running Repair Geometry.	Hiçbir şeyi değiştirmeden geçersiz detayların bir tablosunu yazar; Geometriyi Onar'ın her birini iki kuralıyla, Shells Minus Holes (smh_) ve Even-Odd (eo_), neye dönüştüreceğini gösterir: repairs içine ne yazacağı, yer üzerinde metrekare cinsinden onarılan alan, parçalar ve delikler; Even-Odd'un Shells Minus Holes sonucuna eklediği (eo_added_m2) ve ondan çıkardığı (eo_removed_m2) alan; ve kuralların farklı olup olmadığı. Geometriyi Onar'ı çalıştırmadan önce kuralı seçmek için bu tabloyu okuyun.
-Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	Her detayı geometrisi mümkün olduğunca geçerli hâle getirilmiş olarak yazar: halkalar kapatılır, yinelenen köşeler ve bozuk parçalar atılır, kendisiyle kesişmeler, örtüşen parçalar ve dış sınırının dışındaki delikler seçilen kurala göre giderilir (Shells Minus Holes örtüşen parçaları birleştirir; Even-Odd tek sayıda halkanın içinde kalanı korur). Herhangi bir yerinde, bir delikte bile, eksik veya sonlu olmayan bir koordinatı olan ya da onarımdan sonra kullanılabilir noktası veya çokgenler için alanı kalmayan detaylar geometrisiz yazılır. Denetlenemeyecek kadar karmaşık olan veya onarımı başarısız olan diğer detaylar değiştirilmeden yazılır. Her birinde neyin onarıldığını bildirir.
+Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	Her detayı geometrisi mümkün olduğunca geçerli hâle getirilmiş olarak yazar: halkalar kapatılır, yinelenen köşeler ve bozuk parçalar atılır, kendisiyle kesişmeler, örtüşen parçalar ve dış sınırının dışındaki delikler seçilen kurala göre giderilir (Shells Minus Holes örtüşen parçaları birleştirir; Even-Odd tek sayıda halkanın içinde kalanı korur). Herhangi bir yerinde, bir delikte bile, eksik veya sonlu olmayan bir koordinatı olan ya da onarımdan sonra kullanılabilir noktası veya poligonlar için alanı kalmayan detaylar geometrisiz yazılır. Denetlenemeyecek kadar karmaşık olan veya onarımı başarısız olan diğer detaylar değiştirilmeden yazılır. Her birinde neyin onarıldığını bildirir.
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	Her detay için eksenlere hizalı bir sınırlayıcı dikdörtgen yazar: katman, Web Mercator ve diğer dünya projeksiyonları (Robinson, Plate Carrée ve benzerleri) dışında projeksiyonlu bir sistemde tutuluyorsa katmanın kendi koordinatlarında, aksi halde boylam/enlemde. Alanı sıfır olan zarflar atlanır.
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	Sen eğimini, testin Z ve p değerini ve eğilimin anlamlı olduğu yerlerdeki eğimi yazar.
 Writes the contour lines of a raster band, contour polygons (the bands between two levels), or contour shells (everything at or above each level), optionally clipped to a mask polygon layer. Lines, bands and shells come from the same marching squares on the cell centres, so a band's or shell's edges are the lines. Squares with a cell with no value are left out.	Bir raster bandının eş yükselti çizgilerini, eş yükselti poligonlarını (iki düzey arasındaki aralıklar) veya eş yükselti kabuklarını (her düzeyde ve üzerindeki her şey) yazar; istenirse bir maske poligon katmanına göre kırpar. Çizgiler, aralıklar ve kabuklar hücre merkezleri üzerinde aynı marching squares yöntemiyle elde edilir, bu yüzden bir aralığın veya kabuğun kenarları çizgilerdir. Değeri olmayan hücre içeren kareler dışarıda bırakılır.
