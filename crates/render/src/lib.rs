@@ -4495,7 +4495,7 @@ fn gpu_turned(
     // budget takes, and the view is drawn on the CPU.
     // A masked layer's mask that can't be read sends the frame to the CPU, whose frame reports it
     // (`extrusions_tilted`), rather than its features dropping out unsaid.
-    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, true, full_res_rasters, failed_source)?;
+    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, true, full_res_rasters, env, failed_source)?;
     for cmd in extrusion_cmds(&extruded_shapes_with(map, view, &standing, env), origin)? {
         cmds.push(cmd);
         clips.push(CmdClip::ALL);
@@ -4774,7 +4774,7 @@ pub struct ExtrudedShape {
 /// or read, or the frame was stopped (see `cancel`): no shapes rather than the rest without that
 /// layer's.
 pub fn extruded_shapes(map: &mut Map, view: &View) -> Option<Vec<ExtrudedShape>> {
-    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, false, false, &mut None)?;
+    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, false, false, &Env::default(), &mut None)?;
     Some(extruded_shapes_with(map, view, &standing, &Env::default()))
 }
 
@@ -4786,7 +4786,7 @@ pub fn extruded_shapes(map: &mut Map, view: &View) -> Option<Vec<ExtrudedShape>>
 /// couldn't be allocated or read, or the drape was stopped (see `cancel`): a drape without those
 /// features isn't to be shown, the view's own frame drawing them and saying why.
 pub fn extruded_shapes_on_drape(map: &mut Map, view: &View, margin: f64, max_side: u32) -> Option<Vec<ExtrudedShape>> {
-    let standing = standing(map, view, margin, Some(max_side), false, false, &mut None)?;
+    let standing = standing(map, view, margin, Some(max_side), false, false, &Env::default(), &mut None)?;
     Some(extruded_shapes_with(map, view, &standing, &Env::default()))
 }
 
@@ -5528,6 +5528,7 @@ fn standing(
     drape: Option<u32>,
     on_frame: bool,
     full_res: bool,
+    env: &Env,
     failed_source: &mut Option<u64>,
 ) -> Option<Standing> {
     let mut out = std::collections::HashMap::new();
@@ -5616,7 +5617,7 @@ fn standing(
             bursts: Default::default(),
         };
         let grown = if on_frame { margin } else { 0.0 };
-        let masks = layer_masks(map, &ctx, w, h, &flat, &key, band_scale, grown, full_res, failed_source, Some(&ids))?;
+        let masks = layer_masks(map, &ctx, w, h, &flat, &key, band_scale, env, grown, full_res, failed_source, Some(&ids))?;
         for (id, mask) in &masks {
             let (Some(l), Some((_, at, shown))) = (map.layer(*id), reads.iter_mut().find(|(m, ..)| m == id)) else { continue };
             let data = mask.data();
@@ -5682,7 +5683,7 @@ fn extrusions_tilted(
 ) -> Option<()> {
     // Read on the frame's own bands, as the GPU frame's are, grown past the view as the drape's are,
     // with the swipe divider where the frame draws it; a middle past those stands up.
-    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, true, full_res, failed_source)?;
+    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, true, full_res, env, failed_source)?;
     let scale = map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M;
     // Layers a hidden or out-of-scale group holds aren't drawn, as in `render_frame`.
     let held = map.held_by_group(scale);
@@ -6781,13 +6782,13 @@ fn draw_frame_attempt(
     let mut mask_paths = MaskPaths::new();
     // Tones applied only inside or outside a polygon layer's (#5200): first, as they read the
     // shapes furthest past the picture.
-    let tone_masks = tone_masks(map, &ctx, w, h, &flat, &key, scale, &mut mask_paths, failed_source)?;
+    let tone_masks = tone_masks(map, &ctx, w, h, &flat, &key, scale, env, &mut mask_paths, failed_source)?;
     let tone_share = |tone: Option<&Tone>| {
         let by = tone.and_then(|t| t.drawn().mask);
         let mask = by.and_then(|by| tone_masks.iter().find(|(m, _)| *m == by)).map(|(_, m)| m);
         move |i: usize| mask.map_or(255, |m| m.data().get(i).copied().unwrap_or(0))
     };
-    let tile_masks = tile_masks(map, &ctx, w, h, &flat, &key, &mut mask_paths, failed_source)?;
+    let tile_masks = tile_masks(map, &ctx, w, h, &flat, &key, scale, env, &mut mask_paths, failed_source)?;
     macro_rules! draw_tiles {
         ($over:expr) => {{
             let over: Option<u32> = $over;
@@ -6963,7 +6964,7 @@ fn draw_frame_attempt(
     let n_layers = map.layers.len();
     // Masks: layers shown only inside another layer's polygons or where a raster's values say,
     // or left of the swipe divider.
-    let masks = layer_masks_in(map, &ctx, w, h, &flat, &key, scale, 0.0, full_res_rasters, failed_source, None, &mut mask_paths)?;
+    let masks = layer_masks_in(map, &ctx, w, h, &flat, &key, scale, env, 0.0, full_res_rasters, failed_source, None, &mut mask_paths)?;
     // The lines point labels are turned square to (#2263), on the screen.
     // Of those held in another system, the ids, noted read once a label is squared to them.
     let mut square_held = std::collections::HashMap::new();
@@ -11378,12 +11379,132 @@ pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode
     }
 }
 
-/// The path of each polygon mask layer's shapes on a frame's picture, by its place in the map's
+/// The paths of each polygon mask layer's shapes on a frame's picture, by its place in the map's
 /// layers: read once a frame, for every layer and tile layer it masks.
-type MaskPaths = std::collections::HashMap<usize, Option<tiny_skia::Path>>;
+type MaskPaths = std::collections::HashMap<usize, MaskPath>;
+
+/// A mask layer's shapes: one path filled non-zero for those whose rings don't cross themselves,
+/// and one filled even-odd for each feature that does.
+#[derive(Default)]
+struct MaskPath {
+    union: Option<tiny_skia::Path>,
+    alone: Vec<tiny_skia::Path>,
+}
+
+/// Whether `ring` turns counter-clockwise (its shoelace sum is positive) in its own coordinates.
+/// `lonlat` steps a longitude the short way round, so a ring over the antimeridian keeps its turn.
+fn turns_left(ring: &[Coord], lonlat: bool) -> bool {
+    let mut points = ring.iter().filter(|c| c.is_finite());
+    let Some(first) = points.next() else { return true };
+    let (mut x, mut y, mut sum, mut lats) = (0.0, 0.0, 0.0, first.y);
+    let (mut lon, mut last) = (first.x, first);
+    for c in points {
+        let step = c.x - lon;
+        let step = if lonlat { step - (step / 360.0).round() * 360.0 } else { step };
+        lon = c.x;
+        let (nx, ny) = (x + step, c.y - first.y);
+        sum += x * ny - nx * y;
+        (x, y) = (nx, ny);
+        lats += c.y;
+        last = c;
+    }
+    // A closed ring ends on its first point: each corner counts once, closed or not.
+    if !std::ptr::eq(last, first) && last == first {
+        lats -= first.y;
+    }
+    // Once round the world: the ring circles the pole its latitudes are nearer, counter-clockwise
+    // going east round the north one. Its plane sum says nothing (0 along a parallel).
+    let back = first.x - lon;
+    let round = x + back - (back / 360.0).round() * 360.0;
+    if lonlat && round.abs() > 180.0 {
+        return (round > 0.0) == (lats > 0.0);
+    }
+    sum >= 0.0
+}
+
+/// Whether `ring`'s windings can't be told by one turn, so it can't join a non-zero union: it has a
+/// place the flat map can't show (its runs are each closed alone), or it doesn't turn round once, as
+/// a ring that doesn't cross itself does (a figure of eight turns round no time, a star drawn in one
+/// stroke twice). One whose loops cancel out, one each way, still passes for a plain ring: finding
+/// it takes a search for crossings, too slow for every ring of every frame.
+fn draws_over_itself(ring: &[Coord], lonlat: bool) -> bool {
+    if !lonlat && ring.iter().any(|c| !c.is_finite()) {
+        return true;
+    }
+    let mut points = ring.iter().filter(|c| c.is_finite());
+    let Some(first) = points.next() else { return false };
+    // How often the direction passes east turning left less how often turning right, and how often
+    // it turns straight back, which may be either way.
+    let (mut round, mut back) = (0i64, 0i64);
+    let up = |d: (f64, f64)| d.1 > 0.0 || (d.1 == 0.0 && d.0 > 0.0);
+    // Only an edge on the other side of east and west than the last can pass it, or turn back.
+    let mut pass = |a: (f64, f64), b: (f64, f64)| {
+        let cross = a.0 * b.1 - a.1 * b.0;
+        back += i64::from(cross == 0.0);
+        round += if up(b) { i64::from(cross >= 0.0) } else { -i64::from(cross < 0.0) };
+    };
+    let (mut at, mut start, mut last, mut east) = (first, None, (0.0, 0.0), 0.0);
+    for c in points.chain(std::iter::once(first)) {
+        // A longitude steps the short way round, as in `turns_left`.
+        let step = c.x - at.x;
+        let step = if lonlat { step - (step / 360.0).round() * 360.0 } else { step };
+        let d = (step, c.y - at.y);
+        at = c;
+        if d == (0.0, 0.0) {
+            continue;
+        }
+        east += step;
+        if start.is_none() {
+            start = Some(d);
+        } else if up(d) != up(last) {
+            pass(last, d);
+        }
+        last = d;
+    }
+    let Some(start) = start else { return false };
+    if up(start) != up(last) {
+        pass(last, start);
+    }
+    // Turned the other way, each turn straight back passes east once less. A ring round a pole ends
+    // the way it began without turning round.
+    let plain = round - back..=round;
+    if lonlat && east.abs() > 180.0 { !plain.contains(&0) } else { !plain.contains(&1) && !plain.contains(&-1) }
+}
+
+/// Adds a mask feature's polygons to `pb` with outer rings turning one way and holes the other,
+/// so a non-zero fill of all the features is their union, each with its holes: where two overlap
+/// is inside, and edges two of them share leave no seam (#6335). `outer` is the way the outer
+/// rings turn, the first one's, so data wound consistently is added as it is, without a copy.
+/// A feature with a ring that draws over itself goes to `alone` instead, to be filled even-odd
+/// on its own, as its layer draws it.
+fn mask_rings(ctx: &Ctx, pb: &mut PathBuilder, alone: &mut Vec<tiny_skia::Path>, g: &Geometry, outer: &mut Option<bool>) {
+    let Geometry::Polygon(polys) = g else { return };
+    let lonlat = ctx.globe.is_some();
+    if polys.iter().flatten().any(|ring| draws_over_itself(ring, lonlat)) {
+        let mut own = PathBuilder::new();
+        for ring in polys.iter().flatten() {
+            ctx.ring_path(&mut own, ring, true);
+        }
+        alone.extend(own.finish());
+        return;
+    }
+    for poly in polys {
+        for (i, ring) in poly.iter().enumerate() {
+            let turn = turns_left(ring, lonlat);
+            let first = *outer.get_or_insert(if i == 0 { turn } else { !turn });
+            if turn == (first == (i == 0)) {
+                ctx.ring_path(pb, ring, true);
+            } else {
+                let turned: Vec<Coord> = ring.iter().rev().copied().collect();
+                ctx.ring_path(pb, &turned, true);
+            }
+        }
+    }
+}
 
 /// Fills `m` where the shapes of `by`, a polygon layer's name, cover the picture (the first
-/// polygon layer of that name, as `layer.mask` finds it), the whole picture when there is none:
+/// polygon layer of that name, as `layer.mask` finds it), the whole picture when there is none,
+/// leaving out the features its definition query, time window or display filters at `scale` hide:
 /// a layer's mask or a tile layer's (#2530). The shapes' path is kept in `paths`, by the mask
 /// layer's place, for the frame's other masks by it. `None` when its read failed, its source
 /// layer's identity returned through `failed_source`. `m` reaches `pad` pixels past the picture on
@@ -11394,6 +11515,8 @@ fn polygon_mask(
     flat: &rustgis_map::projection::Flat,
     key: &str,
     by: Option<&str>,
+    scale: f64,
+    env: &Env,
     paths: &mut MaskPaths,
     failed_source: &mut Option<u64>,
     m: &mut tiny_skia::Mask,
@@ -11410,11 +11533,14 @@ fn polygon_mask(
     if let std::collections::hash_map::Entry::Vacant(entry) = paths.entry(mi) {
         let mut pb = PathBuilder::new();
         // The mask's shapes go straight into the path, without copying them.
+        let mut outer = None;
+        let mut alone = Vec::new();
+        let (mut seen, mut stopped) = (0usize, false);
         let mut add = |g: &Geometry| {
-            if let Geometry::Polygon(polys) = g {
-                for r in polys.iter().flatten() {
-                    ctx.ring_path(&mut pb, r, true);
-                }
+            stopped = stopped || (seen % cancel::EVERY == 0 && cancel::requested());
+            seen += 1;
+            if !stopped {
+                mask_rings(ctx, &mut pb, &mut alone, g, &mut outer);
             }
         };
         if let Some(source) = map.layers.get(mi).and_then(|l| l.source.as_ref()).and_then(|s| s.chunk_source()) {
@@ -11436,8 +11562,44 @@ fn polygon_mask(
                     own: Some((crs, rustgis_data::source::whole_plane())),
                 })
             });
-            let result = visit_draw(source.as_ref(), whole.as_ref(), Some(&[]), &mut |features| {
-                for feature in features {
+            // A filtered mask reads the fields too, to test each batch as the layer's draw does.
+            // An empty dataset of the layer's schema, its geometry held as the source gives it,
+            // for a filter that measures it.
+            let empty_of = |schema: &rustgis_data::Dataset| {
+                let mut empty = rustgis_data::Dataset::new(schema.name.clone(), schema.geometry_type, schema.fields.clone());
+                empty.crs = schema.crs;
+                // Which side of a ring round a pole `$area` measures.
+                empty.polygon_on_left = schema.polygon_on_left;
+                // An empty dataset takes any system.
+                let _ = empty.hold_in(crs);
+                empty
+            };
+            let mut filtered = map.layers.get(mi).filter(|l| l.has_drawn_filter(scale)).map(|l| {
+                let empty = empty_of(&l.dataset);
+                let mut probe = rustgis_map::Layer::new(l.id, empty);
+                probe.definition_query = l.definition_query.clone();
+                probe.time = l.time.clone();
+                probe.display_filters = l.display_filters.clone();
+                probe
+            });
+            // The rows before this batch, for `@row_number`.
+            let mut offset = 0;
+            let fields: Option<&[usize]> = if filtered.is_some() { None } else { Some(&[]) };
+            let result = visit_draw(source.as_ref(), whole.as_ref(), fields, &mut |features| {
+                let drawn = filtered.as_mut().map(|probe| {
+                    let mut batch = empty_of(&probe.dataset);
+                    for feature in &features {
+                        batch.features.push_row(feature.clone());
+                    }
+                    probe.dataset = batch;
+                    // One bounded batch: the read checks Cancel between batches.
+                    probe.drawn_rows_with(scale, &env.at_row_offset(offset))
+                });
+                offset += features.len();
+                for (row, feature) in features.into_iter().enumerate() {
+                    if drawn.as_ref().is_some_and(|d| d.get(row) == Some(&false)) {
+                        continue;
+                    }
                     let (_, geometry, _) = feature.into_parts();
                     if let Some(g) = geometry {
                         let g = match (ctx.globe.is_some(), crs == rustgis_data::raster::Crs::LonLat) {
@@ -11468,21 +11630,52 @@ fn polygon_mask(
                 source.clear_whole_draw_error();
             }
         } else if let Some(ml) = map.layers.get_mut(mi) {
+            // A stopped pass over the layer stops the frame.
+            let drawn = match ml.has_drawn_filter(scale) {
+                true => Some(ml.drawn_rows_with_checked(scale, env).ok()?),
+                false => None,
+            };
+            let shown = |row: usize| drawn.as_ref().is_none_or(|d| d.get(row) != Some(&false));
             if ctx.globe.is_some() {
                 // In longitude/latitude: its copy there when it is held in another system.
                 if ml.lonlat_in().is_empty() {
-                    ml.dataset.features.rows().filter_map(|f| f.geometry()).for_each(|g| add(&g));
+                    let rows = ml.dataset.features.rows().enumerate().filter(|(row, _)| shown(*row));
+                    rows.filter_map(|(_, f)| f.geometry()).for_each(|g| add(&g));
                 } else {
-                    ml.lonlat_cache().iter().flatten().for_each(&mut add);
+                    for (row, g) in ml.lonlat_cache().iter().enumerate() {
+                        if let Some(g) = g
+                            && shown(row)
+                        {
+                            add(g);
+                        }
+                    }
                 }
             } else {
-                ml.projected_in(flat, key).iter().flatten().for_each(|g| add(&g));
+                for (row, g) in ml.projected_in(flat, key).iter().enumerate() {
+                    if let Some(g) = g
+                        && shown(row)
+                    {
+                        add(&g);
+                    }
+                }
             }
         }
-        entry.insert(pb.finish());
+        if stopped {
+            return None;
+        }
+        entry.insert(MaskPath { union: pb.finish(), alone });
     }
-    if let Some(p) = paths.get(&mi).and_then(Option::as_ref) {
-        m.fill_path(p, FillRule::EvenOdd, true, Transform::from_translate(pad as f32, pad as f32));
+    if let Some(shapes) = paths.get(&mi) {
+        let at = Transform::from_translate(pad as f32, pad as f32);
+        if let Some(p) = &shapes.union {
+            m.fill_path(p, FillRule::Winding, true, at);
+        }
+        for (i, p) in shapes.alone.iter().enumerate() {
+            if i % cancel::EVERY == 0 && cancel::requested() {
+                return None;
+            }
+            m.fill_path(p, FillRule::EvenOdd, true, at);
+        }
     }
     Some(())
 }
@@ -11517,6 +11710,7 @@ fn tone_masks(
     flat: &rustgis_map::projection::Flat,
     key: &str,
     scale: f64,
+    env: &Env,
     paths: &mut MaskPaths,
     failed_source: &mut Option<u64>,
 ) -> Option<Vec<(ToneMask, tiny_skia::Mask)>> {
@@ -11536,7 +11730,7 @@ fn tone_masks(
             return None;
         }
         let mut m = shadow::try_mask(gw, gh)?;
-        polygon_mask(map, &ctx, flat, key, Some(&by.layer), paths, failed_source, &mut m, pad)?;
+        polygon_mask(map, &ctx, flat, key, Some(&by.layer), scale, env, paths, failed_source, &mut m, pad)?;
         if pad > 0 {
             m = feathered(&m, feather, pad as usize)?;
         }
@@ -11586,6 +11780,8 @@ fn tile_masks(
     h: u32,
     flat: &rustgis_map::projection::Flat,
     key: &str,
+    scale: f64,
+    env: &Env,
     paths: &mut MaskPaths,
     failed_source: &mut Option<u64>,
 ) -> Option<Vec<(usize, tiny_skia::Mask)>> {
@@ -11599,7 +11795,7 @@ fn tile_masks(
     let mut out = Vec::with_capacity(wanted.len());
     for (i, by) in wanted {
         let mut m = tiny_skia::Mask::new(w, h)?;
-        polygon_mask(map, ctx, flat, key, Some(&by), paths, failed_source, &mut m, 0)?;
+        polygon_mask(map, ctx, flat, key, Some(&by), scale, env, paths, failed_source, &mut m, 0)?;
         out.push((i, m));
     }
     Some(out)
@@ -11620,13 +11816,14 @@ fn layer_masks(
     flat: &rustgis_map::projection::Flat,
     key: &str,
     scale: f64,
+    env: &Env,
     grown: f64,
     full_res: bool,
     failed_source: &mut Option<u64>,
     only: Option<&[u32]>,
 ) -> Option<Vec<(u32, tiny_skia::Mask)>> {
     let mut paths = MaskPaths::new();
-    layer_masks_in(map, ctx, w, h, flat, key, scale, grown, full_res, failed_source, only, &mut paths)
+    layer_masks_in(map, ctx, w, h, flat, key, scale, env, grown, full_res, failed_source, only, &mut paths)
 }
 
 /// [`layer_masks`], with the mask layers' paths read so far this frame (a tile layer's mask's).
@@ -11638,6 +11835,7 @@ fn layer_masks_in(
     flat: &rustgis_map::projection::Flat,
     key: &str,
     scale: f64,
+    env: &Env,
     grown: f64,
     full_res: bool,
     failed_source: &mut Option<u64>,
@@ -11659,7 +11857,7 @@ fn layer_masks_in(
     for (id, by, values, swipe) in wanted {
         // A mask that can't be allocated fails the frame: drawn unmasked, its layer would be whole.
         let mut m = tiny_skia::Mask::new(w, h)?;
-        polygon_mask(map, ctx, flat, key, by.as_deref(), paths, failed_source, &mut m, 0)?;
+        polygon_mask(map, ctx, flat, key, by.as_deref(), scale, env, paths, failed_source, &mut m, 0)?;
         if let Some(x) = swipe
             && let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, (w as f64 * (grown + x) / (1.0 + 2.0 * grown)) as f32, h as f32)
         {
@@ -22987,7 +23185,7 @@ mod tests {
         if let Some(l) = m.layer_mut(id) {
             l.extrusion = Some(rustgis_map::effects::Extrusion { height: 1_000.0, factor: 1.0, ..Default::default() });
         }
-        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &mut None).unwrap().remove(&id).unwrap();
+        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &Env::default(), &mut None).unwrap().remove(&id).unwrap();
         // The middles on the map's projection, as `standing` reads them.
         let middles: Vec<Coord> =
             m.layer(id).unwrap().projected_cache().iter().map(|g| g.and_then(|g| footprint_middle(&g)).unwrap()).collect();
@@ -23079,7 +23277,8 @@ mod tests {
         }
         let camera = Camera { center: c(0.0, 0.0), res: 2_000.0, bearing: 0.0, pitch: 40.0 };
         let view = View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
-        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, false, false, &mut None).unwrap().remove(&id).unwrap();
+        let shown =
+            standing(&mut m, &view, TILT_DRAPE_MARGIN, None, false, false, &Env::default(), &mut None).unwrap().remove(&id).unwrap();
         assert_eq!(shown, vec![false, true], "the block in view reads its ground; the one far past it stands");
     }
 
@@ -23117,7 +23316,7 @@ mod tests {
             l.extrusion = Some(rustgis_map::effects::Extrusion { height: 10.0, factor: 1.0, ..Default::default() });
             l.mask = Some("district".into());
         }
-        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &mut None).unwrap().remove(&id).unwrap();
+        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &Env::default(), &mut None).unwrap().remove(&id).unwrap();
         let standing_up: Vec<f64> = shown.iter().zip(&on_screen).filter(|(s, _)| **s).map(|(_, sy)| *sy).collect();
         assert!(on_screen.len() > 1000, "{} blocks", on_screen.len());
         assert!(standing_up.is_empty(), "{} stand on hidden ground, at rows {standing_up:?}", standing_up.len());
@@ -23171,7 +23370,7 @@ mod tests {
         if let Some(l) = m.layer_mut(id) {
             l.extrusion = Some(rustgis_map::effects::Extrusion { height: 1_000.0, factor: 1.0, ..Default::default() });
         }
-        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &mut None).unwrap().remove(&id).unwrap();
+        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &Env::default(), &mut None).unwrap().remove(&id).unwrap();
         let (w, h) = (flat.width() as i64, flat.height() as i64);
         let (mut checked, mut wrong) = (0, Vec::new());
         for (k, (sx, sy)) in at.iter().enumerate() {
@@ -26444,6 +26643,9 @@ mod heat_tests;
 
 #[cfg(test)]
 mod layer_tone_tests;
+
+#[cfg(test)]
+mod mask_union_tests;
 
 #[cfg(test)]
 mod additive_blend_tests;

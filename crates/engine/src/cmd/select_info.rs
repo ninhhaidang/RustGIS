@@ -155,6 +155,7 @@ pub(super) fn outside_masks(s: &mut Session, lon: f64, lat: f64, picked: Option<
         .filter_map(|(i, t)| Some((i, t.name.clone(), t.mask.clone()?)))
         .filter(|(i, ..)| map.tiles.get(*i).is_some_and(|t| next_fetch(t, lon, lat, at, m_per_px).is_some()))
         .collect();
+    let scale = s.scale();
     let map = s.map_mut();
     // Memoise per distinct mask name (case-insensitively, as `mask_polygon_layer` matches) so
     // multiple WMS layers sharing one mask scan its polygons only once per click.
@@ -165,7 +166,7 @@ pub(super) fn outside_masks(s: &mut Session, lon: f64, lat: f64, picked: Option<
             let out = match checked.iter().find(|(k, _)| k.eq_ignore_ascii_case(by)) {
                 Some((_, r)) => *r,
                 None => {
-                    let r = map.mask_leaves_out(by, p);
+                    let r = map.mask_leaves_out(by, p, scale);
                     checked.push((by.clone(), r));
                     r
                 }

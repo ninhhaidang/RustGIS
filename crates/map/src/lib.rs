@@ -6308,24 +6308,30 @@ impl Map {
     }
 
     /// Whether the mask `by` names ([`Map::mask_polygon_layer`]) leaves out a point in the camera's
-    /// coordinates, as a frame fills it: outside its polygons, which are filled even-odd, all
-    /// rings together, so where two of them overlap is outside too. Every feature counts, as for
-    /// the frame. Only the shapes whose kept box ([`Layer::projected_extents`]) holds the point are
-    /// read. `None` when it leaves nothing out there that this can tell: no polygon layer has that
-    /// name (the layer is drawn whole), or its shapes are streamed from their source, which only
-    /// a frame reads.
-    pub fn mask_leaves_out(&mut self, by: &str, p: Coord) -> Option<bool> {
+    /// coordinates, as a frame fills it at 1:`scale`: outside every one of its polygons, each with
+    /// its own holes (even-odd), so where two of them overlap is inside. A feature its definition
+    /// query, time window or display filters hide doesn't count, as for the frame. Only the shapes
+    /// whose kept box ([`Layer::projected_extents`]) holds the point are read. `None` when it
+    /// leaves nothing out there that this can tell: no polygon layer has that name (the layer is
+    /// drawn whole), or its shapes are streamed from their source, which only a frame reads.
+    pub fn mask_leaves_out(&mut self, by: &str, p: Coord, scale: f64) -> Option<bool> {
         let (flat, key) = (self.flat(), self.projection.code());
         let mi = self.mask_polygon_layer(by)?;
         let l = self.layers.get_mut(mi)?;
         if l.source.is_some() || l.dataset.windowed {
             return None;
         }
+        // A stopped pass answers nothing.
+        let drawn = match l.has_drawn_filter(scale) {
+            true => Some(l.drawn_rows_checked(scale).ok()?),
+            false => None,
+        };
         l.projected_in(&flat, &key);
         let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
-        let mut inside = false;
-        for row in l.projected_rows_where(|e| e.contains(p)) {
-            if let Some(Geometry::Polygon(polys)) = shapes.get(row).as_deref()
+        let covered = l.projected_rows_where(|e| e.contains(p)).into_iter().any(|row| {
+            let mut inside = false;
+            if drawn.as_ref().is_none_or(|d| d.get(row) != Some(&false))
+                && let Some(Geometry::Polygon(polys)) = shapes.get(row).as_deref()
                 && boxes.get(row).is_none_or(|e| e.contains(p))
             {
                 for ring in polys.iter().flatten() {
@@ -6336,8 +6342,9 @@ impl Map {
                     }
                 }
             }
-        }
-        Some(!inside)
+            inside
+        });
+        Some(!covered)
     }
 
     /// The feature drawn on top under a point in the camera's coordinates, among the visible layers
@@ -10105,8 +10112,9 @@ mod tests {
         let shapes = m.layers[0].projected_in(&flat, &key).to_vec();
         for _ in 0..300 {
             let p = lonlat_to_merc(Coord::new(next() * 5.0 - 52.5, next() * 5.0 - 22.5));
-            let mut inside = false;
-            for g in shapes.iter().flatten() {
+            // Even-odd within a shape, the shapes together.
+            let covered = shapes.iter().flatten().any(|g| {
+                let mut inside = false;
                 if let Geometry::Polygon(polys) = g {
                     for ring in polys.iter().flatten() {
                         for run in ring.split(|c| !c.is_finite()) {
@@ -10114,8 +10122,9 @@ mod tests {
                         }
                     }
                 }
-            }
-            assert_eq!(m.mask_leaves_out("shapes", p), Some(!inside), "{p:?}");
+                inside
+            });
+            assert_eq!(m.mask_leaves_out("shapes", p, 1e6), Some(!covered), "{p:?}");
         }
         assert!(m.layers[0].hit_index_bytes() > 0);
         // Its index goes with the projected copy, whichever way that is let go.
@@ -10145,6 +10154,26 @@ mod tests {
         assert_eq!(m.hits_in(&Extent::from_points(a, b), 1e6), vec![(id, vec![0, 1])]);
     }
 
+    /// #6335: as the frame fills it, a mask is the union of the features its layer draws.
+    #[test]
+    fn mask_leaves_out_nothing_where_two_features_overlap() {
+        use rustgis_data::{Field, FieldType, Value};
+        let square = |x: f64| {
+            let ring = [(x, 0.0), (x + 20.0, 0.0), (x + 20.0, 20.0), (x, 20.0), (x, 0.0)];
+            Geometry::Polygon(vec![vec![ring.map(|(x, y)| Coord::new(x, y)).to_vec()]])
+        };
+        let mut d = Dataset::new("Mask", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+        d.push(Some(square(0.0)), vec![Value::Int(1)]);
+        d.push(Some(square(10.0)), vec![Value::Int(2)]);
+        let mut m = Map::new("m");
+        let id = m.add_dataset(d);
+        let at = |lon| lonlat_to_merc(Coord::new(lon, 10.0));
+        let out = |m: &mut Map| [5.0, 15.0, 25.0, 35.0].map(|lon| m.mask_leaves_out("Mask", at(lon), 1e6));
+        assert_eq!(out(&mut m), [Some(false), Some(false), Some(false), Some(true)]);
+        m.layer_mut(id).unwrap().definition_query = Some("n = 1".into());
+        assert_eq!(out(&mut m), [Some(false), Some(false), Some(true), Some(true)]);
+    }
+
     /// A mask layer with non-finite projected vertices splits at them and closes each finite run,
     /// matching the renderer; a streamed or windowed mask layer returns `None` rather than judging
     /// from partial resident rows (#2530).
@@ -10157,15 +10186,15 @@ mod tests {
         m.add_dataset(d);
         let inside = lonlat_to_merc(Coord::new(5.0, 5.0));
         let outside = lonlat_to_merc(Coord::new(15.0, 5.0));
-        assert_eq!(m.mask_leaves_out("Mask", inside), Some(false));
-        assert_eq!(m.mask_leaves_out("Mask", outside), Some(true));
+        assert_eq!(m.mask_leaves_out("Mask", inside, 1e6), Some(false));
+        assert_eq!(m.mask_leaves_out("Mask", outside, 1e6), Some(true));
         // A windowed (streamed) mask layer holds only partial resident rows: ask as before.
         m.layers[0].dataset.windowed = true;
-        assert_eq!(m.mask_leaves_out("Mask", outside), None);
+        assert_eq!(m.mask_leaves_out("Mask", outside, 1e6), None);
         m.layers[0].dataset.windowed = false;
         // Any source-backed mask (even non-chunk or unopened) returns None too.
         m.layers[0].source = Some(source::SourceLayer::default());
-        assert_eq!(m.mask_leaves_out("Mask", outside), None);
+        assert_eq!(m.mask_leaves_out("Mask", outside, 1e6), None);
     }
 
     /// A ring with a place the projection can't show has a gap, through which its inside runs on

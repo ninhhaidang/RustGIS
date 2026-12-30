@@ -154,7 +154,7 @@ mod tests {
             bursts: Default::default(),
         };
         let (flat, scale) = (map.flat(), map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M);
-        crate::layer_masks(map, &ctx, w, 4, &flat, "test", scale, 0.0, false, &mut None, None)
+        crate::layer_masks(map, &ctx, w, 4, &flat, "test", scale, &rustgis_data::query::Env::default(), 0.0, false, &mut None, None)
     }
 
     /// A mask that can't be allocated fails the frame rather than drawing its layer whole.
