@@ -1013,11 +1013,16 @@ impl LineStroke {
         self.level.unwrap_or_else(|| u8::try_from(i).unwrap_or(u8::MAX))
     }
 
-    /// The colour and width it draws a feature whose renderer symbol is `s` with. A gradient's is
-    /// the colour halfway along, for what shows one colour: clear only when both its ends are.
+    /// Its own colour, for what shows one: a gradient's is the one halfway along, clear only when
+    /// both its ends are. `None` for the symbol's.
+    pub fn one_color(&self) -> Option<Rgba> {
+        self.fade().map(|g| g.from.lerp(g.to, 0.5)).or(self.color)
+    }
+
+    /// The colour and width it draws a feature whose renderer symbol is `s` with, its colour as
+    /// [`LineStroke::one_color`].
     pub fn resolve(&self, s: &Symbol) -> (Rgba, f32) {
-        let color = self.fade().map(|g| g.from.lerp(g.to, 0.5)).or(self.color);
-        (color.unwrap_or(s.stroke), self.width.unwrap_or(s.stroke_width))
+        (self.one_color().unwrap_or(s.stroke), self.width.unwrap_or(s.stroke_width))
     }
 
     /// Brought into range: finite, width 0 to [`MAX_STROKE_WIDTH`], offset within

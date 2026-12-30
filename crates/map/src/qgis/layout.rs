@@ -149,6 +149,8 @@ pub(super) struct Tally {
     joined_lines: usize,
     /// Lines with an arrow line, drawn as their symbol's top layer.
     arrow_lines: usize,
+    /// Lines with an interpolated line, drawn as their symbol's top layer.
+    faded_lines: usize,
     unplaced: usize,
     over: usize,
     pixels: usize,
@@ -1396,6 +1398,7 @@ fn line_item(
                 let dash = c.strokes.last().and_then(|st| st.dash);
                 // (A line is drawn as its symbol's top layer, an arrow as its body: said once.)
                 tally.arrow_lines += usize::from(c.strokes.iter().any(|st| st.arrow.is_some()));
+                tally.faded_lines += usize::from(c.strokes.iter().any(|st| st.fade().is_some()));
                 (fade(c.symbol.stroke), f64::from(c.symbol.stroke_width), dash)
             }
             None => (fade(Rgba::rgb(0, 0, 0)), 0.3 * crate::layout::PT_PER_MM, None),
@@ -1600,6 +1603,14 @@ impl Tally {
                     "its print layouts' lines with an arrow line, drawn as one line in their top layer's colour, width and dashes (an arrow as wide as its body), without heads, outline, offset, markers or the layers under it ({})",
                     self.arrow_lines
                 ),
+            );
+        }
+        if self.faded_lines > 0 {
+            report.lost(
+                "",
+                NoteKind::Approximated,
+                LossCode::ApproximatedQgisImport,
+                format!("its print layouts' lines with an interpolated line, drawn as one line in their top layer's colour, an interpolated one's halfway along it ({})", self.faded_lines),
             );
         }
         for (n, what) in skipped {

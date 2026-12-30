@@ -491,7 +491,11 @@ Each layer keeps its look:
   rendering passes as their levels when the renderer draws in symbol levels; marker and hashed
   lines as strokes of markers or hash marks, at their places (intervals, vertices, the ends, the
   middle), turned with the line, their markers' offsets and angles kept; QGIS's line markers, on
-  points and along lines, as hash marks; arrow lines as strokes
+  points and along lines, as hash marks; interpolated lines as strokes that
+  [fade along the line](cartography.md#symbology) between the colours their ramp gives their two
+  ends (a ramp with other colours between, or in steps, noted; one whose ends take their values from
+  a field or an expression in the middle colour, and a width that changes along the line as the one
+  halfway, noted too); arrow lines as strokes
   drawing an [arrow](cartography.md#symbology) of their widths, heads, half, curve and placement,
   filled in their fill symbol's colour and outlined in its outline's (a fill of a pattern or of
   several layers in its one colour, a hairline outline 1 point wide, noted with the loss codes
@@ -778,7 +782,9 @@ class's symbol and label, a point layer's Proportional Symbols and the sizes (a 
 field's range of values on a marker or a plain line (as QGIS's size assistant), its markers (shapes
 and font characters) and points' stacked marks (hash marks as QGIS's line markers), its
 lines' stacked strokes with their dashes, offsets, caps and joins, markers and hash marks along
-them (as QGIS's marker and hashed lines) and arrows (as its arrow lines), its polygons' fills
+them (as QGIS's marker and hashed lines), arrows (as its arrow lines) and gradients along them (as
+its interpolated lines, which QGIS has since 3.20; on a dashed or offset stroke, the colour halfway,
+noted), its polygons' fills
 (colours, hatch lines, dots, and gradient and shapeburst fills with their colour stops) and outline,
 sizes, colours and angles from fields or expressions (and a point's angle from a field) on a plain
 marker, line or fill, on stacked marks their size, which scales them and their offsets together as

@@ -305,8 +305,8 @@ impl Reading {
         if self.plain_symbols > 0 {
             approximated(n(
                 self.plain_symbols,
-                "an annotation's symbol of dashes, offsets, patterns or several layers, drawn in one colour and outline",
-                "annotations' symbols of dashes, offsets, patterns or several layers, drawn in one colour and outline",
+                "an annotation's symbol of dashes, offsets, patterns, gradients or several layers, drawn in one colour and outline",
+                "annotations' symbols of dashes, offsets, patterns, gradients or several layers, drawn in one colour and outline",
             ));
         }
         if self.round_markers > 0 {

@@ -10,11 +10,13 @@ use crate::Rgba;
 use crate::fills::{FillLayer, FillPattern, GradientPoint, GradientShape, Spread, Stop, Stops};
 use crate::symbol_by::{MAX_SIZE, SizeBy, SizeScaling, SymbolBy};
 use crate::symbology::{
-    ArrowHalf, ArrowHeads, Dash, Glyph, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MAX_ARROW_SIZE, MAX_DASH_STEPS,
-    MAX_MARKER_INTERVAL, MAX_PICTURES, MAX_PICTURES_BYTES, MAX_STROKE_OFFSET, MAX_STROKE_WIDTH, MAX_STROKES, Marker, MarkerRotation,
-    Picture, Placements, Symbol,
+    ArrowHalf, ArrowHeads, Dash, Glyph, LineArrow, LineCap, LineGradient, LineJoin, LineMark, LineMarkers, LineStroke, MAX_ARROW_SIZE,
+    MAX_DASH_STEPS, MAX_MARKER_INTERVAL, MAX_PICTURES, MAX_PICTURES_BYTES, MAX_STROKE_OFFSET, MAX_STROKE_WIDTH, MAX_STROKES, Marker,
+    MarkerRotation, Picture, Placements, Symbol,
 };
 use rustgis_data::loss::LossCode;
+
+mod interpolated;
 
 /// A symbol layer's settings by name.
 type Props = Vec<(String, String)>;
@@ -44,6 +46,8 @@ pub(super) struct Converted {
     pub outline_level: Option<Outline>,
     /// The shadows and glows its layers' draw effects give, each layer's that has any.
     pub effects: Vec<super::effects::Effects>,
+    /// Whether the renderer draws in symbol levels, so a lone stroke's level above 0 matters.
+    pub levels: bool,
 }
 
 /// A fill symbol's outline in levels: the pass it is drawn at, and its top fill's (level 0 with no
@@ -56,10 +60,18 @@ pub struct Outline {
 
 impl Converted {
     /// Whether the strokes say more than the symbol's single line does: more than one, or one
-    /// shifted sideways, dashed, of markers or an arrow.
+    /// shifted sideways, dashed, of markers, an arrow, a gradient, or at a symbol level above 0
+    /// when symbol levels are on.
     pub fn stacked(&self) -> bool {
         self.strokes.len() > 1
-            || self.strokes.iter().any(|s| s.offset != 0.0 || s.dash.is_some() || s.markers.is_some() || s.arrow.is_some())
+            || self.strokes.iter().any(|s| {
+                s.offset != 0.0
+                    || s.dash.is_some()
+                    || s.markers.is_some()
+                    || s.arrow.is_some()
+                    || s.gradient.is_some()
+                    || (self.levels && s.level.unwrap_or(0) > 0)
+            })
     }
 }
 
@@ -184,6 +196,7 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
             fills: Vec::new(),
             outline_level: None,
             effects: Vec::new(),
+            levels: false,
         };
     }
     // Noted once for the symbol, whichever of its opacities (its own, an image layer's, a marker
@@ -258,8 +271,9 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
             shifted_apart |= offset_pair(p, layer, &mut Report::default()) != (0.0, 0.0);
         }
         for (name, property) in active {
-            // A mark's offset scaled with its size, as RustGIS scales it.
-            if name == "offset" && with_size {
+            // A mark's offset scaled with its size, as RustGIS scales it. An interpolated line's ends
+            // are read with the line.
+            if (name == "offset" && with_size) || interpolated::is_end(node, name) {
                 continue;
             }
             // The share of the symbol's size this layer's is.
@@ -398,6 +412,27 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
             "SVG markers whose colours the style sets, with colours or outline widths from a field or an expression, drawn as circles",
         );
     }
+    // A lone plain line kept only for its symbol level, whose colour or width an expression sets:
+    // the plain line at level 0 (said), which takes the expression and field-range sizing.
+    if sym.attribute("type") == Some("line")
+        && (by.stroke.is_some() || by.stroke_width.is_some())
+        && out.levels
+        && let [only] = out.strokes.as_slice()
+        && only.level.unwrap_or(0) > 0
+        && only.offset == 0.0
+        && only.dash.is_none()
+        && only.markers.is_none()
+        && only.arrow.is_none()
+        && only.gradient.is_none()
+    {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            rustgis_data::loss::LossCode::ApproximatedLevels,
+            "a line's symbol level above 0, where an expression sets its colour or width: drawn as the plain line, at level 0",
+        );
+        out.strokes.clear();
+    }
     // A line of stacked strokes draws each with its own colour and width.
     if sym.attribute("type") == Some("line") && out.stacked() && (by.stroke.is_some() || by.stroke_width.is_some()) {
         // (A lone arrow is stacked too, and its colour and outline are its fill symbol's: with an
@@ -456,6 +491,7 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     out.symbol.stroke = fade(out.symbol.stroke);
     for s in &mut out.strokes {
         s.color = s.color.map(fade);
+        s.gradient = s.gradient.map(|g| LineGradient { from: fade(g.from), to: fade(g.to) });
         if let Some(m) = &mut s.markers {
             m.outline = m.outline.map(fade);
         }
@@ -718,8 +754,16 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
                                 ),
                             );
                         }
+                        if strokes.iter().any(|st| st.fade().is_some()) {
+                            report.lost(
+                                layer,
+                                NoteKind::Approximated,
+                                LossCode::ApproximatedQgisImport,
+                                "interpolated lines in line pattern fills, drawn in the colour halfway along them",
+                            );
+                        }
                         // An arrow's hatch: its body, filled in its colour (its stroke's width is its outline's).
-                        strokes.iter().map(|st| (st.color, st.arrow.map(|a| a.start_width.max(a.end_width)).or(st.width))).collect()
+                        strokes.iter().map(|st| (st.one_color(), st.arrow.map(|a| a.start_width.max(a.end_width)).or(st.width))).collect()
                     }
                     _ => vec![(None, None)],
                 };
@@ -824,6 +868,7 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
         fills: stack,
         outline_level,
         effects: Vec::new(),
+        levels: false,
     }
 }
 
@@ -1061,6 +1106,7 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
             }
             class @ ("MarkerLine" | "HashLine") => strokes.extend(along(*l, p, class == "HashLine", reference, levels, layer, report)),
             "ArrowLine" => strokes.extend(arrow_line(*l, p, reference, levels, layer, report)),
+            "InterpolatedLine" => strokes.extend(interpolated::interpolated_line(*l, p, reference, levels, layer, report)),
             other => report.skipped(layer, format!("{other} line symbol layers")),
         }
     }
@@ -1077,7 +1123,7 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
     let top = strokes.last();
     let symbol = match top {
         Some(s) => {
-            let c = s.color.unwrap_or(Rgba::new(0, 0, 0, 0));
+            let c = s.one_color().unwrap_or(Rgba::new(0, 0, 0, 0));
             // An arrow's line is its body, filled in its colour (its stroke's width is its outline's).
             // (A body past a line's widest is cut where the symbol is drawn as a line, and said.)
             let width = s.arrow.map_or_else(|| s.width.unwrap_or(1.0), |a| a.start_width.max(a.end_width));
@@ -1094,6 +1140,7 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
         fills: Vec::new(),
         outline_level: None,
         effects: Vec::new(),
+        levels,
     }
 }
 
@@ -1679,6 +1726,7 @@ fn marker(
         fills: Vec::new(),
         outline_level: None,
         effects: Vec::new(),
+        levels: false,
     }
 }
 

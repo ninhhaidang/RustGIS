@@ -220,11 +220,89 @@ fn moved_strokes_dont_say_it_again_and_copies_do() {
         s.run("layer.lineStrokes", &json!({"layer": "Rivers", "strokes": []})).unwrap();
     }
     // A cap too, which markers don't draw with.
-    let capped = json!([{"cap": "flat", "markers": {"mark": "circle"}}]);
-    for call in [json!({"layer": "Rivers", "strokes": capped}), json!({"layer": "Rivers", "index": 0, "strokes": capped})] {
+    let capped = json!({"cap": "flat", "markers": {"mark": "circle"}});
+    let wider = json!({"cap": "flat", "width": 4, "markers": {"mark": "circle"}});
+    let reset = json!({"markers": {"mark": "circle"}});
+    let calls = [
+        (json!({"strokes": [capped]}), true),
+        (json!({"strokes": [plain, capped]}), false),
+        (json!({"strokes": [capped, plain]}), false),
+        (json!({"strokes": [capped, plain, capped]}), true),
+        (json!({"strokes": [plain, capped]}), false),
+        // Changed at its place, and a stroke added.
+        (json!({"strokes": [plain, wider, plain]}), false),
+        // Resetting cap to round while appending or removing another stroke still notifies.
+        (json!({"strokes": [capped]}), true),
+        (json!({"strokes": [reset, plain]}), true),
+        (json!({"strokes": [capped, plain]}), true),
+        (json!({"strokes": [reset]}), true),
+        // Inserting a default marker stroke before a moved capped stroke does not notify.
+        (json!({"strokes": [capped]}), true),
+        (json!({"strokes": [reset, capped]}), false),
+        (json!({"index": 0, "strokes": [capped]}), true),
+    ];
+    for (mut call, want) in calls {
+        call["layer"] = json!("Rivers");
         let mark = s.notice_mark();
         s.run("layer.lineStrokes", &call).unwrap();
         let said = s.notices_since(mark);
-        assert!(said.len() == 1 && said[0].text.contains("a cap, join or dash"), "{call}: {said:?}");
+        assert_eq!(said.len(), usize::from(want), "{call}: {said:?}");
+        assert!(said.iter().all(|n| n.text.starts_with("1 stroke(s)") && n.text.contains("a cap, join or dash")), "{said:?}");
     }
+}
+
+/// QGIS's interpolated line comes in as a stroke that fades, by a style and by a project, which then
+/// require `line-gradients`; on a layer of polygons it is said that it doesn't fade.
+#[test]
+fn a_qgis_interpolated_line_fades() {
+    let ramp = r##"<Option name="color_ramp_shader" type="Map"><Option name="color_ramp_shader_items_list" type="List">
+        <Option type="Map"><Option name="color" value="255,0,0,255"/><Option name="value" value="0"/></Option>
+        <Option type="Map"><Option name="color" value="0,0,255,255"/><Option name="value" value="1"/></Option></Option></Option>"##;
+    let end = |name: &str, v: u8| {
+        format!(
+            r#"<Option name="{name}" type="Map"><Option name="active" value="true"/><Option name="expression" value="{v}"/><Option name="type" value="3"/></Option>"#
+        )
+    };
+    let renderer = format!(
+        r#"<renderer-v2 type="singleSymbol"><symbols><symbol type="line" name="0" alpha="1"><layer class="InterpolatedLine" enabled="1">
+        <Option type="Map">{ramp}<Option name="coloring_method" value="1"/><Option name="line_width" value="1"/></Option>
+        <data_defined_properties><Option type="Map"><Option name="properties" type="Map">{}{}</Option></Option></data_defined_properties>
+        </layer></symbol></symbols></renderer-v2>"#,
+        end("lineStartColorValue", 0),
+        end("lineEndColorValue", 1)
+    );
+    let want = Some(LineGradient { from: Rgba::rgb(255, 0, 0), to: Rgba::rgb(0, 0, 255) });
+    let needs = |s: &Session| s.project.required_capabilities().contains(&crate::project::LINE_GRADIENTS);
+    let note = "which draw only on a line layer";
+
+    let mut s = Session::new(crate::sample::world_project());
+    let qml = format!("<qgis>{renderer}</qgis>");
+    let r = s.run("style.importQgis", &json!({"layer": "Rivers", "text": qml})).unwrap();
+    assert!(!r["notes"].to_string().contains("interpolated"), "{r}");
+    assert_eq!(s.map().layer_by_name("Rivers").unwrap().line_strokes[0].gradient, want);
+    assert!(needs(&s));
+    let r = s.run("style.importQgis", &json!({"layer": "Countries", "text": qml})).unwrap();
+    assert!(r["notes"].to_string().contains(note), "{r}");
+
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data/sample.gpkg");
+    let layer = |name: &str, table: &str| {
+        format!(
+            r#"<maplayer type="vector"><id>{name}</id><layername>{name}</layername><provider>ogr</provider>
+            <datasource>{}|layername={table}</datasource>{renderer}</maplayer>"#,
+            data.display()
+        )
+    };
+    let qgs = format!(
+        r#"<qgis version="3.40.5"><projectlayers>{}{}</projectlayers></qgis>"#,
+        layer("flows", "lines"),
+        layer("areas", "polygons")
+    );
+    let path = temp_path("interpolated-flows.qgs");
+    std::fs::write(&path, qgs).unwrap();
+    let mut s = Session::new(crate::sample::world_project());
+    let r = s.run("project.importQgis", &json!({"path": path})).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(s.map().layer_by_name("flows").unwrap_or_else(|| panic!("{r}")).line_strokes[0].gradient, want);
+    assert!(needs(&s));
+    assert_eq!(r.to_string().matches(note).count(), 1, "{r}");
 }

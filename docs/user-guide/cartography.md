@@ -597,7 +597,8 @@ features** each fade on their own, and so does each piece of one that the edge o
 In a PDF or an SVG such a stroke is a picture, not a vector, and a notice says so. A shared web
 style, web layer, web map or web scene leaves out every stacked stroke, this one too, which a notice
 also says. Markers and arrows don't take a gradient, so a stroke drawn as them has no such row, and
-keeps the gradient it had. By command, `"gradient"` on a stroke:
+keeps the gradient it had. QGIS's interpolated line is read as such a stroke, and written from one.
+By command, `"gradient"` on a stroke:
 
 ```text
 layer.lineStrokes={"layer":"Rivers","strokes":[{"width":3,"gradient":{"from":"#B3E5FC","to":"#01579B"}}]}

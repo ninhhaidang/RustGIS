@@ -1150,6 +1150,7 @@ fn add_styled_layer(
     layer.style.check_heat(l, name, report);
     layer.style.check_grouping(l, name, report);
     layer.style.check_merged(l, name, report);
+    layer.style.check_line_gradients(l, name, report);
     bind_time(l, name, layer.style.time.as_deref(), report);
     Ok(Some(added_name))
 }
@@ -4038,6 +4039,7 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         style.check_heat(l, name, report);
         style.check_grouping(l, name, report);
         style.check_merged(l, name, report);
+        style.check_line_gradients(l, name, report);
         if let Some(text) = style.own_merge_replaced(merge_before, l) {
             report.approximated(name, text);
         }

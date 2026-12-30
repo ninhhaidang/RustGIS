@@ -1859,25 +1859,68 @@ fn label_settings_left_out_are_said() {
     );
 }
 
-/// A gradient along a line is written in its middle colour, said; a stroke in one colour, one whose
-/// gradient is of one colour, or one drawn as markers, which don't take a gradient, says nothing.
+/// A gradient along a line is written as QGIS's interpolated line, which reads back as it was, its
+/// level too. QGIS's has no dashes or offset: a stroke with either is written in its middle colour,
+/// said, as are a cap or join of another kind. A stroke in one colour, one whose gradient is of one
+/// colour, or one drawn as markers, which don't take a gradient, is no interpolated line.
 #[test]
-fn a_gradient_along_a_line_is_written_in_its_middle_colour() {
+fn a_gradient_along_a_line_reads_back_as_written() {
     let mut l = layer(GeometryType::Polyline);
-    let gradient = Some(crate::LineGradient { from: Rgba::rgb(255, 0, 0), to: Rgba::rgb(0, 0, 255) });
-    let line = LineStroke { width: Some(2.0), gradient, ..LineStroke::default() };
-    l.line_strokes = vec![line, line];
+    l.stroke_levels = true;
+    let gradient = Some(crate::LineGradient { from: Rgba::new(255, 0, 0, 64), to: Rgba::rgb(0, 0, 255) });
+    let under = LineStroke { color: Some(Rgba::rgb(9, 9, 9)), width: Some(5.0), level: Some(2), ..LineStroke::default() };
+    let line = LineStroke { width: Some(2.0), level: Some(3), gradient, ..LineStroke::default() };
+    l.line_strokes = vec![under, line];
     let written = write_style(&l).unwrap();
-    let said = "its colour gradients along lines, written in the colour halfway along";
-    assert_eq!(codes(&written), [(Some(LossCode::ApproximatedQgisExport), said)]);
-    let (back, _) = round_trip(&l);
-    assert_eq!((back.line_strokes[0].color, back.line_strokes[0].gradient), (Some(Rgba::rgb(128, 0, 128)), None));
+    assert_eq!(codes(&written), []);
+    let (back, report) = round_trip(&l);
+    assert!(report.notes.is_empty(), "{:?}\n{}", report.notes, written.text);
+    assert_eq!(back.line_strokes.len(), 2);
+    assert!(same_stroke(&back.line_strokes[0], &under) && same_stroke(&back.line_strokes[1], &line), "{:?}", back.line_strokes);
+    assert_eq!((back.line_strokes[0].gradient, back.line_strokes[1].gradient), (None, gradient));
+
+    let halfway =
+        "its colour gradients along dashed or offset lines, written in the colour halfway along (QGIS's interpolated line has neither)";
+    let dash = Dash::new(&[4.0, 2.0]);
+    for st in [LineStroke { dash, ..line }, LineStroke { offset: 3.0, ..line }] {
+        l.line_strokes = vec![st, st];
+        assert_eq!(codes(&write_style(&l).unwrap()), [(Some(LossCode::ApproximatedQgisExport), halfway)]);
+        let (back, _) = round_trip(&l);
+        assert_eq!((back.line_strokes[0].color, back.line_strokes[0].gradient), (Some(Rgba::new(128, 0, 128, 160)), None));
+        assert_eq!(back.line_strokes[0].dash.is_some(), st.dash.is_some());
+    }
+    l.line_strokes = vec![LineStroke { cap: LineCap::Butt, ..line }, LineStroke { join: LineJoin::Miter, ..line }];
+    let ends = "the caps and joins of its lines that fade, which QGIS's interpolated line has no setting for";
+    assert_eq!(codes(&write_style(&l).unwrap()), [(Some(LossCode::ApproximatedQgisExport), ends)]);
+
     let one = crate::LineGradient { from: Rgba::rgb(255, 0, 0), to: Rgba::rgb(255, 0, 0) };
     let plain = LineStroke { gradient: None, ..line };
-    for plain in [plain, LineStroke { gradient: Some(one), ..line }, LineStroke { markers: Some(Default::default()), ..line }] {
+    let kept = "its colour gradients on markers or arrows, kept but not drawn, which a QGIS style can't keep undrawn";
+    let arrow = LineStroke { arrow: Some(Default::default()), ..line };
+    for (plain, said) in [
+        (plain, None),
+        (LineStroke { gradient: Some(one), ..line }, None),
+        (LineStroke { markers: Some(Default::default()), ..line }, Some(kept)),
+        (arrow, Some(kept)),
+    ] {
         l.line_strokes = vec![plain];
-        assert_eq!(codes(&write_style(&l).unwrap()), [], "{plain:?}");
+        let written = write_style(&l).unwrap();
+        let said: Vec<_> = said.into_iter().map(|t| (Some(LossCode::DroppedQgisExport), t)).collect();
+        assert_eq!((codes(&written), written.text.contains("InterpolatedLine")), (said, false), "{plain:?}");
     }
+
+    // A colour kept under the gradient is the one QGIS shows with its ramp turned off.
+    l.line_strokes = vec![LineStroke { color: Some(Rgba::rgb(1, 2, 3)), ..line }];
+    let written = write_style(&l).unwrap();
+    assert!(written.text.contains("name=\"single_color\" type=\"QString\" value=\"1,2,3,255"), "{}", written.text);
+    l.merged = true;
+    let merged = "the gradients along its merged lines: RustGIS fades each merged line on its own, which QGIS may not do";
+    assert_eq!(codes(&write_style(&l).unwrap()), [(Some(LossCode::ApproximatedQgisExport), merged)]);
+    l.line_strokes = vec![LineStroke { dash, ..line }];
+    assert_eq!(codes(&write_style(&l).unwrap()), [(Some(LossCode::ApproximatedQgisExport), halfway)], "written in one colour");
+    let mut points = layer(GeometryType::Point);
+    points.line_strokes = vec![LineStroke { markers: Some(Default::default()), ..line }];
+    assert!(codes(&write_style(&points).unwrap()).contains(&(Some(LossCode::DroppedQgisExport), kept)));
 }
 
 /// Markers and hash marks along a line, and arrows, read back as written: their places, interval,
