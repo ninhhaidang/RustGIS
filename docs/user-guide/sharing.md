@@ -240,7 +240,8 @@ pane), or the one `store` names. The browser has no data stores: a Share As comm
 `path` there and is refused without one.
 
 - **Web Map** (`share.webMap`): an HTML page of visible layers (rasters as embedded images),
-  pan and zoom, a layer list and pop-ups. It uses a flat Mercator view, not the project's
+  pan and zoom (drag with the mouse or a finger; the wheel, two fingers or the **+** and **−**
+  buttons zoom), a layer list and pop-ups. It uses a flat Mercator view, not the project's
   projection, and does not include the basemap's web tiles.
 - **Web Layer** (`share.webLayer`): the selected layer as a static OGC API – Features collection,
   with its style and a viewer page, in a zip. **Geodata Service** (`share.geodataService`) writes

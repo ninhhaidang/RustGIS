@@ -1743,11 +1743,12 @@ fn write_web_map(
     write!(
         page,
         r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
-<style>html,body{{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}}canvas{{display:block}}
+<style>html,body{{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}}canvas{{display:block;touch-action:none}}
+#zoom{{position:fixed;left:10px;bottom:10px;display:flex;flex-direction:column;gap:6px}}#zoom button{{width:40px;height:40px;font-size:22px;border:0;border-radius:6px;background:#fffe;box-shadow:0 1px 4px #0003;cursor:pointer}}
 #panel{{position:fixed;top:8px;right:8px;background:#fffe;border-radius:6px;padding:6px 10px;font-size:13px;max-height:60vh;overflow:auto;box-shadow:0 1px 4px #0003}}
 #pop{{position:fixed;display:none;background:#fff;border-radius:6px;padding:6px 8px;font-size:12px;box-shadow:0 1px 6px #0004;max-width:320px;max-height:40vh;overflow:auto}}
 h1{{position:fixed;left:10px;top:4px;margin:0;font-size:16px;background:#fffc;padding:2px 8px;border-radius:4px}}</style></head>
-<body><h1>{title}</h1><canvas id="c"></canvas><div id="panel"></div><div id="pop"></div><script>
+<body><h1>{title}</h1><canvas id="c"></canvas><div id="zoom"><button type="button" id="in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" id="out" title="Zoom out" aria-label="Zoom out">−</button></div><div id="panel"></div><div id="pop"></div><script>
 const L=["#,
         title = html_escape(title)
     )
@@ -1819,9 +1820,19 @@ else if(t==='LineString'||t==='MultiLineString'){{g.beginPath();(t==='LineString
 else if(t==='Point'||t==='MultiPoint'){{(t==='Point'?[c]:c).forEach(p=>{{const [x,y]=merc(p[0],p[1]);g.beginPath();g.arc(sx(x),sy(y),Math.max(2,st.size/2),0,7);g.fill();if(st.width>0)g.stroke()}})}}}}
 function draw(){{cv.width=innerWidth;cv.height=innerHeight;g.fillStyle='{bg}';g.fillRect(0,0,cv.width,cv.height);
 L.forEach((l,k)=>{{if(!on[k])return;if(l.image){{const i=imgs[k];if(i&&i.complete){{const b=l.bounds;g.globalAlpha=1;g.drawImage(i,sx(b[0]),sy(b[3]),(b[2]-b[0])/res,(b[3]-b[1])/res)}}return}}l.features.forEach(f=>geom(f.geometry,f.style))}});g.globalAlpha=1}}
-let drag=null;cv.onmousedown=e=>drag=[e.clientX,e.clientY,false];onmouseup=e=>{{if(drag&&!drag[2])pick(e);drag=null}};
-onmousemove=e=>{{if(!drag)return;const dx=e.clientX-drag[0],dy=e.clientY-drag[1];if(Math.abs(dx)+Math.abs(dy)>2)drag[2]=true;cx-=dx*res;cy+=dy*res;drag[0]=e.clientX;drag[1]=e.clientY;draw()}};
-cv.onwheel=e=>{{e.preventDefault();const k=e.deltaY<0?0.8:1.25,mx=(e.clientX-cv.width/2)*res+cx,my=cy-(e.clientY-cv.height/2)*res;res*=k;cx=mx-(e.clientX-cv.width/2)*res;cy=my+(e.clientY-cv.height/2)*res;draw()}};
+function zoom(k,x,y){{const mx=(x-cv.width/2)*res+cx,my=cy-(y-cv.height/2)*res;res*=k;cx=mx-(x-cv.width/2)*res;cy=my+(y-cv.height/2)*res;draw()}}
+// The pointers down on the map, and where a press that may still be a click or tap began.
+const at=new Map();let tap=null;
+const mid=()=>{{const [a,b]=[...at.values()];return [(a[0]+b[0])/2,(a[1]+b[1])/2,Math.hypot(a[0]-b[0],a[1]-b[1])]}};
+cv.onpointerdown=e=>{{if(e.button)return;cv.setPointerCapture(e.pointerId);at.set(e.pointerId,[e.clientX,e.clientY]);tap=at.size===1?[e.clientX,e.clientY]:null}};
+cv.onpointermove=e=>{{if(!at.has(e.pointerId))return;const old=at.size>1?mid():at.get(e.pointerId);at.set(e.pointerId,[e.clientX,e.clientY]);const now=at.size>1?mid():at.get(e.pointerId);
+if(tap&&Math.hypot(e.clientX-tap[0],e.clientY-tap[1])>(e.pointerType==='mouse'?2:8))tap=null;
+cx-=(now[0]-old[0])*res;cy+=(now[1]-old[1])*res;if(old[2]&&now[2])zoom(old[2]/now[2],now[0],now[1]);else draw()}};
+cv.onpointerup=e=>{{if(at.delete(e.pointerId)&&tap)pick(e);tap=null}};
+cv.onpointercancel=e=>{{at.delete(e.pointerId);tap=null}};
+cv.onwheel=e=>{{e.preventDefault();zoom(e.deltaY<0?0.8:1.25,e.clientX,e.clientY)}};
+document.getElementById('in').onclick=()=>zoom(0.8,cv.width/2,cv.height/2);
+document.getElementById('out').onclick=()=>zoom(1.25,cv.width/2,cv.height/2);
 function inside(pt,r){{let c=false;for(let i=0,j=r.length-1;i<r.length;j=i++){{const a=merc(...r[i]),b=merc(...r[j]);if((a[1]>pt[1])!==(b[1]>pt[1])&&pt[0]<(b[0]-a[0])*(pt[1]-a[1])/(b[1]-a[1])+a[0])c=!c}}return c}}
 function pick(e){{const pt=[(e.clientX-cv.width/2)*res+cx,cy-(e.clientY-cv.height/2)*res],pop=document.getElementById('pop');
 for(let k=L.length-1;k>=0;k--){{if(!on[k]||!L[k].features)continue;for(const f of L[k].features){{const G=f.geometry,t=G.type,c=G.coordinates;let hit=false;
@@ -3381,6 +3392,30 @@ mod tests {
         assert!(err.contains("removed or replaced"), "{err}");
         assert!(s.project.shared.is_empty());
         assert_eq!(std::fs::read(&out).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #6348: a finger pans and two pinch, which mouse events don't do, and buttons zoom.
+    #[test]
+    fn a_shared_web_map_pans_and_zooms_by_touch() {
+        let mut ds = Dataset::new("Places", GeometryType::Point, vec![]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_dataset(ds);
+        let dir = std::env::temp_dir().join(format!("rustgis-share-6348-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("map.html");
+        s.run("share.webMap", &json!({"path": out.to_string_lossy().as_ref()})).unwrap();
+        let page = std::fs::read_to_string(&out).unwrap();
+        for part in
+            ["canvas{display:block;touch-action:none}", "cv.onpointerdown", "cv.onpointermove", "cv.onpointerup", "cv.onpointercancel"]
+        {
+            assert!(page.contains(part), "{part}");
+        }
+        for part in ["id=\"in\"", "id=\"out\"", "aria-label=\"Zoom in\"", "aria-label=\"Zoom out\""] {
+            assert!(page.contains(part), "{part}");
+        }
+        assert!(!page.contains("onmouse"), "mouse events would move the map a second time");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
