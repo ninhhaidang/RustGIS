@@ -1581,10 +1581,10 @@ mod tests {
     fn protomaps_basemaps_keep_their_look_through_replacement_undo_and_reopen() {
         let url = "https://example.org/world.pmtiles";
         let mut s = Session::new(Project::default());
-        s.run("map.addTiles", &json!({"url":url,"name":"Atlas","flavour":"light"})).unwrap();
+        s.run("map.addTiles", &json!({"url":url,"name":"Atlas","flavour":"light","zoom":false})).unwrap();
         let light = s.map().tiles[0].style_layers.clone();
         assert!(!s.map().tiles[0].overlay);
-        s.run("map.addTiles", &json!({"url":url,"name":"Atlas","flavour":"dark"})).unwrap();
+        s.run("map.addTiles", &json!({"url":url,"name":"Atlas","flavour":"dark","zoom":false})).unwrap();
         assert_eq!(s.map().tiles.len(), 1);
         assert_ne!(s.map().tiles[0].style_layers, light);
         s.run("edit.undo", &json!({})).unwrap();
