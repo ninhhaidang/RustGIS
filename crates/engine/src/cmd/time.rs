@@ -6,6 +6,7 @@ use rustgis_map::time::{TimeBinding, TimeSlider, field_span, time_fields};
 use serde_json::{Value, json};
 
 use super::{b, f, field_param, need_feature_layer, ps, uint};
+use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, Session};
 
 /// The window presets: steps before and after the current one, and whether it is cumulative.
@@ -55,7 +56,19 @@ pub fn commands() -> Vec<C> {
             let id = s.layer_id(p)?;
             let l = s.map().layer(id).ok_or("no such layer")?;
             let fields: Vec<Value> = time_fields(&l.dataset).into_iter().map(|(n, share)| json!({"field": n, "share": share})).collect();
-            Ok(json!({"fields": fields, "bound": l.time.as_ref().map(|t| t.field.clone())}))
+            let mut r = json!({"fields": fields, "bound": l.time.as_ref().map(|t| t.field.clone())});
+            // As `time.bind`: an empty list from part of a layer doesn't say it has no dates (#6323).
+            if let Some((layer, read, _)) = super::select::partly_read(l) {
+                r["readInPlace"] = json!(read);
+                s.notify_loss(
+                    rustgis_data::loss::LossCode::DroppedUnreadFeature,
+                    NoticeText::format(
+                        "{layer}: date fields were looked for in the {read} features read for the view only: Load All Features (layer.loadAll) to look at them all",
+                        [("layer", layer.into()), ("read", read.to_string().into())],
+                    ),
+                );
+            }
+            Ok(r)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .when(need_feature_layer)
@@ -157,6 +170,17 @@ fn unit(p: &Value) -> Result<Option<Unit>, String> {
 fn bind(s: &mut Session, p: &Value) -> CmdResult {
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
+    // A layer read in place holds only what its views have read, so its dates are those alone,
+    // and none before its first view (#6323).
+    let partial = super::select::partly_read(l);
+    let unread = |what: String| {
+        partial.as_ref().map_or_else(
+            || what.clone(),
+            |(name, read, _)| {
+                format!("'{name}' is read in place, a view at a time, and {what} in the {read} features read so far: Load All Features (layer.loadAll), then bind it again")
+            },
+        )
+    };
     let field = match field_param(p, "field")?.map(str::trim).filter(|x| !x.is_empty()) {
         Some(fname) => {
             l.dataset.field_index(fname).ok_or_else(|| format!("no field '{fname}'"))?;
@@ -164,12 +188,17 @@ fn bind(s: &mut Session, p: &Value) -> CmdResult {
         }
         // A layer already bound keeps its field (one an import bound, say), while its values read as
         // dates.
-        None => match l.time.as_ref().map(|t| t.field.as_str()).filter(|f| field_span(&l.dataset, f).is_some()) {
+        // With only part of the layer read, no date there doesn't say the field holds none.
+        None => match l.time.as_ref().map(|t| t.field.as_str()).filter(|f| partial.is_some() || field_span(&l.dataset, f).is_some()) {
             Some(bound) => bound.to_string(),
-            None => time_fields(&l.dataset).into_iter().next().map(|(n, _)| n).ok_or("no field of this layer holds dates")?,
+            None => time_fields(&l.dataset)
+                .into_iter()
+                .next()
+                .map(|(n, _)| n)
+                .ok_or_else(|| unread("no field of this layer holds dates".into()))?,
         },
     };
-    let span = field_span(&l.dataset, &field).ok_or_else(|| format!("no value of '{field}' reads as a date"))?;
+    let span = field_span(&l.dataset, &field).ok_or_else(|| unread(format!("no value of '{field}' reads as a date")))?;
     let name = l.name.clone();
     let fresh = s.map().time.is_none();
     if fresh {
@@ -182,7 +211,18 @@ fn bind(s: &mut Session, p: &Value) -> CmdResult {
     // given others.
     let own: serde_json::Map<String, Value> =
         ["start", "end", "unit", "interval", "show"].iter().filter_map(|k| p.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+    // Only a slider made here, without both ends given, takes its span from the features read.
+    let spanned_by_part = fresh && !["start", "end"].iter().all(|k| own.get(*k).is_some_and(|v| !v.is_null()));
     set(s, &Value::Object(own))?;
+    if spanned_by_part && let Some((layer, read, _)) = partial {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedUnreadFeature,
+            NoticeText::format(
+                "{layer}: the time slider's span comes from the {read} features read for the view only: to span the whole layer, turn the slider off (time.set), Load All Features (layer.loadAll) and bind it again, or give the slider's start and end",
+                [("layer", layer.into()), ("read", read.to_string().into())],
+            ),
+        );
+    }
     s.active_layer = Some(id);
     let mut r = info(s);
     r["field"] = json!(field);

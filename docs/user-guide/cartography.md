@@ -1466,7 +1466,9 @@ ribbon and the layer's right-click menu. A tab per topic shows one part at a tim
   by (the list shows the fields whose values read as dates, with the share that does). Only the
   features whose date falls in the slider's window draw; the slider's span, step and playback are
   on [View › Time](workspace.md). For each date-time field, its [time zone](analysis.md#time-zones)
-  is set here too. Each change undoes on its own.
+  is set here too. Each change undoes on its own. A layer
+  [read in place](workspace.md) shows only the fields and dates of the features read for the view,
+  and a slider turned on by it spans those alone: **Load All Features** first for the whole layer.
 
 Open it with Layers › right-click › **Properties…** or **View › Windows › Layer Properties**;
 **Data › Definition Query** opens it on the Query tab, and **View › Windows › Details** (for a

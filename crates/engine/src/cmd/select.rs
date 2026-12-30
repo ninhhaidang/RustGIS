@@ -1156,7 +1156,7 @@ pub(super) fn say_searched(s: &mut Session, partly: Vec<(String, u64, Option<u64
 
 /// A layer read in place that holds only part of its features: its name, how many it holds and,
 /// when known, how many it has. `None` for a layer read whole or in full for the view.
-pub(super) fn partly_read(l: &rustgis_map::Layer) -> Option<(String, u64, Option<u64>)> {
+pub fn partly_read(l: &rustgis_map::Layer) -> Option<(String, u64, Option<u64>)> {
     let src = l.source.as_ref()?;
     let read = l.dataset.features.len() as u64;
     let total = src.exact_count();

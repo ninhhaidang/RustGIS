@@ -334,6 +334,16 @@ fn header(app: &mut RustGisApp, ui: &mut Ui, t: &TimeSlider, steps: &[f64], tk: 
     });
 }
 
+/// Why `l` lists no date field: a layer read in place has only the features its views have read
+/// to tell by, which doesn't say its fields hold no dates (#6323).
+pub(crate) fn no_dates(l: &rustgis_engine::map::Layer) -> &'static str {
+    if rustgis_engine::cmd::select::partly_read(l).is_some() {
+        tl!("No date among the features read for the view. Load All Features to see them all.")
+    } else {
+        tl!("No field of this layer holds dates.")
+    }
+}
+
 /// Binds and unbinds layers, choosing each one's date field.
 fn layers_menu(app: &mut RustGisApp, ui: &mut Ui) {
     let m = app.session.map();
@@ -344,25 +354,37 @@ fn layers_menu(app: &mut RustGisApp, ui: &mut Ui) {
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             // Read only while the menu is open: finding date fields reads every field's values.
-            let layers: Vec<(u32, String, Option<String>, Vec<(String, f64)>)> = app
+            let layers: Vec<(u32, String, Option<String>, Vec<(String, f64)>, Option<&str>)> = app
                 .session
                 .map()
                 .layers
                 .iter()
                 .filter(|l| !l.is_raster())
-                .map(|l| (l.id, l.name.clone(), l.time.as_ref().map(|t| t.field.clone()), time_fields(&l.dataset)))
-                .filter(|(_, _, bound, fields)| bound.is_some() || !fields.is_empty())
+                .map(|l| {
+                    let fields = time_fields(&l.dataset);
+                    let bound = l.time.as_ref().map(|t| t.field.clone());
+                    // Listed though no date is read yet, when only part of it is. A bound layer
+                    // keeps showing its field instead.
+                    let unread = (bound.is_none() && fields.is_empty() && rustgis_engine::cmd::select::partly_read(l).is_some())
+                        .then(|| no_dates(l));
+                    (l.id, l.name.clone(), bound, fields, unread)
+                })
+                .filter(|(_, _, bound, fields, unread)| bound.is_some() || !fields.is_empty() || unread.is_some())
                 .collect();
             let dated_tiles: Vec<String> =
                 app.session.map().tiles.iter().filter(|t| t.time_url.is_some()).map(|t| t.name.clone()).collect();
             if layers.is_empty() && dated_tiles.is_empty() {
                 ui.label(tl!("No layer has a field of dates."));
             }
-            for (id, name, bound, fields) in &layers {
+            for (id, name, bound, fields, unread) in &layers {
                 ui.horizontal(|ui| {
                     let mut on = bound.is_some();
                     if ui.checkbox(&mut on, crate::i18n::shaped(name)).changed() {
                         let _ = if on { app.run("time.bind", json!({"layer": id})) } else { app.run("time.unbind", json!({"layer": id})) };
+                    }
+                    if let Some(why) = unread {
+                        ui.weak(*why);
+                        return;
                     }
                     let current = bound.clone().or_else(|| fields.first().map(|f| f.0.clone())).unwrap_or_default();
                     // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening
@@ -466,5 +488,42 @@ fn timeline(app: &mut RustGisApp, ui: &mut Ui, t: &TimeSlider, steps: &[f64], cu
             let c = counts.get(i).copied().unwrap_or(0);
             resp.on_hover_text(crate::i18n::fmt("{date}: {n} features", &[("date", &t.label(*s)), ("n", &c.to_string())]));
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    use crate::RustGisApp;
+
+    /// #6323: a layer read in place with nothing read yet is listed in the Layers menu, saying
+    /// why it has no date field, rather than left out as a layer without dates is.
+    #[test]
+    fn the_layers_menu_lists_an_unread_layer() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V, raster::Crs, source::gpkg};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.gpkg");
+        let mut data = Dataset::new("events", GeometryType::Point, vec![Field::new("when", FieldType::Text)]);
+        data.push(Some(Geometry::Point(Coord::new(1.0, 20.0))), vec![V::Text("2024-01-05".into())]);
+        gpkg::write_in(&data, &path, Crs::LonLat).unwrap();
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.addData", json!({"path": &path, "stream": true, "name": "Events"})).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 500.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| super::layers_menu(app, ui), app);
+        h.run();
+        h.get_by_label_contains("Layers (0)").click();
+        h.run();
+        assert!(h.query_by_label("Events").is_some());
+        assert!(h.query_by_label_contains("No date among the features read").is_some());
+        assert!(h.query_by_label("No layer has a field of dates.").is_none());
+        // Bound, it shows its field rather than the reason, though still nothing is read.
+        let layer = h.state().session.map().layers.iter().find(|l| l.name == "Events").unwrap().id;
+        h.state_mut().session.map_mut().layer_mut(layer).unwrap().time = Some(rustgis_engine::map::time::TimeBinding::new("when"));
+        h.run();
+        assert!(h.query_by_label_contains("Field: when").is_some());
+        assert!(h.query_by_label_contains("No date among the features read").is_none());
     }
 }

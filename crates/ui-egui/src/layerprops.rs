@@ -556,7 +556,7 @@ fn time(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
                 // Read only while the list is open: finding date fields reads every field's values.
                 let fields = rustgis_engine::map::time::time_fields(&l.dataset);
                 if fields.is_empty() {
-                    ui.label(tl!("No field of this layer holds dates."));
+                    ui.label(crate::timebar::no_dates(l));
                 }
                 for (f, share) in &fields {
                     let on = bound.as_deref() == Some(f.as_str());
@@ -1031,6 +1031,32 @@ mod tests {
         h.run();
         open_tab(&mut h, "Source");
         assert!(h.query_by_label("7").is_some(), "the Features row doesn't say 7");
+    }
+
+    /// #6323: the date field list of a layer read in place with nothing read yet doesn't say its
+    /// fields hold no dates.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_time_tab_of_an_unread_layer_says_it_is_read_in_place() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V, raster::Crs, source::gpkg};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.gpkg");
+        let mut data = Dataset::new("events", GeometryType::Point, vec![Field::new("when", FieldType::Text)]);
+        data.push(Some(Geometry::Point(Coord::new(1.0, 20.0))), vec![V::Text("2024-01-05".into())]);
+        gpkg::write_in(&data, &path, Crs::LonLat).unwrap();
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.addData", json!({"path": &path, "stream": true, "name": "Events"})).unwrap();
+        let events = layer_id(&app, "Events");
+        app.session.run("layer.select", &json!({"layer": events})).unwrap();
+        let layer = app.session.map().layer(events).unwrap();
+        assert!(crate::timebar::no_dates(layer).starts_with("No date among the features read"));
+        let mut h = harness(app);
+        h.run();
+        open_tab(&mut h, "Time");
+        h.get_by_role_and_label(Role::ComboBox, "Date field").click();
+        h.run();
+        assert!(h.query_by_label("No field of this layer holds dates.").is_none());
+        assert!(h.query_by_label_contains("No date among the features read").is_some());
     }
 
     /// A raster layer of 2 × 2 cells, added to the map; its id.

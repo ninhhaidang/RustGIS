@@ -19687,6 +19687,48 @@ fn workflows_on_a_streamed_layer_say_how_much_they_looked_at() {
     }
 }
 
+/// #6323: `time.bind` on a layer read in place says that only the features read were looked at,
+/// rather than that the field holds no date, and says it when the slider's span is those alone.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn time_bind_on_a_layer_read_in_place_says_what_was_read() {
+    use rustgis_data::loss::LossCode;
+    let path = grid_squares_fgb("timeboundinplace", 50);
+    let _file = scopeguard_remove(&path);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let layer = s.map().layers[0].id;
+    let fields = |s: &mut Session| {
+        let mark = s.notice_mark();
+        let r = s.run("time.fields", &json!({"layer": layer})).unwrap();
+        let said = s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedUnreadFeature)).count();
+        (r["readInPlace"].as_u64(), r["fields"].as_array().unwrap().len(), said)
+    };
+    assert_eq!(fields(&mut s), (Some(0), 0, 1), "no fields yet, and said why");
+    // Nothing read yet: not "no value reads as a date".
+    for params in [json!({"layer": layer, "field": "i"}), json!({"layer": layer})] {
+        let e = s.run("time.bind", &params).unwrap_err();
+        assert!(e.contains("is read in place") && e.contains("in the 0 features read so far") && e.contains("layer.loadAll"), "{e}");
+    }
+    let view = view_of(&mut s, rustgis_geom::Extent::new(0.0, 0.0, 5.0, 5.0));
+    crate::render::render_png(s.map_mut(), &view).unwrap();
+    let read = s.map().layer(layer).unwrap().dataset.features.len();
+    assert!(read > 0 && read < 2500, "{read}");
+    let said = |s: &mut Session, params: Value| {
+        s.map_mut().time = None;
+        let mark = s.notice_mark();
+        s.run("time.bind", &params).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedUnreadFeature)).count()
+    };
+    assert_eq!(said(&mut s, json!({"layer": layer, "field": "i"})), 1);
+    assert_eq!(said(&mut s, json!({"layer": layer, "field": "i", "start": 2000, "end": 2020})), 0, "both ends given");
+    s.run("layer.loadAll", &json!({"layer": layer})).unwrap();
+    assert_eq!(said(&mut s, json!({"layer": layer, "field": "i"})), 0, "the whole layer is read");
+    let (marker, count, coded) = fields(&mut s);
+    assert_eq!((marker, coded), (None, 0));
+    assert!(count > 0);
+}
+
 /// What a command says of a layer read in place that it looked at only in part is a loss, so
 /// `--strict`, Python and MCP see it (#5531); of the layer loaded whole it says none.
 #[cfg(not(target_arch = "wasm32"))]
