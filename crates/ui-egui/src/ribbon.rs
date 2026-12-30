@@ -59,6 +59,11 @@ pub fn current_hidden_tabs(saved: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Whether a saved hidden tab is one this version doesn't know: a newer one may have written it.
+pub(crate) fn unknown_tab(name: &str) -> bool {
+    hideable_tab(name).is_none() && !FIXED_TABS.contains(&name)
+}
+
 /// The current name of a saved tab that can be hidden; `None` for a tab that always shows or is
 /// gone.
 fn hideable_tab(name: &str) -> Option<&str> {
@@ -307,7 +312,10 @@ fn tab_strip(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         // button and the active tool indicator) when the window is too narrow for them.
         let tool = tool_indicator(app, ui);
         let tool_w = tool.as_ref().map_or(0.0, |(_, w)| w + ui.spacing().item_spacing.x);
-        let room = (ui.available_width() - COLLAPSE_W - 8.0 - tool_w).max(60.0);
+        // At the narrowest its name gives way, down to its arrow and then nothing: the Project button and the tabs stay clear.
+        let setup = setup_name(app, ui, ui.available_width() - COLLAPSE_W - 8.0 - tool_w - 60.0 - ui.spacing().item_spacing.x);
+        let setup_w = setup.as_ref().map_or(0.0, |(_, w)| w + ui.spacing().item_spacing.x);
+        let room = (ui.available_width() - COLLAPSE_W - 8.0 - tool_w - setup_w).max(60.0);
         // Each caption measured once, in semibold (the active tab's face) whichever tab is active, so
         // the tabs don't move as another is chosen; the tabs take those widths. Tighter tabs when the
         // window is too narrow for the usual padding, with the spacing between tabs left out of the room.
@@ -401,8 +409,41 @@ fn tab_strip(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     app.map.cancel_sketch();
                 }
             }
+            if let Some((name, w)) = setup {
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
+                let said = crate::i18n::fmt("Setup {name}", &[("name", app.setup.name().unwrap_or_default())]);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
+                let fill = if resp.hovered() { t.hover } else { t.ribbon };
+                ui.painter().rect_filled(r, CornerRadius::same(11), fill);
+                ui.painter().rect_stroke(r, CornerRadius::same(11), Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                let arrow = Rect::from_center_size(pos2(r.max.x - 14.0, r.center().y), vec2(12.0, 12.0));
+                icons::paint(ui.painter(), arrow, "chevron_down", t.text_dim, t.accent);
+                let drawn = crate::i18n::display(&name);
+                ui.painter().text(pos2(r.min.x + 10.0, r.center().y), Align2::LEFT_CENTER, drawn, regular(11.5), t.text);
+                let resp = resp.on_hover_text(tl!("The setup in use until RustGIS closes. Your own settings aren't changed."));
+                crate::widgets::show_menu(&resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| crate::setup::menu(app, ui));
+            }
         });
     });
+}
+
+/// The setup in use at the right of the tab strip: its name, cut to 24 characters and to `room`
+/// points, and its width. With no room for a letter it is the menu's arrow alone, and with none for
+/// that (the narrowest window, while a tool is active) it isn't drawn.
+fn setup_name(app: &RustGisApp, ui: &Ui, room: f32) -> Option<(String, f32)> {
+    let name = app.setup.name()?;
+    let count = name.chars().count();
+    for take in (1..=count.min(24)).rev() {
+        let mut shown: String = name.chars().take(take).collect();
+        if take < count {
+            shown.push('…');
+        }
+        let w = text_w(ui, &crate::i18n::display(&shown), regular(11.5)) + 34.0;
+        if w <= room {
+            return Some((shown, w));
+        }
+    }
+    (room >= 28.0).then(|| (String::new(), 28.0))
 }
 
 fn tool_btn(ui: &mut Ui, app: &mut RustGisApp, icon: &str, label: &str, desc: &str, tool: Tool) {
@@ -4527,6 +4568,17 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
                 }
             }
         });
+    });
+    group(ui, "Setup", |ui| {
+        let tip = "Use a setup file (.rgissetup), such as a class's, until RustGIS closes. Your own settings aren't changed.";
+        big(ui, app, "open", "Open\nSetup…", tip, "ui.setup.open", Value::Null, false, false);
+        let tip = "Save how RustGIS looks and starts now to a setup file, to share it.";
+        big(ui, app, "save", "Save\nSetup…", tip, "ui.setup.save", Value::Null, false, false);
+        // The menu of the setup's name on the tab row, which stays where the name doesn't fit.
+        if app.setup.name().is_some() {
+            let tip = "Keep the setup in use as your own settings, show everything, or leave it.";
+            big_form_menu(ui, app, "settings", "Setup\nin Use", tip, |ui, app| crate::setup::menu(app, ui));
+        }
     });
     group(ui, "Language", |ui| {
         language_menu(app, ui);

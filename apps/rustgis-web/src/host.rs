@@ -572,6 +572,7 @@ mod tests {
             ("qgisProject", &["qgs", "qgz"]),
             ("ramp", &["rgisramp", "xml", "qml", "txt", "clr", "cpt"]),
             ("layout", &["rgislayout"]),
+            ("setup", &["rgissetup"]),
             ("plugin", &["rgplugin"]),
             ("text:3", &["csv", "tsv", "txt", "dat", "gz", "xlsx", "xlsm", "xlsb", "xls", "ods"]),
             ("dxf:2", &["dxf"]),

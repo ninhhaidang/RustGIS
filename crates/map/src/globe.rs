@@ -447,13 +447,21 @@ impl Globe {
         }
     }
 
+    /// Whether [`Self::fit`] shows the whole globe for `e`: it spans most of the hemisphere in view, so
+    /// zoomed as on the flat map its edges would be past the limb.
+    pub fn fits_whole(e: &rustgis_geom::Extent) -> bool {
+        const WIDE: f64 = 100.0;
+        const TALL: f64 = 70.0;
+        e.width() > WIDE || e.height() > TALL
+    }
+
     /// Points the camera at a longitude/latitude extent: centred on it, with the whole globe in
     /// view when the extent spans most of a hemisphere, otherwise zoomed as the flat map would.
     pub fn fit(camera: &mut Camera, e: &rustgis_geom::Extent, w: f64, h: f64) {
         if e.is_empty() || w <= 1.0 || h <= 1.0 {
             return;
         }
-        if e.width() > 100.0 || e.height() > 70.0 {
+        if Self::fits_whole(e) {
             let c = e.center();
             let lat = c.y.clamp(-60.0, 60.0);
             camera.center = rustgis_geom::lonlat_to_merc(Coord::new(c.x, lat));

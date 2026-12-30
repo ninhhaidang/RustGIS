@@ -536,6 +536,12 @@ async fn read_together(mut files: Vec<web_sys::File>, mark: &str, data_upload: b
                 .push((rustgis_ui_egui::tl!("Shortcut file exceeds the size limit.").into(), true));
             continue;
         }
+        if mark.is_empty()
+            && let Some(text) = rustgis_ui_egui::setup_file_too_large(&name, size)
+        {
+            notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
+            continue;
+        }
         if mark.starts_with(rustgis_ui_egui::GCP_PICK) && size > rustgis_ui_egui::GCP_FILE_MAX_BYTES as f64 {
             let text = rustgis_ui_egui::gcp_file_too_large(&name);
             notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
@@ -1668,6 +1674,8 @@ fn services(
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("Colour ramps"), crate::picker::RAMP_EXTS)
             } else if purpose == "layout" {
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("RustGIS layout"), crate::picker::LAYOUT_EXTS)
+            } else if purpose == "setup" {
+                rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("RustGIS setup"), crate::picker::SETUP_EXTS)
             } else if purpose == "plugin" {
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("RustGIS plugin"), crate::picker::PLUGIN_EXTS)
             } else if delimited.is_some() {

@@ -380,7 +380,7 @@ impl Before {
             // For every command: adding a layer can put a map on them too, or make one.
             new_map_basemap: s.new_map_basemap,
             new_map_paper: s.new_map_paper,
-            map_uses_view: id == "map.new" && s.project.coordinate_system.is_some(),
+            map_uses_view: id == "map.new" && (s.project.coordinate_system.is_some() || s.new_map_view != (None, None)),
             restores: s.restores,
         })
     }
@@ -885,6 +885,14 @@ mod tests {
         assert!(!checkpoint);
         replay.step(&mut restored, &bytes).unwrap_or_else(|e| panic!("{}", e.reason));
         assert_eq!(restored.map().basemap, Basemap::Midnight);
+
+        // One put at a setup's extent depends on the view's size, so it is saved whole.
+        live.new_map_view.1 = Some(rustgis_geom::Extent::new(-10.0, 35.0, 30.0, 60.0));
+        live.run("map.new", &Value::Null).unwrap();
+        let Recorded::Entry { checkpoint, .. } = captured.lock().unwrap().take().unwrap() else { panic!("no entry") };
+        assert!(checkpoint);
+        live.run("edit.undo", &Value::Null).unwrap();
+        live.new_map_view.1 = None;
 
         // The blank basemap's paper goes with it, and what the replaying session has comes back.
         let paper = rustgis_map::Rgba::rgb(0x66, 0x33, 0x44);

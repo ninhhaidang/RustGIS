@@ -51,6 +51,20 @@ fn ui_commands_handle_hostile_params() {
         json!({"tab": "Home", "group": "x".repeat(100_000)}),
         json!({"tab": [], "group": "Add"}),
     ];
+    let bad_setup = [
+        json!({}),
+        Value::Null,
+        json!([true]),
+        json!({"open": 7}),
+        json!({"open": "x".repeat(100_000)}),
+        json!({"save": [], "name": 1}),
+        json!({"save": true, "name": {}}),
+        json!({"save": true, "parts": ["ribbon", 3]}),
+        json!({"save": true, "parts": "x".repeat(100_000)}),
+        json!({"keep": false}),
+        json!({"everything": "on"}),
+        json!({"leave": true, "keep": true}),
+    ];
     for id in ui_command_ids() {
         let cases = match id {
             // The native folder chooser bypasses the unit-test picker.
@@ -64,6 +78,7 @@ fn ui_commands_handle_hostile_params() {
             "ui.jupyterLab" => &bad_stop[..],
             "ui.customizeRibbon" => &bad_group[..],
             "ui.startup" => &bad_start[..],
+            "ui.setup" => &bad_setup[..],
             _ => &common[..],
         };
         let mut app = RustGisApp::new(Session::new(Project::default()));

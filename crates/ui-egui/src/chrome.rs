@@ -2207,6 +2207,15 @@ fn search_disabled(app: &RustGisApp, id: &str) -> Option<&'static str> {
     })
 }
 
+/// Where a command's button is, for its row in Command Search; said when the setup in use hides it.
+fn found_at(app: &RustGisApp, location: &str) -> String {
+    if crate::setup::hides(app, location) {
+        crate::i18n::fmt("{place} (hidden by the setup)", &[("place", &crate::i18n::location_raw(location))])
+    } else {
+        crate::i18n::location(location)
+    }
+}
+
 /// Matches registry and UI command rows against the same lowercased query.
 fn command_matches(id: &str, label: &str, location: &str, ql: &str) -> bool {
     ql.is_empty()
@@ -2490,7 +2499,7 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
                 && app.session.extensions().blocks(c.id).is_none()
                 && command_matches(c.id, label, c.location, &ql)
             {
-                hits.push((c.id.to_string(), tl!(label).to_string(), crate::i18n::location(c.location)));
+                hits.push((c.id.to_string(), tl!(label).to_string(), found_at(app, c.location)));
             }
         }
         let lang = app.lang().code();
@@ -2533,8 +2542,11 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
             if id == "ui.touchInterface" && app.touch.is_none() {
                 continue;
             }
+            if id == "ui.setup.leave" && app.setup.name().is_none() {
+                continue;
+            }
             if command_matches(id, label, loc, &ql) {
-                hits.push((id.into(), tl!(label).into(), crate::i18n::location(loc)));
+                hits.push((id.into(), tl!(label).into(), found_at(app, loc)));
             }
         }
         // A command whose label is the query comes first, so Enter runs it rather than one that

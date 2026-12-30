@@ -1,0 +1,627 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use rustgis_engine::map::Basemap;
+use serde_json::{Value, json};
+
+use crate::{LeftPane, RightPane, RustGisApp, Services, ribbon};
+
+type Prefs = Arc<Mutex<BTreeMap<String, String>>>;
+
+fn prefs(of: &[(&str, &str)]) -> Prefs {
+    Arc::new(Mutex::new(of.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
+}
+
+/// The language a visit asked for (the web app's `?lang=`) is saved nowhere, and comes back too.
+#[test]
+fn leaving_a_setup_goes_back_to_the_language_of_the_visit() {
+    let mut app = started(&prefs(&[]));
+    app.ui.language = "de".into();
+    open(&mut app, lesson()).unwrap();
+    assert_eq!(app.ui.language, "pt");
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert_eq!(app.ui.language, "de");
+}
+
+/// The app as it starts with `prefs`.
+fn started(prefs: &Prefs) -> RustGisApp {
+    let (load, save) = (prefs.clone(), prefs.clone());
+    RustGisApp::with_sample().with_services(Services {
+        load_pref: Some(Box::new(move |k| load.lock().ok()?.get(k).cloned())),
+        save_pref: Some(Box::new(move |k, v| {
+            if let Ok(mut saved) = save.lock() {
+                saved.insert(k.into(), v.into());
+            }
+        })),
+        ..Default::default()
+    })
+}
+
+fn open(app: &mut RustGisApp, setup: Value) -> Result<(), String> {
+    super::open_bytes(app, "class.rgissetup", setup.to_string().as_bytes())
+}
+
+fn setup(sections: Value) -> Value {
+    let mut file = json!({"format": "rustgis-setup", "version": 1, "name": "Lesson 1"});
+    for (key, section) in sections.as_object().into_iter().flatten() {
+        file[key] = section.clone();
+    }
+    file
+}
+
+fn lesson() -> Value {
+    setup(json!({
+        "interface": {
+            "tabs": ["Home", "Style"],
+            "groups": {"Style": ["Drawing", "Effects"]},
+            "quickAccess": ["map.zoomFull"],
+            "panes": {"left": "catalog", "right": "symbology", "open": ["symbology", "history"]},
+            "tab": "Style",
+        },
+        "map": {"basemap": "blank", "color": "#F4EFE6", "projection": "EPSG:3035", "extent": [-10.0, 35.0, 30.0, 60.0], "start": "blank"},
+        "settings": {
+            "theme": "Dark", "scale": 1.25, "language": "pt", "units": "imperial", "extensions": {"imagery": true},
+        },
+    }))
+}
+
+/// What the preferences the lesson names give.
+fn set_now(app: &RustGisApp) -> Value {
+    json!({
+        "tabs": app.ui.hidden_tabs, "groups": app.ui.hidden_groups, "quick": app.ui.quick_access,
+        "basemap": format!("{:?}", app.ui.start_basemap), "projection": app.ui.start_projection, "extent": app.ui.start_extent,
+        "start": app.ui.start_with.json(), "theme": app.ui.theme_name, "dark": [app.ui.dark, app.ui.dark_follows_system],
+        "scale": app.ui.interface_scale, "language": app.ui.language, "imperial": app.ui.measurement_imperial,
+        "imagery": app.session.extensions().is_on("imagery"),
+    })
+}
+
+fn style_groups_shown(app: &RustGisApp) -> Vec<String> {
+    let hidden = |g: &str| app.ui.hidden_groups.iter().any(|(t, h)| t == "Style" && h == g);
+    ribbon::groups::of_tab(app, "Style").into_iter().map(|(id, _)| id).filter(|id| !hidden(id)).collect()
+}
+
+fn mine() -> Prefs {
+    prefs(&[
+        ("hidden_tabs", "Edit"),
+        ("hidden_groups", r#"[["Home","Inspect"]]"#),
+        ("quick_access", "ui.saveAs"),
+        ("start_basemap", "ocean"),
+        ("ui_scale", "1.5"),
+        ("extensions", r#"{"from-newer":true}"#),
+    ])
+}
+
+#[test]
+fn a_setup_lasts_until_it_is_left_and_saves_nothing_of_the_users() {
+    let saved = mine();
+    let mut app = started(&saved);
+    let (before, at_start) = (saved.lock().unwrap().clone(), set_now(&app));
+    (app.ui.left, app.ui.right, app.ui.right_open) = (Some(LeftPane::Contents), None, Vec::new());
+    open(&mut app, lesson()).unwrap();
+
+    assert!(app.ui.hidden_tabs.contains(&"View".into()) && !app.ui.hidden_tabs.contains(&"Style".into()));
+    assert_eq!(style_groups_shown(&app), ["Effects", "Drawing"]);
+    assert_eq!(app.ui.quick_access, ["map.zoomFull"]);
+    assert_eq!(app.ui.start_basemap.map(|(b, p)| (b, p.unwrap().hex())), Some((Basemap::Blank, "#F4EFE6".into())));
+    assert_eq!(app.ui.start_projection, "EPSG:3035");
+    assert_eq!(app.ui.start_with, crate::StartWith::Blank);
+    assert_eq!((app.ui.theme_name.as_str(), app.ui.dark, app.ui.interface_scale), ("Dark", true, 1.25));
+    assert_eq!((app.ui.language.as_str(), app.ui.measurement_imperial), ("pt", true));
+    assert!(app.session.extensions().is_on("imagery"));
+    assert_eq!((app.ui.left, app.ui.right, app.ui.tab.as_str()), (Some(LeftPane::Catalog), Some(RightPane::Symbology), "Style"));
+    assert_eq!(app.session.new_map_basemap, Some(Basemap::Blank), "new maps take it at once");
+
+    // What is changed by hand of what the setup names stays in the setup; the rest is the user's.
+    app.run("ui.measurementUnits", json!({"units": "metric"})).unwrap();
+    app.run("ui.customizeRibbon", json!({"tab": "Data"})).unwrap();
+    crate::extensionsui::persist(&mut app);
+    assert_eq!(*saved.lock().unwrap(), before);
+    app.run("ui.askLayers", json!({"on": false})).unwrap();
+    assert_eq!(saved.lock().unwrap().get("ask_file_layers").map(String::as_str), Some("off"));
+
+    assert_eq!(set_now(&started(&saved)), at_start, "started again without it");
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert_eq!(set_now(&app), at_start);
+    assert_eq!((app.ui.left, app.ui.right), (Some(LeftPane::Contents), None));
+    assert!(app.run("ui.setup", json!({"leave": true})).is_err(), "none in use");
+}
+
+#[test]
+fn a_setup_kept_is_the_users_own_at_the_next_start() {
+    let saved = mine();
+    let mut app = started(&saved);
+    open(&mut app, lesson()).unwrap();
+    let of_the_setup = set_now(&app);
+    // Kept as the setup is, not as Show Everything shows it.
+    app.run("ui.setup", json!({"everything": true})).unwrap();
+    app.run("ui.setup", json!({"keep": true})).unwrap();
+    assert_eq!(app.setup.name(), None);
+    assert_eq!(set_now(&app), of_the_setup);
+    assert_eq!(set_now(&started(&saved)), of_the_setup);
+    assert!(saved.lock().unwrap()["extensions"].contains("from-newer"), "what the setup doesn't name of it stays");
+    // The preferences are the user's again.
+    app.run("ui.measurementUnits", json!({"units": "metric"})).unwrap();
+    assert_eq!(saved.lock().unwrap()["measurement_units"], "metric");
+}
+
+#[test]
+fn a_saved_list_that_cannot_be_read_is_not_written_over_by_keeping_a_setup() {
+    let saved = prefs(&[("hidden_groups", "not a list"), ("extensions", "nor this")]);
+    let mut app = started(&saved);
+    open(&mut app, lesson()).unwrap();
+    app.run("ui.setup", json!({"keep": true})).unwrap();
+    app.run("ui.customizeRibbon", json!({"tab": "Style", "group": "Layer"})).unwrap();
+    app.run("extension.enable", json!({"id": "imagery", "enabled": false})).unwrap();
+    crate::extensionsui::persist(&mut app);
+    let saved = saved.lock().unwrap();
+    assert_eq!((saved["hidden_groups"].as_str(), saved["extensions"].as_str()), ("not a list", "nor this"));
+    assert_eq!(saved["ui_scale"], "1.25");
+    assert!(app.session.notices.iter().any(|n| n.text.contains("can't be read, so they are left")));
+}
+
+#[test]
+fn show_everything_goes_back_to_the_setup() {
+    let mut app = started(&mine());
+    open(&mut app, lesson()).unwrap();
+    let hidden = (app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone());
+    for _ in 0..2 {
+        app.run("ui.setup", json!({"everything": true})).unwrap();
+        assert!(app.ui.hidden_tabs.is_empty() && app.ui.hidden_groups.is_empty());
+        app.ui.tab = "View".into();
+    }
+    assert_eq!(app.run("ui.setup", json!({})).unwrap(), json!({"name": "Lesson 1", "everything": true}));
+    app.run("ui.setup", json!({"everything": false})).unwrap();
+    assert_eq!((app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone()), hidden);
+    assert_eq!(app.ui.tab, "Home", "not left on a tab that is hidden again");
+    // A setup that names no tabs shows the user's hidden ones too, and hides them again.
+    open(&mut app, setup(json!({"settings": {"units": "imperial"}}))).unwrap();
+    assert_eq!(app.ui.hidden_tabs, ["Edit"]);
+    app.run("ui.setup", json!({"everything": true})).unwrap();
+    assert!(app.ui.hidden_tabs.is_empty());
+    app.run("ui.setup", json!({"everything": false})).unwrap();
+    assert_eq!(app.ui.hidden_tabs, ["Edit"]);
+}
+
+#[test]
+fn a_second_setup_leaves_nothing_of_the_first() {
+    let saved = mine();
+    let second = setup(json!({"name": "Lesson 2", "settings": {"units": "imperial"}}));
+    let (mut app, mut alone) = (started(&saved), started(&saved));
+    open(&mut app, lesson()).unwrap();
+    open(&mut app, second.clone()).unwrap();
+    open(&mut alone, second).unwrap();
+    assert_eq!(app.setup.name(), Some("Lesson 2"));
+    assert_eq!(set_now(&app), set_now(&alone));
+}
+
+#[test]
+fn a_setup_opens_alike_on_another_computer_in_another_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Lesson 1.rgissetup");
+    let mut teacher = started(&prefs(&[("language", "pt")]));
+    open(&mut teacher, lesson()).unwrap();
+    teacher
+        .run("ui.setup", json!({"save": path, "parts": ["ribbon", "quickAccess", "panes", "basemap", "projection", "extent", "start"]}))
+        .unwrap();
+
+    let mut student = started(&prefs(&[("language", "de"), ("hidden_tabs", "Home")]));
+    // Dropped on the window or picked, it goes the way of any file.
+    student.run("ui.addFile", json!({"path": path})).unwrap();
+    assert_eq!(student.setup.name(), Some("Lesson 1"));
+    assert_eq!(student.ui.language, "de", "a part that wasn't saved");
+    let of = |app: &RustGisApp| {
+        let mut now = set_now(app);
+        for own in ["theme", "dark", "scale", "language", "imperial", "imagery"] {
+            now.as_object_mut().unwrap().remove(own);
+        }
+        // The student's computer has no Imagery tab on.
+        now["tabs"].as_array_mut().unwrap().retain(|t| t != "extension:imagery");
+        now
+    };
+    assert_eq!(of(&student), of(&teacher));
+    assert_eq!((student.ui.left, student.ui.right, &student.ui.tab), (teacher.ui.left, teacher.ui.right, &teacher.ui.tab));
+}
+
+#[test]
+fn a_setup_leaves_the_open_project_as_it_is() {
+    let mut app = started(&prefs(&[]));
+    let (map, revision) = (app.session.map().clone(), app.session.revision);
+    let look = |m: &rustgis_engine::map::Map| (m.basemap, m.paper, m.projection.code(), m.layers.len());
+    open(&mut app, lesson()).unwrap();
+    assert_eq!(look(app.session.map()), look(&map));
+    assert_eq!(app.session.revision, revision);
+    assert!(!app.session.dirty() && !app.session.can_undo());
+    app.run("map.new", Value::Null).unwrap();
+    for new in ["map.new", "project.new"] {
+        app.session.view_size = (1000.0, 700.0);
+        app.run(new, Value::Null).unwrap();
+        let map = app.session.map();
+        assert_eq!((map.basemap, map.projection.code().as_str()), (Basemap::Blank, "EPSG:3035"), "{new}");
+        let extent = app.run("map.extent", json!({})).unwrap()["extent"].clone();
+        let (west, east) = (extent[0].as_f64().unwrap(), extent[2].as_f64().unwrap());
+        assert!(west < -10.0 && west > -60.0 && east > 30.0 && east < 90.0, "{new}: {extent}");
+    }
+    // Without the setup they are for the start of RustGIS, as before.
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    app.run("project.new", Value::Null).unwrap();
+    assert_eq!(app.session.map().projection.code(), "mercator");
+}
+
+#[test]
+fn a_saved_setup_holds_nothing_of_the_computer_or_its_accounts() {
+    let secret = "s3cr3t";
+    let at = format!("C:/Users/{secret}/start.rgis");
+    let connections = format!(r#"{{"postgis":[{{"name":"{secret}","host":"{secret}","user":"{secret}"}}]}}"#);
+    let saved = prefs(&[
+        ("start_project", &crate::StartWith::File(at.clone()).pref()),
+        ("last_project", &at),
+        ("connections", &connections),
+        ("geolibre_runner", &at),
+        ("quick_access", &format!("plugin:{secret}:run,map.zoomFull")),
+    ]);
+    let mut app = started(&saved);
+    app.ui.recent_projects = vec![at];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.rgissetup");
+    let every: Vec<&str> = super::PARTS.iter().map(|(id, ..)| *id).collect();
+    app.run("ui.setup", json!({"save": path, "name": "All", "parts": every})).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains(secret), "{text}");
+    assert!(text.contains("map.zoomFull"));
+    // Left as they start, the interface scale isn't in it.
+    app.run("ui.setup", json!({"save": path})).unwrap();
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(file["settings"]["scale"].is_null() && !file["settings"]["language"].is_null());
+    assert_eq!(file["name"], "a", "named after its file");
+}
+
+#[test]
+fn what_this_version_does_not_have_is_skipped_and_said() {
+    let mut app = started(&prefs(&[]));
+    let file = setup(json!({
+        "interface": {"tabs": ["Home", "Holograms"], "groups": {"Home": ["Add", "Telepathy"], "Nowhere": ["X"], "View": ["Gone"]}, "tab": "Holograms"},
+        "map": {"basemap": "mars", "projection": 7, "extent": [1.0, 1.0, 1.0000001, 1.0000001]},
+        "settings": {"units": "imperial", "scale": 9, "theme": "Mine", "smell": true, "extensions": {"warp": true}},
+    }));
+    open(&mut app, file).unwrap();
+    assert!(app.ui.measurement_imperial, "the rest is used");
+    assert!(app.ui.hidden_tabs.contains(&"View".into()) && !app.ui.hidden_tabs.contains(&"Home".into()));
+    assert!(!app.ui.hidden_groups.iter().any(|(t, _)| t == "View"), "a tab isn't left empty");
+    let said = app.session.notices.iter().find(|n| n.text.contains("skipped")).expect("said").text.to_string();
+    for name in ["Holograms", "Telepathy", "Nowhere", "Gone", "mars", "projection", "extent", "Mine", "smell", "warp"] {
+        assert!(said.contains(name), "{name}: {said}");
+    }
+    assert!(said.contains("skipped (12)"), "{said}");
+    let before = app.session.notices.len();
+    open(&mut app, lesson()).unwrap();
+    assert!(!app.session.notices[before..].iter().any(|n| n.text.contains("skipped")), "all of it was used");
+}
+
+#[test]
+fn a_name_that_is_not_text_gives_way_to_the_files_and_is_said() {
+    let mut app = started(&prefs(&[]));
+    let mut file = lesson();
+    file["name"] = json!(7);
+    open(&mut app, file).unwrap();
+    assert_eq!(app.setup.name(), Some("class"));
+    assert!(app.session.notices.iter().any(|n| n.text.contains("skipped (1)") && n.text.ends_with("name")));
+}
+
+#[test]
+fn a_damaged_file_changes_nothing_and_says_why() {
+    let saved = mine();
+    let mut app = started(&saved);
+    open(&mut app, lesson()).unwrap();
+    let before = set_now(&app);
+    let whole = lesson().to_string();
+    let files = [
+        &whole.as_bytes()[..whole.len() / 2],
+        b"",
+        b"\xff\xfe",
+        b"[]",
+        br#"{"format": "other", "version": 1}"#,
+        br#"{"format": "rustgis-setup"}"#,
+        // A newer version's, whole or with a byte order mark: refused before the one in use is left.
+        br#"{"format": "rustgis-setup", "version": 2, "settings": {"units": "metric"}}"#,
+        b"\xef\xbb\xbf{\"format\": \"rustgis-setup\", \"version\": 2}",
+    ];
+    for bytes in files {
+        let why = super::open_bytes(&mut app, "bad.rgissetup", bytes).unwrap_err();
+        assert!(why.contains("bad.rgissetup") && why.contains("nothing changed"), "{why}");
+        assert_eq!((app.setup.name(), set_now(&app)), (Some("Lesson 1"), before.clone()));
+    }
+    // The picker's and a drop's way too, and a file that isn't there.
+    assert!(app.run("ui.setup", json!({"open": "C:/nowhere/gone.rgissetup"})).is_err());
+    let said = app.session.notices.len();
+    assert!(app.open_picked("bad.rgissetup", b"{").is_err());
+    assert!(app.session.notices[said..].iter().any(|n| n.text.contains("bad.rgissetup")), "said, not only returned");
+    // A file dropped on the window or double-clicked in the Browser pane, whose callers drop the error.
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("dropped.rgissetup");
+    std::fs::write(&bad, "{").unwrap();
+    let said = app.session.notices.len();
+    assert!(crate::layerchooser::add_file(&mut app, &bad.display().to_string()).is_err());
+    assert_eq!(app.session.notices[said..].iter().filter(|n| n.error).count(), 1);
+    let huge = vec![b' '; crate::theme::MAX_THEME_BYTES as usize + 1];
+    assert!(super::file_too_large("Bad.RGISSETUP", huge.len() as f64).is_some());
+    assert_eq!(super::file_too_large("bad.rgissetup", huge.len() as f64 - 1.0), None);
+    assert_eq!(super::file_too_large("roads.geojson", huge.len() as f64), None);
+    assert!(super::open_bytes(&mut app, "bad.rgissetup", &huge).unwrap_err().contains("too large"));
+    assert_eq!(set_now(&app), before);
+}
+
+#[test]
+fn command_search_knows_what_the_setup_hides() {
+    let mut app = started(&mine());
+    assert!(!super::hides(&app, "Edit › Features"), "hidden by the user, not a setup");
+    open(&mut app, setup(json!({"settings": {"units": "imperial"}}))).unwrap();
+    assert!(!super::hides(&app, "Edit › Features"), "hidden by the user, whatever setup is in use");
+    open(&mut app, lesson()).unwrap();
+    let sql = crate::uicmds::ui_command("ui.pane.sql").and_then(|c| c.search).unwrap();
+    for shown in ["Geoprocessing", "Workflows"] {
+        open(&mut app, setup(json!({"interface": {"groups": {"Analyze": [shown]}}}))).unwrap();
+        assert_eq!(super::hides(&app, sql), shown == "Workflows", "SQL is a button of Geoprocessing");
+    }
+    open(&mut app, lesson()).unwrap();
+    for (location, hidden) in [
+        ("View › Windows", true),
+        ("Style › Layer", true),
+        ("Style › Drawing › More", false),
+        ("Home › Add", false),
+        ("Settings › Theme", false),
+    ] {
+        assert_eq!(super::hides(&app, location), hidden, "{location}");
+    }
+    // The groups of Settings are always shown, though the user's list names one.
+    let mut app = started(&prefs(&[("hidden_groups", r#"[["Settings","Theme"]]"#)]));
+    open(&mut app, lesson()).unwrap();
+    assert!(app.ui.hidden_groups.iter().any(|(tab, _)| tab == "Settings"));
+    assert!(!super::hides(&app, "Settings › Theme"));
+}
+
+#[test]
+fn plugins_are_not_in_a_saved_setup_and_stay_as_the_user_has_them() {
+    use rustgis_engine::plugins;
+    let id = "setup-secret";
+    plugins::load(plugins::Package::from_zip(&plugins::testing::package(id, &[])).unwrap(), "test").unwrap();
+    let mut app = started(&prefs(&[]));
+    let places = |app: &RustGisApp| -> Vec<(String, String)> {
+        let tabs = ribbon::all_tabs(app).into_iter().map(|(tab, _)| tab);
+        let all: Vec<(String, String)> =
+            tabs.flat_map(|tab| ribbon::groups::of_tab(app, &tab).into_iter().map(move |(group, _)| (tab.clone(), group))).collect();
+        all.into_iter().filter(|(tab, group)| tab.contains(id) || group.contains(id)).collect()
+    };
+    let places = places(&app);
+    assert!(!places.is_empty(), "the plugin has a place on the ribbon");
+    // A group hidden on each tab, so that all of them are listed.
+    app.run("ui.customizeRibbon", json!({"tab": "Plugins", "group": "Plugins"})).unwrap();
+    app.ui.tab = places[0].0.clone();
+    let every: Vec<&str> = super::PARTS.iter().map(|(id, ..)| *id).collect();
+    let file = super::to_file(&app, "All", &every);
+    assert!(!file.to_string().contains("plugin:") && !file.to_string().contains(id), "{file}");
+    open(&mut app, file).unwrap();
+    for (tab, group) in places {
+        assert!(!app.ui.hidden_tabs.contains(&tab) && !app.ui.hidden_groups.contains(&(tab, group)));
+    }
+}
+
+#[test]
+fn hides_and_buttons_this_version_does_not_list_are_kept() {
+    let saved = prefs(&[
+        ("hidden_tabs", "Edit,Terrain,extension:from-newer"),
+        ("hidden_groups", r#"[["Home","From newer"],["Home","Inspect"]]"#),
+        ("quick_access", "plugin:mine:run,ui.saveAs,ui.fromNewer"),
+    ]);
+    let mut app = started(&saved);
+    open(&mut app, lesson()).unwrap();
+    app.run("ui.setup", json!({"keep": true})).unwrap();
+    let saved = saved.lock().unwrap();
+    let tabs: Vec<&str> = saved["hidden_tabs"].split(',').collect();
+    assert!(tabs.contains(&"extension:from-newer") && tabs.contains(&"Terrain"), "{tabs:?}");
+    assert_eq!(tabs.iter().filter(|t| **t == "Edit").count(), 1, "{tabs:?}");
+    assert!(saved["hidden_groups"].contains("From newer") && !saved["hidden_groups"].contains("Inspect"), "{}", saved["hidden_groups"]);
+    assert_eq!(saved["quick_access"], "map.zoomFull,plugin:mine:run,ui.fromNewer");
+}
+
+#[test]
+fn leaving_a_setup_that_names_no_language_keeps_the_one_chosen_meanwhile() {
+    let saved = prefs(&[]);
+    let mut app = started(&saved);
+    open(&mut app, setup(json!({"settings": {"units": "imperial"}}))).unwrap();
+    app.run("ui.language", json!({"code": "fr"})).unwrap();
+    assert_eq!(saved.lock().unwrap().get("language").map(String::as_str), Some("fr"));
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert_eq!(app.ui.language, "fr");
+}
+
+#[test]
+fn saving_writes_over_only_a_setup_this_version_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("there.rgissetup");
+    let mut app = started(&prefs(&[]));
+    app.services.path_picker = true;
+    app.services.open_async = Some(Box::new(|_| ()));
+    let newer = r#"{"format": "rustgis-setup", "version": 2, "holograms": true}"#;
+    let with_mark = format!("\u{feff}{newer}");
+    // Of this version, but with what this RustGIS can't use, which it says as it opens it.
+    let more = r#"{"format":"rustgis-setup","version":1,"settings":{"units":"imperial","futureOption":true}}"#;
+    super::open_bytes(&mut app, "more.rgissetup", more.as_bytes()).unwrap();
+    assert!(app.ui.measurement_imperial && app.session.notices.iter().any(|n| n.text.contains("futureOption")));
+    app.run("ui.setup.leave", Value::Null).unwrap();
+    let section = r#"{"format":"rustgis-setup","version":1,"holograms":{}}"#;
+    // A section or a group of a newer version, though named as or under the tab of an extension that is off.
+    let tab_section = r#"{"format":"rustgis-setup","version":1,"extension:imagery":{"future":true}}"#;
+    let future_group = r#"{"format":"rustgis-setup","version":1,"interface":{"groups":{"extension:imagery":["future-group"]}}}"#;
+    let large = " ".repeat(crate::theme::MAX_THEME_BYTES as usize + 1);
+    for there in [
+        newer,
+        &with_mark,
+        more,
+        section,
+        tab_section,
+        future_group,
+        "{\"format\":\"rustgis-setup\",\"version\":1,\"name\":7}",
+        "{damaged",
+        r#"{"type": "FeatureCollection"}"#,
+        &large,
+    ] {
+        std::fs::write(&path, there).unwrap();
+        let why = app.run("ui.setup", json!({"save": path})).unwrap_err();
+        assert!(why.contains("isn't written over"), "{why}");
+        // The picker's way too.
+        app.run("ui.setup", json!({"save": true, "name": "Lesson"})).unwrap();
+        let id = *app.path_thens.keys().next().expect("a picker is open");
+        let then = app.path_thens.remove(&id).unwrap();
+        assert!(then(&mut app, Some(path.display().to_string())).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), there.as_bytes());
+    }
+    // An empty file, as some dialogs leave, and a setup of this version are written over.
+    // So is one with the tab of an extension that is off.
+    let imagery = setup(json!({"interface": {"tabs": ["Home", "extension:imagery"], "tab": "extension:imagery"}}));
+    assert!(!app.session.extensions().is_on("imagery"));
+    // And one that turns on the extension whose group it names, off here.
+    app.run("extension.enable", json!({"id": "assistant", "enabled": false})).unwrap();
+    let assistant = setup(json!({"settings": {"extensions": {"assistant": true}}, "interface": {"groups": {"Analyze": ["AI"]}}}));
+    for there in [String::new(), lesson().to_string(), imagery.to_string(), assistant.to_string()] {
+        std::fs::write(&path, there).unwrap();
+        app.run("ui.setup", json!({"save": path, "name": "New"})).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("New"));
+        assert!(!app.session.extensions().is_on("assistant") && !app.session.extensions().is_on("imagery"), "left as they were");
+    }
+}
+
+#[test]
+fn a_switch_of_an_extension_the_setup_does_not_name_is_the_users() {
+    let saved = prefs(&[]);
+    let mut app = started(&saved);
+    // A switch that can't be used names nothing.
+    open(&mut app, setup(json!({"settings": {"extensions": {"imagery": "invalid", "assistant": false}}}))).unwrap();
+    app.run("extension.enable", json!({"id": "imagery", "enabled": true})).unwrap();
+    app.run("extension.enable", json!({"id": "assistant", "enabled": true})).unwrap();
+    app.run("extension.enable", json!({"id": "assistant", "enabled": false})).unwrap();
+    // Left before the frame that would write them.
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert!(app.session.extensions().is_on("imagery"));
+    assert!(app.session.extensions().is_on("assistant"), "the setup's own switch goes with it");
+    assert_eq!(saved.lock().unwrap().get("extensions").map(String::as_str), Some(r#"{"imagery":true}"#));
+}
+
+#[test]
+fn leaving_opens_again_the_pane_an_extension_the_setup_turned_off_had_closed() {
+    let mut app = started(&prefs(&[]));
+    app.run("ui.pane.assistant", Value::Null).unwrap();
+    let before = (app.ui.right, app.ui.right_open.clone());
+    assert_eq!(before.0, Some(crate::RightPane::Assistant));
+    let off = json!({"extensions": {"assistant": false}});
+    let history = json!({"panes": {"right": "history", "open": ["history"]}});
+    for (file, shown) in
+        [(json!({"settings": off, "interface": history}), Some(crate::RightPane::History)), (json!({"settings": off}), None)]
+    {
+        open(&mut app, setup(file)).unwrap();
+        assert_eq!(app.ui.right, shown);
+        app.run("ui.setup", json!({"leave": true})).unwrap();
+        assert_eq!((app.ui.right, app.ui.right_open.clone()), before);
+    }
+}
+
+#[test]
+fn the_assistants_own_window_comes_back_as_the_setup_that_turned_it_off_is_left() {
+    let off = || setup(json!({"settings": {"extensions": {"assistant": false}}}));
+    let ctx = egui::Context::default();
+    let frame = |app: &mut RustGisApp| {
+        crate::extensionsui::persist(app);
+        crate::panewindow::show(app, &ctx);
+    };
+    let out = |app: &RustGisApp| app.ui.pane_out(crate::RightPane::Assistant);
+    let saved = prefs(&[]);
+    let mut app = started(&saved);
+    app.run("ui.pane.window", json!({"pane": "Assistant", "detached": true})).unwrap();
+    crate::panewindow::show(&mut app, &ctx);
+    let windows = saved.lock().unwrap().get("detached_windows").cloned();
+    assert!(out(&app) && windows.is_some());
+
+    open(&mut app, off()).unwrap();
+    frame(&mut app);
+    assert!(!app.session.extensions().is_on("assistant"));
+    assert_eq!(saved.lock().unwrap().get("detached_windows").cloned(), windows);
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert!(out(&app) && app.session.extensions().is_on("assistant"));
+
+    // Kept where the user's own switches can't be read, and so aren't written over: both stay.
+    let saved = prefs(&[("extensions", "[damaged")]);
+    let mut app = started(&saved);
+    app.run("ui.pane.window", json!({"pane": "Assistant", "detached": true})).unwrap();
+    crate::panewindow::show(&mut app, &ctx);
+    open(&mut app, off()).unwrap();
+    frame(&mut app);
+    app.run("ui.setup", json!({"keep": true})).unwrap();
+    frame(&mut app);
+    assert!(!app.session.extensions().is_on("assistant"), "until the app closes");
+    assert_eq!(saved.lock().unwrap().get("detached_windows").cloned(), windows);
+    assert_eq!(saved.lock().unwrap().get("extensions").map(String::as_str), Some("[damaged"));
+
+    // Kept as the user's own, or turned on and off by them, it closes as ever.
+    for own in [json!(["ui.setup", {"keep": true}]), json!(["extension.enable", {"id": "assistant", "enabled": true}])] {
+        let mut app = started(&prefs(&[]));
+        app.run("ui.pane.window", json!({"pane": "Assistant", "detached": true})).unwrap();
+        crate::panewindow::show(&mut app, &ctx);
+        open(&mut app, off()).unwrap();
+        frame(&mut app);
+        assert!(out(&app));
+        app.run(own[0].as_str().unwrap(), own[1].clone()).unwrap();
+        crate::extensionsui::persist(&mut app);
+        app.run("extension.enable", json!({"id": "assistant", "enabled": false})).unwrap();
+        frame(&mut app);
+        assert!(!out(&app), "{own}");
+    }
+}
+
+#[test]
+fn a_pane_the_setup_does_not_name_or_that_is_not_here_stays() {
+    use crate::{LeftPane::Contents, RightPane::Symbology};
+    let opened = |panes: Value| {
+        let mut app = started(&prefs(&[]));
+        app.ui.left = Some(Contents);
+        app.ui.open_right(Symbology);
+        open(&mut app, setup(json!({"interface": {"panes": panes}}))).unwrap();
+        (app.ui.left, app.ui.right, app.ui.right_open.contains(&Symbology))
+    };
+    let kept = (Some(Contents), Some(Symbology), true);
+    assert_eq!(opened(json!({"left": "futurePane", "right": "futurePane", "open": ["futurePane"]})), kept);
+    assert_eq!(opened(json!({})), kept);
+    assert_eq!(opened(json!({"left": null})), (None, Some(Symbology), true));
+    assert_eq!(opened(json!({"left": null, "right": null, "open": []})), (None, None, false));
+}
+
+#[test]
+fn a_download_the_host_refuses_is_an_error_said_once() {
+    let mut app = started(&prefs(&[]));
+    app.services.download = Some(Box::new(|_, _| Err("no room".into())));
+    let before = app.session.notices.len();
+    assert!(app.run_said("ui.setup", json!({"save": true, "name": "Lesson"})).is_err());
+    assert_eq!(app.session.notices[before..].iter().filter(|n| n.error).count(), 1);
+}
+
+#[test]
+fn a_new_map_says_when_the_setups_extent_is_beyond_its_projection() {
+    let mut app = started(&prefs(&[]));
+    app.session.view_size = (1000.0, 700.0);
+    let polar = json!([-10.0, 86.0, 10.0, 89.0]);
+    for (map, said) in [
+        (json!({"extent": polar}), true),
+        (json!({"projection": "globe", "extent": polar}), true),
+        (json!({"projection": "globe", "extent": [-10.0, 35.0, 30.0, 60.0]}), false),
+        (json!({"projection": "globe", "extent": [-180.0, 60.0, 180.0, 90.0]}), false),
+        (json!({"projection": "globe"}), false),
+        (json!({"projection": "EPSG:3031"}), false),
+    ] {
+        open(&mut app, setup(json!({"map": map}))).unwrap();
+        for new in ["map.new", "project.new"] {
+            app.session.notices.clear();
+            app.run(new, Value::Null).unwrap();
+            let beyond = app.session.notices.iter().any(|n| n.text.contains("beyond what the map's projection shows"));
+            assert_eq!(beyond, said, "{new}: {map}");
+        }
+    }
+}

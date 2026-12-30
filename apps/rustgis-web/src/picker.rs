@@ -118,6 +118,7 @@ pub(crate) const GCP_POINTS_EXTS: &[&str] = rustgis_ui_egui::GCP_FILE_EXTENSIONS
 pub(crate) const QGIS_PROJECT_EXTS: &[&str] = &["qgs", "qgz"];
 pub(crate) const RAMP_EXTS: &[&str] = &["rgisramp", "xml", "qml", "txt", "clr", "cpt"];
 pub(crate) const LAYOUT_EXTS: &[&str] = &["rgislayout"];
+pub(crate) const SETUP_EXTS: &[&str] = &["rgissetup"];
 pub(crate) const PLUGIN_EXTS: &[&str] = &["rgplugin"];
 pub(crate) const DELIMITED_EXTS: &[&str] = &["csv", "tsv", "txt", "dat", "gz", "xlsx", "xlsm", "xlsb", "xls", "ods"];
 pub(crate) const DXF_EXTS: &[&str] = &["dxf"];
@@ -135,6 +136,7 @@ pub(crate) fn fixed_extensions(word: &str) -> Option<&'static [&'static str]> {
         "qgisProject" => Some(QGIS_PROJECT_EXTS),
         "ramp" => Some(RAMP_EXTS),
         "layout" => Some(LAYOUT_EXTS),
+        "setup" => Some(SETUP_EXTS),
         "plugin" => Some(PLUGIN_EXTS),
         "text" => Some(DELIMITED_EXTS),
         "dxf" => Some(DXF_EXTS),
