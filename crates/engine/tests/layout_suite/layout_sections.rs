@@ -660,6 +660,22 @@ fn a_profiles_fills_split_the_area_where_the_section_crosses_the_polygons() {
 }
 
 #[test]
+fn losing_both_profile_layers_counts_one_element() {
+    let (mut s, _) = with_ground();
+    geology(&mut s, 10.0);
+    s.run("layout.addElement", &json!({"kind": "section", "at": [10, 50]})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "profile", "layer": "DEM", "fills": {"layer": "Geology"}})).unwrap();
+    let before = s.project.layouts[0].clone();
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer": ["DEM", "Geology"]})).unwrap();
+    let notices: Vec<_> = said(&s, mark).into_iter().filter(|t| t.contains("layout element(s)")).collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let notice = &notices[0];
+    assert!(notice.starts_with("1 layout element(s)") && notice.contains("'DEM'") && notice.contains("'Geology'"), "{notice}");
+    assert_eq!(s.project.layouts[0], before);
+}
+
+#[test]
 fn a_profiles_fills_take_a_polygon_layer_and_say_when_none_is_crossed() {
     let (mut s, _) = with_ground();
     geology(&mut s, 10.0);

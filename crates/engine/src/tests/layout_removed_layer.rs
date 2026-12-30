@@ -239,3 +239,41 @@ fn an_export_that_never_wrote_the_series_says_nothing_of_its_index_layer() {
     assert!(s.map().layer_by_name("Countries").is_some());
     assert_eq!(export_warnings(&mut s, "series.pdf", true), Vec::<String>::new());
 }
+
+#[test]
+fn rename_and_removal_agree_on_dynamic_text_series_and_titles() {
+    let mut s = with_layout();
+    let existing = s.project.layouts[0].elements.len();
+    text(&mut s, "{count:Countries}");
+    if let ElementKind::Text { literal, .. } = &mut s.project.layouts[0].elements.last_mut().unwrap().kind {
+        *literal = true;
+    }
+    text(&mut s, "{count:Countries}");
+    series(&mut s, "Countries");
+    titled(&mut s, "{count:Countries}");
+    let before = kinds(&s);
+    s.run("layer.rename", &json!({"layer": "Countries", "name": "Nations"})).unwrap();
+    let renamed = kinds(&s);
+    let texts: Vec<_> = renamed
+        .iter()
+        .skip(existing)
+        .filter_map(|kind| match kind {
+            ElementKind::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["{count:Countries}", "{count:Nations}"]);
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer": "Nations"})).unwrap();
+    let notices: Vec<_> = s
+        .notices_since(mark)
+        .iter()
+        .map(|n| n.text.clone())
+        .filter(|t| t.contains("layout element(s)") || t.contains("map series or presentation title(s)"))
+        .collect();
+    assert_eq!(notices, [said(1, "'Nations'"), said_pages(2, "'Nations'")]);
+    assert_eq!(kinds(&s), renamed);
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(kinds(&s), before);
+}

@@ -1,5 +1,8 @@
 //! Home › Add (Add Data), Layers pane actions, and the Feature Layer / Labeling / Data tabs.
 
+mod references;
+use references::Reference;
+
 use std::path::Path;
 
 use rustgis_data::{Dataset, GeometryType, photo};
@@ -14739,12 +14742,7 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
     let mut patches_capped = 0usize;
     let (mut undetailed, mut details_capped) = (0usize, 0usize);
     for layout in &mut s.project.layouts {
-        let frames: Vec<u32> = layout
-            .elements
-            .iter()
-            .filter(|e| matches!(&e.kind, rustgis_map::layout::ElementKind::MapFrame { map: m, .. } if m.eq_ignore_ascii_case(&map)))
-            .map(|e| e.id)
-            .collect();
+        let frames: Vec<_> = references::frames(&layout.elements, &map).collect();
         for e in &mut layout.elements {
             if let rustgis_map::layout::ElementKind::Legend {
                 frame,
@@ -15126,18 +15124,6 @@ fn renamed_statistics(text: &str, limit: usize, braces: bool, replace: &mut impl
     }
 }
 
-/// The ids of `layout`'s map frames showing the map `map`.
-fn frames_showing(layout: &rustgis_map::layout::Layout, map: &str) -> Vec<u32> {
-    layout
-        .elements
-        .iter()
-        .filter_map(|e| match &e.kind {
-            rustgis_map::layout::ElementKind::MapFrame { map: m, .. } if m.eq_ignore_ascii_case(map) => Some(e.id),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Carries typed references to a renamed layer along with it. Map-local references and layout
 /// frames stay in their map. A name still present there keeps its references, as legends do;
 /// project-wide references without a map stay unchanged when another map still has that name.
@@ -15146,7 +15132,6 @@ fn frames_showing(layout: &rustgis_map::layout::Layout, map: &str) -> Vec<u32> {
 /// name or ID. Script text, tool parameters and command history are not rewritten.
 fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
     use rustgis_map::design::{Elevation, TopologyRule};
-    use rustgis_map::layout::ElementKind;
 
     let case_only = old.eq_ignore_ascii_case(new);
     let old_present = !case_only && s.map().layers.iter().any(|l| l.name.eq_ignore_ascii_case(old));
@@ -15229,15 +15214,7 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
                 replace(layer);
             }
             let map_name = s.map().name.clone();
-            for layout in &mut s.project.layouts {
-                if let Some(series) = &mut layout.series
-                    && layout.elements.iter().any(|e| {
-                        e.id == series.frame && matches!(&e.kind, ElementKind::MapFrame { map, .. } if map.eq_ignore_ascii_case(&map_name))
-                    })
-                {
-                    replace(&mut series.layer);
-                }
-            }
+            references::series(&mut s.project, &map_name, &mut replace);
         }
         return;
     }
@@ -15266,60 +15243,28 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
     let mut texts_with_braces = 0usize;
     // A name with a brace can't be written into a token: the texts keep the old one.
     let braces = new.contains(['{', '}']);
-    for layout in &mut s.project.layouts {
-        let frames = frames_showing(layout, &map_name);
-        // A text's layer statistics (#2853) read the map of the layout's first frame.
-        let texts_read_this_map = layout.first_frame().is_some_and(|f| frames.contains(&f));
-        for element in &mut layout.elements {
-            match &mut element.kind {
-                ElementKind::Table { frame, layer, .. } | ElementKind::Chart { frame, layer, .. } if frames.contains(frame) => {
-                    replace(layer)
-                }
-                ElementKind::Colorbar { frame, layer: Some(layer), .. } if frames.contains(frame) => replace(layer),
-                ElementKind::Profile(p) if frames.contains(&p.frame) => {
-                    replace(&mut p.layer);
-                    if let Some(fills) = &mut p.fills {
-                        replace(&mut fills.layer);
-                    }
-                }
-                ElementKind::Bivariate(key) if frames.contains(&key.frame) => replace(&mut key.layer),
-                // A frame of this map shaped by its layer (#3457).
-                ElementKind::MapFrame { shape: rustgis_map::layout::FrameShape::Layer { layer, .. }, .. }
-                    if frames.contains(&element.id) =>
-                {
-                    replace(layer)
-                }
-                ElementKind::Text { text, literal: false, .. } if texts_read_this_map => {
-                    match renamed_statistics(text, rustgis_map::layout::MAX_TEXT_CHARS, braces, &mut replace) {
-                        Renamed::To(renamed) => *text = renamed,
-                        Renamed::TooLong => texts_too_long += 1,
-                        Renamed::Braces => texts_with_braces += 1,
-                        Renamed::Same => {}
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(series) = &mut layout.series
-            && frames.contains(&series.frame)
-        {
-            replace(&mut series.layer);
-        }
-    }
-    // A presentation's map page draws its title over its own map, where a layer statistic is filled
-    // in (#2853).
     let mut titles_too_long = 0usize;
     let mut titles_with_braces = 0usize;
-    for page in s.project.presentations.iter_mut().flat_map(|p| &mut p.pages) {
-        if matches!(&page.kind, rustgis_map::presentation::PageKind::Map { map, .. } if map.eq_ignore_ascii_case(&map_name)) {
-            match renamed_statistics(&page.title, rustgis_map::presentation::MAX_TITLE, braces, &mut replace) {
-                Renamed::To(renamed) => page.title = renamed,
-                Renamed::TooLong => titles_too_long += 1,
-                Renamed::Braces => titles_with_braces += 1,
-                Renamed::Same => {}
+    references::publications(&mut s.project, &map_name, |reference| {
+        let (text, limit, too_long, with_braces) = match reference {
+            Reference::Element { layer, fills } => {
+                replace(layer);
+                if let Some(fill) = fills {
+                    replace(fill);
+                }
+                return;
             }
+            Reference::Series(layer) => return replace(layer),
+            Reference::Text(text) => (text, rustgis_map::layout::MAX_TEXT_CHARS, &mut texts_too_long, &mut texts_with_braces),
+            Reference::Title(text) => (text, rustgis_map::presentation::MAX_TITLE, &mut titles_too_long, &mut titles_with_braces),
+        };
+        match renamed_statistics(text, limit, braces, &mut replace) {
+            Renamed::To(renamed) => *text = renamed,
+            Renamed::TooLong => *too_long += 1,
+            Renamed::Braces => *with_braces += 1,
+            Renamed::Same => {}
         }
-    }
+    });
     // These items do not record a map; changing an ambiguous name would redirect references
     // used with another map. Keep those spellings until the user chooses their intended layer.
     let shared = s.project.maps.iter().enumerate().any(|(i, map)| {
@@ -15489,8 +15434,7 @@ pub(super) fn drop_layers_before_rename(s: &mut Session, ids: &[u32], rename: Op
 fn follow_removal(s: &mut Session, names: &[String], removed_masks: &RemovedMasks, settings: Option<NoticeText>) {
     terrain_follows_removal(s, names);
     square_labels_follow_removal(s, names);
-    layouts_follow_removal(s, names);
-    pages_follow_removal(s, names);
+    publications_follow_removal(s, names);
     if let Some(notice) = settings {
         s.notify_text(notice, false);
     }
@@ -15756,50 +15700,46 @@ fn layers_follow_removal(s: &mut Session, names: &[String], removed_masks: &Remo
     ))
 }
 
-/// After layers called `names` are removed: a table's, chart's, colorbar's, profile's or bivariate
-/// key's layer, and a text's layer statistics (#2853), keep the name, so a layer of that name brings
-/// them back, and are drawn without it meanwhile: how many elements, said once. Which elements read
-/// the active map is as for a rename (`references_follow_layer`).
-fn layouts_follow_removal(s: &mut Session, names: &[String]) {
-    use rustgis_map::layout::ElementKind;
-
-    let gone: Vec<&String> = names.iter().filter(|n| named_layers(s, n) == 0).collect();
-    let map_name = &s.map().name;
-    // The removed names some element reads, each once.
-    let mut named: Vec<&str> = Vec::new();
-    let mut count = 0usize;
-    for layout in &s.project.layouts {
-        let frames = frames_showing(layout, map_name);
-        let texts_read_this_map = layout.first_frame().is_some_and(|f| frames.contains(&f));
-        for element in &layout.elements {
-            let reads: Vec<&str> = match &element.kind {
-                ElementKind::Table { frame, layer, .. } | ElementKind::Chart { frame, layer, .. } if frames.contains(frame) => {
-                    vec![layer]
-                }
-                ElementKind::Colorbar { frame, layer: Some(layer), .. } if frames.contains(frame) => vec![layer],
-                ElementKind::Profile(p) if frames.contains(&p.frame) => {
-                    std::iter::once(&p.layer).chain(p.fills.as_ref().map(|f| &f.layer)).map(String::as_str).collect()
-                }
-                ElementKind::Bivariate(key) if frames.contains(&key.frame) => vec![&key.layer],
-                ElementKind::Text { text, literal: false, .. } if texts_read_this_map => {
-                    rustgis_map::layout::stat_tokens(text).iter().map(|t| t.layer).collect()
-                }
-                // A frame shaped by its polygons (#3457), drawn as its rectangle without them.
-                ElementKind::MapFrame { shape: rustgis_map::layout::FrameShape::Layer { layer, .. }, .. }
-                    if frames.contains(&element.id) =>
-                {
-                    vec![layer]
-                }
-                _ => continue,
-            };
-            count += usize::from(reads_removed(&reads, &gone, &mut named));
-        }
+/// Count without editing. Layout elements and pages keep each name so a layer
+/// of that name brings the reference back. Report the two kinds separately.
+fn publications_follow_removal(s: &mut Session, names: &[String]) {
+    if s.project.layouts.is_empty() && s.project.presentations.is_empty() {
+        return;
     }
+    let gone: Vec<_> = names.iter().filter(|n| named_layers(s, n) == 0).collect();
+    if gone.is_empty() {
+        return;
+    }
+    let map = s.map().name.clone();
+    let (mut count, mut pages) = (0, 0);
+    let (mut named, mut page_names) = (Vec::new(), Vec::new());
+    references::publications(&mut s.project, &map, |reference| {
+        let (total, affected) = match reference {
+            Reference::Element { .. } | Reference::Text(_) => (&mut count, &mut named),
+            Reference::Series(_) | Reference::Title(_) => (&mut pages, &mut page_names),
+        };
+        let lost = match reference {
+            Reference::Element { layer, fills: Some(fill) } => reads_removed(&[layer, fill], &gone, affected),
+            Reference::Element { layer, fills: None } | Reference::Series(layer) => reads_removed(&[layer], &gone, affected),
+            Reference::Text(text) | Reference::Title(text) => {
+                let reads: Vec<_> = rustgis_map::layout::stat_tokens(text).iter().map(|t| t.layer).collect();
+                reads_removed(&reads, &gone, affected)
+            }
+        };
+        *total += usize::from(lost);
+    });
     let keys = [
         "{count} layout element(s) name the removed layer {names}: they are drawn without it until a layer of that name comes back",
         "{count} layout element(s) name the removed layers {names}: they are drawn without it until a layer of that name comes back",
     ];
     if let Some(notice) = removed_notice(keys, count, &named) {
+        s.notify_text(notice, false);
+    }
+    let keys = [
+        "{count} map series or presentation title(s) name the removed layer {names}: a series exports only its current page, and a title shows the figure as written, until a layer of that name comes back",
+        "{count} map series or presentation title(s) name the removed layers {names}: a series exports only its current page, and a title shows the figure as written, until a layer of that name comes back",
+    ];
+    if let Some(notice) = removed_notice(keys, pages, &page_names) {
         s.notify_text(notice, false);
     }
 }
@@ -15856,39 +15796,6 @@ fn reads_removed<'a>(reads: &[&str], gone: &[&'a String], named: &mut Vec<&'a st
         }
     }
     lost
-}
-
-/// After layers called `names` are removed: a map series' index layer, and the layer statistics
-/// (#2853) in a presentation map page's title, keep the name, so a layer of that name brings them
-/// back: how many series and titles, said once (#3075). Which of them read the active map is as for
-/// a rename (`references_follow_layer`).
-fn pages_follow_removal(s: &mut Session, names: &[String]) {
-    use rustgis_map::presentation::PageKind;
-
-    let gone: Vec<&String> = names.iter().filter(|n| named_layers(s, n) == 0).collect();
-    let map_name = &s.map().name;
-    let mut named: Vec<&str> = Vec::new();
-    let mut count = 0usize;
-    for layout in &s.project.layouts {
-        if let Some(series) = &layout.series
-            && frames_showing(layout, map_name).contains(&series.frame)
-        {
-            count += usize::from(reads_removed(&[&series.layer], &gone, &mut named));
-        }
-    }
-    for page in s.project.presentations.iter().flat_map(|p| &p.pages) {
-        if matches!(&page.kind, PageKind::Map { map, .. } if map.eq_ignore_ascii_case(map_name)) {
-            let reads: Vec<&str> = rustgis_map::layout::stat_tokens(&page.title).iter().map(|t| t.layer).collect();
-            count += usize::from(reads_removed(&reads, &gone, &mut named));
-        }
-    }
-    let keys = [
-        "{count} map series or presentation title(s) name the removed layer {names}: a series exports only its current page, and a title shows the figure as written, until a layer of that name comes back",
-        "{count} map series or presentation title(s) name the removed layers {names}: a series exports only its current page, and a title shows the figure as written, until a layer of that name comes back",
-    ];
-    if let Some(notice) = removed_notice(keys, count, &named) {
-        s.notify_text(notice, false);
-    }
 }
 
 /// After layers called `names` are removed: point labels turned square to one of them (#2263),
