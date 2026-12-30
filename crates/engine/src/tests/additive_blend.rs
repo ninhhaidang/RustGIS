@@ -79,6 +79,7 @@ fn the_command_blends_a_layers_features() {
         (json!({"layer": "Cities"}), "mode is required"),
         (json!({"layer": "Cities", "mode": 4, "features": "add"}), "mode is required"),
         (json!({"layer": "Cities", "mode": "screen", "features": true}), "features takes a blend mode's name"),
+        (json!({"layer": "Cities", "features": true}), "features takes a blend mode's name"),
         (json!({"layer": "Cities", "mode": "screen", "features": "plus"}), "unknown blend mode 'plus'"),
         (json!({"layer": "dem", "mode": "screen", "features": "add"}), "a raster layer has no features to blend with each other"),
     ] {
@@ -86,7 +87,22 @@ fn the_command_blends_a_layers_features() {
     }
     // Nor from a QGIS style: it would ask for what the raster can't use, and no command would undo it.
     let style = "<qgis><blendMode>6</blendMode><featureBlendMode>4</featureBlendMode></qgis>";
-    s.run("style.importQgis", &json!({"layer": "dem", "text": style})).unwrap();
+    let mark = s.notice_mark();
+    let out = s.run("style.importQgis", &json!({"layer": "dem", "text": style})).unwrap();
+    let notes = out["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n["loss"] == "approximated.qgis-import"
+                && n["text"].as_str().is_some_and(|t| t.contains("its features' blending mode"))),
+        "{out}"
+    );
+    assert!(s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::ApproximatedQgisImport)));
+    let normal_style = "<qgis><blendMode>6</blendMode><featureBlendMode>0</featureBlendMode></qgis>";
+    let mark = s.notice_mark();
+    let out = s.run("style.importQgis", &json!({"layer": "dem", "text": normal_style})).unwrap();
+    assert!(out["notes"].as_array().is_none_or(|a| a.is_empty()), "{out}");
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
     assert_eq!((blends(&s, "Cities"), blends(&s, "dem")), ((Blend::Normal, Blend::Add), (Blend::Multiply, Blend::Normal)));
     s.run("layer.copySymbology", &json!({"layer": "Cities"})).unwrap();
     s.run("layer.blend", &json!({"layer": "Cities", "features": "normal"})).unwrap();
@@ -95,6 +111,47 @@ fn the_command_blends_a_layers_features() {
     assert_eq!(blends(&s, "Cities"), (Blend::Normal, Blend::Add));
     s.run("edit.undo", &Value::Null).unwrap();
     assert_eq!(blends(&s, "Cities"), (Blend::Normal, Blend::Normal));
+}
+
+/// A QGIS annotation layer comes in with the features' blend its project gives it, as with its own.
+#[test]
+fn a_qgis_annotation_layer_keeps_its_features_blend() {
+    let mut s = super::world();
+    let qgs = r#"<qgis version="3.42.0"><projectlayers><maplayer type="annotation"><id>a</id><layername>Notes</layername>
+      <blendMode>6</blendMode><featureBlendMode>4</featureBlendMode></maplayer></projectlayers></qgis>"#;
+    s.run("project.importQgis", &json!({"text": qgs})).unwrap();
+    let l = s.map().layer_by_name("Notes").unwrap();
+    assert_eq!((l.blend, l.feature_blend), (Blend::Multiply, Blend::Add));
+}
+
+/// A QGIS web layer added as features takes its features' blend; one added as a raster or as tiles
+/// has none, and says so when the project gives it one that isn't Normal.
+#[test]
+fn a_qgis_web_layer_takes_its_features_blend_or_says_it_is_left_out() {
+    use rustgis_map::qgis;
+    let import = |s: &mut Session, added: &Value, mode: u8| {
+        let qgs = format!(
+            r#"<qgis version="3.42.0"><projectlayers><maplayer type="vector"><id>w</id><layername>Web</layername>
+              <featureBlendMode>{mode}</featureBlendMode></maplayer></projectlayers></qgis>"#
+        );
+        let mut report = qgis::Report::default();
+        let project = qgis::read_project(&qgs, "", &mut |_, _| Err((qgis::IMAGE_UNOPENED, false)), &mut report).unwrap();
+        crate::cmd::qgis::web_settings(s, added, None, &project.layers[0], &mut report);
+        report.notes.iter().any(|n| n.loss == Some(LossCode::ApproximatedQgisImport) && n.text.contains("its features' blending mode"))
+    };
+    let mut s = super::world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let id = |s: &Session, name: &str| s.map().layer_by_name(name).map(|l| l.id);
+    let blend = |s: &Session| s.active_layer.and_then(|id| s.map().layer(id)).unwrap().feature_blend;
+    let layer = json!({"name": "Web"});
+    s.active_layer = id(&s, "Cities");
+    assert_eq!((import(&mut s, &layer, 4), blend(&s)), (false, Blend::Add), "as features");
+    s.active_layer = id(&s, "dem");
+    assert_eq!((import(&mut s, &layer, 4), blend(&s)), (true, Blend::Normal), "as a raster");
+    s.run("map.addTiles", &json!({"url": TILES, "name": "Tiles"})).unwrap();
+    assert!(import(&mut s, &json!({"index": 0}), 4), "as tiles");
+    assert!(!import(&mut s, &json!({"index": 0}), 0), "Normal, as tiles draw");
+    assert!(import(&mut s, &json!({"index": 99}), 4), "not found");
 }
 
 /// The fixture opens with its features blended and saves as it was; a layer that has none is saved

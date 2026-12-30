@@ -609,11 +609,11 @@ pub fn commands() -> Vec<C> {
             let read = |key: &str| ps(p, key).map(|m| Blend::from_code(m).ok_or_else(|| format!("unknown blend mode '{m}'"))).transpose();
             let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
             let (mode, features) = (read("mode")?, read("features")?);
-            if mode.is_none() && (features.is_none() || given("mode")) {
-                return Err("mode is required".into());
-            }
             if features.is_none() && given("features") {
                 return Err("features takes a blend mode's name".into());
+            }
+            if mode.is_none() && (features.is_none() || given("mode")) {
+                return Err("mode is required".into());
             }
             let id = s.layer_id(p)?;
             if features.is_some() && s.map().layer(id).is_some_and(|l| l.raster.is_some()) {

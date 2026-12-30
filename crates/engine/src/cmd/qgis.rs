@@ -1608,8 +1608,15 @@ fn add_annotations(
     // Only what an annotation layer has: its opacity, blending and scale range (a renderer or
     // labels in an odd file would restyle the graphics).
     let st = &layer.style;
-    qgis::Style { transparency: st.transparency, blend: st.blend, min_scale: st.min_scale, max_scale: st.max_scale, ..Default::default() }
-        .apply(l);
+    qgis::Style {
+        transparency: st.transparency,
+        blend: st.blend,
+        feature_blend: st.feature_blend,
+        min_scale: st.min_scale,
+        max_scale: st.max_scale,
+        ..Default::default()
+    }
+    .apply(l);
     Ok((l.name.clone(), drawn))
 }
 
@@ -2607,6 +2614,11 @@ pub(crate) fn web_settings(s: &mut Session, added: &Value, before: Option<u32>, 
         if let Some(blend) = st.blend {
             l.blend = blend;
         }
+        if l.is_raster() {
+            unblended_features(st, name, report);
+        } else if let Some(blend) = st.feature_blend {
+            l.feature_blend = blend;
+        }
         if let Some(m) = st.min_scale {
             l.min_scale = m;
         }
@@ -2615,6 +2627,7 @@ pub(crate) fn web_settings(s: &mut Session, added: &Value, before: Option<u32>, 
         }
         return;
     }
+    unblended_features(st, name, report);
     match index.and_then(|i| s.map_mut().tiles.get_mut(i)) {
         Some(t) => {
             t.visible = layer.visible;
@@ -3925,8 +3938,9 @@ fn heat_hides_diagram(s: &Session, id: Option<u32>, name: &str, report: &mut Rep
 
 /// A raster draws as it did: an inverted polygon or merged feature renderer (or the two nested)
 /// in its style is said, as on a layer of points. (One around a renderer that draws nothing is
-/// said already, as it is read.)
+/// said already, as it is read.) So is its features' blending mode.
 fn raster_wrappers(style: &qgis::Style, name: &str, report: &mut Report) {
+    unblended_features(style, name, report);
     let around = style.renderer.is_some();
     if (style.inverted && around) || style.inverted_around_merged {
         report.lost(
@@ -3942,6 +3956,19 @@ fn raster_wrappers(style: &qgis::Style, name: &str, report: &mut Report) {
             NoteKind::Approximated,
             LossCode::ApproximatedMergedFeatures,
             "its merged feature renderer, which merges only lines and polygons",
+        );
+    }
+}
+
+/// Says a style's features' blending mode where there are no features to blend: on a raster or on
+/// tiles.
+fn unblended_features(style: &qgis::Style, name: &str, report: &mut Report) {
+    if style.feature_blend.is_some_and(|b| !b.is_normal()) {
+        report.lost(
+            name,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            "its features' blending mode, which blends only a feature layer's features",
         );
     }
 }
