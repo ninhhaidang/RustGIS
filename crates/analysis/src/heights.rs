@@ -3,6 +3,7 @@
 //! A tool leaves a value missing wherever its source gives none.
 use rustgis_data::loss::{LossCode, LossMessage};
 use rustgis_data::{Coord, Dataset, Geometry, RowRef, Shape, Value, Zm};
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
 /// What each tool that writes features made of its input's geometry does with their heights and
@@ -20,6 +21,12 @@ pub enum Heights {
     Interpolates,
     /// It restores the values along the source paths of a cut feature.
     FollowsSource,
+    /// A curved replacement keeps the endpoints of each bent line and the whole of parts left alone.
+    KeepsBendEndpoints,
+    /// It keeps source vertex values, interpolates along its source edges, and leaves other vertices empty.
+    SingleSource,
+    /// The lines reached along a network retain Z/M. Polygon output works in the horizontal plane.
+    ServiceArea,
     /// It works in x and y.
     Drops,
 }
@@ -38,6 +45,15 @@ impl Heights {
             Heights::Interpolates => "Interpolates heights (Z) and measures (M) along the edges of its input, with a notice.",
             Heights::FollowsSource => {
                 "Keeps heights (Z) and measures (M) at source vertices and interpolates them along source edges. Values from a second layer require the same recorded vertical system. Interpolated or missing values are counted."
+            }
+            Heights::SingleSource => {
+                "Keeps heights (Z) and measures (M) at source vertices and interpolates them along source edges. Interpolated or missing values are counted."
+            }
+            Heights::KeepsBendEndpoints => {
+                "Keeps heights (Z) and measures (M) at source vertices and along source edges, including the ends of bent lines. Counts new arc vertices with no source value."
+            }
+            Heights::ServiceArea => {
+                "Line output keeps heights (Z) and measures (M) at vertices and interpolates them along the network. Polygon output works in x and y: drops heights (Z) and measures (M), with a notice."
             }
             Heights::Drops => "Works in x and y: drops heights (Z) and measures (M), with a notice.",
         }
@@ -62,7 +78,10 @@ pub(crate) fn of_tool(id: &str) -> Option<Heights> {
         | "zonalStats"
         | "getisOrdGiStar"
         | "simplify" => Heights::Keeps,
-        "checkGeometry" | "repairGeometry" | "bendLines" => Heights::KeepsUnchanged,
+        "checkGeometry" => Heights::KeepsUnchanged,
+        "bendLines" => Heights::KeepsBendEndpoints,
+        "repairGeometry" | "traceNetwork" | "flowpathCharacteristics" => Heights::SingleSource,
+        "serviceArea" => Heights::ServiceArea,
         "merge" => Heights::Keeps,
         "convexHull" | "unsplitLine" => Heights::KeepsWithPrecedence,
         "pointsAlongLines" => Heights::Interpolates,
@@ -77,7 +96,7 @@ pub(crate) fn of_tool(id: &str) -> Option<Heights> {
         | "dissolve"
         | "featureEnvelopeToPolygon"
         | "featureToPoint" => Heights::FollowsSource,
-        "buffer" | "traceNetwork" | "serviceArea" | "a5Grid" | "a5Aggregate" | "flowpathCharacteristics" => Heights::Drops,
+        "buffer" | "a5Grid" | "a5Aggregate" | "vectorToPmtiles" => Heights::Drops,
         _ => return None,
     })
 }
@@ -276,32 +295,147 @@ impl Between {
     }
 }
 
+/// A row's heights and measures as two lists, read in place.
+pub(crate) type Lists<'a> = (Option<&'a [f64]>, Option<&'a [f64]>);
+
+/// The heights and measures of the rows a pass over their segments reads, a row at a time: finding
+/// them looks through every one ([`rustgis_data::RowRef::zm_lists`]). Counts the places a row's
+/// line repeats, with a value that differs, of which the pass read some values and not others.
+pub(crate) struct RowValues<'a> {
+    ds: &'a Dataset,
+    row: Option<usize>,
+    lists: Lists<'a>,
+    /// The runs of the row's vertices at one place whose values differ, in order.
+    repeated: Vec<Range<usize>>,
+    /// The vertices read of those runs.
+    read: BTreeSet<usize>,
+    lost: usize,
+}
+
+impl<'a> RowValues<'a> {
+    pub(crate) fn new(ds: &'a Dataset) -> Self {
+        Self { ds, row: None, lists: (None, None), repeated: Vec::new(), read: BTreeSet::new(), lost: 0 }
+    }
+
+    /// The lists of `row`, from the last call when it was for the same row.
+    pub(crate) fn of(&mut self, row: usize, tool: &str) -> Result<Lists<'a>, String> {
+        if self.row == Some(row) {
+            return Ok(self.lists);
+        }
+        self.finish();
+        self.repeated.clear();
+        self.row = None;
+        let Some(f) = self.ds.features.row(row) else { return Ok((None, None)) };
+        self.lists = f.zm_lists();
+        let (z, m) = self.lists;
+        if z.is_some() || m.is_some() {
+            let differ = |list: Option<&[f64]>, run: &Range<usize>| {
+                let values = list.and_then(|l| l.get(run.clone())).unwrap_or_default();
+                // An empty value differs from a real one, which may be the one not read.
+                let real = values.iter().find(|v| v.is_finite());
+                real.is_some_and(|real| values.iter().any(|v| v != real))
+            };
+            let repeated = &mut self.repeated;
+            let mut start = 0usize;
+            f.try_for_each_part(|part| {
+                for run in part.chunk_by(|a, b| a == b) {
+                    crate::control::check()?;
+                    let at = start..start.saturating_add(run.len());
+                    start = at.end;
+                    if run.len() > 1 && (differ(z, &at) || differ(m, &at)) {
+                        repeated.try_reserve(1).map_err(|e| no_memory(tool, &e))?;
+                        repeated.push(at);
+                    }
+                }
+                Ok::<_, String>(())
+            })?;
+        }
+        self.row = Some(row);
+        Ok(self.lists)
+    }
+
+    /// Says that the value `t` of the way between two of the row's vertices was read
+    /// ([`between_lists`]): at an end, that vertex's.
+    pub(crate) fn read(&mut self, ends: [usize; 2], t: f64) {
+        let vertex = match ends {
+            [first, _] if t <= 0.0 => first,
+            [_, last] if t >= 1.0 => last,
+            _ => return,
+        };
+        let after = self.repeated.partition_point(|run| run.start <= vertex);
+        if after.checked_sub(1).and_then(|i| self.repeated.get(i)).is_some_and(|run| run.contains(&vertex)) {
+            self.read.insert(vertex);
+        }
+    }
+
+    /// Ends what was read of the row: a pass that reads it again starts anew.
+    pub(crate) fn finish(&mut self) {
+        if self.read.is_empty() {
+            return;
+        }
+        let (z, m) = self.lists;
+        for run in &self.repeated {
+            if self.read.range(run.clone()).next().is_none() {
+                continue;
+            }
+            let lost = [z, m].into_iter().flatten().any(|list| {
+                // Adding 0 makes both zeros one.
+                let kept: HashSet<u64> = self.read.range(run.clone()).filter_map(|&v| list.get(v)).map(|v| (v + 0.0).to_bits()).collect();
+                list.get(run.clone()).into_iter().flatten().any(|v| v.is_finite() && !kept.contains(&(v + 0.0).to_bits()))
+            });
+            self.lost += usize::from(lost);
+        }
+        self.read.clear();
+    }
+
+    /// The places that lost a value, over every row read.
+    pub(crate) fn lost(mut self) -> usize {
+        self.finish();
+        self.lost
+    }
+}
+
+/// The part of a tool's notice for the places [`RowValues`] counted.
+pub(crate) fn repeats_text(lost: usize) -> Option<String> {
+    (lost > 0).then(|| format!("{lost} point(s) lost a height or measure where coincident source values disagreed"))
+}
+
 /// The height and measure `t` of the way (0 to 1) from the first to the second of two vertices of
 /// `zm`'s geometry: at an end that vertex's, between two that are the same theirs, and between two
 /// that differ the value as far along, or none (NaN) when an end has none. `None` when the geometry
 /// has no such vertex.
 pub(crate) fn between(zm: &Zm, ends: [usize; 2], t: f64, said: &mut Between) -> Option<Zm> {
+    let [z, m] = between_values(zm, ends, t, said)?;
+    Zm::new(zm.z().map(|_| vec![z]), zm.m().map(|_| vec![m])).ok()
+}
+
+/// The two dimensions at a place on a source edge, without allocating a point's sidecar.
+pub(crate) fn between_values(zm: &Zm, ends: [usize; 2], t: f64, said: &mut Between) -> Option<[f64; 2]> {
+    between_lists((zm.z(), zm.m()), ends, t, said)
+}
+
+/// [`between_values`] of the heights and the measures as two lists, each where the geometry has it
+/// ([`rustgis_data::RowRef::zm_lists`]).
+pub(crate) fn between_lists((z, m): Lists<'_>, ends: [usize; 2], t: f64, said: &mut Between) -> Option<[f64; 2]> {
     let (mut interpolated, mut missing) = (false, false);
-    let mut value = |values: Option<&[f64]>| -> Option<Option<Vec<f64>>> {
-        let Some(values) = values else { return Some(None) };
+    let mut value = |values: Option<&[f64]>| -> Option<f64> {
+        let Some(values) = values else { return Some(f64::NAN) };
         let (a, b) = (*values.get(ends[0])?, *values.get(ends[1])?);
-        Some(Some(vec![if t <= 0.0 || same(Some(a), Some(b)) {
+        Some(if t <= 0.0 || same(Some(a), Some(b)) {
             a
         } else if t >= 1.0 {
             b
         } else {
-            // Each end weighted, so two far apart never overflow between them.
             let v = a * (1.0 - t) + b * t;
             interpolated |= v.is_finite();
             missing |= v.is_nan();
             v
-        }]))
+        })
     };
-    let (z, m) = (value(zm.z())?, value(zm.m())?);
-    let made = Zm::new(z, m).ok()?;
+    let values = [value(z)?, value(m)?];
     said.interpolated += usize::from(interpolated);
     said.missing += usize::from(missing);
-    Some(made)
+    Some(values)
 }
 
 /// How `made` is a feature's own geometry.

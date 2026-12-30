@@ -27,6 +27,7 @@ const SCRATCH_PER_VERTEX: usize = 80;
 struct Row {
     kind: &'static str,
     line: Vec<Coord>,
+    along: [f64; 2],
     length: f64,
     up: f64,
     dn: f64,
@@ -76,6 +77,7 @@ impl Basins<'_> {
 struct Profile {
     pts: Vec<Coord>,
     dist: Vec<f64>,
+    reversed: bool,
     z: Vec<Option<f64>>,
 }
 
@@ -97,7 +99,8 @@ impl Profile {
         if z.iter().flatten().count() < 2 || head == tail {
             return None;
         }
-        if head > tail {
+        let reversed = head > tail;
+        if reversed {
             pts.reverse();
             z.reverse();
         }
@@ -108,7 +111,7 @@ impl Profile {
             }
         }
         let length = dist.last().copied()?;
-        (length.is_finite() && length > 0.0).then_some(Profile { pts, dist, z })
+        (length.is_finite() && length > 0.0).then_some(Profile { pts, dist, z, reversed })
     }
 
     fn length(&self) -> f64 {
@@ -151,7 +154,46 @@ impl Profile {
         line.push(self.at(a)?);
         line.extend_from_slice(inside);
         line.push(self.at(b)?);
-        Some(Row { kind, line, length: b - a, up, dn, bridged: dn_bridged || up_bridged })
+        Some(Row { kind, line, along: [a, b], length: b - a, up, dn, bridged: dn_bridged || up_bridged })
+    }
+
+    fn values_of(
+        &self,
+        zm: &Zm,
+        row: &Row,
+        said: &mut crate::heights::Between,
+        source: &mut crate::heights::RowValues<'_>,
+    ) -> Result<Zm, String> {
+        const TOOL: &str = "Flowpath Characteristics";
+        let [a, b] = row.along;
+        let index = |i| if self.reversed { self.pts.len() - 1 - i } else { i };
+        let mut end = |x: f64, said: &mut crate::heights::Between| -> Result<[f64; 2], String> {
+            let after = self.dist.partition_point(|d| *d <= x);
+            let j = after.checked_sub(1).ok_or_else(|| crate::heights::misplaced(TOOL))?;
+            let start = *self.dist.get(j).ok_or_else(|| crate::heights::misplaced(TOOL))?;
+            let (next, fraction) = match self.dist.get(after) {
+                Some(&next) if next > start => (after, (x - start) / (next - start)),
+                _ => (j, 0.0),
+            };
+            source.read([index(j), index(next)], fraction);
+            crate::heights::between_values(zm, [index(j), index(next)], fraction, said).ok_or_else(|| crate::heights::misplaced(TOOL))
+        };
+        let start = end(a, said)?;
+        let finish = end(b, said)?;
+        let mut taken = crate::heights::Taken::like(zm);
+        taken.take_values(start, TOOL)?;
+        let from = self.dist.partition_point(|d| *d <= a);
+        let to = self.dist.partition_point(|d| *d < b).max(from);
+        for i in from..to {
+            if i.is_multiple_of(4096) {
+                crate::control::check()?;
+            }
+            let i = index(i);
+            source.read([i, i], 0.0);
+            taken.take(Some(zm), i..i + 1, false, TOOL)?;
+        }
+        taken.take_values(finish, TOOL)?;
+        taken.zm(TOOL)
     }
 
     /// How far from the outlet the line comes nearest `c`, on the geodesics `at` cuts along.
@@ -338,17 +380,25 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
 
     let target = rows(inp, p, "flowpath", ds);
     // The rows' lines are kept until they are written: plan them before measuring, refuse past it.
-    let (vertices, longest) = target
-        .iter()
-        .map(|&i| match ds.features.row(i).and_then(|f| f.geometry()).as_deref() {
-            Some(Geometry::Line(parts)) => parts.iter().map(Vec::len).fold(0usize, usize::saturating_add),
-            _ => 0,
-        })
-        .fold((0usize, 0usize), |(sum, most), n| (sum.saturating_add(n), most.max(n)));
+    let (mut vertices, mut longest, mut value_bytes) = (0usize, 0usize, 0u64);
+    let segments = 2 + usize::from(basins.is_some());
+    for (k, &i) in target.iter().enumerate() {
+        if k.is_multiple_of(4096) {
+            crate::control::check()?;
+        }
+        let Some(row) = ds.features.row(i) else { continue };
+        let n = row.coord_count();
+        vertices = vertices.saturating_add(n);
+        longest = longest.max(n);
+        if row.has_zm() {
+            value_bytes =
+                value_bytes.saturating_add(crate::heights::bytes(row.zm().as_deref(), n.saturating_add(2)).saturating_mul(segments as u64));
+        }
+    }
     // The basin index (row, extent and centroid of each basin) is held for the run too.
-    let index = basins.as_ref().map_or(0, |b| b.list.len()).saturating_mul(std::mem::size_of::<Basin>()) as u64;
+    let index = basins.as_ref().map_or(0, |b| b.list.len()).saturating_mul(size_of::<Basin>()) as u64;
     within_budget(
-        retained_bytes(target.len(), vertices, 2 + usize::from(basins.is_some())).saturating_add(index),
+        retained_bytes(target.len(), vertices, segments).saturating_add(index).saturating_add(value_bytes),
         rustgis_data::memory::planned(256 << 20, usize::MAX, 1),
     )?;
     crate::control::begin(target.len());
@@ -361,15 +411,26 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         || (),
         |_, _, &i| {
             let mut tally = Tally::default();
-            let profile = ds.features.row(i).and_then(|f| f.geometry()).and_then(|g| Profile::new(&g, r, *band));
-            let rows = match profile {
-                Some(profile) => profile.rows(basins.as_ref(), &mut tally),
+            let source = ds.features.row(i);
+            let profile = source.and_then(|f| f.geometry()).and_then(|g| Profile::new(&g, r, *band));
+            let mut said = crate::heights::Between::default();
+            let mut kept = crate::heights::RowValues::new(ds);
+            kept.of(i, "Flowpath Characteristics")?;
+            let (rows, values) = match profile {
+                Some(profile) => {
+                    let rows = profile.rows(basins.as_ref(), &mut tally);
+                    let values = source
+                        .and_then(|f| f.zm())
+                        .map(|zm| rows.iter().map(|row| profile.values_of(&zm, row, &mut said, &mut kept)).collect::<Result<Vec<_>, _>>())
+                        .transpose()?;
+                    (rows, values)
+                }
                 None => {
                     tally.unusable += 1;
-                    Vec::new()
+                    (Vec::new(), None)
                 }
             };
-            Ok::<_, String>((i, rows, tally))
+            Ok::<_, String>((i, rows, values, tally, (said, kept.lost())))
         },
     )?;
     crate::control::finish();
@@ -385,7 +446,14 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut out = Dataset::new(out_name(p, format!("{}_Flowpaths", ds.name)), GeometryType::Polyline, fields);
     let mut total = Tally::default();
     let (mut flowpaths, mut written) = (0usize, 0usize);
-    for (i, rows, t) in measured {
+    let mut ordinates = crate::heights::Between::default();
+    let (mut without_output, mut repeats) = (0usize, 0usize);
+    for (i, rows, values, t, (said, lost)) in measured {
+        repeats += lost;
+        without_output += usize::from(rows.is_empty() && ds.features.row(i).is_some_and(|row| row.has_zm()));
+        ordinates.interpolated += said.interpolated;
+        ordinates.missing += said.missing;
+        let mut values = values.into_iter().flatten();
         crate::control::check()?;
         total.unusable += t.unusable;
         total.no_height += t.no_height;
@@ -395,8 +463,9 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         flowpaths += usize::from(!rows.is_empty());
         for row in rows {
             written += 1;
-            out.push_next(
-                Some(Geometry::Line(vec![row.line])),
+            let made = crate::heights::shape(Geometry::Line(vec![row.line]), values.next(), "Flowpath Characteristics")?;
+            out.try_push_next_shape(
+                made,
                 vec![
                     Value::Int(i as i64 + 1),
                     Value::Text(row.kind.into()),
@@ -405,10 +474,18 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
                     Value::Float(row.dn),
                     Value::Float((row.up - row.dn) / row.length * 100.0),
                 ],
-            );
+            )
+            .map_err(|e| crate::heights::no_memory("Flowpath Characteristics", &e))?;
         }
     }
-    let mut losses = Vec::new();
+    let mut losses: Vec<_> = crate::heights::Between { missing: 0, ..ordinates }.loss("Flowpath Characteristics").into_iter().collect();
+    if ordinates.missing > 0 || without_output > 0 || repeats > 0 {
+        let missing = (ordinates.missing > 0)
+            .then(|| format!("{} point(s) lack a height or measure because an endpoint has none", ordinates.missing));
+        let removed = (without_output > 0).then(|| format!("{without_output} flowpath(s) with Z or M values had no usable segments"));
+        let text = missing.into_iter().chain(removed).chain(crate::heights::repeats_text(repeats)).collect::<Vec<_>>().join("; ");
+        losses.push(LossMessage { code: LossCode::DroppedZm, text: format!("Flowpath Characteristics: {text}") });
+    }
     let mut lost = |count: usize, text: String| {
         if count > 0 {
             losses.push(LossMessage { code: LossCode::DroppedFeature, text });

@@ -1,6 +1,6 @@
 //! Edits of features that have heights (Z) and measures (M) (#726): an edit of a feature's own
-//! vertices, a cut or a reshape keeps each vertex's values with it, and one that gives it another
-//! shape drops them and says so. A feature in x and y alone is edited without a word about either.
+//! vertices, a cut or a reshape keeps each vertex's values with it. Replacing geometry takes
+//! those values from vertices and edges kept by the new shape.
 
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Shape, Value, Zm, ZmDrops, raster::Crs};
@@ -234,8 +234,7 @@ fn set_values(s: &mut Session, row: usize, z: Option<Vec<f64>>, m: Option<Vec<f6
     s.map_mut().layer_mut(id).unwrap().dataset.features.set_shape(row, Some(shape), &mut ZmDrops::default());
 }
 
-/// Merge keeps the heights lines all have, and the measures they all have; those only some have
-/// are dropped and said. Explode gives each part its own again.
+/// Merge and Explode keep each input part's heights and measures, including missing values.
 #[test]
 fn merged_and_exploded_lines_keep_their_heights() {
     for held in [None, Some(32632), Some(3857)] {
@@ -256,16 +255,22 @@ fn merged_and_exploded_lines_keep_their_heights() {
         set_values(&mut s, 2, Some(vec![1.0, 2.0, 3.0]), None);
         select(&mut s, &[0, 2]);
         let (_, said) = run(&mut s, "edit.merge", json!({}));
-        assert_eq!((z(&s, 0), m(&s, 0)), (Some(vec![10.0, 20.0, 40.0, 1.0, 2.0, 3.0]), None), "{held:?}");
-        assert_eq!(said, [(Some(LossCode::DroppedZm), DROPPED_BY_MERGE.to_string())]);
+        assert_eq!(z(&s, 0), Some(vec![10.0, 20.0, 40.0, 1.0, 2.0, 3.0]), "{held:?}");
+        let measures = m(&s, 0).unwrap();
+        assert_eq!(&measures[..3], [0.0, 5.0, 9.0]);
+        assert!(measures[3..].iter().all(|m| m.is_nan()));
+        assert!(said.is_empty(), "{said:?}");
         s.run("edit.undo", &serde_json::Value::Null).unwrap();
         // The same, the line that loses its measures being the one removed.
         set_values(&mut s, 0, Some(vec![1.0, 2.0, 3.0]), None);
         set_values(&mut s, 2, Some(vec![1.0, 2.0, 3.0]), Some(vec![0.0, 5.0, 9.0]));
         select(&mut s, &[0, 2]);
         let (_, said) = run(&mut s, "edit.merge", json!({}));
-        assert_eq!((z(&s, 0), m(&s, 0)), (Some(vec![1.0, 2.0, 3.0, 1.0, 2.0, 3.0]), None), "{held:?}");
-        assert_eq!(said, [(Some(LossCode::DroppedZm), DROPPED_BY_MERGE.to_string())]);
+        assert_eq!(z(&s, 0), Some(vec![1.0, 2.0, 3.0, 1.0, 2.0, 3.0]), "{held:?}");
+        let measures = m(&s, 0).unwrap();
+        assert!(measures[..3].iter().all(|m| m.is_nan()));
+        assert_eq!(&measures[3..], [0.0, 5.0, 9.0]);
+        assert!(said.is_empty(), "{said:?}");
     }
 }
 
@@ -340,34 +345,46 @@ fn explode_over_many_features_gives_each_part_and_undoes() {
     assert_eq!(rows(&s), before, "undone");
 }
 
-const DROPPED_BY_MERGE: &str = "Merge: 1 feature(s) had Z or M values (heights or measures), which were dropped";
-
-/// An edit that gives a feature a shape that isn't its own vertices (a new geometry, a merge with
-/// one in x and y) leaves it in x and y and says how many features lost their heights, as `dropped.zm`;
-/// the same edit of features in x and y says nothing. Undo gives the heights back.
+/// Replacing a shape keeps the values where a vertex is retained and counts the value left
+/// missing at the new position. Undo restores the original values.
 #[test]
-fn edits_that_give_another_shape_say_the_heights_they_drop() {
-    let dropped = |said: &[(Option<LossCode>, String)], what: &str, n: usize| {
-        said.len() == 1
-            && said[0].0 == Some(LossCode::DroppedZm)
-            && said[0].1 == format!("{what}: {n} feature(s) had Z or M values (heights or measures), which were dropped")
-    };
+fn geometry_replacement_and_merge_keep_source_values() {
     let mut s = session(false);
     let new = json!({"type": "LineString", "coordinates": [[10.0, 45.0], [10.05, 45.05]]});
     let (_, said) = run(&mut s, "edit.setGeometry", json!({"layer": "lines", "row": 0, "geometry": new}));
-    assert!(dropped(&said, "Edit", 1), "{said:?}");
-    assert_eq!(z(&s, 0), None);
+    assert!(matches!(&said[..], [(Some(LossCode::DroppedZm), text)] if text.contains("1 point(s)")), "{said:?}");
+    let heights = z(&s, 0).unwrap();
+    let measures = m(&s, 0).unwrap();
+    assert_eq!((heights[0], measures[0]), (10.0, 0.0));
+    assert!(heights[1].is_nan() && measures[1].is_nan());
     s.run("edit.undo", &serde_json::Value::Null).unwrap();
     assert_eq!((z(&s, 0), m(&s, 0)), (Some(vec![10.0, 20.0, 40.0]), Some(vec![0.0, 5.0, 9.0])), "undone");
     let (_, said) = run(&mut s, "edit.setGeometry", json!({"layer": "lines", "row": 1, "geometry": new}));
     assert!(said.is_empty(), "{said:?}");
 
+    let replacement = json!({"type":"LineString","coordinates":[[10.0,45.0,-2.0],[10.005,45.0,0.0],[10.05,45.05,9.0]]});
+    let (_, said) = run(&mut s, "edit.setGeometry", json!({"layer":"lines","row":0,"geometry":replacement}));
+    assert!(
+        matches!(
+            &said[..], [(Some(LossCode::ApproximatedZm), _), (Some(LossCode::DroppedZm), text)] if text.contains("1 point(s)")
+        ),
+        "{said:?}"
+    );
+    assert_eq!(z(&s, 0), Some(vec![-2.0, 0.0, 9.0]));
+    let measures = m(&s, 0).unwrap();
+    assert_eq!(measures[0], 0.0);
+    assert!((measures[1] - 2.5).abs() < 1e-8);
+    assert!(measures[2].is_nan());
+
     // Merge: two lines had heights, the one kept and one removed; the third is in x and y.
     let mut s = session(false);
     select(&mut s, &[0, 1, 2]);
     let (_, said) = run(&mut s, "edit.merge", json!({}));
-    assert!(dropped(&said, "Merge", 2), "{said:?}");
-    assert_eq!(z(&s, 0), None);
+    assert!(said.is_empty(), "{said:?}");
+    let heights = z(&s, 0).unwrap();
+    assert_eq!(&heights[..3], [10.0, 20.0, 40.0]);
+    assert!(heights[3..6].iter().all(|z| z.is_nan()));
+    assert_eq!(&heights[6..], [10.0, 20.0, 40.0]);
     s.run("edit.undo", &serde_json::Value::Null).unwrap();
     assert_eq!((z(&s, 0), z(&s, 2)), (Some(vec![10.0, 20.0, 40.0]), Some(vec![10.0, 20.0, 40.0])), "undone");
 }
@@ -394,6 +411,40 @@ fn split_interpolates_with_analysis_plane_parameter_across_latitudes() {
     let (ma, mb) = (m(&s, 0).unwrap(), m(&s, 1).unwrap());
     assert!((za[1] - 50.0).abs() < 1e-4 && (zb[0] - 50.0).abs() < 1e-4, "za={za:?} zb={zb:?}");
     assert!((ma[1] - 60.0).abs() < 1e-4 && (mb[0] - 60.0).abs() < 1e-4, "ma={ma:?} mb={mb:?}");
+}
+
+#[test]
+fn polygon_merge_keeps_source_edge_values_and_undo() {
+    let mut s = crate::common::new_session(rustgis_engine::Project::default());
+    let mut ds = Dataset::new("lines", GeometryType::Polygon, vec![]);
+    for base in [0.0, 1.0] {
+        let ring = [(base, base), (base + 2.0, base), (base + 2.0, base + 2.0), (base, base + 2.0), (base, base)];
+        let z = ring.iter().map(|(x, _)| 2.0 * x - 2.0).collect();
+        let m = ring.iter().map(|(x, _)| 10.0 - 2.0 * x).collect();
+        let polygon = Geometry::Polygon(vec![vec![ring.into_iter().map(|(x, y)| Coord::new(x, y)).collect()]]);
+        ds.push_next_shape(Some(Shape::with_zm(polygon, Zm::new(Some(z), Some(m)).unwrap()).unwrap()), vec![]);
+    }
+    rustgis_engine::cmd::layer::add_dataset(&mut s, ds);
+    let before = all(&s);
+    select(&mut s, &[0, 1]);
+    let (_, notices) = run(&mut s, "edit.merge", json!({}));
+    assert!(matches!(&notices[..], [(Some(LossCode::ApproximatedZm), _)]), "{notices:?}");
+    let mut actual = z(&s, 0).unwrap().into_iter().zip(m(&s, 0).unwrap());
+    geometry(&s, 0).for_each_coord(|c| {
+        let (z, m) = actual.next().unwrap();
+        assert!((z - (2.0 * c.x - 2.0)).abs() < 1e-6, "Z at {c:?}: {z}");
+        assert!((m - (10.0 - 2.0 * c.x)).abs() < 1e-6, "M at {c:?}: {m}");
+    });
+    assert!(actual.next().is_none());
+    s.run("edit.undo", &serde_json::Value::Null).unwrap();
+    assert_eq!(all(&s), before);
+    // Values that don't fit the memory planned are said once, with why.
+    select(&mut s, &[0, 1]);
+    let mark = s.notice_mark();
+    rustgis_data::threads::within_share(1, 600, || s.run("edit.merge", &json!({}))).unwrap();
+    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedZm)).map(|n| n.text.clone()).collect();
+    assert!(matches!(&said[..], [text] if text.contains("too large")), "{said:?}");
+    assert_eq!(all(&s), vec![(None, None)]);
 }
 
 /// Merging points keeps their heights and measures when all have them, and exploding splits them

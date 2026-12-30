@@ -221,7 +221,10 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   insertion or deletion is one undo step. ++esc++ finishes. From scripts and the command line,
   `edit.vertex` does the same to one vertex, given in longitude/latitude (`lon`, `lat`) or in the
   layer's own coordinates (`x`, `y`), and `edit.setGeometry` (Set Geometry) replaces a feature's
-  whole shape.
+  whole shape. Set Geometry keeps any values given with it and takes other heights and measures
+  from the previous shape at vertices and along edges the replacement keeps. Merge Features
+  keeps the values in each point or line part and restores them along the source edges of a polygon
+  union.
 - **Feature templates**: named default values for new features, made from a selected feature;
   the Create tool uses the chosen template.
 - **Snapping** (**Edit › Snapping**): new and dragged vertices snap to nearby vertices, edges, line

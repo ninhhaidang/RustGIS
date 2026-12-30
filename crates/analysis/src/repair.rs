@@ -28,12 +28,14 @@
 //! work charge, has finite coordinates on a grid i_overlay can represent, and its memory is asked
 //! of the browser before it runs. Natively a panic is caught, and the feature is left as it was.
 
+use crate::extent_index::ExtentIndex;
 use crate::validity::{self, At, Checked, Code, Limit, Problem, Room};
 use geo::orient::{Direction, Orient};
-use geo::{Area, Euclidean, Length};
+use geo::{Area, BoundingRect, Euclidean, Length};
 pub(crate) use rustgis_data::overlay::grid_step;
 use rustgis_data::overlay::{FillRule, OpType, Overlay};
 use rustgis_data::{Coord, Geometry};
+use rustgis_geom::Extent;
 
 /// Work per vertex the overlay takes in or makes, against the same bound as a check
 /// ([`validity::MAX_WORK`]): at 25, up to 2 million vertices a feature, as Buffer allows.
@@ -104,6 +106,9 @@ pub(crate) struct Repaired {
     pub codes: Vec<Code>,
     /// Rings and parts left out: too few distinct points, or no area.
     pub dropped: usize,
+    /// Which rings of a polygon those and the narrow ones below are, by part and ring as they were
+    /// given, sorted: an exterior ring stands for its whole part. Not a line's parts, nor duplicates.
+    pub lost: Vec<(usize, usize)>,
     /// Holes and parts left out of the overlay as narrower than a step of its grid in any
     /// direction, where they would have no area ([`narrower_than`]); written as `no_area` after
     /// the codes.
@@ -219,7 +224,15 @@ pub(crate) fn repair_by_with(
             Err(limit) => Outcome::Kept(kept_for(limit)),
             Ok((parts, _)) if parts.is_empty() => Outcome::Gone(Gone::TooFewPoints),
             Ok((parts, dropped)) => verified(
-                Repaired { geometry: Geometry::Line(parts), codes: first.codes(), dropped, narrow: 0, moved: None, duplicates: 0 },
+                Repaired {
+                    geometry: Geometry::Line(parts),
+                    codes: first.codes(),
+                    dropped,
+                    lost: Vec::new(),
+                    narrow: 0,
+                    moved: None,
+                    duplicates: 0,
+                },
                 budget,
                 allow,
             ),
@@ -300,16 +313,17 @@ fn lines(parts: &[Vec<Coord>], room: Room) -> Result<(Vec<Vec<Coord>>, usize), L
 
 /// A polygon's rings closed and without repeated vertices, and without the rings that have fewer
 /// than 3 distinct points (an exterior ring's part goes with it, holes and all), nor parts without
-/// rings; how many rings and parts were dropped, and whether anything changed.
-fn rings(polys: &[Vec<Vec<Coord>>], room: Room) -> Result<(Vec<Vec<Vec<Coord>>>, usize, bool), Limit> {
+/// rings; which rings were dropped (an empty part as its exterior ring), and whether anything changed.
+fn rings(polys: &[Vec<Vec<Coord>>], room: Room) -> Result<(Vec<Vec<Vec<Coord>>>, Vec<(usize, usize)>, bool), Limit> {
     let mut out = room.vec(polys.len())?;
-    let (mut dropped, mut changed) = (0usize, false);
-    for part in polys {
+    let (mut lost, mut changed) = (Vec::new(), false);
+    for (p, part) in polys.iter().enumerate() {
         let mut kept: Vec<Vec<Coord>> = room.vec(part.len())?;
         for (r, ring) in part.iter().enumerate() {
             let fixed = cleaned(ring, true, room)?;
             if validity::distinct_up_to(&fixed, 3) < 3 {
-                dropped += 1;
+                room.grow(&mut lost)?;
+                lost.push((p, r));
                 changed = true;
                 if r == 0 {
                     break;
@@ -320,7 +334,8 @@ fn rings(polys: &[Vec<Vec<Coord>>], room: Room) -> Result<(Vec<Vec<Vec<Coord>>>,
             kept.push(fixed);
         }
         if part.is_empty() {
-            dropped += 1;
+            room.grow(&mut lost)?;
+            lost.push((p, 0));
             changed = true;
         }
         // An exterior ring dropped leaves nothing: its holes went with it.
@@ -328,7 +343,43 @@ fn rings(polys: &[Vec<Vec<Coord>>], room: Room) -> Result<(Vec<Vec<Vec<Coord>>>,
             out.push(kept);
         }
     }
-    Ok((out, dropped, changed))
+    Ok((out, lost, changed))
+}
+
+/// `gone`, rings of what [`rings`] made of `polys` (part, ring), as rings of `polys` itself, with
+/// those of `lost`, which it dropped; sorted.
+fn in_source(
+    polys: &[Vec<Vec<Coord>>],
+    mut lost: Vec<(usize, usize)>,
+    mut gone: Vec<(usize, usize)>,
+    room: Room,
+) -> Result<Vec<(usize, usize)>, Limit> {
+    if gone.is_empty() {
+        return Ok(lost);
+    }
+    gone.sort_unstable();
+    let dropped = lost.len();
+    let was_dropped = |lost: &[(usize, usize)], at| lost.get(..dropped).is_some_and(|d| d.binary_search(&at).is_ok());
+    let mut part_now = 0;
+    for (p, part) in polys.iter().enumerate() {
+        if was_dropped(&lost, (p, 0)) {
+            continue;
+        }
+        let mut ring_now = 0;
+        for r in 0..part.len() {
+            if was_dropped(&lost, (p, r)) {
+                continue;
+            }
+            if gone.binary_search(&(part_now, ring_now)).is_ok() {
+                room.grow(&mut lost)?;
+                lost.push((p, r));
+            }
+            ring_now += 1;
+        }
+        part_now += 1;
+    }
+    lost.sort_unstable();
+    Ok(lost)
 }
 
 /// A polygon feature: the fixes that move no coordinate, then, when the polygon-level checks
@@ -342,10 +393,11 @@ fn polygon(
     has_room: &dyn Fn(u64) -> bool,
 ) -> Outcome {
     let room = Room(allow);
-    let (fixed, dropped, changed) = match rings(polys, room) {
+    let (fixed, lost, changed) = match rings(polys, room) {
         Ok(fixed) => fixed,
         Err(limit) => return Outcome::Kept(kept_for(limit)),
     };
+    let dropped = lost.len();
     if fixed.is_empty() {
         return Outcome::Gone(Gone::TooFewPoints);
     }
@@ -370,7 +422,7 @@ fn polygon(
     }
     codes.sort_unstable();
     if second.problems.is_empty() {
-        return Outcome::Repaired(Repaired { geometry: fixed, codes, dropped, narrow: 0, moved: None, duplicates: 0 });
+        return Outcome::Repaired(Repaired { geometry: fixed, codes, dropped, lost, narrow: 0, moved: None, duplicates: 0 });
     }
     let Geometry::Polygon(parts) = &fixed else { return Outcome::Kept(Kept::Failed) };
     if gone(second).is_some() {
@@ -400,16 +452,25 @@ fn polygon(
         Ok(c) => c,
         Err(limit) => return Outcome::Kept(kept_for(limit)),
     };
+    // The holes not inside their exterior ring, in order too.
+    let outside = second.problems.iter().filter_map(|p| match p {
+        Problem::HoleOutsideShell { at: At::Ring(p, r) } => Some((*p, *r)),
+        _ => None,
+    });
+    let outside = match room.collect(outside.clone().count(), outside) {
+        Ok(o) => o,
+        Err(limit) => return Outcome::Kept(kept_for(limit)),
+    };
     let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match rule {
-        Rule::ShellsMinusHoles => by_area(parts, &crossing, room),
+        Rule::ShellsMinusHoles => by_area(parts, &crossing, &outside, room),
         Rule::EvenOdd => by_parity(parts, &crossing, room),
     }));
-    let Rebuilt { polys, no_area, narrow, found, duplicates } = match rebuilt {
+    let Rebuilt { polys: made, no_area, narrow, gone, found, duplicates } = match rebuilt {
         Ok(Ok(rebuilt)) => rebuilt,
         Ok(Err(kept)) => return Outcome::Kept(kept),
         Err(_) => return Outcome::Kept(Kept::Failed),
     };
-    if polys.is_empty() {
+    if made.is_empty() {
         // The duplicates left out on the way are still said.
         return if duplicates > 0 { Outcome::GoneAfterDuplicates { duplicates } } else { Outcome::Gone(Gone::NoArea) };
     }
@@ -419,9 +480,13 @@ fn polygon(
         }
     }
     codes.sort_unstable();
+    let lost = match in_source(polys, lost, gone, room) {
+        Ok(lost) => lost,
+        Err(limit) => return Outcome::Kept(kept_for(limit)),
+    };
     let moved = Some(step * GRID_STEPS_MOVED);
     verified(
-        Repaired { geometry: Geometry::Polygon(polys), codes, dropped: dropped.saturating_add(no_area), narrow, moved, duplicates },
+        Repaired { geometry: Geometry::Polygon(made), codes, dropped: dropped.saturating_add(no_area), lost, narrow, moved, duplicates },
         budget,
         allow,
     )
@@ -549,17 +614,50 @@ fn hull(pts: &[geo::Coord<f64>], room: Room) -> Result<Vec<geo::Coord<f64>>, Lim
 }
 
 /// `polys` without those narrower than `step` ([`narrower_than`]), adding how many were left out
-/// to `narrow`.
-fn wider(mut polys: Vec<geo::Polygon<f64>>, step: f64, narrow: &mut usize, room: Room) -> Result<Vec<geo::Polygon<f64>>, Kept> {
+/// to `narrow`. `from` is the ring each was made from (part, ring), one ring's together: a ring
+/// none of whose pieces is left is added to `gone`.
+fn wider(
+    mut polys: Vec<geo::Polygon<f64>>,
+    from: &[(usize, usize)],
+    step: f64,
+    narrow: &mut usize,
+    gone: &mut Vec<(usize, usize)>,
+    room: Room,
+) -> Result<Vec<geo::Polygon<f64>>, Kept> {
     let before = polys.len();
     let mut failed = None;
+    let mut from = from.iter().copied();
+    // The ring whose pieces are being gone through, and whether all of them so far are thin.
+    let mut ring: Option<((usize, usize), bool)> = None;
+    let mut ended = |ring: Option<((usize, usize), bool)>| -> Result<(), Limit> {
+        if let Some((at, true)) = ring {
+            room.grow(gone)?;
+            gone.push(at);
+        }
+        Ok(())
+    };
     polys.retain(|p| match narrower_than(p, step, room) {
-        Ok(thin) => !thin,
+        Ok(thin) => {
+            if let Some(at) = from.next() {
+                match &mut ring {
+                    Some((now, all)) if *now == at => *all &= thin,
+                    _ => {
+                        if let Err(limit) = ended(ring.replace((at, thin))) {
+                            failed.get_or_insert(limit);
+                        }
+                    }
+                }
+            }
+            !thin
+        }
         Err(limit) => {
             failed.get_or_insert(limit);
             true
         }
     });
+    if let Err(limit) = ended(ring) {
+        failed.get_or_insert(limit);
+    }
     if let Some(limit) = failed {
         return Err(kept_for(limit));
     }
@@ -579,6 +677,8 @@ struct Rebuilt {
     no_area: usize,
     /// Holes and parts dropped as narrower than a step of the overlay's grid in any direction.
     narrow: usize,
+    /// The rings given that those are, by part and ring; an exterior ring for a whole part.
+    gone: Vec<(usize, usize)>,
     found: Found,
     /// Rings dropped first as duplicates, a hole repeated in its part or every ring of a part
     /// repeated whole ([`Rule::EvenOdd`] only).
@@ -626,6 +726,9 @@ fn by_parity(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room)
     let mut all: Vec<geo::Polygon<f64>> = Vec::new();
     let mut no_area = 0usize;
     let mut narrow = 0usize;
+    let mut gone = Vec::new();
+    // The part each polygon of `all` was made from.
+    let mut all_from: Vec<(usize, usize)> = Vec::new();
     let mut found = Found::new();
     // `keep` is by part, then ring, and keeps every exterior ring of a part it keeps.
     for kept in keep.chunk_by(|a, b| a.0 == b.0) {
@@ -636,23 +739,32 @@ fn by_parity(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room)
         if shell.0.is_empty() {
             // Its holes go with it.
             no_area += 1;
+            room.grow(&mut gone).map_err(kept_for)?;
+            gone.push((p, 0));
             continue;
         }
         let mut cut: Vec<geo::Polygon<f64>> = Vec::new();
+        // The hole each piece of `cut` was made from.
+        let mut cut_from: Vec<(usize, usize)> = Vec::new();
         for &(_, r) in kept.get(1..).unwrap_or_default() {
             let Some(hole) = rings.get(r) else { continue };
-            let hole = ring_area(hole, (p, r), crossing, room)?;
+            let at = (p, r);
+            let hole = ring_area(hole, at, crossing, room)?;
             if hole.0.is_empty() {
                 no_area += 1;
+                room.grow(&mut gone).map_err(kept_for)?;
+                gone.push(at);
             }
             for piece in hole.0 {
                 room.grow(&mut cut).map_err(kept_for)?;
                 cut.push(piece);
+                room.grow(&mut cut_from).map_err(kept_for)?;
+                cut_from.push(at);
             }
         }
         if !cut.is_empty() {
             let step = on_grid(rings_of(&shell.0).chain(rings_of(&cut)))?;
-            cut = wider(cut, step, &mut narrow, room)?;
+            cut = wider(cut, &cut_from, step, &mut narrow, &mut gone, room)?;
             // What is left is on that grid too; checked again all the same, since a panic in the
             // overlay can't be caught in the browser.
             on_grid(rings_of(&shell.0).chain(rings_of(&cut)))?;
@@ -672,21 +784,25 @@ fn by_parity(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room)
         };
         if part.0.is_empty() {
             no_area += 1;
+            room.grow(&mut gone).map_err(kept_for)?;
+            gone.push((p, 0));
         }
         for piece in part.0 {
             room.grow(&mut all).map_err(kept_for)?;
             all.push(piece);
+            room.grow(&mut all_from).map_err(kept_for)?;
+            all_from.push((p, 0));
         }
     }
     let combined = if parts.len() > 1 && all.len() > 1 {
         // Parts narrower than a step of the grid, in any direction, are dropped first; finding the
         // step checks the grid can take every vertex, which holds for those left.
         let step = on_grid(rings_of(&all))?;
-        let all = wider(all, step, &mut narrow, room)?;
+        let all = wider(all, &all_from, step, &mut narrow, &mut gone, room)?;
         // Every part narrower than a step (two thin rectangles overlapping): none left, so no area,
         // as a part with none is, not a grid with no coordinates to check.
         if all.is_empty() {
-            return Ok(Rebuilt { polys: Vec::new(), no_area, narrow, found, duplicates });
+            return Ok(Rebuilt { polys: Vec::new(), no_area, narrow, gone, found, duplicates });
         }
         // The overlay rounds the parts left to their own grid, finer where a distant sliver was
         // dropped: that step, not the first, bounds what rounding can take from their area.
@@ -702,7 +818,7 @@ fn by_parity(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room)
     } else {
         geo::MultiPolygon::new(all)
     };
-    Ok(Rebuilt { polys: polygons(&combined, room).map_err(kept_for)?, no_area, narrow, found, duplicates })
+    Ok(Rebuilt { polys: polygons(&combined, room).map_err(kept_for)?, no_area, narrow, gone, found, duplicates })
 }
 
 /// What of `a` lies outside `b`, both polygon geometries (repaired ones, valid) in stored
@@ -770,6 +886,47 @@ fn unrelated_hole_codes(shell: &geo::MultiPolygon<f64>, cut: &geo::MultiPolygon<
     {
         found.push(Code::RingsIntersect);
     }
+}
+
+/// Adds to `gone` the holes that share no area with `shell`, of those `may_be` picks: `cut` is the
+/// holes' areas, each piece with the hole it was made from, those of one hole together.
+fn holes_apart(
+    shell: &geo::MultiPolygon<f64>,
+    (cut, cut_from): (&[geo::Polygon<f64>], &[(usize, usize)]),
+    may_be: impl Fn((usize, usize)) -> bool,
+    gone: &mut Vec<(usize, usize)>,
+    room: Room,
+) -> Result<(), Kept> {
+    let picked = || cut.iter().zip(cut_from).filter(|(_, at)| may_be(**at));
+    let count = picked().count();
+    if count == 0 {
+        return Ok(());
+    }
+    let pieces = room.collect(count, picked().map(|(piece, _)| piece.clone())).map_err(kept_for)?;
+    let from = room.collect(count, picked().map(|(_, at)| *at)).map_err(kept_for)?;
+    let pieces = geo::MultiPolygon::new(pieces);
+    // One overlay for all of them: most often none shares any.
+    let shared = combine(&pieces, shell, OpType::Intersection, FillRule::NonZero)?;
+    let extent =
+        |p: &geo::Polygon<f64>| p.bounding_rect().map_or(Extent::EMPTY, |b| Extent::new(b.min().x, b.min().y, b.max().x, b.max().y));
+    let index = ExtentIndex::new(shared.0.iter().map(extent));
+    let mut start = 0usize;
+    for hole in from.chunk_by(|a, b| a == b) {
+        let own = pieces.0.get(start..start.saturating_add(hole.len())).unwrap_or_default();
+        start = start.saturating_add(hole.len());
+        // What is shared where a hole's box is may be another hole's.
+        let shares = own.iter().any(|piece| {
+            index.any_candidate(&extent(piece), |i| {
+                let both = shared.0.get(i).map(|other| combine(piece, other, OpType::Intersection, FillRule::NonZero));
+                both.is_some_and(|both| both.map_or(true, |both| !both.0.is_empty()))
+            })
+        });
+        if let (false, Some(&at)) = (shares, hole.first()) {
+            room.grow(gone).map_err(kept_for)?;
+            gone.push(at);
+        }
+    }
+    Ok(())
 }
 
 /// What [`distinct_rings`] keeps of a polygon's rings.
@@ -1014,19 +1171,22 @@ fn least_rotation(s: &[(u64, u64)], room: Room) -> Result<usize, Limit> {
 
 /// The rebuild by area (see the module doc) of `parts`, closed rings each with 3 distinct points
 /// or more, of which those in `crossing` (part, ring; sorted) cross, touch or run back over
-/// themselves. The rings of the result, how many rings and parts were left without area, how many
+/// themselves, and the holes in `outside` (sorted too) aren't inside their exterior ring. The rings of the result, how many rings and parts were left without area, how many
 /// holes and parts were dropped as narrower, in any direction, than a step of the grid of the
 /// overlay that takes them out or merges them, and what it found: [`Code::HoleOutsideShell`] when some of the holes of a
 /// part with such a ring lie outside its exterior ring's area, [`Code::RingsIntersect`] when holes
 /// of such a part merged, and [`Code::PartsOverlap`] when parts merged, which each union tells by
 /// making fewer polygons than it was given (pieces that only touch at points stay apart; the narrow
 /// ones are dropped first, so their vanishing isn't taken for a merge).
-fn by_area(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room) -> Result<Rebuilt, Kept> {
+fn by_area(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], outside: &[(usize, usize)], room: Room) -> Result<Rebuilt, Kept> {
     let empty = geo::MultiPolygon::<f64>::new(vec![]);
     let area = |ring: &Vec<Coord>, at: (usize, usize)| ring_area(ring, at, crossing, room);
     let mut all: Vec<geo::Polygon<f64>> = Vec::new();
     let mut no_area = 0usize;
     let mut narrow = 0usize;
+    let mut gone = Vec::new();
+    // The part each polygon of `all` was made from.
+    let mut all_from: Vec<(usize, usize)> = Vec::new();
     let mut found = Found::new();
     for (p, rings) in parts.iter().enumerate() {
         let Some((shell, holes)) = rings.split_first() else { continue };
@@ -1034,31 +1194,42 @@ fn by_area(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room) -
         if shell.0.is_empty() {
             // Its holes go with it.
             no_area += 1;
+            room.grow(&mut gone).map_err(kept_for)?;
+            gone.push((p, 0));
             continue;
         }
         let mut cut: Vec<geo::Polygon<f64>> = Vec::new();
+        // The hole each piece of `cut` was made from.
+        let mut cut_from: Vec<(usize, usize)> = Vec::new();
         for (h, hole) in holes.iter().enumerate() {
-            let hole = area(hole, (p, h + 1))?;
+            let at = (p, h + 1);
+            let hole = area(hole, at)?;
             if hole.0.is_empty() {
                 no_area += 1;
+                room.grow(&mut gone).map_err(kept_for)?;
+                gone.push(at);
             }
             for piece in hole.0 {
                 room.grow(&mut cut).map_err(kept_for)?;
                 cut.push(piece);
+                room.grow(&mut cut_from).map_err(kept_for)?;
+                cut_from.push(at);
             }
         }
+        // The difference below takes a hole that lies wholly outside away without a trace.
+        let related = (0..rings.len()).all(|r| crossing.binary_search(&(p, r)).is_err());
+        holes_apart(&shell, (&cut, &cut_from), |at| !related || outside.binary_search(&at).is_ok(), &mut gone, room)?;
         // Holes narrower than a step of the grid the difference below rounds to, in any direction,
         // are dropped first.
         if !cut.is_empty() {
             let step = on_grid(rings_of(&shell.0).chain(rings_of(&cut)))?;
-            cut = wider(cut, step, &mut narrow, room)?;
+            cut = wider(cut, &cut_from, step, &mut narrow, &mut gone, room)?;
         }
         let part = if cut.is_empty() {
             shell
         } else {
             // The holes' areas, each wound the same way, make their union under non-zero winding.
             let cut = geo::MultiPolygon::new(cut);
-            let related = (0..rings.len()).all(|r| crossing.binary_search(&(p, r)).is_err());
             if !related {
                 unrelated_hole_codes(&shell, &cut, &mut found);
             }
@@ -1066,16 +1237,20 @@ fn by_area(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room) -
         };
         if part.0.is_empty() {
             no_area += 1;
+            room.grow(&mut gone).map_err(kept_for)?;
+            gone.push((p, 0));
         }
         for piece in part.0 {
             room.grow(&mut all).map_err(kept_for)?;
             all.push(piece);
+            room.grow(&mut all_from).map_err(kept_for)?;
+            all_from.push((p, 0));
         }
     }
     if parts.len() > 1 && all.len() > 1 {
         // Parts narrower than a step of the union's grid, in any direction, are dropped first.
         let step = on_grid(rings_of(&all))?;
-        all = wider(all, step, &mut narrow, room)?;
+        all = wider(all, &all_from, step, &mut narrow, &mut gone, room)?;
     }
     let all = geo::MultiPolygon::new(all);
     let merged = if parts.len() > 1 && all.0.len() > 1 {
@@ -1087,7 +1262,7 @@ fn by_area(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room) -
     } else {
         all
     };
-    Ok(Rebuilt { polys: polygons(&merged, room).map_err(kept_for)?, no_area, narrow, found, duplicates: 0 })
+    Ok(Rebuilt { polys: polygons(&merged, room).map_err(kept_for)?, no_area, narrow, gone, found, duplicates: 0 })
 }
 
 /// The overlay's polygons as rings, copied fallibly.
@@ -1244,13 +1419,13 @@ mod tests {
     fn degenerate_rings_and_parts_are_dropped_and_counted() {
         let flat: Ring = &[(0., 0.), (1., 0.), (0., 0.)];
         let Geometry::Polygon(polys) = multi(&[&[SQUARE, flat], &[flat, SQUARE], &[], &[SQUARE]]) else { panic!("a polygon") };
-        let (out, dropped, changed) = rings(&polys, ANY).unwrap();
+        let (out, lost, changed) = rings(&polys, ANY).unwrap();
         // The hole of part 1; part 2, whose exterior ring goes with its hole; part 3, without rings.
-        assert_eq!(dropped, 3);
+        assert_eq!(lost.len(), 3);
         assert!(changed);
         assert_eq!(out, vec![vec![ring(SQUARE)], vec![ring(SQUARE)]]);
         let Geometry::Polygon(clean) = poly(&[SQUARE]) else { panic!("a polygon") };
-        assert_eq!(rings(&clean, ANY).unwrap(), (clean.clone(), 0, false));
+        assert_eq!(rings(&clean, ANY).unwrap(), (clean.clone(), vec![], false));
         // The same length as before but not the same ring: a repeat dropped and the ring closed.
         let Geometry::Polygon(open) = poly(&[&[(0., 0.), (10., 0.), (10., 0.), (10., 10.)]]) else { panic!("a polygon") };
         assert!(rings(&open, ANY).unwrap().2);
@@ -1526,10 +1701,17 @@ mod tests {
 
     #[test]
     fn a_repair_that_is_not_valid_is_not_kept() {
-        let bad =
-            Repaired { geometry: poly(&[BOWTIE]), codes: vec![Code::SelfIntersection], dropped: 0, narrow: 0, moved: None, duplicates: 0 };
+        let bad = Repaired {
+            geometry: poly(&[BOWTIE]),
+            codes: vec![Code::SelfIntersection],
+            dropped: 0,
+            lost: vec![],
+            narrow: 0,
+            moved: None,
+            duplicates: 0,
+        };
         assert_eq!(verified(bad, validity::MAX_WORK, &|_| true), Outcome::Kept(Kept::Failed));
-        let busy = Repaired { geometry: poly(&[BOWTIE]), codes: vec![], dropped: 0, narrow: 0, moved: None, duplicates: 0 };
+        let busy = Repaired { geometry: poly(&[BOWTIE]), codes: vec![], dropped: 0, lost: vec![], narrow: 0, moved: None, duplicates: 0 };
         assert_eq!(verified(busy, 0, &|_| true), Outcome::Kept(Kept::Work));
     }
 }

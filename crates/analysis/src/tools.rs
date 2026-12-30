@@ -2269,8 +2269,17 @@ fn vector_to_pmtiles(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let default_name = ds.name.rsplit(['/', '\\']).find(|name| !name.is_empty()).unwrap_or("output");
     let file_name = if output.is_empty() { format!("{default_name}.pmtiles") } else { output.to_string() };
     let selected = selection_of(inp, p, "input");
+    let mut count = 0usize;
+    let mut pace = crate::control::Pace::default();
+    for row in selected_features(selected, ds) {
+        if pace.stop(4096) {
+            return Err(crate::control::Cancelled.into());
+        }
+        count += usize::from(row.has_zm());
+    }
+    let losses = crate::heights::dropped("Vector to PMTiles", count, "the tile geometry stores only x and y").into_iter().collect();
     let (bytes, messages) = inp.vector_to_pmtiles(ds, selected, min_zoom, max_zoom, source_layer, &file_name)?;
-    Ok(ToolResult { findings: None, losses: Vec::new(), output: Output::File { file_name, bytes }, messages })
+    Ok(ToolResult { findings: None, losses, output: Output::File { file_name, bytes }, messages })
 }
 
 fn raster_to_pmtiles(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
@@ -15107,6 +15116,366 @@ mod tests {
     }
 
     #[test]
+    fn repair_keeps_distinct_ordinates_on_coincident_line_parts() {
+        let c = Coord::new;
+        let geometry = Geometry::Line(vec![
+            vec![c(0.0, 0.0), c(1.0, 0.0)],
+            vec![c(0.0, 0.0), c(1.0, 0.0)],
+            vec![c(2.0, 0.0), c(3.0, 0.0), c(3.0, 0.0)],
+        ]);
+        let mut input = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        let zm = Zm::new(Some(vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0]), Some(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0])).unwrap();
+        input.push_next_shape(Some(Shape::with_zm(geometry, zm).unwrap()), vec![]);
+        let map = Map(HashMap::from([("lines".into(), input)]));
+        let result = crate::run("repairGeometry", &map, &serde_json::json!({"input":"lines"})).unwrap();
+        let Output::Layer(out) = result.output else { panic!("a vector layer") };
+        let values = out.features.zm(0).unwrap();
+        assert_eq!(values.z().unwrap(), [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]);
+        assert_eq!(values.m().unwrap(), [8.0, 7.0, 6.0, 5.0, 4.0, 3.0]);
+        assert!(
+            matches!(result.losses.iter().filter(|loss| loss.code == rustgis_data::loss::LossCode::DroppedZm).collect::<Vec<_>>().as_slice(),
+                [loss] if loss.text.contains("1 point(s)") && loss.text.contains("coincident")),
+            "{:?}",
+            result.losses
+        );
+    }
+
+    #[test]
+    fn repair_counts_ordinates_lost_with_a_singleton_line_part() {
+        use rustgis_data::loss::LossCode;
+        let c = Coord::new;
+        for discarded in [12.0, f64::NAN] {
+            let geometry = Geometry::Line(vec![vec![c(0.0, 0.0), c(1.0, 0.0)], vec![c(5.0, 5.0)]]);
+            let values = Zm::new(Some(vec![0.0, -5.0, discarded]), Some(vec![3.0, 1.0, f64::NAN])).unwrap();
+            let mut input = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            input.push_next_shape(Some(Shape::with_zm(geometry, values).unwrap()), vec![]);
+            let input = Map(HashMap::from([("lines".into(), input)]));
+            let result = crate::run("repairGeometry", &input, &serde_json::json!({"input":"lines"})).unwrap();
+            let losses = result.losses.iter().filter(|loss| loss.code == LossCode::DroppedZm).collect::<Vec<_>>();
+            if discarded.is_finite() {
+                assert!(
+                    matches!(&losses[..], [loss] if loss.text.contains("1 source vertex") && loss.text.contains("line parts")),
+                    "{losses:?}"
+                );
+            } else {
+                assert!(losses.is_empty(), "{losses:?}");
+            }
+            let Output::Layer(out) = result.output else { panic!("a vector layer") };
+            let zm = out.features.zm(0).unwrap();
+            assert_eq!(zm.z().unwrap(), [0.0, -5.0]);
+            assert_eq!(zm.m().unwrap(), [3.0, 1.0]);
+        }
+    }
+
+    #[test]
+    fn repair_counts_ordinates_lost_with_a_degenerate_polygon_ring() {
+        use rustgis_data::loss::LossCode;
+        let c = Coord::new;
+        let exterior = vec![c(0.0, 0.0), c(4.0, 0.0), c(4.0, 4.0), c(0.0, 4.0), c(0.0, 0.0)];
+        for discarded in [9.0, f64::NAN] {
+            let geometry = Geometry::Polygon(vec![vec![exterior.clone(), vec![c(1.0, 1.0)]]]);
+            let values = Zm::new(Some(vec![1.0, 1.0, 1.0, 1.0, 1.0, discarded]), Some(vec![2.0, 2.0, 2.0, 2.0, 2.0, f64::NAN])).unwrap();
+            let mut input = Dataset::new("polys", GeometryType::Polygon, vec![]);
+            input.push_next_shape(Some(Shape::with_zm(geometry, values).unwrap()), vec![]);
+            let input = Map(HashMap::from([("polys".into(), input)]));
+            let result = crate::run("repairGeometry", &input, &serde_json::json!({"input":"polys"})).unwrap();
+            let losses = result.losses.iter().filter(|loss| loss.code == LossCode::DroppedZm).collect::<Vec<_>>();
+            if discarded.is_finite() {
+                assert!(
+                    matches!(&losses[..], [loss] if loss.text.contains("1 source vertex") && loss.text.contains("polygon rings")),
+                    "{losses:?}"
+                );
+            } else {
+                assert!(losses.is_empty(), "{losses:?}");
+            }
+            let Output::Layer(out) = result.output else { panic!("a vector layer") };
+            assert_eq!(out.features.geometry(0).as_deref(), Some(&Geometry::Polygon(vec![vec![exterior.clone()]])));
+            let zm = out.features.zm(0).unwrap();
+            assert_eq!(zm.z().unwrap(), [1.0; 5]);
+            assert_eq!(zm.m().unwrap(), [2.0; 5]);
+        }
+    }
+
+    /// Every ring Repair drops has its values counted once, whatever it is dropped for, and none of
+    /// them is taken by the output or counted again at a corner it shared.
+    #[test]
+    fn repair_counts_the_values_of_each_dropped_ring_once() {
+        use rustgis_data::loss::LossCode;
+        let c = Coord::new;
+        let square = |x: f64| vec![c(x, 0.0), c(x + 4.0, 0.0), c(x + 4.0, 4.0), c(x, 4.0), c(x, 0.0)];
+        let flat = |x: f64| vec![c(x + 1.0, 1.0), c(x + 2.0, 1.0), c(x + 3.0, 1.0), c(x + 1.0, 1.0)];
+        let thin = vec![c(1.0, 3.0), c(3.0, 3.0), c(3.0, 3.0 + 1e-12), c(1.0, 3.0)];
+        let hole = vec![c(1.0, 2.0), c(2.0, 2.0), c(2.0, 3.0), c(1.0, 2.0)];
+        let kept = || vec![vec![square(0.0)]];
+        for (name, parts, made, lost) in [
+            ("a collinear hole", vec![vec![square(0.0), flat(0.0)]], kept(), 4),
+            ("a one-point hole on a corner", vec![vec![square(0.0), vec![c(0.0, 0.0)]]], kept(), 1),
+            ("a hole narrower than the grid, beside a collinear one", vec![vec![square(0.0), flat(0.0), thin]], kept(), 8),
+            ("a part without area, and its hole", vec![vec![flat(9.0), hole], vec![square(0.0)]], kept(), 8),
+            (
+                "holes after a dropped one and a dropped part",
+                vec![vec![vec![c(9.0, 9.0)]], vec![square(0.0), vec![c(1.0, 3.0)], flat(0.0)]],
+                kept(),
+                6,
+            ),
+        ] {
+            for rule in ["Shells Minus Holes", "Even-Odd"] {
+                for valued in [true, false] {
+                    let mut z = Vec::new();
+                    for ring in parts.iter().flatten() {
+                        let outer = ring.len() == 5;
+                        z.extend(ring.iter().map(|_| {
+                            if outer {
+                                1.0
+                            } else if valued {
+                                9.0
+                            } else {
+                                f64::NAN
+                            }
+                        }));
+                    }
+                    let shape = Shape::with_zm(Geometry::Polygon(parts.clone()), Zm::new(Some(z), None).unwrap()).unwrap();
+                    let mut input = Dataset::new("polys", GeometryType::Polygon, vec![]);
+                    input.push_next_shape(Some(shape), vec![]);
+                    let input = Map(HashMap::from([("polys".into(), input)]));
+                    let result = crate::run("repairGeometry", &input, &serde_json::json!({"input": "polys", "rule": rule})).unwrap();
+                    let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect::<Vec<_>>();
+                    if valued {
+                        let want = format!(
+                            "Repair Geometry: {lost} source vertex position(s) lost a height or measure with discarded polygon rings"
+                        );
+                        assert_eq!(said, [want], "{name}, {rule}");
+                    } else {
+                        assert!(said.is_empty(), "{name}, {rule}: {said:?}");
+                    }
+                    let Output::Layer(out) = result.output else { panic!("a vector layer") };
+                    let Some(Geometry::Polygon(got)) = out.features.geometry(0).map(Cow::into_owned) else { panic!("a polygon") };
+                    assert_eq!(
+                        got.iter().map(Vec::len).collect::<Vec<_>>(),
+                        made.iter().map(Vec::len).collect::<Vec<_>>(),
+                        "{name}, {rule}"
+                    );
+                    assert!(out.features.zm(0).unwrap().z().unwrap().iter().all(|z| *z == 1.0), "{name}, {rule}");
+                }
+            }
+        }
+    }
+
+    /// A hole Repair takes away as it lies wholly outside its exterior ring has its values counted;
+    /// one that shares some of it, or lies inside, leaves its own on the result.
+    #[test]
+    fn repair_counts_the_values_of_a_hole_outside_its_shell() {
+        use rustgis_data::loss::LossCode;
+        let c = Coord::new;
+        let square = |x: f64, y: f64, s: f64| vec![c(x, y), c(x + s, y), c(x + s, y + s), c(x, y + s), c(x, y)];
+        let shell = || square(0.0, 0.0, 10.0);
+        let bowtie = || vec![c(0.0, 0.0), c(10.0, 10.0), c(10.0, 0.0), c(0.0, 10.0), c(0.0, 0.0)];
+        // Within the box of an exterior ring like an L, and outside it.
+        let bent = vec![c(0.0, 0.0), c(10.0, 0.0), c(10.0, 2.0), c(2.0, 2.0), c(2.0, 10.0), c(0.0, 10.0), c(0.0, 0.0)];
+        for (name, rings, lost) in [
+            ("outside", vec![shell(), square(20.0, 0.0, 2.0)], 5),
+            ("touching from outside", vec![shell(), square(10.0, 3.0, 2.0)], 5),
+            ("in the notch of an L", vec![bent, square(5.0, 5.0, 2.0)], 5),
+            (
+                "one outside, one across the edge, one inside",
+                vec![shell(), square(20.0, 0.0, 2.0), square(9.0, 3.0, 2.0), square(3.0, 3.0, 2.0)],
+                5,
+            ),
+            ("two outside of three", vec![shell(), square(20.0, 0.0, 2.0), square(3.0, 3.0, 2.0), square(30.0, 0.0, 2.0)], 10),
+            ("across the edge", vec![shell(), square(9.0, 3.0, 2.0)], 0),
+            ("in the notch of a bow-tie", vec![bowtie(), square(4.5, 0.5, 1.0)], 5),
+            ("inside a bow-tie", vec![bowtie(), square(8.0, 4.0, 1.0)], 0),
+        ] {
+            for valued in [true, false] {
+                let z =
+                    rings.iter().enumerate().flat_map(|(r, ring)| ring.iter().map(move |_| if r == 0 || valued { 1.0 } else { f64::NAN }));
+                let zm = Zm::new(Some(z.collect()), None).unwrap();
+                let mut input = Dataset::new("polys", GeometryType::Polygon, vec![]);
+                input.push_next_shape(Some(Shape::with_zm(Geometry::Polygon(vec![rings.clone()]), zm).unwrap()), vec![]);
+                let input = Map(HashMap::from([("polys".into(), input)]));
+                let result = crate::run("repairGeometry", &input, &serde_json::json!({"input": "polys"})).unwrap();
+                let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm && l.text.contains("discarded polygon rings"));
+                let said = said.map(|l| l.text.as_str()).collect::<Vec<_>>();
+                if valued && lost > 0 {
+                    let want =
+                        format!("Repair Geometry: {lost} source vertex position(s) lost a height or measure with discarded polygon rings");
+                    assert_eq!(said, [want], "{name}");
+                } else {
+                    assert!(said.is_empty(), "{name}, valued {valued}: {said:?}");
+                }
+            }
+        }
+    }
+
+    /// A line that passes a place twice in a row, with two heights there, is said to lose the one
+    /// its network result doesn't have, and nothing when both are the same or both are written.
+    #[test]
+    fn network_tools_count_a_value_lost_at_a_repeated_vertex() {
+        use rustgis_data::loss::LossCode;
+        let c = Coord::new;
+        let (a, b) = (c(0.0, 0.0), c(0.01, 0.0));
+        let nan = f64::NAN;
+        for (line, z, lost) in [
+            (vec![a, a, b], vec![10.0, 20.0, 20.0], 1),
+            (vec![b, a, a], vec![20.0, 20.0, 10.0], 1),
+            (vec![a, a, b], vec![20.0, 20.0, 20.0], 0),
+            (vec![a, a, b], vec![nan, 20.0, 20.0], 0),
+            (vec![a, a, b], vec![20.0, nan, 20.0], 1),
+            (vec![a, a, a, b, b], vec![10.0, 15.0, 20.0, 20.0, 30.0], 2),
+        ] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            lines.push_next_shape(
+                Some(Shape::with_zm(Geometry::Line(vec![line]), Zm::new(Some(z.clone()), None).unwrap()).unwrap()),
+                vec![],
+            );
+            let mut at = Dataset::new("at", GeometryType::Point, vec![]);
+            at.push_next(Some(Geometry::Point(a)), vec![]);
+            let input = Map(HashMap::from([("lines".into(), lines), ("at".into(), at)]));
+            for (tool, p) in [
+                ("serviceArea", serde_json::json!({"network": "lines", "facilities": "at", "breaks": [5.0], "units": "Kilometers"})),
+                ("traceNetwork", serde_json::json!({"network": "lines", "starts": "at", "direction": "connected"})),
+            ] {
+                let result = crate::run(tool, &input, &p).unwrap();
+                let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect::<Vec<_>>();
+                if lost > 0 {
+                    let want = format!("{lost} point(s) lost a height or measure where coincident source values disagreed");
+                    assert!(matches!(&said[..], [text] if text.contains(&want)), "{tool} {z:?}: {said:?}");
+                } else {
+                    assert!(said.is_empty(), "{tool} {z:?}: {said:?}");
+                }
+            }
+        }
+        // An area reached has an outline of its own, so it says that it lost what its lines keep.
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        let zm = Zm::new(Some(vec![10.0, 20.0]), None).unwrap();
+        lines.push_next_shape(Some(Shape::with_zm(Geometry::Line(vec![vec![a, b]]), zm).unwrap()), vec![]);
+        let mut at = Dataset::new("at", GeometryType::Point, vec![]);
+        at.push_next(Some(Geometry::Point(a)), vec![]);
+        let input = Map(HashMap::from([("lines".into(), lines), ("at".into(), at)]));
+        let p =
+            serde_json::json!({"network": "lines", "facilities": "at", "breaks": [5.0], "units": "Kilometers", "outputType": "Polygons"});
+        let result = crate::run("serviceArea", &input, &p).unwrap();
+        let Output::Layer(out) = &result.output else { panic!("a vector layer") };
+        assert_eq!(out.geometry_type, GeometryType::Polygon);
+        let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).collect::<Vec<_>>();
+        assert!(matches!(&said[..], [l] if l.text.contains("polygon outline")), "{said:?}");
+
+        // Both heights of a step in the middle are written where each side is its own part.
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        let step = Geometry::Line(vec![vec![c(-0.01, 0.0), a, a, b]]);
+        lines.push_next_shape(Some(Shape::with_zm(step, Zm::new(Some(vec![1.0, 1.0, 9.0, 9.0]), None).unwrap()).unwrap()), vec![]);
+        let mut at = Dataset::new("at", GeometryType::Point, vec![]);
+        at.push_next(Some(Geometry::Point(a)), vec![]);
+        let input = Map(HashMap::from([("lines".into(), lines), ("at".into(), at)]));
+        let p = serde_json::json!({"network": "lines", "starts": "at", "direction": "connected"});
+        let result = crate::run("traceNetwork", &input, &p).unwrap();
+        assert!(result.losses.iter().all(|l| l.code != LossCode::DroppedZm), "{:?}", result.losses);
+    }
+
+    #[test]
+    fn trace_counts_an_ordinate_absent_from_a_valued_line() {
+        use rustgis_data::loss::LossCode;
+        let c = Coord::new;
+        let mut starts = Dataset::new("starts", GeometryType::Point, vec![]);
+        starts.push_next(Some(Geometry::Point(c(0.0, 0.0))), vec![]);
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        for (lo, hi, zm) in
+            [(0.0, 0.001, Zm::new(Some(vec![0.0, -8.0]), None).unwrap()), (0.001, 0.002, Zm::new(None, Some(vec![12.0, 5.0])).unwrap())]
+        {
+            let line = Geometry::Line(vec![vec![c(lo, 0.0), c(hi, 0.0)]]);
+            lines.push_next_shape(Some(Shape::with_zm(line, zm).unwrap()), vec![]);
+        }
+        let input = Map(HashMap::from([("lines".into(), lines), ("starts".into(), starts)]));
+        let result =
+            crate::run("traceNetwork", &input, &serde_json::json!({"network":"lines","starts":"starts","direction":"connected"})).unwrap();
+        let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).collect::<Vec<_>>();
+        assert!(matches!(&said[..], [l] if l.text.contains("4 point(s)")), "{said:?}");
+        let Output::Layer(out) = result.output else { panic!("a vector layer") };
+        let values = out.features.zm(0).unwrap();
+        assert_eq!(values.z().unwrap().iter().filter(|v| v.is_nan()).count(), 2);
+        assert_eq!(values.m().unwrap().iter().filter(|v| v.is_nan()).count(), 2);
+    }
+
+    #[test]
+    fn trace_counts_empty_values_when_valued_and_flat_lines_join() {
+        use rustgis_data::loss::LossCode;
+
+        let c = Coord::new;
+        let mut starts = Dataset::new("starts", GeometryType::Point, vec![]);
+        starts.push_next(Some(Geometry::Point(c(0.0, 0.0))), vec![]);
+        for (first_valued, second_valued) in [(true, false), (true, true), (false, false)] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            for (lo, hi, valued) in [(0.0, 0.001, first_valued), (0.001, 0.002, second_valued)] {
+                let g = Geometry::Line(vec![vec![c(lo, 0.0), c(hi, 0.0)]]);
+                if valued {
+                    let zm = Zm::new(Some(vec![0.0, -8.0]), Some(vec![12.0, 5.0])).unwrap();
+                    lines.push_next_shape(Some(Shape::with_zm(g, zm).unwrap()), vec![]);
+                } else {
+                    lines.push_next(Some(g), vec![]);
+                }
+            }
+            let inputs = Map(HashMap::from([("lines".into(), lines), ("starts".into(), starts.clone())]));
+            let result =
+                crate::run("traceNetwork", &inputs, &serde_json::json!({"network":"lines","starts":"starts","direction":"connected"}))
+                    .unwrap();
+            let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).collect::<Vec<_>>();
+            if first_valued && !second_valued {
+                assert!(matches!(&said[..], [l] if l.text.contains("2 point(s)")), "{said:?}");
+            } else {
+                assert!(said.is_empty(), "{said:?}");
+            }
+            let Output::Layer(layer) = result.output else { panic!("expected a vector layer") };
+            assert_eq!(layer.features.len(), 1);
+            let values = layer.features.zm(0);
+            if first_valued {
+                let values = values.unwrap();
+                let missing = if second_valued { 0 } else { 2 };
+                for ordinates in [values.z().unwrap(), values.m().unwrap()] {
+                    assert_eq!(ordinates.len(), 4);
+                    assert_eq!(ordinates.iter().filter(|v| v.is_nan()).count(), missing);
+                }
+            } else {
+                assert!(values.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_retains_each_features_values_in_mixed_vertical_systems() {
+        use rustgis_data::crs_block::CrsBlock;
+        use rustgis_data::loss::LossCode;
+
+        let make = |name: &str, x, z, m, system| {
+            let c = Coord::new;
+            let mut source = Dataset::new(name, GeometryType::Polygon, vec![]);
+            source.record_vertical(Some(system));
+            let ring = vec![c(x, 0.0), c(x + 1.0, 0.0), c(x + 1.0, 1.0), c(x, 1.0), c(x, 0.0)];
+            let g = Geometry::Polygon(vec![vec![ring]]);
+            let values = Zm::new(Some(vec![z; 5]), Some(vec![m; 5])).unwrap();
+            source.push_next_shape(Some(Shape::with_zm(g, values).unwrap()), vec![]);
+            source
+        };
+        let sources = Map(HashMap::from([
+            ("input".into(), make("input", 0.0, -5.0, 8.0, CrsBlock::of_epsg(5703).unwrap())),
+            ("other".into(), make("other", 4.0, 20.0, 3.0, CrsBlock::ellipsoidal())),
+        ]));
+        for (id, parameter) in [("union", "overlay"), ("symmetricalDifference", "overlay"), ("update", "update")] {
+            let result = crate::run(id, &sources, &serde_json::json!({"input":"input",parameter:"other"})).unwrap();
+            assert_eq!(result.losses.iter().filter(|loss| loss.code == LossCode::DroppedVerticalCrs).count(), 1, "{id}");
+            assert!(!result.losses.iter().any(|loss| loss.code == LossCode::DroppedZm), "{id}: {:?}", result.losses);
+            let Output::Layer(out) = result.output else { panic!("expected a vector layer") };
+            assert_eq!(out.crs_block, Some(CrsBlock::unknown()), "{id}");
+            assert_eq!(out.features.len(), 2, "{id}");
+            for row in out.features.rows() {
+                let (z, m) = if row.geometry().unwrap().extent().min_x < 2.0 { (-5.0, 8.0) } else { (20.0, 3.0) };
+                let values = row.zm().unwrap();
+                assert_eq!(values.z().unwrap(), [z; 5], "{id}");
+                assert_eq!(values.m().unwrap(), [m; 5], "{id}");
+            }
+        }
+    }
+
+    #[test]
     fn overlay_keeps_coincident_point_values_in_a_partial_feature() {
         let c = Coord::new;
         let g = Geometry::MultiPoint(vec![c(0.0, 0.0), c(4.0, 4.0), c(0.0, 0.0)]);
@@ -15478,6 +15847,252 @@ mod tests {
         }
     }
 
+    #[test]
+    fn zm_coverage_of_geometry_producing_tools() {
+        use rustgis_data::raster::{ColorHint, GeoTransform, Raster};
+        use serde_json::json;
+
+        struct Fixture(Map, Raster);
+        impl Inputs for Fixture {
+            fn dataset(&self, name: &str) -> Option<&Dataset> {
+                self.0.dataset(name)
+            }
+
+            fn selection(&self, _: &str) -> &[usize] {
+                &[]
+            }
+
+            fn vector_to_pmtiles(
+                &self,
+                _: &Dataset,
+                _: &[usize],
+                _: u8,
+                _: u8,
+                _: &str,
+                _: &str,
+            ) -> Result<(Vec<u8>, Vec<String>), String> {
+                // The host encodes the archive. This fixture checks the tool's loss report.
+                Ok((Vec::new(), Vec::new()))
+            }
+
+            fn raster(&self, name: &str) -> Option<crate::RasterInput<'_>> {
+                (name == "dem").then_some(crate::RasterInput { raster: &self.1, path: None, embedded: None, header_only: false })
+            }
+        }
+
+        let c = Coord::new;
+        let mut m = Map(HashMap::new());
+        let with_values = |name: &str, kind, geometries: Vec<Geometry>| {
+            let mut layer = Dataset::new(name, kind, vec![Field::new("v", FieldType::Double)]);
+            for (i, g) in geometries.into_iter().enumerate() {
+                let mut z = Vec::new();
+                let mut m = Vec::new();
+                g.for_each_coord(|c| {
+                    z.push(1000.0 * c.x);
+                    m.push(100.0 - 1000.0 * c.x);
+                });
+                let zm = Zm::new(Some(z), Some(m)).unwrap();
+                layer.push_next_shape(Some(Shape::with_zm(g, zm).unwrap()), vec![Value::Float(i as f64)]);
+            }
+            layer
+        };
+        let line = Geometry::Line(vec![vec![c(0.0095, 0.0005), c(0.0045, 0.0005), c(0.0015, 0.0005)]]);
+        for layer in [
+            with_values("lines", GeometryType::Polyline, vec![line]),
+            with_values("polys", GeometryType::Polygon, vec![sq(0.0, 0.0, 0.006)]),
+            with_values("mask", GeometryType::Polygon, vec![sq(0.003, 0.0, 0.006)]),
+            with_values(
+                "invalid",
+                GeometryType::Polygon,
+                vec![Geometry::Polygon(vec![vec![vec![c(0.001, 0.001), c(0.005, 0.001), c(0.005, 0.005)]]])],
+            ),
+            with_values("starts", GeometryType::Point, vec![Geometry::Point(c(0.0045, 0.0005))]),
+            with_values("points", GeometryType::Point, (1..=12).map(|i| Geometry::Point(c(0.0005 * f64::from(i), 0.0005))).collect()),
+        ] {
+            m.0.insert(layer.name.clone(), layer);
+        }
+        let transform = GeoTransform { origin_x: 0.0, origin_y: 0.012, pixel_width: 0.001, pixel_height: -0.001 };
+        let heights: Vec<f32> = (0..144).map(|i| (i % 12) as f32).collect();
+        let dem = Raster::new("dem", 12, 12, vec![heights], transform, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+        let mut flat_points = Dataset::new("flat", GeometryType::Point, vec![]);
+        flat_points.push_next(Some(Geometry::Point(c(0.0, 0.0))), vec![]);
+        m.0.insert(flat_points.name.clone(), flat_points);
+        for (valued, name) in [("starts", "flat_start"), ("lines", "flat_line")] {
+            let source = m.0.get(valued).unwrap();
+            let mut flat = Dataset::new(name, source.geometry_type, vec![]);
+            flat.push_next(source.features.geometry(0).map(Cow::into_owned), vec![]);
+            m.0.insert(name.into(), flat);
+        }
+        let inputs = Fixture(m, dem);
+        let pmtiles = |input| crate::run("vectorToPmtiles", &inputs, &json!({"input":input,"minZoom":0,"maxZoom":0})).unwrap();
+        let drops = |result: ToolResult| {
+            result.losses.into_iter().filter(|notice| notice.code == rustgis_data::loss::LossCode::DroppedZm).collect::<Vec<_>>()
+        };
+        let tiled = drops(pmtiles("points"));
+        assert!(
+            matches!(&tiled[..], [notice] if notice.text.contains("12 feature(s)")),
+            "vector tiles must count the lost values: {tiled:?}"
+        );
+        assert!(drops(pmtiles("flat")).is_empty());
+        // Buffer and Service Area polygons build outlines that follow no source point or edge.
+        for (tool, with_values, without_values) in [
+            (
+                "buffer",
+                json!({"input":"starts","distance":10.0,"units":"Meters"}),
+                json!({"input":"flat_start","distance":10.0,"units":"Meters"}),
+            ),
+            (
+                "serviceArea",
+                json!({"network":"lines","facilities":"starts","breaks":[0.2],"units":"Kilometers","outputType":"Polygons","trimDistance":20}),
+                json!({"network":"flat_line","facilities":"flat_start","breaks":[0.2],"units":"Kilometers","outputType":"Polygons","trimDistance":20}),
+            ),
+        ] {
+            let valued = crate::run(tool, &inputs, &with_values).unwrap();
+            let flat = crate::run(tool, &inputs, &without_values).unwrap();
+            let (Output::Layer(a), Output::Layer(b)) = (&valued.output, &flat.output) else { panic!("{tool}: two vector layers") };
+            assert_eq!(a.geometry_type, GeometryType::Polygon);
+            assert!(!a.features.is_empty(), "{tool} should write polygons");
+            assert!(a.features.rows().all(|row| row.has_geometry() && !row.has_zm()), "{tool}");
+            assert!(a.features.rows().map(|row| row.geometry()).eq(b.features.rows().map(|row| row.geometry())), "{tool}");
+            assert!(drops(flat).is_empty(), "{tool} should not report a Z/M loss on flat input");
+            let losses = drops(valued);
+            assert!(
+                matches!(&losses[..], [notice] if notice.text.contains("1 feature(s)") &&
+                notice.text.ends_with("The polygon outline follows no source point or edge.")),
+                "{tool}: {losses:?}"
+            );
+        }
+        let mut failures = Vec::new();
+        for spec in TOOLS {
+            let p = match spec.id {
+                // These return tables or selections, so none of the source geometry is written.
+                "compareRepairs" | "odCostMatrix" | "pivotTable" | "selectByAttributes" | "selectByLocation"
+                | "summaryStatistics" | "tabulateArea" | "tabulateIntersection" | "transitTravelTimes"
+                // These write rasters or new geometry independent of any input feature vertices.
+                | "checkDem" | "contour" | "idwInterpolation" | "kernelDensity" | "kriging" | "lidarGrid"
+                | "rasterToPmtiles" | "streetsFromOsm" | "textureShading" | "tissot" | "transitIsochrone" | "xyTableToPoint" => {
+                    assert!(spec.heights().is_none(), "{} now documents source ordinates", spec.id);
+                    continue;
+                }
+                // The format's loss is checked above, without a feature layer to inspect.
+                "vectorToPmtiles" => continue,
+                // Buffer's polygon output is checked above alongside Service Area polygons.
+                "buffer" => {
+                    assert_eq!(spec.heights(), Some(crate::heights::Heights::Drops));
+                    continue;
+                }
+                "clip" => json!({"input":"polys","clip":"mask"}),
+                "erase" => json!({"input":"polys","erase":"mask"}),
+                "split" => json!({"input":"polys","split":"mask"}),
+                "intersect" | "identity" | "union" | "symmetricalDifference" => json!({"input":"polys","overlay":"mask"}),
+                "update" => json!({"input":"polys","update":"mask"}),
+                "near" => json!({"input":"points","near":"mask"}),
+                "merge" => json!({"inputs":["polys","mask"]}),
+                "spatialJoin" => json!({"target":"points","join":"polys"}),
+                "joinField" => json!({"target":"points","targetField":"v","joinTable":"polys"}),
+                "countPoints" => json!({"points":"points","polygons":"polys"}),
+                "zonalStats" => json!({"raster":"dem","polygons":"polys"}),
+                "flowpathCharacteristics" => json!({"flowpath":"lines","input":"dem"}),
+                "traceNetwork" => json!({"network":"lines","starts":"starts","direction":"connected"}),
+                "serviceArea" => json!({"network":"lines","facilities":"starts","breaks":[0.2],"units":"Kilometers"}),
+                "checkGeometry" | "repairGeometry" => json!({"input":"invalid"}),
+                "getisOrdGiStar" => json!({"input":"points","field":"v","neighbors":4}),
+                "a5Grid" => json!({"input":"polys","area":"Input Layer","resolution":4}),
+                "a5Aggregate" => json!({"input":"points","resolution":4}),
+                "setValuesToNull" => json!({"input":"points","values":"0"}),
+                "featureToPoint" => json!({"input":"lines","location":"centroid"}),
+                "pointsAlongLines" => json!({"input":"lines","distance":0.2,"units":"Kilometers"}),
+                "unsplitLine" | "splitLineAtVertices" | "bendLines" => json!({"input":"lines"}),
+                "featureEnvelopeToPolygon"
+                | "polygonToLine"
+                | "dissolve"
+                | "convexHull"
+                | "simplify"
+                | "calculateGeometry"
+                | "exportFeatures"
+                | "featureVerticesToPoints" => json!({"input":"polys"}),
+                // The engine's transit_tools_ride_the_timetable test covers Transit Access with
+                // the street extract and timetable it requires.
+                "transitAccess" => continue,
+                id => {
+                    failures.push(format!("{id}: add a Z/M fixture"));
+                    continue;
+                }
+            };
+            if spec.heights().is_none() {
+                failures.push(format!("{}: document what happens to Z and M in the tool help", spec.id));
+            }
+            let output = match crate::run(spec.id, &inputs, &p) {
+                Ok(r) => r.output,
+                Err(error) => {
+                    failures.push(format!("{}: {error}", spec.id));
+                    continue;
+                }
+            };
+            let check_cut = matches!(spec.id, "traceNetwork" | "serviceArea" | "flowpathCharacteristics");
+            let mut has = [0usize; 2];
+            let mut rows = 0;
+            let mut inspect = |d: &Dataset| {
+                for row in d.features.rows().filter(|row| row.has_geometry()) {
+                    rows += 1;
+                    if let Some(zm) = row.zm() {
+                        if check_cut {
+                            let g = row.geometry().unwrap();
+                            let mut values = zm.z().unwrap().iter().zip(zm.m().unwrap());
+                            g.for_each_coord(|c| {
+                                let (&z, &m) = values.next().unwrap();
+                                assert!((z - 1000.0 * c.x).abs() < 1e-5, "{}: Z = {z} at {c:?}", spec.id);
+                                assert!((m - (100.0 - 1000.0 * c.x)).abs() < 1e-5, "{}: M = {m} at {c:?}", spec.id);
+                            });
+                            assert!(values.next().is_none());
+                        }
+                        for (count, values) in has.iter_mut().zip([zm.z(), zm.m()]) {
+                            *count += usize::from(values.is_some_and(|v| v.iter().any(|n| n.is_finite())));
+                        }
+                    }
+                }
+            };
+            match &output {
+                Output::Layer(d) | Output::Update { dataset: d, .. } => inspect(d),
+                Output::Layers(layers) => {
+                    for l in layers {
+                        if let OutputLayer::Vector(d) = l {
+                            inspect(d);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            // The grids build cell boundaries independently of source vertices.
+            // Service Area's line output follows the network.
+            let flat = matches!(spec.id, "a5Grid" | "a5Aggregate");
+            let expected = if flat { 0 } else { rows };
+            if rows == 0 || has != [expected; 2] {
+                failures.push(format!("{}: {rows} output rows, rows with Z and M = {has:?}", spec.id));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn zm_coverage_repair_closes_a_ring_with_the_first_vertex_values() {
+        let c = Coord::new;
+        let mut ds = Dataset::new("open", GeometryType::Polygon, vec![]);
+        let polygon = Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(2.0, 0.0), c(0.0, 2.0)]]]);
+        let zm = Zm::new(Some(vec![0.0, -5.0, 9.0]), Some(vec![20.0, 15.0, f64::NAN])).unwrap();
+        ds.push_next_shape(Some(Shape::with_zm(polygon, zm).unwrap()), vec![]);
+        let inputs = Map(HashMap::from([("open".to_string(), ds)]));
+        let repaired = crate::run("repairGeometry", &inputs, &serde_json::json!({"input": "open"})).unwrap();
+        let Output::Layer(layer) = &repaired.output else { panic!("a layer") };
+        let zm = layer.features.zm(0).expect("repair must keep the source ordinates");
+        assert_eq!(zm.z().unwrap(), [0.0, -5.0, 9.0, 0.0]);
+        let m = zm.m().unwrap();
+        assert_eq!(&m[..2], [20.0, 15.0]);
+        assert!(m[2].is_nan());
+        assert_eq!(m[3], 20.0);
+        assert!(repaired.losses.iter().all(|l| l.code != rustgis_data::loss::LossCode::DroppedZm));
+    }
+
     /// A tool given features with heights or measures keeps them or says it dropped them (#726):
     /// one that builds its output in x and y gets a `dropped.zm` loss with their count; one that
     /// keeps them, one that makes no features, and the same runs in x and y alone say nothing.
@@ -15765,8 +16380,8 @@ mod tests {
         let cg_filtered = crate::run("checkGeometry", &qmap_filtered, &serde_json::json!({"input": "bad", "selectedOnly": false})).unwrap();
         assert!(zm_losses(&cg_filtered).is_empty(), "{:?}", cg_filtered.losses);
 
-        // Repair Geometry rebuilds an invalid feature in x and y, and says whose heights went; a
-        // valid one is written as stored.
+        // Repair Geometry gives a self-intersection values from its source edges. The valid
+        // row keeps its values as stored.
         let square = vec![Coord::new(9.0, 0.0), Coord::new(10.0, 0.0), Coord::new(10.0, 1.0), Coord::new(9.0, 1.0), Coord::new(9.0, 0.0)];
         bowties.push(Some(Geometry::Polygon(vec![vec![square.clone()]])), vec![Value::Int(2)]);
         let zm2 = Zm::new(Some(vec![7.0; 5]), None).unwrap();
@@ -15775,11 +16390,12 @@ mod tests {
         let repaired =
             crate::run("repairGeometry", &Map(HashMap::from([("bad".to_string(), bowties)])), &serde_json::json!({"input": "bad"}))
                 .unwrap();
-        let said = zm_losses(&repaired);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("Repair Geometry: 1 feature(s) had Z or M values"), "{said:?}");
+        assert!(zm_losses(&repaired).is_empty(), "{:?}", repaired.losses);
+        assert!(repaired.losses.iter().any(|n| n.code == LossCode::ApproximatedZm), "{:?}", repaired.losses);
         let Output::Layer(out) = &repaired.output else { panic!("a layer") };
-        assert_eq!((out.features.zm(1), out.features.zm(2).as_deref().and_then(Zm::z)), (None, Some(&[7.0; 5][..])));
+        let repaired_zm = out.features.zm(1).unwrap();
+        assert!(repaired_zm.z().unwrap().iter().all(|z| (*z - 50.0).abs() < 1e-12));
+        assert_eq!(out.features.zm(2).as_deref().and_then(Zm::z), Some(&[7.0; 5][..]));
 
         // A polygon around the pole is given to the tool as the area it encloses, without its
         // heights: said, though the other polygons keep theirs.

@@ -2120,13 +2120,19 @@ fn replace_with_shape(s: &mut Session, id: u32, row: usize, shape: rustgis_data:
     let mut drops = rustgis_data::ZmDrops::default();
     let dataset = &s.map().layer(id).ok_or("no such layer")?.dataset;
     let shape = dataset.heights_from_lonlat().moved_by(shape, |g| dataset.edit_from_lonlat(g, &held), &mut drops)?;
-    replace_shape_own_given(s, id, row, shape, Given { converted: drops, source, ..Given::default() })
+    replace_restoring_values(s, id, row, shape, Given { converted: drops, source, ..Given::default() })
 }
 
 /// [`replace_geometry`] with `g` in the layer's own coordinates, written as it is: for a shape
 /// built in its own grid (#2032 C2f-6).
 pub(crate) fn replace_geometry_own(s: &mut Session, id: u32, row: usize, g: Geometry) -> Result<(), String> {
-    replace_shape_own(s, id, row, rustgis_data::Shape::flat(g))
+    replace_restoring_values(s, id, row, rustgis_data::Shape::flat(g), Given::default())
+}
+
+fn replace_restoring_values(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape, given: Given<'_>) -> Result<(), String> {
+    let prior = s.map().layer(id).and_then(|l| l.dataset.features.row(row)).ok_or("no such row")?;
+    let (shape, notices) = rustgis_analysis::topology::replacement_values(shape, prior)?;
+    replace_shape_own_given(s, id, row, shape, Given { retained: notices, ..given })
 }
 
 /// [`replace_geometry`] with an edit of the feature's own vertices, each with its height and
@@ -2145,12 +2151,6 @@ fn replace_shape(s: &mut Session, id: u32, row: usize, g: GeometryZ, given: Opti
     replace_shape_own_given(s, id, row, shape, Given { inserted: given, ..Given::default() })
 }
 
-/// [`replace_geometry_own`] with the heights and measures of the shape's vertices when it has
-/// them. A shape in x and y alone given to a feature that has them drops them, which is said.
-pub(crate) fn replace_shape_own(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape) -> Result<(), String> {
-    replace_shape_own_given(s, id, row, shape, Given::default())
-}
-
 /// What became of the shape given to [`replace_shape_own_given`] on its way there.
 #[derive(Default)]
 struct Given<'a> {
@@ -2158,12 +2158,14 @@ struct Given<'a> {
     inserted: Option<rustgis_data::Inserted>,
     /// Rows whose heights and measures converting the shape to the layer's coordinates dropped.
     converted: rustgis_data::ZmDrops,
+    /// What values an explicit replacement found along the prior vertex path or left missing.
+    retained: Vec<rustgis_data::loss::LossMessage>,
     /// The GeoJSON the shape was read from, for numbers past the height.
     source: Option<&'a Json>,
 }
 
-/// [`replace_shape_own`], also saying what `given` holds whether or not `apply` then refuses, so a
-/// non-atomic plugin step that retains the write on failure keeps the notices.
+/// Writes the shape in the layer's coordinates and reports what happened to its ordinates.
+/// A non-atomic plugin step that retains the write on failure keeps the notices.
 fn replace_shape_own_given(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape, given: Given) -> Result<(), String> {
     let g = shape.geometry();
     super::edit::validate(g)?;
@@ -2179,8 +2181,13 @@ fn replace_shape_own_given(s: &mut Session, id: u32, row: usize, shape: rustgis_
     l.touch_geometry();
     // Said before `apply`: a standalone rollback withdraws them, while a non-atomic plugin step
     // that keeps the write on failure keeps the notices.
-    super::edit::say_zm_drops(s, &drops, "Edit");
+    if !given.retained.iter().any(|notice| notice.code == rustgis_data::loss::LossCode::DroppedZm) {
+        super::edit::say_zm_drops(s, &drops, "Edit");
+    }
     say_inserted(s, given.inserted);
+    for notice in given.retained {
+        s.say(rustgis_data::loss::Note::loss(notice.code, notice.text));
+    }
     let applied = apply(s, id, vec![Change { before: Some(before), row: Some(row) }]);
     // Said after `apply`, whatever it answered: a retained write keeps them, and notices from the
     // layer's rules can't push them out of the list.
@@ -2238,12 +2245,21 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     if geoms.len() != sel.len() || geoms.windows(2).any(|w| w.first().map(kind) != w.get(1).map(kind)) {
         return Err("merge features of one kind (all points, all lines or all polygons), each with a shape".into());
     }
-    let (merged, thin) = {
+    let (merged, thin, polygon_values, notices) = {
         let _plane = own.then(|| rustgis_analysis::convert::install(rustgis_analysis::convert::run_plane_for(l.dataset.coord_crs())));
-        rustgis_analysis::topology::merge(&geoms).map_err(|(why, which)| match which.and_then(|i| with_ids.get(i)) {
-            Some((fid, _)) => format!("these features can't be merged because of feature {fid}: {why}"),
-            None => format!("these features can't be merged: {why}"),
-        })?
+        let (union, thin) =
+            rustgis_analysis::topology::merge(&geoms).map_err(|(why, which)| match which.and_then(|i| with_ids.get(i)) {
+                Some((fid, _)) => format!("these features can't be merged because of feature {fid}: {why}"),
+                None => format!("these features can't be merged: {why}"),
+            })?;
+        let (values, notices) =
+            if matches!(union, Geometry::Polygon(_)) && sel.iter().any(|&r| l.dataset.features.row(r).is_some_and(|f| f.has_zm())) {
+                let sources = geoms.iter().zip(sel.iter().map(|&r| l.dataset.features.zm(r)));
+                rustgis_analysis::topology::merged_polygon_values(&union, sources)?
+            } else {
+                (None, Vec::new())
+            };
+        (union, thin, values, notices)
     };
     drop(geoms);
     let merged = if own {
@@ -2256,9 +2272,8 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
         l.dataset.edit_from_lonlat(merged, &held)?
     };
     let keep = sel.first().copied().ok_or_else(|| rustgis_data::error::ErrorCode::NothingSelected.message(super::NOTHING_SELECTED))?;
-    // Lines and points merged are the features' own parts, one after another, so each vertex keeps
-    // its height and measure where every feature has them (concatenated directly without copying
-    // the coordinates again). A union of polygons has vertices of its own, in x and y alone.
+    // Lines and points retain their input order and layout. The union's values already follow
+    // the output layout before coordinates were converted back.
     let same_parts = match &merged {
         // The features' parts and vertices read from the rows, not built again.
         Geometry::Line(parts) => {
@@ -2268,17 +2283,16 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
         Geometry::MultiPoint(points) => with_ids.iter().map(|(_, f)| f.coord_count()).sum::<usize>() == points.len(),
         _ => false,
     };
-    let merged = if same_parts {
-        let zm = rustgis_data::Zm::try_join(sel.iter().map(|r| l.dataset.features.row(*r).and_then(RowRef::zm)))
-            .map_err(|_| "not enough memory to merge the selected features")?;
-        match zm {
-            Some(zm) => rustgis_data::Shape::try_with_zm(merged, zm)
-                .map_err(|_| "not enough memory to merge the selected features")?
-                .ok_or("merged heights and measures don't match its vertices")?,
-            None => rustgis_data::Shape::flat(merged),
-        }
+    let zm = if same_parts {
+        rustgis_analysis::topology::joined_part_values(sel.iter().filter_map(|&r| l.dataset.features.row(r)))?
     } else {
-        rustgis_data::Shape::flat(merged)
+        polygon_values
+    };
+    let merged = match zm {
+        Some(zm) => rustgis_data::Shape::try_with_zm(merged, zm)
+            .map_err(|_| "not enough memory to merge the selected features")?
+            .ok_or("merged heights and measures don't match its vertices")?,
+        None => rustgis_data::Shape::flat(merged),
     };
     // The others in one pass over the layer; the changes in reverse row order, as removing each
     // in turn.
@@ -2299,7 +2313,13 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     changes.push(Change { before: Some(before), row: Some(keep) });
     l.selection = vec![keep];
     l.touch_geometry();
-    super::edit::say_zm_drops(s, &drops, "Merge");
+    // Once: what the union's lookup says it couldn't keep covers these rows.
+    if !notices.iter().any(|notice| notice.code == rustgis_data::loss::LossCode::DroppedZm) {
+        super::edit::say_zm_drops(s, &drops, "Merge");
+    }
+    for notice in notices {
+        s.say(rustgis_data::loss::Note::loss(notice.code, notice.text));
+    }
     apply(s, id, changes)?;
     if thin > 0 {
         s.say(rustgis_data::loss::Note::loss(

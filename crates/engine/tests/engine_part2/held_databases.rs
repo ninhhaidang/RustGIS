@@ -675,8 +675,8 @@ fn postgis_heights_kept_and_loaded_again_live() {
     let [kept, again] = [0, 1].map(|i| format!("public.{}", live.tables[i]));
     live.db
         .batch_execute(&format!(
-            "CREATE TABLE {kept} (id int PRIMARY KEY, geom geometry(PointZ, 4326));
-             INSERT INTO {kept} VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326));
+            "CREATE TABLE {kept} (id int PRIMARY KEY, geom geometry(PointZ, 4326), label text);
+             INSERT INTO {kept} VALUES (1, ST_SetSRID(ST_MakePoint(1, 2, 7), 4326), 'original');
              CREATE TABLE {again} (id int PRIMARY KEY, geom geometry(PointZ, 7415));
              INSERT INTO {again} VALUES (1, ST_SetSRID(ST_MakePoint(155000, 463000, 7), 7415));"
         ))
@@ -684,14 +684,28 @@ fn postgis_heights_kept_and_loaded_again_live() {
     let mut s = live.session();
     s.map_mut().editing.settings.enabled = true;
     s.run("pg.addLayer", &json!({"table": kept, "name": "Kept"})).unwrap();
-    for (point, said) in [(json!([1, 2]), 1), (json!([1, 2, 9]), 0)] {
+    let set_point = |s: &mut Session, point| {
         s.run("edit.setGeometry", &json!({"layer": "Kept", "row": 0, "geometry": {"type": "Point", "coordinates": point}})).unwrap();
+    };
+    set_point(&mut s, json!([1, 2]));
+    let layer = s.map_mut().layers.iter_mut().find(|l| l.name == "Kept").unwrap();
+    assert_eq!(layer.dataset.features.zm(0).as_deref().and_then(rustgis_data::Zm::z), Some(&[7.0][..]));
+
+    // Simulate a layer saved by a version that read the point without its height.
+    let point = layer.dataset.features.geometry(0).unwrap().into_owned();
+    layer.dataset.features.set_geometry(0, Some(point), &mut rustgis_data::ZmDrops::default());
+    s.run("edit.setValue", &json!({"layer": "Kept", "row": 0, "field": "label", "value": "edited"})).unwrap();
+    for (said, expected) in [(1, "POINT Z (1 2 7)"), (0, "POINT Z (1 2 9)")] {
+        if said == 0 {
+            set_point(&mut s, json!([1, 2, 9]));
+        }
         let mark = s.notice_mark();
         s.run("pg.saveEdits", &json!({"layer": "Kept"})).unwrap();
         let notices = s.notices_since(mark);
         assert_eq!(notices.iter().filter(|n| n.text.contains("1 feature(s) without heights")).count(), said, "{notices:?}");
-        let stored: String = live.db.query_one(format!("SELECT ST_AsText(geom) FROM {kept}").as_str(), &[]).unwrap().get(0);
-        assert_eq!(stored, if said == 1 { "POINT Z (1 2 7)" } else { "POINT Z (1 2 9)" });
+        let row = live.db.query_one(format!("SELECT ST_AsText(geom), label FROM {kept}").as_str(), &[]).unwrap();
+        assert_eq!(row.get::<_, String>(0), expected);
+        assert_eq!(row.get::<_, String>(1), "edited");
     }
 
     s.run("pg.addLayer", &json!({"table": again, "name": "Again"})).unwrap();

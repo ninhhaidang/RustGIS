@@ -1153,14 +1153,18 @@ fn with_zm_note(result: Result<ToolResult, String>, spec: &ToolSpec, inputs: &Lo
     if !shaped {
         return Ok(r);
     }
-    if spec.heights().is_some_and(|h| h != heights::Heights::Drops) {
+    // The outline of what is reached follows no source point or edge, even where a tool's lines do.
+    let outline = matches!(spec.id, "buffer" | "serviceArea")
+        && made.first().is_some_and(|ds| ds.geometry_type == rustgis_data::GeometryType::Polygon);
+    if !outline && spec.heights().is_some_and(|h| h != heights::Heights::Drops) {
         r.losses.extend(as_areas);
         return Ok(r);
     }
+    let reason = if outline { ". The polygon outline follows no source point or edge." } else { ": the tool works in x and y" };
     r.losses.push(LossMessage {
         code: LossCode::DroppedZm,
         text: format!(
-            "{}: {n} feature(s) it read had Z or M values (heights or measures), which its result doesn't have: the tool works in x and y",
+            "{}: {n} feature(s) it read had Z or M values (heights or measures), which its result doesn't have{reason}",
             spec.name
         ),
     });

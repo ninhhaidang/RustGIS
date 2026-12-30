@@ -605,6 +605,8 @@ struct Network {
     /// Flat directed edges grouped by source node in source segment order.
     adj_edges: Vec<AdjEdge>,
     segs: Vec<Segment>,
+    /// Original first vertex of segments with Z or M, in ascending segment order.
+    source_vertices: Vec<(u32, u32)>,
     /// `(dataset_row, weight)` for each line that contributed at least one segment.
     lines: Vec<(usize, f64)>,
     /// The ways each of [`Network::lines`] may be travelled; empty when all may be both ways.
@@ -642,6 +644,7 @@ struct PreparedRow {
     skipped: usize,
     overflowed: bool,
     segs: Vec<PreparedSeg>,
+    vertices: Vec<u32>,
 }
 
 /// Estimates how many segments `row` can contribute before coordinate conversion, checking Cancel
@@ -690,13 +693,13 @@ fn prepare_batch(
         let Some(line) = Dataset::converted_to_lonlat(to, line) else {
             let skipped = held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
             if skipped > 0 {
-                out.push(PreparedRow { row: r, weight, skipped, overflowed: false, segs: Vec::new() });
+                out.push(PreparedRow { row: r, weight, skipped, overflowed: false, segs: Vec::new(), vertices: Vec::new() });
             }
             continue;
         };
         let Geometry::Line(parts) = &*line else { continue };
         if cost_overflows(parts, weight, &mut pace)? {
-            out.push(PreparedRow { row: r, weight, skipped: 0, overflowed: true, segs: Vec::new() });
+            out.push(PreparedRow { row: r, weight, skipped: 0, overflowed: true, segs: Vec::new(), vertices: Vec::new() });
             continue;
         }
         let approx: usize = parts.iter().map(|p| p.len().saturating_sub(1)).sum();
@@ -704,7 +707,12 @@ fn prepare_batch(
         let mut segs = Vec::with_capacity(approx.min(remaining).min(PREPARED_ROW_INIT_CAP));
         let mut skipped = 0usize;
         let mut hit_cap = false;
+        let mut vertices = Vec::new();
+        let mut start = 0usize;
+        let has_zm = ds.features.row(r).is_some_and(|f| f.has_zm());
         'parts: for part in parts {
+            let at = start;
+            start = start.saturating_add(part.len());
             for (i, w) in part.windows(2).enumerate() {
                 if pace.stop(4096) {
                     return Err(crate::control::Cancelled.into());
@@ -716,6 +724,10 @@ fn prepare_batch(
                 }
                 let len = wgs84_distance_m(*a, *b);
                 segs.push((*a, *b, len, part_ends(i, part.len())));
+                if has_zm {
+                    vertices.try_reserve(1).map_err(|e| crate::heights::no_memory("Network", &e))?;
+                    vertices.push(u32::try_from(at + i).map_err(|_| "Network: too many vertices in a line with heights or measures")?);
+                }
                 unflushed += 1;
                 if unflushed >= PREPARED_SEG_FLUSH {
                     let total = shared_segs.fetch_add(unflushed, Ordering::Relaxed).saturating_add(unflushed);
@@ -735,7 +747,7 @@ fn prepare_batch(
             }
         }
         if !segs.is_empty() || skipped > 0 {
-            out.push(PreparedRow { row: r, weight, skipped, overflowed: false, segs });
+            out.push(PreparedRow { row: r, weight, skipped, overflowed: false, segs, vertices });
         }
         if hit_cap {
             break;
@@ -825,6 +837,7 @@ impl Network {
         let mut nodes: Vec<Coord> = Vec::new();
         let mut deg: Vec<u32> = Vec::new();
         let mut segs: Vec<Segment> = Vec::new();
+        let mut source_vertices = Vec::new();
         let mut lines: Vec<(usize, f64)> = Vec::new();
 
         // The last vertex read, which is the next segment's first along a line.
@@ -859,6 +872,13 @@ impl Network {
             Ok(())
         };
 
+        let keep_source = |entries: &mut Vec<(u32, u32)>, segment: usize, vertex: u32| -> Result<(), String> {
+            entries.try_reserve(1).map_err(|e| crate::heights::no_memory("Network", &e))?;
+            let segment = u32::try_from(segment).map_err(|_| "Network: too many segments")?;
+            entries.push((segment, vertex));
+            Ok(())
+        };
+
         let mut pace = crate::control::Pace::default();
         let fold_row_serial = |r: usize,
                                push: &mut PushSeg<'_>,
@@ -869,6 +889,7 @@ impl Network {
                                deg: &mut Vec<u32>,
                                segs: &mut Vec<Segment>,
                                lines: &mut Vec<(usize, f64)>,
+                               source_vertices: &mut Vec<(u32, u32)>,
                                pace: &mut crate::control::Pace|
          -> Result<(), String> {
             let Some(g) = ds.features.geometry(r) else { return Ok(()) };
@@ -885,7 +906,11 @@ impl Network {
             }
             let (level, levelled) = joins.level(ds, r);
             let mut line_idx: Option<u32> = None;
+            let has_zm = ds.features.row(r).is_some_and(|f| f.has_zm());
+            let mut start = 0usize;
             for part in parts {
+                let at = start;
+                start = start.saturating_add(part.len());
                 for (i, w) in part.windows(2).enumerate() {
                     if pace.stop(4096) {
                         return Err(crate::control::Cancelled.into());
@@ -910,7 +935,12 @@ impl Network {
                     };
                     let len = wgs84_distance_m(*a, *b);
                     let seg = (*a, *b, len, part_ends(i, part.len()));
+                    let segment = segs.len();
                     push(seg, (idx, level), *skipped_segments, *overflowing, nodes, deg, segs)?;
+                    if has_zm && segment < segs.len() {
+                        let vertex = u32::try_from(at + i).map_err(|_| "Network: too many vertices in a line with heights or measures")?;
+                        keep_source(source_vertices, segment, vertex)?;
+                    }
                 }
             }
             Ok(())
@@ -934,6 +964,7 @@ impl Network {
                     &mut deg,
                     &mut segs,
                     &mut lines,
+                    &mut source_vertices,
                     &mut pace,
                 )?;
             }
@@ -1001,6 +1032,7 @@ impl Network {
                             &mut deg,
                             &mut segs,
                             &mut lines,
+                            &mut source_vertices,
                             &mut pace,
                         )?;
                     }
@@ -1031,11 +1063,15 @@ impl Network {
                         lines.push((pr.row, pr.weight));
                         let (level, levelled) = joins.level(ds, pr.row);
                         unlevelled += usize::from(!levelled);
-                        for seg in pr.segs {
+                        for (i, seg) in pr.segs.into_iter().enumerate() {
                             if pace.stop(4096) {
                                 return Err(crate::control::Cancelled.into());
                             }
+                            let segment = segs.len();
                             push_seg(seg, (idx, level), skipped_segments, overflowing, &mut nodes, &mut deg, &mut segs)?;
+                            if let Some(&vertex) = pr.vertices.get(i).filter(|_| segment < segs.len()) {
+                                keep_source(&mut source_vertices, segment, vertex)?;
+                            }
                         }
                     }
                     crate::control::advance(1);
@@ -1126,6 +1162,7 @@ impl Network {
             .saturating_add(adj_offsets.capacity().saturating_mul(size_of::<u32>()))
             .saturating_add(adj_edges.capacity().saturating_mul(size_of::<AdjEdge>()))
             .saturating_add(segs.capacity().saturating_mul(size_of::<Segment>()))
+            .saturating_add(source_vertices.capacity().saturating_mul(size_of::<(u32, u32)>()))
             .saturating_add(lines.capacity().saturating_mul(size_of::<(usize, f64)>()));
         let comp_retained = nodes.len().saturating_mul(size_of::<u32>());
         // `compute_components` pre-reserves `queue` to `nodes.len()`, so no growth slack occurs.
@@ -1155,6 +1192,7 @@ impl Network {
             adj_offsets,
             adj_edges,
             segs,
+            source_vertices,
             lines,
             ways,
             components,
@@ -1183,6 +1221,7 @@ impl Network {
             .saturating_add(self.adj_offsets.capacity().saturating_mul(size_of::<u32>()))
             .saturating_add(self.adj_edges.capacity().saturating_mul(size_of::<AdjEdge>()))
             .saturating_add(self.segs.capacity().saturating_mul(size_of::<Segment>()))
+            .saturating_add(self.source_vertices.capacity().saturating_mul(size_of::<(u32, u32)>()))
             .saturating_add(self.lines.capacity().saturating_mul(size_of::<(usize, f64)>()))
             .saturating_add(self.ways.capacity())
             .saturating_add(self.components.capacity().saturating_mul(size_of::<u32>()))
@@ -1838,6 +1877,14 @@ impl Graph {
         let ways = self.0.ways_of(seg);
         let (ahead, back) = (ways & 1 != 0, ways & 2 != 0);
         Some(SegmentInfo { a, b, from: *self.0.nodes.get(a)?, to: *self.0.nodes.get(b)?, weight, row, ahead, back })
+    }
+
+    pub(crate) fn source_vertices(&self, segment: usize) -> Option<[usize; 2]> {
+        let segment = u32::try_from(segment).ok()?;
+        let entries = &self.0.source_vertices;
+        let entry = entries.binary_search_by_key(&segment, |&(id, _)| id).ok()?;
+        let first = usize::try_from(entries.get(entry)?.1).ok()?;
+        Some([first, first.checked_add(1)?])
     }
 
     /// `p` moved onto the nearest segment, or None when none is within `snap_m` metres (or there

@@ -142,3 +142,32 @@ fn no_basins_gives_no_centroidal_row_and_a_flat_line_is_refused() {
     let e = rustgis_analysis::run("flowpathCharacteristics", &l, &json!({"flowpath": "fp", "input": "dem"})).unwrap_err();
     assert!(e.starts_with("no flowpath of 'fp' could be measured"), "{e}");
 }
+
+/// A flowpath that repeats its outlet or its head with another height there is said to lose the one
+/// no output row has; one repeated between them keeps both, and equal ones say nothing.
+#[test]
+fn a_height_lost_at_a_repeated_end_is_counted() {
+    use rustgis_data::loss::LossCode;
+    for (at, other, lost) in [(0, 7.0, 1), (100, 7.0, 1), (50, 7.0, 0), (0, 3.0, 0), (100, 3.0, 0)] {
+        for head_first in [true, false] {
+            let fp = flowpath(head_first);
+            let Some(Geometry::Line(mut parts)) = fp.features.geometry(0).map(|g| g.into_owned()) else { panic!("a line") };
+            let place = parts[0][at];
+            parts[0].insert(at, place);
+            let mut z = vec![3.0; 102];
+            z[at] = other;
+            let mut ds = Dataset::new("fp", GeometryType::Polyline, vec![]);
+            let zm = rustgis_data::Zm::new(Some(z), None).unwrap();
+            ds.push_next_shape(Some(rustgis_data::Shape::with_zm(Geometry::Line(parts), zm).unwrap()), vec![]);
+            let l = Layers { data: vec![ds, basin()], dem: slope_dem(|c| 200.0 - 2.0 * c as f32) };
+            let r =
+                rustgis_analysis::run("flowpathCharacteristics", &l, &json!({"flowpath": "fp", "input": "dem", "basins": "b"})).unwrap();
+            let said: Vec<_> = r.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect();
+            if lost > 0 {
+                assert!(matches!(&said[..], [t] if t.contains("1 point(s) lost a height or measure")), "{at} {other}: {said:?}");
+            } else {
+                assert!(said.is_empty(), "{at} {other}: {said:?}");
+            }
+        }
+    }
+}

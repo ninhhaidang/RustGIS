@@ -422,6 +422,18 @@ fn along(a: Coord, b: Coord, t: f64) -> Coord {
     }
 }
 
+/// `share` of the way from `ta` to `tb`, exactly `ta` and `tb` at the ends as [`along`] is, so
+/// pieces that meet at a facility read one value there.
+fn share_between(ta: f64, tb: f64, share: f64) -> f64 {
+    if share <= 0.0 {
+        ta
+    } else if share >= 1.0 {
+        tb
+    } else {
+        ta + share * (tb - ta)
+    }
+}
+
 /// Service Area: the lines reached within each break from the nearest facility, each line cut
 /// where a break or the facility it is nearest changes. One search from every facility at once,
 /// then a parallel pass over the network's segments whose chunks merge in source order.
@@ -511,11 +523,17 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
         &ranges,
         threads,
         || (),
-        |_, _, range| -> Result<BTreeMap<(usize, usize, usize), Vec<Vec<Coord>>>, String> {
+        |_, _, range| {
             let mut local: BTreeMap<(usize, usize, usize), Vec<Vec<Coord>>> = BTreeMap::new();
+            let mut values = BTreeMap::<_, Vec<[f64; 2]>>::new();
+            let mut said = crate::heights::Between::default();
+            let mut conflicts = 0usize;
+            let mut rows = crate::heights::RowValues::new(net.ds);
             for i in range.clone() {
                 crate::control::check()?;
                 if let Some(sg) = graph.segment(i) {
+                    let source =
+                        graph.source_vertices(i).map(|vertices| Ok::<_, String>((vertices, rows.of(sg.row, TOOL)?))).transpose()?;
                     let mut stops = vec![(sg.from, search.cost(sg.a), search.source(sg.a))];
                     stops.extend(on.get(&i).into_iter().flatten().map(|&(_, at, f)| (at, 0.0, Some(f))));
                     // Facilities at one place: the first of them (in layer order, which the sort keeps) has it.
@@ -523,7 +541,7 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
                         later.0 == kept.0 && later.2.is_some() && kept.2.is_some() && later.1 == 0.0 && kept.1 == 0.0
                     });
                     stops.push((sg.to, search.cost(sg.b), search.source(sg.b)));
-                    for w in stops.windows(2) {
+                    for (stop, w) in stops.windows(2).enumerate() {
                         let &[(a, ca, la), (b, cb, lb)] = w else { continue };
                         let c = rustgis_geom::wgs84_distance_m(a, b) * sg.weight;
                         if c.is_nan() || c <= 0.0 {
@@ -533,17 +551,54 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
                         let (ca, cb) = (if sg.ahead { ca } else { f64::INFINITY }, if sg.back { cb } else { f64::INFINITY });
                         for (band, facility, from, to) in bands(ca, cb, c, la, lb, &limits) {
                             let (start, end) = (along(a, b, from), along(a, b, to));
-                            let lines = local.entry((sg.row, band, facility)).or_default();
+                            let key = (sg.row, band, facility);
+                            let lines = local.entry(key).or_default();
+                            let joined = lines.last().is_some_and(|line| line.last() == Some(&start));
                             match lines.last_mut() {
-                                Some(line) if line.last() == Some(&start) => line.push(end),
+                                Some(line) if joined => line.push(end),
                                 _ => lines.push(vec![start, end]),
+                            }
+                            if let Some((vertices, lists)) = source.filter(|(_, (z, m))| z.is_some() || m.is_some()) {
+                                let fraction = |idx: Option<usize>| {
+                                    idx.and_then(|i| facilities.get(i))
+                                        .map(|(_, p)| p.fraction)
+                                        .ok_or_else(|| crate::heights::misplaced(TOOL))
+                                };
+                                let ta = if stop == 0 { 0.0 } else { fraction(la)? };
+                                let tb = if stop + 2 == stops.len() { 1.0 } else { fraction(lb)? };
+                                let mut read = |share, said: &mut crate::heights::Between| {
+                                    let t = share_between(ta, tb, share);
+                                    rows.read(vertices, t);
+                                    crate::heights::between_lists(lists, vertices, t, said).ok_or_else(|| crate::heights::misplaced(TOOL))
+                                };
+                                let mut repeated = crate::heights::Between::default();
+                                let first = read(from, if joined { &mut repeated } else { &mut said })?;
+                                let last = read(to, &mut said)?;
+                                let values = values.entry(key).or_default();
+                                values.try_reserve(2).map_err(|e| crate::heights::no_memory(TOOL, &e))?;
+                                if joined {
+                                    if let Some(prior) = values.last_mut() {
+                                        let mut conflict = false;
+                                        for (kept, incoming) in prior.iter_mut().zip(first) {
+                                            if kept.is_nan() {
+                                                *kept = incoming;
+                                            } else {
+                                                conflict |= incoming.is_finite() && *kept != incoming;
+                                            }
+                                        }
+                                        conflicts += usize::from(conflict);
+                                    }
+                                } else {
+                                    values.push(first);
+                                }
+                                values.push(last);
                             }
                         }
                     }
                 }
                 crate::control::advance(1);
             }
-            Ok(local)
+            Ok::<_, String>((local, values, said, (conflicts, rows.lost())))
         },
     )?;
     crate::control::finish();
@@ -575,7 +630,13 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
             })
             .collect()
     };
-    for local in chunk_maps {
+    let mut said = crate::heights::Between::default();
+    let (mut conflicts, mut repeats) = (0usize, 0usize);
+    for (local, mut values, notes, (disputed, lost)) in chunk_maps {
+        repeats += lost;
+        said.interpolated += notes.interpolated;
+        said.missing += notes.missing;
+        conflicts += disputed;
         for ((row, band, facility), lines) in local {
             crate::control::check()?;
             let Some(f) = ds.features.row(row) else { continue };
@@ -584,7 +645,21 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
             let fid = facilities.get(facility).and_then(|(id, _)| *id).map_or(Value::Null, |id| Value::Int(id.cast_signed()));
             let from = if band == 0 { 0.0 } else { breaks.get(band - 1).copied().unwrap_or(0.0) };
             attrs.extend([fid, Value::Float(from), Value::Float(breaks.get(band).copied().unwrap_or(0.0))]);
-            out.push(Some(Geometry::Line(held(lines)?)), attrs);
+            let geometry = Geometry::Line(held(lines)?);
+            let shape = if let Some(values) = values.remove(&(row, band, facility)) {
+                let (z, m) = f.zm_lists();
+                let mut taken = crate::heights::Taken::new(z.is_some(), m.is_some());
+                for (i, values) in values.into_iter().enumerate() {
+                    if i.is_multiple_of(4096) {
+                        crate::control::check()?;
+                    }
+                    taken.take_values(values, TOOL)?;
+                }
+                taken.shape(geometry, TOOL)?
+            } else {
+                Shape::flat(geometry)
+            };
+            out.try_push_next_shape(Some(shape), attrs).map_err(|e| crate::heights::no_memory(TOOL, &e))?;
         }
     }
     out.held_in = ds.coord_crs();
@@ -596,6 +671,15 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
         reached.len(),
         facilities.len()
     )];
+    net.losses.extend(crate::heights::Between { missing: 0, ..said }.loss(TOOL));
+    if said.missing > 0 || conflicts > 0 || repeats > 0 {
+        let missing =
+            (said.missing > 0).then(|| format!("{} point(s) lack a height or measure because an endpoint has none", said.missing));
+        let joins = (conflicts > 0).then(|| format!("{conflicts} joins keep the first of different values"));
+        let details = missing.into_iter().chain(joins).chain(crate::heights::repeats_text(repeats)).collect::<Vec<_>>().join(", and ");
+        net.losses
+            .push(rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::DroppedZm, text: format!("{TOOL}: {details}") });
+    }
     messages.append(&mut net.notes);
     Ok(ToolResult { findings: None, losses: std::mem::take(&mut net.losses), output: Output::Layer(out), messages })
 }
@@ -2235,6 +2319,27 @@ mod tests {
         assert!(east_end(second) > 0.029, "the second shop reaches the end of the costly line: {}", east_end(second));
     }
 
+    /// The pieces on both sides of a facility read one value where they meet, so facilities along
+    /// one valued segment never report different values from rounding alone.
+    #[test]
+    fn service_area_joins_at_a_facility_without_a_false_conflict() {
+        let mut lines = Dataset::new("roads", GeometryType::Polyline, vec![]);
+        let zm = Zm::new(Some(vec![3.1, 47.7]), None).unwrap();
+        lines.push_next_shape(Some(Shape::with_zm(Geometry::Line(vec![vec![c(0.0, 0.0), c(0.03, 0.0)]]), zm).unwrap()), vec![]);
+        let mut uneven = 0;
+        for i in 1..=300 {
+            let i = f64::from(i);
+            let at = [0.1 + 0.2 * (i * 0.618).fract(), 0.4 + 0.2 * (i * 0.414).fract(), 0.7 + 0.2 * (i * 0.732).fract()];
+            uneven += at.windows(2).filter(|w| w[0] + (w[1] - w[0]) != w[1]).count();
+            assert!(at.windows(2).all(|w| share_between(w[0], w[1], 0.0) == w[0] && share_between(w[0], w[1], 1.0) == w[1]));
+            let shops = points("shops", &at.map(|t| Some(c(0.03 * t, 0.0))));
+            let inputs = map(vec![lines.clone(), shops]);
+            let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": 5})).unwrap();
+            assert!(r.losses.iter().all(|l| l.code != rustgis_data::loss::LossCode::DroppedZm), "{at:?}: {:?}", r.losses);
+        }
+        assert!(uneven > 0, "some of these round, or the test shows nothing");
+    }
+
     /// A part of a segment across ±180° runs the short way, near the antimeridian, not round the
     /// world; segments elsewhere are interpolated as before.
     #[test]
@@ -2526,21 +2631,32 @@ mod tests {
         for i in 0..40usize {
             let y = (i as f64) * 0.002;
             let pts: Vec<Coord> = (0..=17).map(|k| c((k as f64) * 0.002, y)).collect();
-            net.push(Some(Geometry::Line(vec![pts])), vec![]);
+            let z = (0..pts.len()).map(|k| k as f64 - 10.0).collect();
+            let m = (0..pts.len()).map(|k| if k == 3 { f64::NAN } else { 10.0 - k as f64 }).collect();
+            let zm = Zm::new(Some(z), Some(m)).unwrap();
+            net.push_next_shape(Some(Shape::with_zm(Geometry::Line(vec![pts]), zm).unwrap()), vec![]);
         }
         let shops = points("shops", &[Some(c(0.0, 0.0)), Some(c(0.02, 0.04))]);
         let inputs = map(vec![net, shops]);
         let p = json!({"network": "roads", "facilities": "shops", "breaks": "0.5, 1.5, 3.0"});
         let run = |threads| {
             let r = service_area_on(&inputs, &p, Some(threads)).unwrap();
-            dataset(&r)
+            let ds = dataset(&r);
+            let features = ds
                 .features
-                .iter()
-                .map(|f| (format!("{:?}", f.geometry), f.attrs.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>()))
-                .collect::<Vec<_>>()
+                .rows()
+                .map(|row| {
+                    let geometry = format!("{:?}", row.geometry());
+                    let zm = row.zm().expect("each reached line must keep both ordinates").into_owned();
+                    let attrs = row.values().map(|v| format!("{v:?}")).collect::<Vec<_>>();
+                    (geometry, zm, attrs)
+                })
+                .collect::<Vec<_>>();
+            let losses = r.losses.iter().map(|n| (n.code, n.text.clone())).collect::<Vec<_>>();
+            (features, losses)
         };
         let one = run(1);
-        assert!(!one.is_empty());
+        assert!(!one.0.is_empty());
         assert_eq!(one, run(3));
         assert_eq!(one, run(4));
     }

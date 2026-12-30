@@ -176,7 +176,7 @@ fn bend_lines_refuses_bad_parameters_and_fills_blank_ones() {
 }
 
 #[test]
-fn bend_lines_keeps_heights_only_of_the_features_it_copies() {
+fn bend_lines_keeps_bent_endpoints_and_copied_parts() {
     let mut l = layer();
     for (xy, name) in [([(0., 0.), (1., 0.)], "bent"), ([(2., 2.), (2., 2.)], "copied")] {
         let zm = Zm::new(Some(vec![1.0, 2.0]), None).unwrap();
@@ -185,13 +185,13 @@ fn bend_lines_keeps_heights_only_of_the_features_it_copies() {
     }
     let r = bend(&l, json!({})).unwrap();
     let dropped: Vec<_> = r.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect();
-    assert_eq!(
-        dropped,
-        ["Bend Lines: 1 feature(s) had Z or M values (heights or measures), which were dropped: a bent line is made in x and y"]
-    );
+    assert!(matches!(&dropped[..], [text] if text.contains("22 new arc")), "{dropped:?}");
     let ds = dataset(r);
-    let heights: Vec<_> = ds.features.rows().map(|row| row.zm().as_deref().and_then(Zm::z).map(<[f64]>::to_vec)).collect();
-    assert_eq!(heights, [None, Some(vec![1.0, 2.0])]);
+    let bent = ds.features.zm(0).unwrap();
+    let z = bent.z().unwrap();
+    assert_eq!((z.first(), z.last()), (Some(&1.0), Some(&2.0)));
+    assert!(z[1..23].iter().all(|v| v.is_nan()));
+    assert_eq!(ds.features.zm(1).as_deref().and_then(Zm::z), Some(&[1.0, 2.0][..]));
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn bend_lines_says_an_arc_too_large_to_compute_is_copied() {
 }
 
 #[test]
-fn bend_lines_drops_the_heights_of_a_feature_with_any_part_bent() {
+fn bend_lines_keeps_distinct_heights_at_copied_coincident_vertices() {
     let mut l = layer();
     let parts_in = vec![path(&[(0., 0.), (1., 0.)]), path(&[(2., 2.), (2., 2.)])];
     let zm = Zm::new(Some(vec![1.0, 2.0, 3.0, 4.0]), None).unwrap();
@@ -229,7 +229,11 @@ fn bend_lines_drops_the_heights_of_a_feature_with_any_part_bent() {
     let dropped: Vec<_> = r.losses.iter().map(|l| l.code).collect();
     assert_eq!(dropped, [LossCode::DroppedZm]);
     let ds = dataset(r);
-    assert!(ds.features.rows().all(|row| row.zm().is_none()));
+    let zm = ds.features.zm(0).unwrap();
+    let z = zm.z().unwrap();
+    assert_eq!(z[0], 1.0);
+    assert_eq!(&z[23..], [2.0, 3.0, 4.0]);
+    assert!(z[1..23].iter().all(|v| v.is_nan()));
     let out = parts(&ds, 0);
     assert_eq!((out[0].len(), &out[1]), (24, &parts_in[1]));
 }

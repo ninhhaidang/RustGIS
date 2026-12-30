@@ -36,6 +36,7 @@ struct Trace {
     points: Vec<Coord>,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
+    sources: HashMap<usize, ([usize; 2], [f64; 2])>,
     starts: Vec<Origin>,
     blocked_rows: HashSet<usize>,
 }
@@ -82,6 +83,7 @@ impl Trace {
             points: vec![Coord::new(0., 0.); graph.nodes()],
             nodes: (0..graph.nodes()).map(|_| Node::default()).collect(),
             edges: Vec::new(),
+            sources: HashMap::new(),
             starts: vec![Origin::Vertex(0); starts.len()],
             blocked_rows: HashSet::new(),
         };
@@ -128,7 +130,16 @@ impl Trace {
                         Origin::Inside { edge: trace.edges.len(), at: start.at, fraction: (start.fraction - from) / (to - from) }
                     };
                 }
+                let edge = trace.edges.len();
                 trace.link(left, next, seg.row, direction);
+                if edge < trace.edges.len()
+                    && let Some(vertices) = graph.source_vertices(i)
+                {
+                    trace.sources.try_reserve(1).map_err(|e| crate::heights::no_memory("Trace Network", &e))?;
+                    let lo = if left == seg.a { 0.0 } else { from };
+                    let hi = if next == seg.b { 1.0 } else { to };
+                    trace.sources.insert(edge, (vertices, [lo, hi]));
+                }
                 if end < split.len() {
                     trace.nodes[next].stop = true;
                     trace.blocked_rows.insert(seg.row);
@@ -355,6 +366,7 @@ fn cycles_keep_node_order_and_clear_only_the_reached_subgraph_between_starts() {
         points: (0..1000).map(|i| Coord::new(i as f64 / 1000., 0.)).collect(),
         nodes: (0..1000).map(|_| Node::default()).collect(),
         edges: Vec::new(),
+        sources: HashMap::new(),
         starts: Vec::new(),
         blocked_rows: HashSet::new(),
     };
@@ -572,7 +584,12 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
     let mut empty = 0usize;
     let mut excluded = 0usize;
     let mut examples = Vec::new();
-    let max_parts = rustgis_data::memory::planned(4096, 20_000_000, 256);
+    let dimensions = (!selection).then(|| ds.features.layer_zm());
+    let z = dimensions.is_some_and(|d| d.z != rustgis_data::HowMany::None);
+    let m = dimensions.is_some_and(|d| d.m != rustgis_data::HowMany::None);
+    // Each retained part has two vertices. Allow both ordinate arrays' growth headroom.
+    let value_bytes = 4 * size_of::<f64>() as u64 * (u64::from(z) + u64::from(m));
+    let max_parts = rustgis_data::memory::planned(4096, 20_000_000, 256 + value_bytes);
     let groups = starts.chunks(if separate { 1 } else { starts.len().max(1) });
     let reuse_rows = groups.len() > 1;
     let visits = net.graph.nodes() + net.graph.segments() + 2 * points;
@@ -582,6 +599,8 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
     }
     let trace = Trace::build(&net.graph, &starts, barriers, p)?;
     let mut scratch = CycleScratch::default();
+    let mut said = crate::heights::Between::default();
+    let mut sources = crate::heights::RowValues::new(ds);
     begin(groups.len());
     for (index, group) in groups.enumerate() {
         check()?;
@@ -592,6 +611,9 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
         let mut rows = HashSet::new();
         let mut filtered = false;
         let mut parts = Vec::new();
+        let mut taken = crate::heights::Taken::new(z, m);
+        let mut supplied = false;
+        let mut empty_vertices = 0;
         let mut length = 0.;
         for span in reach {
             if pace.stop(4096) {
@@ -685,8 +707,34 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
                 return Err(ErrorCode::MemoryBudgetExceeded.message("Trace Network: too many parts. Reduce the limit or combine starts"));
             }
             length += distance(from, to);
+            if z || m {
+                let source = trace
+                    .sources
+                    .get(&span.edge)
+                    .map(|segment| Ok::<_, String>((segment, sources.of(edge.row, TOOL)?)))
+                    .transpose()?
+                    .filter(|(_, (z, m))| z.is_some() || m.is_some());
+                for t in [span.lo, span.hi] {
+                    if let Some((segment, lists)) = source {
+                        let (vertices, [lo, hi]) = *segment;
+                        let fraction = lo + t * (hi - lo);
+                        let missing_before = said.missing;
+                        sources.read(vertices, fraction);
+                        let values = crate::heights::between_lists(lists, vertices, fraction, &mut said)
+                            .ok_or_else(|| crate::heights::misplaced(TOOL))?;
+                        let absent = (z && lists.0.is_none()) || (m && lists.1.is_none());
+                        said.missing += usize::from(absent && said.missing == missing_before);
+                        taken.take_values(values, TOOL)?;
+                        supplied = true;
+                    } else {
+                        taken.take_none(TOOL)?;
+                        empty_vertices += 1;
+                    }
+                }
+            }
             parts.push(part.to_vec());
         }
+        sources.finish();
         if rows.is_empty() {
             if filtered {
                 excluded += 1;
@@ -709,7 +757,15 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
                 [(id, _)] => Value::Int(id.cast_signed()),
                 _ => Value::Null,
             };
-            out.push(Some(Geometry::Line(parts)), vec![id, Value::Float(length / net.unit_m), Value::Int(rows.len() as i64)]);
+            let geometry = Geometry::Line(parts);
+            let shape = if supplied {
+                said.missing += empty_vertices;
+                taken.shape(geometry, TOOL)?
+            } else {
+                Shape::flat(geometry)
+            };
+            out.try_push_next_shape(Some(shape), vec![id, Value::Float(length / net.unit_m), Value::Int(rows.len() as i64)])
+                .map_err(|e| crate::heights::no_memory(TOOL, &e))?;
         }
     }
     if excluded > 0 {
@@ -729,6 +785,15 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
     }
     if cycles > 0 {
         net.notes.push(format!("{TOOL}: detected {cycles} cycle back edge(s) across traces"));
+    }
+    net.losses.extend(crate::heights::Between { missing: 0, ..said }.loss(TOOL));
+    let missing = (said.missing > 0).then(|| format!("{} point(s) lack a height or measure because an endpoint has none", said.missing));
+    let details = missing.into_iter().chain(crate::heights::repeats_text(sources.lost())).collect::<Vec<_>>();
+    if !details.is_empty() {
+        net.losses.push(rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::DroppedZm,
+            text: format!("{TOOL}: {}", details.join(", and ")),
+        });
     }
     let output = if selection { Output::Selection { layer: net.ds.name.clone(), rows: selected } } else { Output::Layer(out) };
     net.notes.insert(0, format!("{TOOL}: traced from {} point(s)", starts.len()));

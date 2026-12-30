@@ -8,6 +8,136 @@ use crate::validity::Code;
 
 const TOOL: &str = "Repair Geometry";
 
+/// Line repair keeps its parts in order and removes repeated vertices. Copy by that order
+/// so distinct parts that happen to share x/y do not take each other's values.
+fn repaired_line_values(
+    source: &Geometry,
+    made: &Geometry,
+    zm: &Zm,
+    notices: &mut crate::source_values::Notices,
+) -> Result<Option<Zm>, String> {
+    let (Geometry::Line(source), Geometry::Line(made)) = (source, made) else { return Ok(None) };
+    let mut taken = crate::heights::Taken::like(zm);
+    let mut output = made.iter();
+    let mut offset = 0;
+    let mut conflicted = 0usize;
+    let mut removed = 0usize;
+    let mut pace = crate::control::Pace::default();
+    let mut next_distinct = |part: &[Coord], start: usize, at: Coord| -> Result<usize, String> {
+        let mut end = start + 1;
+        for c in part.iter().skip(end) {
+            if pace.stop(1) {
+                return Err(crate::control::Cancelled.into());
+            }
+            if *c != at {
+                break;
+            }
+            end += 1;
+        }
+        Ok(end)
+    };
+    let lists = [zm.z(), zm.m()];
+    for part in source {
+        crate::control::check()?;
+        let Some(&first) = part.first() else { continue };
+        let mut start = 0;
+        let mut end = next_distinct(part, start, first)?;
+        if end == part.len() {
+            for i in 0..part.len() {
+                if i.is_multiple_of(4096) {
+                    crate::control::check()?;
+                }
+                let had_value = lists.iter().flatten().any(|v| v.get(offset + i).is_some_and(|v| v.is_finite()));
+                removed += usize::from(had_value);
+            }
+            offset += part.len();
+            continue;
+        }
+        let Some(path) = output.next() else { return Ok(None) };
+        let mut expected = path.iter();
+        while let Some(&at) = part.get(start) {
+            if expected.next() != Some(&at) {
+                return Ok(None);
+            }
+            let mut values = [f64::NAN; 2];
+            let mut differs = false;
+            for i in start..end {
+                if (i - start).is_multiple_of(4096) {
+                    crate::control::check()?;
+                }
+                for (kept, list) in values.iter_mut().zip(lists) {
+                    if let Some(list) = list {
+                        let v = *list.get(offset + i).ok_or_else(|| crate::heights::misplaced(TOOL))?;
+                        if v.is_finite() {
+                            if kept.is_nan() {
+                                *kept = v;
+                            } else {
+                                differs |= *kept != v;
+                            }
+                        }
+                    }
+                }
+            }
+            conflicted += usize::from(differs);
+            taken.take_values(values, TOOL)?;
+            start = end;
+            if let Some(&at) = part.get(start) {
+                end = next_distinct(part, start, at)?;
+            }
+        }
+        if expected.next().is_some() {
+            return Ok(None);
+        }
+        offset += part.len();
+    }
+    if output.next().is_some() {
+        return Ok(None);
+    }
+    notices.coincident_values_lost(conflicted);
+    notices.removed_line_vertices(removed);
+    taken.zm(TOOL).map(Some)
+}
+
+/// `source` and its values without the rings the repair dropped (`lost`, [`Repaired::lost`]), and
+/// how many of the vertices left out had a height or measure. Left in, a dropped ring's values
+/// could be offered to a vertex of the output, or counted a second time as lost there.
+fn without_lost_rings(source: &Geometry, zm: &Zm, lost: &[(usize, usize)]) -> Result<(Geometry, Zm, usize), String> {
+    let no_memory = |e: TryReserveError| crate::heights::no_memory(TOOL, &e);
+    let Geometry::Polygon(parts) = source else { return Err(crate::heights::misplaced(TOOL)) };
+    let lists = [zm.z(), zm.m()];
+    let (mut kept_parts, mut at, mut removed, mut offset) = (Vec::new(), Vec::new(), 0usize, 0usize);
+    kept_parts.try_reserve_exact(parts.len()).map_err(no_memory)?;
+    at.try_reserve_exact(source.coord_count()).map_err(no_memory)?;
+    for (p, part) in parts.iter().enumerate() {
+        let whole = lost.binary_search(&(p, 0)).is_ok();
+        let mut kept = Vec::new();
+        kept.try_reserve_exact(part.len()).map_err(no_memory)?;
+        for (r, ring) in part.iter().enumerate() {
+            crate::control::check()?;
+            let next = offset + ring.len();
+            if whole || lost.binary_search(&(p, r)).is_ok() {
+                for i in offset..next {
+                    if i.is_multiple_of(4096) {
+                        crate::control::check()?;
+                    }
+                    removed += usize::from(lists.iter().flatten().any(|v| v.get(i).is_some_and(|v| v.is_finite())));
+                }
+            } else {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(ring.len()).map_err(no_memory)?;
+                copy.extend_from_slice(ring);
+                kept.push(copy);
+                at.extend(offset..next);
+            }
+            offset = next;
+        }
+        if !kept.is_empty() {
+            kept_parts.push(kept);
+        }
+    }
+    Ok((Geometry::Polygon(kept_parts), crate::heights::picked(zm, &at, TOOL)?, removed))
+}
+
 /// Writes every processed feature with its id, attributes and a text field of what was repaired:
 /// valid ones as stored, repaired ones with their new geometry, those that can't be repaired
 /// without geometry, and those left as they were (too complex, or the repair failed) as stored.
@@ -62,7 +192,11 @@ enum Written {
     Same,
     /// None: it can't be repaired.
     Without,
-    Repaired(Geometry),
+    Repaired {
+        geometry: Geometry,
+        /// The rings of a polygon the repair dropped ([`Repaired::lost`]).
+        lost: Vec<(usize, usize)>,
+    },
 }
 
 /// A processed feature, before it is copied to the output.
@@ -173,7 +307,7 @@ fn run_with_room(
                 tally.even_odd += usize::from(rebuilt_even_odd(&r, rule));
                 tally.duplicates += r.duplicates;
                 tally.duplicate_features += usize::from(r.duplicates > 0);
-                (joined(&repaired_names(&r, rule), ", ").map_err(no_memory)?, Written::Repaired(r.geometry))
+                (joined(&repaired_names(&r, rule), ", ").map_err(no_memory)?, Written::Repaired { geometry: r.geometry, lost: r.lost })
             }
             Outcome::Gone(why) => {
                 if let Some(n) = Gone::ALL.iter().position(|g| *g == why).and_then(|k| tally.gone.get_mut(k)) {
@@ -216,11 +350,13 @@ fn run_with_room(
                 let geometry = match &item.geometry {
                     Written::Same => f.geometry(),
                     Written::Without => None,
-                    Written::Repaired(g) => Some(std::borrow::Cow::Borrowed(g)),
+                    Written::Repaired { geometry, .. } => Some(std::borrow::Cow::Borrowed(geometry)),
                 };
                 let zm = match &item.geometry {
-                    Written::Same => crate::heights::bytes(f.zm().as_deref(), geometry.as_ref().map_or(0, |g| g.coord_count())),
-                    Written::Without | Written::Repaired(_) => 0,
+                    Written::Same | Written::Repaired { .. } => {
+                        crate::heights::bytes(f.zm().as_deref(), geometry.as_ref().map_or(0, |g| g.coord_count()))
+                    }
+                    Written::Without => 0,
                 };
                 Some(row_bytes(f.values(), width, out.fields.len(), &[&item.repairs], geometry.as_deref()).saturating_add(zm))
             })
@@ -238,7 +374,8 @@ fn run_with_room(
     // fills (as a reader's are), so the rows are never held whole.
     let mut list = rustgis_data::Features::default();
     // Of features repaired, and of those written without geometry.
-    let (mut zm_repaired, mut zm_removed) = (0usize, 0usize);
+    let mut heights = crate::source_values::Notices::default();
+    let mut zm_removed = 0usize;
     for item in items {
         // The copies can take a while for many large features: a cancel still stops them.
         crate::control::check()?;
@@ -257,10 +394,27 @@ fn run_with_room(
                 zm_removed += usize::from(f.zm().is_some());
                 None
             }
-            // Rebuilt in x and y.
-            Written::Repaired(g) => {
-                zm_repaired += usize::from(f.zm().is_some());
-                Some(rustgis_data::Shape::flat(g))
+            Written::Repaired { geometry: g, lost } => {
+                let zm = if let Some(values) = f.zm() {
+                    let source = f.geometry().ok_or_else(|| crate::heights::misplaced(TOOL))?;
+                    match repaired_line_values(&source, &g, &values, &mut heights)? {
+                        Some(zm) => Some(zm),
+                        None => {
+                            let domain = source.extent();
+                            let (source, values) = if lost.is_empty() {
+                                (source, values)
+                            } else {
+                                let (source, values, removed) = without_lost_rings(&source, &values, &lost)?;
+                                heights.removed_polygon_vertices(removed);
+                                (Cow::Owned(source), Cow::Owned(values))
+                            };
+                            heights.restore_shapes(&g, std::iter::once((source, values)), domain, std::convert::identity, TOOL)?
+                        }
+                    }
+                } else {
+                    None
+                };
+                crate::heights::shape(g, zm, TOOL)?
             }
         };
         // The input's id, so a row leads back to its feature.
@@ -277,12 +431,8 @@ fn run_with_room(
     let mut messages = notices(&tally, &field, rule, &units);
     messages.extend(notes);
     let mut losses = losses(&tally);
-    let why = match (zm_repaired, zm_removed) {
-        (_, 0) => "a repaired geometry is rebuilt in x and y",
-        (0, _) => "a geometry that couldn't be repaired is left out",
-        _ => "a repaired geometry is rebuilt in x and y, and one that couldn't be repaired is left out",
-    };
-    losses.extend(crate::heights::dropped(TOOL, zm_repaired.saturating_add(zm_removed), why));
+    heights.removed_features(zm_removed);
+    losses.extend(heights.losses(TOOL));
     Ok(ToolResult { findings: None, output: Output::Layer(out), messages, losses })
 }
 

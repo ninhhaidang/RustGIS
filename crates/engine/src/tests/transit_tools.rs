@@ -209,7 +209,14 @@ fn transit_tools_ride_the_timetable() {
         assert!(!rustgis_analysis::is_external(rustgis_analysis::tool(id).unwrap()));
     }
     let files = Files::new("ride");
-    let mut s = session(vec![points("homes", &[(-90.0, 35.0), (-89.96, 35.04)]), points("work", &[(-89.96, 35.0), (-90.0, 35.02)])]);
+    let mut homes = points("homes", &[(-90.0, 35.0), (-89.96, 35.04)]);
+    for (i, (z, m)) in [(-2.0, 10.0), (0.0, 5.0)].into_iter().enumerate() {
+        let g = homes.features.geometry(i).unwrap().into_owned();
+        let zm = rustgis_data::Zm::new(Some(vec![z]), Some(vec![m])).unwrap();
+        let shape = rustgis_data::Shape::with_zm(g, zm).unwrap();
+        homes.features.set_shape(i, Some(shape), &mut rustgis_data::ZmDrops::default());
+    }
+    let mut s = session(vec![homes, points("work", &[(-89.96, 35.0), (-90.0, 35.02)])]);
     let run = |s: &mut Session, tool: &str, params: Json| s.run("gp.run", &json!({"tool": tool, "params": params}));
     run(
         &mut s,
@@ -232,6 +239,11 @@ fn transit_tools_ride_the_timetable() {
     )
     .unwrap();
     let count = made(&s, "count");
+    for (i, (z, m)) in [(-2.0, 10.0), (0.0, 5.0)].into_iter().enumerate() {
+        let zm = count.features.zm(i).unwrap();
+        assert_eq!(zm.z().unwrap(), [z]);
+        assert_eq!(zm.m().unwrap(), [m]);
+    }
     assert_eq!((count.value(0, 1).as_f64(), count.value(1, 1).as_f64()), (Some(10.0), Some(0.0)));
     // Jobs from the Census Bureau's files.
     std::fs::write(files.path("wac.csv"), "w_geocode,C000\n471570001001000,12\n471570001001001,5\n").unwrap();

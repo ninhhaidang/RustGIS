@@ -413,12 +413,12 @@ fn run_with(tool: &str, l: &Layer, mut params: serde_json::Value) -> ToolResult 
     rustgis_analysis::run(tool, l, &params).unwrap()
 }
 
-/// Every built-in tool that writes features made of its input's says what it does with heights;
-/// one added without saying so fails here.
+/// Tools that write source feature geometry or export it to vector tiles say what happens to Z and M.
+/// A new tool without that information fails here.
 #[test]
 fn every_tool_says_what_it_does_with_heights() {
-    // Those that write a table, a selection, a raster or a file, or features not made of an input's.
-    const NO_FEATURES: [&str; 22] = [
+    // These write tables, selections, rasters or geometry independent of source features.
+    const NO_FEATURES: [&str; 21] = [
         "compareRepairs",
         "odCostMatrix",
         "transitTravelTimes",
@@ -439,7 +439,6 @@ fn every_tool_says_what_it_does_with_heights() {
         "contour",
         "textureShading",
         "rasterToPmtiles",
-        "vectorToPmtiles",
         "kernelDensity",
     ];
     for tool in rustgis_analysis::published_tools() {

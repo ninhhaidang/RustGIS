@@ -247,6 +247,89 @@ pub fn merge(geoms: &[Geometry]) -> Result<(Geometry, usize), (&'static str, Opt
     }
 }
 
+/// Restores a polygon union's Z and M from the shapes passed to [`merge`], in row order.
+pub fn merged_polygon_values<'a>(
+    union: &Geometry,
+    inputs: impl Iterator<Item = (&'a Geometry, Option<std::borrow::Cow<'a, rustgis_data::Zm>>)> + Clone,
+) -> Result<(Option<rustgis_data::Zm>, Vec<rustgis_data::loss::LossMessage>), String> {
+    let mut domain = rustgis_geom::Extent::EMPTY;
+    for (g, _) in inputs.clone() {
+        g.for_each_coord(|c| domain.expand(crate::convert::to_plane(c)));
+    }
+    let sources = inputs.filter_map(|(g, zm)| zm.map(|zm| (std::borrow::Cow::Borrowed(g), zm)));
+    let mut notices = crate::source_values::Notices::default();
+    let zm = notices.restore_shapes(union, sources, domain, crate::convert::to_plane, "Merge")?;
+    Ok((zm, notices.losses("Merge").collect()))
+}
+
+/// Concatenates vertices for a point or line edit that gathers the input parts.
+pub fn joined_part_values<'a>(rows: impl Iterator<Item = rustgis_data::RowRef<'a>> + Clone) -> Result<Option<rustgis_data::Zm>, String> {
+    let (z, m) =
+        rows.clone().map(|row| row.zm_lists()).fold((false, false), |(z, m), lists| (z || lists.0.is_some(), m || lists.1.is_some()));
+    if !z && !m {
+        return Ok(None);
+    }
+    let mut taken = crate::heights::Taken::new(z, m);
+    for row in rows {
+        let n = row.coord_count();
+        let values: [_; 2] = row.zm_lists().into();
+        for i in 0..n {
+            if i.is_multiple_of(4096) {
+                crate::control::check()?;
+            }
+            let values = values.map(|v| v.and_then(|v| v.get(i)).copied().unwrap_or(f64::NAN));
+            taken.take_values(values, "Merge")?;
+        }
+    }
+    taken.zm("Merge").map(Some)
+}
+
+/// Gives an explicit replacement geometry the previous shape's values where the edit keeps a
+/// vertex or follows an edge. Values supplied by the edit take precedence.
+pub fn replacement_values(
+    shape: rustgis_data::Shape,
+    previous: rustgis_data::RowRef<'_>,
+) -> Result<(rustgis_data::Shape, Vec<rustgis_data::loss::LossMessage>), String> {
+    use rustgis_data::Shape;
+
+    let complete = |values: Option<&[f64]>| -> Result<Option<bool>, String> {
+        let Some(values) = values else { return Ok(None) };
+        for group in values.chunks(4096) {
+            crate::control::check()?;
+            if group.iter().any(|v| !v.is_finite()) {
+                return Ok(Some(false));
+            }
+        }
+        Ok(Some(true))
+    };
+    let supplied = if let Some(zm) = shape.zm() { [complete(zm.z())?, complete(zm.m())?] } else { [None; 2] };
+    if supplied == [Some(true); 2] {
+        return Ok((shape, Vec::new()));
+    }
+    let Some(prior) = previous.zm() else { return Ok((shape, Vec::new())) };
+    let prior_dimensions = [prior.z().is_some(), prior.m().is_some()];
+    if supplied.into_iter().zip(prior_dimensions).all(|(sent, had)| sent == Some(true) || (sent.is_none() && !had)) {
+        return Ok((shape, Vec::new()));
+    }
+    let Some(source) = previous.geometry() else { return Ok((shape, Vec::new())) };
+    let previous = (source, prior);
+    let (geometry, explicit) = shape.into_parts();
+    let mut notices = crate::source_values::Notices::default();
+    let zm = notices.restore_replacement(&geometry, previous, explicit.as_ref(), "Edit")?.or(explicit);
+    let any = |values: Option<&[f64]>| values.is_some_and(|values| values.iter().any(|v| v.is_finite()));
+    match zm.filter(|zm| any(zm.z()) || any(zm.m())) {
+        Some(zm) => {
+            let shape = Shape::try_with_zm(geometry, zm)
+                .map_err(|e| crate::heights::no_memory("Edit", &e))?
+                .ok_or_else(|| crate::heights::misplaced("Edit"))?;
+            Ok((shape, notices.losses("Edit").collect()))
+        }
+        // The command's normal write reports the whole row when all its values were lost.
+        None if notices.scratch_was_refused() => Ok((Shape::flat(geometry), notices.losses("Edit").collect())),
+        None => Ok((Shape::flat(geometry), Vec::new())),
+    }
+}
+
 /// Maximum Web Mercator bow (metres) tolerated on a longitude/latitude polygon edge before
 /// [`overlaps`] and [`gaps`] split it: well under [`SLIVER_WIDTH_M`] so long or steep sloping edges
 /// with differing vertex densities stay within a sliver's width of one another (#4503).
@@ -1550,6 +1633,87 @@ pub fn not_covered(ds: &Dataset, rows: &[usize], by: &Dataset) -> Checked {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replacement_keeps_distinct_supplied_values_at_coincident_vertices() {
+        use super::replacement_values;
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm};
+
+        let c = Coord::new(0.0, 0.0);
+        let mut input = Dataset::new("points", GeometryType::Point, vec![]);
+        let old =
+            Shape::with_zm(Geometry::MultiPoint(vec![c, Coord::new(1.0, 0.0)]), Zm::new(Some(vec![4.0, 6.0]), None).unwrap()).unwrap();
+        input.push_next_shape(Some(old), vec![]);
+        let values = Zm::new(Some(vec![10.0, 20.0]), Some(vec![7.0, 9.0])).unwrap();
+        let edit = Shape::with_zm(Geometry::MultiPoint(vec![c, c]), values.clone()).unwrap();
+        let (out, losses) = replacement_values(edit, input.features.row(0).unwrap()).unwrap();
+        assert_eq!(out.zm(), Some(&values));
+        assert!(losses.is_empty(), "{losses:?}");
+    }
+
+    #[test]
+    fn replacement_keeps_reversed_line_ordinates_in_vertex_order() {
+        use super::replacement_values;
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm};
+
+        let (a, b, c, d, e) =
+            (Coord::new(0.0, 0.0), Coord::new(1.0, 0.0), Coord::new(0.0, 1.0), Coord::new(2.0, 0.0), Coord::new(3.0, 0.0));
+        let mut input = Dataset::new("line", GeometryType::Polyline, vec![]);
+        let old = Geometry::Line(vec![vec![a, b, a, c], vec![d, e]]);
+        let values = Zm::new(Some(vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0]), Some(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0])).unwrap();
+        input.push_next_shape(Some(Shape::with_zm(old, values).unwrap()), vec![]);
+        let replacement = Geometry::Line(vec![vec![c, a, b, a], vec![d, e]]);
+        let edit = Shape::flat(replacement);
+        let (out, losses) = replacement_values(edit, input.features.row(0).unwrap()).unwrap();
+        let values = out.zm().unwrap();
+        assert_eq!(values.z().unwrap(), [40.0, 30.0, 20.0, 10.0, 50.0, 60.0]);
+        assert_eq!(values.m().unwrap(), [5.0, 6.0, 7.0, 8.0, 4.0, 3.0]);
+        assert!(losses.is_empty(), "{losses:?}");
+    }
+
+    #[test]
+    fn replacement_fills_missing_supplied_slots_from_the_old_edge() {
+        use super::replacement_values;
+        use rustgis_data::loss::LossCode;
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm};
+
+        let c = Coord::new;
+        let mut input = Dataset::new("line", GeometryType::Polyline, vec![]);
+        let original = Geometry::Line(vec![vec![c(0.0, 0.0), c(2.0, 0.0)]]);
+        let prior = Zm::new(Some(vec![-4.0, 8.0]), Some(vec![30.0, 10.0])).unwrap();
+        input.push_next_shape(Some(Shape::with_zm(original, prior).unwrap()), vec![]);
+        let edited = Geometry::Line(vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(2.0, 0.0)]]);
+        let supplied = Zm::new(Some(vec![-3.0, f64::NAN, 9.0]), Some(vec![35.0, f64::NAN, 9.0])).unwrap();
+        let edit = Shape::with_zm(edited, supplied).unwrap();
+        let (out, losses) = replacement_values(edit, input.features.row(0).unwrap()).unwrap();
+        let values = Zm::new(Some(vec![-3.0, 2.0, 9.0]), Some(vec![35.0, 20.0, 9.0])).unwrap();
+        assert_eq!(out.zm(), Some(&values));
+        assert!(matches!(&losses[..], [loss] if loss.code == LossCode::ApproximatedZm && loss.text.contains("1 point(s)")), "{losses:?}");
+    }
+
+    #[test]
+    fn replacement_keeps_explicit_values_when_the_prior_lookup_does_not_fit() {
+        use super::replacement_values;
+        use rustgis_data::loss::LossCode;
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm};
+
+        let c = |x| Coord::new(x, 0.0);
+        let mut input = Dataset::new("line", GeometryType::Polyline, vec![]);
+        let original = Geometry::Line(vec![vec![c(0.0), c(2.0), c(4.0)]]);
+        let prior = Zm::new(Some(vec![0.0, 2.0, 4.0]), Some(vec![10.0, 12.0, 14.0])).unwrap();
+        input.push_next_shape(Some(Shape::with_zm(original, prior).unwrap()), vec![]);
+        let edited = Geometry::Line(vec![vec![c(0.0), c(1.0), c(3.0)]]);
+        let supplied = Zm::new(Some(vec![42.0, f64::NAN, f64::NAN]), None).unwrap();
+        let edit = Shape::with_zm(edited.clone(), supplied.clone()).unwrap();
+        let (out, losses) =
+            rustgis_data::threads::within_share(1, 600, || replacement_values(edit, input.features.row(0).unwrap()).unwrap());
+        assert_eq!(out.geometry(), &edited);
+        assert_eq!(out.zm(), Some(&supplied));
+        assert!(
+            matches!(&losses[..], [loss] if loss.code == LossCode::DroppedZm && loss.text.contains("1 feature(s)") && loss.text.contains("memory planned")),
+            "{losses:?}"
+        );
+    }
+
     /// The stretch of a line near an edge is what a walk along it finds.
     #[test]
     fn the_stretch_of_a_line_near_an_edge_is_what_a_walk_finds() {
