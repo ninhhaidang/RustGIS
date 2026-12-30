@@ -3151,10 +3151,12 @@ commands described here aren't on the tab or part of the extension, and run whet
   A raster opened from an overview is warped at that reduced resolution, and the result says
   so. Class names are kept with `nearest`; under `bilinear` or `cubic` they are removed with a
   notice naming the affected bands, because the values can be mixed. Palette images use `nearest`.
-  In the pane the control points are a table: **Add Row** adds a row (its box switches the point
-  in use or out, a point out is left out of every fit), and each row is the column and row in the
-  raster's file and the longitude and latitude, in WGS 84 whatever the map uses, where it belongs. A point
-  is `[column, row, x, y]` or `[column, row, x, y, on]`, with `on` `true`, `false`, `1` or `0`
+  In the Georeference section the control points are a table in the dock under the map once there is a point (an empty
+  table takes no room from the map; **Hide Table** and **Show Table** put it away and bring it back), in a tab beside the
+  attribute table (which stays open and comes back when the section is left; a table in its own window stays there):
+  **Add Row** adds a row (its box switches the point in use or out, a point out is left out of every fit), and each row is the
+  column and row in the raster's file and the longitude and latitude, in WGS 84 whatever the map uses, where it
+  belongs. A point is `[column, row, x, y]` or `[column, row, x, y, on]`, with `on` `true`, `false`, `1` or `0`
   (another value is refused), and more than 1000 points are refused, with or without `transform`. The
   **Transformation** list picks the fit (*Shift and scale only*, the default, places the layer itself;
   any other warps it). Applying on a scan laid over the view (a picture with no place of its own, from a

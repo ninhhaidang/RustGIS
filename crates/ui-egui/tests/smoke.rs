@@ -1265,16 +1265,19 @@ fn georeference_points_are_typed_in_a_table() {
     // None of the table's text boxes lacks a name.
     let unnamed = h.unnamed_widgets();
     assert!(unnamed.is_empty(), "each coordinate cell is named for a screen reader: {unnamed:?}");
-    // The table's cells are the text boxes between its "Column" heading and "Add Row": wherever the other
+    // The table's cells are the text boxes under its "Column" heading, in the dock under the map: wherever the other
     // boxes (search, filters) are, and however many rows there are.
+    // (The headings are those of the points in degrees, the system this test types them in.)
     let cells = |h: &egui_kittest::Harness<'_, RustGisApp>| {
-        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Row").rect().top());
-        h.query_all_by_role(Role::TextInput).filter(|n| n.rect().top() > top && n.rect().bottom() < bottom).count()
+        ["Column", "Row", "Lon", "Lat"].into_iter().map(|head| h.query_all_by_role_and_label(Role::TextInput, head).count()).sum::<usize>()
     };
     assert_eq!(cells(&h), 8, "two rows of four");
     for (i, text) in ["0", "0", "10", "50", "2", "2", "10.02", "49.98"].into_iter().enumerate() {
-        let (top, bottom) = (h.get_by_role_and_label(Role::Label, "Column").rect().bottom(), h.get_by_label("Add Row").rect().top());
-        let cell = h.query_all_by_role(Role::TextInput).filter(|n| n.rect().top() > top && n.rect().bottom() < bottom).nth(i).unwrap();
+        // Row by row, left to right: the cells named by a heading, in the order they are drawn.
+        let mut named: Vec<_> =
+            ["Column", "Row", "Lon", "Lat"].into_iter().flat_map(|head| h.query_all_by_role_and_label(Role::TextInput, head)).collect();
+        named.sort_by(|a, b| (a.rect().top().round(), a.rect().left()).partial_cmp(&(b.rect().top().round(), b.rect().left())).unwrap());
+        let cell = named.into_iter().nth(i).unwrap();
         cell.click();
         cell.type_text(text);
         h.step();

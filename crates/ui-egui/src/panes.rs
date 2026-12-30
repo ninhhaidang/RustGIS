@@ -1143,8 +1143,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         }
                     });
                     if open {
-                        app.session.table_standalone = Some(id);
-                        app.session.table_layer = None;
+                        crate::table::open_standalone(app, id);
                     }
                 });
             }
@@ -3386,8 +3385,7 @@ fn catalog(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 }
                 for (id, n) in tables {
                     if ui.link(crate::i18n::shaped(&n)).clicked() {
-                        app.session.table_standalone = Some(id);
-                        app.session.table_layer = None;
+                        crate::table::open_standalone(app, id);
                     }
                 }
             });

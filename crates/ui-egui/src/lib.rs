@@ -5644,6 +5644,8 @@ impl RustGisApp {
         // Opened again while it is in a window of its own, the table's window comes forward.
         if id == "table.open" {
             self.table.window.forward = true;
+            // And with the control points in the dock, the table comes in front of them.
+            self.table.dock_front = table::DockFront::Table;
         }
         // So does the layout's, the same layout opened again while it is in its window (another
         // one opened brings it forward too: `layoutview::show_window`).

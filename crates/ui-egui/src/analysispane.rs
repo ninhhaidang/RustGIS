@@ -203,6 +203,11 @@ pub struct Workflow {
     /// The fit the pane made by itself of its points (#6267), and the inputs as of the last frame, and the time they last changed.
     georef_auto: Option<GeorefAuto>,
     georef_seen: Option<(GeorefFitInputs, f64)>,
+    /// The pass of the frame in which the Georeference section was drawn: the points are in the bottom dock in that pass only, as the
+    /// marks on the map are (#6340).
+    georef_drawn_pass: Option<u64>,
+    /// The user hid the points table under the map: the dock doesn't show it, though there are points.
+    georef_table_hidden: bool,
     /// The inputs the latest Compare All, Apply or Fit To Map View was asked of: an answer that lands after they changed isn't shown.
     georef_asked: Option<GeorefFitInputs>,
     /// The latest automatic fit asked: only its answer is kept (Apply's attempts have `georef_request`, so one never drops the other).
@@ -2013,6 +2018,61 @@ fn georef_pick(app: &mut RustGisApp) {
     }
 }
 
+/// Whether the control points are in the bottom dock in this pass: while the Georeference section is drawn, as the marks on the map
+/// are, there are points to show (an empty table takes no room from the map) and the user hasn't hidden the table (#6340).
+pub(crate) fn georef_points_in_dock(app: &RustGisApp, ctx: &egui::Context) -> bool {
+    app.workflow.georef_drawn_pass == Some(ctx.cumulative_pass_nr()) && !app.workflow.georef.is_empty() && !app.workflow.georef_table_hidden
+}
+
+/// The dock isn't drawing the control points this frame: no row is under the pointer there, so no mark keeps its emphasis.
+pub(crate) fn georef_dock_left(app: &mut RustGisApp) {
+    app.workflow.georef_hover_row = None;
+}
+
+/// The control points in the bottom dock: the table, as wide as the dock. The buttons that give them (Add Row, Load and Save Points,
+/// the points' system) stay in the Georeference section, where an empty table is filled.
+pub(crate) fn georef_dock_contents(app: &mut RustGisApp, ui: &mut Ui) {
+    let compared =
+        app.workflow.georef_fit.as_ref().is_some_and(|(layer, _, rows)| *layer == app.workflow.layer && *rows == app.workflow.georef)
+            && app.workflow.result.as_ref().is_some_and(|r| r["transforms"].is_array());
+    let heads = georef_heads(georef_entry_crs(app));
+    let crs_now = georef_entry_crs(app);
+    let refused = georef_entry_error(app).is_some();
+    let residuals = app
+        .workflow
+        .georef_auto
+        .as_ref()
+        .filter(|a| {
+            let transform = if a.stopped { &a.inputs.transform } else { &app.workflow.transform };
+            !refused && a.inputs.held_by(&app.workflow.layer, transform, &app.workflow.georef, crs_now)
+        })
+        .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array());
+    let emphasis = georef_emphasis(app);
+    let (edit, removed, hovered) =
+        georef_table(ui, &mut app.workflow.georef, app.workflow.georef_edit, residuals.map(Vec::as_slice), &heads, &emphasis);
+    if app.workflow.georef_hover_row != hovered {
+        // The map reads it later in this frame; one more frame shows the row there and clears the old one.
+        ui.ctx().request_repaint();
+    }
+    app.workflow.georef_hover_row = hovered;
+    if residuals.is_some() || compared {
+        let note = crate::i18n::fmt("Residuals in map units are in {crs}", &[("crs", &georef_entry_crs(app).label())]);
+        ui.label(egui::RichText::new(note).small().weak());
+    }
+    if removed.is_some() || edit.is_some() {
+        // The section was drawn before this change: one more frame shows the updated edit, pick and Hide Table state there.
+        ui.ctx().request_repaint();
+    }
+    georef_edit_after_removal(&mut app.workflow, removed);
+    georef_selected_after_removal(&mut app.workflow, removed);
+    if let Some(row) = edit {
+        georef_toggle_edit(&mut app.workflow, row);
+    }
+    // In the pass that took the edit: what is typed is read in the system the table is in now, whatever
+    // changes the map's before the next frame draws.
+    georef_crs_settle(app);
+}
+
 /// The side of a button in a row of the control points' table, and the gap between two.
 const ROW_ICON: f32 = 18.0;
 const ROW_ICON_GAP: f32 = 2.0;
@@ -2033,7 +2093,8 @@ fn row_icon(ui: &mut Ui, icon: &str, selected: bool) -> egui::Response {
 /// The table of control points: a row each, its cells typed, a box to leave a point out and the buttons
 /// to edit it on the map and to take it away.
 ///
-/// Returns the row whose edit button was pressed, and the row that was removed (the caller keeps its edit on the same row).
+/// Returns the row whose edit button was pressed, the row that was removed (the caller keeps its edit on the same row), and the row under
+/// the pointer.
 fn georef_table(
     ui: &mut Ui,
     rows: &mut GeorefRows,
@@ -2043,129 +2104,125 @@ fn georef_table(
     emphasis: &[usize],
 ) -> (Option<usize>, Option<usize>, Option<usize>) {
     let (mut remove, mut edit, mut hovered) = (None, None, None);
-    if rows.is_empty() {
-        ui.label(egui::RichText::new(tl!("No control points yet.")).small().weak());
-    } else {
-        // Only the rows in view are laid out: the engine takes up to 1000 points, and a frame that laid out
-        // all their widgets (a box, four cells and a button each) would cost over 20 times a table of none.
-        let height = ui.spacing().interact_size.y;
-        // The box, the residual and the buttons keep their room at any width of the pane, and the four
-        // cells share what is left (#6333): the coordinates, with more digits, take most of it.
-        const MARGIN: i8 = 1;
-        const MAX_HEIGHT: f32 = 200.0;
-        const USE: f32 = 34.0;
-        const RESIDUAL: f32 = 44.0;
-        let buttons = 2.0 * ROW_ICON + ROW_ICON_GAP;
-        let fixed = USE + buttons + if residuals.is_some() { RESIDUAL } else { 0.0 };
-        let columns = if residuals.is_some() { 7.0 } else { 6.0 };
-        // A floating scroll bar would lie over the last button, and take its click.
-        let scroll = &ui.spacing().scroll;
-        let bar = if height * rows.len() as f32 > MAX_HEIGHT {
-            scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin
-        } else {
-            0.0
-        };
-        let margins = columns * 2.0 * f32::from(MARGIN) + bar.max(scroll.allocated_width());
-        let room = (ui.available_width() - margins - fixed).max(0.0);
-        let pixel = (room * 0.22).min(42.0);
-        let coordinate = (room / 2.0 - pixel).min(96.0);
-        let widths = [pixel, pixel, coordinate, coordinate];
-        let mut table = egui_extras::TableBuilder::new(ui)
-            .id_salt("wf_gcps")
-            .striped(true)
-            .vscroll(true)
-            .max_scroll_height(MAX_HEIGHT)
-            // As wide as the pane, so the scroll bar is in the room left for it beside the columns.
-            .auto_shrink([false, true])
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .cell_margin(egui::Margin::symmetric(MARGIN, 0))
-            .column(egui_extras::Column::exact(USE));
-        for w in widths {
-            table = table.column(egui_extras::Column::exact(w));
-        }
-        if residuals.is_some() {
-            table = table.column(egui_extras::Column::exact(RESIDUAL));
-        }
-        // The heading of each coordinate is the name of the cells under it, for a screen reader.
-        let mut head_ids = Vec::new();
-        table
-            .column(egui_extras::Column::exact(buttons))
-            .header(height, |mut header| {
-                header.col(|_| {});
-                for h in heads {
-                    header.col(|ui| head_ids.push(ui.label(egui::RichText::new(h.as_str()).small().weak()).id));
-                }
-                if residuals.is_some() {
-                    header.col(|ui| {
-                        ui.label(egui::RichText::new(tl!("Residual")).small().weak()).on_hover_text(tl!("Residual in the file's pixels"));
+    // Only the rows in view are laid out: the engine takes up to 1000 points, and a frame that laid out
+    // all their widgets (a box, four cells and a button each) would cost over 20 times a table of none.
+    let height = ui.spacing().interact_size.y;
+    // The box, the residual and the buttons keep their room at any width of the dock, and the four
+    // cells share what is left (#6333): the coordinates, with more digits, take most of it.
+    const MARGIN: i8 = 1;
+    const USE: f32 = 34.0;
+    const RESIDUAL: f32 = 44.0;
+    let buttons = 2.0 * ROW_ICON + ROW_ICON_GAP;
+    let fixed = USE + buttons + if residuals.is_some() { RESIDUAL } else { 0.0 };
+    let columns = if residuals.is_some() { 7.0 } else { 6.0 };
+    // Room is left under the table (and for its header row) for the note of the residuals' units, drawn after it.
+    let max_height = (ui.available_height()
+        - ui.text_style_height(&egui::TextStyle::Small)
+        - ui.spacing().item_spacing.y * 2.0
+        - ui.spacing().interact_size.y)
+        .max(60.0);
+    // A floating scroll bar would lie over the last button, and take its click.
+    let scroll = &ui.spacing().scroll;
+    let bar =
+        if height * rows.len() as f32 > max_height { scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin } else { 0.0 };
+    let margins = columns * 2.0 * f32::from(MARGIN) + bar.max(scroll.allocated_width());
+    let room = (ui.available_width() - margins - fixed).max(0.0);
+    let pixel = (room * 0.22).min(42.0);
+    let coordinate = (room / 2.0 - pixel).min(110.0);
+    let widths = [pixel, pixel, coordinate, coordinate];
+    let mut table = egui_extras::TableBuilder::new(ui)
+        .id_salt("wf_gcps")
+        .striped(true)
+        .vscroll(true)
+        .max_scroll_height(max_height)
+        // As wide as the dock, so the scroll bar is in the room left for it beside the columns.
+        .auto_shrink([false, true])
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .cell_margin(egui::Margin::symmetric(MARGIN, 0))
+        .column(egui_extras::Column::exact(USE));
+    for w in widths {
+        table = table.column(egui_extras::Column::exact(w));
+    }
+    if residuals.is_some() {
+        table = table.column(egui_extras::Column::exact(RESIDUAL));
+    }
+    // The heading of each coordinate is the name of the cells under it, for a screen reader.
+    let mut head_ids = Vec::new();
+    table
+        .column(egui_extras::Column::exact(buttons))
+        .header(height, |mut header| {
+            header.col(|_| {});
+            for h in heads {
+                header.col(|ui| head_ids.push(ui.label(egui::RichText::new(h.as_str()).small().weak()).id));
+            }
+            if residuals.is_some() {
+                header.col(|ui| {
+                    ui.label(egui::RichText::new(tl!("Residual")).small().weak()).on_hover_text(tl!("Residual in the file's pixels"));
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(height, rows.len(), |mut row| {
+                let i = row.index();
+                let Some((on, cells)) = rows.get_mut(i) else { return };
+                // The row of a hovered or selected mark shows as selected: its marks have their ring (#5794).
+                row.set_selected(emphasis.contains(&i));
+                row.col(|ui| {
+                    // The point's number is beside its box, as the errors name it ("Point 3: ...").
+                    let n = (i + 1).to_string();
+                    let used = ui.checkbox(on, &n);
+                    let name = crate::i18n::fmt("Use point {n}", &[("n", &n)]);
+                    used.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name.clone()));
+                    used.on_hover_text(name);
+                });
+                // The column and row are short, narrow; the coordinates take the room.
+                for (cell, head) in cells.iter_mut().zip(&head_ids) {
+                    row.col(|ui| {
+                        let edit = ui.add_sized(
+                            [ui.available_width(), height],
+                            egui::TextEdit::singleline(cell).margin(egui::Margin::symmetric(2, 2)),
+                        );
+                        edit.labelled_by(*head);
                     });
                 }
-            })
-            .body(|body| {
-                body.rows(height, rows.len(), |mut row| {
-                    let i = row.index();
-                    let Some((on, cells)) = rows.get_mut(i) else { return };
-                    // The row of a hovered or selected mark shows as selected: its marks have their ring (#5794).
-                    row.set_selected(emphasis.contains(&i));
+                if let Some(res) = residuals {
                     row.col(|ui| {
-                        // The point's number is beside its box, as the errors name it ("Point 3: ...").
-                        let n = (i + 1).to_string();
-                        let used = ui.checkbox(on, &n);
-                        let name = crate::i18n::fmt("Use point {n}", &[("n", &n)]);
-                        used.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name.clone()));
-                        used.on_hover_text(name);
-                    });
-                    // The column and row are short, narrow; the coordinates take the room.
-                    for (cell, head) in cells.iter_mut().zip(&head_ids) {
-                        row.col(|ui| {
-                            let edit = ui.add_sized(
-                                [ui.available_width(), height],
-                                egui::TextEdit::singleline(cell).margin(egui::Margin::symmetric(2, 2)),
-                            );
-                            edit.labelled_by(*head);
-                        });
-                    }
-                    if let Some(res) = residuals {
-                        row.col(|ui| {
-                            // In pixels, the length of the (x, y) offset: blank for a point left out of the fit, a
-                            // dash for one in use that the fit can't place.
-                            if !*on {
-                                return;
-                            }
-                            let offset = res
-                                .get(i)
-                                .and_then(|r| r["pixels"].as_array())
-                                .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
-                            if let Some((x, y)) = offset {
-                                let px = x.hypot(y);
-                                let decimals = if px < 100.0 { 2 } else { 0 };
-                                ui.label(egui::RichText::new(format!("{px:.decimals$}")).small());
-                            } else {
-                                ui.label(egui::RichText::new("–").small()).on_hover_text(tl!("No residual: the fit can't map this point"));
-                            }
-                        });
-                    }
-                    row.col(|ui| {
-                        let name = crate::i18n::fmt("Edit point {n}", &[("n", &(i + 1).to_string())]);
-                        ui.spacing_mut().item_spacing.x = ROW_ICON_GAP;
-                        let button = row_icon(ui, "edit", editing == Some(i));
-                        button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, editing == Some(i), name.clone()));
-                        if button.on_hover_text(tl!("Click its image point, then its place on the map, to give it again")).clicked() {
-                            edit = Some(i);
+                        // In pixels, the length of the (x, y) offset: blank for a point left out of the fit, a
+                        // dash for one in use that the fit can't place.
+                        if !*on {
+                            return;
                         }
-                        let button = row_icon(ui, "close", false);
-                        let name = crate::i18n::fmt("Remove point {n}", &[("n", &(i + 1).to_string())]);
-                        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
-                        if button.on_hover_text(name).clicked() {
-                            remove = Some(i);
+                        let offset =
+                            res.get(i).and_then(|r| r["pixels"].as_array()).and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+                        if let Some((x, y)) = offset {
+                            let px = x.hypot(y);
+                            let decimals = if px < 100.0 { 2 } else { 0 };
+                            ui.label(egui::RichText::new(format!("{px:.decimals$}")).small());
+                        } else {
+                            ui.label(egui::RichText::new("–").small()).on_hover_text(tl!("No residual: the fit can't map this point"));
                         }
                     });
-                    if row.response().contains_pointer() {
-                        hovered = Some(i);
+                }
+                row.col(|ui| {
+                    let name = crate::i18n::fmt("Edit point {n}", &[("n", &(i + 1).to_string())]);
+                    ui.spacing_mut().item_spacing.x = ROW_ICON_GAP;
+                    let button = row_icon(ui, "edit", editing == Some(i));
+                    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, editing == Some(i), name.clone()));
+                    if button.on_hover_text(tl!("Click its image point, then its place on the map, to give it again")).clicked() {
+                        edit = Some(i);
+                    }
+                    let button = row_icon(ui, "close", false);
+                    let name = crate::i18n::fmt("Remove point {n}", &[("n", &(i + 1).to_string())]);
+                    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+                    if button.on_hover_text(name).clicked() {
+                        remove = Some(i);
                     }
                 });
+                if row.response().contains_pointer() {
+                    hovered = Some(i);
+                }
             });
-    }
+        });
     let remove = remove.filter(|i| *i < rows.len());
     if let Some(i) = remove {
         rows.remove(i);
@@ -3661,6 +3718,11 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             });
         }
         "georeference" => {
+            app.workflow.georef_drawn_pass = Some(ui.ctx().cumulative_pass_nr());
+            // A table hidden by the user is hidden while it has points: the first of the next ones brings it back.
+            if app.workflow.georef.is_empty() {
+                app.workflow.georef_table_hidden = false;
+            }
             refresh_kept_fit(app);
             heading(ui, "Place a raster on the map");
             georef_claim(app);
@@ -3690,45 +3752,10 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 }
             }
             georef_forget_undone(app);
-            let compared = app
-                .workflow
-                .georef_fit
-                .as_ref()
-                .is_some_and(|(layer, _, rows)| *layer == app.workflow.layer && *rows == app.workflow.georef)
-                && app.workflow.result.as_ref().is_some_and(|r| r["transforms"].is_array());
             georef_crs_selector(app, ui);
-            let heads = georef_heads(georef_entry_crs(app));
-            let crs_now = georef_entry_crs(app);
-            let refused = georef_entry_error(app).is_some();
-            let residuals = app
-                .workflow
-                .georef_auto
-                .as_ref()
-                .filter(|a| {
-                    let transform = if a.stopped { &a.inputs.transform } else { &app.workflow.transform };
-                    !refused && a.inputs.held_by(&app.workflow.layer, transform, &app.workflow.georef, crs_now)
-                })
-                .and_then(|a| a.answer.as_ref()?.as_ref().ok()?["residuals"].as_array());
-            let emphasis = georef_emphasis(app);
-            let (edit, removed, hovered) =
-                georef_table(ui, &mut app.workflow.georef, app.workflow.georef_edit, residuals.map(Vec::as_slice), &heads, &emphasis);
-            if app.workflow.georef_hover_row != hovered {
-                // The map reads it later in this frame; one more frame shows the row there and clears the old one.
-                ui.ctx().request_repaint();
+            if app.workflow.georef.is_empty() {
+                ui.label(egui::RichText::new(tl!("No control points yet.")).small().weak());
             }
-            app.workflow.georef_hover_row = hovered;
-            if residuals.is_some() || compared {
-                let note = crate::i18n::fmt("Residuals in map units are in {crs}", &[("crs", &georef_entry_crs(app).label())]);
-                ui.label(egui::RichText::new(note).small().weak());
-            }
-            georef_edit_after_removal(&mut app.workflow, removed);
-            georef_selected_after_removal(&mut app.workflow, removed);
-            if let Some(row) = edit {
-                georef_toggle_edit(&mut app.workflow, row);
-            }
-            // In the pass that took the edit: what is typed is read in the system the table is in now, whatever
-            // changes the map's before the next frame draws.
-            georef_crs_settle(app);
             ui.horizontal_wrapped(|ui| {
                 // A local engineering drawing's map has no longitude/latitude to pick (#1971).
                 if app.session.map().projection == rustgis_engine::map::Projection::Engineering {
@@ -3812,6 +3839,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 });
                 if let Some(format) = format {
                     georefpoints::save(app, format);
+                }
+                // The table under the map can be put away, and brought back, once there are points.
+                if !app.workflow.georef.is_empty() {
+                    let label = if app.workflow.georef_table_hidden { tl!("Show Table") } else { tl!("Hide Table") };
+                    if ui.button(label).on_hover_text(tl!("The control points' table, under the map")).clicked() {
+                        app.workflow.georef_table_hidden = !app.workflow.georef_table_hidden;
+                    }
                 }
             });
             if app.workflow.georef_edit.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -6299,6 +6333,185 @@ mod tests {
         assert_eq!(app.workflow.georef_auto_request, request, "no new fit: no point changed");
     }
 
+    /// The whole dock as a frame draws it: the Georeference section, when `section` says so, then the dock under it, as `panes::show`
+    /// and `table::show` come one after the other.
+    fn dock_window(app: RustGisApp, section: std::rc::Rc<std::cell::Cell<bool>>) -> egui_kittest::Harness<'static, RustGisApp> {
+        dock_window_of(app, section, vec2(1000.0, 800.0))
+    }
+
+    fn dock_window_of(
+        app: RustGisApp,
+        section: std::rc::Rc<std::cell::Cell<bool>>,
+        size: egui::Vec2,
+    ) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut fonts = false;
+        egui_kittest::Harness::builder().with_size(size).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                if section.get() {
+                    workflows(app, ui, &Tokens::light());
+                }
+                crate::table::show(app, ui);
+            },
+            app,
+        )
+    }
+
+    fn dock_app() -> RustGisApp {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        four_points(&mut app);
+        app
+    }
+
+    /// #6340: the control points are in the dock only in the frames in which the Georeference section is drawn.
+    #[test]
+    fn the_points_are_in_the_dock_only_while_the_section_is_drawn() {
+        use egui_kittest::kittest::Queryable as _;
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(true));
+        let mut h = dock_window(dock_app(), drawn.clone());
+        h.run_steps(3);
+        assert!(h.query_by_label("Use point 1").is_some(), "the points are in the dock");
+        assert!(h.state().table.points_seen);
+        h.state_mut().workflow.georef_hover_row = Some(1);
+        drawn.set(false);
+        h.run_steps(3);
+        assert!(h.query_by_label("Use point 1").is_none(), "the section is gone, and the points with it");
+        assert!(!h.state().table.points_seen);
+        assert_eq!(h.state().workflow.georef_hover_row, None, "no mark keeps the emphasis of a row nobody hovers");
+    }
+
+    /// #6340: an empty table of points takes no room from the map: the dock appears with the first point and goes with the last.
+    #[test]
+    fn the_dock_appears_with_the_first_point_and_goes_with_the_last() {
+        use egui_kittest::kittest::Queryable as _;
+        let mut app = dock_app();
+        app.workflow.georef.clear();
+        let mut h = dock_window(app, std::rc::Rc::new(std::cell::Cell::new(true)));
+        h.run_steps(3);
+        assert!(!h.state().table.points_seen, "no points, no dock");
+        assert!(h.query_by_label("Add Row").is_some(), "the buttons that give the points are in the section");
+        h.get_by_label("Add Row").click();
+        h.run_steps(3);
+        assert!(h.state().table.points_seen, "the first point brings the dock");
+        assert!(h.query_by_label("Use point 1").is_some());
+        h.state_mut().workflow.georef.clear();
+        h.run_steps(3);
+        assert!(!h.state().table.points_seen, "the last point takes it away");
+        assert!(h.query_by_label("Use point 1").is_none());
+    }
+
+    /// #6340: the table under the map can be hidden and shown again with a button, points or not.
+    #[test]
+    fn the_table_under_the_map_is_hidden_and_shown_by_a_button() {
+        use egui_kittest::kittest::Queryable as _;
+        let mut h = dock_window(dock_app(), std::rc::Rc::new(std::cell::Cell::new(true)));
+        h.run_steps(3);
+        assert!(h.state().table.points_seen);
+        h.get_by_label("Hide Table").click();
+        h.run_steps(3);
+        assert!(!h.state().table.points_seen, "hidden: no dock, and the points are still there");
+        assert_eq!(h.state().workflow.georef.len(), 4);
+        h.get_by_label("Show Table").click();
+        h.run_steps(3);
+        assert!(h.state().table.points_seen, "shown again");
+        // Hidden, and then emptied (another layer, every point removed): the first point of the next ones brings the table back.
+        h.get_by_label("Hide Table").click();
+        h.run_steps(3);
+        h.state_mut().workflow.georef.clear();
+        h.run_steps(3);
+        h.state_mut().workflow.georef.push((true, Default::default()));
+        h.run_steps(3);
+        assert!(h.state().table.points_seen, "a hidden table doesn't outlive its points");
+    }
+
+    /// #6340: the attribute table keeps its tab, and comes back when the points leave; opening a table brings it in front.
+    #[test]
+    fn the_attribute_table_keeps_a_tab_and_comes_back() {
+        use egui_kittest::kittest::Queryable as _;
+        let mut app = dock_app();
+        app.run("table.open", json!({"layer": "Cities"})).unwrap();
+        let open = app.session.table_layer;
+        assert!(open.is_some());
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(true));
+        let mut h = dock_window(app, drawn.clone());
+        h.run_steps(3);
+        assert!(h.query_by_label("Use point 1").is_some(), "the points arrive in front");
+        assert!(h.query_by_label("Attribute table").is_some(), "the table is a tab away");
+        h.get_by_label("Attribute table").click();
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, crate::table::DockFront::Table);
+        // A row that was under the pointer as the table came in front: its mark goes back to rest at the next frame.
+        h.state_mut().workflow.georef_hover_row = Some(1);
+        h.run_steps(2);
+        assert_eq!(h.state().workflow.georef_hover_row, None, "no mark keeps the emphasis of a row the table in front has hidden");
+        assert!(h.query_by_label("Use point 1").is_none(), "the table is in front");
+        drawn.set(false);
+        h.run_steps(3);
+        assert_eq!(h.state().session.table_layer, open, "the table was never closed");
+        assert!(h.query_by_label("Control points").is_none(), "no tab without the points");
+        drawn.set(true);
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, crate::table::DockFront::Points, "the points come in front as they arrive again");
+        h.state_mut().run("table.open", json!({"layer": "Cities"})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, crate::table::DockFront::Table, "opening a table brings it in front");
+        assert!(h.query_by_label("Use point 1").is_none());
+    }
+
+    /// #6340: another table shown while the points are in the dock comes in front, however it was opened (a click in the Contents pane
+    /// sets it directly, with no command).
+    #[test]
+    fn a_table_shown_by_a_click_comes_in_front_of_the_points() {
+        let mut app = dock_app();
+        app.run("table.open", json!({"layer": "Cities"})).unwrap();
+        let mut h = dock_window(app, std::rc::Rc::new(std::cell::Cell::new(true)));
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, crate::table::DockFront::Points);
+        let rivers = h.state().session.map().layer_by_name("Rivers").unwrap().id;
+        h.state_mut().session.table_layer = Some(rivers);
+        h.run_steps(3);
+        assert_eq!(h.state().table.dock_front, crate::table::DockFront::Table, "the table that was asked for is the one in front");
+    }
+
+    /// #6340: a table in a window of its own stays there, and the dock shows the points alone.
+    #[test]
+    fn a_table_in_its_own_window_leaves_the_dock_to_the_points() {
+        use egui_kittest::kittest::Queryable as _;
+        let mut app = dock_app();
+        app.run("table.open", json!({"layer": "Cities"})).unwrap();
+        app.table.window.out = true;
+        let mut h = dock_window(app, std::rc::Rc::new(std::cell::Cell::new(true)));
+        h.run_steps(3);
+        assert!(h.query_by_label("Use point 1").is_some(), "the points are in the dock");
+        assert!(h.query_by_label("Attribute table").is_none(), "no tab: the table is out in its window");
+        assert!(h.state().table.window.out);
+    }
+
+    /// #6340 (#6333): in a dock only 360 points wide the row buttons are in view, with the coordinates taking what is left, in English
+    /// and in German (whose Edit is longer than the column the table once gave it).
+    #[test]
+    fn the_row_buttons_are_in_view_in_a_narrow_dock_in_english_and_german() {
+        use egui_kittest::kittest::Queryable as _;
+        for code in ["en", "de"] {
+            let mut app = dock_app();
+            app.run("ui.language", json!({"code": code})).unwrap();
+            let mut h = dock_window_of(app, std::rc::Rc::new(std::cell::Cell::new(true)), vec2(360.0, 800.0));
+            h.run_steps(4);
+            let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 800.0));
+            for name in [crate::i18n::fmt("Remove point {n}", &[("n", "1")]), crate::i18n::fmt("Edit point {n}", &[("n", "1")])] {
+                let button = h.get_by_label(&name);
+                assert!(frame.contains_rect(button.rect()), "{code}: {name} is in view: {:?}", button.rect());
+            }
+        }
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+    }
+
     /// #6267: choosing a transformation after Compare All keeps its table (it is of the points), while editing a point drops it.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -6467,6 +6680,8 @@ mod tests {
                     return;
                 }
                 workflows(app, ui, &Tokens::light());
+                // The points are in the dock under the map.
+                crate::table::show(app, ui);
             },
             app,
         );
@@ -6556,6 +6771,8 @@ mod tests {
                     return;
                 }
                 workflows(app, ui, &Tokens::light());
+                // The points are in the dock under the map.
+                crate::table::show(app, ui);
             },
             app,
         );

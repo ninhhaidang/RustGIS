@@ -432,6 +432,21 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("recovery result", vec![], |app, _| app.autosave.replay_summary.is_some()).then(|app, _| {
         app.autosave.replay_summary = Some("Changes before “Add Feature” are back. Do that step and any after it again.".into());
     }));
+    // The control points in the dock under the map, a tab beside an attribute table that is open (#6340).
+    all.push(
+        Surface::new("georeference points in the dock", vec![("table.open", json!({"layer": "Cities"}))], |app, _| app.table.points_seen)
+            .then(|app, _| {
+                use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+                let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+                let Ok(r) = Raster::new("scan", 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32") else {
+                    return;
+                };
+                let id = app.session.map_mut().add_raster("scan", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+                let _ = app.run_ui("ui.georeference", &json!({"layer": id}));
+                app.workflow.georef.push((true, ["1".into(), "2".into(), "3".into(), "4".into()]));
+                app.workflow.georef.push((true, ["5".into(), "6".into(), "7".into(), "8".into()]));
+            }),
+    );
     all.push(Surface::new("confirm georeference", vec![], |app, _| app.workflow.georef_asking()).then(|app, _| {
         use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
         let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
