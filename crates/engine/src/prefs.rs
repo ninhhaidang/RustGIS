@@ -195,6 +195,7 @@ pub const DROPPED_WHEN_OVERTAKEN: &[&str] = &[
     "last_project",
     "start_projection",
     "start_extent",
+    "start_basemap",
     "ask_file_layers",
     "ask_packages_folder",
     "download_datum_grids",

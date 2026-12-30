@@ -835,17 +835,23 @@ fn blank_paper(ui: &mut Ui, app: &mut RustGisApp) {
 /// to undo. Drawn in the menu or gallery itself, as a colour button's picker is a popup of its own
 /// and opening it would close them.
 fn opaque_picker(ui: &mut Ui, app: &mut RustGisApp, current: rustgis_engine::map::Rgba) -> Option<rustgis_engine::map::Rgba> {
+    let (response, picked) = opaque_choice(ui, current);
+    if picked.is_some() {
+        crate::widgets::one_step_per_press(app, &response);
+    }
+    picked
+}
+
+/// [`opaque_picker`] for a colour that isn't an edit to undo: the picker, and the colour picked.
+fn opaque_choice(ui: &mut Ui, current: rustgis_engine::map::Rgba) -> (egui::Response, Option<rustgis_engine::map::Rgba>) {
     let mut c = crate::theme::c32(current);
     let picked = ui.scope(|ui| egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque));
     let [r, g, b, _] = c.to_srgba_unmultiplied();
     let colour = rustgis_engine::map::Rgba::rgb(r, g, b);
     // egui's round trip through its own colour model can report a change that isn't one: only a
     // colour that differs is picked, and only then is an undo step begun.
-    if !picked.inner || colour == current.with_alpha(255) {
-        return None;
-    }
-    crate::widgets::one_step_per_press(app, &picked.response);
-    Some(colour)
+    let changed = picked.inner && colour != current.with_alpha(255);
+    (picked.response, changed.then_some(colour))
 }
 
 /// [`opaque_picker`] keeping the colour's transparency: a translucent colour stays so, its red,
@@ -4927,6 +4933,52 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
     });
     start_projection_menu(app, ui);
     start_extent_menu(app, ui);
+    start_basemap_menu(app, ui);
+}
+
+/// Settings › Start-up › Basemap: what new maps are drawn on, and the blank one's paper colour.
+fn start_basemap_menu(app: &mut RustGisApp, ui: &mut Ui) {
+    let chosen = app.ui.start_basemap;
+    let current = chosen.map_or(tl!("Follow Theme"), |(b, _)| tl!(b.label()));
+    let label = format!("{}\n{current}", tl!("Basemap"));
+    let tip = "The basemap of new maps, and of the sample at start: the theme's, or one you choose. Open projects keep theirs.";
+    big_form_menu(ui, app, "basemap", &label, tip, move |ui, app| {
+        // The menu stays open, for the colour of Blank.
+        if ui.radio(chosen.is_none(), tl!("Follow Theme")).clicked() {
+            let _ = app.run("ui.startup", json!({"basemap": "theme"}));
+        }
+        for b in Basemap::ALL {
+            if ui.radio(chosen.is_some_and(|(c, _)| c == b), tl!(b.label())).clicked() {
+                let _ = app.run("ui.startup", json!({"basemap": b.code()}));
+            }
+        }
+        if let Some((Basemap::Blank, paper)) = chosen {
+            ui.separator();
+            egui::CollapsingHeader::new(tl!("Paper color")).id_salt("start_paper").show(ui, |ui| start_paper(ui, app, paper));
+        }
+    });
+}
+
+/// The paper colour of new blank maps: saved when the pointer lets go, not at each step of a drag.
+/// A drag the menu closed on (Escape) is dropped: its colour is of a frame before the last.
+fn start_paper(ui: &mut Ui, app: &mut RustGisApp, saved: Option<rustgis_engine::map::Rgba>) {
+    let id = ui.scope_id().with("dragged_paper");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let kept = ui.data(|d| d.get_temp::<(u64, rustgis_engine::map::Rgba)>(id));
+    let dragged = kept.filter(|(at, _)| frame.saturating_sub(*at) <= 1).map(|(_, c)| c);
+    let current = dragged.or(saved).unwrap_or_else(|| crate::theme::rgba(Tokens::get(ui.ctx()).canvas));
+    let picked = opaque_choice(ui, current).1.or(dragged);
+    if let Some(c) = picked {
+        if ui.input(|i| i.pointer.any_down()) {
+            ui.data_mut(|d| d.insert_temp(id, (frame, c)));
+        } else {
+            ui.data_mut(|d| d.remove::<(u64, rustgis_engine::map::Rgba)>(id));
+            let _ = app.run("ui.startup", json!({"color": c.hex()}));
+        }
+    }
+    if ui.add_enabled(saved.is_some(), egui::Button::new(tl!("Use theme color"))).clicked() {
+        let _ = app.run("ui.startup", json!({"color": null}));
+    }
 }
 
 /// Settings › Start-up › Extent: the full extent or a saved view.

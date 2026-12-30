@@ -1294,6 +1294,8 @@ pub struct Session {
     pub(crate) basemap_choices: u64,
     /// Basemap for new maps in a themed interface. Headless sessions inherit the active map's basemap.
     pub new_map_basemap: Option<rustgis_map::Basemap>,
+    /// The paper colour new maps get when `new_map_basemap` is the blank one; none is the theme's.
+    pub new_map_paper: Option<rustgis_map::Rgba>,
     pub path: Option<PathBuf>,
     /// What was run in this session (#797), whatever project was open: kept in memory only, so
     /// a saved or shared project carries none of it.
@@ -2438,6 +2440,7 @@ impl Session {
         let mut session = Session {
             project,
             new_map_basemap: None,
+            new_map_paper: None,
             basemap_choices: 0,
             path: None,
             log: project_log::SessionLog::default(),

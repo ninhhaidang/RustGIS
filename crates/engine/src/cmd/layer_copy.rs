@@ -242,8 +242,9 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
         Some(g) => m.group_layers(g).first().copied(),
         None => m.layers.get(usize::try_from(to.unwrap_or(0)).unwrap_or(usize::MAX)).map(|l| l.id),
     };
+    let look = super::navigate::new_look(s);
     let m = s.project.maps.get_mut(mi).ok_or("no such map")?;
-    let removed = ready.map_or(0, |engineering| super::navigate::ready_map(m, engineering));
+    let removed = ready.map_or(0, |engineering| super::navigate::ready_map(m, engineering, look));
     let name = m.name.clone();
     super::navigate::say_tiles_removed(s, &name, removed);
     let m = s.project.maps.get_mut(mi).ok_or("no such map")?;

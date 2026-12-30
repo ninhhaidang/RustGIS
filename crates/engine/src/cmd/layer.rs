@@ -10223,7 +10223,8 @@ fn define_projection(s: &mut Session, p: &Value) -> CmdResult {
                 l.name, m.name
             ));
         }
-        let n = super::navigate::ready_map(s.map_mut(), engineering);
+        let look = super::navigate::new_look(s);
+        let n = super::navigate::ready_map(s.map_mut(), engineering, look);
         let map = s.map().name.clone();
         super::navigate::say_tiles_removed(s, &map, n);
     }
@@ -10352,10 +10353,8 @@ pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) -> Result<(), String> {
     if super::navigate::projection_refused(m, &m.projection).is_some() {
         let engineering = m.projection != rustgis_map::Projection::Engineering;
         let map = m.name.clone();
-        let n = super::navigate::ready_map(s.map_mut(), engineering);
-        if !engineering {
-            s.map_mut().basemap = s.new_map_basemap.unwrap_or(rustgis_map::Basemap::Paper);
-        }
+        let look = super::navigate::new_look(s);
+        let n = super::navigate::ready_map(s.map_mut(), engineering, look);
         super::navigate::say_tiles_removed(s, &map, n);
         s.notify(
             if engineering {

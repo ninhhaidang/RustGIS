@@ -354,6 +354,65 @@ fn hidden_ribbon_groups_are_kept_for_the_next_start() {
 }
 
 #[test]
+fn start_up_basemap_menu_saves_a_dragged_paper_once() {
+    use rustgis_engine::map::Basemap;
+    use std::sync::{Arc, Mutex};
+    let saved: Arc<Mutex<Vec<String>>> = Default::default();
+    let save = saved.clone();
+    let mut app = empty_app().with_services(rustgis_ui_egui::Services {
+        save_pref: Some(Box::new(move |k, v| {
+            if k == "start_basemap" {
+                save.lock().unwrap().push(v.to_string());
+            }
+        })),
+        ..Default::default()
+    });
+    app.ui.tab = "Settings".into();
+    let mut h = harness(app);
+    h.get_by_label("Basemap Follow Theme").click();
+    h.run_steps(4);
+    h.get_by_label("Blank").click();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.start_basemap, Some((Basemap::Blank, None)));
+    // The menu stays for the colour.
+    h.get_by_label("Paper color").click();
+    h.run_steps(8);
+    let below = h.get_by_label("Use theme color").rect();
+    let at = |up: f32| egui::pos2(below.left() + 60.0, below.top() - up);
+    h.drag_at(at(40.0));
+    h.run_steps(2);
+    for up in [50.0, 60.0, 70.0] {
+        h.hover_at(at(up));
+        h.run_steps(2);
+    }
+    assert_eq!(saved.lock().unwrap().len(), 1, "nothing saved while it is dragged");
+    h.drop_at(at(70.0));
+    h.run_steps(4);
+    let paper = h.state().ui.start_basemap.and_then(|(_, paper)| paper).expect("a colour was picked");
+    assert_eq!(*saved.lock().unwrap(), ["blank".to_string(), format!("blank {}", paper.hex())]);
+    h.get_by_label("Use theme color").click();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.start_basemap, Some((Basemap::Blank, None)));
+
+    // Escape during a drag drops its colour: not saved then, nor when the menu opens again.
+    let count = saved.lock().unwrap().len();
+    h.drag_at(at(40.0));
+    h.run_steps(2);
+    h.hover_at(at(60.0));
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label("Use theme color").is_none(), "the menu closed");
+    h.drop_at(at(60.0));
+    h.run_steps(4);
+    h.get_by_label("Basemap Blank").click();
+    h.run_steps(8);
+    assert!(h.query_by_label("Use theme color").is_some());
+    assert_eq!(saved.lock().unwrap().len(), count);
+    assert_eq!(h.state().ui.start_basemap, Some((Basemap::Blank, None)));
+}
+
+#[test]
 fn quick_access_checkboxes_allow_consecutive_changes() {
     let mut app = empty_app();
     app.ui.tab = "Settings".into();

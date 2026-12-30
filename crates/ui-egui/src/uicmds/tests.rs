@@ -36,6 +36,14 @@ fn ui_commands_handle_hostile_params() {
     let bad_toggle = [json!({"on": []})];
     let bad_stop = [json!({"stop": []}), json!({"stop": true})];
     let bad_port = [json!({"port": []})];
+    let bad_start = [
+        json!({}),
+        Value::Null,
+        json!({"basemap": [1]}),
+        json!({"basemap": "x".repeat(100_000)}),
+        json!({"basemap": "blank", "color": 7}),
+        json!({"basemap": "blank", "color": "é".repeat(100_000)}),
+    ];
     let bad_group = [
         json!({}),
         Value::Null,
@@ -55,6 +63,7 @@ fn ui_commands_handle_hostile_params() {
             // Any others start (or download) JupyterLab.
             "ui.jupyterLab" => &bad_stop[..],
             "ui.customizeRibbon" => &bad_group[..],
+            "ui.startup" => &bad_start[..],
             _ => &common[..],
         };
         let mut app = RustGisApp::new(Session::new(Project::default()));

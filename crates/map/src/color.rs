@@ -56,6 +56,12 @@ impl Rgba {
     pub fn hex8(self) -> String {
         format!("#{:02X}{:02X}{:02X}{:02X}", self.r(), self.g(), self.b(), self.a())
     }
+    /// An opaque colour written `#RRGGBB`: six hex digits exactly, as [`Self::from_hex`] alone would
+    /// take a sign in a pair (`#+F0000`).
+    pub fn from_opaque_hex(s: &str) -> Option<Rgba> {
+        let digits = s.trim().strip_prefix('#')?;
+        (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Rgba::from_hex(digits)).flatten()
+    }
     pub fn from_hex(s: &str) -> Option<Rgba> {
         let s = s.trim().trim_start_matches('#');
         let byte = |i: usize| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok());

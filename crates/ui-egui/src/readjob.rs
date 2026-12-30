@@ -4600,6 +4600,30 @@ mod tests {
         assert!(app.session.notices.iter().any(|n| n.text.contains("didn't open")), "{:?}", app.session.notices);
     }
 
+    /// The sample left by a start-up project that isn't one is on the Start-up basemap, as when it
+    /// is read on the window; a project that opens keeps its own.
+    #[test]
+    fn a_start_up_project_that_fails_leaves_the_sample_on_the_chosen_basemap() {
+        use rustgis_engine::map::Basemap;
+        let dir = tempfile::tempdir().unwrap();
+        let good = saved_project(dir.path(), "Towns")["path"].as_str().unwrap().to_string();
+        let broken = dir.path().join("broken.rgis");
+        std::fs::write(&broken, "not a project").unwrap();
+        for off_frame in [true, false] {
+            for (path, expected) in [(broken.display().to_string(), Basemap::Midnight), (good.clone(), Basemap::Paper)] {
+                let mut app = RustGisApp::with_sample();
+                app.reads_off_frame = off_frame;
+                app.ui.start_with = crate::StartWith::File(path.clone());
+                app.ui.start_basemap = Some((Basemap::Midnight, None));
+                app.start(&crate::Start::default()).unwrap();
+                landed(&mut app, 60);
+                assert_eq!(app.session.path.is_some(), path == good, "{:?}", app.session.notices);
+                assert_eq!(app.session.map().basemap, expected, "{path}, off the frame: {off_frame}");
+                assert!(!app.session.dirty() && !app.session.can_undo());
+            }
+        }
+    }
+
     /// Data asked for while a project is read to open goes into it once it opens; when the open
     /// doesn't land, it is said not added, and the open project is left as it was.
     #[test]

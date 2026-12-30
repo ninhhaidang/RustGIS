@@ -938,3 +938,54 @@ fn a_commands_maps_are_known_by_themselves_not_by_place_or_name() {
     let landed: Vec<Vec<&str>> = s.project.maps.iter().map(|m| m.layers.iter().map(|l| l.name.as_str()).collect()).collect();
     assert_eq!(landed, [vec!["again", "back", "first", "Start"], vec!["Places"], vec!["marks", "plan"]]);
 }
+
+/// Every way a map stops being a drawing's puts it on what new maps are drawn on: its only layer
+/// given a place on the globe, a layer with one pasted on it, and one added to it.
+#[test]
+fn a_map_no_longer_a_drawings_takes_the_look_of_new_maps() {
+    use rustgis_map::Rgba;
+    let plum = Rgba::rgb(0x66, 0x33, 0x44);
+    let text =
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+    let add = |s: &mut Session| s.run("layer.addDataText", &json!({"fileName": "Sites.geojson", "text": text})).unwrap();
+    for (chosen, expected) in [
+        ((None, None), (Basemap::Paper, None)),
+        ((Some(Basemap::Ocean), None), (Basemap::Ocean, None)),
+        ((Some(Basemap::Blank), Some(plum)), (Basemap::Blank, Some(plum))),
+    ] {
+        for way in ["define", "paste", "add"] {
+            let mut s = Session::new(Project::default());
+            if way != "add" {
+                add(&mut s);
+            }
+            match way {
+                "define" => {
+                    s.run("layer.defineProjection", &json!({"layer": "Sites", "crs": "ENGINEERING"})).unwrap();
+                }
+                "paste" => {
+                    s.run("layer.copy", &json!({"layer": "Sites"})).unwrap();
+                    s.run("map.new", &json!({})).unwrap();
+                    s.run("map.projection", &json!({"type": "engineering"})).unwrap();
+                }
+                _ => {
+                    s.run("map.projection", &json!({"type": "engineering"})).unwrap();
+                }
+            }
+            assert_eq!(s.map().projection, Projection::Engineering, "{way}");
+            (s.new_map_basemap, s.new_map_paper) = chosen;
+            match way {
+                "define" => {
+                    s.run("layer.defineProjection", &json!({"layer": "Sites", "crs": "EPSG:4326"})).unwrap();
+                }
+                "paste" => {
+                    s.run("layer.paste", &json!({})).unwrap();
+                }
+                _ => {
+                    add(&mut s);
+                }
+            }
+            assert_eq!(s.map().projection, Projection::WebMercator, "{way}");
+            assert_eq!((s.map().basemap, s.map().paper), expected, "{way}");
+        }
+    }
+}

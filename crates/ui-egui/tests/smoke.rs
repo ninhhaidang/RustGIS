@@ -3251,7 +3251,10 @@ fn start_up_preferences() {
     let mut app = RustGisApp::with_sample().with_services(services());
     assert!(app.run("ui.startup", json!({"projection": "nope"})).is_err());
     let r = app.run("ui.startup", json!({"blank": true, "projection": "epsg:3010"})).unwrap();
-    assert_eq!(r, json!({"blank": true, "project": "blank", "lastProject": null, "projection": "EPSG:3010", "extent": null}));
+    assert_eq!(
+        r,
+        json!({"blank": true, "project": "blank", "lastProject": null, "projection": "EPSG:3010", "extent": null, "basemap": "theme", "color": null})
+    );
     assert_eq!(store.lock().unwrap().get("start_project").map(String::as_str), Some("blank"));
 
     let mut app = RustGisApp::with_sample().with_services(services());
@@ -3295,6 +3298,84 @@ fn start_up_preferences() {
     // Web Mercator is the default, stored as nothing.
     app.run("ui.startup", json!({"blank": false, "projection": "mercator"})).unwrap();
     assert_eq!(store.lock().unwrap().get("start_projection").map(String::as_str), Some(""));
+}
+
+#[test]
+fn new_maps_start_on_the_chosen_basemap_and_colour() {
+    use rustgis_engine::map::{Basemap, Rgba};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    let store: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+    let start = || {
+        let (load, save) = (store.clone(), store.clone());
+        RustGisApp::with_sample().with_services(rustgis_ui_egui::Services {
+            load_pref: Some(Box::new(move |k| load.lock().unwrap().get(k).cloned())),
+            save_pref: Some(Box::new(move |k, v| {
+                save.lock().unwrap().insert(k.to_string(), v.to_string());
+            })),
+            ..Default::default()
+        })
+    };
+    let saved = || store.lock().unwrap().get("start_basemap").cloned();
+    let look = |app: &RustGisApp| (app.session.map().basemap, app.session.map().paper);
+    let plum = Some(Rgba::rgb(0x66, 0x33, 0x44));
+
+    // Refused whole: a basemap or colour there isn't, and a colour the basemap wouldn't draw.
+    let mut app = start();
+    let open = look(&app);
+    for bad in [
+        json!({"basemap": "nope"}),
+        json!({"basemap": 1}),
+        json!({"basemap": "blank\u{7}"}),
+        json!({"color": "#663344"}),
+        json!({"basemap": "ocean", "color": "#663344"}),
+        json!({"basemap": "blank", "color": "#66334480"}),
+        json!({"basemap": "blank", "extent": [1, 2]}),
+    ] {
+        assert!(app.run("ui.startup", bad.clone()).is_err(), "{bad}");
+        assert_eq!((app.ui.start_basemap, saved()), (None, None), "{bad}");
+    }
+
+    // Chosen: the open map keeps its look, New Project and New Map take it.
+    let r = app.run("ui.startup", json!({"basemap": "blank", "color": "#663344"})).unwrap();
+    assert_eq!((&r["basemap"], &r["color"]), (&json!("blank"), &json!("#663344")));
+    assert_eq!(saved().as_deref(), Some("blank #663344"));
+    assert_eq!(look(&app), open);
+    assert!(!app.session.dirty() && !app.session.can_undo());
+    app.run("map.new", json!({})).unwrap();
+    assert_eq!(look(&app), (Basemap::Blank, plum));
+    app.run("project.new", json!({})).unwrap();
+    assert_eq!(look(&app), (Basemap::Blank, plum));
+
+    // The next start, with the sample or a blank map, and it is not an edit.
+    for blank in [false, true] {
+        let mut app = start();
+        app.run("ui.startup", json!({"blank": blank})).unwrap();
+        app.start(&Default::default()).unwrap();
+        assert_eq!(app.session.map().layers.is_empty(), blank);
+        assert_eq!(look(&app), (Basemap::Blank, plum));
+        assert!(!app.session.dirty() && !app.session.can_undo());
+    }
+
+    // A dark theme doesn't take the place of a light basemap that was chosen.
+    let mut app = start();
+    app.run("ui.startup", json!({"blank": true, "basemap": "paper"})).unwrap();
+    assert_eq!(saved().as_deref(), Some("paper"), "the colour goes with the blank basemap");
+    app.start(&Default::default()).unwrap();
+    app.ui.dark = true;
+    app.run("map.new", json!({})).unwrap();
+    assert_eq!(look(&app), (Basemap::Paper, None));
+    app.run("ui.startup", json!({"basemap": "theme"})).unwrap();
+    assert_eq!(saved().as_deref(), Some(""));
+    app.run("map.new", json!({})).unwrap();
+    assert_eq!(look(&app), (Basemap::Midnight, None));
+
+    // What a newer version saved follows the theme, and is left as it is.
+    store.lock().unwrap().insert("start_basemap".into(), "satellite".into());
+    let mut app = start();
+    assert_eq!(app.ui.start_basemap, None);
+    app.run("ui.startup", json!({"color": null})).unwrap();
+    assert_eq!(saved().as_deref(), Some("satellite"));
 }
 
 #[test]
