@@ -255,7 +255,8 @@ pub fn editing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                             .fields
                             .iter()
                             .zip(f.values())
-                            .filter(|(_, v)| !v.is_null())
+                            // A template can't use a joined field (#4161).
+                            .filter(|(fd, v)| !v.is_null() && l.joined_by(&fd.name).is_none())
                             .map(|(fd, v)| (fd.name.clone(), v.to_json()))
                             .collect()
                     })

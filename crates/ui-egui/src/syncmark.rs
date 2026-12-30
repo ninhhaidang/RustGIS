@@ -156,7 +156,7 @@ pub(crate) fn edited(app: &mut crate::RustGisApp, l: &Layer, ctx: &egui::Context
         } else {
             let (slot, stop) = (crate::Slot::default(), Arc::new(AtomicBool::new(false)));
             let (out, probe) = (slot.clone(), Stop(stop.clone()));
-            let (dataset, synced) = (l.dataset.clone(), entry.synced.clone());
+            let (dataset, synced) = (l.own_dataset().into_owned(), entry.synced.clone());
             let spawned = std::thread::Builder::new().name("Edits not published".into()).spawn(move || {
                 let _probe = rustgis_engine::data::progress::install(Some(Arc::new(probe)));
                 // A panic lands as an answer too, so it never holds the turn. Neither this nor a

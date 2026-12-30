@@ -535,6 +535,23 @@ fn build_package(
     if !stayed.is_empty() {
         losses.push(format!("The field package holds only the map '{area}': {} stayed in this project", stayed.join(", ")));
     }
+    // Standalone tables stay behind, so a join of one goes without its fields (#4161).
+    let mut unjoined = Vec::new();
+    for map in &project.maps {
+        for layer in &map.layers {
+            let held = |j: &&rustgis_map::join::Join| super::join::reads_from(&map.layers, &s.project.tables, layer, j).flatten().is_some();
+            unjoined.extend(layer.joins.iter().filter(|j| !held(j)).map(|j| format!("{} ({})", layer.name, j.from)));
+        }
+    }
+    if !unjoined.is_empty() {
+        let names: Vec<&str> = unjoined.iter().map(String::as_str).collect();
+        let said = format!(
+            "Fields of {} join(s) aren't in the field package, as what they read isn't in it: {}",
+            names.len(),
+            super::items::listed(&names)
+        );
+        losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedJoin, said));
+    }
     project.ramps = s.project.ramps.clone();
     project.styles = s.project.styles.clone();
     let readme = format!(

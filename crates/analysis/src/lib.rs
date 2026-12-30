@@ -48,7 +48,7 @@ pub mod trend;
 mod validity;
 pub mod warp;
 
-pub use attribute_join::{DuplicateStrategy, JoinFieldOptions, JoinFieldReport, join_field};
+pub use attribute_join::{DuplicateStrategy, JoinFieldOptions, JoinFieldReport, join_field, join_field_within};
 pub use density::{
     DENSITY_CELLS_FLOOR, KernelType, MAX_DENSITY_WORK, auto_cell_size, kernel_density, max_density_cells, points_extent,
     resolve_grid_extent, silverman_bandwidth,

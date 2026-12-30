@@ -116,7 +116,7 @@ A GeoTIFF drawn as a tile layer leaves out its band names, class names, waveleng
 
 A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number. A setting of a layer or style that can't be read is left out, as if the file didn't give it, except a colour ramp with an unknown name, which is drawn gray.
 
-**Where you see it:** reading a spreadsheet, Parquet, PostGIS or table-based source; reading DTED or GRIB rasters; Calculate Field; opening a project or importing a layout file whose halos or legend level styles can't be read; opening a project, or a map, layer or style file, whose symbol expressions, fills, colour ramp or reference scale can't be read; opening a project whose geoprocessing environment or measured graticules hold a value that can't be used; Change Detection (`raster.change`): with `"method": "ratio"` or `"percent"`, cells where the first raster is 0; with any method, a result past the range of 32-bit floats; Mosaic Rasters (`raster.mosaic`) with an `operator` other than `first`: values equal to the mosaic's no-data value; Exploratory Analysis (`data.explore`): NaN, infinite and other non-number values it left out; Data Engineering (`data.profile`): the same values, left out of a numeric field's min, max and mean; a GeoLibre Principal Component Analysis whose report can't be made into a table.
+**Where you see it:** reading a spreadsheet, Parquet, PostGIS or table-based source; reading DTED or GRIB rasters; Calculate Field; opening a project or importing a layout file whose halos or legend level styles can't be read; opening a project, or a map, layer or style file, whose symbol expressions, fills, colour ramp or reference scale can't be read; opening a project whose geoprocessing environment or measured graticules hold a value that can't be used; Change Detection (`raster.change`): with `"method": "ratio"` or `"percent"`, cells where the first raster is 0; with any method, a result past the range of 32-bit floats; Mosaic Rasters (`raster.mosaic`) with an `operator` other than `first`: values equal to the mosaic's no-data value; Exploratory Analysis (`data.explore`): NaN, infinite and other non-number values it left out; Data Engineering (`data.profile`): the same values, left out of a numeric field's min, max and mean; a GeoLibre Principal Component Analysis whose report can't be made into a table; pasting features (`edit.paste`) whose value for a joined field isn't what the join gives.
 
 **What to do:** Correct the value in the source, or, on export, use a destination field that can hold it.
 
@@ -675,6 +675,14 @@ A label class's priority, which orders its labels where they compete, was remove
 
 **What to do:** Set the label class's priority field again, in the Labeling pane or with labels.placement, to a field of the layer.
 
+### `dropped.join` { #dropped.join }
+
+A join, or the fields it adds, was left out.
+
+**Where you see it:** saving a layer, group, map or template file without the table or layer a join reads (the file keeps the join, not its values); Package Map, where a join that has no fields at the time is left out; a field package, which holds no standalone tables; a join whose fields can't be worked out (its table or layer is missing or shares its name with another, a key field is gone, or there isn't the memory for it), as the notice says; and a layer listing more than 16 joins, of which only the first 16 are worked out.
+
+**What to do:** Save or package the project, which holds the table or layer a join reads, and give a layer at most 16 joins.
+
 ### `dropped.locked-label` { #dropped.locked-label }
 
 Labels were locked while a labelled layer was still loading, had failed to read or was drawn as a sample, so features whose rows are drawn afterwards have no label while the lock holds.
@@ -840,7 +848,7 @@ Elevation tiles that were asked for couldn't be read or were not heights, or hel
 
 Display filters that could not be read on a layer's reloaded fields were removed, or, after a cut-short answer, kept but not applied.
 
-**Where you see it:** refreshing a service layer (`service.refresh`), when one or more of a layer's display filters name a field the reloaded service no longer has or fail to parse. Readable display filters on the same layer are kept. When the service cut its answer short, the unreadable ones are kept and aren't applied, as their fields may be in what was left out.
+**Where you see it:** refreshing a service layer (`service.refresh`), when one or more of a layer's display filters name a field the reloaded service no longer has or fail to parse. Readable display filters on the same layer are kept. When the service cut its answer short, the unreadable ones are kept and aren't applied, as their fields may be in what was left out. Also a display filter that reads a field a join added, when that field is gone or changed: it is kept and isn't applied.
 
 **What to do:** Add the display filters again (Style › Drawing › Display Filters) once the fields return, or rewrite them for the current fields.
 
@@ -1106,6 +1114,14 @@ A label class of a saved style applied to a layer named a field the layer doesn'
 **Where you see it:** applying a saved style (`style.apply`) whose labels name a field the layer doesn't have, unless the class labels by an expression the layer can read; refreshing a service layer (`service.refresh`) whose service no longer gives a field a label class labels by. The notice names each class, the field the style gave it and the field it labels now.
 
 **What to do:** Add the field the style names to the layer, or set the label class's field or text in the layer's labels.
+
+### `changed.join` { #changed.join }
+
+Joined fields were written as the layer's own fields, without the join that kept them up to date.
+
+**Where you see it:** Package Map (`map.package`), which holds no standalone tables.
+
+**What to do:** Keep the project: what was packaged no longer follows changes to the joined table.
 
 ### `changed.stale-sidecar` { #changed.stale-sidecar }
 
@@ -1574,7 +1590,7 @@ A DXF entity was placed using a fallback extrusion direction because the supplie
 
 A layer's definition query could not be read, so RustGIS read the layer as if it had no query. A service refresh removes the query, unless the service cut its answer short: the query is then kept, as its field may be in what was left out, and isn't applied. Other operations ignore it for that operation.
 
-**Where you see it:** a chart in the Infographics pane (Chart a Layer), Table Statistics, geoprocessing tools, Polygons to Raster, Process (a raster clipped to a polygon layer), Validate Topology, Route, Neighborhood, Simulate Points, the AlphaEarth similarity's reference layer, refreshing a service layer (`service.refresh`) and discarding edits on a PostGIS layer (`pg.discardEdits`), when a layer's saved query names a field it no longer has or does not parse.
+**Where you see it:** a chart in the Infographics pane (Chart a Layer), Table Statistics, geoprocessing tools, Polygons to Raster, Process (a raster clipped to a polygon layer), Validate Topology, Route, Neighborhood, Simulate Points, the AlphaEarth similarity's reference layer, refreshing a service layer (`service.refresh`) and discarding edits on a PostGIS layer (`pg.discardEdits`), when a layer's saved query names a field it no longer has or does not parse; and a layer whose query reads a field a join added, when that field is gone or changed (the query is kept).
 
 **What to do:** Fix or clear the layer's definition query (Data › Definition Query). After a service refresh, re-add the query when the field returns.
 

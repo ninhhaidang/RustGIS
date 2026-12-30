@@ -329,14 +329,16 @@ impl<'a> Prepare<'a> {
     /// Counts saved row and design values. Editable source rows cannot be nulled in output:
     /// their retained baseline hashes would turn the substitution into a source edit on reopen.
     fn count_layer_numbers(&mut self, layer: &rustgis_map::Layer) {
-        let count = layer.dataset.unsaved_numbers();
+        // What is saved: not the joined columns (#4161).
+        let own = layer.own_dataset();
+        let count = own.unsaved_numbers();
         if count > 0 && layer.edit_versions().is_some() && self.refusal.is_none() {
             self.refusal = Some(format!(
                 "project output refused: {count} non-finite attribute value(s) in editable layer '{}' cannot be saved without creating source edits; explicitly clear or replace them first",
                 crate::project::short_name(&layer.name)
             ));
         }
-        self.count_numbers(&layer.dataset);
+        self.count_numbers(&own);
         let place = crate::notice_text::NoticeText::format(
             "{name} (design or archived values)",
             [("name", format!("'{}'", crate::project::short_name(&layer.name)).into())],

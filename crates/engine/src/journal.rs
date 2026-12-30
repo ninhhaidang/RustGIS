@@ -47,7 +47,8 @@ impl Shape {
             layers: project
                 .maps
                 .iter()
-                .map(|m| m.layers.iter().map(|l| (l.id, l.dataset.features.len(), l.dataset.fields.len())).collect())
+                // Joined fields (#4161) aside: they are worked out between the record and the replay's look.
+                .map(|m| m.layers.iter().map(|l| (l.id, l.dataset.features.len(), l.own_field_names().count())).collect())
                 .collect(),
             tables: project.tables.iter().map(|t| (t.id, t.dataset.features.len(), t.dataset.fields.len())).collect(),
         }

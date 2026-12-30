@@ -2701,3 +2701,75 @@ fn a_restored_checkpoint_keeps_row_ids_and_names_what_was_saved() {
     s.run("gpkg.saveEdits", &json!({"layer": "Later"})).unwrap();
     assert_eq!(s.run("project.restore", &json!({"name": "b"})).unwrap()["savedSince"], json!(["Later"]));
 }
+
+/// A home project whose map holds "areas" joined to the layer "census" by `code` (#4161).
+fn joined_home(temp: &Temp) -> Session {
+    let points = |key: &str, rows: [(i64, &str); 2]| {
+        let features: Vec<Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (code, value))| {
+                json!({"type": "Feature", "properties": {"code": code, key: value}, "geometry": {"type": "Point", "coordinates": [i, 1]}})
+            })
+            .collect();
+        json!({"type": "FeatureCollection", "features": features}).to_string()
+    };
+    let mut s = Session::new(crate::Project::default());
+    s.path = Some(temp.0.join("home.rgis"));
+    for (name, text) in [("areas", points("kind", [(1, "a"), (2, "b")])), ("census", points("people", [(1, "120"), (2, "45")]))] {
+        s.run("layer.addDataText", &json!({"fileName": format!("{name}.geojson"), "text": text, "name": name})).unwrap();
+    }
+    s.run("layer.addJoin", &json!({"layer": "areas", "field": "code", "joinTable": "census"})).unwrap();
+    s
+}
+
+#[test]
+fn a_joined_field_is_no_edit_made_in_the_field() {
+    let temp = Temp::new("joined-unchanged");
+    let mut home = joined_home(&temp);
+    let (_, out) = package(&mut home, &json!({"name": "Crew", "extent": AREA})).unwrap();
+    let mut crew = phone(&temp, &out, "crew");
+    let areas = layer(&crew, "areas");
+    assert!(crew.map().layer(areas).unwrap().dataset.field_index("census.people").is_some(), "the join works on the phone");
+    let (done, said) = bring_back(&temp, &mut crew, &mut home, "crew");
+    for key in ["updated", "added", "deleted", "conflicts"] {
+        assert_eq!(done[key], 0, "{key}: {done} {said:?}");
+    }
+}
+
+#[test]
+fn a_joined_value_changed_at_home_leaves_a_field_deletion_to_apply() {
+    let temp = Temp::new("joined-delete");
+    let mut home = joined_home(&temp);
+    let (_, out) = package(&mut home, &json!({"name": "Crew", "extent": AREA})).unwrap();
+    let mut crew = phone(&temp, &out, "crew");
+    crew.run("select.rows", &json!({"layer": layer(&crew, "areas"), "rows": [0]})).unwrap();
+    crew.run("edit.delete", &Value::Null).unwrap();
+    let census = layer(&home, "census");
+    home.run("edit.enable", &json!({"on": true})).unwrap();
+    home.run("edit.setValue", &json!({"layer": census, "row": 0, "field": "people", "value": "500"})).unwrap();
+    let (done, said) = bring_back(&temp, &mut crew, &mut home, "crew");
+    assert_eq!((done["deleted"].as_u64(), done["conflicts"].as_u64()), (Some(1), Some(0)), "{done} {said:?}");
+    assert_eq!(home.map().layer(layer(&home, "areas")).unwrap().dataset.features.len(), 1);
+}
+
+#[test]
+fn an_offline_map_of_a_joined_layer_is_not_taken_for_unsynced() {
+    let temp = Temp::new("joined-offline");
+    let mut home = joined_home(&temp);
+    home.run("layer.addDataText", &json!({"fileName": "rates.csv", "text": "code,rate\n1,3\n2,4\n", "name": "rates"})).unwrap();
+    home.run("layer.addJoin", &json!({"layer": "areas", "field": "code", "joinTable": "rates"})).unwrap();
+    home.run("layer.addDataText", &json!({"fileName": "marks.csv", "text": "code,mark\n1,5\n", "name": "marks"})).unwrap();
+    home.run("layer.addJoin", &json!({"layer": "areas", "field": "code", "joinTable": "marks"})).unwrap();
+    let mark = home.notice_mark();
+    package(&mut home, &json!({"name": "Crew", "extent": AREA})).unwrap();
+    // One notice for every join left out, with how many.
+    let lost = "Fields of 2 join(s) aren't in the field package, as what they read isn't in it: areas (rates), areas (marks)";
+    let said: Vec<String> = home.notices_since(mark).iter().map(|n| n.text.to_string()).filter(|t| t.contains("join")).collect();
+    assert!(said.len() == 1 && said[0].contains(lost), "{said:?}");
+    home.run("offline.open", &json!({"name": "Crew"})).unwrap();
+    // The joined table changes after: the offline map's columns follow, the area's copy's don't.
+    home.run("edit.enable", &json!({"on": true})).unwrap();
+    home.run("edit.setValue", &json!({"table": "rates", "row": 0, "field": "rate", "value": 9})).unwrap();
+    package(&mut home, &Value::Null).unwrap();
+}

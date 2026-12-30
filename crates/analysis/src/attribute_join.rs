@@ -513,6 +513,30 @@ pub(crate) fn join_field_prepared(
     keys: ResolvedKeys,
     progress: JoinProgress,
 ) -> Result<(Dataset, JoinFieldReport), String> {
+    let joined = join_rows(target, source, opts, keys, progress, u64::MAX)?;
+    joined.map(|(out, report, _)| (out, report)).map_err(|bytes| format!("the joined text needs {bytes} bytes"))
+}
+
+/// What [`join_field_within`] gives: the joined data, its report and the bytes of text copied, or
+/// as `Err` the bytes of text the keys, or they and the matches, hold, more than the room for them.
+pub type Within = Result<(Dataset, JoinFieldReport, u64), u64>;
+
+/// [`join_field`] with at most `room` bytes of text to hold, in the index of the source's keys and
+/// copied to the matched rows: past that no column is made.
+pub fn join_field_within(target: &Dataset, source: &Dataset, opts: &JoinFieldOptions<'_>, room: u64) -> Result<Within, String> {
+    let keys = ResolvedKeys::resolve(target, source, opts.target_field, opts.join_field)?;
+    join_rows(target, source, opts, keys, JoinProgress::Start, room)
+}
+
+/// The join itself, for [`join_field_prepared`] and [`join_field_within`].
+fn join_rows(
+    target: &Dataset,
+    source: &Dataset,
+    opts: &JoinFieldOptions<'_>,
+    keys: ResolvedKeys,
+    progress: JoinProgress,
+    room: u64,
+) -> Result<Within, String> {
     let ResolvedKeys { target_key_idx, source_key_idx, comparison } = keys;
 
     // 1. Resolve which source fields to transfer
@@ -573,6 +597,30 @@ pub(crate) fn join_field_prepared(
     }
     crate::control::check()?;
     let (target_zone, source_zone) = (target.zone_of(target_key_idx), source.zone_of(source_key_idx));
+    // The index holds each source key's text, that of a number matched as text among them, however
+    // few rows the target has: counted before it is built.
+    let mut key_text = 0u64;
+    if room < u64::MAX {
+        for (n, row) in source.features.rows().enumerate() {
+            if n % 4096 == 4095 {
+                crate::control::check()?;
+            }
+            key_text = key_text.saturating_add(match row.value(source_key_idx) {
+                // And again without its leading zeros, where numbers are matched as text.
+                ValueRef::Text(text) => {
+                    let again = (comparison == KeyComparison::NumberAsText).then(|| without_leading_zeros(text)).flatten();
+                    (text.len() + again.map_or(0, str::len)) as u64
+                }
+                value => match JoinKey::from_value_compared(value, comparison, source_zone) {
+                    Some(JoinKey::Text(text)) => text.len() as u64,
+                    _ => 0,
+                },
+            });
+        }
+        if key_text > room {
+            return Ok(Err(key_text));
+        }
+    }
     let mut source_index: HashMap<JoinKey, usize> = HashMap::with_capacity(source.features.len());
     let mut duplicate_count = 0usize;
 
@@ -633,9 +681,8 @@ pub(crate) fn join_field_prepared(
     // 6. Join records into target
     let target_len = target.features.len();
     let mut matched_records = 0usize;
-    // The joined fields as new columns beside the target's, which the output shares (#2431): only
-    // the new columns are new memory.
-    let mut joined: Vec<Vec<Value>> = transfer_indices.iter().map(|_| Vec::with_capacity(target_len)).collect();
+    // The source row each target row matched; no value is copied until all are.
+    let mut matches: Vec<Option<usize>> = Vec::with_capacity(target_len);
 
     let excess_columns = target.features.width() > target.fields.len();
     for (t_idx, t_feat) in target.features.rows().enumerate() {
@@ -697,9 +744,7 @@ pub(crate) fn join_field_prepared(
                 }
             }
         }
-        for (column, &src_field_idx) in joined.iter_mut().zip(&transfer_indices) {
-            column.push(s_feat.map(|f| f.value(src_field_idx)).map_or(Value::Null, ValueRef::to_value));
-        }
+        matches.push(matching_s_idx.filter(|_| s_feat.is_some()));
         crate::control::advance(1);
     }
 
@@ -759,6 +804,38 @@ pub(crate) fn join_field_prepared(
         }
     }
 
+    // Text is the value that takes more than its own place, and many rows can copy one long text:
+    // counted before any is copied.
+    let mut text = 0u64;
+    if room < u64::MAX {
+        for (n, matched) in matches.iter().enumerate() {
+            if n % 4096 == 4095 {
+                crate::control::check()?;
+            }
+            let Some(row) = matched.and_then(|s_idx| source.features.row(s_idx)) else { continue };
+            for &src_field_idx in &transfer_indices {
+                if let ValueRef::Text(s) = row.value(src_field_idx) {
+                    text = text.saturating_add(s.len() as u64);
+                }
+            }
+        }
+        if text > room - key_text {
+            return Ok(Err(key_text.saturating_add(text)));
+        }
+    }
+    // The joined fields as new columns beside the target's, which the output shares (#2431): only
+    // the new columns are new memory.
+    let mut joined: Vec<Vec<Value>> = transfer_indices.iter().map(|_| Vec::with_capacity(target_len)).collect();
+    for (n, matched) in matches.iter().enumerate() {
+        if n % 4096 == 4095 {
+            crate::control::check()?;
+        }
+        let row = matched.and_then(|s_idx| source.features.row(s_idx));
+        for (column, &src_field_idx) in joined.iter_mut().zip(&transfer_indices) {
+            column.push(row.map(|f| f.value(src_field_idx)).map_or(Value::Null, ValueRef::to_value));
+        }
+    }
+
     let mut features = target.features.clone();
     // Rows can hold fewer values than the schema has fields: pad so joined values line up.
     features.fit_values(target.fields.len());
@@ -786,7 +863,7 @@ pub(crate) fn join_field_prepared(
         near_miss_join_unexamined,
     };
 
-    Ok((out, report))
+    Ok(Ok((out, report, text)))
 }
 
 #[cfg(test)]
@@ -1087,6 +1164,27 @@ mod tests {
         assert_eq!(rep.matched_records, 2);
         assert_eq!(out.fields[0].ty, FieldType::Integer);
         assert_eq!(out.features[0].attrs[0], Value::Int(47157000200));
+    }
+
+    /// The index holds each source key's text, numbers matched as text and a padded code's digits
+    /// among them: counted against the room, however few rows the target has.
+    #[test]
+    fn test_key_text_counts_against_the_room() {
+        let within = |target: Value, ty, keys: [Value; 2], key_ty, room| {
+            let target = make_table("target", vec![("GEOID", ty)], vec![vec![target]]);
+            let rows = keys.into_iter().map(|key| vec![key, Value::Int(1)]).collect();
+            let source = make_table("source", vec![("GEOID", key_ty), ("n", FieldType::Integer)], rows);
+            join_field_within(&target, &source, &key_opts(DuplicateStrategy::First), room).unwrap().map(|_| ())
+        };
+        // Numbers matched as text, 3 digits each.
+        let numbers = || [Value::Int(100), Value::Int(200)];
+        let none = || Value::Text("x".into());
+        assert_eq!(within(none(), FieldType::Text, numbers(), FieldType::Integer, 5), Err(6));
+        assert_eq!(within(none(), FieldType::Text, numbers(), FieldType::Integer, 6), Ok(()));
+        // Text codes, and again without their leading zeros.
+        let codes = || [Value::Text("007".into()), Value::Text("010".into())];
+        assert_eq!(within(Value::Int(1), FieldType::Integer, codes(), FieldType::Text, 8), Err(9));
+        assert_eq!(within(Value::Int(1), FieldType::Integer, codes(), FieldType::Text, 9), Ok(()));
     }
 
     #[test]

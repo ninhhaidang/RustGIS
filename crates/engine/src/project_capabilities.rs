@@ -1025,6 +1025,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::LINE_ARROWS, command_draws_arrows),
     (super::LINE_GRADIENTS, command_fades_lines),
     ("layer-glow", command_casts_glow),
+    ("layer-joins", command_joins),
     (super::MAP_THEMES, command_uses_themes),
     ("layer-tone", command_sets_tone),
     ("layer-tone-mask", command_masks_tone),
@@ -1525,6 +1526,15 @@ fn command_turns_scan(id: &str, params: &Value) -> bool {
             params.get("turn").is_some_and(|t| !t.is_null() && t.as_f64().is_none_or(|d| rustgis_map::raster::turn_degrees(d) != 0.0))
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_turns_scan)),
+        _ => false,
+    }
+}
+
+/// A saved step that adds or removes a layer's join (#4161): an older reader has no such command.
+fn command_joins(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.addJoin" | "layer.removeJoin" | "layer.removeAllJoins" => true,
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_joins)),
         _ => false,
     }
 }
@@ -4719,6 +4729,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.shadow.is_some(), "layer-shadow"),
         // An outer glow (#3734): an older reader would draw the layer without it and save it so.
         (layer.glow.is_some(), "layer-glow"),
+        // Joins (#4161): an older reader would drop them and save the project without.
+        (!layer.joins.is_empty(), "layer-joins"),
         // Its own tone (#5200): an older reader would draw it in its own colours and save it so.
         (layer.tone.is_some(), "layer-tone"),
         // Only inside or outside a polygon layer's shapes: an older reader would tone it whole.
@@ -4811,6 +4823,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut gradients = false;
     let mut centre_outline = false;
     let (mut shadow, mut glow, mut tone, mut tone_mask) = (false, false, false, false);
+    let mut joins = false;
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
         (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
@@ -4959,6 +4972,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         raster_mask |= map.layers.iter().any(|layer| layer.raster_mask.is_some());
         shadow |= map.layers.iter().any(|layer| layer.shadow.is_some());
         glow |= map.layers.iter().any(|layer| layer.glow.is_some());
+        joins |= map.layers.iter().any(|layer| !layer.joins.is_empty());
         tone |= map.layers.iter().any(|layer| layer.tone.is_some()) || map.tiles.iter().any(|t| t.tone.is_some());
         tone_mask |= map.layers.iter().map(|l| &l.tone).chain(map.tiles.iter().map(|t| &t.tone)).flatten().any(|t| t.mask.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
@@ -5020,6 +5034,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (raster_mask, "layer-raster-mask"),
         (shadow, "layer-shadow"),
         (glow, "layer-glow"),
+        (joins, "layer-joins"),
         (tone, "layer-tone"),
         (tone_mask, "layer-tone-mask"),
         (credit, "layer-credit"),
@@ -7364,6 +7379,8 @@ mod tests {
             (&["layer-shadow"], "layer.shadow", json!({"off": true})),
             (&["layer-glow"], "layer.glow", json!({"spread": 2})),
             (&["layer-glow"], "layer.glow", json!({"off": true})),
+            (&["layer-joins"], "layer.addJoin", json!({"field": "id", "joinTable": "census"})),
+            (&["layer-joins"], "layer.removeJoin", json!({})),
             (&[crate::project::MAP_THEMES], "map.theme.add", json!({"name": "Day"})),
             (&[crate::project::MAP_THEMES], "map.theme.apply", json!({"name": "Day"})),
             (&["layer-tone"], "layer.tone", json!({"saturation": -100})),

@@ -238,6 +238,14 @@ thread_local! {
     static CURRENT: RefCell<Option<Arc<Control>>> = const { RefCell::new(None) };
 }
 
+/// Runs `work` outside the running control and request: for upkeep of the project that must end
+/// whoever asked, which a Cancel or a scope withdrawn midway would leave half done.
+pub fn uninterrupted<T>(work: impl FnOnce() -> T) -> T {
+    let _current = install(None);
+    let _data = rustgis_data::progress::install(None);
+    rustgis_data::source::remote::with_captured_still(None, work)
+}
+
 /// The control of the run on this thread, if any.
 pub fn current() -> Option<Arc<Control>> {
     CURRENT.with(|c| c.borrow().clone())

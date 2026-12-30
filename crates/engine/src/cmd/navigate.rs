@@ -311,10 +311,14 @@ fn duplicate_map(s: &mut Session, p: &Value) -> CmdResult {
     m.label_lock = None;
     m.label_lock_line_anchors.clear();
     m.renew_instance_id();
+    let mut read_as = Vec::new();
     for l in &mut m.layers {
+        read_as.push((l.name.clone(), l.instance_id(), l.id));
         l.renew_instance_id();
         l.selection.clear();
     }
+    // Each join reads the copy of the layer it read (#4161), whatever else has that name.
+    super::join::follow_copies(&mut m, &read_as);
     let name = m.name.clone();
     let was_active = i == s.project.active_map;
     s.project.maps.insert(i + 1, m);

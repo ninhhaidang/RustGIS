@@ -455,6 +455,28 @@ See [Editing](editing.md) for field
 calculations and data-design rules. Streamed layers must first be loaded with **Load All
 Features**.
 
+**Joins kept on a layer.** `layer.addJoin` adds the fields of a standalone table, or of another layer
+of the map, to a feature layer by a key, one row to one (the first row of a repeated key), without
+making a new layer:
+
+```bash
+rustgis-cli run --data areas.geojson --data census.csv \
+  --cmd 'layer.addJoin={"layer":"areas","field":"code","joinTable":"census"}'
+```
+
+The fields are named `census.people` and are read-only; quote the name in an expression
+(`"census.people" > 100`). The join is saved with the project, its values follow changes to the keys,
+the layer's rows and the joined side, and an export keeps the values as fields of its own. Saving to the layer's source
+leaves them out. `layer.removeJoin` and `layer.removeAllJoins` take them away. Layers read in place,
+and layers edited in a GeoPackage or PostGIS table, can't have joins. A saved project keeps which
+table or layer is joined, so a rename, or another layer given its name, changes nothing. A layer
+file, a saved map (`.rgismap`) or a layer copied elsewhere finds the joined side by its name, among
+tables for a join of a table and among layers for a join of a layer. A map imported from a project
+(`.rgis`) reads a joined layer that comes with it, and finds a joined table by name. A layer copied,
+saved in a group file or taken offline together with the layer it joins reads that copy.
+A definition query or display filter that can no longer read a joined field, as after that column is
+deleted, filters nothing, and a notice says so.
+
 **Codes for missing values.** Some published tables write a missing value as a number, such as
 -99997, which then counts in means, sums and class breaks. When a layer or table added from a file
 has a numeric field with -999, or a number of four digits or more that is all nines but the last,

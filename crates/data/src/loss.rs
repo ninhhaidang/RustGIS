@@ -1139,6 +1139,18 @@ loss_codes! {
         "A line's one-way value was not understood, so RustGIS took the line as open both ways.",
         "Write the one-way field using supported values (1, yes, FT or F as drawn; -1, reverse, TF or T against it; 0, no, B, both or empty for both ways; N or none for closed)."
     ),
+    DroppedJoin => (
+        "dropped.join",
+        Dropped,
+        "A join, or the fields it adds, was left out.",
+        "Save or package the project, which holds the table or layer a join reads, and give a layer at most 16 joins."
+    ),
+    ChangedJoin => (
+        "changed.join",
+        Changed,
+        "Joined fields were written as the layer's own fields, without the join that kept them up to date.",
+        "Keep the project: what was packaged no longer follows changes to the joined table."
+    ),
 }
 
 /// The guide's page of loss codes, which has an entry for each, anchored by its identifier.

@@ -965,6 +965,12 @@ pub struct Piece {
     held: std::sync::Weak<dyn std::any::Any + Send + Sync>,
 }
 
+impl std::fmt::Debug for Piece {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Piece({:#x})", self.id())
+    }
+}
+
 impl Piece {
     fn of<T: std::any::Any + Send + Sync>(arc: &std::sync::Arc<T>) -> Piece {
         let held: std::sync::Weak<dyn std::any::Any + Send + Sync> = std::sync::Arc::downgrade(arc) as _;
@@ -1055,6 +1061,31 @@ impl Features {
         let generation = raster::crs::grid_generation();
         let kept = *self.whole.lonlat_extent.read().unwrap_or_else(|e| e.into_inner());
         kept.filter(|(kept, g, _)| (*kept, *g) == (crs, generation)).map(|(_, _, e)| e)
+    }
+
+    /// The storage of column `field`, part by part: the same pieces (by [`Piece::id`], while they
+    /// are kept) as long as no value of the column and no row changes.
+    pub fn column_pieces(&self, field: usize) -> Vec<Piece> {
+        self.table.column_pieces(field).collect()
+    }
+
+    /// The storage of the rows' ids: the same pieces while the same rows are there in the same order.
+    pub fn id_pieces(&self) -> Vec<Piece> {
+        self.table.id_pieces().collect()
+    }
+
+    /// The rows' ids and the columns at `kept`, in that order, shared with these until one of the
+    /// two is written, and no geometry: what [`Features::rows_differing`] reads of the rows as they
+    /// were, without keeping the geometry they had.
+    pub fn values_only(&self, kept: &[usize]) -> Features {
+        Features { table: std::sync::Arc::new(self.table.values_only(kept)), ..Features::default() }
+    }
+
+    /// The rows that are new, by id, or changed since `before` in `columns`, pairs of a column here
+    /// and the one of `before` it is compared with. Costs what changed: storage both hold isn't
+    /// read.
+    pub fn rows_differing(&self, before: &Features, columns: &[(usize, usize)]) -> Vec<usize> {
+        self.table.rows_differing(&before.table, columns)
     }
 
     /// Keeps the codes found in the fields `fields` of these rows, for them and their copies until

@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rustgis_data::loss::Note;
 use rustgis_map::{Layer, LayerGroup, MAX_GROUP_DEPTH, MAX_GROUPS};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -210,7 +211,7 @@ pub(crate) fn construction_notes(s: &Session, p: &Value) -> Result<Vec<rustgis_d
 /// The layer file of the group `p` names, for the file `out` describes: its name (the outermost
 /// group's), its bytes, and what it says of the layers left linked to files outside it. Local
 /// rasters are embedded within one budget for the whole file, as a map file's are.
-pub(crate) fn output_within(s: &mut Session, p: &Value, out: Output<'_>) -> Result<(String, Vec<u8>, Option<String>), String> {
+pub(crate) fn output_within(s: &mut Session, p: &Value, out: Output<'_>) -> Result<(String, Vec<u8>, Vec<Note>), String> {
     let (groups, layers) = saved_group(s, p)?;
     if layers.iter().any(|l| l.dataset.source.as_deref().is_some_and(|source| source.starts_with("geolibre-pending:"))) {
         return Err("a layer of the group is still downloading; wait for it to finish before saving".into());
@@ -220,6 +221,11 @@ pub(crate) fn output_within(s: &mut Session, p: &Value, out: Output<'_>) -> Resu
     let linked: Vec<&str> = layers.iter().filter(|l| l.linked_file().is_some()).map(|l| l.name.as_str()).collect();
     let edited: Vec<&str> = layers.iter().filter(|l| l.edits_saved_outside()).map(|l| l.name.as_str()).collect();
     let linked = super::items::linked_said("Save Layer File", "the layer file", &linked, &edited);
+    let m = s.map();
+    let unsaved = super::items::unsaved_joins(layers.iter(), |l, join| {
+        super::join::reads_from(&m.layers, &s.project.tables, l, join).flatten().is_some_and(|id| layers.iter().any(|x| x.id == id))
+    });
+    let linked: Vec<Note> = linked.into_iter().map(Note::plain).chain(unsaved).collect();
     let name = groups.first().map(|g| g.name.clone()).unwrap_or_default();
     let bytes = super::items::durable_bytes_with(s, layers, |layers| crate::project::group_file_within(&groups, layers, out))?;
     Ok((name, bytes, linked))

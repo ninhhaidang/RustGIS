@@ -2712,6 +2712,8 @@ impl Session {
         session.say_unread_styles();
         // A project opened: its layers keep new ids above those field packages hold.
         session.keep_field_floors();
+        // A project saves a join, not its columns: here before anything reads the layers (#4161).
+        session.refresh_joins();
         session
     }
 

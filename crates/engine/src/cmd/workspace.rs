@@ -425,10 +425,14 @@ pub fn commands() -> Vec<C> {
                 note_unbound(s, unbound, &format!("the offline map '{}'", m.name));
                 // Reading a project checks only maps' layers, not offline snapshots', so their
                 // selections are put right here.
+                let mut read_as = Vec::new();
                 for l in &mut m.layers {
+                    read_as.push((l.name.clone(), l.instance_id(), l.id));
                     l.renew_instance_id();
                     l.normalize_selection();
                 }
+                // Each join reads the copy of the layer it read (#4161), whatever else has that name.
+                super::join::follow_copies(&mut m, &read_as);
                 // As a project's maps say when opened (#1596).
                 for (_, text) in crate::project::label_losses::hidden(m.layers.iter()) {
                     s.notify(text, false);
@@ -1348,6 +1352,12 @@ fn snapshot(m: &mut rustgis_map::Map, e: &Extent) -> Result<rustgis_map::Map, St
         // the id of one left out, or deleted since a package of the area was made.
         c.dataset.features.keep_ids_above(l.dataset.features.highest_id());
         c.selection.clear();
+        // Nor what its joins last matched: the home layer's whole key and joined columns, which
+        // would be kept as long as the area (#4161).
+        for join in &mut c.joins {
+            join.applied.seen = Default::default();
+            join.applied.text = 0;
+        }
         // Only part of the rows read: no longer the layer its file's record describes.
         c.synced = None;
         // Nor the rows a GeoPackage or PostGIS table was loaded with: saved to the table, the rows
@@ -1618,11 +1628,16 @@ fn sync_area_counting(
             let Some(sl) = src.layers.iter_mut().find(|l| l.id == ol.id && !l.is_raster()) else { continue };
             let (lname, sl_id) = (sl.name.clone(), sl.id);
             let lost_before = lost.len();
+            // Without joined fields (#4161): they are no part of what either side edits.
+            sl.detach_joins();
+            let mut ol = ol.clone();
+            ol.detach_joins();
             // Compared and merged in longitude/latitude, as a package returns its features, whatever
             // system the source, its last synced copy or the package hold them in; the source is
             // written back in its own, its unchanged places as stored (`results_from_lonlat`).
             let ol_ds = ol.dataset.in_lonlat().map_err(|e| sync_error(&ol.name, e))?;
-            let last_synced = area.data.layers.iter().find(|l| l.id == ol.id).map(|l| &l.dataset);
+            let synced_own = area.data.layers.iter().find(|l| l.id == ol.id).map(rustgis_map::Layer::own_dataset);
+            let last_synced = synced_own.as_deref();
             let baseline = last_synced.map(|d| d.in_lonlat()).transpose().map_err(|e| sync_error(&ol.name, e))?;
             // Fields are matched by name, not by position: a field added to the source meanwhile, or
             // the fields put in another order, changes no feature's values. `to_source[i]` is the
@@ -2037,9 +2052,12 @@ pub(crate) fn renew_area(
         m.offline_area_id = (!id.is_empty()).then(|| id.clone());
         // A copy of the source map: a map, and layers, of its own.
         m.renew_instance_id();
+        let mut read_as = Vec::new();
         for l in &mut m.layers {
+            read_as.push((l.name.clone(), l.instance_id(), l.id));
             l.renew_instance_id();
         }
+        super::join::follow_copies(m, &read_as);
     }
     if let Some(a) = s.project.offline_areas.get_mut(ai) {
         a.data = fresh;
@@ -2052,8 +2070,8 @@ pub(crate) fn renew_area(
 }
 
 /// Whether offline area `ai`'s offline map is open with edits not synced to its map yet: a feature
-/// layer whose rows or fields differ from the area's snapshot, or one added or removed. Rows still
-/// shared with the snapshot are the same without being compared.
+/// layer whose rows or fields differ from the area's snapshot, or one added or removed. What is
+/// still shared with the snapshot is the same without being compared.
 pub(crate) fn area_unsynced(project: &Project, ai: usize) -> bool {
     let (Some(area), Some(open)) = (project.offline_areas.get(ai), area_map_index(project, ai).and_then(|i| project.maps.get(i))) else {
         return false;
@@ -2062,12 +2080,14 @@ pub(crate) fn area_unsynced(project: &Project, ai: usize) -> bool {
     layers(open) != layers(&area.data)
         || open.layers.iter().filter(|l| !l.is_raster()).any(|l| {
             area.data.layers.iter().find(|b| b.id == l.id).is_none_or(|b| {
+                // Neither side's joined columns (#4161): they are not synced.
+                let (ours, theirs) = (l.own_dataset(), b.own_dataset());
                 // Coordinates read in another system (Define Projection) are an edit though the rows
                 // are the same.
-                l.dataset.coord_crs() != b.dataset.coord_crs()
-                    || l.dataset.crs != b.dataset.crs
-                    || l.dataset.fields != b.dataset.fields
-                    || (!l.dataset.features.shares(&b.dataset.features) && l.dataset.features != b.dataset.features)
+                ours.coord_crs() != theirs.coord_crs()
+                    || ours.crs != theirs.crs
+                    || ours.fields != theirs.fields
+                    || (!super::join::own_unchanged(l, &theirs) && ours.features != theirs.features)
             })
         })
 }

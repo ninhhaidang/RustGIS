@@ -39,6 +39,7 @@ pub mod imagery;
 pub(crate) mod in_blocks;
 mod info_chart;
 pub mod items;
+pub(crate) mod join;
 pub(crate) mod kept_read;
 pub(crate) mod label_report;
 pub mod labels;
@@ -124,6 +125,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(sources::commands());
     v.extend(connections::commands());
     v.extend(layer::commands());
+    v.extend(join::commands());
     v.extend(diagram::commands());
     v.extend(group::commands());
     v.extend(layer_copy::commands());

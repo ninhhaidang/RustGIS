@@ -349,7 +349,8 @@ impl GivenRows {
             .into_iter()
             .flat_map(|m| &m.layers)
             .filter(|l| !l.is_raster() && !l.is_streamed())
-            .map(|l| (l.id, l.name.clone(), l.dataset.clone()))
+            // Without joined columns (#4161): they are neither given nor edited in the field.
+            .map(|l| (l.id, l.name.clone(), l.own_dataset().into_owned()))
             .collect();
         GivenRows { package: package.to_string(), layers }
     }
@@ -708,7 +709,9 @@ pub(crate) fn list(map: &rustgis_map::Map, package: &str) -> Result<Option<Chang
         // Each row's shape is compared in the copy's system: as it is held, when the layer still is
         // in it; else converted one row at a time.
         let to = layer.dataset.coord_crs().to(g.crs.unwrap_or(Crs::LonLat))?;
-        let ds = &layer.dataset;
+        // Joined columns (#4161) are no edit: the copy was given without them.
+        let own = layer.own_dataset();
+        let ds = &*own;
         // Where the map holds each of the copy's fields, by name, and the fields added since.
         let fields: Vec<Option<usize>> = g.fields.iter().map(|n| ds.field_index(n)).collect();
         let added_fields: Vec<usize> = (0..ds.fields.len()).filter(|j| !fields.contains(&Some(*j))).collect();
@@ -830,6 +833,15 @@ fn apply_counting(
         .position(|m| m.name.eq_ignore_ascii_case(&source))
         .ok_or_else(|| format!("the source map '{source}' is gone"))?;
     crate::project::ensure_map_imports_complete(s.project.maps.get(si).ok_or("the source map is gone")?)?;
+    // Without joined fields (#4161), as a sync compares and merges: a joined value that differs
+    // is no change made at home.
+    let mut edited = edited.clone();
+    edited.layers.iter_mut().for_each(rustgis_map::Layer::detach_joins);
+    let edited = &edited;
+    if let Some(src) = s.project.maps.get_mut(si) {
+        let returned = |l: &&mut rustgis_map::Layer| changes.layers.iter().any(|c| c.layer == l.id);
+        src.layers.iter_mut().filter(returned).for_each(rustgis_map::Layer::detach_joins);
+    }
     let next_generation =
         s.project.offline_areas.get(ai).is_some_and(|a| !a.generation.is_empty()).then(crate::project::field_id).transpose()?;
     let src = s.project.maps.get(si).ok_or("the source map is gone")?;

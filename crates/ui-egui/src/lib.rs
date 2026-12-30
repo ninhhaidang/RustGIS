@@ -11345,6 +11345,8 @@ impl RustGisApp {
         rustgis_engine::render::on_the_interface_thread();
         // Layers landed from a background read meanwhile learn their map's system too.
         self.session.note_shown_systems();
+        // A join whose table or layer changed by a load landing between commands (#4161).
+        self.session.refresh_joins();
         // A pass egui asks to repeat is the same frame: `ui` sets the delay once, from the first pass.
         if ctx.current_pass_index() == 0 {
             self.frame_start = Some(web_time::Instant::now());

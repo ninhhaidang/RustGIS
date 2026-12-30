@@ -555,6 +555,8 @@ fn apply_core<B: AsPrior>(
     let t = now();
     let mut counts = EditCounts::default();
     let archiving = l.design.archive.is_some();
+    // Kept without the joined values (#4161): they aren't the layer's, and a restore would not fit.
+    let joined = super::join::joined_columns(l);
     let mut entries = Vec::new();
     for c in &changes {
         let after = c.row.and_then(|r| l.dataset.features.row(r));
@@ -575,8 +577,8 @@ fn apply_core<B: AsPrior>(
             entries.push(rustgis_map::design::ArchiveEntry {
                 time: t,
                 id: fid,
-                before: before.map(RowRef::to_feature),
-                after: after.map(RowRef::to_feature),
+                before: before.map(|r| super::join::own_feature(r, &joined)),
+                after: after.map(|r| super::join::own_feature(r, &joined)),
             });
         }
     }
@@ -3179,6 +3181,10 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
     };
     let mut touched: Vec<(u64, Option<Feature>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    // Judged with the joined fields there: a display expression may read one beside the area.
+    let display_area = has_area_display(l);
+    // The archive holds the layer's own values (#4161): the joins are worked out again after.
+    l.detach_joins();
     // Rows by feature id, kept up to date as features come back or go.
     let mut index: std::collections::HashMap<u64, usize> = l.dataset.features.rows().enumerate().map(|(i, f)| (f.id(), i)).collect();
     for (fid, before) in &undo {
@@ -3210,7 +3216,7 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
             (None, None) => {}
         }
     }
-    if (has_area_display(l)
+    if (display_area
         || l.design.rules.iter().any(|rule| {
             rule.kind == RuleKind::Constraint
                 && rustgis_data::query::parse_fields(&rule.expression, &l.dataset).is_ok_and(|expr| rustgis_data::query::uses_area(&expr))

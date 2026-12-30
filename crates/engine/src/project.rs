@@ -233,6 +233,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layer-glow",
     "layer-tone",
     "layer-tone-mask",
+    "layer-joins",
     "layer-credit",
     ATTENTION_EXCLUSIONS,
     "unique-keep-order",
@@ -2870,6 +2871,8 @@ impl Project {
             has_parquet_geometry_column = doc.check_format("project")?.has(PARQUET_GEOMETRY_COLUMN);
         }
         let mut p = parsed.map_err(refused)?;
+        // While its ids are the file's own (#4161).
+        crate::cmd::join::bind_saved_sources(&mut p);
         // Projects saved before `parquet-geometry-column` could store an unused `"layer"` value in
         // `source.table` on a GeoParquet layer while always reading its main column. Clear that
         // legacy value when normalizing an opened project so upgrading preserves the main column

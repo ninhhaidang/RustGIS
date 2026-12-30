@@ -110,6 +110,7 @@ pub fn complete_at(text: &str, cursor: usize, ds: &Dataset) -> Option<Completion
         validate_areas: false,
         check_cancel: false,
         probe: Some(RefCell::new(Probe::default())),
+        missing: None,
         calls: Vec::new(),
     };
     // Read for what it notes on the way: an error at the end (nothing more to read) is expected.

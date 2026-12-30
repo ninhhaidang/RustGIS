@@ -344,7 +344,7 @@ pub(crate) fn schema_change_notes(
         return Vec::new();
     }
     let mut notes = Vec::new();
-    let label_losses = super::service::group::reloaded_label_losses(layer, Some(old_fields), partial);
+    let label_losses = super::service::group::reloaded_label_losses(layer, Some(old_fields), partial, &[]);
     if label_losses.lost_by > 0 {
         notes.push(Note::plain(format!(
             "{} label expression(s) don't read against the reloaded fields and are kept but left out when drawing",

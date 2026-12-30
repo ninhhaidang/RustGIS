@@ -104,8 +104,10 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
     #[cfg(not(target_arch = "wasm32"))]
     {
         use super::exports::{Then, Wrote};
+        // Without joined fields (#4161), which are never written to the file.
         let (synced, path, dataset, instance, name) =
-            (synced.clone(), path.to_string(), l.dataset.clone(), l.instance_id(), l.name.clone());
+            (synced.clone(), path.to_string(), l.own_dataset().into_owned(), l.instance_id(), l.name.clone());
+        let shown = dataset.clone();
         Ok(Box::new(move || {
             // The digests the record needs, before anything is written, so Cancel can't leave a
             // written file without its record, kept for the publish, which takes them for the
@@ -190,11 +192,12 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                         // value, whole numbers as integers). Edited, it keeps its edits, which
                         // the file then lacks.
                         if let Some(held) = held
-                            && l.dataset.features.shares(&dataset.features)
-                            && l.dataset.fields == dataset.fields
-                            && l.dataset.crs == dataset.crs
-                            && l.dataset.held_in == dataset.held_in
+                            && super::join::own_unchanged(l, &shown)
+                            && l.dataset.crs == shown.crs
+                            && l.dataset.held_in == shown.held_in
                         {
+                            // The rows as the file holds them: the joins are worked out for them.
+                            l.detach_joins();
                             l.dataset.features = held.features;
                             l.dataset.fields = held.fields;
                             l.dataset.crs = held.crs;
@@ -209,6 +212,9 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                     }
                     _ => s.warn(format!("{said} was written, but {name} changed while it was: add the file again to compare them")),
                 }
+                // Landing from the background has no command after it: the joined fields are back
+                // before anything reads the layer.
+                s.refresh_joins();
                 s.notify_written(format!("Published {name} to {said}"));
                 s.retain_written_notices(mark);
                 Ok(())
@@ -235,8 +241,8 @@ fn ahead_key(id: u32) -> String {
     format!("syncState:{id}")
 }
 
-/// A check of a layer made ahead: the record, path and rows checked (the rows shared with the
-/// layer, not copied), the rows' digest and what changed in the files.
+/// A check of a layer made ahead: the record, path and the layer's own rows checked (shared
+/// with the layer, not copied), the rows' digest and what changed in the files.
 #[cfg(not(target_arch = "wasm32"))]
 struct Checked {
     synced: rustgis_data::sync::Synced,
@@ -250,13 +256,13 @@ struct Checked {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Checked {
-    /// Whether it checked layer `l` as it is: the same record and path, and the same rows (the
-    /// same allocation: an edit copies them), fields and coordinate system.
+    /// Whether it checked layer `l` as it is: the same record and path, and the same own rows
+    /// (an edit copies what it writes; a join worked out again since writes none of them),
+    /// fields and coordinate system.
     fn of(&self, l: &rustgis_map::Layer) -> bool {
         l.synced.as_ref() == Some(&self.synced)
             && l.dataset.source.as_deref() == Some(self.path.as_str())
-            && l.dataset.features.shares(&self.dataset.features)
-            && l.dataset.fields == self.dataset.fields
+            && super::join::own_unchanged(l, &self.dataset)
             && l.dataset.crs == self.dataset.crs
     }
 }
@@ -268,7 +274,8 @@ impl Checked {
 pub(crate) fn sync_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWork> {
     let id = s.layer_id(p).ok()?;
     let l = s.map().layer(id)?;
-    let (synced, path, dataset) = (l.synced.clone()?, l.dataset.source.clone().filter(|p| local_file(p))?, l.dataset.clone());
+    let (synced, path) = (l.synced.clone()?, l.dataset.source.clone().filter(|p| local_file(p))?);
+    let dataset = l.own_dataset().into_owned();
     let retained = s.undo_memory.readers().retain(dataset.features.pieces().collect());
     Some(super::reads::ahead("Source File State", ahead_key(id), move || {
         let changed = synced.files.changed(std::path::Path::new(&path)).map_err(|e| e.to_string());
@@ -310,7 +317,7 @@ fn sync_state(s: &mut Session, p: &Value) -> CmdResult {
             // Checking again here would hold the window: the check made on its thread is dropped.
             Some(_) => return Err("the layer or its file's record changed while it was checked: check again".into()),
             None => (
-                synced.digest_of(&l.dataset).map_err(|e| e.to_string())?,
+                synced.digest_of(&l.own_dataset()).map_err(|e| e.to_string())?,
                 synced.files.changed(std::path::Path::new(&path)).map_err(|e| e.to_string())?,
             ),
         };

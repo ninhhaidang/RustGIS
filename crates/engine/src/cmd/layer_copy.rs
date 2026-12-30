@@ -251,11 +251,13 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
     let mut new_ids: HashMap<u32, u32> = HashMap::new();
     // Each pasted layer's name as copied, in drawing order, to find masks by.
     let mut copied: Vec<(String, u32)> = Vec::new();
+    // Each pasted layer's name and identity as copied, for the joins that read it.
+    let mut read_as: Vec<(String, u64, u32)> = Vec::new();
     let mut pasted: Vec<u32> = Vec::new();
     // Copies' names cut so " copy" and a number fit, counted to be said.
     let mut names_cut = 0usize;
     for mut l in clip.layers {
-        let old = l.id;
+        let (old, instance) = (l.id, l.instance_id());
         let (name, cut) = unique_layer_name(m, &l.name);
         names_cut += usize::from(cut);
         let was = std::mem::replace(&mut l.name, name.clone());
@@ -263,9 +265,12 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
         let id = m.add_layer(l);
         m.place_layer(id, into, before)?;
         new_ids.insert(old, id);
+        read_as.push((was.clone(), instance, id));
         copied.push((was, id));
         pasted.push(id);
     }
+    // A join whose layer was pasted too reads that copy (#4161).
+    super::join::follow_copies(m, &read_as);
     // A mask follows its layer when that was pasted too; one the map lacks is cleared. Masks are
     // found as the renderer finds them: the first polygon layer of that name, case aside (ASCII).
     // A raster mask (#3147) follows its raster the same way, found as a raster layer.

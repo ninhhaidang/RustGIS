@@ -595,12 +595,37 @@ fn left_linked<'a>(what: &str, maps: impl IntoIterator<Item = &'a Map>) -> Optio
 }
 
 /// `names`, at most [`MAX_LINKED_NAMED`] of them listed and the rest counted.
-fn listed(names: &[&str]) -> String {
+pub(super) fn listed(names: &[&str]) -> String {
     let mut listed = names[..names.len().min(MAX_LINKED_NAMED)].join(", ");
     if names.len() > MAX_LINKED_NAMED {
         listed.push_str(&format!(" and {} more", names.len() - MAX_LINKED_NAMED));
     }
     listed
+}
+
+/// Says the joins of `layers` whose table or layer the file doesn't hold, as `saved` tells
+/// (#4161): the file keeps such a join, not its values.
+pub(super) fn unsaved_joins<'a>(
+    layers: impl Iterator<Item = &'a rustgis_map::Layer>,
+    saved: impl Fn(&rustgis_map::Layer, &rustgis_map::join::Join) -> bool,
+) -> Option<rustgis_data::loss::Note> {
+    said_unsaved(&unsaved(layers, saved))
+}
+
+/// The joins of `layers` that `saved` says the file doesn't hold, as `layer (source)`.
+fn unsaved<'a>(
+    layers: impl Iterator<Item = &'a rustgis_map::Layer>,
+    saved: impl Fn(&rustgis_map::Layer, &rustgis_map::join::Join) -> bool,
+) -> Vec<String> {
+    layers.flat_map(|l| l.joins.iter().filter(|j| !saved(l, j)).map(move |j| format!("{} ({})", l.name, j.from))).collect()
+}
+
+/// One notice for the joins `lost`, with how many.
+fn said_unsaved(lost: &[String]) -> Option<rustgis_data::loss::Note> {
+    let names: Vec<&str> = lost.iter().map(String::as_str).collect();
+    let said =
+        || format!("{} join(s) saved without their values, as what they read isn't saved with them: {}", names.len(), listed(&names));
+    (!names.is_empty()).then(|| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedJoin, said()))
 }
 
 /// What [`left_linked`] says of the layers `names` left linked to files outside `holder` (the
@@ -1245,6 +1270,14 @@ fn package_project(s: &mut Session, notes: &mut rustgis_data::loss::Notes, out: 
     // Offline areas are maps too, and their copies keep a streamed layer's source and the tiles.
     let linked = left_linked("Package Project", p.maps.iter().chain(p.offline_areas.iter().map(|a| &a.data)));
     let name = p.name.clone();
+    let mut lost = Vec::new();
+    for m in p.maps.iter().chain(p.offline_areas.iter().map(|a| &a.data)) {
+        // The package holds the tables, and every layer of the map.
+        let held =
+            |l: &rustgis_map::Layer, join: &rustgis_map::join::Join| super::join::reads_from(&m.layers, &p.tables, l, join).is_some();
+        lost.extend(unsaved(m.layers.iter(), held));
+    }
+    notes.extend(said_unsaved(&lost));
     let readme = format!("{} — a RustGIS project package.\nOpen it with RustGIS (Project › Open), or unzip it for {}.rgis.\n", name, name);
     // The package as unzipped, the README with it, within what a zip and a project may hold.
     let limit = crate::project::max_bytes().min(rustgis_data::zip::MAX_TOTAL as u64);
@@ -1375,9 +1408,29 @@ fn package_map(
 ) -> Result<Vec<u8>, String> {
     let mut m = embedded_map(s.map(), &mut MAX_EMBED.clone());
     let themes = m.themes.len();
+    // Before the joins are said: a mobile package leaves hidden layers out, joins and all.
     if mobile {
         m = mobile_map(m);
     }
+    // A map package holds no standalone tables, so what was joined goes as fields (#4161).
+    let baked: Vec<&str> =
+        m.layers.iter().filter(|l| l.joins.iter().any(|j| !j.applied.fields.is_empty())).map(|l| l.name.as_str()).collect();
+    let baked = (!baked.is_empty()).then(|| {
+        let said = format!("{}: joined fields are packaged as fields of their own, without the join", listed(&baked));
+        rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::ChangedJoin, said)
+    });
+    // A join with no fields now has nothing to bake: said, as its definition goes too.
+    let gone: Vec<String> = m
+        .layers
+        .iter()
+        .flat_map(|l| l.joins.iter().filter(|j| j.applied.fields.is_empty()).map(move |j| format!("{} ({})", l.name, j.from)))
+        .collect();
+    let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
+    let gone = (!gone.is_empty()).then(|| {
+        let said = format!("Joins with no fields now are left out of the package: {}", listed(&gone));
+        rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedJoin, said)
+    });
+    m.layers.iter_mut().for_each(|l| l.joins.clear());
     // What Simplify left alone or changed beyond simplifying (a latitude past a pole taken as the
     // pole, a one-vertex line part left out, a feature left as it was or too intricate, a valid
     // polygon made invalid, #4520), over all the layers: said once the package is made, one notice
@@ -1421,6 +1474,9 @@ fn package_map(
     parts.push(format!("{}.rgismap", safe(&name)), bytes)?;
     parts.push("README.txt".into(), readme.into_bytes())?;
     let archive = parts.zip()?;
+    for said in baked.into_iter().chain(gone) {
+        s.say(said);
+    }
     for said in notes.without_polar().notes("Mobile map package, simplifying") {
         s.say(said);
     }
@@ -2789,6 +2845,11 @@ fn item_output_within(
             let map = saved_map(s, p)?;
             crate::project::ensure_map_imports_complete(map)?;
             let map = embedded_map(map, &mut MAX_EMBED.clone());
+            let held = |l: &rustgis_map::Layer, join: &rustgis_map::join::Join| {
+                let read = super::join::reads_from(&map.layers, &s.project.tables, l, join).flatten();
+                read.is_some_and(|id| map.layers.iter().any(|x| x.id == id))
+            };
+            construction_notes.extend(unsaved_joins(map.layers.iter(), held));
             let name = map.name.clone();
             (name, durable_bytes_with(s, map, |map| crate::project::map_file_within(map, out))?)
         }
@@ -2804,6 +2865,7 @@ fn item_output_within(
                 return Err("this layer is still downloading; wait for it to finish before saving".into());
             }
             let layer = embed_layer(l, &mut MAX_EMBED.clone());
+            construction_notes.extend(unsaved_joins(std::iter::once(&layer), |_, _| false));
             let name = layer.name.clone();
             (name, durable_bytes_with(s, layer, |layer| crate::project::layer_file_within(layer, out))?)
         }
@@ -2827,6 +2889,8 @@ fn item_output_within(
         }
         "template" => {
             s.project.ensure_imports_complete()?;
+            // A template keeps no rows, of layers or of tables.
+            construction_notes.extend(unsaved_joins(s.project.maps.iter().flat_map(|m| &m.layers), |_, _| false));
             let (mut t, TemplateLosses { label_moves, offline_areas, archived_edits, source_references }) = template(&s.project);
             if let Some(n) = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
                 t.name = super::within("name", "a template's name", n, 200)?;
