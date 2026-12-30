@@ -1705,6 +1705,10 @@ pub struct UiState {
     pub(crate) in_use: inuse::InUse,
     /// Tabs hidden from the ribbon (Settings › Customize › Ribbon).
     pub hidden_tabs: Vec<String>,
+    /// Groups hidden from their tab, as (tab, group id): the same menu.
+    pub hidden_groups: Vec<(String, String)>,
+    /// The saved hidden groups couldn't be read, so they are kept and changes aren't saved over them.
+    pub hidden_groups_unreadable: bool,
     /// Extra Quick Access Toolbar commands.
     pub quick_access: Vec<String>,
     pub(crate) history_jump: Option<chrome::HistoryJump>,
@@ -2180,6 +2184,8 @@ impl Default for UiState {
             zarr: Default::default(),
             geolibre_zarr: Vec::new(),
             hidden_tabs: Vec::new(),
+            hidden_groups: Vec::new(),
+            hidden_groups_unreadable: false,
             quick_access: Vec::new(),
             history_jump: None,
             pdf_georeference: true,
@@ -3175,6 +3181,18 @@ impl RustGisApp {
         // Which extensions are on, before the tabs they add are looked at.
         extensionsui::load(&mut self);
         self.ui.hidden_tabs = ribbon::current_hidden_tabs(list(self.services.load_pref.as_ref().and_then(|load| load("hidden_tabs"))));
+        if let Some(saved) = self.services.load_pref.as_ref().and_then(|load| load("hidden_groups")) {
+            match serde_json::from_str(&saved) {
+                Ok(groups) => self.ui.hidden_groups = ribbon::groups::current_hidden_groups(groups),
+                Err(_) => {
+                    self.ui.hidden_groups_unreadable = true;
+                    self.session.notify(
+                        tl!("The saved list of hidden ribbon groups can't be read: it is left as it is, every group shows, and groups hidden now stay hidden only until the app closes.").to_string(),
+                        false,
+                    );
+                }
+            }
+        }
         self.ui.quick_access.clear();
         for id in list(self.services.load_pref.as_ref().and_then(|load| load("quick_access"))) {
             let id = keymap::current_id(&id).to_string();
@@ -8905,6 +8923,36 @@ impl RustGisApp {
                 let tab = p.get("tab").and_then(Value::as_str).ok_or("tab is required")?.to_string();
                 if ribbon::FIXED_TABS.contains(&tab.as_str()) {
                     return Err(format!("the {tab} tab always shows"));
+                }
+                if let Some(group) = p.get("group").filter(|g| !g.is_null()) {
+                    let entry = (tab, group.as_str().ok_or_else(|| tl!("group must be a group's name").to_string())?.to_string());
+                    if self.ui.hidden_groups.contains(&entry) {
+                        self.ui.hidden_groups.retain(|g| *g != entry);
+                    } else {
+                        let (tab, group) = &entry;
+                        let groups = ribbon::groups::of_tab(self, tab);
+                        if !groups.iter().any(|(id, _)| id == group) {
+                            let names: Vec<&str> = groups.iter().map(|(id, _)| id.as_str()).collect();
+                            return Err(if names.is_empty() {
+                                i18n::fmt("the {tab} tab isn't there or has no groups", &[("tab", tab)])
+                            } else {
+                                i18n::fmt(
+                                    "the {tab} tab has no group {group}: it has {names}",
+                                    &[("tab", tab), ("group", group), ("names", &names.join(", "))],
+                                )
+                            });
+                        }
+                        self.ui.hidden_groups.push(entry);
+                    }
+                    if self.ui.hidden_groups_unreadable {
+                        self.session.notify(
+                            tl!("The saved list of hidden ribbon groups couldn't be read when the app started, so this change isn't kept with the preferences: it lasts until the app closes.").to_string(),
+                            false,
+                        );
+                    } else if let Some(save) = &self.services.save_pref {
+                        save("hidden_groups", &json!(self.ui.hidden_groups).to_string());
+                    }
+                    return Ok(Value::Null);
                 }
                 if self.ui.hidden_tabs.contains(&tab) {
                     self.ui.hidden_tabs.retain(|t| *t != tab);

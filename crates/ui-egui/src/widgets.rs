@@ -1426,8 +1426,22 @@ fn menu_icon(ui: &Ui, resp: &Response, icon: &str) {
     icons::paint(ui.painter(), menu_icon_rect(ui, resp), icon, t.icon, t.accent);
 }
 
-/// A ribbon group: controls laid out left to right over a centred label, with a separator.
+/// A ribbon group: controls laid out left to right over a centred label, with a separator. Its
+/// English title is its id in Settings › Customize › Ribbon; nothing is drawn while it is hidden.
 pub fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    group_as(ui, title, title, add);
+}
+
+/// [`group`] with an id of its own, for a title that is already translated (a plugin's).
+pub fn group_as(ui: &mut Ui, id: &str, title: &str, add: impl FnOnce(&mut Ui)) {
+    if !crate::ribbon::groups::skip(ui, id) {
+        framed_group(ui, title, add);
+    }
+}
+
+/// [`group`], always drawn. Whatever goes through here counts as something the tab shows.
+pub(crate) fn framed_group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    crate::ribbon::groups::note_drawn(ui);
     let title = tl!(title);
     let t = Tokens::get(ui.ctx());
     let start = ui.cursor().min;

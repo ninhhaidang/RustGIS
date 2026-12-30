@@ -36,6 +36,13 @@ fn ui_commands_handle_hostile_params() {
     let bad_toggle = [json!({"on": []})];
     let bad_stop = [json!({"stop": []}), json!({"stop": true})];
     let bad_port = [json!({"port": []})];
+    let bad_group = [
+        json!({}),
+        Value::Null,
+        json!({"tab": "Home", "group": [1]}),
+        json!({"tab": "Home", "group": "x".repeat(100_000)}),
+        json!({"tab": [], "group": "Add"}),
+    ];
     for id in ui_command_ids() {
         let cases = match id {
             // The native folder chooser bypasses the unit-test picker.
@@ -47,6 +54,7 @@ fn ui_commands_handle_hostile_params() {
             "ui.mcpRelay" => &bad_port[..],
             // Any others start (or download) JupyterLab.
             "ui.jupyterLab" => &bad_stop[..],
+            "ui.customizeRibbon" => &bad_group[..],
             _ => &common[..],
         };
         let mut app = RustGisApp::new(Session::new(Project::default()));

@@ -1146,8 +1146,8 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   desktop, Fill and turning Auto Cache on run in the background: Cancel stops the fill after the
   layer it is on, and turns Auto Cache off. In the browser, and after a change of projection with
   Auto Cache on, the fill runs at once and can't be cancelled.
-- **Settings › Customize** chooses the ribbon's tabs and the Quick Access Toolbar's extra
-  buttons. Settings and Help always remain visible. **Help** opens the user guide and the
+- **Settings › Customize** chooses the ribbon's tabs and groups and the Quick Access Toolbar's
+  extra buttons. Settings and Help always remain visible. **Help** opens the user guide and the
   **Diagnostic Monitor** (frame rate, draw time, data size).
 - **Plugins**: **Plugins › Plugin Manager** installs, updates and removes [plugins](../plugins.md)
   from the registry at [plugins.rustgis.app](https://plugins.rustgis.app) or from a file.

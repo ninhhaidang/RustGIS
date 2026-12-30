@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 use crate::theme::{Tokens, regular, semibold};
 use crate::widgets::{
     CONTENT_H, Dragged, FilterOf, LABEL_H, big, big_form_menu, big_lit_form_menu, big_menu, big_split_form_menu, big_split_menu,
-    choice_button, choice_row, col, filter_submenu, filter_submenu_row, group, holds_settings, menu_item, picked, small, small_form_menu,
-    small_menu, submenu, submenu_row, text_w,
+    choice_button, choice_row, col, filter_submenu, filter_submenu_row, framed_group, group, group_as, holds_settings, menu_item, picked,
+    small, small_form_menu, small_menu, submenu, submenu_row, text_w,
 };
 use crate::{RightPane, RustGisApp, icons};
+
+pub(crate) mod groups;
 
 pub const TABS: [&str; 11] = ["Home", "Data", "Style", "Labeling", "Edit", "Analyze", "View", "Publish", "Plugins", "Settings", "Help"];
 
@@ -48,20 +50,26 @@ pub fn current_tab(name: &str) -> &str {
 pub fn current_hidden_tabs(saved: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for name in saved {
-        let tab = match name.as_str() {
-            "Map" => "Home",
-            "Analysis" => "Analyze",
-            "Share" => "Publish",
-            n => n,
-        };
-        if (TABS.contains(&tab) || tab.starts_with("plugin:") || tab.starts_with("extension:"))
-            && !FIXED_TABS.contains(&tab)
+        if let Some(tab) = hideable_tab(&name)
             && !out.iter().any(|t| t == tab)
         {
             out.push(tab.to_string());
         }
     }
     out
+}
+
+/// The current name of a saved tab that can be hidden; `None` for a tab that always shows or is
+/// gone.
+fn hideable_tab(name: &str) -> Option<&str> {
+    let tab = match name {
+        "Map" => "Home",
+        "Analysis" => "Analyze",
+        "Share" => "Publish",
+        n => n,
+    };
+    let known = TABS.contains(&tab) || tab.starts_with("plugin:") || tab.starts_with("extension:");
+    (known && !FIXED_TABS.contains(&tab)).then_some(tab)
 }
 
 /// The tab id of a plugin's own tab.
@@ -144,7 +152,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                     let tab = app.ui.tab.clone();
-                    match tab.as_str() {
+                    groups::draw_tab(app, ui, &tab, |app, ui| match tab.as_str() {
                         t if t.starts_with("plugin:") => plugin_tab(app, ui, t.trim_start_matches("plugin:")),
                         t if t.starts_with("extension:") => extension_groups(app, ui, t.trim_start_matches("extension:")),
                         "Data" => data_tab(app, ui),
@@ -158,7 +166,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                         "Settings" => settings_tab(app, ui),
                         "Help" => help_tab(app, ui),
                         _ => home_tab(app, ui),
-                    }
+                    });
                 });
             });
         });
@@ -2350,9 +2358,9 @@ fn sun_time_label(time: f64) -> String {
 
 fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
     // On a phone that left its touch interface for this one: the way back, first so a
-    // phone's narrow ribbon shows it.
+    // phone's narrow ribbon shows it, and never hidden.
     if app.touch.is_some() {
-        group(ui, "Interface", |ui| {
+        framed_group(ui, "Interface", |ui| {
             big(
                 ui,
                 app,
@@ -3048,7 +3056,13 @@ fn labeling_tab(app: &mut RustGisApp, ui: &mut Ui) {
 
 /// What a layer-dependent tab shows in place of its layer's groups: why there are none.
 fn layer_hint(ui: &mut Ui, text: &str) {
-    group(ui, "Layer", |ui| {
+    // Not a group of the tab's: hiding Style's Layer group leaves it. It says why the tab is bare.
+    hint(ui, "Layer", text);
+}
+
+/// A line of text in place of a tab's groups, under `title`.
+fn hint(ui: &mut Ui, title: &str, text: &str) {
+    framed_group(ui, title, |ui| {
         let t = Tokens::get(ui.ctx());
         ui.add_sized(vec2(220.0, CONTENT_H), egui::Label::new(egui::RichText::new(tl!(text)).color(t.text_dim)).wrap());
     });
@@ -4086,6 +4100,14 @@ fn export_layout_button(ui: &mut Ui, app: &mut RustGisApp, label: &str, desc: &s
     });
 }
 
+/// The enabled plugins with a group on the Plugins tab: those with commands or tools and no tab of
+/// their own.
+fn plugins_on_shared_tab() -> impl Iterator<Item = std::sync::Arc<rustgis_engine::plugins::Plugin>> {
+    rustgis_engine::plugins::list()
+        .into_iter()
+        .filter(|p| p.enabled && p.manifest.tab.is_none() && !(p.manifest.commands.is_empty() && p.manifest.tools.is_empty()))
+}
+
 fn plugins_tab(app: &mut RustGisApp, ui: &mut Ui) {
     group(ui, "Plugins", |ui| {
         big(
@@ -4143,12 +4165,9 @@ fn plugins_tab(app: &mut RustGisApp, ui: &mut Ui) {
     // (plugins with a tab of their own are on that tab instead).
     let lang = app.lang().code();
     // Its tools too: each opens in the Tools pane.
-    for p in rustgis_engine::plugins::list()
-        .into_iter()
-        .filter(|p| p.enabled && p.manifest.tab.is_none() && !(p.manifest.commands.is_empty() && p.manifest.tools.is_empty()))
-    {
+    for p in plugins_on_shared_tab() {
         let m = &p.manifest;
-        group(ui, m.translate(lang, &m.name), |ui| {
+        group_as(ui, &plugin_tab_id(&m.id), m.translate(lang, &m.name), |ui| {
             // Its panel first, when it has one.
             if let Some(d) = &m.panel {
                 let (icon, label, help) = panel_button(m, d, lang);
@@ -4403,7 +4422,7 @@ fn plugin_tab(app: &mut RustGisApp, ui: &mut Ui, plugin: &str) {
     let lang = app.lang().code();
     for (group_index, g) in tab.groups.iter().enumerate() {
         ui.push_id(group_index, |ui| {
-            group(ui, m.translate(lang, &g.label), |ui| {
+            group_as(ui, &g.label, m.translate(lang, &g.label), |ui| {
                 let mut remaining = g.items.as_slice();
                 let mut offset = 0;
                 while let Some(item) = remaining.first() {
@@ -4432,6 +4451,39 @@ fn plugin_tab(app: &mut RustGisApp, ui: &mut Ui, plugin: &str) {
     }
 }
 
+/// A tab in Settings › Customize › Ribbon: its checkbox, and an arrow that opens those of its groups.
+fn ribbon_tab_row(ui: &mut Ui, app: &mut RustGisApp, tab: &str, caption: &str, mut shown: bool) {
+    use egui::collapsing_header::{CollapsingState, paint_default_icon};
+    let groups = groups::of_tab(app, tab);
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("ribbon_tab_row", tab)), false);
+    let row = ui.horizontal(|ui| {
+        let arrow = ui.add_enabled_ui(!groups.is_empty(), |ui| state.show_toggle_button(ui, paint_default_icon)).inner;
+        let name = crate::i18n::fmt("Groups of {tab}", &[("tab", caption)]);
+        arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !groups.is_empty(), &name));
+        if ui.checkbox(&mut shown, caption).clicked() {
+            let _ = app.run("ui.customizeRibbon", json!({"tab": tab}));
+        }
+    });
+    // A closed row leaves no empty space under it. The click that closed it is kept here: egui
+    // stores it as the body is drawn.
+    if state.openness(ui.ctx()) <= 0.0 {
+        state.store(ui.ctx());
+        return;
+    }
+    ui.scope(|ui| {
+        // Under the tab's name, past its checkbox. Only here: the arrow's own width is the indent too.
+        ui.spacing_mut().indent = 40.0;
+        state.show_body_indented(&row.response, ui, |ui| {
+            for (group, caption) in &groups {
+                let mut on = !app.ui.hidden_groups.iter().any(|(t, g)| t == tab && g == group);
+                if ui.checkbox(&mut on, caption.as_str()).clicked() {
+                    let _ = app.run("ui.customizeRibbon", json!({"tab": tab, "group": group}));
+                }
+            }
+        });
+    });
+}
+
 /// The Settings tab: theme, scale, customization, language, start-up, datum grids, map tiles,
 /// performance and autosave.
 fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
@@ -4444,12 +4496,9 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         // RustGIS's tabs, extensions' and plugins' tabs.
         let mut all = all_tabs(app);
         all.retain(|(id, _)| !FIXED_TABS.contains(&id.as_str()));
-        big_form_menu(ui, app, "settings", "Ribbon", "Choose which tabs the ribbon shows.", move |ui, app| {
+        big_form_menu(ui, app, "settings", "Ribbon", "Choose which tabs and groups the ribbon shows.", move |ui, app| {
             for (tab, caption) in &all {
-                let mut on = !hidden.iter().any(|h| h == tab);
-                if ui.checkbox(&mut on, caption.as_str()).clicked() {
-                    let _ = app.run("ui.customizeRibbon", json!({"tab": tab}));
-                }
+                ribbon_tab_row(ui, app, tab, caption, !hidden.iter().any(|h| h == tab));
             }
         });
         big(

@@ -204,6 +204,155 @@ fn ribbon_customization_checkboxes_allow_consecutive_changes() {
     assert!(!h.state().ui.hidden_tabs.iter().any(|t| t == "Data"));
 }
 
+/// The groups under a tab's arrow hide one by one, and come back (#5462).
+#[test]
+fn ribbon_groups_hide_and_show_from_the_customize_menu() {
+    let mut app = empty_app();
+    app.ui.tab = "Settings".into();
+    let mut h = harness(app);
+    click(&mut h, "Ribbon");
+    click(&mut h, "Groups of Home");
+    toggle(&mut h, "Add");
+    toggle(&mut h, "Inspect");
+    let hidden = |h: &Harness| h.state().ui.hidden_groups.iter().map(|(t, g)| format!("{t}/{g}")).collect::<Vec<_>>();
+    assert_eq!(hidden(&h), ["Home/Add", "Home/Inspect"]);
+    toggle(&mut h, "Inspect");
+    assert_eq!(hidden(&h), ["Home/Add"]);
+    // The arrow closes the tab's groups again.
+    click(&mut h, "Groups of Home");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Inspect").is_none());
+}
+
+/// A hidden group's buttons leave its tab and no other, and a tab with every group hidden says so.
+#[test]
+fn a_hidden_ribbon_group_is_not_drawn() {
+    let shows = |h: &Harness, label: &str| h.query_all_by_label(label).next().is_some();
+    let hint = "This tab's groups are hidden. Show them in Settings › Customize › Ribbon.";
+    let mut app = empty_app();
+    app.ui.tab = "Home".into();
+    let mut h = harness(app);
+    assert!(shows(&h, "Add Data"));
+    h.state_mut().run("ui.customizeRibbon", json!({"tab": "Home", "group": "Add"})).unwrap();
+    h.run();
+    assert!(!shows(&h, "Add Data"));
+    assert!(shows(&h, "Bookmarks"), "the tab's other groups stay");
+    assert!(!shows(&h, hint));
+    for group in ["Project", "Navigate", "Selection", "Inspect"] {
+        h.state_mut().run("ui.customizeRibbon", json!({"tab": "Home", "group": group})).unwrap();
+    }
+    h.run();
+    assert!(!shows(&h, "Bookmarks"));
+    assert!(shows(&h, hint));
+    h.state_mut().run("ui.customizeRibbon", json!({"tab": "Home", "group": "Add"})).unwrap();
+    h.run();
+    assert!(shows(&h, "Add Data"));
+    assert!(!shows(&h, hint));
+}
+
+/// Every group each tab draws, with a vector or a raster layer selected and a layout open, is one the
+/// menu lists for that tab: with all of those hidden, nothing is left.
+#[test]
+fn every_group_a_tab_draws_can_be_hidden() {
+    let hint = "This tab's groups are hidden. Show them in Settings › Customize › Ribbon.";
+    let grid = "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n3 4\n";
+    let raster = rustgis_engine::data::raster::ascii::read(grid, "Terrain", None).unwrap();
+    let mut app = RustGisApp::with_sample();
+    app.session
+        .map_mut()
+        .add_raster("Terrain", rustgis_engine::map::RasterLayer::from_bytes(raster, "terrain.asc", grid.as_bytes().to_vec()));
+    app.run("layout.new", json!({"name": "Sheet"})).unwrap();
+    app.session.active_layout = Some(0);
+    let mut h = harness(app);
+    for tab in ["Home", "Data", "Style", "Labeling", "Edit", "Analyze", "View", "Publish", "extension:imagery"] {
+        // A name the tab doesn't have is refused with those it has.
+        let names = h.state_mut().run("ui.customizeRibbon", json!({"tab": tab, "group": "?"})).unwrap_err();
+        for group in names.split_once("it has ").unwrap().1.split(", ") {
+            h.state_mut().run("ui.customizeRibbon", json!({"tab": tab, "group": group})).unwrap();
+        }
+        for layer in ["Cities", "Terrain"] {
+            h.state_mut().run("layer.select", json!({"layer": layer})).unwrap();
+            h.state_mut().ui.tab = tab.into();
+            h.run_steps(3);
+            // Labeling says why a raster has no labels: no second line says its groups are hidden.
+            if (tab, layer) == ("Labeling", "Terrain") {
+                assert!(h.query_by_label("Labels are drawn for feature layers, not rasters.").is_some());
+                assert!(h.query_by_label(hint).is_none());
+                continue;
+            }
+            assert!(h.query_by_label(hint).is_some(), "{tab} with {layer} selected still draws a group");
+        }
+    }
+}
+
+/// On a phone that left its touch interface, View keeps the way back with every group hidden, and
+/// doesn't say that nothing is left.
+#[test]
+fn a_phones_way_back_to_touch_stays_with_every_view_group_hidden() {
+    let mut app = empty_app();
+    app.touch = Some(|_, _| {});
+    let names = app.run("ui.customizeRibbon", json!({"tab": "View", "group": "?"})).unwrap_err();
+    for group in names.split_once("it has ").unwrap().1.split(", ") {
+        app.run("ui.customizeRibbon", json!({"tab": "View", "group": group})).unwrap();
+    }
+    app.ui.tab = "View".into();
+    let h = harness(app);
+    assert!(h.query_by_label("Touch Interface").is_some());
+    assert!(h.query_by_label("This tab's groups are hidden. Show them in Settings › Customize › Ribbon.").is_none());
+}
+
+/// A group is hidden by its id, on a tab that can hide it; a wrong name changes nothing.
+#[test]
+fn hiding_a_ribbon_group_refuses_unknown_names() {
+    let mut app = empty_app();
+    for (tab, group) in [("Settings", "Theme"), ("Home", "Snapping"), ("Nowhere", "Theme")] {
+        assert!(app.run("ui.customizeRibbon", json!({"tab": tab, "group": group})).is_err(), "{tab}/{group}");
+    }
+    assert!(app.run("ui.customizeRibbon", json!({"tab": "Home", "group": 3})).is_err());
+    assert!(app.ui.hidden_groups.is_empty());
+    assert!(app.ui.hidden_tabs.is_empty());
+}
+
+/// Hidden groups are saved, and read back by the next start.
+#[test]
+fn hidden_ribbon_groups_are_kept_for_the_next_start() {
+    use std::sync::{Arc, Mutex};
+    let saved: Arc<Mutex<Option<String>>> = Default::default();
+    let start = || {
+        let (load, save) = (saved.clone(), saved.clone());
+        empty_app().with_services(rustgis_ui_egui::Services {
+            load_pref: Some(Box::new(move |k| (k == "hidden_groups").then(|| load.lock().unwrap().clone()).flatten())),
+            save_pref: Some(Box::new(move |k, v| {
+                if k == "hidden_groups" {
+                    *save.lock().unwrap() = Some(v.to_string());
+                }
+            })),
+            ..Default::default()
+        })
+    };
+    start().run("ui.customizeRibbon", json!({"tab": "Style", "group": "Light and Shadow"})).unwrap();
+    assert_eq!(start().ui.hidden_groups, [("Style".to_string(), "Light and Shadow".to_string())]);
+    // Entries this version has no tab or group for go back with a change, and Settings stays whole.
+    *saved.lock().unwrap() = Some(r#"[["Settings","Customize"],["Newer","Group"]]"#.into());
+    let mut app = start();
+    app.run("ui.customizeRibbon", json!({"tab": "Style", "group": "Layer"})).unwrap();
+    assert_eq!(saved.lock().unwrap().as_deref(), Some(r#"[["Settings","Customize"],["Newer","Group"],["Style","Layer"]]"#));
+    app.ui.tab = "Settings".into();
+    assert!(harness(app).query_by_role_and_label(egui::accesskit::Role::Button, "Ribbon").is_some());
+    let notice = "The saved list of hidden ribbon groups can't be read: it is left as it is, every group shows, and groups hidden now stay hidden only until the app closes.";
+    let says = |app: &RustGisApp| app.session.notices.iter().any(|n| n.text == notice);
+    assert!(!says(&start()));
+    *saved.lock().unwrap() = Some("not a list".into());
+    let mut app = start();
+    assert!(app.ui.hidden_groups.is_empty());
+    assert!(says(&app));
+    // A change then works for this run, says it isn't kept, and leaves the saved text alone.
+    app.run("ui.customizeRibbon", json!({"tab": "Style", "group": "Layer"})).unwrap();
+    assert_eq!(app.ui.hidden_groups, [("Style".to_string(), "Layer".to_string())]);
+    let unkept = "The saved list of hidden ribbon groups couldn't be read when the app started, so this change isn't kept with the preferences: it lasts until the app closes.";
+    assert!(app.session.notices.iter().any(|n| n.text == unkept));
+    assert_eq!(saved.lock().unwrap().as_deref(), Some("not a list"));
+}
+
 #[test]
 fn quick_access_checkboxes_allow_consecutive_changes() {
     let mut app = empty_app();

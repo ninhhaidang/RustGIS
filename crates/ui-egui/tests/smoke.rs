@@ -2861,6 +2861,30 @@ fn plugins_can_have_a_tab_of_their_own() {
     h.step();
     assert!(h.state().ui.hidden_tabs.contains(&"plugin:ui-tab".to_string()));
     h.state_mut().run("ui.customizeRibbon", json!({"tab": "plugin:ui-tab"})).unwrap();
+    // So does one group of it, by its label (#5462).
+    h.state_mut().ui.tab = "plugin:ui-tab".into();
+    h.state_mut().run("ui.customizeRibbon", json!({"tab": "plugin:ui-tab", "group": "Things"})).unwrap();
+    h.step();
+    h.step();
+    assert_eq!(h.query_all_by_label("Tab Hello").count(), 0);
+    h.state_mut().run("ui.customizeRibbon", json!({"tab": "plugin:ui-tab", "group": "Things"})).unwrap();
+    h.step();
+    h.step();
+    assert_eq!(h.query_all_by_label("Tab Hello").count(), 1);
+    // And the group of a plugin without a tab of its own, on the Plugins tab, by the plugin's id.
+    let mut shared: serde_json::Value = serde_json::from_str(&rp::testing::manifest("ui-shared", &[])).unwrap();
+    shared["commands"][0]["label"] = json!("Shared Hello");
+    let pkg = rp::testing::zip_of(&[("plugin.json", shared.to_string().as_bytes()), ("plugin.wasm", &rp::testing::wasm())]);
+    rp::load(rp::Package::from_zip(&pkg).unwrap(), "test").unwrap();
+    h.state_mut().ui.tab = "Plugins".into();
+    h.step();
+    h.step();
+    assert_eq!(h.query_all_by_label("Shared Hello").count(), 1);
+    h.state_mut().run("ui.customizeRibbon", json!({"tab": "Plugins", "group": "plugin:ui-shared"})).unwrap();
+    h.step();
+    h.step();
+    assert_eq!(h.query_all_by_label("Shared Hello").count(), 0);
+    rp::unload("ui-shared");
     // A disabled plugin's tab goes, and the ribbon falls back to the Plugins tab.
     h.state_mut().ui.tab = "plugin:ui-tab".into();
     rp::set_enabled("ui-tab", false).unwrap();

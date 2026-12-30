@@ -355,6 +355,15 @@ settings, so picking one leaves them open too; **Use System**, or a system taken
 still closes the Graticule menu. Click outside a menu, or press ++esc++, to dismiss it. The time
 slider's Layers menu likewise stays open while binding layers.
 
+**Settings › Customize › Ribbon** also hides single groups: open the arrow beside a tab and clear the
+groups you don't use. Style and Data list the groups of both vector and raster layers. Hiding only
+clears the ribbon: every command still runs, and Command Search finds it. Settings and Help always
+show whole. From a notebook showing the app ([Python](../python.md)),
+`m.run_in_app("ui.customizeRibbon", tab="Style", group="Effects")` hides a group, or shows it again;
+the Script pane doesn't run commands of the interface. A group's name there is the English one,
+whatever the interface language; a plugin's group on the Plugins tab is `plugin:` and the plugin's id,
+and on a tab of the plugin's own it is the label in its `plugin.json`.
+
 ## Projects
 
 A project (`.rgis`) holds maps, layouts, reports, presentations, notebooks, styles, tasks and
