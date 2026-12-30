@@ -420,7 +420,7 @@ pub fn commands() -> Vec<C> {
         C::new("layer.lineStrokes", "Line Strokes", "Style › Drawing", line_strokes).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_lines_or_points)
             .params(
-                r##"{"layer"?, "strokes": [{"color"?: "#RRGGBB"|"#RRGGBBAA"|null (null: the renderer's line colour), "width"?: points|null (1/96 inch; null: the renderer's width), "offset"?: points (1/96 inch; positive: right of the line's direction, negative: left; a curved arrow's: away from its circle's centre, whichever way it turns), "cap"?: "round"|"flat"|"square", "join"?: "round"|"miter"|"bevel", "level"?: 0..255|null (with layer.strokeLevels: the level it draws at; null: its place in the stack), "dash"?: [points (1/96 inch), …]|null (dash, gap, … in turn, at most 8; null: solid), "markers"?: {"mark"?: "circle"|"square"|"triangle"|"diamond"|"star"|"character"|"image"|"hash" (a mark across the line), "char"?: text (a character of a font as the marker instead of a shape), "font"?: text (the installed family it is drawn from; none: the label font), "image"?: text (a PNG, JPEG or SVG image as base64 of at most 2 MiB and 2048 × 2048 pixels (an SVG: as much to draw, with no filters, text, images, animation or links to other files), as the marker instead of a shape: as wide as its size, as tall as its proportions make it; the stroke's colour and the outline don't show), "size"?: points (1/96 inch; a marker's size, a hash mark's length; default 4), "at"?: "interval"|"vertices"|"innerVertices"|"first"|"last"|"middle"|"segmentMiddles" or a list of them (default "interval"), "interval"?: points (1/96 inch; default 12), "offsetAlong"?: points (1/96 inch; from the start, back from the end, on from the middle), "rotate"?: bool (turned with the line; default true), "averageAngle"?: points (1/96 inch; the stretch of line a marker at an interval turns with; 0: its segment), "angle"?: degrees clockwise (a hash mark at 0 crosses the line square), "outline"?: "#RRGGBB"|"#RRGGBBAA" (the markers' outline, as wide as the stroke)}|null (markers or hash marks along the line in the stroke's colour, instead of a line; cap, join and dash don't apply), "arrow"?: {"startWidth"?: points (1/96 inch; the body's width at its tail; default 3.78, 1 mm), "endWidth"?: points (1/96 inch; where it meets the head; default 3.78), "headLength"?: points (1/96 inch; default 5.67, 1.5 mm), "headThickness"?: points (1/96 inch; how far the head reaches from the line on each side; default 5.67), "heads"?: "end"|"start"|"both" (default "end"), "half"?: "whole"|"left"|"right" (the half left or right of the line's direction; default "whole"), "curved"?: bool (along the circle through the first, middle and last vertex, or per segment through each two segments; default true), "perSegment"?: bool (one per segment; false: one per part, from its first vertex to its last, curved or straight as "curved" says; default true), "outline"?: "#RRGGBB"|"#RRGGBBAA"|null (as wide as the stroke; null: none)}|null (lengths 0 to 100; an arrow along the line filled in the stroke's colour, instead of a line, shifted by "offset" (a curved one away from its circle's centre when positive); with markers too, both drawn, the arrow under them; on a point layer kept but not drawn, which is said; a key it doesn't read is said; cap, join and dash don't apply, said when given other than the stroke had)}] (drawn bottom first; [] goes back to the single stroke, or for a class to the layer's strokes; on a point layer they are its marks: each stroke's markers drawn at the point in place of the symbol's, "offsetAlong" shifting a mark right and "offset" down, both turned with its "angle", and "rotate" turning it by layer.markerRotation's field), "value"?: text|number (a Unique Values class's own strokes), "index"?: number (a Graduated Colors class's, 0 = the lowest), "other"?: true (Unique Values' <all other values>)}"##,
+                r##"{"layer"?, "strokes": [{"color"?: "#RRGGBB"|"#RRGGBBAA"|null (null: the renderer's line colour), "width"?: points|null (1/96 inch; null: the renderer's width), "offset"?: points (1/96 inch; positive: right of the line's direction, negative: left; a curved arrow's: away from its circle's centre, whichever way it turns), "cap"?: "round"|"flat"|"square", "join"?: "round"|"miter"|"bevel", "level"?: 0..255|null (with layer.strokeLevels: the level it draws at; null: its place in the stack), "dash"?: [points (1/96 inch), …]|null (dash, gap, … in turn, at most 8; null: solid), "markers"?: {"mark"?: "circle"|"square"|"triangle"|"diamond"|"star"|"character"|"image"|"hash" (a mark across the line), "char"?: text (a character of a font as the marker instead of a shape), "font"?: text (the installed family it is drawn from; none: the label font), "image"?: text (a PNG, JPEG or SVG image as base64 of at most 2 MiB and 2048 × 2048 pixels (an SVG: as much to draw, with no filters, text, images, animation or links to other files), as the marker instead of a shape: as wide as its size, as tall as its proportions make it; the stroke's colour and the outline don't show), "size"?: points (1/96 inch; a marker's size, a hash mark's length; default 4), "at"?: "interval"|"vertices"|"innerVertices"|"first"|"last"|"middle"|"segmentMiddles" or a list of them (default "interval"), "interval"?: points (1/96 inch; default 12), "offsetAlong"?: points (1/96 inch; from the start, back from the end, on from the middle), "rotate"?: bool (turned with the line; default true), "averageAngle"?: points (1/96 inch; the stretch of line a marker at an interval turns with; 0: its segment), "angle"?: degrees clockwise (a hash mark at 0 crosses the line square), "outline"?: "#RRGGBB"|"#RRGGBBAA" (the markers' outline, as wide as the stroke)}|null (markers or hash marks along the line in the stroke's colour, instead of a line; cap, join and dash don't apply), "arrow"?: {"startWidth"?: points (1/96 inch; the body's width at its tail; default 3.78, 1 mm), "endWidth"?: points (1/96 inch; where it meets the head; default 3.78), "headLength"?: points (1/96 inch; default 5.67, 1.5 mm), "headThickness"?: points (1/96 inch; how far the head reaches from the line on each side; default 5.67), "heads"?: "end"|"start"|"both" (default "end"), "half"?: "whole"|"left"|"right" (the half left or right of the line's direction; default "whole"), "curved"?: bool (along the circle through the first, middle and last vertex, or per segment through each two segments; default true), "perSegment"?: bool (one per segment; false: one per part, from its first vertex to its last, curved or straight as "curved" says; default true), "outline"?: "#RRGGBB"|"#RRGGBBAA"|null (as wide as the stroke; null: none)}|null (lengths 0 to 100; an arrow along the line filled in the stroke's colour, instead of a line, shifted by "offset" (a curved one away from its circle's centre when positive); with markers too, both drawn, the arrow under them; on a point layer kept but not drawn, which is said; a key it doesn't read is said; cap, join and dash don't apply, said when given other than the stroke had), "gradient"?: {"from": "#RRGGBB"|"#RRGGBBAA", "to": "#RRGGBB"|"#RRGGBBAA"}|null (the line's colour at its first vertex and at its last, changing with the distance along it, in place of "color", which is kept but not drawn, said when given other than the stroke had; a line of several parts fades once, through its parts in turn, and lines merged by layer.mergeFeatures each on their own; markers and arrows don't take it, which is said)}] (drawn bottom first; [] goes back to the single stroke, or for a class to the layer's strokes; on a point layer they are its marks: each stroke's markers drawn at the point in place of the symbol's, "offsetAlong" shifting a mark right and "offset" down, both turned with its "angle", and "rotate" turning it by layer.markerRotation's field), "value"?: text|number (a Unique Values class's own strokes), "index"?: number (a Graduated Colors class's, 0 = the lowest), "other"?: true (Unique Values' <all other values>)}"##,
             ),
         C::new("layer.fillLayers", "Fill Layers", "Style › Drawing", fill_layers).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_polygon_features)
@@ -1382,6 +1382,10 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
     // The keys in `ignored`, to keep each once however many a call gives.
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut unseen_arrows = 0;
+    // The same of its gradient.
+    let (mut unread_gradient_keys, mut seen_gradient_keys) = (Vec::new(), std::collections::HashSet::new());
+    let mut undrawn_gradients = 0;
+    let mut undrawn_colors = 0;
     for (i, v) in list.iter().enumerate() {
         let o = v.as_object().ok_or_else(|| format!("stroke {} is not an object", i + 1))?;
         let color = match o.get("color") {
@@ -1453,11 +1457,21 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
                 Some(arrow)
             }
         };
+        let gradient = match o.get("gradient") {
+            None | Some(Value::Null) => None,
+            Some(g) => {
+                let (gradient, unknown) = line_gradient(g).map_err(|e| format!("stroke {}: gradient: {e}", i + 1))?;
+                unread_gradient_keys.extend(unknown.into_iter().filter(|k| seen_gradient_keys.insert(*k)));
+                Some(gradient)
+            }
+        };
         let (width, offset) = (num("width")?, num("offset")?.unwrap_or(0.0));
         let was = before.get(i).copied().unwrap_or_default();
         let drawn_as_marks = arrow.is_some() || marks.last().is_some_and(Option::is_some);
         undrawn_line_keys += usize::from(drawn_as_marks && (cap != was.cap || join != was.join || dash != was.dash));
-        strokes.push(LineStroke { color, width, offset, cap, join, level, dash, markers: None, arrow });
+        undrawn_gradients += usize::from(drawn_as_marks && gradient.is_some() && (gradient != was.gradient || was.fade().is_some()));
+        undrawn_colors += usize::from(!drawn_as_marks && gradient.is_some() && color.is_some() && color != was.color);
+        strokes.push(LineStroke { color, width, offset, cap, join, level, dash, markers: None, arrow, gradient });
     }
     // Every stroke's markers read without their images first, then those checked: a call refused
     // for a later stroke's markers checks no new image either (one kept already and refused is
@@ -1511,6 +1525,27 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
             false,
         );
     }
+    if let Some(said) = crate::ignored_keys("layer.lineStrokes gradient", unread_gradient_keys, GRADIENT_KEYS) {
+        s.notify(said, false);
+    }
+    if undrawn_colors > 0 {
+        s.notify_text(
+            crate::notice_text::NoticeText::format(
+                "{n} stroke(s) keep a colour but aren't drawn in it: their gradient is drawn",
+                [("n", undrawn_colors.to_string().into())],
+            ),
+            false,
+        );
+    }
+    if undrawn_gradients > 0 {
+        s.notify_text(
+            crate::notice_text::NoticeText::format(
+                "{n} stroke(s) drawn as markers or an arrow keep a gradient but aren't drawn with it: it applies to a line",
+                [("n", undrawn_gradients.to_string().into())],
+            ),
+            false,
+        );
+    }
     if unseen_arrows > 0 {
         s.notify(format!("{unseen_arrows} arrow(s) kept on a point layer's strokes but not drawn: a point draws its markers only"), false);
     }
@@ -1520,6 +1555,9 @@ fn line_strokes(s: &mut Session, p: &Value) -> CmdResult {
 /// The keys a stroke's `arrow` reads ([`line_arrow`]).
 pub(crate) const ARROW_KEYS: &[&str] =
     &["startWidth", "endWidth", "headLength", "headThickness", "heads", "half", "curved", "perSegment", "outline"];
+
+/// The keys a stroke's `gradient` reads ([`line_gradient`]).
+const GRADIENT_KEYS: &[&str] = &["from", "to"];
 
 /// The alpha a polygon fill gets back when No Fill is turned off: a new polygon symbol's.
 fn shown_fill_alpha() -> u8 {
@@ -2259,6 +2297,18 @@ fn line_arrow(v: &Value) -> Result<(rustgis_map::LineArrow, Vec<&str>), String> 
         outline,
     };
     Ok((arrow, unknown))
+}
+
+/// A stroke's `gradient` (`layer.lineStrokes`): both its colours, and the keys it doesn't read, to
+/// be said.
+fn line_gradient(v: &Value) -> Result<(rustgis_map::LineGradient, Vec<&str>), String> {
+    let o = v.as_object().ok_or("an object, such as {\"from\": \"#FFD54F\", \"to\": \"#B71C1C\"}")?;
+    let color = |k: &str| {
+        let c = o.get(k).and_then(Value::as_str).and_then(Rgba::from_hex);
+        c.ok_or_else(|| format!("{k} must be #RRGGBB or #RRGGBBAA"))
+    };
+    let unknown = o.keys().map(String::as_str).filter(|k| !GRADIENT_KEYS.contains(k)).collect();
+    Ok((rustgis_map::LineGradient { from: color("from")?, to: color("to")? }, unknown))
 }
 
 /// A stroke's `markers`: what it draws along the line instead of a line, and where.

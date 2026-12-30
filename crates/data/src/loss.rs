@@ -863,6 +863,12 @@ loss_codes! {
         "Arrow lines of an imported style were drawn otherwise than QGIS draws them: widths, heads, outlines or offsets past what RustGIS draws at the nearest, a length or offset that doesn't read as a number as QGIS's default or none, a kind of head or arrow RustGIS doesn't read at the end or whole, a curve or repeat setting it doesn't read as on, a hairline outline 1 point wide, an outline width too large or not a number as a hairline or QGIS's default width, a fill of a pattern or several layers in one colour with one outline, an arrow line in a line pattern fill as a plain line as wide as its body, without heads or outline, and an annotation's or a print layout line's symbol with an arrow line as one line in its top layer's colour and width (an arrow as wide as its body), without heads, outline, offset, markers or the layers under it, and in an annotation without dashes either.",
         "Check the layer's arrow in RustGIS (its Symbology) and adjust it where the drawing matters.",
     ),
+    ApproximatedLineGradient => (
+        "approximated.line-gradient",
+        Approximated,
+        "A layer whose strokes change colour along the line (a stroke's gradient) was drawn otherwise than set: from a copy with fewer vertices, as memory has no room for its full shapes, so the colours along a winding stretch may shift a little as the map zooms; or as pictures rather than vectors in a PDF or SVG, which have no such stroke. The layer's own data is not changed.",
+        "To keep the colours still, filter or clip the layer to fewer features, or close other work that holds memory; for vector lines in a PDF or SVG, take the gradient off.",
+    ),
     ApproximatedMarkOffset => (
         "approximated.mark-offset",
         Approximated,
@@ -1022,8 +1028,8 @@ loss_codes! {
     ApproximatedStyle => (
         "approximated.style",
         Approximated,
-        "A web style draws part of a layer's symbology differently from the map, such as line widths by a field that grow by area on the map and in a straight line in the style, or labels whose priority the style leaves out.",
-        "Set the layer's symbology to what the style can draw (for widths by a field, Scaling In a straight line, and no Width expression over them), then share or export the style again."
+        "A web style draws part of a layer's symbology differently from the map, such as line widths by a field that grow by area on the map and in a straight line in the style, labels whose priority the style leaves out, or stacked strokes a web style, layer, map or scene leaves out.",
+        "Set the layer's symbology to what the style can draw (for widths by a field, Scaling In a straight line, and no Width expression over them; for stacked strokes, Use a Single Stroke, and Use the Layer's Strokes for each class with its own), then share or export the style again."
     ),
     ApproximatedQgisExport => (
         "approximated.qgis-export",

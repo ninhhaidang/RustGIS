@@ -252,3 +252,33 @@ fn a_stroke_of_no_width_stays_undrawn() {
         assert_eq!(runs(&drawn(&map, STRAIGHT, Some(patch)), BLUE).0, [], "{patch:?}");
     }
 }
+
+/// A stroke that fades along its line fades across its row's line, drawn as the map draws it, and
+/// along the edge of its box from the top left corner round (#2524); its patch's own outline
+/// colour is that alone.
+#[test]
+fn a_line_gradient_fades_in_its_legend_row() {
+    let gradient = Some(rustgis_map::LineGradient { from: RED, to: BLUE });
+    let map = blue_line(1.0, &[LineStroke { width: Some(2.0), gradient, ..LineStroke::default() }]);
+    // How far from red to blue a pixel is, 0 to 1.
+    let along = |pm: &Pixmap, x: u32, y: u32| {
+        let p = pm.pixel(x, y).unwrap();
+        assert!(p.green() < 8, "({x}, {y}) is off the line: {p:?}");
+        f32::from(p.blue()) / (f32::from(p.red()) + f32::from(p.blue()))
+    };
+    let row = drawn(&map, STRAIGHT, None);
+    for x in [10, 40, 80, 120, 150] {
+        let (got, want) = (along(&row, x, 30), x as f32 / 160.0);
+        assert!((got - want).abs() < 0.02, "{x}: {got}, not {want}");
+    }
+    let edge = drawn(&map, STRAIGHT, Some(BOX));
+    // 160 by 36 pixels, the row's middle at 30: along the top, then back along the bottom.
+    for (x, y, d) in [(80, 12, 80.0), (80, 48, 160.0 + 36.0 + 80.0)] {
+        let (got, want) = (along(&edge, x, y), d / (2.0 * (160.0 + 36.0)));
+        assert!((got - want).abs() < 0.02, "({x}, {y}): {got}, not {want}");
+    }
+    let green = Rgba::rgb(0, 160, 0);
+    let own = drawn(&map, STRAIGHT, Some(LegendPatch { outline: Some(green), ..Default::default() }));
+    let p = own.pixel(40, 30).unwrap();
+    assert_eq!((p.red(), p.green(), p.blue()), (0, 160, 0));
+}

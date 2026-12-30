@@ -150,7 +150,7 @@ impl SizeBy {
                 strokes: if self.width(v) == 0.0 {
                     vec![LineStroke { color: Some(Rgba([0, 0, 0, 0])), width: Some(0.0), markers: None, ..Default::default() }]
                 } else {
-                    strokes.iter().map(|st| if grey { LineStroke { color: None, ..*st } } else { *st }).collect()
+                    strokes.iter().map(|st| if grey { LineStroke { color: None, gradient: None, ..*st } } else { *st }).collect()
                 },
                 fills: Vec::new(),
                 fallback: false,
@@ -1023,9 +1023,10 @@ mod tests {
         let shown: Vec<_> = rows.iter().map(|e| (e.label.as_str(), e.symbol.stroke_width, e.symbol.stroke)).collect();
         assert_eq!(shown, [("order 1", 0.5, base.stroke), ("order 3", 2.5, base.stroke), ("order 5", 4.5, base.stroke)]);
         assert!(rows.iter().all(|e| e.sized && e.strokes == strokes));
-        let red = LineStroke { color: Some(Rgba::rgb(200, 0, 0)), ..strokes[0] };
+        let gradient = Some(crate::LineGradient { from: Rgba::rgb(200, 0, 0), to: base.stroke });
+        let red = LineStroke { color: Some(Rgba::rgb(200, 0, 0)), gradient, ..strokes[0] };
         let grey = by.width_legend(base, &[red], true);
-        assert!(grey.iter().all(|e| e.symbol.stroke == crate::symbology::OTHER_FILL && e.strokes[0].color.is_none()), "strokes grey too");
+        assert!(grey.iter().all(|e| e.symbol.stroke == crate::symbology::OTHER_FILL && e.strokes == strokes), "strokes grey too");
         // A row drawn zero wide draws no strokes either, as the map's line.
         let zero = SizeBy { min_size: 0.0, ..by.clone() }.width_legend(base, &strokes, false);
         assert_eq!(zero.iter().map(|e| e.strokes.len()).collect::<Vec<_>>(), [1, 1, 1]);

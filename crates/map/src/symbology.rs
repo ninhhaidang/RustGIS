@@ -568,18 +568,30 @@ pub struct LineStroke {
     /// layer, which draws marks only, it is kept but not drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrow: Option<LineArrow>,
+    /// A colour that changes along the line, in place of `color` (which is kept). Markers and an
+    /// arrow don't take it: with either, it is kept but not drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<LineGradient>,
+}
+
+/// The two colours a stroke fades between, by the distance along the line: `from` at its first
+/// vertex, `to` at its last. A feature of several parts has one fade, through its parts in turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineGradient {
+    pub from: Rgba,
+    pub to: Rgba,
 }
 
 /// Whether a stack of fills (a polygon's) or strokes (a line's or a point's) hides the colors a
 /// color scheme sets on a symbol (#1355): the stack is drawn for the geometry (a polygon's stacked
 /// strokes and a line's stacked fills are not) and every layer of it sets a color of its own. A layer
-/// without one takes the symbol's (`FillLayer::color`, `LineStroke::color`), so the class still shows
+/// without one takes the symbol's (`FillLayer::color`, `LineStroke::color` or its gradient), so the class still shows
 /// its color through it: a road's black casing over a core that follows the class. An empty stack is
 /// no stack. Used for a class's own stack and for the layer's.
 pub fn stack_hides_symbol(g: GeometryType, fills: &[FillLayer], strokes: &[LineStroke]) -> bool {
     match g {
         GeometryType::Polygon => !fills.is_empty() && fills.iter().all(|f| f.color.is_some()),
-        _ => !strokes.is_empty() && strokes.iter().all(|s| s.color.is_some()),
+        _ => !strokes.is_empty() && strokes.iter().all(|s| s.color.is_some() || s.fade().is_some()),
     }
 }
 
@@ -606,6 +618,7 @@ impl Default for LineStroke {
             dash: None,
             markers: None,
             arrow: None,
+            gradient: None,
         }
     }
 }
@@ -984,15 +997,27 @@ pub fn strokes_have_arrows(strokes: &[LineStroke]) -> bool {
     strokes.iter().any(|s| s.arrow.is_some())
 }
 
+/// Whether any of `strokes` keeps a gradient along its line ([`LineStroke::gradient`]).
+pub fn strokes_have_gradients(strokes: &[LineStroke]) -> bool {
+    strokes.iter().any(|s| s.gradient.is_some())
+}
+
 impl LineStroke {
+    /// The gradient it draws its line with; `None` with markers or an arrow, which don't take one.
+    pub fn fade(&self) -> Option<LineGradient> {
+        self.gradient.filter(|_| self.markers.is_none() && self.arrow.is_none())
+    }
+
     /// The level it draws at as the `i`th stroke of its stack (see [`LineStroke::level`]).
     pub fn level_at(&self, i: usize) -> u8 {
         self.level.unwrap_or_else(|| u8::try_from(i).unwrap_or(u8::MAX))
     }
 
-    /// The colour and width it draws a feature whose renderer symbol is `s` with.
+    /// The colour and width it draws a feature whose renderer symbol is `s` with. A gradient's is
+    /// the colour halfway along, for what shows one colour: clear only when both its ends are.
     pub fn resolve(&self, s: &Symbol) -> (Rgba, f32) {
-        (self.color.unwrap_or(s.stroke), self.width.unwrap_or(s.stroke_width))
+        let color = self.fade().map(|g| g.from.lerp(g.to, 0.5)).or(self.color);
+        (color.unwrap_or(s.stroke), self.width.unwrap_or(s.stroke_width))
     }
 
     /// Brought into range: finite, width 0 to [`MAX_STROKE_WIDTH`], offset within
@@ -2430,7 +2455,7 @@ impl Renderer {
         let lines = ds.geometry_type == GeometryType::Polyline;
         let strokes = !polygon
             && other_strokes.iter().any(|s| {
-                let (c, w) = (s.color.unwrap_or(other.stroke), s.width.unwrap_or(other.stroke_width));
+                let (c, w) = s.resolve(other);
                 // An arrow (drawn on lines) shows by its fill, of no width too, or its outline.
                 let arrow = lines && s.arrow.is_some_and(|a| c.a() > 0 || a.outline.is_some_and(|o| o.a() > 0 && w > 0.0));
                 arrow || (c.a() > 0 && w > 0.0)

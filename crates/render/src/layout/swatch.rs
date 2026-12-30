@@ -683,7 +683,12 @@ pub(super) fn flat_swatch(
     for st in edge {
         let (c, w) = st.resolve(s);
         let mut stroke = crate::line_stroke(st, (w * at.1).max(crate::MIN_STROKE_PX));
-        stroke.dash = st.dash.and_then(|d| crate::dash_steps(&d, at.1, &p)).and_then(|steps| tiny_skia::StrokeDash::new(steps, 0.0));
+        let steps = st.dash.and_then(|d| crate::dash_steps(&d, at.1, &p));
+        if let Some(g) = st.fade().filter(|g| g.from != g.to) {
+            crate::line_gradient::draw(pm, &crate::line_gradient::Along::of_path(&p), g, &stroke, steps.as_deref(), 0.0);
+            continue;
+        }
+        stroke.dash = steps.and_then(|steps| tiny_skia::StrokeDash::new(steps, 0.0));
         pm.stroke_path(&p, &paint(c, 1.0), &stroke, Transform::identity(), None);
     }
 }

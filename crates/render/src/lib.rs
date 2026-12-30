@@ -28,6 +28,7 @@ mod label_line;
 mod label_places;
 pub mod layout;
 mod line_arrows;
+mod line_gradient;
 mod line_labels;
 mod line_markers;
 pub mod logo;
@@ -1497,6 +1498,8 @@ impl Ctx<'_> {
         let mut shifted: Vec<(f32, Option<tiny_skia::Path>)> = Vec::new();
         // The line in device pixels, made for the first stroke of markers.
         let mut runs: Option<Vec<line_markers::Run>> = None;
+        // How far along the line its places are, for the first stroke that fades along it.
+        let mut along: Option<line_gradient::Along> = None;
         // Whether a dashed stroke of the line was drawn solid: said once for the line.
         let mut solid = false;
         // Whether a stroke of the line left marks out, past what it draws.
@@ -1540,6 +1543,11 @@ impl Ctx<'_> {
             let stroke = line_stroke(st, (w * self.ppp).max(MIN_STROKE_PX));
             let steps = st.dash.and_then(|d| self.dash(&d, drawn));
             solid |= st.dash.is_some() && steps.is_none();
+            if let Some(g) = st.fade().filter(|g| g.from != g.to) {
+                let along = along.get_or_insert_with(|| line_gradient::Along::of(self, parts, starts.apart));
+                line_gradient::draw(pm, along, g, &stroke, steps.as_deref(), st.offset * self.ppp);
+                continue;
+            }
             let period: f32 = steps.iter().flatten().sum();
             // A dashed line cut into pieces: each piece starts its pattern where its line is. Only
             // while every piece has its start: one off would shift every later piece's dashes.
@@ -1897,6 +1905,7 @@ impl Ctx<'_> {
                                 .filter(|_| marks_show(st))
                                 .map(|m| rustgis_map::LineMarkers { outline: Some(SELECTION), ..m }),
                             arrow: st.arrow.filter(|_| arrow_shows(st)).map(|a| rustgis_map::LineArrow { outline: Some(SELECTION), ..a }),
+                            gradient: None,
                             ..*st
                         }
                     })
@@ -1985,10 +1994,21 @@ pub(crate) fn offset_path(path: &tiny_skia::Path, d: f32) -> Option<tiny_skia::P
 /// Like any offset that moves each vertex on its own, an offset larger than the segments on the
 /// inside of a bend can fold back into a small loop there.
 fn offset_polyline(pts: &[(f32, f32)], d: f32) -> Vec<(f32, f32)> {
-    let mut p: Vec<(f32, f32)> = Vec::with_capacity(pts.len());
-    for &q in pts.iter().filter(|q| q.0.is_finite() && q.1.is_finite()) {
-        if p.last().is_none_or(|l: &(f32, f32)| (l.0 - q.0).hypot(l.1 - q.1) > 1e-3) {
-            p.push(q);
+    offset_places(pts, d, |p| *p, |_, x, y| (x, y))
+}
+
+/// [`offset_polyline`], each point keeping the third number of the one it was shifted from (how far
+/// along its line that is).
+fn offset_polyline_at(pts: &[(f32, f32, f32)], d: f32) -> Vec<(f32, f32, f32)> {
+    offset_places(pts, d, |p| (p.0, p.1), |p, x, y| (x, y, p.2))
+}
+
+/// [`offset_polyline`] of places at `xy`, `moved` to where they are shifted.
+fn offset_places<P: Copy>(pts: &[P], d: f32, xy: impl Fn(&P) -> (f32, f32), moved: impl Fn(&P, f32, f32) -> P) -> Vec<P> {
+    let mut p: Vec<((f32, f32), P)> = Vec::with_capacity(pts.len());
+    for (q, of) in pts.iter().map(|p| (xy(p), *p)).filter(|(q, _)| q.0.is_finite() && q.1.is_finite()) {
+        if p.last().is_none_or(|(l, _)| (l.0 - q.0).hypot(l.1 - q.1) > 1e-3) {
+            p.push((q, of));
         }
     }
     // The unit normal to the right of a → b.
@@ -1998,12 +2018,12 @@ fn offset_polyline(pts: &[(f32, f32)], d: f32) -> Vec<(f32, f32)> {
         (-dy / l, dx / l)
     };
     let mut out = Vec::with_capacity(p.len() + 4);
-    let (Some(&[a, b]), Some(&z)) = (p.first_chunk::<2>(), p.last()) else { return out };
+    let (Some(&[(a, pa), (b, _)]), Some(&(z, pz))) = (p.first_chunk::<2>(), p.last()) else { return out };
     // Carry the previous segment normal forward; each segment is evaluated once.
     let mut n = normal(a, b);
-    out.push((a.0 + n.0 * d, a.1 + n.1 * d));
+    out.push(moved(&pa, a.0 + n.0 * d, a.1 + n.1 * d));
     for w in p.windows(3) {
-        let [v, b] = [w.get(1), w.get(2)].map(|x| x.copied().unwrap_or_default());
+        let (Some(&(v, pv)), Some(&(b, _))) = (w.get(1), w.get(2)) else { continue };
         let (na, nb) = (n, normal(v, b));
         n = nb;
         let (sx, sy) = (na.0 + nb.0, na.1 + nb.1);
@@ -2011,13 +2031,13 @@ fn offset_polyline(pts: &[(f32, f32)], d: f32) -> Vec<(f32, f32)> {
         if s2 >= 0.25 {
             // The mitre: along the bisector, 2d / |na + nb|² times na + nb.
             let k = 2.0 * d / s2;
-            out.push((v.0 + sx * k, v.1 + sy * k));
+            out.push(moved(&pv, v.0 + sx * k, v.1 + sy * k));
         } else {
-            out.push((v.0 + na.0 * d, v.1 + na.1 * d));
-            out.push((v.0 + nb.0 * d, v.1 + nb.1 * d));
+            out.push(moved(&pv, v.0 + na.0 * d, v.1 + na.1 * d));
+            out.push(moved(&pv, v.0 + nb.0 * d, v.1 + nb.1 * d));
         }
     }
-    out.push((z.0 + n.0 * d, z.1 + n.1 * d));
+    out.push(moved(&pz, z.0 + n.0 * d, z.1 + n.1 * d));
     out
 }
 
@@ -2154,6 +2174,8 @@ fn clip_line(pts: &[(f64, f64)], b: &Extent) -> Vec<(f64, Vec<(f64, f64)>)> {
 pub(crate) struct DashStarts {
     pieces: usize,
     at: Vec<f32>,
+    /// Whether each of the line's parts is a line of its own: features merged.
+    apart: bool,
 }
 
 impl DashStarts {
@@ -7684,7 +7706,12 @@ fn draw_frame_attempt(
         }
         // LOD is chosen for the entire layer, not separately for each chunk. Both the
         // activation threshold and the required saving must match an ordinary whole read.
-        let thin_tol = view.lod_tolerance();
+        // A line that fades along its length is drawn from its full shape: thinning shortens a
+        // winding stretch more than a straight one, which would move its colours with the zoom.
+        // One too large for memory to hold so draws from its thinned copy alone where it has one, as
+        // any other, which it says.
+        let whole = layer.fades_along_lines() && globe.is_none();
+        let thin_tol = if whole && layer.merge_fits_projected() { 0.0 } else { view.lod_tolerance() };
         let mut thin_complete = false;
         if globe.is_none()
             && layer.geometry_type() != GeometryType::Point
@@ -7770,6 +7797,7 @@ fn draw_frame_attempt(
             (true, false, None) => Canvas::new(w, h)?,
             (false, ..) => Canvas::new(1, 1)?,
         };
+        target.pictured = pm.is_recording() && !records;
         if let Some(s) = drop_shadow.filter(|_| records) {
             target.keep_past(crate::shadow::Pad::of(s, ctx.ppp * size_factor));
         }
@@ -7922,6 +7950,11 @@ fn draw_frame_attempt(
                 merge_room_and_display(merges_here, display_wanted, merges_here && display_wanted && layer.merge_fits_projected(), || {
                     layer.prepare_display(&flat, thin_tol, complete_source)
                 });
+            if whole && display_only {
+                approximations::fade_thinned(&layer.name);
+            }
+            // With no thinned copy to draw from alone, its full shapes are held in any case.
+            let thin_tol = if whole && !display_only { 0.0 } else { thin_tol };
             // Without a display copy the exact geometry is already what the labels read.
             let project_per_row = keeps_points && display_only;
             if globe.is_some() {
@@ -8455,7 +8488,7 @@ fn draw_frame_attempt(
                     // layer's diagrams.
                     let mut drew_any = false;
                     dest.begin_bands();
-                    let mut stroke_paths = stroke_paths::Paths::default();
+                    let mut stroke_paths = stroke_paths::Paths::of(merged.is_some());
                     // Symbol levels: lines with stacked strokes, points and polygons with stacked
                     // fills or an outline level wait, and go down a level at a time after the rest
                     // (each batch of a streamed layer on its own); a point with no marks of its own

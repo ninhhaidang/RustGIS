@@ -1,0 +1,138 @@
+//! A colour gradient along a line stroke (#2524): set by command, refused where it can't be read,
+//! saved with the capability an older reader needs to refuse it.
+
+use super::*;
+use rustgis_map::{LineGradient, Rgba};
+
+/// The fixture's gradient reads back as written, and the project requires `line-gradients` for it,
+/// so an older reader refuses it rather than drawing one colour and saving it without the
+/// gradient. Taken off, the project requires nothing more.
+#[test]
+fn a_gradient_reads_back_and_is_required() {
+    let text = include_str!("../../../../schema/fixtures/line_gradients.rgis");
+    let mut fixture = Project::from_json(text).unwrap();
+    assert!(fixture.take_read_notices(&crate::project::ALL_PARTS).is_empty());
+    let want = LineGradient { from: Rgba::rgb(179, 229, 252), to: Rgba::new(1, 87, 155, 128) };
+    assert_eq!(fixture.maps[0].layers[0].line_strokes[0].gradient, Some(want));
+    let saved = serde_json::to_value(&fixture).unwrap();
+    assert_eq!(saved["requires"], json!([crate::project::LINE_GRADIENTS]));
+    assert_eq!(Project::from_json(&saved.to_string()).unwrap().maps[0].layers[0].line_strokes[0].gradient, Some(want));
+    fixture.maps[0].layers[0].line_strokes[0].gradient = None;
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(null));
+}
+
+/// `layer.lineStrokes` takes a gradient of two colours, on the layer or on one class, and refuses
+/// one it can't read whole, naming the stroke and leaving the layer as it was.
+#[test]
+fn line_strokes_take_a_gradient() {
+    let mut s = Session::new(crate::sample::world_project());
+    let needs = |s: &Session| s.project.required_capabilities().contains(&crate::project::LINE_GRADIENTS);
+    let rivers = |g: Value| json!({"layer": "Rivers", "strokes": [{"width": 1}, {"gradient": g}]});
+    s.run("layer.lineStrokes", &rivers(json!({"from": "#ff0000", "to": "#0000FF80"}))).unwrap();
+    let got = |s: &Session| s.map().layer_by_name("Rivers").unwrap().line_strokes.get(1).and_then(|st| st.gradient);
+    let want = LineGradient { from: Rgba::rgb(255, 0, 0), to: Rgba::new(0, 0, 255, 128) };
+    assert_eq!(got(&s), Some(want));
+    assert!(needs(&s));
+    let whole = "stroke 2: gradient: an object, such as {\"from\": \"#FFD54F\", \"to\": \"#B71C1C\"}";
+    for (g, says) in [
+        (json!({"from": "#FF0000"}), "stroke 2: gradient: to must be #RRGGBB or #RRGGBBAA"),
+        (json!({"from": null, "to": "#FF0000"}), "stroke 2: gradient: from must be #RRGGBB or #RRGGBBAA"),
+        (json!({"from": "red", "to": "#FF0000"}), "stroke 2: gradient: from must be #RRGGBB or #RRGGBBAA"),
+        (json!({"from": "#FF0000", "to": 255}), "stroke 2: gradient: to must be #RRGGBB or #RRGGBBAA"),
+        (json!("#FF0000"), whole),
+        (json!(false), whole),
+    ] {
+        assert_eq!(s.run("layer.lineStrokes", &rivers(g.clone())).unwrap_err().to_string(), says, "{g}");
+        assert_eq!(got(&s), Some(want), "{g}");
+    }
+    s.run("layer.lineStrokes", &rivers(Value::Null)).unwrap();
+    assert_eq!((got(&s), needs(&s)), (None, false));
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(got(&s), Some(want));
+    s.run("layer.lineStrokes", &json!({"layer": "Rivers", "strokes": []})).unwrap();
+
+    let field = s.map().layer_by_name("Rivers").unwrap().dataset.fields[0].name.clone();
+    s.run("layer.symbology", &json!({"layer": "Rivers", "type": "unique", "field": field})).unwrap();
+    assert!(!needs(&s));
+    let class = json!({"layer": "Rivers", "other": true, "strokes": [{"gradient": {"from": "#FF0000", "to": "#0000FF"}}]});
+    s.run("layer.lineStrokes", &class).unwrap();
+    assert!(needs(&s), "a class's own");
+}
+
+/// A web style, layer, map or scene draws a line as one stroke in its symbol's colour: each says
+/// once which line layers have stacked strokes, theirs or a class's, that aren't in it, and nothing
+/// for a line layer without any or one switched off in a map.
+#[test]
+fn web_shares_say_the_stacked_strokes_they_leave_out() {
+    let mut s = Session::new(crate::sample::world_project());
+    let dir = std::env::temp_dir().join(format!("rustgis-stroke-shares-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let said = |s: &mut Session, kind: &str| {
+        let mark = s.notice_mark();
+        s.run(&format!("share.{kind}"), &json!({"layer": "Rivers", "path": dir.join(kind)})).unwrap();
+        let coded = |n: &&crate::Notice| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedStyle);
+        // What the window translates: said by template.
+        assert!(s.notices_since(mark).iter().filter(coded).all(|n| n.localized.is_some()));
+        s.notices_since(mark).iter().filter(coded).map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    let all = [("webStyle", "web style"), ("webLayer", "web layer"), ("webMap", "web map"), ("webScene", "web scene")];
+    for (kind, _) in all {
+        assert_eq!(said(&mut s, kind), Vec::<String>::new(), "{kind}: no stacked strokes");
+    }
+    s.run("layer.lineStrokes", &json!({"layer": "Rivers", "strokes": [{"gradient": {"from": "#FF0000", "to": "#0000FF"}}]})).unwrap();
+    let text =
+        |name: &str| format!("Rivers: stacked strokes aren't in the {name}, which draws each line as one stroke in its symbol's colour");
+    for (kind, name) in all {
+        assert_eq!(said(&mut s, kind), [text(name)], "{kind}: the layer's");
+    }
+    s.run("layer.lineStrokes", &json!({"layer": "Rivers", "strokes": []})).unwrap();
+    let field = s.map().layer_by_name("Rivers").unwrap().dataset.fields[0].name.clone();
+    s.run("layer.symbology", &json!({"layer": "Rivers", "type": "unique", "field": field})).unwrap();
+    s.run("layer.lineStrokes", &json!({"layer": "Rivers", "other": true, "strokes": [{"width": 4}, {"width": 2}]})).unwrap();
+    for (kind, name) in all {
+        assert_eq!(said(&mut s, kind), [text(name)], "{kind}: a class's");
+    }
+    // Two layers in one notice; one switched off isn't in a map.
+    let roads = s.map().layer_by_name("Rivers").unwrap().dataset.clone();
+    let id = s.map_mut().add_dataset(roads);
+    let l = s.map_mut().layer_mut(id).unwrap();
+    (l.name, l.line_strokes) = ("Roads".into(), vec![rustgis_map::LineStroke::default(); 2]);
+    let both = said(&mut s, "webMap");
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(both[0].starts_with("Roads, Rivers: stacked strokes aren't in the web map, which draws"), "{both:?}");
+    s.map_mut().layer_mut(id).unwrap().visible = false;
+    for (kind, name) in [("webMap", "web map"), ("webScene", "web scene")] {
+        assert_eq!(said(&mut s, kind), [text(name)], "{kind}: one switched off");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keys a gradient doesn't read are said, and so is one given to markers, which don't take it:
+/// once, not with every later change of the stroke. A gradient drawn whole says nothing.
+#[test]
+fn unread_keys_and_undrawn_gradients_are_said() {
+    let mut s = Session::new(crate::sample::world_project());
+    let mut said = |stroke: Value| {
+        let mark = s.notice_mark();
+        s.run("layer.lineStrokes", &json!({"layer": "Rivers", "strokes": [stroke]})).unwrap();
+        // What the window translates, but for the count: said by template.
+        assert!(s.notices_since(mark).iter().filter(|n| n.text.contains("stroke(s)")).all(|n| n.localized.is_some()));
+        s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    let g = json!({"from": "#FF0000", "to": "#0000FF"});
+    assert_eq!(said(json!({"gradient": g})), Vec::<String>::new());
+    let typo = json!({"gradient": {"from": "#FF0000", "to": "#0000FF", "middle": "#00FF00"}});
+    assert_eq!(said(typo), ["layer.lineStrokes gradient ignores 'middle' (it reads from, to)"]);
+    assert_eq!(said(json!({"width": 1})), Vec::<String>::new());
+    // A colour picked for a line drawn in its gradient changes nothing on the map.
+    let picked = json!({"color": "#00FF00", "gradient": g});
+    assert_eq!(said(picked.clone()), ["1 stroke(s) keep a colour but aren't drawn in it: their gradient is drawn"]);
+    assert_eq!(said(picked), Vec::<String>::new());
+    let marked = json!({"gradient": g, "markers": {"mark": "circle"}});
+    let undrawn = "1 stroke(s) drawn as markers or an arrow keep a gradient but aren't drawn with it: it applies to a line";
+    assert_eq!(said(marked.clone()), [undrawn]);
+    assert_eq!(said(marked.clone()), Vec::<String>::new());
+    // A line drawn with one, then given markers, loses it from the map.
+    said(json!({"gradient": g}));
+    assert_eq!(said(marked), [undrawn]);
+}

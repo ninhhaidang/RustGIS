@@ -1855,6 +1855,27 @@ fn label_settings_left_out_are_said() {
     );
 }
 
+/// A gradient along a line is written in its middle colour, said; a stroke in one colour, one whose
+/// gradient is of one colour, or one drawn as markers, which don't take a gradient, says nothing.
+#[test]
+fn a_gradient_along_a_line_is_written_in_its_middle_colour() {
+    let mut l = layer(GeometryType::Polyline);
+    let gradient = Some(crate::LineGradient { from: Rgba::rgb(255, 0, 0), to: Rgba::rgb(0, 0, 255) });
+    let line = LineStroke { width: Some(2.0), gradient, ..LineStroke::default() };
+    l.line_strokes = vec![line, line];
+    let written = write_style(&l).unwrap();
+    let said = "its colour gradients along lines, written in the colour halfway along";
+    assert_eq!(codes(&written), [(Some(LossCode::ApproximatedQgisExport), said)]);
+    let (back, _) = round_trip(&l);
+    assert_eq!((back.line_strokes[0].color, back.line_strokes[0].gradient), (Some(Rgba::rgb(128, 0, 128)), None));
+    let one = crate::LineGradient { from: Rgba::rgb(255, 0, 0), to: Rgba::rgb(255, 0, 0) };
+    let plain = LineStroke { gradient: None, ..line };
+    for plain in [plain, LineStroke { gradient: Some(one), ..line }, LineStroke { markers: Some(Default::default()), ..line }] {
+        l.line_strokes = vec![plain];
+        assert_eq!(codes(&write_style(&l).unwrap()), [], "{plain:?}");
+    }
+}
+
 /// Markers and hash marks along a line, and arrows, read back as written: their places, interval,
 /// offsets, turning, marks and colours.
 #[test]

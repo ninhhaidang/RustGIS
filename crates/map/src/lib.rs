@@ -62,8 +62,8 @@ pub use raster::{RasterClassRow, RasterDefaults, RasterLayer, RasterRenderer, Ra
 pub use shapes::Shapes;
 pub use symbology::{
     ArrowHalf, ArrowHeads, ClassMethod, Classer, FontName, Glyph, LabelBackground, LabelClass, LabelGuide, LabelKey, LabelMatcher,
-    LabelPlacement, LabelRepel, Labeling, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, Marker, MarkerRotation, Picture,
-    Placements, Renderer, RepelDirection, SquareSide, SquareTo, Symbol,
+    LabelPlacement, LabelRepel, Labeling, LineArrow, LineCap, LineGradient, LineJoin, LineMark, LineMarkers, LineStroke, Marker,
+    MarkerRotation, Picture, Placements, Renderer, RepelDirection, SquareSide, SquareTo, Symbol,
 };
 pub use tiles::{TileKind, TileLayer};
 
@@ -1931,20 +1931,23 @@ impl Layer {
         }
     }
 
-    /// Whether its lines draw arrows, markers or an offset along them, which follow each line's
+    /// Whether its lines draw arrows, markers, an offset or a gradient along them, which follow each line's
     /// direction:
     /// merged, its lines are joined only head to tail ([`merge::lines`]).
     pub fn draws_along_lines(&self) -> bool {
         // An offset stroke too: turned round, a line's offset would move to its other side.
-        let along = |strokes: &[LineStroke]| strokes.iter().any(|s| s.arrow.is_some() || s.markers.is_some() || s.offset != 0.0);
+        let along = |strokes: &[LineStroke]| {
+            strokes.iter().any(|s| s.arrow.is_some() || s.markers.is_some() || s.offset != 0.0 || s.gradient.is_some())
+        };
         along(&self.line_strokes) || self.renderer.any_class_strokes(along)
     }
 
     /// Whether memory holds the projected copy of its features at full detail a merge is made
     /// from ([`Layer::merged_shapes`]): kept already, or planned room for it (as many vertices as
     /// [`merge::MIN_VERTICES`] where memory isn't known, as a merge has). A layer without room
-    /// draws its features apart, saying so, rather than holding the copy. Its vertices are counted
-    /// once a geometry revision.
+    /// draws its features apart, saying so, rather than holding the copy; one that fades along its
+    /// lines ([`Layer::fades_along_lines`]) draws from its thinned copy, saying so too. Its vertices
+    /// are counted once a geometry revision.
     pub fn merge_fits_projected(&self) -> bool {
         // A projected copy of these rows (not one of rows read before, a window's, say).
         if self.projected_vertices > 0 && self.projected_rev == self.geometry_rev {
@@ -2173,6 +2176,19 @@ impl Layer {
     /// ([`symbology::LineStroke::arrow`]).
     pub fn draws_arrows(&self) -> bool {
         symbology::strokes_have_arrows(&self.line_strokes) || self.renderer.any_class_strokes(symbology::strokes_have_arrows)
+    }
+
+    /// Whether a stroke's colour changes along its line: one it doesn't, or that markers or an arrow
+    /// draw instead, is drawn as any other.
+    pub fn fades_along_lines(&self) -> bool {
+        let fades = |strokes: &[LineStroke]| strokes.iter().any(|s| s.fade().is_some_and(|g| g.from != g.to));
+        fades(&self.line_strokes) || self.renderer.any_class_strokes(fades)
+    }
+
+    /// Whether a stroke of the layer's, or of one of its classes', keeps a gradient along its line
+    /// ([`symbology::LineStroke::gradient`]).
+    pub fn has_stroke_gradients(&self) -> bool {
+        symbology::strokes_have_gradients(&self.line_strokes) || self.renderer.any_class_strokes(symbology::strokes_have_gradients)
     }
 
     /// Whether any marker the layer keeps is an image ([`Marker::Picture`]): its renderer's, its

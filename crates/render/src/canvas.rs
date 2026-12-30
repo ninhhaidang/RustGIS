@@ -34,6 +34,8 @@ pub struct Canvas {
     bands: Option<Box<Bands>>,
     /// Round the map on the pixels ([`Canvas::padded`]); none on a recording.
     pad: Pad,
+    /// It doesn't record, but is placed as a picture on a canvas that does: a masked layer's.
+    pub(crate) pictured: bool,
 }
 
 /// A recording canvas's drawing, and what its pixels hold.
@@ -129,7 +131,7 @@ impl Canvas {
 
     /// A canvas drawing onto `pm`, keeping what it has.
     pub fn from_pixmap(pm: Pixmap) -> Canvas {
-        Canvas { pm, rec: None, alloc_failed: false, bands: None, pad: Pad::default() }
+        Canvas { pm, rec: None, alloc_failed: false, bands: None, pad: Pad::default(), pictured: false }
     }
 
     /// A canvas drawing onto `pm`, which holds a map with `pad` round it: what is drawn on it is
@@ -209,6 +211,7 @@ impl Canvas {
             alloc_failed: false,
             bands: None,
             pad: Pad::default(),
+            pictured: false,
         }
     }
 
@@ -251,9 +254,9 @@ impl Canvas {
             return Canvas::recording(width, height);
         }
         if !self.pad.is_none() && (width, height) == (self.width(), self.height()) {
-            return Canvas::new(self.pm.width(), self.pm.height()).map(|c| Canvas { pad: self.pad, ..c });
+            return Canvas::new(self.pm.width(), self.pm.height()).map(|c| Canvas { pad: self.pad, pictured: self.pictured, ..c });
         }
-        Canvas::new(width, height)
+        Canvas::new(width, height).map(|c| Canvas { pictured: self.pictured, ..c })
     }
 
     /// The pixels drawn (on a recording canvas, those not yet placed).

@@ -7911,6 +7911,7 @@ fn stroke_json(st: &LineStroke) -> Value {
         "dash": st.dash.map(|d| d.steps().to_vec()),
         "markers": st.markers.map(|m| markers_json(&m)),
         "arrow": st.arrow.map(|a| arrow_json(&a)),
+        "gradient": st.gradient.map(|g| json!({"from": g.from.hex8(), "to": g.to.hex8()})),
     })
 }
 
@@ -7944,6 +7945,7 @@ fn stroke_changes(cur: LineStroke, was: LineStroke, new: LineStroke) -> LineStro
         dash: pick(cur.dash, was.dash, new.dash),
         markers: pick(cur.markers, was.markers, new.markers),
         arrow: pick(cur.arrow, was.arrow, new.arrow),
+        gradient: pick(cur.gradient, was.gradient, new.gradient),
     }
 }
 
@@ -11646,13 +11648,18 @@ pub(crate) mod tests {
     /// fields it changed from the frame's stroke, laid over what was sent before it.
     #[test]
     fn a_strokes_rows_committed_in_one_frame_both_keep_theirs() {
-        let was = LineStroke { width: Some(1.0), arrow: Some(LineArrow::default()), ..LineStroke::default() };
+        use rustgis_engine::map::{LineGradient, Rgba};
+        let gradient = Some(LineGradient { from: Rgba::rgb(255, 0, 0), to: Rgba::new(0, 0, 255, 128) });
+        let was = LineStroke { width: Some(1.0), arrow: Some(LineArrow::default()), gradient, ..LineStroke::default() };
         let wider = LineStroke { width: Some(3.0), ..was };
         let sent = stroke_changes(was, was, wider);
         let curved = LineStroke { arrow: Some(LineArrow { curved: !LineArrow::default().curved, ..LineArrow::default() }), ..was };
         let both = stroke_changes(sent, was, curved);
         assert_eq!(both.width, Some(3.0));
         assert_eq!(both.arrow.map(|a| a.curved), Some(!LineArrow::default().curved));
+        // A gradient, which no row sets, is sent with every other change.
+        assert_eq!(both.gradient, gradient);
+        assert_eq!(stroke_json(&both)["gradient"], json!({"from": "#FF0000FF", "to": "#0000FF80"}));
     }
 
     /// Rock is stored as opaque RGB: its real picker must not expose an alpha control whose

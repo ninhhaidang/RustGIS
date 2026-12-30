@@ -157,6 +157,7 @@ mod label_report;
 mod label_shrink;
 mod label_stack;
 mod line_arrows;
+mod line_gradients;
 #[path = "tests/map_themes.rs"]
 mod map_themes;
 mod merged_features;

@@ -950,6 +950,9 @@ fn line_layers(levels: bool, s: &Symbol, strokes: &[LineStroke], said: &mut Said
     for (i, st) in strokes.iter().enumerate() {
         let pass = if levels { st.level.unwrap_or_else(|| u8::try_from(i).unwrap_or(u8::MAX)) } else { 0 };
         if st.markers.is_none() && st.arrow.is_none() {
+            if st.fade().is_some_and(|g| g.from != g.to) {
+                said.approximated("its colour gradients along lines, written in the colour halfway along");
+            }
             out.push(SymbolLayer { class: "SimpleLine", pass, props: simple_line(st, s), inner: None, by: Vec::new(), turns: true });
             continue;
         }
@@ -1097,9 +1100,10 @@ fn arrow_line(st: &LineStroke, a: LineArrow, s: &Symbol, pass: u8) -> SymbolLaye
 /// A simple line's settings for the stroke `st` of a symbol `s` (whose colour and width it takes
 /// where it has none of its own).
 fn simple_line(st: &LineStroke, s: &Symbol) -> Vec<(&'static str, String)> {
+    let (c, w) = st.resolve(s);
     let mut props = vec![
-        ("line_color", color(st.color.unwrap_or(s.stroke))),
-        ("line_width", mm(st.width.unwrap_or(s.stroke_width))),
+        ("line_color", color(c)),
+        ("line_width", mm(w)),
         ("line_width_unit", "MM".into()),
         ("line_style", "solid".into()),
         ("offset", mm(st.offset)),

@@ -8,8 +8,14 @@ const CACHE_POINTS: usize = 16_384;
 #[derive(Default)]
 pub(super) struct Paths {
     cached: Option<tiny_skia::Path>,
+    /// Whether the lines drawn are features merged, each part a line of its own.
+    merged: bool,
 }
 impl Paths {
+    pub fn of(merged: bool) -> Paths {
+        Paths { merged, ..Paths::default() }
+    }
+
     /// Draws a line's parts as its stacked `strokes`, reusing the last path's storage. Gives
     /// whether a stroke's marks were left out, past what it draws, for the caller to say once a
     /// line (`approximations::marks_capped`).
@@ -18,7 +24,7 @@ impl Paths {
         if let Some(path) = self.cached.take() {
             builder = path.clear();
         }
-        let mut starts = super::DashStarts::default();
+        let mut starts = super::DashStarts { apart: self.merged, ..Default::default() };
         for part in parts {
             ctx.ring_path_at(&mut builder, part, false, &mut starts);
         }

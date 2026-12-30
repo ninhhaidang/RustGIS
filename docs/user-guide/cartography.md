@@ -585,6 +585,23 @@ into range with a `changed.repaired` loss notice. Reading a project, map, layer/
 also reports excess strokes under `dropped.over-limit`; each stack keeps its first 16.
 Finite marker angles wrap to the equivalent turn without a loss notice.
 
+A stroke can change colour along the line, to show the direction of a flow, a route or a river:
+by command, `"gradient"` on a stroke gives its colour at the line's first vertex and at its last.
+The colour follows the distance along the line, not its vertices, and stays where it is as the map
+zooms and pans. A line of several parts fades once, through its parts in turn; lines merged
+with **Merge features** each fade on their own, and so does each piece of one that the edge of a
+world map cuts. In a PDF or an SVG
+such a stroke is a picture, not a vector, and a notice says so. A shared web style, web layer, web
+map or web scene leaves out every stacked stroke, this one too, which a notice also says. Markers and arrows don't take a gradient, which the
+command says:
+
+```text
+layer.lineStrokes={"layer":"Rivers","strokes":[{"width":3,"gradient":{"from":"#B3E5FC","to":"#01579B"}}]}
+```
+
+A project with a gradient requires the `line-gradients` capability: an older RustGIS refuses to
+open it rather than draw one colour and save it without the gradient.
+
 A stroke can also draw an arrow along the line, as flows, routes and annotations are drawn, as
 QGIS's arrow line draws it: **Draw** › **Arrow**. Its body runs from a **Start width** at its tail
 to an **End width** where it meets the head (with heads at both ends, its end width throughout).

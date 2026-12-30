@@ -239,6 +239,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (styles.iter().any(|s| s.renderer.any_class_fills(sets_fill_level)), super::FILL_LEVELS),
         // And its classes' arrows: an older reader would apply the style with plain lines.
         (styles.iter().any(|s| s.renderer.any_class_strokes(rustgis_map::symbology::strokes_have_arrows)), super::LINE_ARROWS),
+        // And its classes' gradients: an older reader would apply the style in one colour.
+        (styles.iter().any(|s| s.renderer.any_class_strokes(rustgis_map::symbology::strokes_have_gradients)), super::LINE_GRADIENTS),
         // And its label guide line (#2262): an older reader would apply the style without it.
         (labels().any(|c| c.guide.is_some()), "label-guide"),
         // And its obstacle weight (#3526): an older reader would apply the style without it.
@@ -1021,6 +1023,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layer-shadow", command_casts_shadow),
     (super::FILL_LEVELS, command_sets_fill_levels),
     (super::LINE_ARROWS, command_draws_arrows),
+    (super::LINE_GRADIENTS, command_fades_lines),
     ("layer-glow", command_casts_glow),
     (super::MAP_THEMES, command_uses_themes),
     ("layer-tone", command_sets_tone),
@@ -1475,6 +1478,19 @@ fn command_draws_arrows(id: &str, params: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|l| l.iter().any(|st| st.get("arrow").is_some_and(|v| !v.is_null()))),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_draws_arrows)),
+        _ => false,
+    }
+}
+
+/// A saved `layer.lineStrokes` step giving a stroke a gradient: an older reader would draw the
+/// stroke in one colour.
+fn command_fades_lines(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.lineStrokes" => params
+            .get("strokes")
+            .and_then(Value::as_array)
+            .is_some_and(|l| l.iter().any(|st| st.get("gradient").is_some_and(|v| !v.is_null()))),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_fades_lines)),
         _ => false,
     }
 }
@@ -4714,6 +4730,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.keeps_fill_levels(), super::FILL_LEVELS),
         // An arrow along a line (#882 piece 9b): an older reader would draw a plain line.
         (layer.draws_arrows(), super::LINE_ARROWS),
+        // A gradient along a line (#2524): an older reader would draw one colour.
+        (layer.has_stroke_gradients(), super::LINE_GRADIENTS),
         (label_guide(layer), "label-guide"),
         (label_weight(layer), "label-weight"),
         (label_obstacle(layer), "label-obstacles"),
@@ -4777,6 +4795,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut classes_off = false;
     let mut fill_levels = false;
     let mut arrows = false;
+    let mut gradients = false;
     let mut centre_outline = false;
     let (mut shadow, mut glow, mut tone, mut tone_mask) = (false, false, false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
@@ -4939,6 +4958,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         classes_off |= map.layers.iter().any(|layer| layer.renderer.has_off());
         fill_levels |= map.layers.iter().any(Layer::keeps_fill_levels);
         arrows |= map.layers.iter().any(Layer::draws_arrows);
+        gradients |= map.layers.iter().any(Layer::has_stroke_gradients);
         shared |= shares_embedded_files(map);
         legends |= map.tiles.iter().any(|tile| {
             tile.legends.iter().any(|legend| rustgis_data::login_address::inner(&legend.url).len() > rustgis_map::tiles::MAX_LEGEND_URL)
@@ -4999,6 +5019,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (classes_off, super::CLASSES_OFF),
         (fill_levels, super::FILL_LEVELS),
         (arrows, super::LINE_ARROWS),
+        (gradients, super::LINE_GRADIENTS),
         (guided, "label-guide"),
         (weighed, "label-weight"),
         (obstructing, "label-obstacles"),
@@ -7405,6 +7426,9 @@ mod tests {
             // An arrow on a line stroke (#882 piece 9b); a null one draws the line as before.
             (&["line-arrows"], "layer.lineStrokes", json!({"strokes": [{"width": 1, "arrow": {"heads": "both"}}]})),
             (&[], "layer.lineStrokes", json!({"strokes": [{"width": 1, "arrow": null}]})),
+            // A gradient along a line stroke (#2524); a null one draws the line in one colour.
+            (&["line-gradients"], "layer.lineStrokes", json!({"strokes": [{"gradient": {"from": "#FF0000", "to": "#0000FF"}}]})),
+            (&[], "layer.lineStrokes", json!({"strokes": [{"gradient": null}]})),
             // A Z factor adjusted to the scale (#4000): only "adjusted", on a Shaded Relief, in a
             // step or a recorded preset; none, null and another renderer are what an older reader runs.
             (&["shaded-relief-z-scaling"], "raster.symbology", json!({"type": "shadedRelief", "zScaling": "adjusted"})),

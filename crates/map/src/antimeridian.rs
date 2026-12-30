@@ -124,36 +124,40 @@ fn fold(c: Coord, t: Turn<'_>) -> Coord {
     shift(c, t, ((c.x - t.lo) / 360.0).floor() as i64)
 }
 
+/// The pieces of a line, in the order they lie along it, for what is measured along the whole of
+/// it (a stroke's gradient) to run on from one to the next.
 fn cut_line(part: &[Coord], t: Turn<'_>) -> Vec<Vec<Coord>> {
     let Some((k0, k1)) = span(part, t) else { return vec![part.to_vec()] };
     if k0 == k1 {
         return vec![part.iter().map(|c| place(*c, t, k0)).collect()];
     }
-    let mut out = Vec::new();
+    // Each with where it starts: the segment, and how far along it.
+    let mut out: Vec<((usize, f64), Vec<Coord>)> = Vec::new();
     for k in k0..=k1 {
         let (a, b) = window(t.lo, k);
-        let mut piece: Vec<Coord> = Vec::new();
-        for w in part.windows(2) {
+        let (mut start, mut piece) = ((0, 0.0), Vec::new());
+        let mut keep = |start: (usize, f64), piece| out.extend(kept_piece(piece, t, k).map(|p| (start, p)));
+        for (i, w) in part.windows(2).enumerate() {
             match clip_segment(w[0], w[1], a, b) {
                 Some((p, q)) => {
                     if piece.last() != Some(&p) {
-                        keep_piece(&mut out, std::mem::take(&mut piece), t, k);
+                        keep(start, std::mem::take(&mut piece));
+                        start = (i, (p.x - w[0].x).abs());
                         piece.push(p);
                     }
                     piece.push(q);
                 }
-                None => keep_piece(&mut out, std::mem::take(&mut piece), t, k),
+                None => keep(start, std::mem::take(&mut piece)),
             }
         }
-        keep_piece(&mut out, piece, t, k);
+        keep(start, piece);
     }
-    out
+    out.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
+    out.into_iter().map(|(_, p)| p).collect()
 }
 
-fn keep_piece(out: &mut Vec<Vec<Coord>>, piece: Vec<Coord>, t: Turn<'_>, k: i64) {
-    if piece.windows(2).any(|w| w[0] != w[1]) {
-        out.push(piece.into_iter().map(|c| shift(c, t, k)).collect());
-    }
+fn kept_piece(piece: Vec<Coord>, t: Turn<'_>, k: i64) -> Option<Vec<Coord>> {
+    piece.windows(2).any(|w| w[0] != w[1]).then(|| piece.into_iter().map(|c| shift(c, t, k)).collect())
 }
 
 /// The part of segment `p`–`q` with `a <= x <= b` (Liang–Barsky on x), `None` when it has no length.
@@ -511,6 +515,22 @@ mod tests {
         assert!((parts[0][1].x - 90.0).abs() < 1e-6 && parts[0][1].x < 90.0, "west part ends just inside the edge");
         assert!((parts[1][0].x + 270.0).abs() < 1e-6 && parts[1][0].x > -270.0, "east part starts just inside the other edge");
         assert!((parts[0][1].y - 51.0).abs() < 1e-9 && (parts[1][0].y - 51.0).abs() < 1e-9);
+    }
+
+    /// A line crossing the edge west, back east and west again gives its pieces in that order.
+    #[test]
+    fn a_lines_pieces_come_in_its_own_order() {
+        let line = Geometry::Line(vec![vec![c(190.0, 0.0), c(170.0, 1.0), c(195.0, 2.0), c(165.0, 3.0)]]);
+        let Geometry::Line(parts) = cut(&line, 0.0) else { panic!("a line") };
+        let ends: Vec<_> = parts.iter().map(|p| (p[0].y, p[p.len() - 1].y)).collect();
+        let want = [(0.0, 0.5), (0.5, 1.4), (1.4, 2.5), (2.5, 3.0)];
+        assert_eq!(ends.len(), want.len(), "{parts:?}");
+        assert!(ends.iter().zip(want).all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9), "{ends:?}");
+        // Straight across more than one whole turn, each way.
+        for (from, to) in [(-170.0, 560.0), (560.0, -170.0)] {
+            let Geometry::Line(parts) = cut(&Geometry::Line(vec![vec![c(from, 0.0), c(to, 10.0)]]), 0.0) else { panic!("a line") };
+            assert!(parts.len() > 2 && parts.windows(2).all(|w| w[0][0].y < w[1][0].y), "{parts:?}");
+        }
     }
 
     #[test]
