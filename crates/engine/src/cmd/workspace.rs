@@ -180,12 +180,12 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"path": "*.zip", "fps"?: 1..30, "width"?: px (64 to 1920, 640 by default), "height"?: px (64 to 1080, 400 by default)} (a value outside its range is refused; the map view at its current size, at each keyframe's centre, scale, bearing and pitch, is fitted into each frame, as share.exportMap does)"#),
         // Profiles.
         C::new("profile.create", "Create Profile", "View › Profile Viewing", |s, p| {
-            let pts = points(p)?;
+            let pts = create_profile_points(p)?;
             profile(s, p, &pts, "Create Profile")
         }).read_ahead("Create Profile", true, |s, p, _| Ok(profile_ahead(s, "profile.create", p).into()))
         .roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
-        .params(r#"{"layer": elevation raster name|id, "points": [[lon, lat], …], "samples"?: whole number 2 to 10000 (default 200; above 10000 is capped at 10000, with a notice)}"#),
+        .params(r#"{"layer": elevation raster name|id, "points": [[lon, lat], …] (at most 10000 points), "samples"?: whole number 2 to 10000 (default 200; above 10000 is capped at 10000, with a notice)}"#),
         C::new("profile.autoComplete", "Auto-complete Profile", "View › Profile Viewing", |s, p| {
             let path = auto_complete_path(s, p)?;
             profile(s, p, &path, "Auto-complete Profile")
@@ -662,16 +662,26 @@ fn thumbnail(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
     Ok(Some(b64))
 }
 
+/// The points `profile.create` accepts and the point entries the two-point profile parsers read.
+const MAX_PROFILE_POINTS: usize = 10_000;
+
 fn points(p: &Value) -> Result<Vec<Coord>, String> {
-    let pts: Vec<Coord> = p
-        .get("points")
-        .and_then(Value::as_array)
-        .ok_or("points is required")?
-        .iter()
-        .take(10_000)
-        .filter_map(|v| Some(Coord::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?)))
-        .filter(|c| c.is_finite())
-        .collect();
+    let given = p.get("points").and_then(Value::as_array).ok_or("points is required")?;
+    profile_points(given.iter().take(MAX_PROFILE_POINTS))
+}
+
+/// The points `profile.create` takes, refusing an incomplete path where it once stopped at the cap.
+fn create_profile_points(p: &Value) -> Result<Vec<Coord>, String> {
+    let given = p.get("points").and_then(Value::as_array).ok_or("points is required")?;
+    if given.len() > MAX_PROFILE_POINTS {
+        return Err(format!("points has {} entries: a profile takes at most {MAX_PROFILE_POINTS}", given.len()));
+    }
+    profile_points(given.iter())
+}
+
+fn profile_points<'a>(given: impl Iterator<Item = &'a Value>) -> Result<Vec<Coord>, String> {
+    let pts: Vec<Coord> =
+        given.filter_map(|v| Some(Coord::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?))).filter(|c| c.is_finite()).collect();
     if pts.len() < 2 { Err("a profile needs two or more points".into()) } else { Ok(pts) }
 }
 
@@ -739,7 +749,7 @@ fn joined_parts(parts: &[Vec<Coord>]) -> Option<Vec<Coord>> {
 pub fn profiled_path(s: &Session, command: &str, p: &Value) -> Result<Vec<Coord>, String> {
     let most = rustgis_map::layout::MAX_SECTION_VERTICES;
     let path = match command {
-        "profile.create" => points(p)?,
+        "profile.create" => create_profile_points(p)?,
         "profile.autoComplete" => auto_complete_path(s, p)?.to_vec(),
         "profile.crossSection" => cross_section_path(p)?.to_vec(),
         "profile.alongLine" | "profile.alongSelected" => {
@@ -818,7 +828,7 @@ fn profile_ahead_inner(s: &Session, command: &str, p: &Value, pin_lines: bool) -
     input.file()?;
     // Each line as the command itself reads it, named as it says what it read.
     let (name, paths): (&'static str, Vec<Vec<Coord>>) = match command {
-        "profile.create" => ("Create Profile", vec![points(p).ok()?]),
+        "profile.create" => ("Create Profile", vec![create_profile_points(p).ok()?]),
         "profile.autoComplete" => ("Auto-complete Profile", vec![auto_complete_path(s, p).ok()?.to_vec()]),
         "profile.crossSection" => ("Cross Section", vec![cross_section_path(p).ok()?.to_vec()]),
         "profile.alongLine" | "profile.alongSelected" => {

@@ -727,6 +727,33 @@ fn profile_samples_limits() {
 }
 
 #[test]
+fn profile_points_limit_refuses_the_whole_input() {
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
+    let points = |count: usize| {
+        (0..count)
+            .map(|i| {
+                let along = i as f64 / (count - 1) as f64;
+                json!([10.0015 + (10.0385 - 10.0015) * along, 45.0195])
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // The exact boundary remains accepted.
+    let out = s.run("profile.create", &json!({"layer": dem, "points": points(10_000), "samples": 2})).unwrap();
+    assert_eq!(out["samples"].as_array().map(Vec::len), Some(2));
+
+    // The profile must refuse the whole path before any result can be made from its first 10,000 points.
+    let before = serde_json::to_value(&s.project).unwrap();
+    let undo = s.undo_label();
+    let err = s.run("profile.create", &json!({"layer": dem, "points": points(10_001), "samples": 2})).unwrap_err();
+    assert!(err.contains("10001") && err.contains("10000"), "{err}");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    assert_eq!(s.undo_label(), undo);
+}
+
+#[test]
 fn model_run_and_validate_refuse_output_name_over_200_chars() {
     let mut s = world();
     let graph_with = |name: &str| {
