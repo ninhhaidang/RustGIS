@@ -635,6 +635,12 @@ loss_codes! {
         "A number or time was rounded to what the format or the field holds.",
         "Keep the source file where finer values matter, or write to a format that holds them (times finer than the format keeps, numbers past a dBase field's precision, or whole numbers past 2^53 in a decimal field)."
     ),
+    ChangedAlphaScale => (
+        "changed.alpha-scale",
+        Changed,
+        "A georeferenced GeoTIFF stores alpha as a fraction of the opaque value. The opacity stays the same but the numbers change.",
+        "For calculations in the original units, multiply the saved alpha by the divisor in the notice. Keep the original file."
+    ),
     ChangedDateType => (
         "changed.date-type",
         Changed,

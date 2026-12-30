@@ -3417,7 +3417,7 @@ pub fn write(r: &Raster, band: usize) -> Result<Vec<u8>> {
 pub fn write_within(r: &Raster, band: usize, limit: &Limit) -> Result<Vec<u8>> {
     let mut out = limit.buffer();
     let made = encode(r, band, false, &mut out);
-    limit.whole(made.map(|()| out.into_inner()))
+    limit.whole(made.map(|_| out.into_inner()))
 }
 
 /// [`write`] with an explicit pixel type and/or NoData value, returning the file bytes and the
@@ -3440,16 +3440,21 @@ pub fn write_as_within(r: &Raster, band: usize, options: super::ExportOptions, l
 /// reads them back as the same bands. An integer raster's alpha, when written as floats, is divided
 /// by its opaque value, as [`write`] does.
 pub fn write_all(r: &Raster) -> Result<Vec<u8>> {
-    let mut out = std::io::Cursor::new(Vec::new());
-    encode(r, 0, true, &mut out)?;
-    Ok(out.into_inner())
+    write_all_within(r, &Limit::none())
 }
 
 /// [`write_all`] within `limit`: refused as soon as the file would pass it.
 pub fn write_all_within(r: &Raster, limit: &Limit) -> Result<Vec<u8>> {
+    write_all_within_report(r, limit).map(|(bytes, _)| bytes)
+}
+
+/// Like [`write_all_within`], also giving the sample type when extra bands required the all-band
+/// writer. `None` means the ordinary writer kept every band. Reuse the encoder's choice: testing
+/// whether bytes suffice can require looking at every cell.
+pub fn write_all_within_report(r: &Raster, limit: &Limit) -> Result<(Vec<u8>, Option<super::PixelType>)> {
     let mut out = limit.buffer();
     let made = encode(r, 0, true, &mut out);
-    limit.whole(made.map(|()| out.into_inner()))
+    limit.whole(made.map(|kind| (out.into_inner(), kind)))
 }
 
 /// [`write_all`] with an explicit pixel type and/or NoData value, returning the file bytes and the
@@ -3479,19 +3484,17 @@ fn every_in_bytes(r: &Raster) -> bool {
 }
 
 /// Whether [`write_all`] writes `r`'s no-data as NaN (tagged `nan`) where the layer's is a number:
-/// a raster with an integer alpha band past what [`write`] keeps, written as floats, whose valid
-/// alpha divided by its opaque value would come to its no-data value ([`alpha_hits_no_data`]), so
-/// the file can't keep that number as its marker. For the export to say so, of a raster that isn't
-/// a colour one.
+/// a raster with more bands than [`write`] keeps, written as floats, whose valid integer alpha
+/// divided by its opaque value would come to its no-data value ([`alpha_hits_no_data`]), so
+/// the file can't keep that number as its marker. For the export or warp to say so.
 pub fn all_writes_nodata_as_nan(r: &Raster) -> bool {
     if r.nodata.is_none() || written_bands(r, 0).len() >= r.bands.len() {
         return false;
     }
-    // Only a grey raster's alpha: `share.exportRaster` writes every band of a raster that isn't a
-    // colour one, so a colour raster's alpha never reaches this.
-    let alpha_band = matches!(r.color, ColorHint::GrayAlpha).then_some(1);
+    // A warp can write every band of an RGBA raster with data bands after its alpha, too.
+    let alpha = r.color.alpha(r.band_count()).and_then(|(a, _)| r.bands.get(a));
     let opaque = super::alpha_max(&r.data_type);
-    alpha_band.and_then(|a| r.bands.get(a)).is_some_and(|b| alpha_hits_no_data(r, opaque, &b.data)) && !every_in_bytes(r)
+    alpha.is_some_and(|b| alpha_hits_no_data(r, opaque, &b.data)) && !every_in_bytes(r)
 }
 
 /// Writes `data` (samples interleaved as `img` lays them out, a row after another) as `img`'s
@@ -3533,7 +3536,7 @@ fn put_cells<T: Sync, const N: usize>(
 /// checked after it. The writing thread checks Cancel at each strip, including when workers
 /// prepare the strips in parallel: interleaving every band of a strip is one step, which for a
 /// row wider than 1,048,576 pixels (a strip holds at least one row) runs that row with no look.
-fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write + std::io::Seek)) -> Result<()> {
+fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write + std::io::Seek)) -> Result<Option<super::PixelType>> {
     use super::cogwrite::{Sample, Strips, color_map, compressed_as_classes, geo_entries};
     // A scan's place is only where it was laid on the view: not coordinates to write into a file.
     r.require_coordinates().map_err(missing_georeferencing)?;
@@ -3628,12 +3631,14 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         if as_bytes {
             let nodata = r.nodata.map_or(0, |d| d as u8);
             let byte = |_: usize, v: f32| if r.is_valid(v) { v.clamp(0.0, 255.0) as u8 } else { nodata };
-            wide!(byte, Sample::UInt8, u8::to_le_bytes)
+            wide!(byte, Sample::UInt8, u8::to_le_bytes);
+            return Ok(Some(Sample::UInt8));
         } else {
             let (opaque, alpha_band) = (super::alpha_max(&r.data_type), alpha.then_some(if rgb { 3 } else { 1 }));
             let nan_cells = alpha_band.and_then(|a| r.bands.get(a)).is_some_and(|b| alpha_hits_no_data(r, opaque, &b.data));
             nan_tag.set(nan_cells);
-            wide!(|bi: usize, v: f32| float_cell(r, opaque, nan_cells, Some(bi) == alpha_band, v), Sample::Float32, f32::to_le_bytes)
+            wide!(|bi: usize, v: f32| float_cell(r, opaque, nan_cells, Some(bi) == alpha_band, v), Sample::Float32, f32::to_le_bytes);
+            return Ok(Some(Sample::Float32));
         }
     } else if rgb
         && (!written_bands(r, band).contains(&3) || fits_bytes(r, 3))
@@ -3705,7 +3710,7 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
             put(image(&[band], Sample::Float32, Vec::new())?, &b.data, f32::to_le_bytes, out)?;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Whether [`encode`] writes `r`'s one band `band` as bytes: an 8-bit band whose every value is a

@@ -3152,7 +3152,7 @@ commands described here aren't on the tab or part of the extension, and run whet
   Each output cell is taken back through the fit, after reprojection, to the image and sampled there
   with `nearest`, `bilinear` (the default) or `cubic`; cells that fall outside the image are no
   data, or see-through for a colour image, which gains an alpha band for it (a grey byte image
-  becomes grey with alpha; alpha is 0–255 in every pixel type). An image warped into a geographic
+  becomes grey with alpha, and the added band uses 0–255). An image warped into a geographic
   `crs` gets square cells in degrees, and one that would span more than 180° of longitude is
   refused: give a projected `crs`. The cell is about the source pixel's size on the ground unless
   `cellSize` (output units) says otherwise. Without `cellSize`, a warped picture past this computer's
@@ -3160,9 +3160,15 @@ commands described here aren't on the tab or part of the extension, and run whet
   is refused. The limit follows the free memory, counting a warp still under way, so a second warp may
   come out coarser than it would alone, or be refused. The result replaces the layer's raster, or
   becomes a new layer with `name`; `path` also writes it as a cloud-optimised GeoTIFF, which then is the layer's
-  file (`cog: false` writes a plain GeoTIFF instead). On a fitted scan, `name` with `path` makes the layer from the
-  scan's file and writes that file in one step, leaving the scan as it is. A `path` can't be a file the session reads:
-  the layer's own file, another layer's or table's source, or the open project.
+  file. If the cloud-optimised writer would leave out bands, the command stops before writing.
+  Use `"cog": false` for a plain GeoTIFF with every band. A `UInt16` grey image with alpha is written
+  as `Float32` in that file, with alpha divided by 65535 to preserve opacity. A byte image can
+  need floats too, for example when a turn leaves empty corners with no no-data marker. The
+  all-band writer reports that type change and [any change of alpha scale](loss-codes.md#changed.alpha-scale).
+  On a fitted scan,
+  `name` with `path` makes the layer from the scan's file and writes the result in one step,
+  leaving the scan as it is. A `path` can't be the layer's own file, another layer's or table's
+  source, or the open project.
   A raster opened from an overview is warped at that reduced resolution, and the result says
   so. Class names are kept with `nearest`; under `bilinear` or `cubic` they are removed with a
   notice naming the affected bands, because the values can be mixed. Palette images use `nearest`.

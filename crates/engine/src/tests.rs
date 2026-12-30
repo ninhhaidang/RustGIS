@@ -26510,10 +26510,10 @@ fn raster_export_paths_report_band_class_and_credit_changes() {
     crate::cmd::raster::add_raster(&mut s, "Metadata", rustgis_map::RasterLayer::from_bytes(r, "metadata.tif", bytes)).unwrap();
     let bytes = geotiff::write(&other, 0).unwrap();
     crate::cmd::raster::add_raster(&mut s, "Other", rustgis_map::RasterLayer::from_bytes(other, "other.tif", bytes)).unwrap();
-    let check = |s: &Session, mark, bytes: &[u8]| {
+    let check = |s: &Session, mark, bytes: &[u8], all: bool| {
         let notes = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join("\n");
         for text in [
-            "3 of its 5 bands written",
+            if all { "all 5 bands written" } else { "3 of its 5 bands written" },
             "class names of band(s) 2 aren't written",
             "Copyright tag holds ASCII",
             "2 band or class name(s) held control characters",
@@ -26524,7 +26524,7 @@ fn raster_export_paths_report_band_class_and_credit_changes() {
         assert_eq!(credits.len(), 1);
         assert_eq!(credits[0].loss, Some(rustgis_data::loss::LossCode::ChangedEncoding));
         let written = rustgis_data::raster::read_bytes("written.tif", bytes).unwrap();
-        assert_eq!(written.band_count(), 3);
+        assert_eq!(written.band_count(), if all { 5 } else { 3 });
         assert_eq!(written.bands[0].name, "red name");
         assert_eq!(written.bands[0].classes, ["zero", "one name"]);
         assert_eq!(written.copyright.as_deref(), Some("(c) Owner"));
@@ -26532,7 +26532,7 @@ fn raster_export_paths_report_band_class_and_credit_changes() {
     for cog in [false, true] {
         let mark = s.notice_mark();
         let (_, bytes) = crate::cmd::raster::geotiff_bytes(&mut s, &json!({"layer": "Metadata", "cog": cog})).unwrap();
-        check(&s, mark, &bytes);
+        check(&s, mark, &bytes, false);
     }
     let points = [[0, 0, 10, 42], [2, 0, 12, 42], [0, 2, 10, 40]];
     for (cmd, mut params) in [
@@ -26544,9 +26544,17 @@ fn raster_export_paths_report_band_class_and_credit_changes() {
     ] {
         let path = dir.join(format!("{cmd}.tif"));
         params["path"] = json!(path);
+        // The warp reopens from the file. Refuse a three-band COG and check the metadata on the plain file keeping all five.
+        let all = cmd == "raster.georeference";
+        if all {
+            let error = s.run(cmd, &params).unwrap_err();
+            assert!(error.contains("3 of") && error.contains("5 bands"), "{error}");
+            assert!(!path.exists());
+            params["cog"] = json!(false);
+        }
         let mark = s.notice_mark();
         s.run(cmd, &params).unwrap();
-        check(&s, mark, &std::fs::read(path).unwrap());
+        check(&s, mark, &std::fs::read(path).unwrap(), all);
     }
     for (second, changed) in [("Metadata", false), ("Other", true)] {
         let mark = s.notice_mark();

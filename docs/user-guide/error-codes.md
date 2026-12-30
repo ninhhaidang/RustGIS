@@ -25,6 +25,12 @@ This raster has no known position on the map.
 
 **What to do:** Georeference the image first, or choose a raster with known coordinates.
 
+### `error.cog-band-limit` { #error.cog-band-limit }
+
+A cloud-optimised GeoTIFF cannot hold all the bands of this warped layer.
+
+**What to do:** Set "cog" to false to write every band in a plain GeoTIFF.
+
 ### `error.incompatible-coordinate-body` { #error.incompatible-coordinate-body }
 
 These coordinates and the map refer to different celestial bodies.
