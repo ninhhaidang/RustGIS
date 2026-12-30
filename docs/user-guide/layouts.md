@@ -1881,9 +1881,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   and line widths can differ from PNG/PDF and can
   change when edited. A picture standing for a whole element is clipped to its box;
   `layout.export` accepts `dpi` and `"allPages": false` for just the current PDF
-  page. In the browser and on phones, **Export** opens a menu: pick the resolution (96, 150 or
-  300 dpi; 150 at first) and then **PDF**, **PNG** or **SVG**, which downloads the layout in that
-  format. The `ui.exportLayout` command takes the same choices as `"format"` and `"dpi"`.
+  page. In the ribbon's **Export** menu, pick a resolution and then **PDF**, **PNG** or **SVG**.
+  On desktop the save dialog opens with the chosen format's extension. The resolution starts at
+  200 dpi, with 96, 150 and 300 dpi also available. In the browser and on phones the file downloads
+  in the chosen format, with a choice of 96, 150 or 300 dpi and 150 dpi at first. The
+  `ui.exportLayout` command takes the same choices as `"format"` and `"dpi"`.
   A page that would pass 12,000 pixels a side, or 100 million pixels in all (25 million in the
   browser), is drawn at a lower dpi, and the export says which, with the loss code
   [`approximated.resolution`](loss-codes.md#approximated.resolution): a PNG at that dpi, a PDF's or

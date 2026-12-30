@@ -1714,8 +1714,8 @@ pub struct UiState {
     pub(crate) history_jump: Option<chrome::HistoryJump>,
     /// Whether a layout's PDF georeferences its map frames (Layout › Export › Georeference PDF).
     pub(crate) pdf_georeference: bool,
-    /// The resolution picked in Export Layout's menu, where files are downloaded (web, phones).
-    pub(crate) layout_export_dpi: u32,
+    /// The resolution picked in Export Layout's menu, or the platform default before a choice.
+    pub(crate) layout_export_dpi: Option<u32>,
     /// The native title bar the header is drawn into; set by the desktop app on macOS.
     pub titlebar: Option<TitlebarMetrics>,
     /// Saved pane arrangements: (name, left pane, right pane in view, ribbon tab, right panes open).
@@ -2189,7 +2189,7 @@ impl Default for UiState {
             quick_access: Vec::new(),
             history_jump: None,
             pdf_georeference: true,
-            layout_export_dpi: 150,
+            layout_export_dpi: None,
             titlebar: None,
             pane_sets: Vec::new(),
             layer_filter: String::new(),
