@@ -52,8 +52,9 @@ named source or a calculation from the data.
   classes so the cores stay legible at junctions.
 - **Dense points**. Small bright translucent markers glow on dark ground, and `layer.blend`
   with `mode` `add` (or `screen`, softer) lightens the layer against it. The mode applies to the layer
-  as a whole, so overlapping markers within it don't add up: when how many points fall in a place matters,
-  or the marks merge into a mass, use `layer.aggregation` and say what the bins measure.
+  as a whole; `features` `add` makes overlapping markers add up, up to white, so places where many
+  gather light up. When readers need how many points fall in a place, or the marks merge into a mass,
+  use `layer.aggregation` and say what the bins measure.
   Hexagon and square bins shade relative to the fullest bin and print no numbers, so when
   readers need the counts, use `layer.aggregation` with `shape` `cluster` and `count` set to
   a colour, which writes each group's count, or state them in a callout. For a light ground,

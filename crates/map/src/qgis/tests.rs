@@ -4737,6 +4737,11 @@ fn blending_modes_read_by_the_numbers_qgis_saves() {
         let s = read_style(&format!("<qgis><blendMode>{number}</blendMode></qgis>"), "L", &mut report).unwrap();
         assert_eq!(s.blend, Some(blend), "{number}");
         assert_eq!(report.notes.iter().any(|n| n.text.contains("blending mode")), noted, "{number}");
+        // The same numbers for its features' (#2521).
+        let mut report = Report::default();
+        let s = read_style(&format!("<qgis><featureBlendMode>{number}</featureBlendMode></qgis>"), "L", &mut report).unwrap();
+        assert_eq!((s.blend, s.feature_blend), (None, Some(blend)), "{number}");
+        assert_eq!(report.notes.iter().any(|n| n.text.contains("its features' blending mode")), noted, "{number}");
     }
 }
 

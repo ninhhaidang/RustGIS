@@ -1667,8 +1667,8 @@ that isn't extruded yet refuses the whole list and changes none; the message nam
 **Normal**, **Multiply**, **Screen**, **Additive**, **Overlay**, **Darken**, **Lighten** or
 **Difference**. For a raster it is in **Style › Raster Effects**, for a feature layer in **Style ›
 Drawing Effects**, and for both on the Layer Properties pane's Display tab (`layer.blend`, with
-`"mode": "add"` for Additive). It is the whole layer that blends, as one picture: its own features
-cover one another as they do in Normal.
+`"mode": "add"` for Additive). It is the whole layer that blends, as one picture: how its own
+features combine with each other is its **Feature Blend**.
 
 **Additive** sums the layer's colours and those beneath, up to white, so bright points or lines light
 up a dark basemap, and light it more where another additive layer crosses them. Other programs call
@@ -1678,6 +1678,18 @@ Screen, which can be darker, and the export says so
 ([`approximated.pdf-blend`](loss-codes.md#approximated.pdf-blend)). An SVG has it as
 `plus-lighter`, which current web browsers draw; a program that doesn't know that mode may draw
 Screen or no blend.
+
+**Feature Blend** sets how a feature layer's features combine with each other where they overlap, in
+the same modes: at the end of the **Layer Blend** menu and on the Display tab (`layer.blend` with
+`"features": "add"`; QGIS's feature blending mode, read and written). With **Additive**, faint points
+or lines light up where many gather, and with **Multiply** they darken. Each feature is one picture,
+its outline over its fill as ever, drawn on the layer's own: features don't blend with the map
+beneath, which **Layer Blend** is for, so set both to Additive for lights that add to each other and
+to a dark basemap. In symbol levels, each feature's part at each level blends on its own. Labels,
+charts, the selection's highlight (but a displaced point's, drawn with its symbol), heat maps, bins
+and clusters aren't blended, nor are extruded polygons, which the drawing says
+([`dropped.effect`](loss-codes.md#dropped.effect)). Overlapping features take longer to draw so, and
+make a larger PDF or SVG, where each is a group of its own.
 
 For a raster layer, the **Style** tab also has **Swipe** (the layer shows only left of a divider you
 slide, to compare it with what's beneath), **Masking**, **Rotation** and **Tone**.

@@ -1609,7 +1609,8 @@
           "table-definition-query",
           "shaded-relief-tones",
           "layout-picture-clip",
-          "blend-add"
+          "blend-add",
+          "feature-blend"
         ],
         "type": "string"
       },
@@ -1889,7 +1890,8 @@
     "table-definition-query",
     "shaded-relief-tones",
     "layout-picture-clip",
-    "blend-add"
+    "blend-add",
+    "feature-blend"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

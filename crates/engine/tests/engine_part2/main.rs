@@ -2558,6 +2558,8 @@ fn needs_input_reads_descriptions() {
     let s = new_session(Project::default());
     assert!(s.registry.get("raster.georeference").is_some_and(rustgis_engine::CommandSpec::needs_input));
     assert!(s.registry.get("map.zoomIn").is_some_and(|c| !c.needs_input()));
+    // One of the two it takes, so a shortcut alone can't run it.
+    assert!(s.registry.get("layer.blend").is_some_and(rustgis_engine::CommandSpec::needs_input));
 }
 
 /// A description splits into one entry per parameter, for help that lists them (#662): commas

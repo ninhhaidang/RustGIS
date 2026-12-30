@@ -109,18 +109,17 @@ pub(crate) fn draw(
             let burst =
                 Burst { ramp: &ramp, distance: distance.map(|d| d * ppp), blur: f32::from(blur) * ppp, outer_only: edges.is_some() };
             let edges = edges.as_ref().unwrap_or(path);
-            let pad = pm.pad();
-            if pad.is_none() {
-                shapeburst(pm.pixels(), part, edges, &burst);
-                return true;
-            }
-            // On a padded canvas (a layer casting a drop shadow), moved onto its map.
-            let (dx, dy) = (pad.left as f32, pad.top as f32);
-            let onto = Transform::from_translate(dx, dy);
-            if let (Some(path), Some(edges)) = (path.clone().transform(onto), edges.clone().transform(onto)) {
-                let clip = part.clip.and_then(|c| Rect::from_ltrb(c.left() + dx, c.top() + dy, c.right() + dx, c.bottom() + dy));
-                shapeburst(pm.pixels(), &Part { path: &path, clip, ..*part }, &edges, &burst);
-            }
+            pm.on_pixels(Some(path.bounds()), |pm, (dx, dy)| {
+                if (dx, dy) == (0.0, 0.0) {
+                    return shapeburst(pm, part, edges, &burst);
+                }
+                // On a padded canvas (a layer casting a drop shadow) or a feature's own picture, moved onto it.
+                let onto = Transform::from_translate(dx, dy);
+                if let (Some(path), Some(edges)) = (path.clone().transform(onto), edges.clone().transform(onto)) {
+                    let clip = part.clip.and_then(|c| Rect::from_ltrb(c.left() + dx, c.top() + dy, c.right() + dx, c.bottom() + dy));
+                    shapeburst(pm, &Part { path: &path, clip, ..*part }, &edges, &burst);
+                }
+            });
             true
         }
         _ => false,

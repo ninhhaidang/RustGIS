@@ -49,6 +49,8 @@ pub struct Drawing {
     /// The shared pixels counted in `cost`, by their address (held, so it isn't reused while
     /// they are keys): a writer keeps them once, however many places they are drawn in.
     shared: std::collections::HashMap<usize, Arc<Pixels>>,
+    /// It holds features that blend with each other ([`Drawing::begin_feature`]).
+    isolated: bool,
 }
 
 /// One thing drawn.
@@ -334,6 +336,9 @@ pub struct Group {
     /// name and id are runs of one layer (a map layer's labels, drawn among others'). Without
     /// one, each group is a layer of its own, however named.
     pub layer_id: Option<u64>,
+    /// Its items blend with each other (a layer's features, #2521), so they are composited on
+    /// their own even at full opacity and Normal blend, or they would blend with what is beneath.
+    pub isolated: bool,
 }
 
 /// A clip path: what is outside it isn't drawn.
@@ -358,6 +363,7 @@ impl Drawing {
             overflowed: false,
             outlines: Default::default(),
             shared: Default::default(),
+            isolated: false,
         }
     }
 
@@ -465,7 +471,15 @@ impl Drawing {
         let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
         let clip = clip.filter(|c| c.transform.is_finite());
         self.cost += clip.as_ref().map_or(0, |c| path_cost(&c.path)) + 120;
-        self.open.push(Group { items: Vec::new(), opacity, blend, clip, transform: Transform::identity(), layer: None, layer_id: None });
+        let transform = Transform::identity();
+        self.open.push(Group { items: Vec::new(), opacity, blend, clip, transform, layer: None, layer_id: None, isolated: false });
+    }
+
+    /// Starts a feature that blends with those before it by `blend`, until [`Drawing::end_group`]:
+    /// this drawing, placed on another, is then a group of its own ([`Group::isolated`]).
+    pub(crate) fn begin_feature(&mut self, blend: Blend) {
+        self.isolated = true;
+        self.begin_group(1.0, blend, None);
     }
 
     /// Starts a layer named `name` (and identified by `id`, see [`Group::layer_id`]): what is drawn
@@ -474,7 +488,7 @@ impl Drawing {
         self.cost += 120 + name.len();
         let layer = Some(name.chars().filter(|c| !c.is_control()).take(200).collect());
         let (opacity, blend, transform) = (1.0, Blend::Normal, Transform::identity());
-        self.open.push(Group { items: Vec::new(), opacity, blend, clip: None, transform, layer, layer_id: id });
+        self.open.push(Group { items: Vec::new(), opacity, blend, clip: None, transform, layer, layer_id: id, isolated: false });
     }
 
     /// Places `child` as a group: its items moved by `transform` (from its space to this
@@ -489,7 +503,7 @@ impl Drawing {
         // Shared pixels too.
         let held: usize = child.outlines.iter().filter(|(k, _)| self.outlines.contains_key(k)).map(|(_, c)| *c).sum::<usize>()
             + child.shared.iter().filter(|(k, _)| self.shared.contains_key(k)).map(|(_, p)| p.cost()).sum::<usize>();
-        let (count, cost) = (child.count, child.cost.saturating_sub(held));
+        let (count, cost, isolated) = (child.count, child.cost.saturating_sub(held), child.isolated);
         let outlines = std::mem::take(&mut child.outlines);
         let shared = std::mem::take(&mut child.shared);
         let (_, _, items) = child.finish();
@@ -505,7 +519,7 @@ impl Drawing {
         self.count += count;
         self.cost += cost;
         let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
-        self.add(Item::Group(Group { items, opacity, blend, clip, transform, layer: None, layer_id: None }));
+        self.add(Item::Group(Group { items, opacity, blend, clip, transform, layer: None, layer_id: None, isolated }));
     }
 
     /// Ends the innermost group begun; nothing when none is open. An empty group is left out.
@@ -518,9 +532,15 @@ impl Drawing {
     }
 
     /// Places `image` beneath everything kept so far, the groups still open included (a layer's
-    /// drop shadow, [`crate::shadow`]).
+    /// drop shadow, [`crate::shadow`]). Features that blend with each other don't with it.
     pub(crate) fn image_beneath(&mut self, image: PixmapRef, transform: Transform) {
-        let (open, kept) = (std::mem::take(&mut self.open), std::mem::take(&mut self.items));
+        let (open, mut kept) = (std::mem::take(&mut self.open), std::mem::take(&mut self.items));
+        if std::mem::take(&mut self.isolated) && !kept.is_empty() {
+            self.begin_group(1.0, Blend::Normal, None);
+            if let Some(g) = self.open.pop() {
+                kept = vec![Item::Group(Group { items: kept, isolated: true, ..g })];
+            }
+        }
         self.image(image, transform, 1.0, true);
         self.items.extend(kept);
         self.open = open;
@@ -743,6 +763,30 @@ impl Decoded {
     }
 }
 
+/// The box `items`, moved by `base`, are drawn in, a pixel wide of them; `None` where that isn't
+/// known without drawing them (text, groups).
+pub(crate) fn reach(items: &[Item], base: Transform) -> Option<tiny_skia::Rect> {
+    let of = |i: &Item| match i {
+        Item::Fill { path, transform, .. } => path.bounds().transform(base.pre_concat(*transform)),
+        Item::Stroke { path, stroke, transform, .. } => {
+            let past = stroke.width * stroke.miter_limit.max(1.0);
+            path.bounds().outset(past, past)?.transform(base.pre_concat(*transform))
+        }
+        Item::Image(i) => {
+            let own = tiny_skia::Rect::from_xywh(0.0, 0.0, i.pixels.width as f32, i.pixels.height as f32)?;
+            own.transform(base.pre_concat(i.transform))
+        }
+        Item::Glyphs(_) | Item::Group(_) => None,
+    };
+    let mut all = items.iter().map(of);
+    let first = all.next()??;
+    all.try_fold(first, |a, b| {
+        let b = b?;
+        tiny_skia::Rect::from_ltrb(a.left().min(b.left()), a.top().min(b.top()), a.right().max(b.right()), a.bottom().max(b.bottom()))
+    })?
+    .outset(1.0, 1.0)
+}
+
 /// Draws `items` (moved by `base`) back onto pixels with tiny-skia, the shared pictures decoded
 /// so far in `decoded`: for a layer's drop shadow cast from its recording ([`crate::shadow`],
 /// through [`Drawing::replay_onto`]). False, and drawn only in part, when a group's own pixels or
@@ -823,14 +867,15 @@ fn replay_with(items: &[Item], pm: &mut Pixmap, base: Transform, decoded: &mut D
             }
             // Unclipped, opaque and of normal blend: drawn straight on, which is what its own
             // pixels placed over the canvas would give (source-over is associative), without them.
-            Item::Group(g) if g.clip.is_none() && g.opacity >= 1.0 && g.blend == Blend::Normal => {
+            Item::Group(g) if g.clip.is_none() && g.opacity >= 1.0 && g.blend == Blend::Normal && !g.isolated => {
                 if !replay_with(&g.items, pm, base.pre_concat(g.transform), decoded) {
                     return false;
                 }
             }
             Item::Group(g) => {
                 // Its own pixels over what its clip leaves of the canvas (a polygon's conical
-                // gradient is kept as a picture clipped to it), else over the whole canvas.
+                // gradient is kept as a picture clipped to it), else over what its items reach (a
+                // layer may have a feature's group for each of many thousands).
                 let Some(canvas) = tiny_skia::IntRect::from_xywh(0, 0, pm.width(), pm.height()) else { continue };
                 let area = match &g.clip {
                     Some(c) => {
@@ -840,7 +885,13 @@ fn replay_with(items: &[Item], pm: &mut Pixmap, base: Transform, decoded: &mut D
                             None => continue,
                         }
                     }
-                    None => canvas,
+                    None => match reach(&g.items, base.pre_concat(g.transform)).and_then(|r| r.round_out()) {
+                        Some(r) => match r.intersect(&canvas) {
+                            Some(a) => a,
+                            None => continue,
+                        },
+                        None => canvas,
+                    },
                 };
                 let shift = Transform::from_translate(-(area.x() as f32), -(area.y() as f32));
                 let Some(mut own) = crate::shadow::try_pixmap(area.width(), area.height()) else { return false };

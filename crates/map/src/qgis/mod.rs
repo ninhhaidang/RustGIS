@@ -536,6 +536,8 @@ pub struct Style {
     /// [`Style::apply`]: the importer binds the layer once its fields are checked.
     pub time: Option<String>,
     pub blend: Option<Blend>,
+    /// How its features blend with each other.
+    pub feature_blend: Option<Blend>,
     /// A raster's colouring, stretch, resampling, brightness, contrast and mask.
     pub raster: Option<crate::raster::RasterStyle>,
     /// Drawn between these scales (RustGIS's, see [`QGIS_SCALE`]): zoomed in beyond 1:`min_scale`
@@ -797,6 +799,9 @@ impl Style {
                 r.set_explicit_style(st.clone());
             }
             return;
+        }
+        if let Some(b) = self.feature_blend {
+            layer.feature_blend = b;
         }
         if let Some(r) = &self.renderer {
             layer.renderer = r.clone();
@@ -1873,11 +1878,16 @@ fn read_style_node(node: Node, layer: &str, report: &mut Report) -> Style {
     if let Some(o) = opacity {
         style.transparency = Some(((1.0 - o.clamp(0.0, 1.0)) * 100.0).round());
     }
-    if let Some(mode) = child(node, "blendMode").and_then(|n| n.text()).and_then(|t| t.trim().parse::<i32>().ok()) {
-        style.blend = Some(blend_of(mode).unwrap_or_else(|| {
-            report.approximated(layer, "its blending mode, drawn as Normal");
-            Blend::Normal
-        }));
+    for (tag, note, to) in [
+        ("blendMode", "its blending mode, drawn as Normal", &mut style.blend),
+        ("featureBlendMode", "its features' blending mode, drawn as Normal", &mut style.feature_blend),
+    ] {
+        if let Some(mode) = child(node, tag).and_then(|n| n.text()).and_then(|t| t.trim().parse::<i32>().ok()) {
+            *to = Some(blend_of(mode).unwrap_or_else(|| {
+                report.approximated(layer, note);
+                Blend::Normal
+            }));
+        }
     }
     if node.attribute("hasScaleBasedVisibilityFlag") == Some("1") {
         // QGIS's minScale is the out-beyond limit (the larger number), maxScale the in-beyond;

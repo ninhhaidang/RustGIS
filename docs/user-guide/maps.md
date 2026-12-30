@@ -1339,7 +1339,8 @@ north-up Web Mercator map; translucent tiles use cached pictures during navigati
 GPU Rendering is off by default and remembered across sessions (`ui.map.gpu` is the command;
 `RUSTGIS_GPU=1` forces it on for development). The globe, view effects and colour-vision
 simulation stay on the CPU, as does a map showing a layer or tile layer with a blend mode other than
-Normal, and exports are unaffected. A rotated or tilted map uses the GPU
+Normal, and exports are unaffected. A layer with a feature blend is drawn on the CPU, as a picture
+among what the GPU draws. A rotated or tilted map uses the GPU
 only when every visible layer can be drawn there: tiles, rasters, terrain, transparency,
 masking, swipe, blending, aggregation, graphics, stacked strokes, fills or labels with icons keep it
 on the CPU. Extrusions use the GPU only on a tilted map. In the desktop app, if the graphics

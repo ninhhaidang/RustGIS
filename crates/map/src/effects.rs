@@ -20,6 +20,11 @@ pub enum Blend {
 }
 
 impl Blend {
+    /// Whether it is Normal, which a saved layer leaves out ([`crate::Layer::feature_blend`]).
+    pub fn is_normal(&self) -> bool {
+        *self == Blend::Normal
+    }
+
     pub const ALL: [Blend; 8] =
         [Blend::Normal, Blend::Multiply, Blend::Screen, Blend::Add, Blend::Overlay, Blend::Darken, Blend::Lighten, Blend::Difference];
     pub fn code(self) -> &'static str {

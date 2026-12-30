@@ -354,6 +354,8 @@ pub(crate) struct DisplacedGroups {
     marks: f32,
     /// What the grouping holds, and the points it left out past its limit.
     pub room: GroupingRoom,
+    /// How the points are drawn over each other ([`rustgis_map::Layer::feature_blend`]).
+    pub blend: rustgis_map::effects::Blend,
 }
 
 /// How many of the latest styles a point's is looked for among before it is kept anew: a layer
@@ -572,6 +574,7 @@ impl DisplacedGroups {
             }
             for (p, off) in members.iter().zip(&layout.offsets) {
                 let Some((sym, marks, turn, _)) = style(p) else { continue };
+                pm.next_feature(self.blend);
                 let (px, py) = at(*off);
                 // Only one near enough the picture to reach a label, as the layer's other points:
                 // one further off keeps no label off, and would take the frame's room for obstacles
@@ -597,7 +600,9 @@ impl DisplacedGroups {
                     crate::point_marks::draw(pm, px, py, sym, marks, *turn, halo, ppp);
                 }
             }
+            pm.end_features();
         }
+        pm.end_bands();
     }
 }
 

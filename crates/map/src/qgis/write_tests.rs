@@ -117,7 +117,11 @@ fn every_blend_reads_back_as_written() {
         let mut l = layer(GeometryType::Point);
         l.blend = blend;
         let (back, report) = round_trip(&l);
-        assert_eq!((back.blend, report.notes.len()), (blend, 0), "{:?}", report.notes);
+        assert_eq!((back.blend, back.feature_blend, report.notes.len()), (blend, crate::effects::Blend::Normal, 0), "{:?}", report.notes);
+        // And how its features blend with each other, on its own.
+        (l.blend, l.feature_blend) = (crate::effects::Blend::Normal, blend);
+        let (back, report) = round_trip(&l);
+        assert_eq!((back.blend, back.feature_blend, report.notes.len()), (crate::effects::Blend::Normal, blend, 0), "{:?}", report.notes);
     }
 }
 

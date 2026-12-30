@@ -244,7 +244,7 @@ layer.addSql sql name? database? password? crs? stream? ran?
 layer.addUrl url bytes? format? name? layer? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? whole? cog? bbox? where? cellSize? cube? start? end? unit? interval? dates? connection? allPages? service? bounds? from? fromDocument? anonymous? coverage? coverageCrs? request? scaled? undef? ctl?
 layer.addZarr path url variable? index? cells? bbox? crs? name? time? start? end? ran? summary? anonymous?
 layer.aggregation layer? shape size? distance? placement? ring? ringWidth? gap? center? centerSize? centerOutline? symbolSize? fill? outline? count? radius? radiusUnit? weight? max? ramp?
-layer.blend layer? mode
+layer.blend layer? mode features
 layer.classStyle layer? value? create? field? index? other? color? outline? label?
 layer.clearDiagram layer?
 layer.color layer? color

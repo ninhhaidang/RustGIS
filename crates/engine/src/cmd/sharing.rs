@@ -494,7 +494,7 @@ impl Unplaced {
 
 /// Says which of `layers` `what` (a web item) draws without the blend mode set on the map.
 pub(super) fn say_unblended<'a>(s: &mut Session, what: &str, layers: impl IntoIterator<Item = &'a Layer>) {
-    let blended = |l: &&Layer| l.blend != rustgis_map::effects::Blend::Normal;
+    let blended = |l: &&Layer| !l.blend.is_normal() || !l.feature_blend.is_normal();
     let names: Vec<&str> = layers.into_iter().filter(blended).map(|l| l.name.as_str()).collect();
     if !names.is_empty() {
         let text = format!("{}: drawn in {what} without the blend mode set on the map", names.join(", "));

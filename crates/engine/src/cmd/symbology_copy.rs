@@ -51,6 +51,7 @@ struct FeatureLook {
     labels: Labeling,
     transparency: f32,
     blend: Blend,
+    feature_blend: Blend,
     shadow: Option<DropShadow>,
     glow: Option<OuterGlow>,
     line_strokes: Vec<LineStroke>,
@@ -98,6 +99,7 @@ impl Look {
                 labels: l.labels.clone(),
                 transparency: l.transparency,
                 blend: l.blend,
+                feature_blend: l.feature_blend,
                 shadow: l.shadow,
                 glow: l.glow,
                 line_strokes: l.line_strokes.clone(),
@@ -437,6 +439,7 @@ fn put_features(l: &mut Layer, look: &FeatureLook) -> super::items::LabelsPut {
     l.renderer = look.renderer.clone();
     l.transparency = look.transparency;
     l.blend = look.blend;
+    l.feature_blend = look.feature_blend;
     l.shadow = look.shadow;
     l.glow = look.glow;
     l.line_strokes.clone_from(&look.line_strokes);

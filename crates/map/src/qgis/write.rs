@@ -117,7 +117,7 @@ pub fn write_style_within(layer: &Layer, most: usize) -> Result<Option<Written>,
         return Ok(None);
     }
     let _ = writeln!(out, "  <blendMode>{}</blendMode>", blend_mode(layer.blend));
-    out.push_str("  <featureBlendMode>0</featureBlendMode>\n");
+    let _ = writeln!(out, "  <featureBlendMode>{}</featureBlendMode>", blend_mode(layer.feature_blend));
     // (A transparency that isn't a number, which no command sets, is written opaque, and said.)
     let opacity = layer.opacity();
     if opacity.is_nan() {

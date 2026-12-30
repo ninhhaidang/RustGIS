@@ -536,7 +536,7 @@ Each layer keeps its look:
   and effects of other kinds are left out, noted. These notes carry the loss codes
   [`dropped.style-effect`](loss-codes.md#dropped.style-effect) and
   [`approximated.style-effect`](loss-codes.md#approximated.style-effect).
-- **Layer settings**: opacity, blending, visibility range, filter (subset string), and the
+- **Layer settings**: opacity, layer and feature blending, visibility range, filter (subset string), and the
   reference scale.
 - **Diagrams**: pie charts as pie [diagrams](cartography.md#diagrams), their slices in QGIS's order and
   direction from its start angle, with the categories' colours, the background, outline,

@@ -4638,6 +4638,7 @@ pub fn gpu_may_turn(map: &Map, view: &View) -> bool {
             && l.mask.is_none()
             && l.raster_mask.is_none()
             && l.blend == rustgis_map::effects::Blend::Normal
+            && l.feature_blend == rustgis_map::effects::Blend::Normal
             && shadow::Beneath::of(l.shadow, l.glow).is_none()
             && map.swipe.is_none_or(|(id, _)| id != l.id)
             && l.aggregation.is_none()
@@ -4998,6 +4999,7 @@ fn stands_up(map: &Map, layer: &rustgis_map::Layer) -> bool {
         && layer.mask.is_none()
         && layer.raster_mask.is_none()
         && layer.blend == rustgis_map::effects::Blend::Normal
+        && layer.feature_blend == rustgis_map::effects::Blend::Normal
         && shadow::Beneath::of(layer.shadow, layer.glow).is_none()
         && map.swipe.is_none_or(|(id, _)| id != layer.id)
         // Marks and turned markers stay on the ground, drawn as the flat map draws them.
@@ -5712,6 +5714,9 @@ fn extrusions_tilted(
         // (#3734).
         if let Some(b) = shadow::Beneath::of(layer.shadow, layer.glow) {
             approximations::shadow_not_stood_up(&layer.name, b.what());
+        }
+        if layer.feature_blend != rustgis_map::effects::Blend::Normal {
+            approximations::extruded_unblended(&layer.name);
         }
         let mut rows = layer.drawn_rows_with(scale, env);
         // A masked or swiped layer's features stand up where its ground shows them.
@@ -7258,6 +7263,8 @@ fn draw_frame_attempt(
         let draws = shows || !layer.selection.is_empty();
         let mask = masks.iter().find(|(id, _)| *id == layer.id).map(|(_, m)| m);
         let (blend, layer_blend) = (blend_mode(layer.blend), layer.blend);
+        // How its features are drawn over each other (#2521).
+        let feature_blend = if layer.raster.is_none() { layer.feature_blend } else { rustgis_map::effects::Blend::Normal };
         // A vector layer's drop shadow and outer glow (#3734), cast from its own drawing: none from
         // one that shows nothing (no opacity, or a colour with no alpha), nor under a layer that
         // shows nothing, so neither is drawn on a canvas of its own for it.
@@ -7265,10 +7272,11 @@ fn draw_frame_attempt(
         // A raster's own tone (#5200), given to its pixels before they are composited.
         let tone = if layer.raster.is_some() { post::Adjust::of(layer.tone.as_ref()) } else { None };
         // Drawn on its own and composited when it is see-through, masked, blended, toned or casts
-        // a shadow.
+        // a shadow, or its features blend with each other, which must not reach what is beneath.
         let mut offscreen = opacity < 0.999
             || mask.is_some()
             || layer.blend != rustgis_map::effects::Blend::Normal
+            || feature_blend != rustgis_map::effects::Blend::Normal
             || drop_shadow.is_some()
             || tone.is_some();
         // On the GPU, a picture of its own placed at its opacity (see `GPU_ALONE`).
@@ -7784,7 +7792,8 @@ fn draw_frame_attempt(
             shadow_left_out = true;
             drop_shadow = None;
             // Drawn on its own only for its shadow: drawn directly instead.
-            if opacity >= 0.999 && mask.is_none() && layer.blend == rustgis_map::effects::Blend::Normal {
+            let normal = rustgis_map::effects::Blend::Normal;
+            if opacity >= 0.999 && mask.is_none() && layer.blend == normal && feature_blend == normal {
                 (offscreen, gpu_own) = (false, false);
             }
         }
@@ -7818,6 +7827,7 @@ fn draw_frame_attempt(
         let mut clusters = effects::ClusterGroups::default();
         // Or its points displaced around their groups' middles.
         let mut displaced = effects::DisplacedGroups::default();
+        displaced.blend = feature_blend;
         let mut cluster_base: Option<Rgba> = None;
         // A streamed layer's selected features, by id, for its chunks to draw where its selection
         // isn't a pass of its own ([`selection_apart`]). Highlights are painted directly after the
@@ -8463,6 +8473,9 @@ fn draw_frame_attempt(
                     drawn_here = false;
                 } else if let Some(x) = extrude.filter(|_| !matches!(labels_to, Labels::Shared)) {
                     let px_per_m = view.pixels_per_point / (ground_res * body);
+                    if feature_blend != rustgis_map::effects::Blend::Normal {
+                        approximations::extruded_unblended(&layer.name);
+                    }
                     // The diagrams go over the extruded polygons (#1596): after the spool draws them
                     // all, or straight after these.
                     if let Some(spool) = &mut extrusions {
@@ -8573,6 +8586,7 @@ fn draw_frame_attempt(
                             continue;
                         }
                         drew_any = true;
+                        dest.next_feature(feature_blend);
                         // A picture draws in its row's turn, so graphics keep their order. (On the globe
                         // the geometry and `px` are both longitude/latitude, so the corners land right.)
                         if layer.graphics && rustgis_map::graphics::kind(ds_ptr, row) == "picture" {
@@ -8714,6 +8728,8 @@ fn draw_frame_attempt(
                         }
                         let Some((g, turn, row, capped)) = stacked.get_mut(f) else { continue };
                         let g: &Geometry = g;
+                        // (In levels, each feature's part at each level blends on its own.)
+                        dest.next_feature(feature_blend);
                         since_look += rustgis_map::lod::vertices(g);
                         let e = drawn_extents.get(*row).copied().unwrap_or_else(|| g.extent());
                         let splat =
@@ -8770,6 +8786,7 @@ fn draw_frame_attempt(
                             points.iter().for_each(|c| ctx.marks(dest, *c, sym, &one, *turn, None));
                         }
                     }
+                    dest.end_features();
                     // A second batch of a layer read in place that draws in levels: its levels went
                     // down after the first batch's, all of them. (Or only points and lines, drawn at
                     // once over the polygons of a batch before.)
@@ -26409,6 +26426,8 @@ mod layer_tone_tests;
 
 #[cfg(test)]
 mod additive_blend_tests;
+#[cfg(test)]
+mod feature_blend_tests;
 
 #[cfg(test)]
 mod transparent_tests;

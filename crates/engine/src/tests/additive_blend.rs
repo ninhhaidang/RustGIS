@@ -62,6 +62,61 @@ fn a_saved_additive_blend_opens() {
     assert_eq!(requires(&s), json!(["blend-add"]), "the layer's");
 }
 
+/// How a layer's features blend with each other (#2521) is set beside the layer's own blend, each
+/// leaving the other as it is; a raster has none. It is saved, copied with the symbology and undone.
+#[test]
+fn the_command_blends_a_layers_features() {
+    let mut s = super::world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let blends = |s: &Session, name: &str| s.map().layer_by_name(name).map(|l| (l.blend, l.feature_blend)).unwrap();
+    s.run("layer.blend", &json!({"layer": "Cities", "features": "screen"})).unwrap();
+    assert_eq!((blends(&s, "Cities"), requires(&s)), ((Blend::Normal, Blend::Screen), json!(["feature-blend"])));
+    s.run("layer.blend", &json!({"layer": "Cities", "mode": "multiply", "features": null})).unwrap();
+    assert_eq!(blends(&s, "Cities"), (Blend::Multiply, Blend::Screen));
+    s.run("layer.blend", &json!({"layer": "Cities", "mode": "normal", "features": "add"})).unwrap();
+    assert_eq!((blends(&s, "Cities"), requires(&s)), ((Blend::Normal, Blend::Add), json!(["blend-add", "feature-blend"])));
+    for (params, why) in [
+        (json!({"layer": "Cities"}), "mode is required"),
+        (json!({"layer": "Cities", "mode": 4, "features": "add"}), "mode is required"),
+        (json!({"layer": "Cities", "mode": "screen", "features": true}), "features takes a blend mode's name"),
+        (json!({"layer": "Cities", "mode": "screen", "features": "plus"}), "unknown blend mode 'plus'"),
+        (json!({"layer": "dem", "mode": "screen", "features": "add"}), "a raster layer has no features to blend with each other"),
+    ] {
+        assert_eq!(s.run("layer.blend", &params).unwrap_err(), why, "{params}");
+    }
+    // Nor from a QGIS style: it would ask for what the raster can't use, and no command would undo it.
+    let style = "<qgis><blendMode>6</blendMode><featureBlendMode>4</featureBlendMode></qgis>";
+    s.run("style.importQgis", &json!({"layer": "dem", "text": style})).unwrap();
+    assert_eq!((blends(&s, "Cities"), blends(&s, "dem")), ((Blend::Normal, Blend::Add), (Blend::Multiply, Blend::Normal)));
+    s.run("layer.copySymbology", &json!({"layer": "Cities"})).unwrap();
+    s.run("layer.blend", &json!({"layer": "Cities", "features": "normal"})).unwrap();
+    assert_eq!(requires(&s), json!([]));
+    s.run("layer.pasteSymbology", &json!({"layer": "Cities"})).unwrap();
+    assert_eq!(blends(&s, "Cities"), (Blend::Normal, Blend::Add));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(blends(&s, "Cities"), (Blend::Normal, Blend::Normal));
+}
+
+/// The fixture opens with its features blended and saves as it was; a layer that has none is saved
+/// without the key, as before it.
+#[test]
+fn a_saved_feature_blend_opens() {
+    let p = Project::from_json(include_str!("../../../../schema/fixtures/feature_blend.rgis")).unwrap();
+    assert_eq!((p.maps[0].layers[0].blend, p.maps[0].layers[0].feature_blend), (Blend::Normal, Blend::Add));
+    let saved = serde_json::to_value(&p).unwrap();
+    assert_eq!(
+        (&saved["requires"], &saved["maps"][0]["layers"][0]["feature_blend"]),
+        (&json!(["blend-add", "feature-blend"]), &json!("Add"))
+    );
+    assert_eq!(Project::from_json(&saved.to_string()).unwrap().maps[0].layers[0].feature_blend, Blend::Add);
+    let file: Value = serde_json::from_slice(&crate::project::layer_file_bytes(&p.maps[0].layers[0]).unwrap()).unwrap();
+    assert_eq!(file["requires"], json!(["blend-add", "feature-blend"]));
+    let mut s = Session::new(p);
+    s.map_mut().layers[0].feature_blend = Blend::Normal;
+    let saved = serde_json::to_value(&s.project).unwrap();
+    assert!(saved["maps"][0]["layers"][0].get("feature_blend").is_none() && requires(&s) == json!([]));
+}
+
 /// A web item draws each layer on its own: it says once which lose their blend, and an additive
 /// raster's picture and tiles are the raster, not the white it was added to.
 #[cfg(not(target_arch = "wasm32"))]
@@ -90,9 +145,9 @@ fn a_web_item_says_the_blends_it_leaves_out() {
         assert!(said.is_empty(), "{command}: {said:?}");
         bytes
     });
-    for layer in ["Countries", "dem"] {
-        s.run("layer.blend", &json!({"layer": layer, "mode": "add"})).unwrap();
-    }
+    // The feature layer's features blended with each other are left out as its own blend is.
+    s.run("layer.blend", &json!({"layer": "Countries", "features": "add"})).unwrap();
+    s.run("layer.blend", &json!({"layer": "dem", "mode": "add"})).unwrap();
     for ((command, layer, file, what), plain) in routes.into_iter().zip(plain) {
         let (said, bytes) = made(&mut s, command, layer, file);
         assert_eq!(said, [format!("{what} without the blend mode set on the map")], "{command}");

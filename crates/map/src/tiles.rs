@@ -174,7 +174,7 @@ pub struct TileLayer {
     pub over: Option<u32>,
     /// How it blends with the tile layers and basemap beneath (Multiply drapes imagery over a
     /// hillshade).
-    #[serde(default, skip_serializing_if = "is_normal")]
+    #[serde(default, skip_serializing_if = "crate::effects::Blend::is_normal")]
     pub blend: crate::effects::Blend,
     /// How its pictures are drawn at a size other than their own: smooth (bilinear), as every
     /// tile layer was before, or crisp, each of the picture's pixels a block (#2804).
@@ -441,10 +441,6 @@ fn smooth() -> crate::raster::Resampling {
 
 fn is_smooth(r: &crate::raster::Resampling) -> bool {
     *r == smooth()
-}
-
-fn is_normal(b: &crate::effects::Blend) -> bool {
-    *b == crate::effects::Blend::Normal
 }
 
 /// The deepest zoom level tiles are requested at.

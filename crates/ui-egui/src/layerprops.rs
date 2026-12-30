@@ -354,7 +354,7 @@ fn display(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     }
     heading(ui, "Effects", t);
     crate::panes::transparency_row(app, ui, l);
-    blend_row(app, ui, l);
+    blend_rows(app, ui, l);
     if l.is_raster() {
         egui::CollapsingHeader::new(tl!("Tone")).id_salt(("layer_properties_tone", l.id)).default_open(l.tone.is_some()).show(ui, |ui| {
             if let Some(mut p) = crate::ribbon::tone_rows(ui, ("properties", l.instance_id()), l.tone.clone()) {
@@ -477,24 +477,30 @@ fn priority_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
     });
 }
 
-/// How the layer's colours combine with what's beneath (`layer.blend`), as the ribbon's Layer
-/// Blend menu offers it.
-fn blend_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
-    ui.horizontal(|ui| {
-        let input_label = ui.label(tl!("Layer Blend"));
-        egui::ComboBox::from_id_salt("layer_properties_blend")
-            .selected_text(tl!(l.blend.label()))
-            .width(130.0)
-            .show_ui(ui, |ui| {
-                for b in rustgis_engine::map::effects::Blend::ALL {
-                    if ui.selectable_label(l.blend == b, tl!(b.label())).clicked() && l.blend != b {
-                        run(app, "layer.blend", json!({"layer": l.id, "mode": b.code()}));
+/// How the layer's colours combine with what's beneath (`layer.blend`), and a feature layer's
+/// features with each other, as the ribbon's Layer Blend menu offers them.
+fn blend_rows(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    let mut row = |label: &str, tip: &str, key: &str, now: rustgis_engine::map::effects::Blend| {
+        ui.horizontal(|ui| {
+            let input_label = ui.label(label).on_hover_text(tip);
+            egui::ComboBox::from_id_salt(("layer_properties_blend", key))
+                .selected_text(tl!(now.label()))
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    for b in rustgis_engine::map::effects::Blend::ALL {
+                        if ui.selectable_label(now == b, tl!(b.label())).clicked() && now != b {
+                            run(app, "layer.blend", json!({"layer": l.id, key: b.code()}));
+                        }
                     }
-                }
-            })
-            .response
-            .labelled_by(input_label.id);
-    });
+                })
+                .response
+                .labelled_by(input_label.id);
+        });
+    };
+    row(tl!("Layer Blend"), tl!("How the layer's colours combine with what's beneath."), "mode", l.blend);
+    if !l.is_raster() {
+        row(tl!("Feature Blend"), tl!("How the layer's features combine with each other where they overlap."), "features", l.feature_blend);
+    }
 }
 
 /// The polygon layer the layer shows only inside, or the raster whose values it shows by
@@ -987,6 +993,21 @@ mod tests {
         h.run();
         let cities = layer_id(h.state(), "Cities");
         assert_eq!(h.state().session.map().layer(cities).unwrap().blend, rustgis_engine::map::effects::Blend::Add);
+    }
+
+    /// How a feature layer's features blend with each other is set under it (#2521).
+    #[test]
+    fn a_feature_layers_features_are_blended_in_the_pane() {
+        use rustgis_engine::map::effects::Blend;
+        let mut h = harness(with_cities());
+        h.run();
+        open_tab(&mut h, "Display");
+        h.get_by_role_and_label(Role::ComboBox, "Feature Blend").click();
+        h.run();
+        h.get_by_label("Additive").click();
+        h.run();
+        let l = h.state().session.map().layer(layer_id(h.state(), "Cities")).unwrap();
+        assert_eq!((l.blend, l.feature_blend), (Blend::Normal, Blend::Add));
     }
 
     /// Each tab's inputs are reachable by their row labels.

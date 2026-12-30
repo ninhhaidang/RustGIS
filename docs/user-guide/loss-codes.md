@@ -317,7 +317,8 @@ For Japanese, Chinese or Korean, try Noto Sans CJK.
 
 A layer's drop shadow or outer glow was left out of a drawing, in whole or in part, because there
 wasn't memory for it, because a tilted view's extrusions cast none of it, or because a shadow's
-offset moved it mostly outside the layer's legend rows.
+offset moved it mostly outside the layer's legend rows. Or a layer's extruded features were drawn
+over one another without its feature blend.
 
 **Where you see it:** drawing a map on screen, or anything that draws one (a map export, a layout,
 report or presentation, a preview, an animation or a shared item), with a layer that has a drop
@@ -334,9 +335,13 @@ shadow or an outer glow, when:
 - a layout's legend has rows of the layer, and the shadow's offset moves the swatch's shape more
   than half out of its row, so the row shows only part of the shadow or none.
 
+And with a layer whose extruded polygons have a [feature blend](cartography.md#layer-effects) other
+than Normal, in any view.
+
 **What to do:** Export a smaller map or page, or draw a smaller view, which may leave memory for
 it. In a tilted view, set the tilt to 0: a view with no tilt casts the effect under the extruded
-layer. In a legend, a taller legend patch or a smaller shadow offset may show it.
+layer. In a legend, a taller legend patch or a smaller shadow offset may show it. For extruded
+features, turn the extrusion off, or set the layer's feature blend to Normal.
 
 ### `dropped.legend-swatch` { #dropped.legend-swatch }
 
@@ -573,7 +578,7 @@ A layer's blend mode was left out of a web map, web scene, web layer, web style 
 
 **Where you see it:** sharing a map or layer as one of these (`share.webMap`, `share.webScene`,
 `share.webLayer`, `share.webStyle`, Hosted Imagery's tiles), when a layer in it has a [blend mode](cartography.md#layer-effects)
-other than Normal.
+or [feature blend](cartography.md#layer-effects) other than Normal.
 
 **What to do:** Set the blend again in the program that shows the item, if it has one, or share a picture of the map, which keeps it.
 
@@ -1445,13 +1450,14 @@ such pages are.
 
 ### `approximated.pdf-blend` { #approximated.pdf-blend }
 
-A PDF blends a layer set to the Additive blend with Screen, as PDF has no blend mode that sums colours: it looks the same over black, and can be darker elsewhere.
+A PDF blends a layer, or a layer's features, set to the Additive blend with Screen, as PDF has no blend mode that sums colours: it looks the same over black, and can be darker elsewhere.
 
 **Where you see it:** exporting the map, a layout, a report or a presentation to PDF, when a
-raster, feature or tile layer on it has the [Additive blend](cartography.md#layer-effects) and the
+raster, feature or tile layer on it has the [Additive blend](cartography.md#layer-effects), or a
+feature layer's features blend so with each other, and the
 page is kept as vectors. One notice names the layers, or the map frame that holds them.
 
-**What to do:** Export a PNG, or an SVG to open in a web browser, where the colours are summed; or set the layer's blend to Screen, so that the map and the PDF look alike.
+**What to do:** Export a PNG, or an SVG to open in a web browser, where the colours are summed; or set the blend that is Additive, the layer's or its features', to Screen, so that the map and the PDF look alike.
 
 ### `approximated.label-repel` { #approximated.label-repel }
 

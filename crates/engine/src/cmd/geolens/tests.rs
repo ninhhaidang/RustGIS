@@ -385,6 +385,7 @@ fn effects_and_stacks_geolens_has_no_setting_for_are_loss_items() {
     let (_, clean) = styled(l);
     assert!(clean.is_empty(), "{clean:?}");
     l.blend = rustgis_map::effects::Blend::Multiply;
+    l.feature_blend = rustgis_map::effects::Blend::Add;
     l.fill_layers = vec![Default::default(), Default::default()];
     l.extrusion = Some(rustgis_map::effects::Extrusion { field: Some("density".into()), factor: 2.0, ..Default::default() });
     let (st, loss) = styled(l);
@@ -394,7 +395,10 @@ fn effects_and_stacks_geolens_has_no_setting_for_are_loss_items() {
     );
     assert_eq!(
         kinds(&loss),
-        [("symbol_style", "2 stacked fills are drawn as the symbol's fill colour"), ("symbol_style", "not published: Multiply blending")]
+        [
+            ("symbol_style", "2 stacked fills are drawn as the symbol's fill colour"),
+            ("symbol_style", "not published: Multiply blending, Additive blending of its features"),
+        ]
     );
 }
 

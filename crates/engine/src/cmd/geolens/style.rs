@@ -930,6 +930,9 @@ fn layer_effects(l: &Layer) -> Vec<String> {
     if l.blend != Blend::Normal {
         dropped.push(format!("{} blending", l.blend.label()));
     }
+    if l.feature_blend != Blend::Normal {
+        dropped.push(format!("{} blending of its features", l.feature_blend.label()));
+    }
     for (on, what) in [
         (l.mask.is_some(), "mask"),
         (l.raster_mask.is_some(), "value mask"),

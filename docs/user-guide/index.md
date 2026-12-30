@@ -90,7 +90,7 @@ This guide walks through RustGIS by task. Each page covers one part of the app:
   its layers), the copies go in it at the top, copied groups too. Scripts use `layer.copy` and
   `layer.paste`.
   **Copy Symbology** in a layer's menu keeps how the layer is drawn (its symbology, labels,
-  transparency, blend, drop shadow and glow, stacked strokes and fills, symbol levels, marker
+  transparency, layer and feature blend, drop shadow and glow, stacked strokes and fills, symbol levels, marker
   rotation, chart, symbol-by expressions and reference scale; for a raster, its style,
   transparency and blend), and **Paste Symbology** puts it on that layer, or on every layer picked
   in the list at once, as one Undo step. A layer keeps its name, data, visibility, scale range,

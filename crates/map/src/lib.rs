@@ -277,6 +277,10 @@ pub struct Layer {
     /// How the layer blends with what's beneath.
     #[serde(default)]
     pub blend: effects::Blend,
+    /// How each feature of a feature layer is drawn over those before it, onto the layer's own
+    /// picture, which [`Layer::blend`] then blends with what's beneath (#2521).
+    #[serde(default, skip_serializing_if = "effects::Blend::is_normal")]
+    pub feature_blend: effects::Blend,
     /// A polygon layer (by name) outside whose shapes this layer is hidden.
     #[serde(default)]
     pub mask: Option<String>,
@@ -632,6 +636,7 @@ impl Layer {
             selectable: _,
             graphics: _,
             blend: _,
+            feature_blend: _,
             mask: _,
             raster_mask: _,
             shadow: _,
@@ -959,6 +964,7 @@ impl Layer {
             selectable: true,
             graphics: false,
             blend: effects::Blend::Normal,
+            feature_blend: effects::Blend::Normal,
             mask: None,
             raster_mask: None,
             shadow: None,
@@ -6939,6 +6945,7 @@ impl Layer {
             selectable: _,
             graphics: _,
             blend: _,
+            feature_blend: _,
             mask: _,
             raster_mask: _,
             shadow: _,

@@ -58,6 +58,8 @@ struct Recording {
     decorative: bool,
     /// How far past the canvas a picture kept of one thing is cut ([`Canvas::keep_past`]).
     past: Pad,
+    /// A feature is open ([`Canvas::next_feature`]).
+    feature: bool,
 }
 
 #[cfg(test)]
@@ -161,10 +163,14 @@ impl Canvas {
     /// The map alone, the pad round it cut off ([`Canvas::padded`]), on the same pixels; a canvas
     /// without a pad as it is. `None` for a map tiny-skia can't hold.
     pub(crate) fn into_map(mut self) -> Option<Canvas> {
+        self.draw_kept();
+        // Pixels without part of the drawing are no layer's (a recording passes it on, placed).
+        if self.alloc_failed && self.rec.is_none() {
+            return None;
+        }
         if self.pad.is_none() {
             return Some(self);
         }
-        self.draw_kept();
         let (w, h) = (self.width() as usize, self.height() as usize);
         let size = tiny_skia::IntSize::from_wh(self.width(), self.height())?;
         let (across, left, top) = (self.pm.width() as usize, self.pad.left as usize, self.pad.top as usize);
@@ -207,6 +213,7 @@ impl Canvas {
                 hatch: None,
                 decorative: false,
                 past: Pad::default(),
+                feature: false,
             })),
             alloc_failed: false,
             bands: None,
@@ -281,18 +288,89 @@ impl Canvas {
         self.bands = None;
     }
 
+    /// Starts a feature of a layer whose features blend with each other (#2521), ending the one
+    /// before: what is drawn until the next, or [`Canvas::end_features`], is composited as one
+    /// picture with `blend`. Nothing for Normal, which drawing in order is. For a canvas of the
+    /// layer's own; ended before its bands are.
+    pub(crate) fn next_feature(&mut self, blend: Blend) {
+        if blend == Blend::Normal {
+            return;
+        }
+        if self.rec.is_some() {
+            self.end_features();
+            self.keep(|r| {
+                r.drawing.begin_feature(blend);
+                r.feature = true;
+            });
+            return;
+        }
+        // The one before is whole before what waits is measured, and drawn.
+        self.end_features();
+        self.draw_kept_if_full();
+        self.bands.get_or_insert_default().next_feature(crate::blend_mode(blend));
+    }
+
+    /// Ends the feature begun, if any ([`Canvas::next_feature`]).
+    pub(crate) fn end_features(&mut self) {
+        if self.rec.as_ref().is_some_and(|r| r.feature) {
+            self.keep(|r| {
+                r.drawing.end_group();
+                r.feature = false;
+            });
+        }
+        if let Some(b) = &mut self.bands {
+            b.end_feature();
+        }
+    }
+
+    /// Lends `f` pixels to draw on within `bounds` (in this canvas's space), and how far that space
+    /// is moved onto them: the canvas's own, or while a feature is kept ([`Canvas::next_feature`]) a
+    /// picture of that part, which goes down with the feature.
+    pub(crate) fn on_pixels(&mut self, bounds: Option<Rect>, f: impl FnOnce(&mut Pixmap, (f32, f32))) {
+        let pad = (self.pad.left as f32, self.pad.top as f32);
+        if !self.bands.as_ref().is_some_and(|b| b.in_feature()) {
+            return f(self.pixels(), pad);
+        }
+        let (w, h) = (self.pm.width() as f32, self.pm.height() as f32);
+        let Some(b) = bounds else { return };
+        let (x0, y0) = ((b.left() + pad.0 - 1.0).max(0.0).floor(), (b.top() + pad.1 - 1.0).max(0.0).floor());
+        let (x1, y1) = ((b.right() + pad.0 + 1.0).min(w).ceil(), (b.bottom() + pad.1 + 1.0).min(h).ceil());
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let Some(mut pic) = try_canvas_pixmap((x1 - x0) as u32, (y1 - y0) as u32) else {
+            return self.mark_allocation_failed();
+        };
+        f(&mut pic, (pad.0 - x0, pad.1 - y0));
+        if let Some(b) = &mut self.bands {
+            b.picture(x0 as i32, y0 as i32, pic);
+        }
+        self.draw_kept_if_full();
+    }
+
     /// Draws what is kept for bands, if anything, keeping on.
     fn draw_kept(&mut self) {
-        if let Some(b) = &mut self.bands {
-            b.draw(&mut self.pm);
+        // (What lacks a feature is no layer's picture.)
+        if let Some(b) = &mut self.bands
+            && !b.draw(&mut self.pm)
+        {
+            self.mark_allocation_failed();
         }
     }
 
     /// Draws what is kept once it has grown past its limit.
     fn draw_kept_if_full(&mut self) {
-        if self.bands.as_ref().is_some_and(|b| b.full()) {
-            self.draw_kept();
+        let Some(b) = self.bands.as_mut().filter(|b| b.full()) else { return };
+        if b.in_feature() {
+            if let Some(own) = try_canvas_pixmap(self.pm.width(), self.pm.height()) {
+                if !b.draw_within_feature(&mut self.pm, own) {
+                    self.mark_allocation_failed();
+                }
+                return;
+            }
+            self.mark_allocation_failed();
         }
+        self.draw_kept();
     }
 
     /// The bytes of drawing waiting for bands.
@@ -309,7 +387,7 @@ impl Canvas {
             self.draw_kept_if_full();
             return;
         }
-        op.apply(&mut self.pixels().as_mut(), 0);
+        op.apply(&mut self.pixels().as_mut(), (0, 0));
     }
 
     /// What a recording canvas kept, everything drawn placed; `None` if it doesn't record, if a
@@ -379,6 +457,7 @@ impl Canvas {
     /// The pixels, for drawing that is pixels by nature (see the module); on a padded canvas the
     /// map lies on them moved by its pad ([`Canvas::pad`]).
     pub fn pixels(&mut self) -> &mut Pixmap {
+        debug_assert!(!self.bands.as_ref().is_some_and(|b| b.in_feature()), "a feature's pixels are `on_pixels`");
         self.draw_kept();
         if let Some(r) = &mut self.rec {
             r.dirty = true;
@@ -394,7 +473,8 @@ impl Canvas {
             return;
         }
         if self.rec.is_none() || mask.is_some() || paint.blend_mode != BlendMode::SourceOver {
-            self.pixels().fill_path(path, paint, rule, on_pixels, mask);
+            let bounds = path.bounds().transform(transform);
+            self.on_pixels(bounds, |pm, (dx, dy)| pm.fill_path(path, paint, rule, transform.post_translate(dx, dy), mask));
             return;
         }
         if let Shader::SolidColor(c) = paint.shader {
@@ -419,8 +499,14 @@ impl Canvas {
             self.draw_kept_if_full();
             return;
         }
+        // The stroke reaches half its width past the path (a mitre further), scaled as the path.
+        let bounds = || {
+            let (sx, sy) = transform.get_scale();
+            let reach = stroke.width.max(1.0) * stroke.miter_limit.max(1.0) * sx.max(sy).max(1.0);
+            path.bounds().transform(transform)?.outset(reach, reach)
+        };
         if self.rec.is_none() || mask.is_some() || paint.blend_mode != BlendMode::SourceOver {
-            self.pixels().stroke_path(path, paint, stroke, on_pixels, mask);
+            self.on_pixels(bounds(), |pm, (dx, dy)| pm.stroke_path(path, paint, stroke, transform.post_translate(dx, dy), mask));
             return;
         }
         if let Shader::SolidColor(c) = paint.shader {
@@ -435,14 +521,7 @@ impl Canvas {
             self.keep(|r| r.drawing.stroke(kept, c, style, r.ts.pre_concat(transform)));
             return;
         }
-        // The stroke reaches half its width past the path (a mitre further), scaled as the path.
-        let (sx, sy) = transform.get_scale();
-        let reach = stroke.width.max(1.0) * stroke.miter_limit.max(1.0) * sx.max(sy).max(1.0);
-        let Some(bounds) = path.clone().transform(transform).map(|p| p.bounds()) else { return };
-        let Some(bounds) = Rect::from_ltrb(bounds.left() - reach, bounds.top() - reach, bounds.right() + reach, bounds.bottom() + reach)
-        else {
-            return;
-        };
+        let Some(bounds) = bounds() else { return };
         self.keep_picture(bounds, None, |pm, at| pm.stroke_path(path, paint, stroke, at.pre_concat(transform), None));
     }
 
@@ -454,7 +533,8 @@ impl Canvas {
             return;
         }
         if self.rec.is_none() {
-            self.pixels().fill_rect(rect, paint, on_pixels, mask);
+            let bounds = rect.transform(transform);
+            self.on_pixels(bounds, |pm, (dx, dy)| pm.fill_rect(rect, paint, transform.post_translate(dx, dy), mask));
             return;
         }
         self.fill_path(&PathBuilder::from_rect(rect), paint, FillRule::Winding, transform, mask);
@@ -470,7 +550,9 @@ impl Canvas {
         }
         let blend = blend_of(paint.blend_mode);
         if self.rec.is_none() || mask.is_some() || blend.is_none() {
-            self.pixels().draw_pixmap(x, y, pixmap, paint, on_pixels, mask);
+            let bounds = Rect::from_xywh(x as f32, y as f32, pixmap.width() as f32, pixmap.height() as f32);
+            let bounds = bounds.and_then(|b| b.transform(transform));
+            self.on_pixels(bounds, |pm, (dx, dy)| pm.draw_pixmap(x, y, pixmap, paint, transform.post_translate(dx, dy), mask));
             return;
         }
         let at = transform.pre_translate(x as f32, y as f32);
@@ -942,6 +1024,129 @@ mod tests {
         assert_eq!(alpha(22), Some(255), "the child inside the clip");
         assert_eq!(alpha(17), Some(0), "the child outside the clip");
         assert_eq!(alpha(27), Some(0), "the clip past the child");
+    }
+
+    /// Features kept for bands are each composited whole, whatever they are drawn with: the same as
+    /// each drawn on a canvas of its own and placed, but for the edges a band cuts.
+    #[test]
+    fn features_kept_for_bands_are_composited_whole() {
+        let sprite = Arc::new({
+            let mut p = Pixmap::new(9, 9).unwrap();
+            p.fill(Color::from_rgba8(0, 90, 40, 150));
+            p
+        });
+        let see_through = |r, g, b| {
+            let mut p = solid(r);
+            p.set_color_rgba8(r, g, b, 140);
+            p
+        };
+        // Feature `n`, drawn in one of the ways the renderer has, across the edges and band 1 and 2.
+        let feature = |c: &mut Canvas, n: usize| {
+            let at = Transform::from_translate((n * 37 % 110) as f32 - 12.0, (n * 53 % 280) as f32 - 12.0);
+            let path = PathBuilder::from_rect(Rect::from_xywh(0.0, 0.0, 34.0, 30.0).unwrap());
+            let (x, y) = (at.tx as i64, at.ty as i64);
+            match n % 6 {
+                0 => c.fill_path(&path, &see_through(90, 40, 20), FillRule::Winding, at, None),
+                1 => {
+                    c.fill_path(&path, &see_through(20, 70, 90), FillRule::Winding, at, None);
+                    c.stroke_path(&path, &see_through(90, 90, 0), &Stroke { width: 6.0, ..Stroke::default() }, at, None);
+                }
+                2 => c.pixel_op(PixelOp::Sprite { pixmap: sprite.clone(), x, y }),
+                3 => {
+                    let color = rustgis_map::Rgba::new(200, 100, 50, 200);
+                    c.pixel_op(PixelOp::Splat { cx: at.tx + 9.3, cy: at.ty + 9.6, color, coverage: 0.7 });
+                }
+                // A pattern can't be kept: a picture of it is.
+                4 => {
+                    let quality = tiny_skia::FilterQuality::Nearest;
+                    let tile = Pixmap::as_ref(&sprite);
+                    let shader = tiny_skia::Pattern::new(tile, tiny_skia::SpreadMode::Repeat, quality, 1.0, Transform::identity());
+                    c.fill_path(&path, &Paint { shader, ..see_through(0, 0, 0) }, FillRule::Winding, at, None);
+                    c.pixel_op(PixelOp::Sprite { pixmap: sprite.clone(), x: x + 5, y: y + 5 });
+                }
+                _ => c.on_pixels(path.bounds().transform(at), |pm, (dx, dy)| {
+                    pm.fill_path(&path, &see_through(60, 0, 80), FillRule::Winding, at.post_translate(dx, dy), None);
+                }),
+            }
+        };
+        for pad in [Pad::default(), Pad { left: 7, top: 5, right: 3, bottom: 2 }] {
+            for blend in Blend::ALL.into_iter().filter(|b| *b != Blend::Normal) {
+                let pm = || Pixmap::new(120 + pad.left + pad.right, 300 + pad.top + pad.bottom).unwrap();
+                let mut kept = Canvas::padded(pm(), pad);
+                let mut want = Canvas::padded(pm(), pad);
+                for n in 0..60 {
+                    kept.next_feature(blend);
+                    feature(&mut kept, n);
+                    let mut own = Canvas::padded(pm(), pad);
+                    feature(&mut own, n);
+                    want.place(own, Transform::identity(), 1.0, blend, None);
+                }
+                kept.end_features();
+                kept.fill_path(
+                    &PathBuilder::from_circle(50.0, 50.0, 9.0).unwrap(),
+                    &solid(9),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+                want.fill_path(
+                    &PathBuilder::from_circle(50.0, 50.0, 9.0).unwrap(),
+                    &solid(9),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+                kept.end_bands();
+                let (kept, want) = (kept.into_pixmap(), want.into_pixmap());
+                let worst = kept.data().iter().zip(want.data()).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst <= Some(3), "{blend:?}, pad {pad:?}: {worst:?} apart");
+            }
+        }
+    }
+
+    /// A feature that is one thin line blends with the others, not with itself where it crosses
+    /// itself; one whose picture there is no memory for leaves no layer to composite.
+    #[test]
+    fn a_thin_line_is_one_feature_and_a_missing_picture_refuses_the_layer() {
+        let mut pb = PathBuilder::new();
+        for (from, to) in [((2.0, 10.5), (38.0, 10.5)), ((20.5, 2.0), (20.5, 28.0)), ((2.0, 10.5), (38.0, 10.5))] {
+            pb.move_to(from.0, from.1);
+            pb.line_to(to.0, to.1);
+        }
+        let (line, paint) = (pb.finish().unwrap(), solid(60));
+        let drawn = |blend| {
+            let mut c = Canvas::new(40, 30).unwrap();
+            c.next_feature(blend);
+            c.stroke_path(&line, &paint, &Stroke::default(), Transform::identity(), None);
+            c.end_bands();
+            c.into_map().unwrap().into_pixmap()
+        };
+        assert!(drawn(Blend::Add) == drawn(Blend::Normal));
+
+        let mut c = Canvas::new(40, 30).unwrap();
+        c.next_feature(Blend::Add);
+        FAIL_SIDE.set(Some((12, 12)));
+        c.on_pixels(Rect::from_xywh(5.0, 5.0, 10.0, 10.0), |_, _| panic!("no pixels to lend"));
+        FAIL_SIDE.set(None);
+        assert!(c.into_map().is_none());
+
+        // Nor for the picture its two shapes are composited as, when what waits is drawn: by the
+        // layer's end, or before it for want of room.
+        for pad in [Pad::default(), Pad { left: 7, top: 5, right: 3, bottom: 2 }] {
+            for full in [false, true] {
+                let mut c = Canvas::padded(Pixmap::new(40 + pad.left + pad.right, 30 + pad.top + pad.bottom).unwrap(), pad);
+                c.next_feature(Blend::Add);
+                c.stroke_path(&line, &paint, &Stroke::default(), Transform::identity(), None);
+                c.stroke_path(&line, &paint, &Stroke::default(), Transform::identity(), None);
+                crate::bands::NO_PICTURES.set(true);
+                if full {
+                    c.draw_kept();
+                }
+                let map = c.into_map();
+                crate::bands::NO_PICTURES.set(false);
+                assert!(map.is_none(), "pad {pad:?}, full {full}");
+            }
+        }
     }
 
     /// Every blend a layer can have is kept by a recording: one it couldn't would draw a picture as

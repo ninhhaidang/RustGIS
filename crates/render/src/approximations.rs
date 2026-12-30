@@ -866,6 +866,16 @@ pub(crate) fn shadow_not_stood_up(name: &str, what: &str) {
     );
 }
 
+/// Layer `name` stands its polygons up, sorted from back to front as one picture, so its features
+/// don't blend with each other (#2521).
+pub(crate) fn extruded_unblended(name: &str) {
+    note_loss(
+        format!("{name} extruded blend"),
+        LossCode::DroppedEffect,
+        format!("{name}: its extruded features cover one another, without its feature blend"),
+    );
+}
+
 /// Layer `name`'s legend rows leave out its drop shadow or outer glow (#3734), `what`: the
 /// pictures they are cast with under a swatch couldn't be allocated. Said as a dropped effect
 /// (#4109), as the map's [`shadow_left_out`] is.

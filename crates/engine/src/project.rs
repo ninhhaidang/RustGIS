@@ -298,7 +298,11 @@ pub const CAPABILITIES: &[&str] = &[
     "shaded-relief-tones",
     "layout-picture-clip",
     BLEND_ADD,
+    FEATURE_BLEND,
 ];
+/// A layer whose features blend with each other (`Layer::feature_blend`, #2521): an older reader
+/// would draw them over one another and save the project again without it.
+pub(crate) const FEATURE_BLEND: &str = "feature-blend";
 /// A layer or tile layer of additive blend (`Blend::Add`, #2521): an older reader doesn't know the
 /// mode, so it can't read the layer.
 pub(crate) const BLEND_ADD: &str = "blend-add";
