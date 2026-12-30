@@ -12,6 +12,8 @@ pub mod arcgis;
 mod client_pool;
 pub mod credentials;
 #[cfg(not(target_arch = "wasm32"))]
+mod db_rows;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod duckdb;
 pub mod edits;
 #[cfg(not(target_arch = "wasm32"))]

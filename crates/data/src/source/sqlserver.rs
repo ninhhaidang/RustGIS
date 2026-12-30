@@ -4,6 +4,7 @@
 //! bounded reads; geometry and geography arrive as linearized WKB, longitude first. Sampling
 //! and keyless ids use server-side row numbers, so only the kept rows cross the network.
 
+use super::db_rows::{self, Decoded, EXACT_COUNT_BELOW, Probe, TableName, geometry_type};
 use super::pg_where::{self, Dialect, Kind};
 use super::server_table::ServerTable;
 use super::{Batch, Family, FeatureSource, Narrowed, Reproject, Request, SourceInfo, stride};
@@ -25,7 +26,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// [`open_client`]), so a longer wait here would never be reached.
 const WALK_IDLE: Duration = Duration::from_secs(STATEMENT_TIMEOUT);
 const MAX_CONNECT_TIMEOUT_SECS: u64 = 300;
-const EXACT_COUNT_BELOW: u64 = 2_000_000;
 const EXTENT_SAMPLE: usize = 20_000;
 const LIST_LIMIT: usize = 10_000;
 const DEFAULT_PORT: u16 = 1433;
@@ -772,19 +772,16 @@ pub struct Table {
 }
 
 impl Table {
+    fn parts(&self) -> TableName<'_> {
+        TableName { schema: &self.schema, table: &self.name, column: &self.column, current: self.current, several: self.several }
+    }
+
     pub fn label(&self) -> String {
-        let base = if self.current { self.name.clone() } else { format!("{}.{}", self.schema, self.name) };
-        if self.several { format!("{base}:{}", self.column) } else { base }
+        self.parts().label()
     }
 
     pub fn is_named(&self, name: &str) -> bool {
-        let (table, column) = match name.rsplit_once(':') {
-            Some((t, c)) => (t, Some(c)),
-            None => (name, None),
-        };
-        let full = format!("{}.{}", self.schema, self.name);
-        (table.eq_ignore_ascii_case(&self.name) || table.eq_ignore_ascii_case(&full))
-            && column.is_none_or(|c| c.eq_ignore_ascii_case(&self.column))
+        self.parts().is_named(name)
     }
 
     fn sql_from(&self) -> String {
@@ -792,15 +789,6 @@ impl Table {
     }
     fn geography(&self) -> bool {
         self.kind == "geography"
-    }
-}
-
-fn geometry_type(f: Option<Family>) -> GeometryType {
-    match f {
-        Some(Family::Points) => GeometryType::Point,
-        Some(Family::Lines) => GeometryType::Polyline,
-        Some(Family::Polygons) => GeometryType::Polygon,
-        None => GeometryType::None,
     }
 }
 
@@ -923,12 +911,7 @@ pub fn tables(conn: &Conn) -> Result<Vec<Table>> {
 }
 
 pub fn find_table(conn: &Conn, name: &str) -> Result<Table> {
-    let all = tables(conn)?;
-    all.iter()
-        .find(|t| t.label().eq_ignore_ascii_case(name))
-        .or_else(|| all.iter().find(|t| t.is_named(name)))
-        .cloned()
-        .ok_or_else(|| DataError::Format(format!("no table '{name}' with a geometry column")))
+    db_rows::find(&tables(conn)?, name, Table::parts)
 }
 
 /// The kinds of geometry a spatial column holds. A registered geodatabase class is the kind its
@@ -945,18 +928,7 @@ pub fn families(conn: &Conn, table: &Table) -> Result<Vec<Family>> {
     let Some(rows) = conn.query_within(&sql, &[], PROBE_TIMEOUT)? else {
         return Ok(Family::ALL.to_vec());
     };
-    let mut out: Vec<Family> = rows
-        .iter()
-        .filter_map(|r| match int_of(at(r, 0))? {
-            0 => Some(Family::Points),
-            1 => Some(Family::Lines),
-            2 => Some(Family::Polygons),
-            _ => None,
-        })
-        .collect();
-    out.sort_by_key(|f| *f as u8);
-    out.dedup();
-    Ok(out)
+    Ok(db_rows::families(rows.iter().filter_map(|r| int_of(at(r, 0)))))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1247,7 +1219,7 @@ impl SqlServerSource {
             info: SourceInfo {
                 name,
                 format: "SQL Server",
-                geometry_type: geometry_type(family),
+                geometry_type: family.map_or(GeometryType::None, geometry_type),
                 fields,
                 extent: Extent::EMPTY,
                 count: None,
@@ -1337,34 +1309,19 @@ impl SqlServerSource {
     /// within the same bound as the other opening probes. Large tables and tables whose row count
     /// already timed out skip the scan; a completed zero is silent.
     fn check_other_srid(&mut self, estimate: Option<u64>) {
-        let srid = i64::from(self.raw_srid);
-        if estimate.is_some_and(|n| n >= EXACT_COUNT_BELOW) {
-            self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::LargeTable));
-            return;
+        if let Some(note) = db_rows::other_srid(i64::from(self.raw_srid), estimate, self.info.count, PROBE_TIMEOUT, || self.probe_srid()) {
+            self.info.notes.push(note);
         }
-        if self.info.count.is_none() {
-            self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::NoCount));
-            return;
-        }
+    }
+
+    fn probe_srid(&self) -> Result<Probe> {
         let g = ident(&self.table.column);
         let filter = format!("{g} IS NOT NULL AND {g}.STSrid <> {}{}", self.raw_srid, family_clause(&g, self.family));
         let sql = format!("SELECT COUNT_BIG(*) FROM {} t WHERE {filter}", self.from);
-        match self.conn.query_within(&sql, &[], PROBE_TIMEOUT) {
-            Ok(Some(rows)) => match first_count(&rows) {
-                Some(rows) => {
-                    if let Some(note) = super::other_srid_note(srid, rows) {
-                        self.info.notes.push(note);
-                    }
-                }
-                None => self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::NoCount)),
-            },
-            Ok(None) => {
-                self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::TimedOut(PROBE_TIMEOUT)));
-            }
-            Err(e) => {
-                self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::Error(&e.to_string())));
-            }
-        }
+        Ok(match self.conn.query_within(&sql, &[], PROBE_TIMEOUT)? {
+            Some(rows) => first_count(&rows).map_or(Probe::NoCount, Probe::Count),
+            None => Probe::TimedOut,
+        })
     }
 
     fn count_rows(&self, estimate: Option<u64>) -> Option<u64> {
@@ -1471,16 +1428,9 @@ impl SqlServerSource {
         for r in &rows {
             // Dates that aren't ones are counted in the rows kept.
             let mut unread = Vec::new();
-            let Some(row) = self.row_feature(r, &mut unread)? else {
-                out.skipped += 1;
-                continue;
-            };
-            // Kept as the table holds it, placed in longitude/latitude to compare with the view.
-            if Reproject::within(row.lonlat.as_ref(), req.extent.as_ref()) {
-                super::add_unread_dates(&mut out.unread_dates, &unread);
-                out.notes.count_infinite_zm(row.infinite.into());
-                part_kept += usize::from(row.part);
-                out.features.push(row.feature);
+            if let Some((feature, part)) = db_rows::kept(self.row_feature(r, &mut unread)?, &unread, req, &mut out) {
+                part_kept += usize::from(part);
+                out.features.push(feature);
             }
         }
         out.complete = stride(matched, limit) <= 1 && rows.len() as u64 >= matched;
@@ -1521,16 +1471,8 @@ impl SqlServerSource {
             let body = bytes_of(at(&r, 1));
             let held = super::split::check_server_wkb(&sink, body)?;
             let mut unread = Vec::new();
-            match self.row_feature(&r, &mut unread)? {
-                None => out.skipped += 1,
-                // Kept as the table holds it, placed in longitude/latitude to compare with the box.
-                Some(row) => {
-                    if Reproject::within(row.lonlat.as_ref(), req.extent.as_ref()) {
-                        super::add_unread_dates(&mut out.unread_dates, &unread);
-                        out.notes.count_infinite_zm(row.infinite.into());
-                        part_kept += usize::from(super::split::push(&mut sink, row.feature, row.part, body, held, true)?);
-                    }
-                }
+            if let Some((feature, part)) = db_rows::kept(self.row_feature(&r, &mut unread)?, &unread, &req, &mut out) {
+                part_kept += usize::from(super::split::push(&mut sink, feature, part, body, held, true)?);
             }
             crate::progress::step(1)
         })?;
@@ -1538,16 +1480,6 @@ impl SqlServerSource {
         out.notes.extend(super::split::lost_note(&sink, part_kept));
         Ok(out)
     }
-}
-
-/// A row read as a feature ([`SqlServerSource::row_feature`]), with its geometry's box in
-/// longitude/latitude, whether it kept only some of its parts ([`wkb::decode_parts`]) and whether
-/// it had an infinite height or measure ([`wkb::shape`]).
-struct Decoded {
-    feature: Feature,
-    lonlat: Option<Extent>,
-    part: bool,
-    infinite: bool,
 }
 
 /// The query that counts the rows of `from` matching `filter` whose geometry column `g` has Z or M
