@@ -370,6 +370,15 @@ fn unsized_stage(codecs: &[Codec]) -> bool {
         || codecs.iter().any(|c| matches!(c, Codec::Sharding { codecs, .. } if unsized_stage(codecs)))
 }
 
+/// Byte length after a fixed-size encoding step.
+fn fixed_stage_bytes(bytes: usize, codec: &Codec) -> Option<usize> {
+    match codec {
+        Codec::Crc32c => bytes.checked_add(4),
+        Codec::FixedScaleOffset { astype, out, .. } => (bytes / out.size).checked_mul(astype.size),
+        _ => Some(bytes),
+    }
+}
+
 /// Undoes `codecs` on a chunk of `shape` values of type `dtype`: its values' bytes (as many as
 /// the shape holds, never more) and their byte order. `fill` stands for a shard's missing chunks.
 /// Size-preserving steps, CRC32C's four bytes and a fixed scale and offset (its `astype` for its
@@ -388,11 +397,7 @@ fn decode_chunk(codecs: &[Codec], bytes: &[u8], shape: &[u64], dtype: DType, fil
     // when decoded. Each checksum is part of that output until its own decoder removes it, and
     // a fixed scale and offset stores the same number of values as `astype`.
     let first_variable = codecs.iter().position(varies);
-    let known_limit = codecs.iter().take(first_variable.unwrap_or(codecs.len())).try_fold(want, |limit, c| match c {
-        Codec::Crc32c => limit.checked_add(4).ok_or_else(too_large),
-        Codec::FixedScaleOffset { astype, out, .. } => (limit / out.size).checked_mul(astype.size).ok_or_else(too_large),
-        _ => Ok(limit),
-    })?;
+    let known_limit = codecs.iter().take(first_variable.unwrap_or(codecs.len())).try_fold(want, fixed_stage_bytes).ok_or_else(too_large)?;
     if known_limit as u64 > MAX_CHUNK_FILE {
         return Err(too_large());
     }
@@ -2098,6 +2103,30 @@ fn scaling(a: &Array) -> (f64, f64) {
     (attr_f64(a, "scale_factor").unwrap_or(1.0), attr_f64(a, "add_offset").unwrap_or(0.0))
 }
 
+/// How many chunks can be decoded in parallel within the scratch space for extra workers.
+fn chunk_workers(codecs: &[Codec], shape: &[u64], dtype: DType, scratch: usize) -> usize {
+    let first_variable = codecs.iter().position(varies).unwrap_or(codecs.len());
+    let (fixed, variable) = codecs.split_at(first_variable);
+    // A scale-and-offset filter after a compressor works on compressed bytes, whose size
+    // isn't determined by the shape. Keep those chains and nested compressors serial.
+    if variable.iter().any(|codec| matches!(codec, Codec::FixedScaleOffset { .. })) || unsized_stage(codecs) {
+        return 1;
+    }
+    let chunk_bytes = shape.iter().fold(dtype.size as u64, |n, c| n.saturating_mul(*c));
+    let chunk_bytes = usize::try_from(chunk_bytes).unwrap_or(usize::MAX);
+    // Each scale-and-offset filter sees the bytes from the previous step. A later step may
+    // narrow those bytes again, so size for the largest buffer on the way through the chain.
+    let largest = fixed
+        .iter()
+        .try_fold((chunk_bytes, chunk_bytes), |(bytes, largest), codec| {
+            let next = fixed_stage_bytes(bytes, codec)?;
+            Some((next, largest.max(next)))
+        })
+        .map_or(usize::MAX, |(_, largest)| largest);
+    // During a decode step, the input and output buffers can both be live.
+    1 + scratch / largest.saturating_mul(2).max(1)
+}
+
 /// The cells of `plan`'s slice as `a` stores them, row by row, from its `chunks`, and how many `f32`
 /// doesn't hold exactly.
 fn cells_of(a: &Array, plan: &Plan, chunks: &HashMap<String, Vec<u8>>) -> Result<(Vec<f32>, u64)> {
@@ -2132,13 +2161,8 @@ fn cells_of(a: &Array, plan: &Plan, chunks: &HashMap<String, Vec<u8>>) -> Result
     // The threads: each takes a row of chunks, whose cells are its own rows of the grid, and holds
     // a chunk of it decoded; those left over share a chunk's rows.
     let bands = win.y0 / cy..win.y1.div_ceil(cy);
-    let chunk_bytes = unit.iter().fold(a.dtype.size as u64, |n, c| n.saturating_mul(*c));
-    // One at a time where decoding may take far more than the chunk's own size, not known until then.
-    let affordable = if unsized_stage(inner.map_or(&a.codecs, |(_, codecs, _)| codecs)) {
-        1
-    } else {
-        1 + crate::memory::thread_scratch() / usize::try_from(chunk_bytes.saturating_mul(2)).unwrap_or(usize::MAX).max(1)
-    };
+    let codecs = inner.map_or(&a.codecs, |(_, codecs, _)| codecs);
+    let affordable = chunk_workers(codecs, unit, a.dtype, crate::memory::thread_scratch());
     let most = super::threads_for(w.saturating_mul(h));
     let threads = most.min(usize::try_from(bands.end.saturating_sub(bands.start)).unwrap_or(most)).min(affordable).max(1);
     let within = (most / threads).max(1);
@@ -4443,6 +4467,27 @@ mod tests {
         assert!(unsized_stage(&[little(), Codec::Gzip, Codec::Zlib]) && unsized_stage(&[Codec::Blosc, Codec::Crc32c, Codec::Lz4]));
         let shard = |codecs: Vec<Codec>| [Codec::Sharding { inner: vec![1], codecs, index: vec![], index_at_end: true }];
         assert!(!unsized_stage(&shard(vec![little(), Codec::Zstd])) && unsized_stage(&shard(vec![little(), Codec::Gzip, Codec::Zstd])));
+    }
+
+    #[test]
+    fn wider_fixed_scale_storage_reduces_chunk_workers() {
+        let dtype = DType::parse_v2("<f4").unwrap();
+        let scale_filter = |out, stored, first| {
+            let spec = serde_json::json!({"dtype": out, "astype": stored, "scale": 1.0, "offset": 0.0});
+            let codec = fixed_scale_offset("values", &spec, Some(dtype), first);
+            assert!(matches!(codec, Codec::FixedScaleOffset { .. }));
+            codec
+        };
+        let shape = [8, 8];
+        let scratch = 1024;
+        assert_eq!(chunk_workers(&[Codec::Zstd], &shape, dtype, scratch), 3);
+        assert_eq!(chunk_workers(&[scale_filter("<f4", "<f8", true), Codec::Zstd], &shape, dtype, scratch), 2);
+        let chained = [scale_filter("<f4", "<f8", true), scale_filter("<f2", "<f8", false), Codec::Zstd];
+        assert_eq!(chunk_workers(&chained, &shape, dtype, scratch), 1);
+        let narrows_again = [scale_filter("<f4", "<f8", true), scale_filter("<f8", "<f2", false), Codec::Zstd];
+        assert_eq!(chunk_workers(&narrows_again, &shape, dtype, scratch), 2);
+        let after_compression = [Codec::Zstd, scale_filter("<f4", "<f8", false)];
+        assert_eq!(chunk_workers(&after_compression, &shape, dtype, scratch), 1);
     }
 
     /// An intermediate gzip member can be one byte larger than its final chunk. The outer
