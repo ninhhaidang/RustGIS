@@ -238,12 +238,15 @@ A line with more than two vertices was bent between its two ends, so the vertice
 
 ### `dropped.mask` { #dropped.mask }
 
-A layer's mask was cleared because its map no longer has a compatible mask layer by that name.
+A layer's mask was cleared because its map no longer has a compatible mask layer by that name, or
+left out of a web map, web scene, web layer or web style, which draw each layer whole.
 
 **Where you see it:** Paste Layers, Add Layer File, and removing a polygon or raster layer that
-masks another layer (including as part of removing a group).
+masks another layer (including as part of removing a group); sharing a masked layer as a web map,
+web scene, web layer or web style.
 
-**What to do:** Copy or add the mask layer with the layer it masks.
+**What to do:** Copy or add the mask layer with the layer it masks. For a web item, clip the layer to
+the mask first, or share a picture of the map, which keeps it.
 
 ### `dropped.mask-coverage` { #dropped.mask-coverage }
 

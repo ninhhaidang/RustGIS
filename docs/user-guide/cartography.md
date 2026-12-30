@@ -1722,7 +1722,8 @@ ground near and far. The polygon layer may be hidden. Moving a slider keeps the 
 puts all three at 0, which takes the tone off, mask and all. `"mask": null` applies the tone to the
 whole layer again, and removing the polygon layer takes the mask off and says so. **Raster to
 PMTiles** and **Hosted Imagery** refuse a raster with a mask, its tone's or its own, as web tiles
-have no page to measure the edge on; a web map page draws a raster without masks, and says so.
+have no page to measure the edge on; a web map, web layer, web style or web scene draws its layers
+without masks, and says so.
 
 **Masking** can also show a layer only where a raster's values are in a range, such as a rock
 texture on slopes above 25° or a shading on the plains below 300 m. Pick the **Raster** (a slope

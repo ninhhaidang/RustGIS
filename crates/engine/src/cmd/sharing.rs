@@ -502,6 +502,21 @@ pub(super) fn say_unblended<'a>(s: &mut Session, what: &str, layers: impl IntoIt
     }
 }
 
+/// The names of those of `layers` that a mask hides part of on `m`, or whose tone one limits (#5200):
+/// what draws the layer alone shows it, or tones it, whole.
+fn masked_layers<'a>(m: &Map, layers: impl IntoIterator<Item = &'a Layer>) -> Vec<&'a str> {
+    let masked = |l: &&Layer| super::effects::raster_masked_by(m, l).is_some() || !m.masks_named(l.mask_names()).is_empty();
+    layers.into_iter().filter(masked).map(|l| l.name.as_str()).collect()
+}
+
+/// Says which layers ([`masked_layers`]) `what` (a web item) draws without their masks.
+fn say_unmasked(s: &mut Session, what: &str, names: &[&str]) {
+    if !names.is_empty() {
+        let text = format!("{}: drawn or toned whole in {what}, which takes no masks", names.join(", "));
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedMask, text.into());
+    }
+}
+
 /// Build the saved payload for each share kind; web tools carry capabilities of their steps.
 fn share_bytes_inner(
     s: &mut Session,
@@ -522,16 +537,7 @@ fn share_bytes_inner(
             let mut renames = rustgis_data::io::FieldRenames::default();
             let html = out.file(|w| write_web_map(w, &m, &m.name, &mut unplaced, &mut limited, feature_limit, &mut renames))?;
             unplaced.say(s, "The web map");
-            // Each raster is a picture drawn without the layers that mask it, or its tone (#5200).
-            let masked = |l: &&Layer| {
-                let by = super::effects::raster_masked_by(&m, l).is_some() || !m.masks_named(l.mask_names()).is_empty();
-                by && l.visible && l.is_raster()
-            };
-            let names: Vec<&str> = m.layers.iter().filter(masked).map(|l| l.name.as_str()).collect();
-            if !names.is_empty() {
-                let text = format!("{}: drawn or toned whole in the web map, which takes no masks", names.join(", "));
-                s.notify_loss(LossCode::DroppedMask, text.into());
-            }
+            say_unmasked(s, "the web map", &masked_layers(&m, m.layers.iter().filter(|l| l.visible)));
             say_unblended(s, "the web map", m.layers.iter().filter(|l| l.visible));
             if let Some(note) = renames.geojson_note("The web map") {
                 s.say(note);
@@ -551,6 +557,8 @@ fn share_bytes_inner(
             let mut limited = 0usize;
             let zip = web_layer_zip(s, &l, &mut unplaced, &mut limited, out, feature_limit)?;
             unplaced.say(s, "The web layer");
+            let masked = masked_layers(s.map(), [&l]);
+            say_unmasked(s, "the web layer", &masked);
             say_unblended(s, "the web layer", [&l]);
             if let Some(note) = rustgis_data::io::geojson_names_note(&l.dataset, &l.name) {
                 s.say(note);
@@ -567,6 +575,8 @@ fn share_bytes_inner(
         "webStyle" => {
             let l = layer_of(s, p)?;
             let style = web_style(&l);
+            let masked = masked_layers(s.map(), [&l]);
+            say_unmasked(s, "the web style", &masked);
             say_unblended(s, "the web style", [&l]);
             Ok((l.name.clone(), out.json_pretty(&style)?, l.name.clone()))
         }
@@ -625,6 +635,7 @@ fn share_bytes_inner(
             for note in scene.notes() {
                 s.say(note);
             }
+            say_unmasked(s, "the web scene", &masked_layers(&m, m.layers.iter().filter(|l| shared_layer("webScene", l))));
             say_unblended(s, "the web scene", m.layers.iter().filter(|l| shared_layer("webScene", l)));
             Ok((m.name.clone(), scene.bytes, m.name.clone()))
         }

@@ -213,6 +213,55 @@ fn a_web_item_says_the_blends_it_leaves_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A web item draws each layer whole: it says once which a mask hides part of on the map, a feature
+/// layer as a raster, by shapes or by a raster's values (#6362). A hidden layer isn't in it, and a
+/// mask that names no layer of the map hides nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_web_item_says_the_masks_it_leaves_out() {
+    let dir = std::env::temp_dir().join(format!("rustgis-web-mask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = super::world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    s.run(
+        "layer.addDataText",
+        &json!({"fileName": "area.geojson", "name": "Area",
+            "text": r#"{"type":"Polygon","coordinates":[[[0,0],[20,0],[20,20],[0,20],[0,0]]]}"#}),
+    )
+    .unwrap();
+    let said = |s: &mut Session, command: &str, file: &str| {
+        let mark = s.notice_mark();
+        s.run(command, &json!({"layer": "Countries", "path": dir.join(file)})).unwrap_or_else(|e| panic!("{command}: {e}"));
+        let said = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedMask)).map(|n| n.text.clone());
+        said.collect::<Vec<_>>()
+    };
+    let routes = [
+        ("share.webMap", "map.html", "the web map"),
+        ("share.webLayer", "layer.zip", "the web layer"),
+        ("share.webStyle", "style.json", "the web style"),
+        ("share.webScene", "scene.glb", "the web scene"),
+    ];
+    let whole = |what: &str| vec![format!("Countries: drawn or toned whole in {what}, which takes no masks")];
+    for (command, file, what) in routes {
+        s.run("layer.mask", &json!({"layer": "Countries", "mask": null})).unwrap();
+        assert!(said(&mut s, command, file).is_empty(), "{command}: no mask");
+        for mask in [json!("Area"), json!({"raster": "dem", "min": 0})] {
+            s.run("layer.mask", &json!({"layer": "Countries", "mask": mask})).unwrap();
+            assert_eq!(said(&mut s, command, file), whole(what), "{command}: {mask}");
+        }
+        let id = s.map().layer_by_name("Countries").unwrap().id;
+        let l = s.map_mut().layer_mut(id).unwrap();
+        (l.mask, l.raster_mask) = (Some("Gone".into()), None);
+        assert!(said(&mut s, command, file).is_empty(), "{command}: a mask of no layer");
+    }
+    s.run("layer.mask", &json!({"layer": "Countries", "mask": "Area"})).unwrap();
+    s.run("layer.visibility", &json!({"layer": "Countries", "visible": false})).unwrap();
+    for (command, file, _) in [routes[0], routes[3]] {
+        assert!(said(&mut s, command, file).is_empty(), "{command}: a hidden layer");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every PDF says once which layer it blends with Screen instead, its code with it: the map's, a
 /// layout's, a report's and a presentation's. A PNG or SVG, and a PDF of any other blend, don't.
 #[cfg(not(target_arch = "wasm32"))]

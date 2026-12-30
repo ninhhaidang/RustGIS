@@ -266,8 +266,8 @@ loss_codes! {
     DroppedMask => (
         "dropped.mask",
         Dropped,
-        "A layer's mask was cleared because its map no longer has a compatible mask layer by that name.",
-        "Copy or add the mask layer with the layer it masks."
+        "A layer's mask was cleared because its map no longer has a compatible mask layer by that name, or left out of a web map, web scene, web layer or web style, which draw each layer whole.",
+        "Copy or add the mask layer with the layer it masks. For a web item, clip the layer to the mask first, or share a picture of the map, which keeps it."
     ),
     DroppedMaskCoverage => (
         "dropped.mask-coverage",
