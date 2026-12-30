@@ -473,7 +473,7 @@ impl Session {
         // ones: each counted once.
         // Those asked for directly count until they are added or let go: landed, or kept to add.
         let direct_landed = self.url_waits.direct_landed.len()
-            + self.trend_results.iter().filter(|(.., k)| matches!(k, super::super::cube::Kept::Made(..))).count();
+            + self.work.trend_results.iter().filter(|(.., k)| matches!(k, super::super::cube::Kept::Made(..))).count();
         let waiting = self.url_waits.summaries.len() + self.url_waits.held_summaries() + self.call_summaries.len() + direct_landed;
         if waiting >= MAX_SUMMARIES {
             return Err(if direct {
@@ -559,7 +559,7 @@ impl Session {
     pub fn cube_summaries_landed(&mut self) -> Vec<CubeSummaryLanded> {
         self.summaries_said();
         // Those an earlier call returned are added by now, or never will be.
-        self.trend_results.retain(|(.., kept)| !matches!(kept, super::super::cube::Kept::Made(..)));
+        self.work.trend_results.retain(|(.., kept)| !matches!(kept, super::super::cube::Kept::Made(..)));
         std::mem::take(&mut self.url_waits.direct_landed)
             .into_iter()
             .map(|(id, command, params, owner, out)| {

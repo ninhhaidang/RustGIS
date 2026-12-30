@@ -44913,7 +44913,7 @@ fn a_cog_windows_read_is_apart_from_adding_it() {
     let mark = s.notice_mark();
     let r = s.run("layer.addDownload", &json!({"id": id, "url": url, "name": "Window"})).unwrap();
     assert_eq!(r["window"], json!({"columns": [256, 512], "rows": [256, 512], "level": 0, "cellSize": 111_320.0 / 1024.0}));
-    assert!(s.landed_windows.is_empty());
+    assert!(s.work.landed_windows.is_empty());
     let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
     assert!(said.iter().any(|n| n.starts_with("Window: a 256 × 256 window of the full image")), "{said:?}");
     let w = s.map().layer_by_name("Window").and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap();
@@ -44935,7 +44935,7 @@ fn a_cog_windows_read_is_apart_from_adding_it() {
     let id = s.download_started();
     s.run("project.new", &json!({})).unwrap();
     assert!(!s.download_landed_window(id, read));
-    assert!(s.landed_windows.is_empty());
+    assert!(s.work.landed_windows.is_empty());
     // Refused as the command refuses them, without the address's keys.
     let bad = |more: Value| {
         let mut q = json!({"url": "https://x.org/a.tif?token=hidden-1330", "bbox": [1, 2, 3, 4]});
@@ -48243,12 +48243,12 @@ fn disabled_extensions_do_not_release_another_callers_raster() {
     s.run("extension.disable", &json!({"id": "imagery"})).unwrap();
     let foreign = Scope::agent(AgentAccess::Refuse, true, "foreign-raster", None, std::sync::Arc::new(Live));
     assert!(s.with_scope(foreign, |s| s.run("raster.function", &json!({"ran": id}))).unwrap().is_err());
-    assert!(s.raster_results.iter().any(|(n, _)| *n == id), "foreign rejection preserves the result");
+    assert!(s.work.raster_results.iter().any(|(n, _)| *n == id), "foreign rejection preserves the result");
     assert!(s.run("dl.remove", &json!({"ran": id, "name": "unrelated"})).is_err());
-    assert!(s.raster_results.iter().any(|(n, _)| *n == id), "another command cannot consume it");
+    assert!(s.work.raster_results.iter().any(|(n, _)| *n == id), "another command cannot consume it");
     s.run("extension.enable", &json!({"id": "imagery"})).unwrap();
     assert!(s.finish_raster("raster.function", id, &p).is_ok());
-    assert!(!s.raster_results.iter().any(|(n, _)| *n == id));
+    assert!(!s.work.raster_results.iter().any(|(n, _)| *n == id));
 }
 
 /// The Analysis pane's single-pass raster tools made on another thread (#1291 step 3): each raster
@@ -52938,9 +52938,9 @@ fn output_names_over_their_limit_are_refused() {
         // Started in the background, as the app starts it: refused before any run is kept.
         #[cfg(not(target_arch = "wasm32"))]
         if crate::cmd::workflows::runs_in_background(command).is_some() {
-            let runs = s.raster_runs.len();
+            let runs = s.work.raster_runs.len();
             refused(crate::cmd::workflows::raster_start(&mut s, command, &named(201)).map(|_| Value::Null), command);
-            assert_eq!(s.raster_runs.len(), runs, "{command}: no run kept");
+            assert_eq!(s.work.raster_runs.len(), runs, "{command}: no run kept");
         }
     }
     // A layer pasted as a new one.
@@ -54725,10 +54725,10 @@ fn a_parquet_table_reads_only_the_fields_named() {
     }
     assert_eq!(s.project.tables.len(), 1, "nothing more was added");
     // A download: a Parquet table reads the columns named, a CSV file refuses them.
-    s.downloaded.push((7, std::fs::read(&path).unwrap().into()));
+    s.work.downloaded.push((7, std::fs::read(&path).unwrap().into()));
     let r = s.run("layer.addDownload", &json!({"id": 7, "url": "https://example.com/INFLUD26.parquet", "fields": ["name", "CO_MUN_RES"]}));
     kept(&s, &r.unwrap());
-    s.downloaded.push((
+    s.work.downloaded.push((
         8,
         b"a,b
 1,2

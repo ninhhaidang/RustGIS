@@ -1062,6 +1062,61 @@ type Step = (
     undo_memory::SnapshotMemory,
 );
 
+/// Work handed to the engine by a front end, pending or ready for its command. All of it
+/// belongs to one open project, so replacement and rollback move it together. The session
+/// keeps the id counter: late answers must never match new work.
+#[derive(Default)]
+struct ProjectWork {
+    /// Data downloads of this project under way (Home › Add › Add Data › From URL), by id.
+    downloading: Vec<u64>,
+    /// Downloads that landed, waiting for `layer.addDownload`.
+    downloaded: Vec<(u64, std::sync::Arc<Vec<u8>>)>,
+    /// Where downloads connected, as the front end saw it ([`Session::download_read_at`]).
+    downloaded_reach: Vec<(u64, render::rustgis_tiles::address::Reach)>,
+    /// Downloads that landed already read (an ArcGIS layer's protocol buffer pages, joined),
+    /// waiting for `layer.addDownload` too.
+    landed_reads: Vec<(u64, LandedRead)>,
+    /// Windows of cloud-optimised GeoTIFFs the app read off the frame, waiting for
+    /// `layer.addDownload` too.
+    landed_windows: Vec<(u64, cmd::layer::CogWindow)>,
+    /// PDF pages the app drew off the frame from a download whose bytes landed with them, waiting
+    /// for `layer.addDownload` too (#2336).
+    #[cfg(not(target_arch = "wasm32"))]
+    landed_pages: Vec<(u64, cmd::raster::PreparedDownload)>,
+    /// Query results the app ran off the frame (the SQL pane), waiting for `layer.addSql {"ran"}`:
+    /// the id, the query and database (label) they came from, and the result.
+    #[cfg(not(target_arch = "wasm32"))]
+    sql_results: Vec<(u64, String, Option<String>, rustgis_data::source::duckdb::Output)>,
+    /// Trends and summaries the app worked out off the frame, waiting for `cube.trend {"ran"}` or
+    /// `cube.reduce {"ran"}`: the id, the command, the layers and how many dates (see
+    /// [`cmd::cube::land_for`]).
+    trend_results: Vec<(u64, &'static str, cmd::cube::Kept)>,
+    /// Rasters the app made on a thread for an Analysis workflow, waiting for its command with
+    /// `{"ran"}` (see [`cmd::workflows::raster_land`]).
+    raster_results: Vec<(u64, cmd::workflows::Made)>,
+    /// The ids of the Analysis workflows running on a thread (see
+    /// [`cmd::workflows::raster_start`]), apart from the downloads'.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    raster_runs: Vec<(u64, policy::Continuation)>,
+}
+
+impl ProjectWork {
+    fn has_download(&self, id: u64) -> bool {
+        self.downloading.contains(&id)
+            || self.downloaded.iter().any(|(n, _)| *n == id)
+            || self.landed_reads.iter().any(|(n, _)| *n == id)
+            || self.landed_windows.iter().any(|(n, _)| *n == id)
+    }
+
+    fn discard_download_data(&mut self, id: u64) {
+        self.downloaded.retain(|(n, _)| *n != id);
+        self.landed_reads.retain(|(n, _)| *n != id);
+        self.landed_windows.retain(|(n, _)| *n != id);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.landed_pages.retain(|(n, _)| *n != id);
+    }
+}
+
 /// What a project holds in the session beside itself: what [`Session::clear_history`] forgets
 /// when another project starts, and what opening one sets (its file, layer, tool…). When another
 /// replaces it within a command that can be rolled back (a task's step), it is put aside rather
@@ -1114,15 +1169,9 @@ struct PutAside {
     #[cfg(feature = "geolibre")]
     started: Vec<(u64, rustgis_geolibre::Job, serde_json::Value, u64, policy::Continuation)>,
     plugin_runs: Vec<cmd::gp::StartedRun>,
-    downloading: Vec<u64>,
-    downloaded: Vec<(u64, std::sync::Arc<Vec<u8>>)>,
-    downloaded_reach: Vec<(u64, render::rustgis_tiles::address::Reach)>,
+    work: ProjectWork,
     url_requests: Vec<UrlRequest>,
     policy_work: policy::downloads::Work,
-    landed_reads: Vec<(u64, LandedRead)>,
-    landed_windows: Vec<(u64, cmd::layer::CogWindow)>,
-    #[cfg(not(target_arch = "wasm32"))]
-    landed_pages: Vec<(u64, cmd::raster::PreparedDownload)>,
     /// Its database layers opening off the frame: said as they land if it comes back.
     #[cfg(not(target_arch = "wasm32"))]
     opening_databases: Vec<cmd::connections::OpeningDatabase>,
@@ -1133,11 +1182,6 @@ struct PutAside {
     url_waits: cmd::plugins::fetch::UrlWaits,
     /// A style of the project still loading, which mustn't move the next one's view.
     style_view: Option<(rustgis_map::TileLayer, Camera, u64)>,
-    #[cfg(not(target_arch = "wasm32"))]
-    sql_results: Vec<(u64, String, Option<String>, rustgis_data::source::duckdb::Output)>,
-    trend_results: Vec<(u64, &'static str, cmd::cube::Kept)>,
-    raster_results: Vec<(u64, cmd::workflows::Made)>,
-    raster_runs: Vec<(u64, policy::Continuation)>,
     edit_counts: std::collections::HashMap<u32, cmd::design::EditCounts>,
     /// Deferred raster reads of the put-aside project: finalized only if the replacement commits.
     abandoned_open_reads: Vec<project_log::LandedOpenInput>,
@@ -1704,22 +1748,7 @@ pub struct Session {
     /// What running session plugins were last told of the map, to send them events.
     #[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "session plugins run on the desktop only"))]
     pub(crate) plugin_watch: cmd::plugins::Watch,
-    /// Data downloads of this project under way (Home › Add › Add Data › From URL), by id.
-    downloading: Vec<u64>,
-    /// Downloads that landed, waiting for `layer.addDownload`.
-    pub(crate) downloaded: Vec<(u64, std::sync::Arc<Vec<u8>>)>,
-    /// Where downloads connected, as the front end saw it ([`Session::download_read_at`]).
-    pub(crate) downloaded_reach: Vec<(u64, render::rustgis_tiles::address::Reach)>,
-    /// Downloads that landed already read (an ArcGIS layer's protocol buffer pages, joined),
-    /// waiting for `layer.addDownload` too.
-    pub(crate) landed_reads: Vec<(u64, LandedRead)>,
-    /// Windows of cloud-optimised GeoTIFFs the app read off the frame, waiting for
-    /// `layer.addDownload` too.
-    pub(crate) landed_windows: Vec<(u64, cmd::layer::CogWindow)>,
-    /// PDF pages the app drew off the frame from a download whose bytes landed with them, waiting
-    /// for `layer.addDownload` too (#2336).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) landed_pages: Vec<(u64, cmd::raster::PreparedDownload)>,
+    work: ProjectWork,
     /// Downloads a command asked for where nothing may wait (the browser): the parameters of
     /// `layer.addUrl` calls, for the front end to fetch and add (see [`Session::take_url_requests`]).
     pub(crate) url_requests: Vec<UrlRequest>,
@@ -1798,20 +1827,6 @@ pub struct Session {
     /// Set for [`Session::guarded`] by a command whose failure is no news (a plugin command
     /// undone to run again once its fetches land): no error notice.
     pub(crate) quiet_failure: bool,
-    /// Query results the app ran off the frame (the SQL pane), waiting for `layer.addSql {"ran"}`:
-    /// the id, the query and database (label) they came from, and the result.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) sql_results: Vec<(u64, String, Option<String>, rustgis_data::source::duckdb::Output)>,
-    /// Trends and summaries the app worked out off the frame, waiting for `cube.trend {"ran"}` or
-    /// `cube.reduce {"ran"}`: the id, the command, the layers and how many dates (see
-    /// [`cmd::cube::land_for`]).
-    pub(crate) trend_results: Vec<(u64, &'static str, cmd::cube::Kept)>,
-    /// Rasters the app made on a thread for an Analysis workflow, waiting for its command with
-    /// `{"ran"}` (see [`cmd::workflows::raster_land`]).
-    pub(crate) raster_results: Vec<(u64, cmd::workflows::Made)>,
-    /// The ids of the Analysis workflows running on a thread (see
-    /// [`cmd::workflows::raster_start`]), apart from the downloads'.
-    pub(crate) raster_runs: Vec<(u64, policy::Continuation)>,
     /// Set where nothing waits on a command but a shell (`rustgis-cli run`): long runs a command
     /// works out where it's called (a trend over a state from a data cube) take the app's larger
     /// bounds, as its panes do on a thread, and tell their progress (a share, 0 to 1, and 1 when
@@ -2609,13 +2624,7 @@ impl Session {
             plugin_panels: std::collections::BTreeMap::new(),
             panels_to_refresh: std::collections::BTreeSet::new(),
             plugin_watch: Default::default(),
-            downloading: Vec::new(),
-            downloaded: Vec::new(),
-            downloaded_reach: Vec::new(),
-            landed_reads: Vec::new(),
-            landed_windows: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            landed_pages: Vec::new(),
+            work: ProjectWork::default(),
             url_requests: Vec::new(),
             window_view: None,
             file_outputs: Vec::new(),
@@ -2650,11 +2659,6 @@ impl Session {
             retry_tries: 0,
             retry_run: 0,
             quiet_failure: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            sql_results: Vec::new(),
-            trend_results: Vec::new(),
-            raster_results: Vec::new(),
-            raster_runs: Vec::new(),
             long_runs: None,
             zarr_off_frame: false,
             zarr_seen: 0,
@@ -2715,11 +2719,11 @@ impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn sql_ran(&mut self, sql: &str, database: Option<&str>, out: rustgis_data::source::duckdb::Output) -> u64 {
         self.next_pending = self.next_pending.wrapping_add(1);
-        if self.sql_results.len() >= 8 {
-            self.sql_results.remove(0);
+        if self.work.sql_results.len() >= 8 {
+            self.work.sql_results.remove(0);
         }
         let database = database.and_then(|d| cmd::layer::database_param(&serde_json::json!({"database": d}))).map(|d| d.label());
-        self.sql_results.push((self.next_pending, sql.to_string(), database, out));
+        self.work.sql_results.push((self.next_pending, sql.to_string(), database, out));
         self.next_pending
     }
 
@@ -2728,12 +2732,12 @@ impl Session {
     pub fn download_started(&mut self) -> u64 {
         self.next_pending = self.next_pending.wrapping_add(1);
         // A few at a time: past that many, the oldest are forgotten.
-        if self.downloading.len() >= 64 {
-            let retired = self.downloading.remove(0);
+        if self.work.downloading.len() >= 64 {
+            let retired = self.work.downloading.remove(0);
             self.retire_download_claim(retired, "this download was retired because 64 downloads were already pending");
             self.notify("1 pending download was retired because 64 downloads were already pending", true);
         }
-        self.downloading.push(self.next_pending);
+        self.work.downloading.push(self.next_pending);
         self.next_pending
     }
 
@@ -2742,7 +2746,7 @@ impl Session {
     pub fn download_landed(&mut self, id: u64, bytes: Vec<u8>) -> bool {
         let landed = self.landed(id);
         if landed {
-            self.downloaded.push((id, bytes.into()));
+            self.work.downloaded.push((id, bytes.into()));
         }
         landed
     }
@@ -2751,14 +2755,14 @@ impl Session {
     /// handed over: a GeoLibre project downloaded so is read within that reach
     /// (`layer.addDownload`), and one handed over without it reaches only the internet.
     pub fn download_read_at(&mut self, id: u64, reach: render::rustgis_tiles::address::Reach) {
-        if !self.downloading.contains(&id) {
+        if !self.work.downloading.contains(&id) {
             return;
         }
         // As many as downloads under way can be: past that, the oldest are forgotten.
-        if self.downloaded_reach.len() >= 64 {
-            self.downloaded_reach.remove(0);
+        if self.work.downloaded_reach.len() >= 64 {
+            self.work.downloaded_reach.remove(0);
         }
-        self.downloaded_reach.push((id, reach));
+        self.work.downloaded_reach.push((id, reach));
     }
 
     /// Hands over a decoded vector area or a service layer's joined feature pages for
@@ -2766,7 +2770,7 @@ impl Session {
     pub fn download_landed_read(&mut self, id: u64, dataset: rustgis_data::Dataset, report: rustgis_data::ReadReport) -> bool {
         let landed = self.landed(id);
         if landed {
-            self.landed_reads.push((id, Box::new((dataset, report))));
+            self.work.landed_reads.push((id, Box::new((dataset, report))));
         }
         landed
     }
@@ -2777,7 +2781,7 @@ impl Session {
     pub fn download_landed_window(&mut self, id: u64, window: cmd::layer::CogWindow) -> bool {
         let landed = self.landed(id);
         if landed {
-            self.landed_windows.push((id, window));
+            self.work.landed_windows.push((id, window));
         }
         landed
     }
@@ -2795,8 +2799,8 @@ impl Session {
     ) -> bool {
         let landed = self.landed(id);
         if landed {
-            self.downloaded.push((id, bytes.into()));
-            self.landed_pages.push((id, cmd::raster::PreparedDownload::new(name, params, page)));
+            self.work.downloaded.push((id, bytes.into()));
+            self.work.landed_pages.push((id, cmd::raster::PreparedDownload::new(name, params, page)));
         }
         landed
     }
@@ -2814,15 +2818,15 @@ impl Session {
             }
             return false;
         }
-        let Some(i) = self.downloading.iter().position(|d| *d == id) else { return false };
-        self.downloading.remove(i);
+        let Some(i) = self.work.downloading.iter().position(|d| *d == id) else { return false };
+        self.work.downloading.remove(i);
         true
     }
 
     /// Whether a download is still under way for this project: `false` once another project was
     /// opened.
     pub fn download_under_way(&self, id: u64) -> bool {
-        self.downloading.contains(&id)
+        self.work.downloading.contains(&id)
     }
 
     /// Forgets a download that failed.
@@ -2831,7 +2835,7 @@ impl Session {
             return;
         }
         self.retire_download_claim(id, "this download failed before it completed");
-        self.downloading.retain(|d| *d != id);
+        self.work.downloading.retain(|d| *d != id);
     }
 
     /// Forgets a download the front end opens itself (a project by its address), saying whether
@@ -2840,9 +2844,9 @@ impl Session {
         if self.download_owner(id).is_err() {
             return false;
         }
-        let current = self.downloading.contains(&id);
+        let current = self.work.downloading.contains(&id);
         self.forget_download_claim(id);
-        self.downloading.retain(|d| *d != id);
+        self.work.downloading.retain(|d| *d != id);
         current
     }
 
@@ -3033,7 +3037,7 @@ impl Session {
 
     /// Whether background work still belongs to this project.
     pub fn download_is_pending(&self, id: u64) -> bool {
-        self.downloading.contains(&id)
+        self.work.downloading.contains(&id)
     }
 
     pub fn map(&self) -> &Map {
@@ -4512,13 +4516,7 @@ impl Session {
             #[cfg(feature = "geolibre")]
             started: take(&mut self.started),
             plugin_runs: take(&mut self.plugin_runs),
-            downloading: take(&mut self.downloading),
-            downloaded: take(&mut self.downloaded),
-            downloaded_reach: take(&mut self.downloaded_reach),
-            landed_reads: take(&mut self.landed_reads),
-            landed_windows: take(&mut self.landed_windows),
-            #[cfg(not(target_arch = "wasm32"))]
-            landed_pages: take(&mut self.landed_pages),
+            work: take(&mut self.work),
             #[cfg(not(target_arch = "wasm32"))]
             opening_databases: take(&mut self.opening_databases),
             #[cfg(not(target_arch = "wasm32"))]
@@ -4528,11 +4526,6 @@ impl Session {
             plugin_retries: take(&mut self.plugin_retries),
             url_waits: take(&mut self.url_waits),
             style_view: self.style_view.take(),
-            #[cfg(not(target_arch = "wasm32"))]
-            sql_results: take(&mut self.sql_results),
-            trend_results: take(&mut self.trend_results),
-            raster_results: take(&mut self.raster_results),
-            raster_runs: take(&mut self.raster_runs),
             edit_counts: take(&mut self.edit_counts),
             abandoned_open_reads: Vec::new(),
         }
@@ -4580,13 +4573,7 @@ impl Session {
             #[cfg(feature = "geolibre")]
             started,
             plugin_runs,
-            downloading,
-            downloaded,
-            downloaded_reach,
-            landed_reads,
-            landed_windows,
-            #[cfg(not(target_arch = "wasm32"))]
-            landed_pages,
+            work,
             #[cfg(not(target_arch = "wasm32"))]
             opening_databases,
             #[cfg(not(target_arch = "wasm32"))]
@@ -4596,11 +4583,6 @@ impl Session {
             plugin_retries,
             url_waits,
             style_view,
-            #[cfg(not(target_arch = "wasm32"))]
-            sql_results,
-            trend_results,
-            raster_results,
-            raster_runs,
             edit_counts,
             abandoned_open_reads: _,
         } = *a;
@@ -4624,28 +4606,20 @@ impl Session {
         self.url_waits.stop_every_summary();
         (self.pending, self.plugin_runs, self.plugin_retries, self.url_waits) = (pending, plugin_runs, plugin_retries, url_waits);
         let replaced = std::mem::replace(&mut self.file_outputs, file_outputs);
-        (self.downloading, self.downloaded, self.url_requests) = (downloading, downloaded, url_requests);
-        self.downloaded_reach = downloaded_reach;
+        self.work = work;
+        self.url_requests = url_requests;
         self.restore_policy_work(policy_work);
-        self.landed_reads = landed_reads;
-        self.landed_windows = landed_windows;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.landed_pages = landed_pages;
             // The replacement's opens are its own; one it was yet to start goes with it.
             self.opening_databases = opening_databases;
             cmd::connections::given_back(&mut self.opening_databases);
             self.missed_opens = missed_opens;
             self.deferred_databases = None;
         }
-        (self.trend_results, self.raster_results, self.raster_runs) = (trend_results, raster_results, raster_runs);
         #[cfg(feature = "geolibre")]
         {
             self.started = started;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.sql_results = sql_results;
         }
         replaced
     }

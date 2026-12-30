@@ -166,11 +166,7 @@ impl Session {
         if !added && !self.url_waits.given_up(n, p) {
             return Ok(None);
         }
-        self.downloaded.retain(|(k, _)| *k != id);
-        self.landed_reads.retain(|(k, _)| *k != id);
-        self.landed_windows.retain(|(k, _)| *k != id);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.landed_pages.retain(|(k, _)| *k != id);
+        self.work.discard_download_data(id);
         let url = crate::sources::address_in_message(p.get("url").and_then(Value::as_str).unwrap_or("download"));
         if added {
             Ok(Some(format!("{url}: it was added already for its plugin command, so it wasn't added again")))
@@ -450,11 +446,7 @@ impl Session {
     /// Rechecks every new stage, including a probe's fallback and later pages or keys.
     pub fn download_continues(&mut self, id: u64) -> Result<(), String> {
         self.download_owner(id)?;
-        if !self.download_is_pending(id)
-            && !self.downloaded.iter().any(|(n, _)| *n == id)
-            && !self.landed_reads.iter().any(|(n, _)| *n == id)
-            && !self.landed_window(id)
-        {
+        if !self.work.has_download(id) {
             return Err("this download belongs to a replaced project or was dropped".into());
         }
         if let Some(claim) = self.policy.work.claims.get(&id)
@@ -466,19 +458,11 @@ impl Session {
                     crate::cmd::geolibre::discard_pending(self, &claim.params);
                 }
             }
-            self.downloading.retain(|n| *n != id);
-            self.downloaded.retain(|(n, _)| *n != id);
-            self.landed_reads.retain(|(n, _)| *n != id);
-            self.landed_windows.retain(|(n, _)| *n != id);
-            #[cfg(not(target_arch = "wasm32"))]
-            self.landed_pages.retain(|(n, _)| *n != id);
+            self.work.downloading.retain(|n| *n != id);
+            self.work.discard_download_data(id);
             return Err(e);
         }
         Ok(())
-    }
-    /// Whether a window read off the frame landed for download `id` (#1330).
-    fn landed_window(&self, id: u64) -> bool {
-        self.landed_windows.iter().any(|(n, _)| *n == id)
     }
     /// Owns a principal-free predicate that survives queues and browser awaits.
     pub fn download_still(&self, id: u64) -> Option<crate::render::rustgis_tiles::cache::Still> {
@@ -501,7 +485,11 @@ impl Session {
     pub fn download_asked(&self, id: u64) -> Option<(Option<&'static str>, crate::StartedOn)> {
         let Some(claim) = self.policy.work.claims.get(&id) else {
             let command = crate::cmd::spec("layer.addUrl").map(|spec| spec.id);
-            return self.downloading.contains(&id).then(|| (command, crate::StartedOn::new(self.opened, self.map().instance_id(), None)));
+            return self
+                .work
+                .downloading
+                .contains(&id)
+                .then(|| (command, crate::StartedOn::new(self.opened, self.map().instance_id(), None)));
         };
         let command = match &claim.c.node.op {
             super::plan::Op::Command(spec) if !(claim.import && claim.params.get("geolibreLayer").is_some()) => Some(spec.id),
@@ -517,7 +505,7 @@ impl Session {
         self.download_params(id, p, true)?;
         let r = self.resume(&c, |s| s.run_url_completion(id, "layer.addUrl", p));
         self.policy.work.claims.remove(&id);
-        self.downloading.retain(|n| *n != id);
+        self.work.downloading.retain(|n| *n != id);
         r?
     }
     /// Native delivery resumes the claim. Ordinary user-owned downloads retain their ingress.

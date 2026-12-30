@@ -549,8 +549,8 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
         return Err("internal read results are reserved for the app".into());
     }
     if let Some(id) = super::f(p, "ran").filter(|v| *v >= 0.0 && v.fract() == 0.0).map(|v| v as u64) {
-        let i = s.downloaded.iter().position(|(d, _)| *d == id).ok_or("no such read (it was dropped when another project opened)")?;
-        let (_, tif) = s.downloaded.remove(i);
+        let i = s.work.downloaded.iter().position(|(d, _)| *d == id).ok_or("no such read (it was dropped when another project opened)")?;
+        let (_, tif) = s.work.downloaded.remove(i);
         // What reading the store said, a typed system's notes among them, is said by the app that
         // read it, which has the store: its GeoTIFF doesn't carry it (`zarrui::poll`).
         let mut r = raster::read_bytes("zarr.tif", &tif).map_err(|e| e.to_string())?;

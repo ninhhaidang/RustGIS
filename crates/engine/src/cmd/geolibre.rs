@@ -264,8 +264,11 @@ fn ensure_download_capacity(s: &Session, layers: &[Value], browser: bool) -> Res
     let count = layers.iter().filter(|r| needs_deferred_download(r, browser)).count();
     // Once the UI drains url_requests, each Zarr reader (including a queued reader)
     // owns a session download id. Count all stages so a second import sees those slots.
-    let occupied =
-        s.queued_url_count().saturating_add(s.downloading.len()).saturating_add(s.downloaded.len()).saturating_add(s.landed_reads.len());
+    let occupied = s
+        .queued_url_count()
+        .saturating_add(s.work.downloading.len())
+        .saturating_add(s.work.downloaded.len())
+        .saturating_add(s.work.landed_reads.len());
     let available = crate::MAX_URL_REQUESTS.saturating_sub(occupied);
     if count > available {
         return Err(format!(

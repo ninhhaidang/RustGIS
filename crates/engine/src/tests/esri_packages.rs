@@ -319,7 +319,7 @@ fn esri_packages_by_address_are_refused_before_anything_is_fetched() {
     let error = s.run("layer.addDownload", &json!({"id": id, "url": "https://x.org/Chile.lpk?k=1"})).unwrap_err();
     assert!(error.ends_with(&format!(": unsupported file type: an ArcMap layer package (an archive that 7-Zip opens){HOW}")), "{error}");
     assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::UnsupportedPackage));
-    assert!(s.downloaded.is_empty());
+    assert!(s.work.downloaded.is_empty());
     assert!(s.map().layers.is_empty());
     assert!(asked.lock().unwrap().is_empty());
 }

@@ -1259,11 +1259,11 @@ impl Session {
         if let Some(why) = self.extensions().blocks(id) {
             // Only its own completion may release the raster, as `finish_raster` does.
             if let Some(run) = params.get("ran").and_then(Value::as_u64)
-                && let Some(c) = self.raster_results.iter().find(|(n, _)| *n == run).and_then(|(_, m)| m.continuation.as_ref())
+                && let Some(c) = self.work.raster_results.iter().find(|(n, _)| *n == run).and_then(|(_, m)| m.continuation.as_ref())
                 && c.node.id() == id
                 && self.check_delivery_owner(c).is_ok()
             {
-                self.raster_results.retain(|(n, _)| *n != run);
+                self.work.raster_results.retain(|(n, _)| *n != run);
             }
             return Err(why);
         }
@@ -1300,7 +1300,7 @@ impl Session {
         let resolved = self.given_paths(self.policy_agent(), id, params)?;
         let (given, params) = (params, &*resolved);
         if let Some(id_of_run) = params.get("ran").and_then(Value::as_u64)
-            && let Some(c) = self.raster_results.iter().find(|(n, _)| *n == id_of_run).and_then(|(_, m)| m.continuation.clone())
+            && let Some(c) = self.work.raster_results.iter().find(|(n, _)| *n == id_of_run).and_then(|(_, m)| m.continuation.clone())
         {
             self.continuation_owner(&c)?;
             if id != c.node.id() {
@@ -1434,6 +1434,7 @@ impl Session {
     /// A UI completion resumes the stored owner; scoped callers must already be that owner.
     pub fn finish_raster(&mut self, command: &str, id: u64, params: &Value) -> CmdResult {
         let c = self
+            .work
             .raster_results
             .iter()
             .find(|(n, _)| *n == id)
@@ -1445,7 +1446,7 @@ impl Session {
         // A run whose extension was turned off while it ran is never finished: its raster is
         // let go here rather than kept to no end.
         if let Some(why) = self.extensions().blocks(c.node.id()) {
-            self.raster_results.retain(|(n, _)| *n != id);
+            self.work.raster_results.retain(|(n, _)| *n != id);
             return Err(why);
         }
         let mut params = params.clone();

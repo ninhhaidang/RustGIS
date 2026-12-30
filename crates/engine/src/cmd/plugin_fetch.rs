@@ -2007,7 +2007,7 @@ mod tests {
         let mut p = taken[0].params().clone();
         p["id"] = json!(id);
         assert!(s.complete_download(id, &p).unwrap_err().contains("stopped waiting"));
-        assert!(s.downloaded.is_empty() && s.map().layers.is_empty());
+        assert!(s.work.downloaded.is_empty() && s.map().layers.is_empty());
         ask(&mut s, &first, json!({"url":"https://x.org/a.csv?token=hunter2"})).unwrap();
         ask(&mut s, &other, json!({"url":"https://x.org/b.csv"})).unwrap();
         let _taken = s.take_url_requests();
@@ -2108,7 +2108,7 @@ mod tests {
         assert_eq!(s.undo_depth(), before + 1, "a pre-guard completion refusal must consume its merge key");
         s.run("edit.undo", &Value::Null).unwrap();
         assert_eq!(s.map().name, "Before late completion");
-        assert!(s.map().layers.is_empty() && s.downloaded.is_empty());
+        assert!(s.map().layers.is_empty() && s.work.downloaded.is_empty());
         rustgis_plugins::unload("eng-refuse-real");
     }
 

@@ -1637,13 +1637,13 @@ pub fn land(s: &mut Session, rasters: Vec<Raster>, dates: usize) -> u64 {
 /// doesn't see them. Summaries the web app read ([`keep_made`]) aren't counted among them.
 pub fn land_for(s: &mut Session, command: &'static str, rasters: Vec<Raster>, dates: usize) -> u64 {
     s.next_pending = s.next_pending.wrapping_add(1);
-    let rasters_kept = s.trend_results.iter().filter(|(.., k)| matches!(k, Kept::Rasters(..))).count();
+    let rasters_kept = s.work.trend_results.iter().filter(|(.., k)| matches!(k, Kept::Rasters(..))).count();
     if rasters_kept >= 2
-        && let Some(at) = s.trend_results.iter().position(|(.., k)| matches!(k, Kept::Rasters(..)))
+        && let Some(at) = s.work.trend_results.iter().position(|(.., k)| matches!(k, Kept::Rasters(..)))
     {
-        s.trend_results.remove(at);
+        s.work.trend_results.remove(at);
     }
-    s.trend_results.push((s.next_pending, command, Kept::Rasters(rasters, dates)));
+    s.work.trend_results.push((s.next_pending, command, Kept::Rasters(rasters, dates)));
     s.next_pending
 }
 
@@ -1666,7 +1666,7 @@ pub(crate) fn keep_made(
     owner: super::plugins::summary::DirectOwner,
 ) -> u64 {
     s.next_pending = s.next_pending.wrapping_add(1);
-    s.trend_results.push((s.next_pending, command, Kept::Made(made, Box::new(owner))));
+    s.work.trend_results.push((s.next_pending, command, Kept::Made(made, Box::new(owner))));
     s.next_pending
 }
 
@@ -1681,11 +1681,12 @@ fn ran_added(s: &mut Session, command: &str, p: &Value) -> Option<CmdResult> {
         }
         let id = ran.as_u64().ok_or("ran is the number of a run the app worked out")?;
         let at = s
+            .work
             .trend_results
             .iter()
             .position(|(k, c, ..)| *k == id && *c == command)
             .ok_or_else(|| format!("that {what} is no longer kept: run it again"))?;
-        match s.trend_results.remove(at).2 {
+        match s.work.trend_results.remove(at).2 {
             Kept::Rasters(rasters, dates) => add_outputs(s, rasters, dates),
             // Its caller's authority and its map checked again as it is added (#4510).
             Kept::Made(made, owner) => {

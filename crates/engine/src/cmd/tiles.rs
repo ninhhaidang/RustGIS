@@ -1868,7 +1868,7 @@ mod tests {
         assert!(b.download_landed(id, b"{}".to_vec()));
         let err = b.run("layer.addDownload", &json!({"id": id, "url": theirs})).unwrap_err();
         assert_eq!(err, NOT_THIS_SESSION);
-        assert!(b.downloaded.iter().any(|(d, _)| *d == id));
+        assert!(b.work.downloaded.iter().any(|(d, _)| *d == id));
     }
 
     #[test]

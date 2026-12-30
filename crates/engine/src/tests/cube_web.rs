@@ -271,7 +271,7 @@ fn a_direct_summary_lands_only_while_its_caller_lasts() {
         assert_eq!(landed.len(), 1);
         if revoke {
             assert!(landed[0].ran.as_ref().is_err_and(|e| e.contains("revoked")), "{:?}", landed[0].ran);
-            assert!(s.trend_results.is_empty(), "nothing kept to add");
+            assert!(s.work.trend_results.is_empty(), "nothing kept to add");
         } else {
             assert!(landed[0].ran.is_ok(), "{:?}", landed[0].ran);
         }

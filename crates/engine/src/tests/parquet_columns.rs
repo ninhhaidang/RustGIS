@@ -320,11 +320,11 @@ fn columns_for_a_table_by_address_or_overtures_tiles_are_refused() {
     let e = s.run("layer.addUrl", &json!({"url": format!("{base}/t.parquet"), "columns": ["n"]})).unwrap_err();
     assert!(e.contains("\"columns\" reads nested columns of a GeoParquet file only"), "{e}");
     // The app's read of a table by range lands as rows: `"columns"` is refused there too.
-    s.landed_reads.push((42, Box::new((table.clone(), rustgis_data::ReadReport::default()))));
+    s.work.landed_reads.push((42, Box::new((table.clone(), rustgis_data::ReadReport::default()))));
     let e = s.run("layer.addDownload", &json!({"id": 42, "url": format!("{base}/t.parquet"), "columns": ["n"]})).unwrap_err();
     assert!(e.contains("\"columns\" reads nested columns of a GeoParquet file only"), "{e}");
     // Its rows aren't kept for a download that won't land.
-    assert!(s.landed_reads.is_empty());
+    assert!(s.work.landed_reads.is_empty());
     let e = s.run("overture.add", &json!({"theme": "addresses", "tiles": true, "columns": ["names"]})).unwrap_err();
     assert!(e.contains("\"columns\" is for the features in view"), "{e}");
     assert!(s.map().layers.is_empty() && s.map().tiles.is_empty());

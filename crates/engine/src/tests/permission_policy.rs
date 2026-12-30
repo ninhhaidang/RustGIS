@@ -710,7 +710,7 @@ fn permission_policy_native_raster_rejects_non_object_params_before_queuing() {
         s.run("layer.select", &json!({"layer":source})).unwrap();
         for params in [json!(7), json!([]), json!("defaults"), json!(false), Value::Null] {
             assert!(raster_start(&mut s, command, &params).is_err(), "{command}: {params}");
-            assert!(s.raster_runs.is_empty(), "{command}: a rejected request queued no worker");
+            assert!(s.work.raster_runs.is_empty(), "{command}: a rejected request queued no worker");
         }
     }
 }

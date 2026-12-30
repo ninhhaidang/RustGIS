@@ -1350,7 +1350,8 @@ fn history(s: &Session) -> (Vec<StepSnap>, Vec<StepSnap>, Value) {
             })
             .collect::<Vec<_>>()
     };
-    let state = json!([s.state(), s.dirty(), s.active_layer, s.active_layout, s.pending.len(), s.plugin_runs.len(), s.raster_runs.len()]);
+    let state =
+        json!([s.state(), s.dirty(), s.active_layer, s.active_layout, s.pending.len(), s.plugin_runs.len(), s.work.raster_runs.len()]);
     (steps_of(&s.undo), steps_of(&s.redo), state)
 }
 

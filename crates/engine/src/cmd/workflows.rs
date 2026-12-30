@@ -1427,13 +1427,13 @@ pub(crate) fn made_or_ran(s: &mut Session, p: &Value, command: &str) -> CmdResul
     let (_, name, work) = background_raster(command).ok_or_else(|| format!("{command} makes no raster"))?;
     if let Some(ran) = p.get("ran").filter(|v| !v.is_null()) {
         let id = ran.as_u64().ok_or("ran is the number of a run the app worked out")?;
-        let at = s.raster_results.iter().position(|(k, _)| *k == id).ok_or("that run is no longer kept: run it again")?;
-        if s.raster_results[at].1.ran.is_some_and(|(made_by, _)| made_by != name) {
+        let at = s.work.raster_results.iter().position(|(k, _)| *k == id).ok_or("that run is no longer kept: run it again")?;
+        if s.work.raster_results[at].1.ran.is_some_and(|(made_by, _)| made_by != name) {
             return Err(format!("that run made another command's raster, not {name}'s"));
         }
-        let c = s.raster_results[at].1.continuation.clone().ok_or("the raster has no initiating authority")?;
+        let c = s.work.raster_results[at].1.continuation.clone().ok_or("the raster has no initiating authority")?;
         s.continuation_owner(&c)?;
-        let (_, m) = s.raster_results.remove(at);
+        let (_, m) = s.work.raster_results.remove(at);
         s.crs_used_elsewhere.extend(m.crs_used.iter().cloned());
         s.crs_converted_elsewhere.extend(m.crs_converted.iter().cloned());
         return s.resume(&c, |s| add_made(s, m))?;
@@ -1526,7 +1526,7 @@ pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
     // number of downloads meanwhile pushes a run out. Past them a new run is refused before any
     // work is made for it, rather than forgetting an older one, whose landing would then be told
     // its project was closed.
-    if s.raster_runs.len() >= MAX_RASTER_RUNS {
+    if s.work.raster_runs.len() >= MAX_RASTER_RUNS {
         return Err("too many Analysis runs are under way: wait for one to finish".into());
     }
     let current = continuation.clone();
@@ -1534,7 +1534,7 @@ pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
     let work = crate::render::rustgis_tiles::cache::with_still(still, || start(s, p))?;
     s.next_pending = s.next_pending.wrapping_add(1);
     let id = s.next_pending;
-    s.raster_runs.push((id, continuation.clone()));
+    s.work.raster_runs.push((id, continuation.clone()));
     Ok(RasterRun { id, name, work, map: s.map().instance_id(), continuation, capture_inputs: s.capture_project_inputs() })
 }
 
@@ -1542,13 +1542,13 @@ pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
 /// Whether a run from [`raster_start`] still waits for its raster: opening or creating a project
 /// drops the runs of the previous one.
 pub fn raster_waiting(s: &Session, id: u64) -> bool {
-    s.raster_runs.iter().any(|(n, c)| *n == id && s.check_continuation(c).is_ok())
+    s.work.raster_runs.iter().any(|(n, c)| *n == id && s.check_continuation(c).is_ok())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Forgets a run from [`raster_start`] that won't land (it failed, or its thread couldn't start).
 pub fn raster_abandon(s: &mut Session, id: u64) {
-    s.raster_runs.retain(|(r, _)| *r != id);
+    s.work.raster_runs.retain(|(r, _)| *r != id);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1559,12 +1559,12 @@ pub fn raster_abandon(s: &mut Session, id: u64) {
 pub fn raster_land(s: &mut Session, id: u64, m: Made) -> Result<bool, String> {
     // A missing run was dropped; a present run with revoked authority or another map must
     // reach its owner/current check and report the refusal, not masquerade as missing.
-    if !s.raster_runs.iter().any(|(n, _)| *n == id) {
+    if !s.work.raster_runs.iter().any(|(n, _)| *n == id) {
         return Ok(false);
     }
     let c = m.continuation.as_ref().ok_or("the raster has no initiating authority")?;
     s.check_delivery(c)?;
-    let owner = s.raster_runs.iter().find(|(n, _)| *n == id).map(|(_, c)| c).ok_or("no pending raster with that id")?;
+    let owner = s.work.raster_runs.iter().find(|(n, _)| *n == id).map(|(_, c)| c).ok_or("no pending raster with that id")?;
     if !owner.same_run(c) {
         return Err("this raster result belongs to another run".into());
     }
@@ -1575,10 +1575,10 @@ pub fn raster_land(s: &mut Session, id: u64, m: Made) -> Result<bool, String> {
         return Err(format!("{name} wasn't added: another map was opened while it ran"));
     }
     // The last two are kept (each a full raster and its GeoTIFF).
-    if s.raster_results.len() >= 2 {
-        s.raster_results.remove(0);
+    if s.work.raster_results.len() >= 2 {
+        s.work.raster_results.remove(0);
     }
-    s.raster_results.push((id, m));
+    s.work.raster_results.push((id, m));
     Ok(true)
 }
 

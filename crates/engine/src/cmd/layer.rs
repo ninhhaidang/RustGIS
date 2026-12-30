@@ -9785,7 +9785,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
         let out = match ran {
             Some(id) => {
                 let (_, ran_sql, ran_db, out) =
-                    s.sql_results.iter().find(|(r, ..)| *r == id).ok_or("that query result is no longer kept: run the query again")?;
+                    s.work.sql_results.iter().find(|(r, ..)| *r == id).ok_or("that query result is no longer kept: run the query again")?;
                 if ran_sql != sql || *ran_db != full {
                     return Err("that query result came from another query or database: run the query again".into());
                 }
@@ -9948,7 +9948,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
         }
         // The result is used: forgotten once its layers are in (kept if adding failed).
         if let Some(id) = ran {
-            s.sql_results.retain(|(r, ..)| *r != id);
+            s.work.sql_results.retain(|(r, ..)| *r != id);
         }
         Ok(added)
     }
@@ -14298,10 +14298,10 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
     // An Esri package downloaded all the same (by a plugin, or an app of another version): refused
     // by its address's file name, its bytes let go (#4159).
     if let Some(refused) = package_address(&url) {
-        s.downloaded.retain(|(d, _)| *d != id);
-        s.downloaded_reach.retain(|(d, _)| *d != id);
+        s.work.downloaded.retain(|(d, _)| *d != id);
+        s.work.downloaded_reach.retain(|(d, _)| *d != id);
         #[cfg(not(target_arch = "wasm32"))]
-        s.landed_pages.retain(|(d, _)| *d != id);
+        s.work.landed_pages.retain(|(d, _)| *d != id);
         return Err(
             rustgis_data::error::ErrorCode::UnsupportedPackage.message(format!("{}: {refused}", crate::sources::address_in_message(&url)))
         );
@@ -14325,9 +14325,9 @@ fn add_download_ready(s: &mut Session, p: &Value, id: u64, url: &str, encoding: 
         return Err("url is required for a service or coverage download".into());
     }
     // A window the app read off the frame (#1330), in the browser too (#3881).
-    if let Some(i) = s.landed_windows.iter().position(|(d, _)| *d == id) {
+    if let Some(i) = s.work.landed_windows.iter().position(|(d, _)| *d == id) {
         dbf_encoding_ignored(s, encoding);
-        let (_, read) = s.landed_windows.remove(i);
+        let (_, read) = s.work.landed_windows.remove(i);
         let r = add_window(s, p, read)?;
         return added_download(s, p, r, false, url);
     }
@@ -14341,13 +14341,13 @@ fn add_download_ready(s: &mut Session, p: &Value, id: u64, url: &str, encoding: 
     let area = if given.is_some() { None } else { vector_url_extent(p, url)? };
     // The app already decoded these rows off the frame, whether for a vector area or a service
     // that delivered feature pages. Add them without reading the web file again.
-    if let Some(i) = s.landed_reads.iter().position(|(d, _)| *d == id) {
+    if let Some(i) = s.work.landed_reads.iter().position(|(d, _)| *d == id) {
         // Rows read off the frame (a Parquet table by range, a service's pages): no nested
         // columns to read, so `"columns"` is refused rather than left unread (#3889). A box's rows
         // were read with them (`area`).
         let columns = chosen_columns(p)?.is_some_and(|c| !c.is_empty()) && area.is_none();
         // Refused, the rows aren't kept for a download that won't land.
-        let (_, read) = s.landed_reads.remove(i);
+        let (_, read) = s.work.landed_reads.remove(i);
         if columns {
             return Err(format!("{}: {ONLY_GEOPARQUET_COLUMNS}", crate::sources::address_in_message(url)));
         }
@@ -14359,11 +14359,11 @@ fn add_download_ready(s: &mut Session, p: &Value, id: u64, url: &str, encoding: 
         return Err("no decoded vector area for this download; start its read with layer.addUrl and \"bbox\"".into());
     }
     let bounds = if service { super::service::bounds_of(p.get("bounds"))? } else { None };
-    let i = s.downloaded.iter().position(|(d, _)| *d == id).ok_or("no such download (it was dropped when another project opened)")?;
-    let (_, bytes) = s.downloaded.remove(i);
+    let i = s.work.downloaded.iter().position(|(d, _)| *d == id).ok_or("no such download (it was dropped when another project opened)")?;
+    let (_, bytes) = s.work.downloaded.remove(i);
     #[cfg(not(target_arch = "wasm32"))]
-    let prepared = s.landed_pages.iter().position(|(d, _)| *d == id).map(|i| s.landed_pages.remove(i).1);
-    let read_at = s.downloaded_reach.iter().position(|(d, _)| *d == id).map(|i| s.downloaded_reach.remove(i).1);
+    let prepared = s.work.landed_pages.iter().position(|(d, _)| *d == id).map(|i| s.work.landed_pages.remove(i).1);
+    let read_at = s.work.downloaded_reach.iter().position(|(d, _)| *d == id).map(|i| s.work.downloaded_reach.remove(i).1);
     if p.get("geolibreProject").and_then(Value::as_bool) == Some(true) {
         dbf_encoding_ignored(s, encoding);
         if bytes.len() > rustgis_map::geolibre::MAX_TEXT {
