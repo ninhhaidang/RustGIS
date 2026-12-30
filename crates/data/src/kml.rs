@@ -94,7 +94,8 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<Layer>> {
     r.walk(doc.root(), &schema_strings(doc.root()), &mut Vec::new(), 0);
     r.collect_fields(doc.root());
     let links = r.network_links;
-    let layers = r.layers(&name);
+    crate::progress::check()?;
+    let layers = r.layers(&name)?;
     if layers.is_empty() && links > 0 {
         return Err(DataError::Format(format!("{file_name}: nothing to draw: {}", links_said(links))));
     }
@@ -267,8 +268,7 @@ struct Row {
     folder: String,
     style: Option<String>,
     data: Vec<(String, String)>,
-    /// Its geometry's coordinates had altitudes, which are dropped.
-    zm: bool,
+    heights: Option<Box<Heights>>,
 }
 
 struct Reader {
@@ -433,29 +433,149 @@ fn style_of(n: &Node) -> Style {
     s
 }
 
-/// Coordinates: `lon,lat[,alt]` tuples separated by white space; malformed ones are dropped.
-/// `unreadable` counts rejected tuples. `zm` is set when a tuple kept had an altitude other than 0 (KML's default), which is dropped.
-fn coords(s: &str, zm: &Cell<bool>, unreadable: &Cell<usize>) -> Vec<Coord> {
-    s.split_whitespace()
-        .filter_map(|t| {
-            let parsed = (|| {
-                let mut it = t.split(',');
-                let x = it.next()?.trim().parse::<f64>().ok()?;
-                let y = it.next()?.trim().parse::<f64>().ok()?;
-                if !crate::io::lon_lat_in_range(x, y) {
-                    return None;
-                }
-                if it.next().and_then(|z| z.trim().parse::<f64>().ok()).is_some_and(|z| z != 0.0) {
-                    zm.set(true);
-                }
-                Some(Coord::new(x, y))
-            })();
-            if parsed.is_none() {
-                unreadable.set(unreadable.get() + 1);
+#[derive(Clone, Copy, Default)]
+struct HeightCounts {
+    absolute: usize,
+    relative: usize,
+    clamped: usize,
+    rejected: usize,
+    infinite: usize,
+}
+
+impl HeightCounts {
+    fn add(&mut self, other: Self) {
+        self.absolute += other.absolute;
+        self.relative += other.relative;
+        self.clamped += other.clamped;
+        self.rejected += other.rejected;
+        self.infinite += other.infinite;
+    }
+
+    fn add_feature(&mut self, mut feature: Self) {
+        feature.infinite = usize::from(feature.infinite > 0);
+        self.add(feature);
+    }
+
+    fn record(self, ds: &mut Dataset) -> Vec<crate::loss::Note> {
+        let mut notes = crate::loss::Notes::new();
+        if self.absolute + self.relative + self.clamped > 0 {
+            let vertical = if self.clamped == 0 && self.relative == 0 {
+                crate::crs_block::CrsBlock::of_epsg(5773)
+            } else {
+                Some(crate::crs_block::CrsBlock::unknown())
+            };
+            ds.record_vertical(vertical);
+        }
+        if self.absolute > 0 && (self.clamped > 0 || self.relative > 0) {
+            let what = if self.absolute == 1 { "altitude lost its" } else { "altitudes lost their" };
+            notes.push(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedVerticalCrs,
+                format!("{}: {} absolute {what} EGM96 reference in a layer with mixed altitude modes", ds.name, self.absolute),
+            ));
+        }
+        if self.relative > 0 {
+            let what = if self.relative == 1 { "altitude is" } else { "altitudes are" };
+            notes.push(crate::loss::Note::plain(format!("{}: {} {what} relative to the ground or sea floor", ds.name, self.relative)));
+        }
+        if self.rejected > 0 {
+            ds.zm_dropped = true;
+            let what = if self.rejected == 1 { "altitude was" } else { "altitudes were" };
+            notes.push(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedZm,
+                format!("{}: {} unreadable {what} dropped", ds.name, self.rejected),
+            ));
+        }
+        ds.zm_dropped |= self.infinite > 0;
+        notes.count_infinite_zm(self.infinite as u64);
+        notes.into_vec()
+    }
+}
+
+#[derive(Default)]
+struct Heights {
+    values: Vec<f64>,
+    vertices: usize,
+    counts: HeightCounts,
+}
+
+impl Heights {
+    /// Delay allocating until the first supplied altitude.
+    fn push(&mut self, value: Option<f64>) {
+        self.counts.infinite += usize::from(value.is_some_and(f64::is_infinite));
+        self.counts.rejected += usize::from(value.is_none());
+        let value = value.unwrap_or(f64::NAN);
+        if self.values.is_empty() && value.is_finite() {
+            self.values.resize(self.vertices, f64::NAN);
+        }
+        if !self.values.is_empty() || value.is_finite() {
+            self.values.push(if value.is_finite() { value } else { f64::NAN });
+        }
+        self.vertices += 1;
+    }
+
+    fn append(&mut self, mut part: Self) {
+        if self.values.is_empty() && !part.values.is_empty() {
+            self.values.resize(self.vertices, f64::NAN);
+        }
+        if part.values.is_empty() {
+            if !self.values.is_empty() {
+                self.values.resize(self.vertices + part.vertices, f64::NAN);
             }
-            parsed
-        })
-        .collect()
+        } else {
+            self.values.append(&mut part.values);
+        }
+        self.vertices += part.vertices;
+        self.counts.add(part.counts);
+    }
+
+    fn append_geometry(&mut self, mut part: Self, node: &Node, inherited_mode: Option<&str>) {
+        let count = part.values.iter().filter(|z| z.is_finite()).count();
+        let own_mode = child_text(node, "altitudeMode");
+        match own_mode.as_deref().or(inherited_mode) {
+            Some("absolute") => part.counts.absolute = count,
+            Some("relativeToGround" | "relativeToSeaFloor") => part.counts.relative = count,
+            _ if part.values.iter().any(|z| z.is_finite() && *z != 0.0) => part.counts.clamped = count,
+            _ => part.values.clear(),
+        }
+        self.append(part);
+    }
+
+    fn shape(self, geometry: Geometry) -> Result<crate::Shape> {
+        if self.values.is_empty() {
+            return Ok(crate::Shape::flat(geometry));
+        }
+        let z = crate::Zm::new(Some(self.values), None).map_err(|e| DataError::Format(e.to_string()))?;
+        crate::Shape::with_zm(geometry, z).map_err(|e| DataError::Format(e.to_string()))
+    }
+}
+
+fn altitude(text: Option<&str>) -> Option<f64> {
+    text.map(str::trim).filter(|s| !s.is_empty()).map_or(Some(f64::NAN), |s| s.parse().ok())
+}
+
+/// Coordinates: `lon,lat[,alt]` tuples separated by white space.
+fn coord(s: &str) -> Option<(Coord, Option<f64>)> {
+    let mut it = s.split(',');
+    let x = it.next()?.trim().parse::<f64>().ok()?;
+    let y = it.next()?.trim().parse::<f64>().ok()?;
+    crate::io::lon_lat_in_range(x, y).then(|| (Coord::new(x, y), altitude(it.next())))
+}
+
+fn coords(s: &str, unreadable: &Cell<usize>) -> (Vec<Coord>, Heights) {
+    let mut xy = Vec::new();
+    let mut z = Heights::default();
+    for (i, t) in s.split_whitespace().enumerate() {
+        if i.is_multiple_of(4096) && crate::progress::check().is_err() {
+            break;
+        }
+        if let Some((p, value)) = coord(t) {
+            xy.push(p);
+            z.push(value);
+        } else {
+            unreadable.set(unreadable.get() + 1);
+        }
+    }
+    (xy, z)
 }
 
 /// Whether reading keeps a placemark that [`crate::interop::to_kml`] writes with geometry `g`:
@@ -581,8 +701,7 @@ struct Parts {
     points: Vec<Coord>,
     lines: Vec<Vec<Coord>>,
     polygons: Vec<Vec<Vec<Coord>>>,
-    /// An altitude other than 0 was dropped from the points, lines or polygons.
-    zm: [Cell<bool>; 3],
+    heights: [Heights; 3],
     /// What is left out of the points, lines and polygons.
     losses: [GeometryLosses; 3],
     /// The layers ([`BITS`]) its geometry elements are for, whether or not they can be read.
@@ -593,11 +712,12 @@ struct Parts {
 
 /// Adds a geometry element's parts to `out` (MultiGeometry flattened, to `MAX_DEPTH`), marking
 /// altitudes and counting discarded coordinate tuples, holes and line parts.
-fn geometry(n: &Node, out: &mut Parts, depth: usize) {
+fn geometry(n: &Node, out: &mut Parts, depth: usize, inherited_mode: Option<&str>) {
     if depth > MAX_DEPTH {
         return;
     }
     let [points, lines, polygons] = &mut out.losses;
+    let [point_z, line_z, polygon_z] = &mut out.heights;
     match local(n) {
         // Altitudes count only for the parts kept.
         "Point" => {
@@ -605,29 +725,30 @@ fn geometry(n: &Node, out: &mut Parts, depth: usize) {
             // Keep the first usable tuple and its altitude; count each tuple discarded.
             let mut first = None;
             if let Some(c) = child_text(n, "coordinates") {
-                for t in c.split_whitespace() {
-                    let alt = Cell::new(false);
-                    if let Some(p) = coords(t, &alt, &points.unreadable).into_iter().next() {
-                        if first.is_none() {
-                            first = Some((p, alt.get()));
-                        } else {
-                            points.excess_points += 1;
-                        }
+                for (i, t) in c.split_whitespace().enumerate() {
+                    if i.is_multiple_of(4096) && crate::progress::check().is_err() {
+                        break;
+                    }
+                    match coord(t) {
+                        Some(p) if first.is_none() => first = Some(p),
+                        Some(_) => points.excess_points += 1,
+                        None => points.unreadable.set(points.unreadable.get() + 1),
                     }
                 }
             }
             if let Some((p, alt)) = first {
-                out.zm[0].set(out.zm[0].get() || alt);
+                let mut part = Heights::default();
+                part.push(alt);
+                point_z.append_geometry(part, n, None);
                 out.points.push(p);
             }
         }
         "LineString" | "LinearRing" => {
             out.meant |= BITS[1];
-            let alt = Cell::new(false);
             let text = child_text(n, "coordinates");
-            let c = text.as_deref().map(|c| coords(c, &alt, &lines.unreadable)).unwrap_or_default();
+            let (c, z) = text.as_deref().map(|c| coords(c, &lines.unreadable)).unwrap_or_default();
             if c.len() >= 2 {
-                out.zm[1].set(out.zm[1].get() || alt.get());
+                line_z.append_geometry(z, n, None);
                 out.lines.push(c);
             } else if text.is_some() {
                 lines.short_lines += 1;
@@ -637,8 +758,7 @@ fn geometry(n: &Node, out: &mut Parts, depth: usize) {
             out.meant |= BITS[2];
             let ring = |b: Node| {
                 let text = child(&b, "LinearRing").and_then(|r| child_text(&r, "coordinates"))?;
-                let alt = Cell::new(false);
-                Some((coords(&text, &alt, &polygons.unreadable), alt.get()))
+                Some(coords(&text, &polygons.unreadable))
             };
             let outer = child(n, "outerBoundaryIs").and_then(ring);
             let mut has_coordinates = outer.is_some();
@@ -651,13 +771,13 @@ fn geometry(n: &Node, out: &mut Parts, depth: usize) {
                     if r.len() < 3 {
                         polygons.holes += 1;
                     } else if let Some((rings, alt)) = &mut kept {
-                        *alt |= a;
+                        alt.append(a);
                         rings.push(r);
                     }
                 }
             }
             if let Some((rings, alt)) = kept {
-                out.zm[2].set(out.zm[2].get() || alt);
+                polygon_z.append_geometry(alt, n, None);
                 out.polygons.push(rings);
             } else if has_coordinates {
                 polygons.polygons += 1;
@@ -666,10 +786,13 @@ fn geometry(n: &Node, out: &mut Parts, depth: usize) {
         // A track: gx:coord elements of "lon lat alt".
         "Track" => {
             out.meant |= BITS[1];
-            let mut alt = false;
+            let mut z = Heights::default();
             let mut has_coordinates = false;
             let mut c = Vec::new();
-            for node in n.children().filter(|c| c.is_element() && local(c) == "coord") {
+            for (i, node) in n.children().filter(|c| c.is_element() && local(c) == "coord").enumerate() {
+                if i.is_multiple_of(4096) && crate::progress::check().is_err() {
+                    break;
+                }
                 let t = text_of(&node);
                 if t.is_empty() {
                     continue;
@@ -683,26 +806,33 @@ fn geometry(n: &Node, out: &mut Parts, depth: usize) {
                     if !(x.is_finite() && y.is_finite()) {
                         return None;
                     }
-                    alt |= it.next().and_then(|z| z.parse::<f64>().ok()).is_some_and(|z| z != 0.0);
-                    Some(Coord::new(x, y))
+                    Some((Coord::new(x, y), altitude(it.next())))
                 })();
-                if let Some(p) = parsed {
+                if let Some((p, alt)) = parsed {
                     c.push(p);
+                    z.push(alt);
                 } else {
                     lines.unreadable.set(lines.unreadable.get() + 1);
                 }
             }
             if c.len() >= 2 {
-                out.zm[1].set(out.zm[1].get() || alt);
+                line_z.append_geometry(z, n, inherited_mode);
                 out.lines.push(c);
                 count_elements(n, "track", |c| TRACK_DETAILS.contains(&local(c)) && holds_something(c), &mut out.left_out);
             } else if has_coordinates {
                 lines.short_lines += 1;
             }
         }
-        "MultiGeometry" | "MultiTrack" => {
+        "MultiGeometry" => {
             for c in n.children().filter(|c| c.is_element()) {
-                geometry(&c, out, depth + 1);
+                geometry(&c, out, depth + 1, None);
+            }
+        }
+        "MultiTrack" => {
+            let mode = child_text(n, "altitudeMode");
+            let effective = mode.as_deref().or(inherited_mode);
+            for c in n.children().filter(|c| c.is_element()) {
+                geometry(&c, out, depth + 1, effective);
             }
         }
         _ => {}
@@ -866,7 +996,7 @@ impl Reader {
     fn placemark(&mut self, pm: &Node, strings: &HashSet<(&str, &str)>, folders: &[String]) {
         let mut parts = Parts::default();
         for g in pm.children().filter(|c| c.is_element()) {
-            geometry(&g, &mut parts, 0);
+            geometry(&g, &mut parts, 0, None);
         }
         // A placemark left out whole is said as one; only a kept one's parts left out are its
         // geometry's loss.
@@ -937,7 +1067,7 @@ impl Reader {
         // A placemark mixing kinds (a MultiGeometry of a point and a line) gives one feature per
         // kind, each in its layer.
         let mut kept = 0u8;
-        let mut push = |geometry: Geometry, kind: u8, zm: &Cell<bool>, rows: &mut Vec<Row>, typed: &mut HashSet<String>| {
+        let mut push = |geometry: Geometry, kind: u8, heights: Heights, rows: &mut Vec<Row>, typed: &mut HashSet<String>| {
             kept |= kind;
             // Only retained rows affect inference, and each geometry layer is typed separately.
             // The temporary indices avoid another string copy for each placemark's annotation.
@@ -956,19 +1086,21 @@ impl Reader {
                 folder: folder.clone(),
                 style: style.clone(),
                 data: data.clone(),
-                zm: zm.get(),
+                heights: (!heights.values.is_empty() || heights.counts.rejected > 0 || heights.counts.infinite > 0)
+                    .then(|| Box::new(heights)),
             });
         };
+        let [point_z, line_z, polygon_z] = parts.heights;
         match parts.points.as_slice() {
             [] => {}
-            [p] => push(Geometry::Point(*p), BITS[0], &parts.zm[0], &mut self.rows, &mut self.string_keys[0]),
-            _ => push(Geometry::MultiPoint(parts.points), BITS[0], &parts.zm[0], &mut self.rows, &mut self.string_keys[0]),
+            [p] => push(Geometry::Point(*p), BITS[0], point_z, &mut self.rows, &mut self.string_keys[0]),
+            _ => push(Geometry::MultiPoint(parts.points), BITS[0], point_z, &mut self.rows, &mut self.string_keys[0]),
         }
         if !parts.lines.is_empty() {
-            push(Geometry::Line(parts.lines), BITS[1], &parts.zm[1], &mut self.rows, &mut self.string_keys[1]);
+            push(Geometry::Line(parts.lines), BITS[1], line_z, &mut self.rows, &mut self.string_keys[1]);
         }
         if !parts.polygons.is_empty() {
-            push(Geometry::Polygon(parts.polygons), BITS[2], &parts.zm[2], &mut self.rows, &mut self.string_keys[2]);
+            push(Geometry::Polygon(parts.polygons), BITS[2], polygon_z, &mut self.rows, &mut self.string_keys[2]);
         }
         if kept == 0 {
             let lost = self.lost.of(parts.meant);
@@ -1035,7 +1167,7 @@ impl Reader {
         has_ids: bool,
         given: &[u8],
         layers: &mut [Layer],
-        heights: Vec<Option<crate::loss::Note>>,
+        heights: Vec<Vec<crate::loss::Note>>,
     ) {
         let say = |lost: &KmlLosses, report: &mut ReadReport| self.notes(name, renamed, has_ids, lost, report);
         self.lost.say(given, layers.iter_mut().map(|l| &mut l.report), say);
@@ -1104,7 +1236,7 @@ impl Reader {
     }
 
     /// The layers: one per kind of geometry, in points, lines, polygons order.
-    fn layers(self, name: &str) -> Vec<Layer> {
+    fn layers(mut self, name: &str) -> Result<Vec<Layer>> {
         let present: Vec<_> = KINDS.iter().filter(|(k, _)| self.rows.iter().any(|r| r.geometry.kind() == *k)).collect();
         let has_ids = self.rows.iter().any(|r| r.id.is_some());
         let Columns { fields, fixed_fields, keys, renamed } = self.columns(has_ids, |i, k| self.rows.iter().all(|r| repeats(r, i, k)));
@@ -1114,8 +1246,8 @@ impl Reader {
             let title = if present.len() == 1 { name.to_string() } else { format!("{name} {label}") };
             let mut ds = Dataset::new(title, *kind, fields.clone());
             let mut used: Vec<String> = Vec::new();
-            let mut zm_rows = 0usize;
-            for r in self.rows.iter().filter(|r| r.geometry.kind() == *kind) {
+            let mut heights = HeightCounts::default();
+            for r in self.rows.iter_mut().filter(|r| r.geometry.kind() == *kind) {
                 let mut attrs = vec![
                     r.name.clone().map(Value::Text).unwrap_or_default(),
                     r.description.clone().map(Value::Text).unwrap_or_default(),
@@ -1134,8 +1266,13 @@ impl Reader {
                 {
                     used.push(s.clone());
                 }
-                ds.push_next(Some(r.geometry.clone()), attrs);
-                zm_rows += usize::from(r.zm);
+                let shape = if let Some(z) = r.heights.take() {
+                    heights.add_feature(z.counts);
+                    z.shape(r.geometry.clone())?
+                } else {
+                    crate::Shape::flat(r.geometry.clone())
+                };
+                ds.push_next_shape(Some(shape), attrs);
             }
             // Fixed columns and this layer's explicitly typed strings stay text; other data
             // is inferred from its own retained rows, even when only one kind is present.
@@ -1147,17 +1284,13 @@ impl Reader {
             crate::io::type_text_columns_keeping(&mut ds, |column, _| {
                 column < fixed_fields || keys.get(column - fixed_fields).is_some_and(|(key, _)| string_keys.contains(key))
             });
-            zm.push((zm_rows > 0).then(|| {
-                ds.zm_dropped = true;
-                let text = format!("{}: {}", ds.name, crate::zm_note(Some(zm_rows as u64)));
-                crate::loss::Note::loss(crate::loss::LossCode::DroppedZm, text)
-            }));
+            zm.push(heights.record(&mut ds));
             let styles = used.into_iter().filter_map(|id| self.styles.get(&id).map(|s| (id, *s))).collect();
             out.push(Layer { dataset: ds, report: ReadReport::default(), styles });
         }
         let given: Vec<u8> = BITS.into_iter().zip(&KINDS).filter(|(_, kind)| present.contains(kind)).map(|(bit, _)| bit).collect();
         self.say(name, &renamed, has_ids, &given, &mut out, zm);
-        out
+        Ok(out)
     }
 }
 
@@ -1172,6 +1305,21 @@ mod tests {
         );
         let bytes = if ext == "kmz" { crate::zip::write(&[("doc.kml".into(), xml.into_bytes())]).unwrap() } else { xml.into_bytes() };
         read(&format!("a.{ext}"), &bytes).unwrap()
+    }
+
+    #[test]
+    fn kml_preserves_vertex_altitudes() {
+        let xml = r#"<kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><LineString>
+            <altitudeMode>absolute</altitudeMode><coordinates>1,2,0 1,2,-5 3,4</coordinates>
+            </LineString></Placemark></kml>"#;
+        let layers = read("survey.kml", xml.as_bytes()).unwrap();
+        let ds = &layers[0].dataset;
+        let zm = ds.features.zm(0).unwrap();
+        let z = zm.z().unwrap();
+        assert_eq!(&z[..2], &[0.0, -5.0]);
+        assert!(z[2].is_nan());
+        assert_eq!(ds.crs_block, crate::crs_block::CrsBlock::of_epsg(5773));
+        assert!(!ds.zm_dropped);
     }
 
     #[test]
@@ -1245,21 +1393,21 @@ mod tests {
     #[test]
     fn each_layer_alone_says_its_own_losses() {
         let mixed = r#"<kml><Placemark><ExtendedData><Data name="a"><value>1</value></Data><Data name="a"><value>2</value></Data></ExtendedData>
-<MultiGeometry><Point><coordinates>1,2</coordinates></Point><LineString><coordinates>0,0,5 1,1,5</coordinates></LineString></MultiGeometry></Placemark>
+<MultiGeometry><Point><coordinates>1,2</coordinates></Point><LineString><coordinates>0,0,bad 1,1,5</coordinates></LineString></MultiGeometry></Placemark>
 <Placemark><LineString><coordinates/></LineString></Placemark><Placemark/></kml>"#;
         let repeated = "a: 1 repeated ExtendedData entries in 1 placemarks were left out";
         let skipped = |n: usize| format!("a: {n} placemarks without a geometry RustGIS draws were skipped");
-        let heights = format!("a lines: {}", crate::zm_note(Some(1)));
+        let heights = "a lines: 1 unreadable altitude was dropped";
         let said = |r: &ReadReport| r.messages.texts().map(str::to_string).collect::<Vec<_>>();
         let layers = read("a.kml", mixed.as_bytes()).unwrap();
         let [points, lines] = layers.as_slice() else { panic!("{} layers", layers.len()) };
         assert_eq!((said(&points.report), points.report.skipped), (vec![skipped(2), repeated.into()], 2));
-        assert_eq!(said(&lines.report), [heights.as_str()]);
+        assert_eq!(said(&lines.report), [heights]);
         // The line without coordinates isn't the points layer's; the placemark with nothing is anyone's.
         let alone = points.report.alone.as_deref().unwrap();
         assert_eq!((said(alone), alone.skipped), (vec![skipped(1), repeated.into()], 1));
         let alone = lines.report.alone.as_deref().unwrap();
-        assert_eq!((said(alone), alone.skipped), (vec![skipped(2), repeated.into(), heights], 2));
+        assert_eq!((said(alone), alone.skipped), (vec![skipped(2), repeated.into(), heights.into()], 2));
 
         let one = read("a.kml", b"<kml><Placemark><Point><coordinates>1,2 3,4</coordinates></Point></Placemark></kml>").unwrap();
         assert!(one.len() == 1 && one[0].report.alone.is_none());
@@ -1798,11 +1946,9 @@ mod tests {
         assert_eq!(pin.icon, Some([0, 0, 255, 255]));
         assert_eq!(pin.scale, Some(1.5));
         assert_eq!(pts.report.skipped, 1);
-        // Altitudes other than 0 (the start's 30 m, the track's) are dropped and said; the polygons
-        // have none.
-        assert!(layers[0].dataset.zm_dropped && layers[1].dataset.zm_dropped && !layers[2].dataset.zm_dropped);
-        let said = format!("trip lines: {}", crate::zm_note(Some(1)));
-        assert!(layers[1].report.messages.says(&said), "{:?}", layers[1].report.messages);
+        assert!(layers.iter().all(|l| !l.dataset.zm_dropped));
+        assert_eq!(ds.features.zm(0).as_deref().and_then(crate::Zm::z), Some([30.0].as_slice()));
+        assert_eq!(layers[1].dataset.features.zm(1).as_deref().and_then(crate::Zm::z), Some([3.0, 3.0].as_slice()));
         // The ground overlay has no box: it can't be laid out.
         let (overlays, undrawn, over_budget) = ground_overlays("t.kml", DOC.as_bytes()).unwrap();
         assert_eq!((overlays.len(), undrawn, over_budget), (0, 1, 0));

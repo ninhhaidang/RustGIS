@@ -419,7 +419,34 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.kml",
             kml(&["<Point><coordinates>1,2</coordinates></Point>"]),
             kml(&["<Point><coordinates>1,2,30</coordinates></Point>"]),
-            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+            Expect::Kept,
+        ),
+        case(
+            "KML: an unreadable altitude",
+            "a.kml",
+            kml(&["<Point><coordinates>1,2,30</coordinates></Point>"]),
+            kml(&["<Point><coordinates>1,2,bad</coordinates></Point>"]),
+            Expect::Classified(LossCode::DroppedZm, "1 unreadable altitude was dropped"),
+        ),
+        case(
+            "KML: an infinite altitude",
+            "a.kml",
+            kml(&["<Point><coordinates>1,2,30</coordinates></Point>"]),
+            kml(&["<Point><coordinates>1,2,1e999</coordinates></Point>"]),
+            Expect::Classified(LossCode::DroppedZm, "1 feature had infinite Z or M values"),
+        ),
+        case(
+            "KML: absolute altitudes mixed with clamped ones",
+            "a.kml",
+            kml(&[
+                "<Point><altitudeMode>absolute</altitudeMode><coordinates>1,2,30</coordinates></Point>",
+                "<Point><altitudeMode>absolute</altitudeMode><coordinates>3,4,40</coordinates></Point>",
+            ]),
+            kml(&[
+                "<Point><altitudeMode>absolute</altitudeMode><coordinates>1,2,30</coordinates></Point>",
+                "<Point><coordinates>3,4,40</coordinates></Point>",
+            ]),
+            Expect::Classified(LossCode::DroppedVerticalCrs, "1 absolute altitude lost its EGM96 reference"),
         ),
         case(
             "KML: a placemark without geometry",
@@ -564,7 +591,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             gml(
                 r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList srsDimension="3">48 10 5 49 11 6</gml:posList></gml:LineString>"#,
             ),
-            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+            Expect::Kept,
         ),
         case(
             // GML can't mark a 3-D position as XYM, so a measure comes with a height: a 4-D position.
@@ -574,7 +601,67 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             gml(
                 r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList srsDimension="4">48 10 5 7 49 11 6 8</gml:posList></gml:LineString>"#,
             ),
-            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+            Expect::Kept,
+        ),
+        case(
+            "GML: an infinite height",
+            "a.gml",
+            gml(r#"<gml:Point srsName="EPSG:4326"><gml:pos>10 48 0</gml:pos></gml:Point>"#),
+            gml(r#"<gml:Point srsName="EPSG:4326"><gml:pos>10 48 inf</gml:pos></gml:Point>"#),
+            Expect::Classified(LossCode::DroppedZm, "1 feature had infinite Z or M values"),
+        ),
+        case(
+            "GML: an unreadable coord height",
+            "a.gml",
+            gml("<gml:Point><gml:coord><gml:X>10</gml:X><gml:Y>48</gml:Y><gml:Z>0</gml:Z></gml:coord></gml:Point>"),
+            gml("<gml:Point><gml:coord><gml:X>10</gml:X><gml:Y>48</gml:Y><gml:Z>bad</gml:Z></gml:coord></gml:Point>"),
+            Expect::Classified(LossCode::DroppedZm, "1 Z or M value was left out"),
+        ),
+        case(
+            "GML: an unreadable pos height",
+            "a.gml",
+            gml(r#"<gml:Point srsName="EPSG:4979"><gml:pos>10 48 0</gml:pos></gml:Point>"#),
+            gml(r#"<gml:Point srsName="EPSG:4979"><gml:pos>10 48 abc</gml:pos></gml:Point>"#),
+            Expect::Classified(LossCode::DroppedZm, "1 Z or M value was left out"),
+        ),
+        case(
+            "GML: an unreadable coordinates height",
+            "a.gml",
+            gml("<gml:LineString><gml:coordinates>10,48,0 11,49,5</gml:coordinates></gml:LineString>"),
+            gml("<gml:LineString><gml:coordinates>10,48,abc 11,49,5</gml:coordinates></gml:LineString>"),
+            Expect::Classified(LossCode::DroppedZm, "1 Z or M value was left out"),
+        ),
+        case(
+            "GML: an envelope with heights",
+            "a.gml",
+            gml("<gml:Envelope><gml:lowerCorner>10 48</gml:lowerCorner><gml:upperCorner>11 49</gml:upperCorner></gml:Envelope>"),
+            gml("<gml:Envelope><gml:lowerCorner>10 48 0</gml:lowerCorner><gml:upperCorner>11 49 9</gml:upperCorner></gml:Envelope>"),
+            Expect::Classified(LossCode::DroppedZm, "2 Z or M values were left out"),
+        ),
+        case(
+            "GML: an envelope with an infinite height",
+            "a.gml",
+            gml("<gml:Envelope><gml:lowerCorner>10 48</gml:lowerCorner><gml:upperCorner>11 49</gml:upperCorner></gml:Envelope>"),
+            gml("<gml:Envelope><gml:lowerCorner>10 48</gml:lowerCorner><gml:upperCorner>11 49 inf</gml:upperCorner></gml:Envelope>"),
+            Expect::Classified(LossCode::DroppedZm, "1 feature had infinite Z or M values"),
+        ),
+        case(
+            "GML: a vertical system it can't read",
+            "a.gml",
+            gml(r#"<gml:Point srsName="urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::5773"><gml:pos>48 10 5</gml:pos></gml:Point>"#),
+            gml(r#"<gml:Point srsName="urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::999999"><gml:pos>48 10 5</gml:pos></gml:Point>"#),
+            Expect::Classified(LossCode::DroppedVerticalCrs, "vertical system for heights"),
+        ),
+        case(
+            "GML: heights in different vertical systems",
+            "a.gml",
+            gml(
+                r#"<gml:MultiCurve><gml:curveMember><gml:LineString srsName="urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::5773"><gml:posList srsDimension="3">48 10 1 49 11 2</gml:posList></gml:LineString></gml:curveMember><gml:curveMember><gml:LineString srsName="urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::5773"><gml:posList srsDimension="3">48 12 3 49 13 4</gml:posList></gml:LineString></gml:curveMember></gml:MultiCurve>"#,
+            ),
+            gml(
+                r#"<gml:MultiCurve><gml:curveMember><gml:LineString srsName="urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::5773"><gml:posList srsDimension="3">48 10 1 49 11 2</gml:posList></gml:LineString></gml:curveMember><gml:curveMember><gml:LineString srsName="urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::3855"><gml:posList srsDimension="3">48 12 3 49 13 4</gml:posList></gml:LineString></gml:curveMember></gml:MultiCurve>"#,
+            ),
+            Expect::Classified(LossCode::DroppedVerticalCrs, "different or mixed vertical systems"),
         ),
         case(
             "GML: an arc",
@@ -590,6 +677,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.gml",
             gml(gml_line),
             gml(r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList>48 10 49 x</gml:posList></gml:LineString>"#),
+            Expect::Classified(LossCode::DroppedGeometry, "had geometry that couldn't be read"),
+        ),
+        case(
+            "GML: an unsupported position dimension",
+            "a.gml",
+            gml(gml_line),
+            gml(r#"<gml:LineString><gml:posList srsDimension="5">10 48 0 7 8 11 49 1 6 9</gml:posList></gml:LineString>"#),
             Expect::Classified(LossCode::DroppedGeometry, "had geometry that couldn't be read"),
         ),
         case(

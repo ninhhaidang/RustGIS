@@ -240,6 +240,7 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
     walk(&mut doc, opts.again(), Pass::Build, &scan.folders, &|| kept.get(), |found, node, folders| {
         let (Found::Placemark, Some(element)) = (found, node.first_element_child()) else { return Ok(()) };
         again.placemark(&element, &strings, folders);
+        crate::progress::check()?;
         let held = besides(&again);
         for row in again.rows.drain(..) {
             let Some(k) = KINDS.iter().position(|(t, _)| *t == row.geometry.kind()) else { continue };
@@ -249,7 +250,11 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
             let left = budget.saturating_sub(held).saturating_sub(others);
             let attrs = row_values(row.clone_fixed(has_ids), &row.data, &column_of, fixed_fields, types);
             let Some(Some(builder)) = builders.get_mut(k) else { continue };
-            builder.push_next(Some(row.geometry), attrs, left, refusal)?;
+            let shape = match row.heights {
+                Some(heights) => heights.shape(row.geometry)?,
+                None => crate::Shape::flat(row.geometry),
+            };
+            builder.push_next_shape(Some(shape), attrs, left, refusal)?;
         }
         built.set(builders.iter().flatten().map(ReadBuilder::held_bytes).sum());
         keep(held.saturating_add(built.get()))
@@ -274,12 +279,7 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
         }
         let mut dataset = Dataset::new(title, *kind, fields);
         dataset.features = builder.finish();
-        let zm_rows = tally.zm.get(k).copied().unwrap_or_default();
-        heights.push((zm_rows > 0).then(|| {
-            dataset.zm_dropped = true;
-            let text = format!("{}: {}", dataset.name, crate::zm_note(Some(zm_rows as u64)));
-            crate::loss::Note::loss(crate::loss::LossCode::DroppedZm, text)
-        }));
+        heights.push(tally.zm.get(k).copied().unwrap_or_default().record(&mut dataset));
         let styles = tally.used.get(k).into_iter().flatten().filter_map(|id| reader.styles.get(id).map(|s| (id.clone(), *s))).collect();
         layers.push(Layer { dataset, report: ReadReport::default(), styles });
         given.extend(super::BITS.get(k));
@@ -404,9 +404,9 @@ impl Scan {
 /// What the second pass counts of the rows, which the third needs before it reads them again.
 #[derive(Default)]
 struct Tally {
-    /// Rows and rows with altitudes dropped, by kind ([`KINDS`]).
+    /// Rows and altitude counts, by kind ([`KINDS`]).
     rows: [usize; 3],
-    zm: [usize; 3],
+    zm: [super::HeightCounts; 3],
     has_ids: bool,
     /// Each kind's extended data values, typed as they come, by key.
     types: [HashMap<String, TextColumn>; 3],
@@ -428,7 +428,9 @@ impl Tally {
             return;
         };
         *rows += 1;
-        *zm += usize::from(row.zm);
+        if let Some(heights) = &row.heights {
+            zm.add_feature(heights.counts);
+        }
         self.has_ids |= row.id.is_some();
         for (key, text) in &row.data {
             match types.get_mut(key) {
@@ -1096,6 +1098,10 @@ mod tests {
                     assert_eq!(a.dataset.fields, b.dataset.fields, "{}", a.dataset.name);
                     assert_eq!(a.dataset.features, b.dataset.features, "{}", a.dataset.name);
                     assert_eq!(a.dataset.zm_dropped, b.dataset.zm_dropped);
+                    assert_eq!(a.dataset.crs_block, b.dataset.crs_block);
+                    for (a, b) in a.dataset.features.rows().zip(b.dataset.features.rows()) {
+                        assert_eq!(a.zm(), b.zm());
+                    }
                     assert_eq!(a.report.messages, b.report.messages, "{}", a.dataset.name);
                     assert_eq!(a.report.skipped, b.report.skipped);
                     let alone = |l: &Layer| l.report.alone.as_deref().map(|r| (r.messages.clone(), r.skipped));

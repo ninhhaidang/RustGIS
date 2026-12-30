@@ -15928,11 +15928,13 @@ mod tests {
         std::fs::write(&path, curve).unwrap();
         assert!(!crate::source::geojson::GeoJsonSource::open_path(&path, "curve").unwrap().info().zm_dropped);
 
-        // KML marks each kind's layer by its own altitudes: a 3D point beside a flat polygon.
+        // KML retains altitudes only in the layer holding the corresponding vertices.
         let kml = r#"<kml><Placemark><MultiGeometry><Point><coordinates>1,2,30</coordinates></Point><Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 1,0 1,1 0,0</coordinates></LinearRing></outerBoundaryIs></Polygon></MultiGeometry></Placemark></kml>"#;
         let layers = crate::kml::read("site.kml", kml.as_bytes()).unwrap();
         let marked: Vec<bool> = layers.iter().map(|l| l.dataset.zm_dropped).collect();
-        assert_eq!(marked, [true, false]);
+        assert_eq!(marked, [false, false]);
+        assert_eq!(layers[0].dataset.features.zm(0).as_deref().and_then(Zm::z), Some([30.0].as_slice()));
+        assert!(layers[1].dataset.features.zm(0).is_none());
         // A point keeps its first tuple, and only that tuple's altitude counts.
         let kml = r#"<kml><Placemark><Point><coordinates>1,2 3,4,30</coordinates></Point></Placemark></kml>"#;
         assert!(!crate::kml::read("pt.kml", kml.as_bytes()).unwrap()[0].dataset.zm_dropped);

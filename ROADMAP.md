@@ -112,11 +112,11 @@ features build on.
   layer's heights to another vertical system, the rest of Phase 1 of
   [#726](https://github.com/opengeos/RustGIS/issues/726) (projects, GeoPackage, FlatGeobuf,
   GeoParquet, Shapefile, File Geodatabase, PostGIS, SQL Server, ArcGIS layers, CSV and workbook
-  WKT columns, sources read through GDAL or DuckDB and several tools keep both today. GeoJSON and
-  TopoJSON, LandXML, supported DXF entities and city-model lines keep heights. [Data
-  formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in a GeoParquet
-  1.1 export, multipatch measures and the curves of SQL Server or GDAL. Heights above the
-  ellipsoid are converted when a layer goes to another datum).
+  WKT columns, GML, sources read through GDAL or DuckDB and several tools keep both today.
+  GeoJSON, TopoJSON and KML, LandXML, supported DXF entities and city-model lines keep heights.
+  [Data formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in a
+  GeoParquet 1.1 export, multipatch measures and the curves of SQL Server or GDAL. Heights above
+  the ellipsoid are converted when a layer goes to another datum).
 - Persistent attribute joins and virtual fields. _Decide first_ (they change `Feature`; needs an
   issue).
 

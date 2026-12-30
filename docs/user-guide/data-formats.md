@@ -1037,6 +1037,15 @@ CSV and workbooks keep WKT heights and measures. Collection members of one kind 
 geometry in source order. A collection with several kinds gives each kind its own layer with the
 same attributes. Data Interop writes CSV with WKT Z, M or ZM and uses NaN for missing ordinates.
 
+KML keeps vertex altitudes, including nonzero altitudes stored in clamped geometries.
+A clamped geometry with only zero altitudes has no stored heights. A layer with only absolute
+altitudes records EGM96 (EPSG:5773). Layers containing clamped or relative altitudes use an
+unknown vertical system, and report the relative altitudes and any EGM96 reference lost from
+absolute altitudes. Tracks use the enclosing MultiTrack's altitude mode when they do not declare
+one. GML keeps vertex heights and fourth ordinates as measures. GML records the vertical system or
+ellipsoid when the retained heights agree, and reports an unreadable vertical system. GML reports
+the loss of Z and M when boxes and envelopes become flat rings.
+
 LandXML points, alignments, parcels and TIN faces keep vertex elevations. Supported
 DXF points, lines, polylines and faces keep their placed vertex heights as well as the elevation
 field. Bulged DXF segments with different endpoint heights report the heights interpolated at

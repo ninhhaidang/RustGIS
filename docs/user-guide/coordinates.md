@@ -201,11 +201,12 @@ tool's rule.
 These are known limits. Where RustGIS can tell one applies, it says so:
 
 - **Heights and measures.** A GeoPackage, Shapefile, FlatGeobuf, GeoParquet, File Geodatabase,
-  PostGIS or SQL Server table, ArcGIS layer, CSV or workbook WKT column, or source read through
-  GDAL or DuckDB can keep Z and M ([`dropped.zm`](loss-codes.md#dropped.zm)). A File
+  PostGIS or SQL Server table, ArcGIS layer, GML, CSV or workbook WKT column, or source read
+  through GDAL or DuckDB can keep Z and M ([`dropped.zm`](loss-codes.md#dropped.zm)). A File
   Geodatabase's multipatches hold heights in fields and lose measures. SQL Server loses the
   values of curves and geographies larger than a hemisphere. GDAL loses the measures and some
-  heights of [layers with curves](data-formats.md). GeoJSON and TopoJSON keep vertex heights.
+  heights of [layers with curves](data-formats.md). GeoJSON, TopoJSON and KML keep vertex
+  heights. GML boxes and envelopes become flat rings and report the loss of their ordinates.
   LandXML, supported DXF entities and city-model lines keep vertex heights. City-model footprints
   keep their height ranges as fields. A compound system places data by its horizontal part.
   Layer Properties › Source shows whether none, some or all of a layer's features have heights
