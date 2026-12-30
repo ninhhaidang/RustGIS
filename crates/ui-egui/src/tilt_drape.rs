@@ -317,6 +317,9 @@ pub(crate) struct TiltDrape {
     /// one unchanged for [`REST`] has come to rest.
     #[cfg(not(target_arch = "wasm32"))]
     last_view: Option<(MeshOf, web_time::Instant)>,
+    /// Tests: advance the view's clock independently of the worker and the test runner.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    frame_time: Option<web_time::Instant>,
     /// Taken by each build off the UI thread: one at a time in the process.
     #[cfg(not(target_arch = "wasm32"))]
     slot: MeshSlot,
@@ -938,11 +941,16 @@ impl TiltDrape {
         let of = MeshOf { serial: d.serial, key: d.key, cam: *cam, rect, fog };
         let shapes = Arc::clone(&d.shapes);
         #[cfg(not(target_arch = "wasm32"))]
-        let still = match self.last_view {
-            Some((last, since)) if last == of => since.elapsed(),
-            _ => {
-                self.last_view = Some((of, web_time::Instant::now()));
-                std::time::Duration::ZERO
+        let still = {
+            let now = web_time::Instant::now();
+            #[cfg(test)]
+            let now = self.frame_time.unwrap_or(now);
+            match self.last_view {
+                Some((last, since)) if last == of => now.duration_since(since),
+                _ => {
+                    self.last_view = Some((of, now));
+                    std::time::Duration::ZERO
+                }
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -2550,32 +2558,34 @@ mod tests {
         let (mut m, mut d) = blocks(&ctx);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         assert!(d.extrusions(&ctx, rect, &m.camera, fog()).is_some());
-        // Zoomed by a wheel step: a build for that view, held here until it is stopped.
+        // Hold the first zoom's build through the frame that stops it. Otherwise that frame
+        // can start the next build too, and the next frame can already take its answer.
         slot_free(&d);
         m.camera.res /= 1.05;
         let of = MeshOf { cam: m.camera, ..d.extruded.as_ref().map(|e| e.of).expect("kept") };
-        assert!(d.start_mesh_with(&ctx, of, move |stop| {
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: a build held until it is stopped
-            }
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        assert!(d.start_mesh_with(&ctx, of, move |_| {
+            let _ = held.recv();
             None
         }));
         let stop = d.mesh_job.as_ref().map(|j| Arc::clone(&j.stop.0)).expect("being built");
         assert!(d.extrusions(&ctx, rect, &m.camera, fog()).is_some());
         // Zooming on: still moving, the build goes on.
         m.camera.res /= 1.05;
+        let moved = web_time::Instant::now();
+        d.frame_time = Some(moved);
         assert!(d.extrusions(&ctx, rect, &m.camera, fog()).is_some());
         assert!(d.standing_in && !stop.load(Ordering::Relaxed), "placed, the build going on");
-        // A frame with the view unchanged at once, as a repaint mid-drag: not yet at rest.
+        // A repaint mid-drag: not yet at rest, however long the test runner took.
+        d.frame_time = Some(moved + REST / 2);
         assert!(d.extrusions(&ctx, rect, &m.camera, fog()).is_some());
         assert!(d.standing_in && !stop.load(Ordering::Relaxed), "an unchanged frame mid-drag doesn't stop it");
         // At rest on that view for `REST`: the build for the view left stops, and the next is for
         // this one.
-        if let Some((_, since)) = d.last_view.as_mut() {
-            *since = since.checked_sub(REST).expect("a moment back");
-        }
+        d.frame_time = Some(moved + REST);
         assert!(d.extrusions(&ctx, rect, &m.camera, fog()).is_some());
-        assert!(stop.load(Ordering::Relaxed) && d.standing_in, "stopped, the last still standing in");
+        assert!(stop.load(Ordering::Relaxed) && d.standing_in && d.mesh_job.is_none(), "stopped, the last still standing in");
+        drop(release);
         slot_free(&d);
         assert!(d.extrusions(&ctx, rect, &m.camera, fog()).is_some());
         assert!(d.mesh_job.as_ref().is_some_and(|j| j.of.cam == m.camera), "built for the view at rest");
