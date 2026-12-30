@@ -43,6 +43,23 @@ pub(crate) fn fetch_error(url: &str, error: String, authenticated: bool) -> Stri
     if authenticated && cache::http_status(&error).is_none() { logins::scrub_error(&message_with_address(url, &error)) } else { error }
 }
 
+/// Whether an explicitly anonymous public OSM tile GET may send only the app's origin as its
+/// referrer. The caller passes the browser-normalized request URL and keeps the existing
+/// no-referrer/cookie guard for every other credential state.
+pub(crate) fn public_osm_tile_origin(url: &str, anonymous: bool, protected: bool) -> bool {
+    if !anonymous || protected {
+        return false;
+    }
+    let Some(path) = url.strip_prefix("https://tile.openstreetmap.org/") else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    let Some(zoom) = parts.next() else { return false };
+    let Some(x) = parts.next() else { return false };
+    let Some(y) = parts.next().and_then(|y| y.strip_suffix(".png")) else { return false };
+    parts.next().is_none() && [zoom, x, y].iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// Checks the browser's normalized destination under the caller's inherited ceiling.
 /// Normalization may reveal a local host; its original spelling cannot narrow an explicit
 /// local choice or widen a public document's permission. The normalizer performs no I/O.
@@ -165,6 +182,28 @@ mod tests {
         },
         task::{Context, Poll, Waker},
     };
+
+    /// The canonical public OSM tile request may send only the page origin, with cookies omitted.
+    #[test]
+    fn official_osm_tiles_get_only_the_page_origin() {
+        let official = "https://tile.openstreetmap.org/2/1/1.png";
+        assert!(public_osm_tile_origin(official, true, false));
+        for url in [
+            "http://tile.openstreetmap.org/2/1/1.png",
+            "https://a.tile.openstreetmap.org/2/1/1.png",
+            "https://tile.openstreetmap.org.evil.invalid/2/1/1.png",
+            "https://user@tile.openstreetmap.org/2/1/1.png",
+            "https://tile.openstreetmap.org:444/2/1/1.png",
+            "https://tile.openstreetmap.org/2/1/1.png?token=secret",
+            "https://tile.openstreetmap.org/2/1/1.png#fragment",
+            "https://tile.openstreetmap.org/policy",
+        ] {
+            assert!(!public_osm_tile_origin(url, true, false), "{url}");
+        }
+        assert!(!public_osm_tile_origin(official, false, false), "non-anonymous requests keep their existing policy");
+        assert!(!public_osm_tile_origin(official, true, true), "signed or authenticated requests never use the OSM exception");
+        assert_eq!(redirects_for(false, false, official), Redirects::Manual, "tile redirects remain hidden and unfollowed");
+    }
 
     /// The browser parser's output is checked at the same preparation boundary used by GET,
     /// HEAD and POST: an explicit local choice survives normalization, but public input does not.
