@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The most points a polygon or lasso frame takes.
+const MAX_FRAME_SHAPE_POINTS: usize = 10_000;
+
 /// A map frame's `shape` as `p` gives it: a rectangle (none given), circle, ellipse, a polygon or
 /// lasso of `points` in the frame's unit square, or the polygons of a layer of the frame's map
 /// that a `where` picks (#3457), grown by a `buffer` of millimetres on the page (shrunk when it is
@@ -31,12 +34,15 @@ pub(crate) fn frame_shape(p: &Value) -> Result<FrameShape, String> {
         "circle" => FrameShape::Circle,
         "ellipse" => FrameShape::Ellipse,
         "polygon" | "lasso" => {
-            let pts: Vec<(f64, f64)> = p
-                .get("points")
-                .and_then(Value::as_array)
+            let given = p.get("points").and_then(Value::as_array);
+            if let Some(a) = given
+                && a.len() > MAX_FRAME_SHAPE_POINTS
+            {
+                return Err(format!("points has {} entries: a polygon or lasso frame takes at most {MAX_FRAME_SHAPE_POINTS}", a.len()));
+            }
+            let pts: Vec<(f64, f64)> = given
                 .map(|a| {
                     a.iter()
-                        .take(10_000)
                         .filter_map(|v| Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?)))
                         .filter(|(u, v)| u.is_finite() && v.is_finite())
                         .map(|(u, v)| (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))

@@ -1,7 +1,7 @@
 //! A layout value of the wrong type is refused, not ignored (#3110, #3169).
 
 use super::*;
-use rustgis_map::layout::{Element, ElementKind, Grid, TickSide};
+use rustgis_map::layout::{Element, ElementKind, FrameShape, Grid, TickSide};
 
 /// A layout with a map frame, a grid on it, a scale bar and a north arrow.
 fn laid_out() -> Session {
@@ -24,6 +24,13 @@ fn id(s: &Session, is: fn(&ElementKind) -> bool) -> u64 {
 
 fn frame(s: &Session) -> u64 {
     id(s, |k| matches!(k, ElementKind::MapFrame { .. }))
+}
+
+fn polygon_points(s: &Session, frame: u64) -> Option<usize> {
+    elements(s).iter().find(|e| u64::from(e.id) == frame).and_then(|e| match &e.kind {
+        ElementKind::MapFrame { shape: FrameShape::Polygon(points), .. } => Some(points.len()),
+        _ => None,
+    })
 }
 
 fn grid(s: &Session) -> Grid {
@@ -55,6 +62,16 @@ fn said_of(key: &str, v: &Value) -> String {
 
 fn wrong() -> [Value; 4] {
     [json!(17), json!(true), json!([]), json!({})]
+}
+
+fn frame_shape_points(count: usize) -> Value {
+    let points = (0..count)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * i as f64 / count as f64;
+            json!([0.5 + 0.4 * angle.cos(), 0.5 + 0.4 * angle.sin()])
+        })
+        .collect::<Vec<_>>();
+    json!({"shape": "polygon", "points": points})
 }
 
 #[test]
@@ -188,6 +205,41 @@ fn a_frame_shape_of_the_wrong_type_is_refused() {
         refused(&mut s, "layout.addFrame", json!({"shape": v}), "shape is ");
     }
     refused(&mut s, "layout.addFrame", json!({"shape": "hex"}), "unknown frame shape 'hex'");
+}
+
+#[test]
+fn an_oversized_frame_shape_is_refused_before_add() {
+    let mut s = laid_out();
+    let added = s.run("layout.addFrame", &frame_shape_points(10_000)).unwrap();
+    let added = added["element"].as_u64().unwrap();
+    assert_eq!(polygon_points(&s, added), Some(10_000));
+
+    let before = serde_json::to_value(&s.project).unwrap();
+    let undo = s.undo_label();
+    let err = s.run("layout.addFrame", &frame_shape_points(10_001)).unwrap_err();
+    assert!(err.contains("10001") && err.contains("10000"), "{err}");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    assert_eq!(s.undo_label(), undo);
+}
+
+#[test]
+fn an_oversized_frame_shape_is_refused_before_update() {
+    let mut s = laid_out();
+    let frame = frame(&s);
+    let mut accepted = frame_shape_points(10_000);
+    accepted["element"] = json!(frame);
+    s.run("layout.update", &accepted).unwrap();
+    assert_eq!(polygon_points(&s, frame), Some(10_000));
+
+    let before = serde_json::to_value(&s.project).unwrap();
+    let undo = s.undo_label();
+    let mut update = frame_shape_points(10_001);
+    update["element"] = json!(frame);
+    update["shape"] = json!("lasso");
+    let err = s.run("layout.update", &update).unwrap_err();
+    assert!(err.contains("10001") && err.contains("10000"), "{err}");
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    assert_eq!(s.undo_label(), undo);
 }
 
 #[test]
