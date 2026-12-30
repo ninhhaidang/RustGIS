@@ -471,7 +471,11 @@ fn basemap_tile_actions_still_dismiss_the_gallery() {
 
 #[test]
 fn celestial_body_choices_dismiss_the_basemap_gallery() {
-    let mut h = harness(empty_app());
+    // Keep the ribbon but show the catalog instead of drawing each body's online basemap:
+    // map rendering and tile downloads can outlive the harness (#5802).
+    let mut app = empty_app();
+    app.run("ui.catalogView", json!({"on": true})).unwrap();
+    let mut h = harness(app);
     for body in rustgis_engine::geom::BODIES {
         click(&mut h, "Basemap");
         click(&mut h, body.name);
