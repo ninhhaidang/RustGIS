@@ -14,7 +14,8 @@ pub fn commands() -> Vec<C> {
             .view()
             .params(r#"{"url"?: "a STAC API (default: Earth Search, https://earth-search.aws.element84.com/v1; Planetary Computer: https://planetarycomputer.microsoft.com/api/stac/v1), or a static catalog's catalog.json or collection.json (its child catalogs and collections are listed)", "connection"?: "as service.add: the saved web-service connection whose login the request uses", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#),
         C::new("stac.search", "STAC Search", "Home › Add › Web Data › STAC Search", search).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
-            .scoped_read(crate::ScopedRead::SearchArea).read_ahead("Make Search Area", true, super::stac_area::ahead).params(
+            // Refused when no thread can be had: run here, its requests would hold the window (60 s each).
+            .scoped_read(crate::ScopedRead::SearchArea).read_ahead(SEARCHING, true, search_ahead).opens(open_login).params(
             r#"{"url"?: "a STAC API (default: Earth Search), or a static catalog's catalog.json or collection.json (walked from there, at most 400 documents)", "collections"?: id | [ids] (APIs), "bbox"?: [west, south, east, north] | "view" (the map's extent), "intersects"?: GeoJSON (a geometry, a feature or a collection of features, as stac.area returns) | "selection" (the selected features of "layer"): the search area, which replaces bbox; only the highest dimension present is kept (polygons, then lines, then points) and what is left out is reported, "layer"?: the layer (name or id) whose selection "selection" uses (default the active layer), "buffer"?: the distance to widen an intersects point or line into a polygon (default 0), "unit"?: "Meters" | "Feet" | "Kilometers" | "Miles" (the buffer's unit, default Meters), "datetime"?: "2024-06-01" | "2024-06-01/2024-06-30", "limit"?: 1–200 (default 10), "maxCloud"?: percent, "sortby"?: "eo:cloud_cover" | "-datetime" (APIs that sort), "phase"?: "pre" | "post" (static catalogs of events), "properties"?: bool (every property of each item, not only its date and cloud cover; default false), "footprints"?: bool (adds the items' footprints as a layer, default true), "connection"?: "as service.add: the saved web-service connection whose login the request uses", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#,
         ),
         C::new("stac.addFootprints", "Add STAC Footprints", "Home › Add › Web Data › STAC Search", add_footprints_cmd).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -32,7 +33,12 @@ pub fn commands() -> Vec<C> {
 fn request_api(s: &mut Session, p: &Value) -> Result<String, String> {
     let bound = crate::service_logins::request_params(s, p)?;
     let api = stac::api(ps(bound.as_ref(), "url"))?;
-    crate::service_logins::request(s, ps(bound.as_ref(), "connection"), &api)
+    let connection = ps(bound.as_ref(), "connection");
+    // Asked anonymously, no saved login is looked for: prepared ahead, it isn't in an anonymous scope yet.
+    if connection.is_none_or(|c| c.trim().is_empty()) && super::asks_anonymous(p) {
+        return Ok(crate::render::rustgis_tiles::logins::inner(&api).to_string());
+    }
+    crate::service_logins::request(s, connection, &api)
 }
 
 /// The search a command describes (`view` is the map's current extent).
@@ -187,15 +193,28 @@ pub fn search_with_area(s: &mut Session, p: &Value) -> Result<(Search, Option<ar
     let mut search = search_params(s, p)?;
     let area = super::stac_area::from_params(s, p)?;
     if let Some(a) = &area {
+        within(&mut search, a);
+    }
+    say_unused(s, p, area.is_some());
+    Ok((search, area))
+}
+
+/// `search` over `area`, which replaces its extent.
+fn within(search: &mut Search, area: &area::Area) {
+    search.bbox = None;
+    search.intersects = Some(area.geometry.clone());
+}
+
+/// Says which of an extent and a buffer given isn't used: an extent beside a search area (`shaped`),
+/// or a buffer without one.
+fn say_unused(s: &mut Session, p: &Value, shaped: bool) {
+    if shaped {
         if super::stac_area::names_bbox(p) {
             s.warn("bbox (or view) is not used: the search area replaces it");
         }
-        search.bbox = None;
-        search.intersects = Some(a.geometry.clone());
     } else if p.get("buffer").is_some_and(|b| !b.is_null()) {
         s.warn("buffer is not used: it widens the search area (intersects), and none was given");
     }
-    Ok((search, area))
 }
 
 /// Says what a search's request cuts or moves without the caller asking: collections past the most
@@ -227,70 +246,163 @@ pub(super) fn say_cuts(s: &mut Session, p: &Value, search: &Search) {
     }
 }
 
+/// What `stac.search` is called while it reads on a thread of its own, and the key it takes the read by.
+const SEARCHING: &str = "STAC Search";
+
 fn search(s: &mut Session, p: &Value) -> CmdResult {
-    let api = request_api(s, p)?;
-    if stac::catalog::is_static(&api) {
-        return search_static(s, p, &api);
-    }
-    let (search, area) = search_with_area(s, p)?;
-    say_cuts(s, p, &search);
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (s, area, search);
+        let api = request_api(s, p)?;
+        if stac::catalog::is_static(&api) {
+            crate::render::rustgis_tiles::address::check(&api, None)?;
+        }
+        search_with_area(s, p)?;
         Err("in the web app, search STAC with Home › Add › Web Data › STAC Search".into())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
-        // A shape goes in the body of a POST, which has no limit that matters; a server that
-        // refuses it is asked again in the query, when the shape is short enough for one.
-        let (fetched, posted) = if search.intersects.is_some() {
-            let post = crate::service_logins::fetch_url(anonymous, &stac::search_post_url(&api));
-            let body = stac::search_body(&search)?.to_string();
-            match crate::render::rustgis_tiles::cache::post_json_named_blocking_with_origin(&post, &body) {
-                Ok(fetched) => (fetched, true),
-                Err(e) => {
-                    let url = crate::service_logins::fetch_url(anonymous, &stac::search_url(&api, &search).map_err(|_| e.clone())?);
-                    // The POST's error is said, unless asking again by address says the network's
-                    // cause (#4972): then the server wasn't reached either way.
-                    let got = crate::render::rustgis_tiles::cache::download_blocking_with_origin(&url);
-                    let network = |again: &str| {
-                        use rustgis_data::error::ErrorCode;
-                        matches!(ErrorCode::from_message(again), Some(ErrorCode::NetworkTimeout | ErrorCode::NetworkUnreachable))
-                    };
-                    (got.map_err(|again| if network(&again) { again } else { e })?, false)
+        let read = match super::reads::take::<Result<SearchRead, String>>(s, SEARCHING) {
+            Some(read) => read?,
+            None => SearchAsk::of(s, p)?.read()?,
+        };
+        read.land(s, p)
+    }
+}
+
+/// Opens the login a search sends, as its request would, before the accounts it is bound to are recorded.
+fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    request_api(s, p).map(drop)
+}
+
+/// A search read ahead on a thread, with Cancel, its area made there too: of the login, extent and
+/// selection there are as it is asked. Why it can't be asked is kept for the command to say, so that a
+/// request that waited doesn't look at a later selection instead.
+#[cfg(not(target_arch = "wasm32"))]
+fn search_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    use super::reads::{Preparation, Ready, ahead};
+    Ok(match SearchAsk::of(s, p) {
+        Ok(asked) => Some(ahead(SEARCHING, SEARCHING.into(), move || asked.read())).into(),
+        Err(why) => {
+            let value = Box::new(Err::<SearchRead, String>(why));
+            Preparation { ready: Some(Ready { key: SEARCHING.into(), value }), ..Default::default() }
+        }
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_read as search_ahead;
+
+/// A search `stac.search` makes, taken from the session before anything is read.
+#[cfg(not(target_arch = "wasm32"))]
+struct SearchAsk {
+    api: String,
+    search: Search,
+    area: Option<super::stac_area::Asked>,
+    phase: Option<String>,
+    /// The session itself sends no login.
+    session_anonymous: bool,
+    flags: Flags,
+}
+
+/// The true/false values a search reads as it is asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct Flags {
+    anonymous: bool,
+    /// Every property of each item is given.
+    properties: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Flags {
+    fn of(p: &Value, session_anonymous: bool) -> Flags {
+        Flags { anonymous: session_anonymous || b(p, "anonymous") == Some(true), properties: b(p, "properties").unwrap_or(false) }
+    }
+}
+
+/// A search's answer, to be said and added to the map.
+#[cfg(not(target_arch = "wasm32"))]
+struct SearchRead {
+    search: Search,
+    /// The API was asked, not a static catalog walked.
+    by_api: bool,
+    session_anonymous: bool,
+    area: Option<super::stac_area::Made>,
+    /// `None` when there was no area to search with, which `area` says why.
+    found: Option<Result<Found, String>>,
+}
+
+/// What a search found: its items, the command's answer, and what to warn of.
+#[cfg(not(target_arch = "wasm32"))]
+struct Found {
+    items: Vec<Item>,
+    out: Value,
+    said: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SearchAsk {
+    fn of(s: &mut Session, p: &Value) -> Result<SearchAsk, String> {
+        let api = request_api(s, p)?;
+        if stac::catalog::is_static(&api) {
+            crate::render::rustgis_tiles::address::check(&api, None)?;
+        }
+        let session_anonymous = s.web_logins.is_anonymous();
+        Ok(SearchAsk {
+            api,
+            search: search_params(s, p)?,
+            area: super::stac_area::Asked::of_search(s, p)?,
+            phase: ps(p, "phase").map(str::to_string),
+            session_anonymous,
+            flags: Flags::of(p, session_anonymous),
+        })
+    }
+
+    /// Makes the area and searches with it, waiting for each request; Cancel is looked at between them.
+    fn read(self) -> Result<SearchRead, String> {
+        let SearchAsk { api, mut search, area, phase, session_anonymous, flags } = self;
+        let Flags { anonymous, properties } = flags;
+        let check = || rustgis_data::progress::check().map_err(|e| e.to_string());
+        let by_api = !stac::catalog::is_static(&api);
+        let area = area.map(super::stac_area::Asked::make);
+        check()?;
+        let found = match area.as_ref().map(super::stac_area::Made::area) {
+            Some(None) => None,
+            made => {
+                if let Some(a) = made.flatten() {
+                    within(&mut search, a);
                 }
+                Some(if by_api {
+                    ask_api(&api, &search, anonymous, properties)
+                } else {
+                    walk_catalog(&api, &search, phase.as_deref(), anonymous, properties)
+                })
             }
-        } else {
-            let url = crate::service_logins::fetch_url(anonymous, &stac::search_url(&api, &search)?);
-            (crate::render::rustgis_tiles::cache::download_blocking_with_origin(&url)?, false)
         };
-        let bytes = fetched.bytes;
-        // Read anonymously, its links resolve against the plain address.
-        let origin = fetched.origin.without_anonymous();
-        let (items, next) = stac::parse_items_from_origin(&bytes, &origin)?;
-        // A POST's next link is a request with a body, which is not an address to give back.
-        let next = if posted {
-            // `parse_items` drops a POST link, so the answer itself says whether there are more.
-            let more = stac::has_next(&bytes) || stac::parse_matched(&bytes).is_some_and(|m| m > items.len() as u64);
-            if more {
-                s.warn(format!("more items meet the search area than the {} loaded: raise limit or narrow the search", items.len()));
-            }
-            None
-        } else {
-            // `parse_items` drops a next link the reach refuses: said, so the missing page isn't taken for none.
-            if stac::next_refused(&bytes, &origin) {
-                s.warn("the answer's next page link is refused (it points where this search may not read), so only this page is loaded");
-            }
-            next
-        };
-        // An API without the sort extension may ignore a sort instead of refusing it.
-        if let Some(note) = sort_ignored(&items, search.sortby.as_deref()).or_else(|| sort_unchecked(&items, search.sortby.as_deref())) {
+        check()?;
+        Ok(SearchRead { search, by_api, session_anonymous, area, found })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SearchRead {
+    fn land(self, s: &mut Session, p: &Value) -> CmdResult {
+        let SearchRead { search, by_api, session_anonymous, area, found } = self;
+        // Read again only so that one that isn't true or false is said by the command, once: what
+        // was read as the search was asked is said by nothing (#1600).
+        let _ = Flags::of(p, session_anonymous);
+        if p.get("bbox").is_none_or(Value::is_null) {
+            b(p, "view");
+        }
+        let area = area.map(|made| super::stac_area::landed(s, made)).transpose()?;
+        say_unused(s, p, area.is_some());
+        if by_api {
+            say_cuts(s, p, &search);
+        }
+        let Found { items, mut out, said } = found.ok_or("the search area could not be made")??;
+        for note in said {
             s.warn(note);
         }
-        let all = b(p, "properties").unwrap_or(false);
-        let mut out =
-            json!({"count": items.len(), "items": items.iter().map(|i| stac::item_json_with(i, all)).collect::<Vec<_>>(), "next": next});
         if let Some(a) = &area {
             out["intersects"] = area::to_geojson(&a.geometry);
         }
@@ -304,6 +416,67 @@ fn search(s: &mut Session, p: &Value) -> CmdResult {
         }
         Ok(out)
     }
+}
+
+/// The first page of an API's answer to `search`.
+#[cfg(not(target_arch = "wasm32"))]
+fn ask_api(api: &str, search: &Search, anonymous: bool, properties: bool) -> Result<Found, String> {
+    // A shape goes in the body of a POST, which has no limit that matters; a server that
+    // refuses it is asked again in the query, when the shape is short enough for one.
+    let (fetched, posted) = if search.intersects.is_some() {
+        let post = crate::service_logins::fetch_url(anonymous, &stac::search_post_url(api));
+        let body = stac::search_body(search)?.to_string();
+        match crate::render::rustgis_tiles::cache::post_json_named_blocking_with_origin(&post, &body) {
+            Ok(fetched) => (fetched, true),
+            Err(e) => {
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                let url = crate::service_logins::fetch_url(anonymous, &stac::search_url(api, search).map_err(|_| e.clone())?);
+                // The POST's error is said, unless asking again by address says the network's
+                // cause (#4972): then the server wasn't reached either way.
+                let got = crate::render::rustgis_tiles::cache::download_blocking_with_origin(&url);
+                let network = |again: &str| {
+                    use rustgis_data::error::ErrorCode;
+                    matches!(ErrorCode::from_message(again), Some(ErrorCode::NetworkTimeout | ErrorCode::NetworkUnreachable))
+                };
+                (got.map_err(|again| if network(&again) { again } else { e })?, false)
+            }
+        }
+    } else {
+        let url = crate::service_logins::fetch_url(anonymous, &stac::search_url(api, search)?);
+        (crate::render::rustgis_tiles::cache::download_blocking_with_origin(&url)?, false)
+    };
+    let bytes = fetched.bytes;
+    // Read anonymously, its links resolve against the plain address.
+    let origin = fetched.origin.without_anonymous();
+    let (items, next) = stac::parse_items_from_origin(&bytes, &origin)?;
+    let mut said = Vec::new();
+    // A POST's next link is a request with a body, which is not an address to give back.
+    let next = if posted {
+        // `parse_items` drops a POST link, so the answer itself says whether there are more.
+        let more = stac::has_next(&bytes) || stac::parse_matched(&bytes).is_some_and(|m| m > items.len() as u64);
+        if more {
+            said.push(format!("more items meet the search area than the {} loaded: raise limit or narrow the search", items.len()));
+        }
+        None
+    } else {
+        // `parse_items` drops a next link the reach refuses: said, so the missing page isn't taken for none.
+        if stac::next_refused(&bytes, &origin) {
+            said.push(
+                "the answer's next page link is refused (it points where this search may not read), so only this page is loaded".into(),
+            );
+        }
+        next
+    };
+    // An API without the sort extension may ignore a sort instead of refusing it.
+    said.extend(sort_ignored(&items, search.sortby.as_deref()).or_else(|| sort_unchecked(&items, search.sortby.as_deref())));
+    let out = json!({"count": items.len(), "items": items_json(&items, properties), "next": next});
+    Ok(Found { items, out, said })
+}
+
+/// The items as the command answers them, with every property when `all`.
+#[cfg(not(target_arch = "wasm32"))]
+fn items_json(items: &[Item], all: bool) -> Vec<Value> {
+    items.iter().map(|i| stac::item_json_with(i, all)).collect()
 }
 
 /// What to warn when the items an API answered are visibly not in the order asked for (an API
@@ -333,10 +506,9 @@ fn sort_unchecked(items: &[Item], sortby: Option<&str>) -> Option<String> {
     })
 }
 
-/// A search of a static catalog: a walk from its document, keeping the items that match.
-fn search_static(s: &mut Session, p: &Value, root: &str) -> CmdResult {
-    crate::render::rustgis_tiles::address::check(root, None)?;
-    let (search, area) = search_with_area(s, p)?;
+/// A search of a static catalog: a walk from its document (`root`), keeping the items that match.
+#[cfg(not(target_arch = "wasm32"))]
+fn walk_catalog(root: &str, search: &Search, phase: Option<&str>, anonymous: bool, properties: bool) -> Result<Found, String> {
     // A static catalog has no search: it is walked in its own order, and its nodes are its
     // collections.
     let mut ignored = Vec::new();
@@ -346,48 +518,24 @@ fn search_static(s: &mut Session, p: &Value, root: &str) -> CmdResult {
     if !search.collections.is_empty() {
         ignored.push("collections");
     }
-    let note = (!ignored.is_empty()).then(|| {
-        format!(
+    let filter = stac::catalog::Filter::from_search(search, phase)?;
+    let walk = stac::catalog::walk_blocking_with(root, filter, search.limit, anonymous);
+    // A walk stopped partway isn't an answer.
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    let complete = walk.complete();
+    let (read, failed) = (walk.reads, walk.failed);
+    let (refused, skipped) = (walk.refused(), walk.skipped());
+    let said = catalog_link_notes(refused, skipped, 0);
+    let items = walk.into_items();
+    let mut out = json!({"count": items.len(), "items": items_json(&items, properties),
+        "complete": complete, "read": read, "failed": failed, "refused": refused, "skipped": skipped});
+    if !ignored.is_empty() {
+        out["note"] = json!(format!(
             "{} ignored: a static catalog is walked in its own order (the first items found that match, then sorted by date); give a collection's collection.json as url",
             ignored.join(" and ")
-        )
-    });
-    let filter = stac::catalog::Filter::from_search(&search, ps(p, "phase"))?;
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (s, filter, root, note, area);
-        Err("in the web app, search STAC with Home › Add › Web Data › STAC Search".into())
+        ));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
-        let walk = stac::catalog::walk_blocking_with(root, filter, search.limit, anonymous);
-        let complete = walk.complete();
-        let (read, failed) = (walk.reads, walk.failed);
-        let (refused, skipped) = (walk.refused(), walk.skipped());
-        for note in catalog_link_notes(refused, skipped, 0) {
-            s.warn(note);
-        }
-        let items = walk.into_items();
-        let all = b(p, "properties").unwrap_or(false);
-        let mut out = json!({"count": items.len(), "items": items.iter().map(|i| stac::item_json_with(i, all)).collect::<Vec<_>>(),
-            "complete": complete, "read": read, "failed": failed, "refused": refused, "skipped": skipped});
-        if let Some(n) = note {
-            out["note"] = json!(n);
-        }
-        if let Some(a) = &area {
-            out["intersects"] = area::to_geojson(&a.geometry);
-        }
-        if b(p, "footprints").unwrap_or(true)
-            && let Some(id) = add_footprints(s, &items, "STAC footprints")?
-        {
-            out["layer"] = json!(id);
-            if let Some(e) = s.map().layer(id).map(|l| l.extent()) {
-                s.zoom_to(&e);
-            }
-        }
-        Ok(out)
-    }
+    Ok(Found { items, out, said })
 }
 
 /// The item a command names: given whole, or by its address.

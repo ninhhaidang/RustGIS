@@ -51548,6 +51548,185 @@ fn a_model_trained_within_the_work_limit_says_so() {
     assert_eq!(r["epochs"], 3, "{r}");
 }
 
+/// A server for `n` requests: a STAC API at `/v1` that finds one scene, and a static catalog at
+/// `/c/catalog.json` of two folders with a scene each.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stac_catalog(n: usize) -> String {
+    let item = |id: &str| {
+        format!(
+            r#"{{"type": "Feature", "id": "{id}", "collection": "s2", "bbox": [7, 46, 8, 47],
+            "geometry": {{"type": "Polygon", "coordinates": [[[7, 46], [8, 46], [8, 47], [7, 47], [7, 46]]]}},
+            "properties": {{"datetime": "2024-06-02T10:30:00Z", "eo:cloud_cover": 3.5}}, "assets": {{}}}}"#
+        )
+    };
+    let folder = |rel: &str, links: &[&str]| {
+        let links: Vec<_> = links.iter().map(|href| json!({"rel": rel, "href": href})).collect();
+        json!({"type": "Catalog", "id": "c", "stac_version": "1.0.0", "description": "", "links": links}).to_string()
+    };
+    let found = format!(r#"{{"type": "FeatureCollection", "numberMatched": 9, "features": [{}]}}"#, item("found"));
+    serve_routes(
+        vec![
+            ("/v1/search", found),
+            ("/c/catalog.json", folder("child", &["./a/catalog.json", "./b/catalog.json"])),
+            ("/c/a/catalog.json", folder("item", &["./one.json"])),
+            ("/c/b/catalog.json", folder("item", &["./two.json"])),
+            ("/c/a/one.json", item("one")),
+            ("/c/b/two.json", item("two")),
+        ],
+        n,
+    )
+}
+
+/// A STAC search asks its server on its own thread (#6339): landing asks nothing, and gives the
+/// answer, footprints and notices of a search made at once. Cancel at any look lands nothing, and why
+/// a search can't be asked is said whatever changes while it waits.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stac_search_is_read_on_its_thread_and_asks_nothing_as_it_lands() {
+    use crate::cmd::reads::{read_ahead, read_land};
+    use rustgis_analysis::control::Control;
+    let said = |s: &Session| s.notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+    let shapes = json!({"type": "GeometryCollection", "geometries": [
+        {"type": "LineString", "coordinates": [[7.1, 46.1], [7.5, 46.5]]}, {"type": "Point", "coordinates": [7.8, 46.8]}]});
+    // The API: one request by the search made at once and one by the thread, and then nothing listens.
+    // The catalog: five documents each.
+    for (path, p, requests, notes) in [
+        ("v1", json!({"intersects": shapes, "buffer": 100, "bbox": [0, 0, 1, 1], "limit": 900}), 1, 4),
+        ("v1", json!({"bbox": [7, 46, 8, 47], "buffer": 5}), 1, 1),
+        ("c/catalog.json", json!({"collections": "s2", "properties": true}), 5, 0),
+    ] {
+        let mut q = p.clone();
+        q["url"] = json!(format!("{}/{path}", stac_catalog(2 * requests)));
+        let (mut here, mut s) = (Session::new(Project::default()), Session::new(Project::default()));
+        let answer = here.run("stac.search", &q).unwrap();
+        assert!(answer["count"].as_u64().is_some_and(|n| n > 0) && answer["layer"].is_number(), "{answer}");
+        let read = read_ahead(&mut s, "stac.search", &q).unwrap();
+        assert!(read.reads(), "{p}");
+        let read = read.run(&Control::new()).unwrap();
+        assert!(s.map().layers.is_empty() && s.notices.is_empty(), "nothing is said or added before it lands");
+        assert_eq!(read_land(&mut s, read).unwrap(), answer);
+        assert_eq!(said(&s), said(&here));
+        assert_eq!(said(&s).len(), notes, "{p}: {:?}", said(&s));
+        assert_eq!(s.map().layers.len(), 1);
+    }
+
+    // Cancel at each look: between the documents of a catalog too.
+    let q = json!({"url": format!("{}/c/catalog.json", stac_catalog(1_000))});
+    let mut s = Session::new(Project::default());
+    let mut looks = 0;
+    while read_ahead(&mut s, "stac.search", &q).unwrap().run(&Control::cancelled_at_look(looks + 1)).is_err() {
+        looks += 1;
+        assert!(looks < 1_000, "it never finishes");
+    }
+    assert!(looks >= 6, "{looks}");
+    assert!(s.map().layers.is_empty());
+
+    // Nothing selected as it was asked is the answer, whatever is selected by the time it lands.
+    let mut points = rustgis_data::Dataset::new("pts", rustgis_data::GeometryType::Point, vec![]);
+    points.push(Some(rustgis_data::Geometry::Point(rustgis_data::Coord::new(7.5, 46.5))), vec![]);
+    let id = s.map_mut().add_dataset(points);
+    let q = json!({"url": format!("{}/v1", stac_catalog(10)), "intersects": "selection", "layer": id});
+    let read = read_ahead(&mut s, "stac.search", &q).unwrap();
+    assert!(!read.reads());
+    s.map_mut().layer_mut(id).unwrap().selection = vec![0];
+    let read = read.run(&Control::new()).unwrap();
+    assert!(read_land(&mut s, read).unwrap_err().contains("select the features"));
+}
+
+/// A STAC search read on its thread says a true/false value it can't read once, as one made at once does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stac_search_read_on_its_thread_says_the_flags_it_could_not_read() {
+    use crate::cmd::reads::{read_ahead, read_land};
+    let q = json!({"url": format!("{}/v1", stac_catalog(4)), "properties": "ture", "anonymous": "maybe", "view": "perhaps", "footprints": "nah"});
+    let said = |s: &Session| s.notices.iter().map(|n| n.text.clone()).filter(|n| n.contains("true or false")).collect::<Vec<_>>();
+    let (mut here, mut s) = (Session::new(Project::default()), Session::new(Project::default()));
+    here.run("stac.search", &q).unwrap();
+    let read = read_ahead(&mut s, "stac.search", &q).unwrap().run(&rustgis_analysis::control::Control::new()).unwrap();
+    read_land(&mut s, read).unwrap();
+    let (here, ahead) = (said(&here), said(&s));
+    assert_eq!((here.len(), ahead.len()), (1, 1), "{here:?} {ahead:?}");
+    for flag in ["properties", "anonymous", "view", "footprints"] {
+        assert_eq!((here[0].matches(flag).count(), ahead[0].matches(flag).count()), (1, 1), "{flag}: {here:?} {ahead:?}");
+    }
+    // Values that can be read say nothing.
+    let q = json!({"url": q["url"], "properties": "yes", "footprints": false});
+    let mut s = Session::new(Project::default());
+    let read = read_ahead(&mut s, "stac.search", &q).unwrap().run(&rustgis_analysis::control::Control::new()).unwrap();
+    read_land(&mut s, read).unwrap();
+    assert!(s.notices.is_empty(), "{:?}", s.notices);
+}
+
+/// `stac.search` without parameters (a Quick Access button) is prepared with its defaults.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stac_search_without_parameters_is_read_on_its_thread() {
+    let mut s = Session::new(Project::default());
+    let read = crate::cmd::reads::read_ahead(&mut s, "stac.search", &Value::Null).unwrap();
+    assert!(read.reads());
+}
+
+/// A search on a thread opens a remembered login as it is asked and searches with it, and a logout
+/// while it waits still stops it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stac_search_read_on_its_thread_opens_a_remembered_login() {
+    use crate::cmd::reads::{read_ahead, read_land};
+    use rustgis_analysis::control::Control;
+    const KEY: &str = "RGSYNTH_stac_search_6339";
+    let (base, asked) = serve_stac_items_behind_a_key(&["a"], Some(KEY), "");
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let new = json!({"kind": "stac", "name": "Saved", "address": base, "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    first.run("connection.login", &json!({"id": connection, "apiKey": KEY, "remember": true, "allowInsecure": true})).unwrap();
+    let fresh = || {
+        let mut s = Session::new(Project::default());
+        s.database_logins.set_store(Some(store.clone()));
+        s.connections.connections = first.connections.connections.clone();
+        s
+    };
+    let q = json!({"url": format!("{base}/a.json"), "footprints": false});
+    let mut s = fresh();
+    let read = read_ahead(&mut s, "stac.search", &q).unwrap().run(&Control::new()).unwrap_or_else(|e| panic!("{e}"));
+    let answer = read_land(&mut s, read).unwrap();
+    assert_eq!((answer["read"].as_u64(), answer["failed"].as_u64()), (Some(1), Some(0)), "{answer}");
+    assert!(asked.lock().unwrap().iter().all(|(_, sent)| *sent) && !asked.lock().unwrap().is_empty(), "{asked:?}");
+
+    asked.lock().unwrap().clear();
+    let mut s = fresh();
+    let read = read_ahead(&mut s, "stac.search", &q).unwrap();
+    s.run("connection.logout", &json!({"id": connection})).unwrap();
+    let why = read.run(&Control::new()).err().expect("an ended login was used");
+    assert!(why.contains("account changed") && !why.contains(KEY), "{why}");
+    assert!(asked.lock().unwrap().is_empty(), "{asked:?}");
+
+    // Asked anonymously, it neither opens a remembered login nor asks for one that is logged out:
+    // the server is asked without it, and refuses the document.
+    let saved = first.connections.find(&connection).unwrap().clone();
+    let q = json!({"url": q["url"], "footprints": false, "anonymous": true});
+    for remembered in [true, false] {
+        for ahead in [false, true] {
+            let mut s = fresh();
+            if !remembered {
+                s.database_logins.set_store(None);
+            }
+            asked.lock().unwrap().clear();
+            let answer = if ahead {
+                let read = read_ahead(&mut s, "stac.search", &q).and_then(|read| read.run(&Control::new()));
+                read.and_then(|read| read_land(&mut s, read))
+            } else {
+                s.run("stac.search", &q)
+            };
+            let answer = answer.unwrap_or_else(|e| panic!("remembered {remembered}, ahead {ahead}: {e}"));
+            assert_eq!((answer["read"].as_u64(), answer["failed"].as_u64()), (Some(1), Some(1)), "{answer}");
+            assert!(!crate::service_logins::logged_in(&s, &saved), "remembered {remembered}, ahead {ahead}");
+            assert!(asked.lock().unwrap().iter().all(|(_, sent)| !sent) && !asked.lock().unwrap().is_empty(), "{asked:?}");
+        }
+    }
+}
+
 /// A STAC search limited to a shape (`intersects`, from GeoJSON or the selected features, widened
 /// by `buffer` metres): the shape is sent in place of the bbox, what merging leaves out is said
 /// once, and clean input says nothing.

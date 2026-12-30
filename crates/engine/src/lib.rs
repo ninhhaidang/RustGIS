@@ -160,7 +160,7 @@ pub(crate) enum ScopedRead {
     Package,
     /// Both callers have an export's file written off the window on native targets.
     Export,
-    /// Both callers select a STAC search area that is widened or read from a file on native targets.
+    /// Both callers select a STAC search, or a search area that is widened or read from a file, on native targets.
     SearchArea,
 }
 
@@ -299,6 +299,7 @@ impl CommandSpec {
             #[cfg(not(target_arch = "wasm32"))]
             refuses_without_thread,
             ahead,
+            opens: None,
         };
         self.off_the_window = match self.off_the_window {
             // Adding a feature can prepare an elevation read or a standalone table write.
@@ -315,14 +316,20 @@ impl CommandSpec {
         self.scoped_read = ScopedRead::Export;
         self
     }
-    /// What an export opens in the session before its preparation function reads it (a saved login
-    /// is read, as a request to it reads it): it needs the session to change, which `start` can't.
-    /// It runs where the export starts, on the command's own run and where the app starts it.
+    /// What an export or a read ahead opens in the session before its preparation function (a saved
+    /// login is read, as a request to it reads it): it changes the accounts the work is bound to, so
+    /// it comes before they are recorded. An export's runs where the export starts, on the command's
+    /// own run and where the app starts it; a read's where the read is prepared.
     pub(crate) const fn opens(mut self, opens: cmd::exports::Opens) -> Self {
-        debug_assert!(matches!(self.off_the_window, OffTheWindow::Export { .. }), "opens follows export");
-        if let OffTheWindow::Export { name, start, .. } = self.off_the_window {
-            self.off_the_window = OffTheWindow::Export { name, start, opens: Some(opens) };
-        }
+        debug_assert!(
+            matches!(self.off_the_window, OffTheWindow::Export { .. } | OffTheWindow::Read(_)),
+            "opens follows export or read_ahead"
+        );
+        self.off_the_window = match self.off_the_window {
+            OffTheWindow::Export { name, start, .. } => OffTheWindow::Export { name, start, opens: Some(opens) },
+            OffTheWindow::Read(read) => OffTheWindow::Read(cmd::reads::ReadSpec { opens: Some(opens), ..read }),
+            other => other,
+        };
         self
     }
     /// A raster command's progress label and the preparation function that captures its inputs.

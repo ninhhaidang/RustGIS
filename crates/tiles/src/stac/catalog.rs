@@ -543,7 +543,7 @@ fn collection_item(v: &Value, from: &str) -> Option<Value> {
 }
 
 /// Walks a static catalog from `root` waiting for each document (the command line; the app reads
-/// them off the frame): the walk, finished.
+/// them off the frame): the walk, finished unless it was cancelled.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn walk_blocking(root: &str, filter: Filter, limit: usize) -> Walk {
     walk_blocking_with(root, filter, limit, false)
@@ -560,10 +560,12 @@ fn plain_origin(r: Result<crate::cache::Fetched, String>) -> Result<crate::cache
 }
 
 /// [`walk_blocking`], suppressing implicit S3 and web-service credentials when `anonymous` is true.
+/// Cancel is looked at before each few documents and ends the walk there, with what it had found: the
+/// caller looks at Cancel again before it takes the walk for a whole one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn walk_blocking_with(root: &str, filter: Filter, limit: usize, anonymous: bool) -> Walk {
     let mut w = Walk::new(root, filter, limit);
-    loop {
+    while rustgis_data::progress::check().is_ok() {
         // A few documents at a time, each on its own thread.
         let urls: Vec<(String, bool)> = std::iter::from_fn(|| w.next_request()).take(AT_ONCE).collect();
         if urls.is_empty() {

@@ -253,8 +253,8 @@ impl Session {
         let original_params = params;
         // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
         // Symbology, tasks, notebooks, Feature Cache's fills, Prepare Plugin Environment and
-        // summaries and trends over time with null params read as `{}`; other reads still need an
-        // object.
+        // summaries and trends over time and a STAC search with null params read as `{}`; other reads
+        // still need an object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
             || matches!(
                 command,
@@ -269,6 +269,7 @@ impl Session {
                     | "zarr.reduce"
                     | "cube.reduce"
                     | "cube.trend"
+                    | "stac.search"
             );
         let mut params = if null_as_empty && params.is_null() {
             Default::default()
@@ -366,6 +367,9 @@ impl Session {
         (|s: &mut Self| -> Result<crate::cmd::reads::ReadAhead, String> {
             let mut op = s.authorize(command, &Value::Object(params))?;
             s.check_read_command(&op)?;
+            if let CommandOp::Registered { spec, params } = &op.op {
+                s.open_first(spec, params, &mut op.node)?;
+            }
             let copy_command = matches!(command, "model.run" | "script.run" | "task.run" | "notebook.run") && s.policy_user();
             if copy_command {
                 // The native copy of a model, script, task or notebook may read through several
@@ -526,7 +530,7 @@ impl Session {
         let source = self.registry.get(command).map(|spec| spec.id);
         self.with_unread_bools(source, |s| {
             if let CommandOp::Registered { spec, params } = &op.op {
-                s.open_export(spec, params, &mut op.node)?;
+                s.open_first(spec, params, &mut op.node)?;
             }
             let node = op.node.clone();
             let run = s.with_node(node, |s| crate::cmd::exports::export_start_raw(s, &op))?;
@@ -1512,7 +1516,7 @@ impl Session {
                 let selection_epoch = None;
                 let mut node = node;
                 let run = |s: &mut Session| {
-                    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.open_export(&spec, &params, &mut node)))
+                    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.open_first(&spec, &params, &mut node)))
                         .unwrap_or_else(|payload| {
                             let incident = rustgis_data::incident::caught(payload.as_ref());
                             Err(rustgis_data::incident::message(spec.label, spec.mutates, &incident.id))
@@ -1816,12 +1820,17 @@ impl Session {
         let node = self.policy.nodes.last().cloned().ok_or("late work needs an authorized initiating operation")?;
         self.continuation_for(node)
     }
-    /// Runs an export's `opens` step (opening a saved login) after admission and before
+    /// Runs an export's or a read's `opens` step (opening a saved login) after admission and before
     /// `with_node` installs the execution continuation and request predicate. Only if `opens`
     /// actually changed this session's web-login identity is the node's web runtime snapshot
     /// refreshed (preserving non-web admission snapshots).
-    fn open_export(&mut self, spec: &crate::CommandSpec, params: &Value, node: &mut Arc<Node>) -> Result<(), String> {
-        let crate::OffTheWindow::Export { opens: Some(opens), .. } = spec.off_the_window else { return Ok(()) };
+    fn open_first(&mut self, spec: &crate::CommandSpec, params: &Value, node: &mut Arc<Node>) -> Result<(), String> {
+        use crate::{OffTheWindow, cmd::reads::ReadSpec};
+        let (OffTheWindow::Export { opens: Some(opens), .. } | OffTheWindow::Read(ReadSpec { opens: Some(opens), .. })) =
+            spec.off_the_window
+        else {
+            return Ok(());
+        };
         self.continuation_for(node.clone())?.check()?;
         let before = crate::render::rustgis_tiles::logins::account_identity(self.web_logins.session_id())?;
         opens(self, params)?;

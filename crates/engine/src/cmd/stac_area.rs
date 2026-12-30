@@ -37,7 +37,7 @@ enum Shapes {
 }
 
 /// An area asked for: its shapes, what was left out in taking them, and how far to widen it.
-struct Asked {
+pub(super) struct Asked {
     shapes: Shapes,
     notes: Vec<Note>,
     metres: Result<f64, String>,
@@ -45,7 +45,7 @@ struct Asked {
 
 /// An area made: what is said of it, in order, and the area (`None` when the shapes have no part to
 /// search with) or why there is none.
-struct Made {
+pub(super) struct Made {
     notes: Vec<Note>,
     area: Result<Option<Area>, String>,
 }
@@ -62,7 +62,7 @@ impl Asked {
 
     /// What a search's `intersects` asks for: GeoJSON, or the selection when it is `"selection"`
     /// (of the layer `layer` names). `None` when the search has no `intersects`.
-    fn of_search(s: &Session, p: &Value) -> Result<Option<Asked>, String> {
+    pub(super) fn of_search(s: &Session, p: &Value) -> Result<Option<Asked>, String> {
         let (geometries, notes) = match p.get("intersects") {
             None | Some(Value::Null) => return Ok(None),
             Some(Value::String(v)) if v.trim().eq_ignore_ascii_case("selection") => selected(s, p)?,
@@ -80,7 +80,7 @@ impl Asked {
     }
 
     /// Makes the area, without a session, so it runs on any thread.
-    fn make(self) -> Made {
+    pub(super) fn make(self) -> Made {
         let Asked { shapes, mut notes, metres } = self;
         let area = (|| {
             let geometries = match shapes {
@@ -99,6 +99,32 @@ impl Asked {
     }
 }
 
+impl Made {
+    /// The area to search with, when one was made.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn area(&self) -> Option<&Area> {
+        self.area.as_ref().ok()?.as_ref()
+    }
+
+    /// Says what making the area left out, and gives it.
+    fn say(self, s: &mut Session) -> Result<Option<Area>, String> {
+        for n in self.notes {
+            // An ordinary note warns; a loss says its code too.
+            match n.loss {
+                Some(_) => s.say(n),
+                None => s.warn(n.text),
+            }
+        }
+        self.area
+    }
+}
+
+/// The search area `made`, with what was left out said, or why there is none to search with.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn landed(s: &mut Session, made: Made) -> Result<Area, String> {
+    made.say(s)?.ok_or_else(|| "the search area has no point, line or polygon to search with".into())
+}
+
 /// The area `p` asks for as `asked` reads it, with what was left out said: the one made ahead on a
 /// thread ([`ahead`]) when there is one, else made here. `None` when `p` asks for none.
 fn made(s: &mut Session, p: &Value, asked: fn(&Session, &Value) -> Result<Option<Asked>, String>) -> Result<Option<Option<Area>>, String> {
@@ -109,22 +135,16 @@ fn made(s: &mut Session, p: &Value, asked: fn(&Session, &Value) -> Result<Option
             None => return Ok(None),
         },
     };
-    for n in made.notes {
-        // An ordinary note warns; a loss says its code too.
-        match n.loss {
-            Some(_) => s.say(n),
-            None => s.warn(n.text),
-        }
-    }
-    made.area.map(Some)
+    made.say(s).map(Some)
 }
 
-/// Whether `command` with `p` has its area made on a thread of its own: one that is widened, whose
-/// time grows with its shapes, or read from a file. Any other is a merge of at most
-/// [`area::MAX_POSITIONS`] positions, made where the command runs.
+/// Whether `command` with `p` is made ready on a thread of its own: a search always, for its requests
+/// (#6339); else an area that is widened, whose time grows with its shapes, or read from a file. Any
+/// other is a merge of at most [`area::MAX_POSITIONS`] positions, made where the command runs.
 pub fn makes_ahead(command: &str, p: &Value) -> bool {
     let widened = metres(p).is_ok_and(|m| m > 0.0);
     match command {
+        "stac.search" => true,
         "stac.area" => widened || ps(p, "path").is_some_and(|path| !path.trim().is_empty()),
         _ => widened && !matches!(p.get("intersects"), None | Some(Value::Null)),
     }

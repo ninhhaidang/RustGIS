@@ -51,6 +51,8 @@ pub(crate) struct ReadSpec {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) refuses_without_thread: bool,
     pub(crate) ahead: Ahead,
+    /// What it opens in the session before its preparation (a saved login).
+    pub(crate) opens: Option<super::exports::Opens>,
 }
 
 #[cfg(target_arch = "wasm32")]
