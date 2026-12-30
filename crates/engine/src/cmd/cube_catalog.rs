@@ -28,7 +28,8 @@ pub fn commands() -> Vec<C> {
         }).params(
             r#"{"id": an entry of cube.catalog (a JAXA Earth dataset's is "<dataset id>/<band>"), "bbox"?: [west, south, east, north] | "view" (a STAC entry's area, default the map's extent; a Zarr entry's variable is read whole, but an area given must meet the entry's), "start"?, "end"?: dates, both or neither (default: the entry's last full calendar year), "maxCloud"?: percent (a STAC entry's cloud cover cap; default the entry's), "range"?: [low, high] | "auto" (a STAC entry's values shown from black to white, in the band's units; default the entry's, or "auto" for one that gives none: the 2nd–98th percentiles of a sample of the files, as stac.addCube takes it), "name"?: text} → the cube on the map, following the time slider, as stac.addCube or layer.addZarr adds it (desktop); an entry with a credit (JAXA Earth's) puts it on the cube's tile layers and gives its collection's licence"#,
         )
-        .read_ahead(OPENING, true, open_ahead),
+        .read_ahead(OPENING, true, open_ahead)
+        .opens(open_login),
     ]
 }
 
@@ -84,6 +85,26 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
     }
     open_entry(s, &find(entry_id(p)?)?, p)
 }
+
+/// Opens the login a STAC entry's cube sends, as its preparation would, before the accounts it is
+/// bound to are recorded. A Zarr entry's preparation sends no web login.
+///
+/// This runs again as a read lands, with what was read placed: nothing is left to open, and an
+/// entry gone from the hosted list by then mustn't turn that away. Only the address is looked
+/// at: what else `p` gets wrong is the preparation's to say.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    if super::reads::peek::<Result<Opened, String>>(s, OPENING).is_some() {
+        return Ok(());
+    }
+    let e = find(entry_id(p)?)?;
+    if matches!(e.source, Source::Stac { .. }) {
+        super::stac::open_login(s, &json!({"url": e.url}))?;
+    }
+    Ok(())
+}
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_open as open_login;
 
 fn entry_id(p: &Value) -> Result<&str, String> {
     ps(p, "id").map(str::trim).filter(|i| !i.is_empty()).ok_or_else(|| "id is required (an entry of cube.catalog)".into())
@@ -358,6 +379,20 @@ pub fn opens_zarr(p: &Value) -> bool {
 mod tests {
     use super::*;
     use rustgis_analysis::control::{Control, install_progress};
+
+    /// A read lands for the entry it was prepared for, gone from the list by then or not; a fresh
+    /// request looks it up, and its area is the preparation's to check.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_landing_cube_does_not_look_its_entry_up_again() {
+        let mut s = Session::new(crate::Project::default());
+        assert_eq!(open_login(&mut s, &json!({"id": "bdc-mod13q1-ndvi", "bbox": [0, 0, 1, 1]})), Ok(()));
+        let p = json!({"id": "no-such-entry"});
+        assert!(open_login(&mut s, &p).is_err());
+        let read = Err::<Opened, String>("what was read".into());
+        let why = super::super::reads::taking(&mut s, OPENING, read, |s| s.run("cube.open", &p)).unwrap_err();
+        assert_eq!(why, "what was read");
+    }
 
     /// A catalogue's cube stops at each look at Cancel, between the cube and its licence too: what
     /// was read is never landed, and a licence read as Cancel was pressed isn't taken for one that

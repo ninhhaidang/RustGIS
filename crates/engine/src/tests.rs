@@ -51905,6 +51905,124 @@ fn a_stac_search_read_on_its_thread_opens_a_remembered_login() {
     }
 }
 
+/// The other commands read on a thread open a remembered login as they are asked too: each asks
+/// its server with it, as it does run directly (#6425).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn service_and_cube_reads_on_their_thread_open_a_remembered_login() {
+    use crate::cmd::reads::{read_ahead, read_land};
+    use rustgis_analysis::control::Control;
+    const KEY: &str = "RGSYNTH_read_ahead_6425";
+    let (base, asked) = serve_stac_items_behind_a_key(&["a"], Some(KEY), "");
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let new = json!({"kind": "stac", "name": "Saved", "address": base, "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    first.run("connection.login", &json!({"id": connection, "apiKey": KEY, "remember": true, "allowInsecure": true})).unwrap();
+    let url = format!("{base}/a.json");
+    let cube = json!({"url": url, "collection": "c", "asset": "data", "bbox": [0, 0, 1, 1], "start": "2025-01-01", "end": "2025-01-02"});
+    for (command, mut q) in [
+        ("service.layers", json!({"url": url, "type": "wms"})),
+        ("service.add", json!({"url": url, "type": "wms", "layer": "a"})),
+        ("stac.addCube", cube.clone()),
+        ("cube.trend", cube.clone()),
+        ("cube.reduce", {
+            let mut q = cube;
+            q["stat"] = json!("mean");
+            q
+        }),
+    ] {
+        // cube.trend and cube.reduce declare no `connection`.
+        for named in [false, true] {
+            if named && command.starts_with("cube.") {
+                continue;
+            }
+            if named {
+                q["connection"] = json!(connection);
+            }
+            let mut s = Session::new(Project::default());
+            s.database_logins.set_store(Some(store.clone()));
+            s.connections.connections = first.connections.connections.clone();
+            asked.lock().unwrap().clear();
+            let read = read_ahead(&mut s, command, &q).and_then(|read| read.run(&Control::new()));
+            // The server's answer isn't what these commands expect: only how it was asked counts.
+            if let Err(why) = read.and_then(|read| read_land(&mut s, read)) {
+                // A wrong key would be answered 401: the log records only that one was sent.
+                assert!(!why.contains("account changed") && !why.contains("401") && !why.contains(KEY), "{command}, named {named}: {why}");
+            }
+            let asked = asked.lock().unwrap();
+            assert!(!asked.is_empty() && asked.iter().all(|(_, sent)| *sent), "{command}, named {named}: {asked:?}");
+        }
+    }
+}
+
+/// A trend or summary of the map's own layers opens no web login, whatever `collection` and `url`
+/// come with them: `layers` comes first, as when it is worked out (#6425).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cube_of_layers_leaves_a_remembered_login_unopened() {
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let new = json!({"kind": "stac", "name": "Saved", "address": "http://127.0.0.1:9", "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    let login = json!({"id": connection, "apiKey": "RGSYNTH_layers_6425", "remember": true, "allowInsecure": true});
+    first.run("connection.login", &login).unwrap();
+    for command in ["cube.trend", "cube.reduce"] {
+        let mut s = Session::new(Project::default());
+        s.database_logins.set_store(Some(store.clone()));
+        s.connections.connections = first.connections.connections.clone();
+        let q = json!({"layers": [], "collection": "c", "url": "http://127.0.0.1:9/a.json", "stat": "mean"});
+        assert!(s.run(command, &q).is_err(), "{command}: no layers make no cube");
+        assert!(!crate::service_logins::logged_in(&s, &s.connections.connections[0]), "{command}");
+    }
+}
+
+/// A `service.add` refused for its mask opens no remembered login first (#2530, #6425).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_mask_leaves_a_remembered_login_unopened() {
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let new = json!({"kind": "stac", "name": "Saved", "address": "http://127.0.0.1:9", "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    let login = json!({"id": connection, "apiKey": "RGSYNTH_mask_6425", "remember": true, "allowInsecure": true});
+    first.run("connection.login", &login).unwrap();
+    let mut s = world();
+    s.database_logins.set_store(Some(store.clone()));
+    s.connections.connections = first.connections.connections.clone();
+    let q = json!({"url": "http://127.0.0.1:9/wfs", "type": "wfs", "layer": "a", "mask": "Countries"});
+    let why = s.run("service.add", &q).unwrap_err();
+    assert!(why.contains("mask is only supported"), "{why}");
+    assert!(!crate::service_logins::logged_in(&s, &s.connections.connections[0]));
+}
+
+/// `cube.open` of a STAC entry read on a thread opens a remembered login as it is asked too
+/// (#6425). Cancelled before it runs: the entry's API is a public one, which no test asks.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cube_opened_on_its_thread_opens_a_remembered_login() {
+    use crate::cmd::reads::read_ahead;
+    let store: std::sync::Arc<dyn rustgis_data::secrets::SecretStore> = std::sync::Arc::new(rustgis_data::secrets::MemorySecrets::new());
+    let mut first = Session::new(Project::default());
+    first.database_logins.set_store(Some(store.clone()));
+    let catalog = first.run("cube.catalog", &json!({})).unwrap();
+    let entry = catalog["cubes"].as_array().unwrap().iter().find(|e| e["id"] == "bdc-mod13q1-ndvi").unwrap().clone();
+    let new = json!({"kind": "stac", "name": "Saved", "address": entry["url"], "auth": "header", "keyName": "X-Key"});
+    let connection = first.run("connection.new", &new).unwrap()["id"].as_str().unwrap().to_string();
+    first.run("connection.login", &json!({"id": connection, "apiKey": "RGSYNTH_cube_open_6425", "remember": true})).unwrap();
+    let mut s = Session::new(Project::default());
+    s.database_logins.set_store(Some(store.clone()));
+    s.connections.connections = first.connections.connections.clone();
+    let stop = rustgis_analysis::control::Control::new();
+    stop.cancel();
+    let read = read_ahead(&mut s, "cube.open", &json!({"id": entry["id"], "bbox": [-50, -10, -49, -9]}));
+    let why = read.and_then(|read| read.run(&stop)).err().expect("a cancelled read ran");
+    assert!(!why.contains("account changed") && crate::service_logins::logged_in(&s, &s.connections.connections[0]), "{why}");
+}
+
 /// A STAC search limited to a shape (`intersects`, from GeoJSON or the selected features, widened
 /// by `buffer` metres): the shape is sent in place of the bbox, what merging leaves out is said
 /// once, and clean input says nothing.

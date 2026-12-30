@@ -23,7 +23,8 @@ pub fn commands() -> Vec<C> {
         C::new("stac.addCube", "Add STAC Data Cube", "Home › Add › Web Data › STAC Search", add_cube).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
             r#"{"url"?: a STAC API (default: Earth Search), or the collection.json of a static collection laid out by date (JAXA Earth's), "collection": id, "asset": key (a band, such as NDVI), "bbox"?: [west, south, east, north] | "view" (default: the map's extent), "start", "end": dates, "maxCloud"?: percent, "range"?: [low, high] (the values shown from black to white, in the asset's own units after its raster:bands scale and offset, the same for every date and tile; default: each file's 2nd–98th percentile) | "auto" (one range for every date and tile, the 2nd–98th percentiles of a sample: the newest file of up to four tiles, read at an overview), "name"?: text, "attribution"?: text, at most 500 characters (the credit its tile layers show, as in tiles.add), "connection"?: "as service.add: the saved web-service connection whose login the request uses", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → a tile layer per tile of the grid the items cover, each a file per date following the time slider, which turns on over their dates when it is off (desktop)"#,
         )
-        .read_ahead(ADDING_CUBE, true, cube_ahead),
+        .read_ahead(ADDING_CUBE, true, cube_ahead)
+        .opens(open_cube_login),
         C::new("stac.addAsset", "Add STAC Asset", "Home › Add › Web Data › STAC Search", add_asset).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
             r#"{"item": a STAC item (as stac.search returns it) | "url": an item's address (Planetary Computer assets are signed), "asset"?: key (default: visual, else the first GeoTIFF, else the first data asset), "name"?: text, "connection"?: "as service.add", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#,
         ),
@@ -269,10 +270,16 @@ fn search(s: &mut Session, p: &Value) -> CmdResult {
     }
 }
 
-/// Opens the login a search sends, as its request would, before the accounts it is bound to are recorded.
-fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+/// Opens the login a search or a data cube sends, as its request would, before the accounts it is bound to are recorded.
+pub(super) fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
     request_api(s, p).map(drop)
 }
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_open as open_cube_login;
+/// `stac.addCube`'s: the browser refuses it, so opens nothing for it.
+#[cfg(not(target_arch = "wasm32"))]
+use open_login as open_cube_login;
 
 /// A search read ahead on a thread, with Cancel, its area made there too: of the login, extent and
 /// selection there are as it is asked. Why it can't be asked is kept for the command to say, so that a

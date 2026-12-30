@@ -60,6 +60,12 @@ pub(super) fn no_read(_: &mut Session, _: &Value, _: ReadContext) -> Result<Prep
     Ok(Preparation::default())
 }
 
+/// The `opens` step of a command the browser doesn't read ahead: nothing to open first.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn no_open(_: &mut Session, _: &Value) -> Result<(), String> {
+    Ok(())
+}
+
 pub(super) fn surface_ahead(s: &mut Session, p: &Value, ctx: ReadContext) -> Result<Preparation, String> {
     super::surface::ahead(s, ctx.command, p).map(Into::into)
 }

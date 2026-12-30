@@ -41,15 +41,35 @@ fn prepare_add(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Resu
     adding_ahead(s, p).map(Into::into)
 }
 
+/// Opens the login the requests send, as their preparation would, before the accounts they are
+/// bound to are recorded.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    let owned = without_token(p)?;
+    crate::service_logins::request_params(s, owned.as_ref().unwrap_or(p)).map(drop)
+}
+
+/// `service.add`'s: a mask it can't draw is refused before a login is opened, as it refuses it.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_add_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    service_mask(s, p)?;
+    open_login(s, p)
+}
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::{no_open as open_login, no_open as open_add_login};
+
 pub fn commands() -> Vec<C> {
     let mut commands = vec![
         C::new("service.layers", "Service Layers", "Home › Add", layers).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).view()
             .read_ahead("List Service Layers", true, prepare_listing)
+            .opens(open_login)
             .params(
             r#"{"url": "a WMS, WMTS or WFS address (GetCapabilities is added), an OGC API collections address or landing page (its dataset tiles, supported styles and linked collections), or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer, or an ArcGIS services directory or folder (its folders and services, each listed by its own url)", "type"?: "wms"|"wmts"|"wfs"|"ogcapi"|"arcgis" (guessed from the address), "text"?: "the capabilities document, when already fetched", "documents"?: [{"url": "a discovered document address", "text": "its fetched JSON"}], "connection"?: "the saved web-service connection id whose login the requests use", "filter"?: "words a layer's title or name must all contain, in any case: every layer read is searched, not only those a listing shows, and the first 2000 that match are listed; what a listing says in a notice, a search says only in its notes", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → layers with source_url (with filter, total: the layers read, and matched: how many match), and next when supplied documents need another fetch"#,
         ),
         C::new("service.add", "Add Service Layer", "Home › Add", add).inputs(add_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             .read_ahead("Add Service Layer", true, prepare_add)
+            .opens(open_add_login)
             .params(
             r#"{"url": "as service.layers", "type"?, "layer": "the layer's name (service.layers lists them)", "name"?: text, "time"?: "a time-enabled WMS or WMTS layer: by default (or \"slider\", true) it follows the time slider, turned on with the layer's times when it is off; or one of its dates (2024-06-01), or \"default\" (false): its service's default", "text"?: "the capabilities document, when already fetched", "documents"?: "additional fetched documents, as service.layers", "source_url"?: "the listed layer's source_url", "describe"?: "a WCS coverage's DescribeCoverage document, when already fetched", "tiles"?: "an OGC API layer's tile template, when already read from its tileset (the app's)", "bbox"?: [west, south, east, north] | "view" | "full": a WCS coverage's area (the view by default); for a WFS, OGC API or ArcGIS feature layer, only the features that cross it (the whole layer, "full", by default), "where"?: "an ArcGIS feature layer's SQL where clause (1=1 when absent); combined with bbox and kept by every page; rejected clauses give an error", "connection"?: "the id of the saved web-service connection it comes from (connection.browse gives it): the layer records it, and is read with its login", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials), "scaled"?: bool (a raster answer, a GeoTIFF or a WCS coverage: its bands' scale and offset applied, so its values are in the units the file says they mean, true by default; false keeps the values as stored), "mask"?: "a polygon layer's name: a layer added as map tiles, such as a WMS, WMTS, OGC API map tiles or map service layer, is added already masked, as map.setTiles's mask; refused for any other layer; null or \"\" for none"}"#,
         ),

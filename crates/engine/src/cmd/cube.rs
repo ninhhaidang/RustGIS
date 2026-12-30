@@ -28,11 +28,13 @@ pub fn commands() -> Vec<C> {
     vec![C::new("cube.trend", "Trend Analysis", "Analyze › Workflows", trend_cmd).inputs(cube_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files)).params(
         r#"{"cube"?: an entry of cube.catalog (its STAC API, collection, band, cell size and cloud cap, or its Zarr store and variable) | "layers"?: [raster layers, a date each; one on another grid is resampled (nearest) onto the first's] | "layer"?: a Zarr layer (or "path" | "url", "variable", "index", "crs" as for zarr.reduce) or a raster of several bands, a date each (default: the active layer) | "collection": a STAC collection (read in place over an area, in pieces when large; with url, asset, bbox, maxCloud, cellSize and resampling below, and "start", "end"; in the web app the call answers {"pending": true, "summary": n} and the layers are added once read, with progress and Cancel in the status bar; there, items whose files need signed addresses are refused and a public bucket's region is the one its address names, never probed), "url"?: the collection's STAC API (as for stac.addCube), "asset"?: the collection's band, such as NDVI ("assets", several bands, is cube.reduce's: a trend refuses it), "mask"?: a collection's quality band (as for cube.reduce), "bbox"?: [w, s, e, n] | "view" (the collection's area), "maxCloud"?: a collection's cloud cover cap, "cellSize"?: a collection's cell size in the files' units (the overview level nearest it is read; a GeoTIFF in strips without one near it takes it with "resampling": "average"), "resampling"?: "nearest" (default: that overview's pixels as stored) | "average" (each cell the mean of the full images' pixels in it, which reads them), "band"?: 1-based (a stack's band), "dates"?: [dates] (a stack's or the bands' dates, in their order; default: read from the layers' names or files, or the bands' names), "start"?, "end"?: dates (a whole number from 1000 to 9999 is a year; an end given as a year or a month takes all of it), "months"?: [1–12] (one season across years), "test"?: "hamedRao" (default) | "yueWang" | "seasonal" | "original", "seasons"?: parts of a year for the seasonal test (default 12), "alpha"?: 0.05 (above 0, below 0.5), "minValid"?: dates a cell needs (default: half of them, at least 4; the seasonal test also needs 4 in seasons of two or more), "per"?: "year" (default) | "decade", "name"?: text, "ran"?: (internal: a trend the app has worked out), "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → four raster layers: Sen's slope, the test's Z and p-value, and the slope where p < alpha"#,
     )
-    .read_ahead(TRENDING, true, trend_ahead),
+    .read_ahead(TRENDING, true, trend_ahead)
+    .opens(open_login),
     C::new("cube.reduce", "Summarise a Data Cube over Time", "Analyze › Workflows", reduce_cmd).inputs(cube_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files)).params(
         r#"{"cube"?: an entry of cube.catalog (as for cube.trend) | "layers"?: [raster layers, a date each; one on another grid is resampled (nearest) onto the first's] | "layer"?: a Zarr layer or a raster of several bands, a date each (default: the active layer) | "path"?: a Zarr store's folder | "url"?: a Zarr store's address, or a STAC collection's API (as for stac.addCube) | "collection": a STAC collection (read in place over an area, in pieces when large; with url, asset, bbox, maxCloud, cellSize and resampling below, and "start", "end"; in the web app the call answers {"pending": true, "summary": n} and the layers are added once read, with progress and Cancel in the status bar; there, items whose files need signed addresses are refused and a public bucket's region is the one its address names, never probed), "variable"?, "index"?, "crs"?: a Zarr variable's (as for zarr.reduce), "asset"?: the collection's band, such as NDVI, "assets"?: [2–16 of the collection's bands, such as ["B04", "B03", "B02"]] (instead of asset, for mean, median, first or firstDate: one layer a group with a band for each, drawn as RGB when three (firstDate: one band, the date all of them were taken at); a cell goes in at a date only with a value in every band, and median takes each cell's bands from one date, the one whose bands' sum is the middle (the lower of two); items without all of them are left out), "mask"?: {"asset": the items' quality band, such as SCL, Fmask, qa_pixel or CMASK, and one of "keep": [classes] | "drop": [classes] | "bits": {"set"?: [bits on], "unset"?: [bits off]} (bits 0–63)} (a collection's: a cell is taken at a date only where the same item's quality band lets it through, read onto the band's grid by nearest neighbour; items without it are left out), "bbox"?: [w, s, e, n] | "view" (the collection's area), "maxCloud"?: a collection's cloud cover cap, "cellSize"?: a collection's cell size in the files' units (the overview level nearest it is read; a GeoTIFF in strips without one near it takes it with "resampling": "average"), "resampling"?: "nearest" (default) | "average" (as for cube.trend), "band"?: 1-based (a stack's band), "dates"?: [dates] (a stack's or the bands' dates, in their order; default: read from the layers' names or files, or the bands' names), "stat": "mean"|"median"|"min"|"max"|"sum"|"std" (the population standard deviation, n)|"count"|"countAbove"|"first" (the value at the cell's first date with one, in "order": the best pixel)|"firstDate" (the date of the value first takes, as days since 1970-01-01, its legend the dates)|"mode" or "majority" (a categorical cube's most frequent class; the least of those tied)|"modeCount" (how many dates had the mode)|"variety" (how many classes)|"changes" (how many times the class changed from one valued date to the next)|"longestRun" (the class of the longest run of dates in one class; the least of those tied)|"longestRunLength" (how many dates that run lasted)|"frequency" (a layer for each class met: its count of dates)|"countIn" (how many dates in the classes given), "order"?: first's and firstDate's order of the dates: "clear" (the default with a mask: by the share of the area the mask lets through, the clearest first) | "date" (the default without one: the earliest first) | "-date" (the latest first), "above"?: number (countAbove's threshold), "classes"?: [whole numbers 0–255, at most 256] (countIn's classes), "by"?: "all" (default: one layer) | "year" (a layer for each calendar year) | "month" (a layer for each month of the year, across years), "start"?, "end"?: dates (as for cube.trend), "months"?: [1–12] (a season across years), "minValid"?: 0–1 (a cell with a smaller share of its group's dates is left empty; default 0), "name"?: text, "ran"?: (internal: a summary the app has worked out), "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} → raster layers of the statistic, one for each group (frequency: one for each class of each group)"#,
     )
-    .read_ahead(SUMMARISING, true, reduce_ahead)]
+    .read_ahead(SUMMARISING, true, reduce_ahead)
+    .opens(open_login)]
 }
 
 /// The most cell values a cube is read into at once (cells × dates): 64 million, 256 MB, on the
@@ -1742,6 +1744,27 @@ impl Worked {
 fn works_ahead(p: &Value) -> bool {
     p.get("ran").is_none_or(Value::is_null)
 }
+
+/// Opens the login a STAC collection's cube sends, as its preparation would, before the accounts
+/// it is bound to are recorded. The other cubes' preparations send no web login.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    // This runs again as a read lands, with what was read placed: nothing is left to open, and an
+    // entry gone from the hosted list by then mustn't turn that away.
+    let landing = [TRENDING, SUMMARISING].iter().any(|name| super::reads::peek::<Worked>(s, name).is_some());
+    if landing || !works_ahead(p) {
+        return Ok(());
+    }
+    let p = super::cube_catalog::with_entry(p)?;
+    // The preparation's own choice (`layers` comes first); one it can't make is its to refuse.
+    if matches!(cube_choice(s, &p), Ok(CubeChoice::Collection)) {
+        super::stac::open_login(s, &p)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_open as open_login;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn trend_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
@@ -3636,6 +3659,21 @@ fn cube_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inpu
 
 #[cfg(test)]
 mod tests {
+    /// A trend or summary read for a catalog entry gone from the list by the time it lands is
+    /// still the one landed; a fresh request looks the entry up.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_landing_trend_does_not_look_its_entry_up_again() {
+        let mut s = crate::Session::new(crate::Project::default());
+        let p = serde_json::json!({"cube": "no-such-entry", "stat": "mean"});
+        for (command, name) in [("cube.trend", super::TRENDING), ("cube.reduce", super::SUMMARISING)] {
+            assert!(super::open_login(&mut s, &p).is_err(), "{command}");
+            let read = super::Worked { made: Err("what was read".into()), said: Vec::new() };
+            let why = super::super::reads::taking(&mut s, name, read, |s| s.run(command, &p)).unwrap_err();
+            assert_eq!(why, "what was read", "{command}");
+        }
+    }
+
     /// Things read one after another with callbacks (#3883): each placed in turn whether answered
     /// at once or later on another thread, 100,000 answered at once without the stack growing, and
     /// none asked for once cancelled, the run ending as cancelled.
