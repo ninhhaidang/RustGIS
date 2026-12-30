@@ -1148,9 +1148,12 @@ value, and coordinates that aren't finite numbers, are left out and said, as for
 Interpolation. It adds **two separate Float32 GeoTIFF layers**: the prediction, named by
 `output`, and `<output>_variance`.
 
-**Clip** (`clip`) keeps the parts of `input` inside the `clip` polygons. It gives one notice with
-the count of output polygon features whose total area is less than one millionth (`1e-6`) of
-their input feature's area, measured in the overlay plane. These may be slivers along the clip
+**Clip** (`clip`) keeps the parts of `input` inside the `clip` polygons. In the Tools pane,
+choose the polygon layer in **Clip Features** before running. The input stays visible in the
+map after the clip. Hide it in the Layers pane to inspect the result on its own.
+
+Clip gives one notice with the count of output polygon features whose total area is less than
+one millionth (`1e-6`) of their input feature's area, measured in the overlay plane. These may be slivers along the clip
 boundary; they are kept unchanged. Check these features before using the result as a map series
 index, where a tiny sliver can make an apparently empty page. A genuine small piece of a very
 large input can also trigger this notice. Pieces at or above the ratio give no sliver notice,

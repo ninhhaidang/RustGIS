@@ -4104,6 +4104,8 @@ impl GpForm {
         let external = rustgis_engine::analysis::is_external(spec);
         for p in spec.params {
             let v = match p.kind {
+                // Picking the active polygon for both Clip fields can reproduce the input.
+                ParamKind::PolygonLayer if spec.id == "clip" && p.name == "clip" => None,
                 ParamKind::Layer
                 | ParamKind::PolygonLayer
                 | ParamKind::PointLayer
@@ -5377,7 +5379,9 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             Some(opts) => {
                 let choice = matches!(p.kind, ParamKind::Choice(_));
                 let shown = |v: &str| {
-                    if v.is_empty() {
+                    if v.is_empty() && spec.id == "clip" && p.name == "clip" {
+                        tl!("Choose a polygon layer").to_string()
+                    } else if v.is_empty() {
                         "—".to_string()
                     } else if choice {
                         tl!(v).to_string()
@@ -5487,7 +5491,8 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         let idle = idle && app.gp.tool_run.is_none() && app.gp.picking_save != Some(spec.id) && !waits_for_geolibre_install(app, spec);
         #[cfg(target_arch = "wasm32")]
         let idle = idle && app.gp.worker.is_none();
-        if crate::widgets::primary_button(ui, tl!("Run"), idle, vec2(96.0, 30.0)).clicked() {
+        let needs_clip_mask = spec.id == "clip" && app.gp.values.get("clip").is_none_or(|name| name.trim().is_empty());
+        if crate::widgets::primary_button(ui, tl!("Run"), idle && !needs_clip_mask, vec2(96.0, 30.0)).clicked() {
             // A blank output opens Save As before any work starts. Cancelling writes nothing.
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -12745,6 +12750,43 @@ pub(crate) mod tests {
         }
         assert_eq!(tool_form_number("odCostMatrix", "cutoff", "NaN"), Value::Null);
         assert_eq!(tool_form_number("plugin.example", "snapDistance", "inf"), Value::Null);
+    }
+
+    #[test]
+    fn clip_requires_an_explicit_mask_in_the_tool_form() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.select", json!({"layer": "Countries"})).unwrap();
+        app.run("ui.gp.open", json!({"tool": "clip"})).unwrap();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 550.0)).build_ui_state(
+            move |ui, app| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let tokens = Tokens::get(ui.ctx());
+                geoprocessing(app, ui, &tokens);
+            },
+            app,
+        );
+        h.run();
+        assert_eq!(h.state().gp.values.get("input").map(String::as_str), Some("Countries"));
+        assert!(h.get_by_role_and_label(Role::Button, "Run").accesskit_node().is_disabled());
+        h.get_by_role_and_label(Role::ComboBox, "Clip Features").click();
+        h.run();
+        h.get_by_label("Lakes").click();
+        h.run();
+        assert_eq!(h.state().gp.values.get("clip").map(String::as_str), Some("Lakes"));
+        assert!(!h.get_by_role_and_label(Role::Button, "Run").accesskit_node().is_disabled());
+
+        h.state_mut().run("ui.gp.open", json!({"tool": "clip", "values": {"clip": "Countries"}})).unwrap();
+        h.run();
+        assert_eq!(h.state().gp.values.get("clip").map(String::as_str), Some("Countries"));
+        assert!(!h.get_by_role_and_label(Role::Button, "Run").accesskit_node().is_disabled());
     }
 
     #[test]
