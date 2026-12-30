@@ -6145,17 +6145,71 @@ fn found_xy_in_rows(headers: &[String], rows: &[impl TextRow], types: &[Option<F
     Ok(Some(if prefer_geographic { geographic } else { xy }))
 }
 
-/// A WKT column found: one named like geometry whose first value reads as WKT.
+/// Whether text that doesn't read as WKT starts as a geometry does (`POINT Z (`, `CIRCULARSTRING(`),
+/// curves and surfaces included, with a number, bracket, kind or `EMPTY` inside, unlike `Point (north)`.
+fn starts_as_wkt(text: &str) -> bool {
+    const KINDS: &[&str] = &[
+        "POINT",
+        "LINESTRING",
+        "POLYGON",
+        "MULTIPOINT",
+        "MULTILINESTRING",
+        "MULTIPOLYGON",
+        "GEOMETRYCOLLECTION",
+        "CIRCULARSTRING",
+        "COMPOUNDCURVE",
+        "CURVEPOLYGON",
+        "MULTICURVE",
+        "MULTISURFACE",
+        "POLYHEDRALSURFACE",
+        "TIN",
+        "TRIANGLE",
+    ];
+    let text = text.trim();
+    let body = match text.get(..5) {
+        Some(p) if p.eq_ignore_ascii_case("SRID=") => text.split_once(';').map_or("", |(_, body)| body),
+        _ => text,
+    };
+    // The words before the first bracket: the kind, then its dimensions, if apart.
+    let Some((head, inside)) = body.split_once(['(', '[']) else { return false };
+    let mut words = head.split_whitespace();
+    let Some(kind) = words.next() else { return false };
+    let dims_fit = words.next().is_none_or(|w| ["Z", "M", "ZM"].iter().any(|d| w.eq_ignore_ascii_case(d)));
+    let is_kind = |word: &str| {
+        let base = word.strip_suffix(['M', 'm']).unwrap_or(word);
+        let base = base.strip_suffix(['Z', 'z']).unwrap_or(base);
+        KINDS.iter().any(|k| base.eq_ignore_ascii_case(k))
+    };
+    let inside = inside.trim_start();
+    let word = inside.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("");
+    let geometry_inside = if word.is_empty() {
+        inside.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | '(' | '['))
+    } else {
+        ["NaN", "EMPTY"].iter().any(|w| word.eq_ignore_ascii_case(w)) || is_kind(word)
+    };
+    dims_fit && words.next().is_none() && is_kind(kind) && geometry_inside
+}
+
+/// A WKT column found: one named like geometry whose first value reads as WKT, passing over
+/// `<Null>` and WKT that doesn't read, which are counted when the rows are read. Any other text
+/// first, or no value that reads, leaves the column an attribute, which keeps its text.
 fn found_wkt(headers: &[String], rows: &[impl TextRow], budget: Option<&CsvReadBudget<'_>>) -> Result<Option<usize>> {
-    // The name first: looking for a column's first value costs a pass over the rows.
+    // The name first: looking for a column's value costs up to a pass over the rows.
     for (i, header) in headers.iter().enumerate() {
         if !WKT_NAMES.iter().any(|name| header.trim().eq_ignore_ascii_case(name)) {
             continue;
         }
-        if let Some(first) = rows.iter().filter_map(|r| r.cell(i)).map(str::trim).find(|s| !s.is_empty())
-            && csv_parse_wkt(first, budget, 0)?.is_some()
-        {
-            return Ok(Some(i));
+        for (n, row) in rows.iter().enumerate() {
+            if n.is_multiple_of(4096) {
+                crate::progress::check()?;
+            }
+            let Some(text) = row.cell(i).map(str::trim).filter(|s| !s.is_empty() && !Value::is_null_marker(s)) else { continue };
+            if csv_parse_wkt(text, budget, 0)?.is_some() {
+                return Ok(Some(i));
+            }
+            if !starts_as_wkt(text) {
+                break;
+            }
         }
     }
     Ok(None)
@@ -6173,7 +6227,7 @@ pub struct Columns {
     pub delimiter: Option<u8>,
 }
 
-/// The rows [`csv_columns`] samples for coordinate ranges and a WKT column's first value.
+/// The rows [`csv_columns`] samples for coordinate ranges and a WKT column's values.
 const COLUMN_SAMPLE_ROWS: usize = 1000;
 
 /// The columns of rows under a header row, as [`read_rows`] would find them with `crs`.
@@ -6201,7 +6255,7 @@ fn columns_of_with_budget(
 }
 
 /// The columns of delimited text (split at `delimiter`, or the one found), without reading all
-/// of it: coordinate ranges and a WKT column's first value are checked within
+/// of it: coordinate ranges and a WKT column's values are checked within
 /// the first [`COLUMN_SAMPLE_ROWS`] rows only. A projected `crs` prefers planar x/y or
 /// easting/northing names over longitude/latitude, without inspecting coordinate ranges.
 pub fn csv_columns(text: &str, delimiter: Option<u8>, crs: Option<Crs>) -> Result<Columns> {
@@ -16382,7 +16436,7 @@ mod tests {
         assert_eq!((c.x.as_deref(), c.y.as_deref()), (Some("lon"), Some("lat")));
         let c = csv_columns("easting,lat\n1,2\n", None, None).unwrap();
         assert_eq!((c.x, c.y), (None, None));
-        // A WKT column by its name and first value, not by its name alone.
+        // A WKT column by its name and values, not by its name alone.
         let c = csv_columns("id,geometry\n1,\n2,POINT (1 2)\n", None, None).unwrap();
         assert_eq!(c.wkt.as_deref(), Some("geometry"));
         assert_eq!(csv_columns("id,geometry\n1,not wkt\n", None, None).unwrap().wkt, None);
