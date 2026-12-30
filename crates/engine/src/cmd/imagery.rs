@@ -261,22 +261,26 @@ fn replace(s: &mut Session, layer: &str, r: Raster) -> CmdResult {
     replace_layer(s, layer, layer_of(r)?)
 }
 
-/// [`replace`], with the new pixels already in a layer (kept in a file, say, not embedded).
-fn replace_layer(s: &mut Session, layer: &str, mut new: rustgis_map::RasterLayer) -> CmdResult {
-    let id = s.map().layer_by_name(layer).map(|l| l.id).ok_or_else(|| format!("no raster layer '{layer}'"))?;
-    // A local engineering drawing's map and a raster with a place on the globe never go together,
-    // nor the other way round (#1971): a scan placed by longitude/latitude on a drawing's map, say.
-    // Refused, the map left as it is, rather than turned to the raster's kind.
+/// A replacement stays on its map: a local engineering drawing and a raster with a place on
+/// the globe never go together, nor the other way round (#1971).
+fn check_replacement_system(s: &Session, layer: &str, system: Crs) -> Result<(), String> {
     let engineering = s.map().projection == rustgis_map::Projection::Engineering;
-    if let Some(system) = super::navigate::raster_system(&new)
-        && (system == Crs::Engineering) != engineering
-    {
+    if (system == Crs::Engineering) != engineering {
         let why = if engineering {
             "a local engineering drawing's map, with no place on the globe, can't show it placed by longitude/latitude or another georeferenced system: add it to a map of its own"
         } else {
             "a local engineering drawing has no place on the globe, and this map shows layers with one: place it in the map's system, or add it to a map of its own"
         };
         return Err(format!("{layer}: {why}"));
+    }
+    Ok(())
+}
+
+/// [`replace`], with the new pixels already in a layer (kept in a file, say, not embedded).
+fn replace_layer(s: &mut Session, layer: &str, mut new: rustgis_map::RasterLayer) -> CmdResult {
+    let id = s.map().layer_by_name(layer).map(|l| l.id).ok_or_else(|| format!("no raster layer '{layer}'"))?;
+    if let Some(system) = super::navigate::raster_system(&new) {
+        check_replacement_system(s, layer, system)?;
     }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     if let Some(old) = &l.raster {
@@ -1166,9 +1170,13 @@ fn warp_plan(
     super::exports::no_layer_file(s, p)?;
     keep_source_check(s, p)?;
     let (mut plan, path, new_layer, notes) = warp_plan_of(p, r)?;
+    let layer = raster_name(s.map(), p)?;
+    // Refuse before a warp writes or commits its file. A named result can get a map of its own (#6201).
+    if new_layer.is_none() {
+        check_replacement_system(s, layer, plan.options.crs)?;
+    }
     if p.get("keepSource") == Some(&Value::Bool(true)) {
         // Never the layer's own warped pixels: a missing layer is an error, not a second warp over the first.
-        let layer = raster_name(s.map(), p)?;
         let raster = s.map().layer_by_name(layer).and_then(|l| l.raster.clone()).ok_or("keepSource: no such raster layer")?;
         plan.keep = true;
         // A first fit warps the layer's own pixels (the file's, as it was read); a later one, or one of a turned scan (#5932),
@@ -1176,15 +1184,14 @@ fn warp_plan(
         if raster.georef.is_some() || raster.turn.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
-    } else if let Some(raster) = raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.clone()) {
+    } else if let Some(raster) = s.map().layer_by_name(layer).and_then(|l| l.raster.clone()) {
         // A fit with no keepSource of a fitted or turned scan (a new layer, or the layer's own raster replaced) is made from its
         // file, not from the pixels of its fit or turn.
         // A turn is only stored for a scan read from a file here or held in the project: one in a hand-edited project that isn't
         // is not read, as a keepSource's file isn't.
         if raster.turn.is_some() && !raster.is_keepable_scan() {
             return Err(format!(
-                "{}: it is turned but is not a scan read from a file on this computer or held in the project: it is not fitted from its file",
-                raster_name(s.map(), p)?
+                "{layer}: it is turned but is not a scan read from a file on this computer or held in the project: it is not fitted from its file"
             ));
         }
         if raster.georef.is_some() || raster.turn.is_some() {

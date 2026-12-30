@@ -265,6 +265,50 @@ fn a_scan_on_an_engineering_map_is_not_placed_on_the_globe() {
     assert_eq!(s.map().projection, Projection::Engineering);
 }
 
+/// An unnamed warp must fit the current map before it can create or replace a file (#6201).
+#[test]
+fn a_warp_refused_by_the_map_leaves_the_file_and_scan_alone() {
+    let dir = Dir::new("warp");
+    for (drawing, why) in [(true, "can't show it placed by longitude/latitude"), (false, "this map shows layers with one")] {
+        let mut s = Session::new(Project::default());
+        add(&mut s, "base", if drawing { SECTION } else { PLACES });
+        super::move_scan::add_scan(&mut s, 1);
+        let map = s.project.active_map;
+        let file = dir.file(if drawing { "new.tif" } else { "existing.tif" });
+        let mut p = json!({
+            "layer": "portrait", "transform": "affine", "path": file,
+            "points": [[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]
+        });
+        if !drawing {
+            p["pointsCrs"] = json!("ENGINEERING");
+            std::fs::write(&file, b"earlier").unwrap();
+        }
+        let before = crate::cmd::imagery::raster(&s, &p, "test fixture").unwrap();
+        let error = s.run("raster.georeference", &p).unwrap_err();
+        assert!(error.contains(why), "{error}");
+        if drawing {
+            assert!(!std::path::Path::new(&file).try_exists().unwrap(), "the refused warp created a file");
+        } else {
+            assert!(std::fs::read(&file).unwrap() == b"earlier", "the refused warp replaced the file");
+        }
+        assert_eq!(crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &p).err(), Some(error));
+        assert_eq!(s.project.active_map, map);
+        assert!(std::sync::Arc::ptr_eq(&before, &crate::cmd::imagery::raster(&s, &p, "test fixture").unwrap()));
+
+        // A named result can go on its own map; a compatible replacement stays on this one.
+        if drawing {
+            p["name"] = json!("placed");
+        } else {
+            p["pointsCrs"] = json!(4326);
+        }
+        s.run("raster.georeference", &p).unwrap();
+        assert_eq!(s.project.active_map != map, drawing);
+        let layer = s.map().layer_by_name(if drawing { "placed" } else { "portrait" }).unwrap();
+        assert_eq!(layer.raster.as_ref().unwrap().path.as_deref(), Some(file.as_str()));
+        assert_eq!(rustgis_data::raster::read_path(std::path::Path::new(&file)).unwrap().crs, Crs::LonLat);
+    }
+}
+
 /// A GeoPackage table in the undefined Cartesian system (srs_id -1) is read as a drawing now: one
 /// an older version linked in place, as longitude/latitude, isn't reopened in place, where it would
 /// be drawn on the globe, but says to add it again (#1971).
