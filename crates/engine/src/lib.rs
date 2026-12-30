@@ -1046,13 +1046,24 @@ fn run_target(params: &Value) -> Option<String> {
     format_run_target(name)
 }
 
-/// An undo or redo step: the project before it, the layout open then, its label, who made it,
-/// which state of the project it is ([`Session::dirty`]), and the identities of its feature
-/// allocations for memory accounting. File origins accompany changes made by the command only:
-/// undoing an ordinary edit must not undo a subsequent Save As.
+/// The layout and other open items remembered with an undo/redo step.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+struct OpenViews {
+    layout: Option<usize>,
+    report: Option<usize>,
+    presentation: Option<usize>,
+    notebook: Option<usize>,
+}
+
+/// An undo or redo step: the project before it, the views open then, its label, who made it,
+/// which state of the project it is ([`Session::dirty`]), the identities of its feature
+/// allocations for memory accounting, and its pending S3 connection choices. File origins
+/// accompany changes made by the command only: undoing an ordinary edit must not undo a
+/// subsequent Save As.
 type Step = (
     Project,
-    Option<usize>,
+    OpenViews,
     &'static str,
     Option<String>,
     u64,
@@ -1060,6 +1071,7 @@ type Step = (
     (policy::Trust, policy::Trust, policy::Trust),
     construction::Cache,
     undo_memory::SnapshotMemory,
+    Vec<s3_connections::PendingS3>,
 );
 
 /// Work handed to the engine by a front end, pending or ready for its command. All of it
@@ -1150,6 +1162,7 @@ struct PutAside {
     layer_selection_of: Option<u32>,
     table_layer: Option<u32>,
     table_standalone: Option<u32>,
+    s3_pending: Vec<s3_connections::PendingS3>,
     tool: Tool,
     measurements: Vec<serde_json::Value>,
     topology_errors: Vec<TopologyIssue>,
@@ -4130,7 +4143,8 @@ impl Session {
         // The merge key asked for applies to this command only, whatever it does; and to a
         // command run by itself, not to those it runs.
         let merge = if self.depth == 0 { self.merge.take() } else { None };
-        let open_layout = self.active_layout;
+        let open_views = self.open_views();
+        let open_s3 = mutates.then(|| self.s3_pending.clone());
         // The project's generation rolls back with it: a project opened part way (a task's step)
         // and then undone is the one before, still open.
         let opened = self.opened;
@@ -4254,7 +4268,7 @@ impl Session {
                     self.undo_height += 1;
                     self.undo.push((
                         snap,
-                        open_layout,
+                        open_views,
                         label,
                         self.actor.clone(),
                         state,
@@ -4262,6 +4276,7 @@ impl Session {
                         trust.clone(),
                         construction_snapshot,
                         allocations,
+                        open_s3.unwrap_or_default(),
                     ));
                 } else if files.is_some()
                     && let Some(step) = self.undo.last_mut()
@@ -4298,12 +4313,20 @@ impl Session {
                     self.project.keep_layer_ids(&committed);
                 }
                 (self.trusted_tasks, self.trusted_models, self.trusted_notebooks) = trust;
-                self.active_layout = open_layout;
+                self.active_layout = open_views.layout;
+                (self.active_report, self.active_presentation, self.active_notebook) =
+                    (open_views.report, open_views.presentation, open_views.notebook);
                 self.active_layer = open_layer;
                 // Replaced during the command: what it held beside itself (its undo history, its
                 // trust, its unsaved state) comes back with it.
                 if self.opened != opened {
                     opened_files = self.give_back(opened);
+                }
+                // Restore the choices from command start, after give_back (which holds
+                // replacement-time state) and when the command failed without replacing.
+                if let Some(open_s3) = open_s3 {
+                    self.s3_pending = open_s3;
+                    s3_connections::refresh_pending_candidates(self);
                 }
                 if let Some(files) = files {
                     self.file_identity = files.identity;
@@ -4508,6 +4531,7 @@ impl Session {
             layer_selection_of: self.layer_selection_of.take(),
             table_layer: self.table_layer,
             table_standalone: self.table_standalone,
+            s3_pending: take(&mut self.s3_pending),
             tool: self.tool,
             measurements: take(&mut self.measurements),
             topology_errors: take(&mut self.topology_errors),
@@ -4565,6 +4589,7 @@ impl Session {
             layer_selection_of,
             table_layer,
             table_standalone,
+            s3_pending,
             tool,
             measurements,
             topology_errors,
@@ -4601,6 +4626,7 @@ impl Session {
         (self.project_starts, self.history_from_file) = (project_starts, history_from_file);
         (self.trusted_tasks, self.trusted_models, self.trusted_notebooks) = (trusted_tasks, trusted_models, trusted_notebooks);
         (self.active_layer, self.table_layer, self.table_standalone, self.tool) = (active_layer, table_layer, table_standalone, tool);
+        self.s3_pending = s3_pending;
         (self.layer_selection, self.layer_selection_of) = (layer_selection, layer_selection_of);
         (self.measurements, self.topology_errors, self.edit_counts) = (measurements, topology_errors, edit_counts);
         (self.path, self.model_run, self.style_view) = (path, model_run, style_view);
@@ -6182,9 +6208,12 @@ impl Session {
     }
 
     /// Forgets undo/redo and extent history and marks the project clean (after new/open, or a
-    /// front end setting up how the project starts): what [`PutAside`] holds, dropped.
+    /// front end setting up how the project starts): what [`PutAside`] holds, dropped, except the
+    /// pending S3 choices and in-flight opens that stay with the current project.
     pub fn clear_history(&mut self) {
         let mut replaced = self.take_project_state();
+        // Clearing history leaves the current project waiting for its S3 choices.
+        self.s3_pending = std::mem::take(&mut replaced.s3_pending);
         // So are the DEMs its open left to be read after it showed (#4383).
         self.terrain_blocks_opening = std::mem::take(&mut replaced.terrain_blocks_opening);
         // The layers still opening are the project's own, which stays. The opens said without
@@ -6286,20 +6315,32 @@ impl Session {
         Ok(Value::Null)
     }
 
+    fn open_views(&self) -> OpenViews {
+        OpenViews {
+            layout: self.active_layout,
+            report: self.active_report,
+            presentation: self.active_presentation,
+            notebook: self.active_notebook,
+        }
+    }
+
     /// Puts `p` in the project's place, for Undo, Redo or a restored checkpoint, keeping what a
-    /// swap doesn't take back. Returns the project swapped out, the layout open in it, its trust
-    /// and its constructions.
+    /// swap doesn't take back. Returns the project swapped out, the views open in it, its trust,
+    /// its constructions, and its pending S3 choices.
     fn swap_project(
         &mut self,
         p: Project,
-        saved: Option<usize>,
+        saved: OpenViews,
         trust: (policy::Trust, policy::Trust, policy::Trust),
         constructions: construction::Cache,
+        s3_pending: Vec<s3_connections::PendingS3>,
         mut files: Option<&mut ProjectFiles>,
-    ) -> (Project, Option<usize>, (policy::Trust, policy::Trust, policy::Trust), construction::Cache) {
-        let (open, was) = (self.open_layout_name(), self.active_layout);
+    ) -> (Project, OpenViews, (policy::Trust, policy::Trust, policy::Trust), construction::Cache, Vec<s3_connections::PendingS3>) {
+        let (open, was) = (self.open_layout_name(), self.open_views());
         let cur = std::mem::replace(&mut self.project, p);
         let old_constructions = std::mem::replace(&mut self.constructions, constructions);
+        let old_s3 = std::mem::replace(&mut self.s3_pending, s3_pending);
+        s3_connections::refresh_pending_candidates(self);
         let old_trust = (
             std::mem::replace(&mut self.trusted_tasks, trust.0),
             std::mem::replace(&mut self.trusted_models, trust.1),
@@ -6310,25 +6351,31 @@ impl Session {
             std::mem::swap(&mut self.path, &mut files.path);
             std::mem::swap(&mut self.opened_package, &mut files.opened_package);
         }
+        let replaced_project = files.as_ref().is_some_and(|f| f.identity != self.file_identity);
         self.project.keep_table_ids(&cur);
         self.project.keep_layer_ids(&cur);
         self.project.keep_field_ids(&cur);
         self.keep_field_floors();
-        self.reopen_layout(open, saved);
+        self.reopen_layout(open, saved.layout);
+        if replaced_project {
+            self.active_report = saved.report.filter(|i| *i < self.project.reports.len());
+            self.active_presentation = saved.presentation.filter(|i| *i < self.project.presentations.len());
+            self.active_notebook = saved.notebook.filter(|i| *i < self.project.notebooks.len());
+        }
         self.keep_time_position(&cur);
         self.keep_tile_pick(&cur);
         self.keep_headers_said(&cur);
         self.keep_read_notes(&cur);
         self.keep_synced(&cur);
         // Only within one project: a step that opened another (a task's) swaps whole projects.
-        if files.as_ref().is_some_and(|f| f.identity != self.file_identity) {
+        if replaced_project {
             self.undo_memory.checkpoints.clear();
             self.undo_memory.dropped_checkpoints.clear();
         }
-        if files.as_ref().is_none_or(|f| f.identity == self.file_identity) && self.keep_shared_remote(&cur) {
+        if !replaced_project && self.keep_shared_remote(&cur) {
             self.mark_unsaved();
         }
-        (cur, was, old_trust, old_constructions)
+        (cur, was, old_trust, old_constructions, old_s3)
     }
 
     /// Whether the current call comes from the Assistant, an agent, a plugin, or an attributed
@@ -6351,9 +6398,12 @@ impl Session {
         // A step moved inside a command that fails is somewhere else in the history after it.
         self.attempt.disturbed = true;
         self.merged = None;
-        let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.undo.pop() else { return false };
+        let Some((p, saved, label, actor, state, mut files, trust, constructions, _, s3_pending)) = self.undo.pop() else {
+            return false;
+        };
         self.undo_height = self.undo_height.saturating_sub(1);
-        let (mut cur, was, old_trust, old_constructions) = self.swap_project(p, saved, trust, constructions, files.as_mut());
+        let (mut cur, was, old_trust, old_constructions, old_s3) =
+            self.swap_project(p, saved, trust, constructions, s3_pending, files.as_mut());
         if !self.is_agent_caller() {
             self.user_steps = self.user_steps.wrapping_add(1);
         }
@@ -6369,6 +6419,7 @@ impl Session {
             old_trust,
             old_constructions,
             allocations,
+            old_s3,
         ));
         self.touch_geometry_except(&kept);
         true
@@ -6379,8 +6430,11 @@ impl Session {
         // A step moved inside a command that fails is somewhere else in the history after it.
         self.attempt.disturbed = true;
         self.merged = None;
-        let Some((p, saved, label, actor, state, mut files, trust, constructions, _)) = self.redo.pop() else { return false };
-        let (mut cur, was, old_trust, old_constructions) = self.swap_project(p, saved, trust, constructions, files.as_mut());
+        let Some((p, saved, label, actor, state, mut files, trust, constructions, _, s3_pending)) = self.redo.pop() else {
+            return false;
+        };
+        let (mut cur, was, old_trust, old_constructions, old_s3) =
+            self.swap_project(p, saved, trust, constructions, s3_pending, files.as_mut());
         if !self.is_agent_caller() {
             self.user_steps = self.user_steps.wrapping_add(1);
         }
@@ -6397,6 +6451,7 @@ impl Session {
             old_trust,
             old_constructions,
             allocations,
+            old_s3,
         ));
         self.touch_geometry_except(&kept);
         true

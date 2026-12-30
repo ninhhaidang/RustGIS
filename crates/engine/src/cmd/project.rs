@@ -688,6 +688,9 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
     s.table_standalone = None;
     // The layout open when it was saved; one the file doesn't have is the map view (#3446).
     s.active_layout = s.project.saved_open_layout();
+    s.active_report = None;
+    s.active_presentation = None;
+    s.active_notebook = None;
     s.tool = Tool::Explore;
     s.clear_history();
     // Drop any cached network graph whose owning layer left with the replaced project or its undo history.

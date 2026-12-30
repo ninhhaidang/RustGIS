@@ -445,6 +445,22 @@ fn bind_group(s: &mut Session, g: &Group, c: &Connection) -> Result<Counts, Stri
     Ok(n)
 }
 
+/// Keep the resource even when the last connection disappears. A later connection can
+/// then be chosen without reopening the project. Never bind or fetch on this path.
+pub(crate) fn refresh_pending_candidates(s: &mut Session) {
+    let mut blocked = 0;
+    for p in &mut s.s3_pending {
+        let had_choices = !p.candidates.is_empty();
+        p.candidates = s.connections.connections.iter().filter(|c| matches(c, &p.endpoint, &p.bucket)).map(|c| c.id.clone()).collect();
+        if had_choices && p.candidates.is_empty() {
+            blocked += 1;
+        }
+    }
+    if blocked > 0 {
+        s.notify(format!("{blocked} pending S3 bucket(s) have no matching saved connection. Add one under Data Sources › Connections, then choose it to open the waiting sources."), true);
+    }
+}
+
 /// The user's choice of the saved connection `id` to read the sources of the pending resource
 /// that `source` is the address of (`connection.resolveS3`). The candidates are judged again
 /// against the connections as they are now, before anything happens; a stale choice does nothing.

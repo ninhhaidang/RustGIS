@@ -276,6 +276,9 @@ fn new(s: &mut Session, p: &Value) -> CmdResult {
         resolve_keys(s, &address_keys(&c.address));
         resolve_origins(s, &[&c]);
     }
+    if c.kind == "s3" {
+        crate::s3_connections::refresh_pending_candidates(s);
+    }
     Ok(shown_stripped(s, &c, stripped, address, key_hint.as_deref()))
 }
 
@@ -453,6 +456,9 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(d) = &decoded {
         s.notify(d.notice(&c.name), false);
     }
+    if old.kind == "s3" || c.kind == "s3" {
+        crate::s3_connections::refresh_pending_candidates(s);
+    }
     Ok(shown_stripped(s, &c, stripped, given_address, key_hint.as_deref()))
 }
 
@@ -471,6 +477,9 @@ fn duplicate(s: &mut Session, p: &Value) -> CmdResult {
     }
     resolve_keys(s, &address_keys(&c.address));
     resolve_origins(s, &[&c]);
+    if c.kind == "s3" {
+        crate::s3_connections::refresh_pending_candidates(s);
+    }
     Ok(shown(s, &c))
 }
 
@@ -498,6 +507,9 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
     if c.kind == "s3" {
         s3::disconnect(&c.name);
         s.s3_bindings.remove(&c.id);
+    }
+    if c.kind == "s3" {
+        crate::s3_connections::refresh_pending_candidates(s);
     }
     Ok(json!({"removed": c.id}))
 }

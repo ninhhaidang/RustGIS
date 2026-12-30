@@ -36970,6 +36970,176 @@ fn a_failed_command_reopens_the_layout_open_before_it() {
     assert_eq!(s.active_layout.and_then(|i| s.project.layouts.get(i)).map(|l| l.name.as_str()), Some("A"));
 }
 
+fn saved_s3_connection(id: &str, bucket: &str) -> crate::connections::Connection {
+    crate::connections::Connection {
+        id: id.into(),
+        name: id.into(),
+        kind: "s3".into(),
+        options: std::collections::BTreeMap::from([("buckets".into(), bucket.into())]),
+        ..Default::default()
+    }
+}
+
+fn project_with_choices() -> Session {
+    let mut s = world();
+    for name in ["First", "Second"] {
+        s.run("report.new", &json!({"name": name, "layer": "Countries", "fields": ["name"]})).unwrap();
+        s.run("presentation.new", &json!({"name": name})).unwrap();
+        s.run("notebook.new", &json!({"name": name})).unwrap();
+    }
+    s.active_report = Some(1);
+    s.active_presentation = Some(1);
+    s.active_notebook = Some(1);
+    s.connections.connections.push(saved_s3_connection("first", "maps"));
+    s.connections.connections.push(saved_s3_connection("second", "maps"));
+    s.s3_pending.push(crate::s3_connections::PendingS3 {
+        source: "s3://maps/data".into(),
+        endpoint: None,
+        bucket: "maps".into(),
+        candidates: vec!["first".into(), "second".into()],
+    });
+    s
+}
+
+#[test]
+fn project_choices_do_not_carry_over_even_when_the_indices_fit() {
+    let mut s = project_with_choices();
+    let text = serde_json::to_string(&s.project).unwrap();
+    s.run("project.openText", &json!({"text": text})).unwrap();
+    assert_eq!((s.project.reports.len(), s.project.presentations.len(), s.project.notebooks.len()), (2, 2, 2));
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (None, None, None));
+    assert!(s.s3_pending.is_empty());
+}
+
+#[test]
+fn project_choices_return_after_failed_replacement() {
+    let mut s = project_with_choices();
+    s.clear_history();
+    assert_eq!(s.s3_pending.len(), 1);
+    let mut during = None;
+    let result = s.guarded("Task", true, |s| {
+        s.run("project.new", &json!({"name": "Other"}))?;
+        during = Some((s.s3_pending.is_empty(), s.active_report, s.active_presentation, s.active_notebook));
+        Err("a later step failed".into())
+    });
+    assert_eq!(result.unwrap_err(), "a later step failed");
+    assert_eq!(during, Some((true, None, None, None)));
+    assert_eq!(s.s3_pending.len(), 1);
+    assert_eq!(s.s3_pending[0].candidates, ["first", "second"]);
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (Some(1), Some(1), Some(1)));
+}
+
+#[test]
+fn project_s3_choices_roll_back_without_or_before_replacement() {
+    let mut s = project_with_choices();
+    let original = s.s3_pending.clone();
+    // A choice removed in an earlier step returns when a later step fails without replacing.
+    let mut during = None;
+    let result = s.guarded("Task", true, |s| {
+        s.s3_pending.clear();
+        during = Some(s.s3_pending.len());
+        Err("later step failed".into())
+    });
+    assert_eq!(result.unwrap_err(), "later step failed");
+    assert_eq!(during, Some(0));
+    assert_eq!(s.s3_pending, original);
+
+    // A choice added before a replacement is rolled back with the command, not kept via PutAside.
+    s.connections.connections.push(saved_s3_connection("extra", "imported"));
+    let mut during = None;
+    let result = s.guarded("Task", true, |s| {
+        s.s3_pending.push(crate::s3_connections::PendingS3 {
+            source: "s3://imported/layer".into(),
+            endpoint: None,
+            bucket: "imported".into(),
+            candidates: vec!["extra".into()],
+        });
+        s.run("project.new", &json!({"name": "Other"}))?;
+        during = Some(s.s3_pending.len());
+        Err("replacement step failed".into())
+    });
+    assert_eq!(result.unwrap_err(), "replacement step failed");
+    assert_eq!(during, Some(0));
+    assert_eq!(s.s3_pending, original);
+}
+
+#[test]
+fn project_choices_follow_undo_and_redo_across_replacement() {
+    let mut s = project_with_choices();
+    s.active_report = Some(0);
+    s.active_presentation = Some(0);
+    s.active_notebook = Some(0);
+    s.connections.connections.push(saved_s3_connection("third", "other"));
+    let original_s3 = s.s3_pending.clone();
+    let other_text = serde_json::to_string(&world().project).unwrap();
+    let replacement_s3 = crate::s3_connections::PendingS3 {
+        source: "s3://other/data".into(),
+        endpoint: None,
+        bucket: "other".into(),
+        candidates: vec!["third".into()],
+    };
+
+    // Case 1: replacement clears all choices (project.new); undo restores them and redo clears again.
+    s.guarded("Replace With New", true, |s| {
+        s.run("project.new", &json!({"name": "Blank"}))?;
+        Ok(Value::Null)
+    })
+    .unwrap();
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (None, None, None));
+    assert!(s.s3_pending.is_empty());
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (Some(0), Some(0), Some(0)));
+    assert_eq!(s.s3_pending, original_s3);
+    s.run("edit.redo", &Value::Null).unwrap();
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (None, None, None));
+    assert!(s.s3_pending.is_empty());
+    s.run("edit.undo", &Value::Null).unwrap();
+
+    // Case 2: replacement sets its own open items and S3 choices; undo and redo preserve each project's own.
+    s.guarded("Replace Project", true, |s| {
+        s.run("project.openText", &json!({"text": other_text}))?;
+        for name in ["Alpha", "Beta"] {
+            s.run("report.new", &json!({"name": name, "layer": "Countries", "fields": ["name"]}))?;
+            s.run("presentation.new", &json!({"name": name}))?;
+            s.run("notebook.new", &json!({"name": name}))?;
+        }
+        s.s3_pending.push(replacement_s3.clone());
+        Ok(Value::Null)
+    })
+    .unwrap();
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (Some(1), Some(1), Some(1)));
+    assert_eq!(s.s3_pending, vec![replacement_s3.clone()]);
+
+    // Undo restores the original project's open items and S3 choices.
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (Some(0), Some(0), Some(0)));
+    assert_eq!(s.s3_pending, original_s3);
+
+    // Redo restores the replacement project's open items and S3 choices.
+    s.run("edit.redo", &Value::Null).unwrap();
+    assert_eq!((s.active_report, s.active_presentation, s.active_notebook), (Some(1), Some(1), Some(1)));
+    assert_eq!(s.s3_pending, vec![replacement_s3]);
+
+    // Undo again, then removing the active report removes report 0 ("First"), not the last one.
+    s.run("edit.undo", &Value::Null).unwrap();
+    s.run("report.remove", &json!({})).unwrap();
+    assert_eq!(s.project.reports.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Second"]);
+
+    // Same-project undo does not overwrite a view-only selection switch, and refreshes S3 candidates
+    // against current saved connections without losing newly added compatible connections.
+    s.run("report.new", &json!({"name": "Third", "layer": "Countries", "fields": ["name"]})).unwrap();
+    s.run("report.activate", &json!({"report": "Second"})).unwrap();
+    s.run("map.rename", &json!({"name": "Renamed"})).unwrap();
+    s.connections.connections.push(saved_s3_connection("added", "maps"));
+    s.run("report.activate", &json!({"report": "Third"})).unwrap();
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.active_report, Some(1));
+    assert_eq!(s.s3_pending[0].candidates, ["first", "second", "added"]);
+    s.connections.connections.retain(|c| c.id != "second");
+    s.run("edit.redo", &Value::Null).unwrap();
+    assert_eq!(s.s3_pending[0].candidates, ["first", "added"]);
+}
+
 /// A command that opens another project part way and then fails (a plugin's command through its
 /// bridge) leaves the project before it open, counted as it was: the interface keeps what it
 /// holds for it.

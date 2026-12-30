@@ -1383,3 +1383,47 @@ fn s3_saved_changing_away_from_keys_forgets_the_pair() {
     assert_eq!(r["savedKeys"], false);
     assert!(spy.raw(&id).is_none());
 }
+
+#[test]
+fn project_choices_return_when_a_script_resolves_s3_then_fails() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::tests::isolate_process_test("s3_saved_tests::project_choices_return_when_a_script_resolves_s3_then_fails") {
+        return;
+    }
+    let p = saved_project("sv-proj-rollback");
+    let mut s = reopened(&p, &p.store, 2);
+    s.run("project.openText", &json!({"text": p.text})).unwrap();
+    let before = s.s3_pending.clone();
+    let choice = json!({"source": before[0].source, "id": "c2"});
+    let script = format!("connection.resolveS3 {choice}\nno.suchCommand");
+    let error = s.run("script.run", &json!({"script": script})).unwrap_err();
+    assert!(error.contains("no.suchCommand"), "{error}");
+    assert_eq!(s.s3_pending, before);
+    s.run("connection.resolveS3", &choice).unwrap();
+    assert!(s.s3_pending.is_empty());
+}
+
+#[test]
+fn project_choices_wait_for_a_new_connection_after_undo_with_no_candidates() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::tests::isolate_process_test("s3_saved_tests::project_choices_wait_for_a_new_connection_after_undo_with_no_candidates") {
+        return;
+    }
+    let p = saved_project("sv-proj-wait");
+    let store = Arc::new(Spy::default());
+    let mut s = reopened(&p, &store, 2);
+    s.run("project.openText", &json!({"text": p.text})).unwrap();
+    let source = s.s3_pending[0].source.clone();
+    let requests = p.srv.requests();
+    s.run("map.rename", &json!({"name":"Changed"})).unwrap();
+    s.connections.connections.clear();
+    let mark = s.notice_mark();
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.s3_pending.len(), 1);
+    assert!(s.s3_pending[0].candidates.is_empty());
+    assert_eq!(s.notices_since(mark).iter().filter(|n| n.text.contains("1 pending S3")).count(), 1);
+    let id = saved(&mut s, "replacement", &p.srv.base, "sv-proj-wait", "keys");
+    assert_eq!(s.s3_pending[0].candidates, [id.as_str()]);
+    assert_eq!(s.run("connection.resolveS3", &json!({"source":source,"id":id})).unwrap_err(), s3_keys::NONE_SAVED);
+    assert_eq!(p.srv.requests(), requests);
+}

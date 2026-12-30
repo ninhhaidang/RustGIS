@@ -1,6 +1,6 @@
 //! Named checkpoints of the open project, kept in memory until it closes (#4884): an Undo step
 //! the user or an agent names, so it outlives the Undo limit and can be gone back to.
-use crate::{CmdResult, Project, Session, construction, notice_text::NoticeText, policy, undo_memory};
+use crate::{CmdResult, OpenViews, Project, Session, construction, notice_text::NoticeText, policy, s3_connections, undo_memory};
 use rustgis_data::loss::LossCode;
 use serde_json::{Value, json};
 
@@ -29,6 +29,7 @@ pub(crate) struct Checkpoint {
     layout: Option<usize>,
     trust: (policy::Trust, policy::Trust, policy::Trust),
     constructions: construction::Cache,
+    s3_pending: Vec<s3_connections::PendingS3>,
     pub(crate) memory: undo_memory::SnapshotMemory,
     /// [`Session::user_steps`] when it was taken.
     pub(crate) user_steps: u64,
@@ -71,6 +72,7 @@ pub(crate) fn take(s: &mut Session, p: &Value) -> CmdResult {
         layout: s.active_layout,
         trust: (s.trusted_tasks.clone(), s.trusted_models.clone(), s.trusted_notebooks.clone()),
         constructions: s.constructions.clone(),
+        s3_pending: s.s3_pending.clone(),
         memory: undo_memory::SnapshotMemory::of(&project),
         user_steps: s.user_steps,
         database_saves: s.database_saves.len(),
@@ -120,7 +122,8 @@ pub(crate) fn restore(s: &mut Session, p: &Value) -> CmdResult {
         return Err(format!("an agent cannot restore \"{name}\": the user changed the project since it was taken"));
     }
     let (mut project, saves) = (checkpoint.project.clone(), checkpoint.database_saves);
-    let (layout, trust, constructions) = (checkpoint.layout, checkpoint.trust.clone(), checkpoint.constructions.clone());
+    let (layout, trust, constructions, s3_pending) =
+        (checkpoint.layout, checkpoint.trust.clone(), checkpoint.constructions.clone(), checkpoint.s3_pending.clone());
     for warning in Session::wait_in_place_point_clouds(&mut project, s.in_place_wait)? {
         s.warn(warning);
     }
@@ -137,7 +140,9 @@ pub(crate) fn restore(s: &mut Session, p: &Value) -> CmdResult {
     // Its rows aren't new ones: an edited database layer keeps their keys ([`crate::fresh_source_ids`]).
     s.restores = s.restores.wrapping_add(1);
     s.merged = None;
-    let (mut current, ..) = s.swap_project(project, layout, trust, constructions, None);
+    // Checkpoint restore stays in the same project (no files swapped), so swap_project only uses
+    // `layout` and leaves the active report, presentation, and notebook selections untouched.
+    let (mut current, ..) = s.swap_project(project, OpenViews { layout, ..Default::default() }, trust, constructions, s3_pending, None);
     let kept = s.keep_swapped_rows(&mut current);
     let mut empty_streamed = Vec::new();
     for map in &s.project.maps {
