@@ -68,16 +68,23 @@ pub struct Zm {
 /// geometry keeps while its vertices only move: what tells a row's heights and measures that a
 /// geometry is still theirs. Geometries laid out differently could share one, though hardly.
 fn layout(geometry: &Geometry) -> u64 {
-    let mix = |seen: u64, n: usize| (seen ^ n as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
-    let ring = |seen: u64, r: &Vec<crate::Coord>| mix(seen, r.len());
-    let parts = |seen: u64, p: &Vec<Vec<crate::Coord>>| p.iter().fold(mix(seen, p.len()), ring);
-    let seen = 0xcbf2_9ce4_8422_2325;
+    let ring = |seen: u64, r: &Vec<crate::Coord>| layout_mix(seen, r.len());
+    let parts = |seen: u64, p: &Vec<Vec<crate::Coord>>| p.iter().fold(layout_mix(seen, p.len()), ring);
+    let seen = LAYOUT_SEED;
     match geometry {
-        Geometry::Point(_) => mix(seen, 1),
-        Geometry::MultiPoint(p) => ring(mix(seen, 2), p),
-        Geometry::Line(p) => parts(mix(seen, 3), p),
-        Geometry::Polygon(p) => p.iter().fold(mix(mix(seen, 4), p.len()), parts),
+        Geometry::Point(_) => layout_mix(seen, 1),
+        Geometry::MultiPoint(p) => ring(layout_mix(seen, 2), p),
+        Geometry::Line(p) => parts(layout_mix(seen, 3), p),
+        Geometry::Polygon(p) => p.iter().fold(layout_mix(layout_mix(seen, 4), p.len()), parts),
     }
+}
+
+/// Where [`layout`] starts, and how it takes in each count: for a chunk that finds a row's
+/// layout from its offsets ([`crate::shapes::Shapes`]).
+pub(crate) const LAYOUT_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+pub(crate) fn layout_mix(seen: u64, n: usize) -> u64 {
+    (seen ^ n as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23)
 }
 
 /// A [`Zm`]'s values: one allocation, or none for the one or two a point has, so a point with a
@@ -211,6 +218,12 @@ impl Zm {
     /// Whether a replacement with `has_z` heights and `has_m` measures drops either kind this has.
     pub fn lost_kinds(&self, has_z: bool, has_m: bool) -> bool {
         (self.z().is_some() && !has_z) || (self.m().is_some() && !has_m)
+    }
+
+    /// These, told the [`layout`] of the geometry they are kept with.
+    pub(crate) fn laid_out(mut self, of: u64) -> Zm {
+        self.of = of;
+        self
     }
 
     /// How many vertices it has values for.
@@ -546,6 +559,19 @@ impl Shape {
         Ok(Some(Shape(Entry::Tall(Held::try_new(Tall { geometry, zm })?))))
     }
 
+    /// A stored row's entry: `geometry` and the heights and measures a chunk keeps for each of its
+    /// vertices ([`crate::shapes::Shapes`]).
+    pub(crate) fn stored(geometry: Geometry, mut zm: Zm) -> Shape {
+        zm.of = layout(&geometry);
+        Shape(Entry::Tall(Held::new(Tall { geometry, zm })))
+    }
+
+    /// [`Shape::stored`], the entry's allocation reserved fallibly.
+    pub(crate) fn try_stored(geometry: Geometry, mut zm: Zm) -> Result<Shape, TryReserveError> {
+        zm.of = layout(&geometry);
+        Ok(Shape(Entry::Tall(Held::try_new(Tall { geometry, zm })?)))
+    }
+
     /// A copy of the entry, every allocation of it reserved fallibly ([`Geometry::try_clone`]).
     pub(crate) fn try_clone(&self) -> Result<Shape, TryReserveError> {
         Ok(Shape(match &self.0 {
@@ -629,6 +655,7 @@ impl Shape {
     /// The memory the entry holds outside itself, spare capacity included, an allocation
     /// counted as it is: its geometry's vectors, and for one with heights or measures the
     /// allocation they and the geometry are kept in.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn held_bytes(&self) -> usize {
         self.heap_bytes(&|bytes| bytes)
     }
@@ -636,6 +663,17 @@ impl Shape {
     /// The allocator block taken by the boxed [`Tall`] entry of a shape with heights or measures.
     pub(crate) fn tall_bytes(block: &impl Fn(usize) -> usize) -> usize {
         block(size_of::<Tall>())
+    }
+}
+
+impl Shape {
+    /// What the entry of a row of `geometry` with `zm` holds on the heap ([`CellBytes`]),
+    /// without making it: `zm` only where it is the geometry's ([`Shape::kept`]).
+    pub(crate) fn heap_bytes_of(geometry: &Geometry, zm: Option<&Zm>, block: &impl Fn(usize) -> usize) -> usize {
+        match Shape::kept(Some(geometry), zm) {
+            Some(zm) => block(size_of::<Tall>()).saturating_add(geometry.heap_bytes(block)).saturating_add(zm.heap_bytes(block)),
+            None => geometry.heap_bytes(block),
+        }
     }
 }
 
@@ -1007,12 +1045,112 @@ mod tests {
         assert_own(&before, [a, b, a]);
     }
 
+    /// Rows of three parts, with and without geometry, heights and measures, and a row with
+    /// heights too big to keep flat in the second part.
+    fn runs_layer() -> Features {
+        let mut rows: Vec<Feature> = (0..2 * PART + 5).map(row).collect();
+        let n = 70_000;
+        let big = Geometry::Line(vec![(0..n).map(|i| Coord::new(i as f64, 1.0)).collect()]);
+        let zm = Zm::new(Some((0..n).map(|i| i as f64).collect()), None).unwrap();
+        rows.insert(PART + 3, Feature::with_shape(1_000_000, Some(Shape::with_zm(big, zm).unwrap()), vec![Value::Int(-1)]));
+        rows.into_iter().collect()
+    }
+
+    /// Each place moved a kilometre east, as a change of system moves it.
+    fn moved_east(rows: &mut [Feature]) {
+        for f in rows {
+            if let Some(g) = &mut f.geometry {
+                g.for_each_coord_mut(|c| c.x += 1000.0);
+            }
+        }
+    }
+
+    fn shapes(features: &Features) -> Vec<Option<Shape>> {
+        features.rows().map(RowRef::shape).collect()
+    }
+
+    #[test]
+    fn geometry_changed_in_runs_is_the_same_whatever_their_size() {
+        // Every row moved, one at a time.
+        let whole: Features = runs_layer()
+            .rows()
+            .map(|r| {
+                let mut f = r.to_feature();
+                moved_east(std::slice::from_mut(&mut f));
+                f
+            })
+            .collect();
+        let ids: Vec<u64> = whole.rows().map(|r| r.id()).collect();
+        // A byte a run takes a part at a time (three); a mebibyte takes the first two parts
+        // together (the second holds the big row) and then the last; no bound takes all three.
+        for (budget, least, most) in [(1, 3, 3), (1 << 20, 2, 3), (usize::MAX, 1, 1)] {
+            let mut features = runs_layer();
+            let before = features.clone();
+            let (mut next, mut runs) = (0, 0);
+            features
+                .try_geometry_runs_within(budget, |rows, start| {
+                    assert_eq!(start, next, "each run starts where the last ended");
+                    (next, runs) = (next + rows.len(), runs + 1);
+                    moved_east(rows);
+                    Ok::<(), ()>(())
+                })
+                .unwrap();
+            assert_eq!(next, features.len());
+            assert!((least..=most).contains(&runs), "{runs} runs of {budget} bytes");
+            assert_eq!(shapes(&features), shapes(&whole), "runs of {budget} bytes");
+            assert_eq!(features.rows().map(|r| r.id()).collect::<Vec<_>>(), ids);
+            // The copy it was made from keeps its own rows.
+            assert_eq!(shapes(&before), shapes(&runs_layer()));
+        }
+    }
+
+    #[test]
+    fn rows_an_undo_step_shares_are_counted_before_the_first_run_is_built() {
+        let mut features = runs_layer();
+        let shared = features.clone();
+        let (fired, seen) = (std::rc::Rc::new(std::cell::Cell::new(false)), std::rc::Rc::new(std::cell::Cell::new(false)));
+        let hook = {
+            let fired = fired.clone();
+            Box::new(move || fired.set(true))
+        };
+        let ((), called) = crate::before_rows_copy(hook, || {
+            features
+                .try_geometry_runs_within(1, |rows, _| {
+                    // As a copy of the shared rows would: before any run is built or changed.
+                    seen.set(seen.get() || !fired.get());
+                    moved_east(rows);
+                    Ok::<(), ()>(())
+                })
+                .unwrap()
+        });
+        assert!(called && !seen.get(), "the hook ran before the first run");
+        assert_eq!(shapes(&shared), shapes(&runs_layer()), "the step keeps its own rows");
+    }
+
+    #[test]
+    fn an_error_in_a_later_run_leaves_every_row_as_it_was() {
+        let mut features = runs_layer();
+        let want = shapes(&features);
+        let mut runs = 0;
+        let refused = features.try_geometry_runs_within(1, |rows, _| {
+            runs += 1;
+            moved_east(rows);
+            if runs == 2 {
+                rows[0].geometry = None;
+                return Err("refused");
+            }
+            Ok(())
+        });
+        assert_eq!((refused, runs), (Err("refused"), 2));
+        assert_eq!(shapes(&features), want, "not one row converted");
+    }
+
     #[test]
     fn geometry_rewritten_in_place_keeps_the_heights_of_its_vertices() {
         let (a, b) = (tall(1, true), tall(1, false));
         let mut features = layer([a, b, a, b, a, b]);
         let before = features.clone();
-        features.with_geometry_rows(|rows| {
+        let Ok(()) = features.try_geometry_runs(|rows, _| {
             // A change of coordinate system moves each place where it lies.
             rows[0].geometry.as_mut().unwrap().for_each_coord_mut(|c| c.x += 1000.0);
             // A place the new system can't hold leaves the row without geometry.
@@ -1023,6 +1161,7 @@ mod tests {
             rows[3].set_shape(shape_of(a)); // As many vertices of another kind, or in other parts, aren't these heights' either.
             rows[4].geometry = Some(Geometry::MultiPoint(vec![Coord::new(0.0, 0.0); 3]));
             rows[5].geometry = Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0); 2], vec![Coord::new(1.0, 1.0)]]));
+            Ok::<(), std::convert::Infallible>(())
         });
         let moved = shape_of(a).unwrap().geometry().map_coords(&|c| Coord::new(c.x + 1000.0, c.y));
         let rows: Vec<Option<Shape>> = features.rows().map(RowRef::shape).collect();
@@ -1067,8 +1206,9 @@ mod tests {
         let features = layer(keys);
         let flat: Features =
             keys.iter().map(|&k| Feature::new(k as u64, shape_of(k).map(|s| s.into_parts().0), vec![Value::Int(k as i64)])).collect();
-        // Each entry's allocation, and one for the six, three and six values.
-        let held = 3 * size_of::<Tall>() + (6 + 3 + 6) * size_of::<f64>();
+        // A height and a measure for each of the nine vertices: the row without measures has
+        // NaN for them, as its chunk keeps a measure for every vertex once one row has some.
+        let held = 2 * 9 * size_of::<f64>();
         assert_eq!(features.held_bytes(), flat.held_bytes() + held);
         assert_eq!(Features::held_bytes_for_rows(&features.to_rows()), Features::held_bytes_for_rows(&flat.to_rows()) + held);
         // A feature counts the values it owns, though its geometry is no longer theirs.

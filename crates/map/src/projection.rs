@@ -925,6 +925,17 @@ impl Flat {
         }
     }
 
+    /// [`Flat::project`] of a layer's row, made from where the row is kept: `None` without a
+    /// geometry.
+    pub fn project_row(&self, row: rustgis_data::RowRef<'_>) -> Option<rustgis_data::Geometry> {
+        if let Flat::Custom(p) = self
+            && p.edge().is_some()
+        {
+            return row.geometry().map(|g| self.project(&g));
+        }
+        row.map_coords(&|c: Coord| self.forward_checked(c).unwrap_or(Coord::new(f64::NAN, f64::NAN)))
+    }
+
     /// A longitude/latitude geometry in map coordinates, for drawing. Under a world projection it
     /// is first cut along the map's edge, so a feature across it (Russia under a 90°W central
     /// meridian) is drawn on both sides rather than as a band across the map (#209). Points the

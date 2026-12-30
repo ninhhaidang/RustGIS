@@ -106,6 +106,13 @@ pub(crate) fn projected_extent(g: &Geometry) -> rustgis_geom::Extent {
     ext
 }
 
+/// [`projected_extent`] of a row's geometry, read where it is kept; empty without one.
+pub(crate) fn projected_row_extent(row: rustgis_data::RowRef<'_>) -> rustgis_geom::Extent {
+    let mut ext = rustgis_geom::Extent::EMPTY;
+    row.for_each_coord(|c| ext.expand(to_plane(c)));
+    ext
+}
+
 /// A place of a run's geometry in its plane ([`plane`]): in the analysis plane for
 /// longitude/latitude, as it is in a projected system's own.
 pub fn to_plane(c: Coord) -> Coord {

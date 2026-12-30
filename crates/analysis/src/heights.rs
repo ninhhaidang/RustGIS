@@ -131,7 +131,19 @@ impl Taken {
     /// `reverse`. An error for a vertex `zm` has no value for, which would put the others on the
     /// wrong vertices.
     pub(crate) fn take(&mut self, zm: Option<&Zm>, at: Range<usize>, reverse: bool, tool: &str) -> Result<(), String> {
-        for (into, from) in [(&mut self.z, zm.and_then(Zm::z)), (&mut self.m, zm.and_then(Zm::m))] {
+        self.take_lists((zm.and_then(Zm::z), zm.and_then(Zm::m)), at, reverse, tool)
+    }
+
+    /// [`Taken::take`] of the heights and the measures as two lists, each where the geometry has
+    /// it ([`rustgis_data::RowRef::zm_lists`]).
+    pub(crate) fn take_lists(
+        &mut self,
+        (z, m): (Option<&[f64]>, Option<&[f64]>),
+        at: Range<usize>,
+        reverse: bool,
+        tool: &str,
+    ) -> Result<(), String> {
+        for (into, from) in [(&mut self.z, z), (&mut self.m, m)] {
             let Some(into) = into else { continue };
             let from = from.and_then(|values| values.get(at.clone())).ok_or_else(|| misplaced(tool))?;
             into.try_reserve(from.len()).map_err(|e| format!("{tool}: not enough memory for heights and measures: {e}"))?;

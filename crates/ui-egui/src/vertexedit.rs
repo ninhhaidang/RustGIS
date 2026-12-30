@@ -928,7 +928,9 @@ mod tests {
         // Its handles, as it is stored; nothing said.
         let ts = targets(&app);
         assert_eq!(ts.len(), 1);
-        assert!(matches!(ts[0].2, Cow::Borrowed(_)));
+        // Unconverted: the row built once from where it is stored, handed on with no conversion
+        // copying it again, its coordinates to the bit.
+        assert!(matches!(ts[0].2, Cow::Owned(_)));
         assert_eq!(ts[0].2.as_ref(), &far);
         drop(ts);
         let mark = app.session.notice_mark();

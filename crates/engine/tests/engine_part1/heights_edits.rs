@@ -269,6 +269,77 @@ fn merged_and_exploded_lines_keep_their_heights() {
     }
 }
 
+/// Explode over a layer of several pieces of storage gives each selected feature of several parts
+/// its first part in its row and its other parts as rows after the last, in order, each with its
+/// vertices' heights and the feature's values; features of one part, or none, stay as they are,
+/// and Undo puts the layer back as it was.
+#[test]
+fn explode_over_many_features_gives_each_part_and_undoes() {
+    let mut s = crate::common::new_session(rustgis_engine::Project::default());
+    let n = 9_000usize;
+    let parts_of = |i: usize| -> Vec<Vec<Coord>> {
+        (0..1 + i % 3)
+            .map(|j| (0..2 + (i + j) % 4).map(|v| Coord::new(10.0 + v as f64 * 1e-3 + j as f64 * 0.01, 45.0 + i as f64 * 1e-5)).collect())
+            .collect()
+    };
+    let heights = |i: usize, vertices: usize| (i % 4 == 1).then(|| (0..vertices).map(|v| (i * 10 + v) as f64).collect::<Vec<f64>>());
+    let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..n {
+        ds.push(None, vec![Value::Int(i as i64)]);
+        if i % 11 == 0 {
+            continue;
+        }
+        let parts = parts_of(i);
+        let vertices = parts.iter().map(Vec::len).sum();
+        let shape = match heights(i, vertices) {
+            Some(z) => Shape::with_zm(Geometry::Line(parts), Zm::new(Some(z), None).unwrap()).unwrap(),
+            None => Shape::flat(Geometry::Line(parts)),
+        };
+        ds.features.set_shape(i, Some(shape), &mut ZmDrops::default());
+    }
+    rustgis_engine::cmd::layer::add_dataset(&mut s, ds);
+    let selected: Vec<usize> = (0..n).filter(|i| i % 3 != 2).collect();
+    select(&mut s, &selected);
+    // Each row as its geometry, heights and value.
+    type Row = (Option<Geometry>, Option<Vec<f64>>, Value);
+    let rows = |s: &Session| -> Vec<Row> {
+        let f = &s.map().layer_by_name("lines").unwrap().dataset.features;
+        f.rows()
+            .map(|r| (r.geometry().map(|g| g.into_owned()), r.zm().as_deref().and_then(Zm::z).map(<[f64]>::to_vec), r.value(0).to_value()))
+            .collect()
+    };
+    let before = rows(&s);
+    let part_row = |i: usize, part: &[Vec<Coord>], at: usize| -> Row {
+        let vertices: usize = part.iter().map(Vec::len).sum();
+        let z = heights(i, parts_of(i).iter().map(Vec::len).sum()).map(|z| z[at..at + vertices].to_vec());
+        (Some(Geometry::Line(part.to_vec())), z, Value::Int(i as i64))
+    };
+    let mut want = before.clone();
+    let (mut added, mut exploded) = (Vec::new(), 0);
+    for &i in &selected {
+        let parts = parts_of(i);
+        if i % 11 == 0 || parts.len() < 2 {
+            continue;
+        }
+        exploded += 1;
+        want[i] = part_row(i, &parts[..1], 0);
+        let mut at = parts[0].len();
+        for part in &parts[1..] {
+            added.push(part_row(i, std::slice::from_ref(part), at));
+            at += part.len();
+        }
+    }
+    want.extend(added);
+    let (out, said) = run(&mut s, "edit.explode", json!({}));
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(rows(&s), want);
+    assert_eq!(out["features"].as_u64(), Some((exploded + want.len() - n) as u64));
+    let layer = s.map().layer_by_name("lines").unwrap();
+    assert_eq!(layer.selection.len(), selected.len() + want.len() - n);
+    s.run("edit.undo", &serde_json::Value::Null).unwrap();
+    assert_eq!(rows(&s), before, "undone");
+}
+
 const DROPPED_BY_MERGE: &str = "Merge: 1 feature(s) had Z or M values (heights or measures), which were dropped";
 
 /// An edit that gives a feature a shape that isn't its own vertices (a new geometry, a merge with

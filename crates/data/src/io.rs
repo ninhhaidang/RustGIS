@@ -571,16 +571,11 @@ pub fn project(ds: &Dataset, crs: Crs) -> Result<Dataset> {
     ds.engineering_line(crs).map_err(DataError::Format)?;
     let mut out = ds.clone();
     let to = ds.conversion_to(crs).map_err(DataError::Format)?;
-    out.features.with_geometry_rows(|rows| project_features(rows, &to))?;
+    crate::progress::begin(out.features.len());
+    // A run of rows at a time, so the copy holds one run built beside its geometry.
+    out.features.try_geometry_runs(|rows, _| project_each(rows, &to, true))?;
     out.held_in = crs;
     Ok(out)
-}
-
-/// Converts features' geometry in place from `to`'s source system to its target, as a step of the
-/// progress. Fails on a coordinate the target can't hold, naming its feature.
-pub(crate) fn project_features(features: &mut [crate::Feature], to: &crate::raster::Reprojection) -> Result<()> {
-    crate::progress::begin(features.len());
-    project_each(features, to, true)
 }
 
 /// [`project`] for an export: a feature with a place `crs` can't hold keeps its attributes and is
@@ -602,7 +597,13 @@ fn project_leaving_out_placed(ds: &Dataset, crs: Crs) -> Result<(Dataset, usize,
     let mut out = ds.clone();
     let to = ds.conversion_to(crs).map_err(DataError::Format)?;
     crate::progress::begin(out.features.len());
-    let (unplaced, placed) = out.features.with_geometry_rows(|rows| project_each_leaving_out(rows, &to, true))?;
+    let (mut unplaced, mut placed) = (0usize, rustgis_geom::Extent::EMPTY);
+    out.features.try_geometry_runs(|rows, _| {
+        let (left_out, run) = project_each_leaving_out(rows, &to, true)?;
+        unplaced = unplaced.saturating_add(left_out);
+        placed = placed.union(&run);
+        Ok::<(), DataError>(())
+    })?;
     out.held_in = crs;
     Ok((out, unplaced, (!to.is_identity()).then_some(placed)))
 }
@@ -1115,8 +1116,9 @@ fn place_whole(g: &Geometry, zm: Option<&Zm>, to: &crate::raster::Reprojection) 
     whole.then_some((g, moved))
 }
 
-/// [`project_features`] without a step of its own: it counts each feature in the step under way
-/// when `count` is set, and otherwise only stops once the run is cancelled.
+/// Converts features' geometry in place from `to`'s source system to its target, failing on a
+/// coordinate the target can't hold, naming its feature. It counts each feature in the step under
+/// way when `count` is set, and otherwise only stops once the run is cancelled.
 pub(crate) fn project_each(features: &mut [crate::Feature], to: &crate::raster::Reprojection, count: bool) -> Result<()> {
     for f in features {
         if count {
@@ -5437,8 +5439,9 @@ pub(crate) fn coerce(v: Value, ty: FieldType) -> Value {
 
 pub(crate) fn dominant_type(ds: &Dataset) -> GeometryType {
     let mut counts = [0usize; 3];
-    for g in ds.features.rows().filter_map(|f| f.geometry()) {
-        match g.kind() {
+    // Each row's kind, read without its geometry.
+    for kind in ds.features.rows().filter_map(crate::RowRef::kind) {
+        match kind {
             GeometryType::Point => counts[0] += 1,
             GeometryType::Polyline => counts[1] += 1,
             GeometryType::Polygon => counts[2] += 1,
@@ -5459,7 +5462,10 @@ pub(crate) fn dominant_type(ds: &Dataset) -> GeometryType {
 /// given there; a writer that adds a legacy `crs` member passes its own system's coordinates.
 pub fn to_geojson(ds: &Dataset) -> Json {
     let names = geojson_names(&ds.fields);
-    let features: Vec<Json> = ds.features.rows().map(|f| feature_to_geojson(&names, f)).collect();
+    // Each row's geometry is built into the same buffers: a geometry built and dropped a row
+    // would leave the values kept between its pieces, holding more memory than the rows' own.
+    let mut scratch = None;
+    let features: Vec<Json> = ds.features.rows().map(|f| feature_to_geojson(&names, f, &mut scratch)).collect();
     json!({"type": "FeatureCollection", "name": ds.name, "features": features})
 }
 
@@ -5522,9 +5528,10 @@ fn write_geojson_of<'a>(
 }
 
 /// A feature as a GeoJSON Feature, its attributes named by [`geojson_names`].
-fn feature_to_geojson(names: &[Cow<'_, str>], feature: crate::RowRef<'_>) -> Json {
+fn feature_to_geojson(names: &[Cow<'_, str>], feature: crate::RowRef<'_>, scratch: &mut Option<Geometry>) -> Json {
+    let row = Row { id: feature.id(), geometry: feature.geometry_into(scratch).map(Cow::Borrowed), row: feature, moved: None };
     // Making a value can't fail: every key is text.
-    serde_json::to_value(GeoJsonFeature { names, row: &Row::held(feature) }).unwrap_or_default()
+    serde_json::to_value(GeoJsonFeature { names, row: &row }).unwrap_or_default()
 }
 
 /// GeoJSON property names are case-sensitive. Reserve every original name before numbering

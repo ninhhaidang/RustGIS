@@ -190,10 +190,36 @@ pub(crate) fn feature_area(area: &Extent, map_per_px: f64) -> Option<Extent> {
     ))
 }
 
+/// Where a feature to tile is read: a geometry held already, borrowed, or a layer's row, built
+/// each time it is meshed rather than kept built for the frame.
+#[derive(Clone, Copy)]
+pub(crate) enum Shape<'a> {
+    Held(&'a Geometry),
+    Row(rustgis_map::Shapes<'a>, usize),
+}
+
+impl<'a> Shape<'a> {
+    /// The geometry, `None` for a row without one.
+    pub fn get(self) -> Option<std::borrow::Cow<'a, Geometry>> {
+        match self {
+            Shape::Held(g) => Some(std::borrow::Cow::Borrowed(g)),
+            Shape::Row(shapes, row) => shapes.get(row),
+        }
+    }
+
+    /// Where `g`, row `row` of `shapes`, is read again: borrowed where it is, else from its row.
+    pub fn of(g: &std::borrow::Cow<'a, Geometry>, shapes: rustgis_map::Shapes<'a>, row: usize) -> Self {
+        match g {
+            std::borrow::Cow::Borrowed(g) => Shape::Held(g),
+            std::borrow::Cow::Owned(_) => Shape::Row(shapes, row),
+        }
+    }
+}
+
 /// One feature of a layer to tile: its geometry, symbol, its estimate of vertices, its extent
 /// and how far its stroke reaches past it (map units).
 pub(crate) struct Feature<'a> {
-    pub geometry: std::borrow::Cow<'a, Geometry>,
+    pub geometry: Shape<'a>,
     pub symbol: Symbol,
     pub estimate: usize,
     pub extent: Extent,
@@ -443,7 +469,8 @@ fn append_cut(
         crate::mesh::extend_mesh(v, i, crate::mesh::stroke(&rings, origin, color, width, map_per_px, true, 3, room(v)))?;
         crate::mesh::extend_mesh(v, i, crate::mesh::stroke(&parts, origin, color, width, map_per_px, false, 2, room(v)))
     };
-    match &*f.geometry {
+    let Some(g) = f.geometry.get() else { return Ok(()) };
+    match &*g {
         Geometry::Point(_) | Geometry::MultiPoint(_) => {}
         Geometry::Line(parts) => {
             if s.stroke.a() > 0 && (s.stroke_width * ppp).is_finite() {
@@ -518,7 +545,8 @@ fn tile_mesh(
             if need > own {
                 return Err(TessError::TooDense);
             }
-            crate::mesh::append_geometry(&mut v, &mut i, &mut no_points, &f.geometry, &f.symbol, origin, wireframe, ppp, map_per_px, own)?;
+            let Some(g) = f.geometry.get() else { continue };
+            crate::mesh::append_geometry(&mut v, &mut i, &mut no_points, &g, &f.symbol, origin, wireframe, ppp, map_per_px, own)?;
         } else {
             append_cut(&mut v, &mut i, f, &grown, origin, wireframe, ppp, map_per_px, own)?;
         }
@@ -697,7 +725,7 @@ mod tests {
         // As the layer's features reach: half the stroke as tessellated and a pixel, none unstroked.
         let reach = if s.stroke_width > 0.0 { f64::from(crate::mesh::tessellation_width(s.stroke_width, 1.0)) / 2.0 + 2.0 } else { 0.0 };
         let estimate = crate::mesh::estimate_vertices(g, &s, false);
-        Feature { geometry: std::borrow::Cow::Borrowed(g), symbol: s, estimate, extent: g.extent(), reach }
+        Feature { geometry: Shape::Held(g), symbol: s, estimate, extent: g.extent(), reach }
     }
 
     /// The tiles' Mesh commands.
@@ -932,7 +960,7 @@ mod tests {
     fn a_feature_reaches_the_tiles_its_stroke_reaches() {
         let g = Geometry::Line(vec![vec![Coord::new(1.0, 1.0), Coord::new(511.0, 1.0)]]);
         let f = |reach| Feature {
-            geometry: std::borrow::Cow::Borrowed(&g),
+            geometry: Shape::Held(&g),
             symbol: Symbol::default_for(rustgis_data::GeometryType::Polyline, 0),
             estimate: 0,
             extent: g.extent(),
@@ -1046,13 +1074,7 @@ mod tests {
             Coord::new(0.0, 0.0),
         ]]]);
         let symbol = Symbol::default_for(rustgis_data::GeometryType::Polygon, 0);
-        let whole = Feature {
-            geometry: std::borrow::Cow::Borrowed(&g),
-            symbol,
-            estimate: 0,
-            extent: Extent::new(0.0, 0.0, 100.0, 100.0),
-            reach: 0.0,
-        };
+        let whole = Feature { geometry: Shape::Held(&g), symbol, estimate: 0, extent: Extent::new(0.0, 0.0, 100.0, 100.0), reach: 0.0 };
         let area = Extent::new(0.0, 0.0, 100.0, 100.0);
         let band = |ground| Band {
             camera: Camera::new(Coord::new(50.0, 50.0), 1.0),
@@ -1074,7 +1096,7 @@ mod tests {
         let ground = [Coord::new(-3.2, 90.0), Coord::new(97.5, 90.0), Coord::new(60.0, 10.0), Coord::new(40.0, 10.0)];
         let trapezoid = band(ground);
         let small = |x: f64, y: f64, reach| Feature {
-            geometry: std::borrow::Cow::Borrowed(&g),
+            geometry: Shape::Held(&g),
             symbol,
             estimate: 0,
             extent: Extent::new(x, y, x + 3.0, y + 2.0),

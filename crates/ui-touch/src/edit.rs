@@ -75,7 +75,14 @@ pub(crate) fn shape_ref(app: &RustGisApp, id: u32, row: usize) -> Option<std::bo
     let l = app.session.map().layer(id)?;
     match l.dataset.features.geometry(row)? {
         std::borrow::Cow::Borrowed(g) => l.dataset.geometry_to_lonlat(g).ok(),
-        std::borrow::Cow::Owned(g) => l.dataset.geometry_to_lonlat(&g).ok().map(|g| std::borrow::Cow::Owned(g.into_owned())),
+        // A row built for this call: kept as it is when it is already in longitude/latitude.
+        std::borrow::Cow::Owned(g) => {
+            let converted = match l.dataset.geometry_to_lonlat(&g).ok()? {
+                std::borrow::Cow::Owned(converted) => Some(converted),
+                std::borrow::Cow::Borrowed(_) => None,
+            };
+            Some(std::borrow::Cow::Owned(converted.unwrap_or(g)))
+        }
     }
 }
 

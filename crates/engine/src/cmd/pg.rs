@@ -208,13 +208,12 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
                     l.dataset.features.set_value(*row, i, rustgis_data::Value::Int(key.cast_signed()));
                 }
             }
-            let mut moved = false;
+            let mut shapes = Vec::new();
             for (saved_row, change) in saved.read_back.drain() {
                 let Some(i) = row_index(saved_row) else { continue };
                 let mut different = change.shape.is_some();
                 if let Some(shape) = change.shape {
-                    l.dataset.features.set_shape(i, shape, &mut drops);
-                    moved = true;
+                    shapes.push((i, shape));
                 }
                 for (field, value) in change.values {
                     // The moments taken back above already have their own notices.
@@ -225,7 +224,10 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 changed += usize::from(different);
             }
-            if moved {
+            if !shapes.is_empty() {
+                // Read back in no order: in the rows' order, each piece of storage is built again once.
+                shapes.sort_unstable_by_key(|(row, _)| *row);
+                l.dataset.features.set_shapes(shapes, &mut drops);
                 l.touch_geometry();
             }
             let baseline = rustgis_map::source::versions_of(l.dataset.features.rows(), &edit.versions, &versions);

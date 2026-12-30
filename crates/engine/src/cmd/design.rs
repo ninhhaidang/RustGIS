@@ -1460,20 +1460,29 @@ fn move_planes(
     stays: impl Fn((u32, usize)) -> bool,
     reach_m: f64,
 ) -> Result<(HashMap<(u32, usize), Coord>, usize, usize), String> {
+    // A feature with a place that can't be given in longitude/latitude isn't moved ([`modify_in`]
+    // counts it), nor one of a layer moved along its own grid (`own`).
+    let layers = s.map().layers.iter().filter(|l| !l.is_raster() && !l.selection.is_empty() && !own.contains_key(&l.id));
+    let mut conversions = Vec::new();
+    for l in layers {
+        conversions.push((l, l.dataset.shown_conversion()?));
+    }
+    // Most moves stay within the square: then no feature needs grouping, and no geometry is built.
+    // A row with no geometry, or with no place there, doesn't `stay`: it is left out below.
+    if conversions.iter().all(|(l, _)| l.selection.iter().all(|r| stays((l.id, *r)))) {
+        return Ok((HashMap::new(), 0, 0));
+    }
     // In longitude/latitude, from each layer's own coordinates.
     let mut selected: Vec<((u32, usize), std::borrow::Cow<'_, Geometry>)> = Vec::new();
-    // A feature with a place that can't be given there isn't moved ([`modify_in`] counts it), nor
-    // one of a layer moved along its own grid (`own`).
-    for l in s.map().layers.iter().filter(|l| !l.is_raster() && !l.selection.is_empty() && !own.contains_key(&l.id)) {
-        let to = l.dataset.shown_conversion()?;
+    for (l, to) in &conversions {
         for r in &l.selection {
             let Some(g) = l.dataset.features.geometry(*r) else { continue };
-            if let Some(g) = rustgis_data::Dataset::converted_row_to_lonlat(&to, g) {
+            if let Some(g) = rustgis_data::Dataset::converted_row_to_lonlat(to, g) {
                 selected.push(((l.id, *r), g));
             }
         }
     }
-    // Most moves stay within the square: then no feature needs grouping.
+    // The same holds when every feature that has a place there stays.
     let stay: Vec<bool> = selected.iter().map(|(key, _)| stays(*key)).collect();
     if stay.iter().all(|s| *s) {
         return Ok((HashMap::new(), 0, 0));
@@ -2020,10 +2029,20 @@ fn vertex_edit(
 /// before the grid did each time), the other layers of its system keep theirs.
 /// Empty while the layer is in longitude/latitude: its edits are written as they are.
 pub(crate) fn held_places(s: &Session, id: u32, originals: &[&Geometry], edited: &[&Geometry]) -> rustgis_data::HeldPlaces {
+    held_places_of(s, id, originals.iter().copied(), edited)
+}
+
+/// [`held_places`] of `originals` given one at a time, each let go once its places are held.
+pub(crate) fn held_places_of<G: std::borrow::Borrow<Geometry>>(
+    s: &Session,
+    id: u32,
+    originals: impl IntoIterator<Item = G>,
+    edited: &[&Geometry],
+) -> rustgis_data::HeldPlaces {
     let mut held = rustgis_data::HeldPlaces::default();
     let Some(l) = s.map().layer(id).filter(|l| !l.dataset.edits_in_lonlat()) else { return held };
     for g in originals {
-        l.dataset.hold_places(g, None, &mut held);
+        l.dataset.hold_places(g.borrow(), None, &mut held);
     }
     // Only what an edited place still lacks is held from here on.
     held.want_only(edited);
@@ -2195,13 +2214,19 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     // in them, the places it keeps as stored; a feature with a place that can't be given there
     // refuses the merge, naming it: the merged shape would lose that place.
     let own = OwnGrid::of(l).is_some();
-    let with_ids: Vec<(u64, std::borrow::Cow<'_, Geometry>)> =
-        sel.iter().filter_map(|r| l.dataset.features.row(*r)).filter_map(|f| Some((f.id(), f.geometry()?))).collect();
-    let originals: Vec<&Geometry> = with_ids.iter().map(|(_, g)| &**g).collect();
+    // The rows, each geometry read where it is used rather than held built beside the copies.
+    let with_ids: Vec<(u64, rustgis_data::RowRef<'_>)> =
+        sel.iter().filter_map(|r| l.dataset.features.row(*r)).filter(|f| f.has_geometry()).map(|f| (f.id(), f)).collect();
     let geoms: Vec<Geometry> = if own {
-        originals.iter().map(|g| (*g).clone()).collect()
+        with_ids.iter().filter_map(|(_, f)| f.geometry().map(std::borrow::Cow::into_owned)).collect()
     } else {
-        with_ids.iter().map(|(fid, g)| l.dataset.feature_to_lonlat(*fid, g).map(std::borrow::Cow::into_owned)).collect::<Result<_, _>>()?
+        with_ids
+            .iter()
+            .filter_map(|(fid, f)| {
+                let g = f.geometry()?;
+                Some(l.dataset.feature_to_lonlat(*fid, &g).map(std::borrow::Cow::into_owned))
+            })
+            .collect::<Result<_, _>>()?
     };
     let kind = |g: &Geometry| match g {
         Geometry::Point(_) | Geometry::MultiPoint(_) => 0,
@@ -2223,8 +2248,8 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
         merged
     } else {
         let mut held = rustgis_data::HeldPlaces::default();
-        for g in &originals {
-            l.dataset.hold_places(g, None, &mut held);
+        for g in with_ids.iter().filter_map(|(_, f)| f.geometry()) {
+            l.dataset.hold_places(&g, None, &mut held);
         }
         l.dataset.edit_from_lonlat(merged, &held)?
     };
@@ -2233,14 +2258,12 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     // its height and measure where every feature has them (concatenated directly without copying
     // the coordinates again). A union of polygons has vertices of its own, in x and y alone.
     let same_parts = match &merged {
+        // The features' parts and vertices read from the rows, not built again.
         Geometry::Line(parts) => {
-            let mut want = originals.iter().flat_map(|g| match g {
-                Geometry::Line(ps) => ps.as_slice(),
-                _ => &[],
-            });
+            let mut want = with_ids.iter().filter_map(|(_, f)| f.line_parts()).flatten();
             parts.iter().all(|p| want.next().is_some_and(|w| w.len() == p.len())) && want.next().is_none()
         }
-        Geometry::MultiPoint(points) => originals.iter().map(|g| g.coord_count()).sum::<usize>() == points.len(),
+        Geometry::MultiPoint(points) => with_ids.iter().map(|(_, f)| f.coord_count()).sum::<usize>() == points.len(),
         _ => false,
     };
     let merged = if same_parts {
@@ -2255,12 +2278,11 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     } else {
         rustgis_data::Shape::flat(merged)
     };
-    let mut changes = Vec::new();
-    for r in sel.iter().skip(1).rev() {
-        if let Some(before) = l.dataset.features.remove_row(*r) {
-            changes.push(Change { before: Some(before), row: None });
-        }
-    }
+    // The others in one pass over the layer; the changes in reverse row order, as removing each
+    // in turn.
+    let others: Vec<usize> = sel.iter().skip(1).rev().copied().collect();
+    let mut changes: Vec<Change> =
+        l.dataset.features.remove_rows(&others).into_iter().map(|before| Change { before: Some(before), row: None }).collect();
     let before = l.dataset.features.row(keep).map(RowRef::to_feature).ok_or("no such row")?;
     // The heights and measures the merged shape hasn't are said as dropped: the removed rows' here,
     // the kept one's by its write.
@@ -2295,32 +2317,51 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
     let mut sel = l.selection.clone();
     sel.sort_unstable();
     sel.dedup();
-    for r in sel {
-        let Some(f) = l.dataset.features.row(r) else { continue };
-        let part_count = match f.geometry().as_deref() {
-            Some(Geometry::MultiPoint(v)) => v.len(),
-            Some(Geometry::Line(p)) => p.len(),
-            Some(Geometry::Polygon(p)) => p.len(),
-            _ => 0,
-        };
-        if part_count < 2 {
-            continue;
+    // The first part of each feature goes in its row, the rows a piece of storage holds written
+    // together (`set_shapes`), so the layer's vertices after each aren't moved along for every
+    // feature; the other parts are added after the last row as they come. Only one piece's first
+    // parts are held at a time.
+    let mut next = 0;
+    while let Some(&from) = sel.get(next) {
+        let stored = l.dataset.features.rows_stored_with(from);
+        let rows = sel.get(next..).unwrap_or_default().iter().take_while(|&&r| r < stored.end).count().max(1);
+        let mut firsts = Vec::new();
+        for &r in sel.get(next..next + rows).unwrap_or_default() {
+            let Some(f) = l.dataset.features.row(r) else { continue };
+            let part_count = match f.geometry().as_deref() {
+                Some(Geometry::MultiPoint(v)) => v.len(),
+                Some(Geometry::Line(p)) => p.len(),
+                Some(Geometry::Polygon(p)) => p.len(),
+                _ => 0,
+            };
+            if part_count < 2 {
+                continue;
+            }
+            // Each part's vertices with their heights and measures (#726).
+            let parts = f.shape().map(|shape| GeometryZ::of(&shape).into_parts()).unwrap_or_default();
+            let parts = match parts.into_iter().map(shape_of).collect::<Result<Vec<_>, _>>() {
+                Ok(parts) => parts,
+                Err(e) => {
+                    // As written so far when it stops: the features before this one exploded.
+                    l.dataset.features.set_shapes(firsts, &mut drops);
+                    return Err(e);
+                }
+            };
+            let f = f.to_feature();
+            let mut it = parts.into_iter();
+            if let Some(first) = it.next() {
+                firsts.push((r, Some(first)));
+                changes.push(Change { before: Some(f.clone()), row: Some(r) });
+            }
+            for g in it {
+                l.dataset.push_shape(Some(g), f.as_row().values().map(|v| v.to_value()).collect());
+                let nr = l.dataset.features.len() - 1;
+                new_rows.push(nr);
+                changes.push(Change { before: None, row: Some(nr) });
+            }
         }
-        // Each part's vertices with their heights and measures (#726).
-        let parts = f.shape().map(|shape| GeometryZ::of(&shape).into_parts()).unwrap_or_default();
-        let parts = parts.into_iter().map(shape_of).collect::<Result<Vec<_>, _>>()?;
-        let f = f.to_feature();
-        let mut it = parts.into_iter();
-        if let Some(first) = it.next() {
-            l.dataset.features.set_shape(r, Some(first), &mut drops);
-            changes.push(Change { before: Some(f.clone()), row: Some(r) });
-        }
-        for g in it {
-            l.dataset.push_shape(Some(g), f.as_row().values().map(|v| v.to_value()).collect());
-            let nr = l.dataset.features.len() - 1;
-            new_rows.push(nr);
-            changes.push(Change { before: None, row: Some(nr) });
-        }
+        l.dataset.features.set_shapes(firsts, &mut drops);
+        next += rows;
     }
     if changes.is_empty() {
         return Err("no selected feature has several parts".into());
@@ -2556,14 +2597,18 @@ impl Cuts {
     /// the same values.
     fn write(&mut self, l: &mut rustgis_map::Layer, drops: &mut rustgis_data::ZmDrops) -> Vec<Change> {
         let mut changes = Vec::new();
+        // The first pieces written together once the rows are taken (`set_shapes`), so the layer's
+        // vertices after each line aren't moved along for every line cut.
+        let mut firsts = Vec::with_capacity(self.pieces.len());
         for (r, a, b) in std::mem::take(&mut self.pieces) {
             let Some(before) = l.dataset.features.row(r).map(RowRef::to_feature) else { continue };
             let attrs = before.as_row().values().map(|v| v.to_value()).collect();
-            l.dataset.features.set_shape(r, Some(a), drops);
+            firsts.push((r, Some(a)));
             l.dataset.push_shape(Some(b), attrs);
             changes.push(Change { before: Some(before), row: Some(r) });
             changes.push(Change { before: None, row: Some(l.dataset.features.len() - 1) });
         }
+        l.dataset.features.set_shapes(firsts, drops);
         l.touch_geometry();
         changes
     }

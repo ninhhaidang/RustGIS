@@ -184,12 +184,9 @@ fn cut(s: &mut Session, _: &Value) -> CmdResult {
     let mut sel = copied.clone();
     sel.sort_unstable();
     sel.dedup();
-    let mut gone = std::collections::HashMap::new();
-    for r in sel.into_iter().rev() {
-        if let Some(before) = l.dataset.features.remove_row(r) {
-            gone.insert(r, before);
-        }
-    }
+    // In one pass over the layer, each removed feature by its row.
+    sel.retain(|&r| r < l.dataset.features.len());
+    let gone: std::collections::HashMap<usize, Feature> = sel.iter().copied().zip(l.dataset.features.remove_rows(&sel)).collect();
     l.touch_geometry();
     // The archive gets the removed features in the order they were copied, as stored, in the
     // layer's own coordinates, as the clipboard holds them.
@@ -260,20 +257,31 @@ fn held_source(s: &Session, p: &Value) -> Result<(u32, Dataset, rustgis_data::lo
     // didn't would be counted and said.
     let mut drops = rustgis_data::ZmDrops::default();
     if !steps.is_empty() {
-        for r in 0..src.features.len() {
-            let fits = src.features.row(r).and_then(rustgis_data::RowRef::kind).is_some_and(|k| want == GeometryType::None || k == want);
-            let Some(Some(shape)) = fits.then(|| src.features.set_shape(r, None, &mut drops)).flatten() else {
-                placed.push(true);
-                continue;
-            };
-            // Taken out, not copied: a row left out below has no shape to keep.
-            match super::clipboard_source::placed(shape, &steps, &heights, &mut drops) {
-                Ok(shape) => {
-                    src.features.set_shape(r, Some(shape), &mut drops);
+        // A piece of storage's rows at a time, written back together (`set_shapes`), so the
+        // vertices after each converted row aren't moved along for every row. A row left out
+        // below is removed with its shape as it was.
+        let mut row = 0;
+        while row < src.features.len() {
+            let end = src.features.rows_stored_with(row).end.max(row + 1);
+            let mut converted = Vec::new();
+            for r in row..end {
+                let fits = |f: &rustgis_data::RowRef<'_>| f.kind().is_some_and(|k| want == GeometryType::None || k == want);
+                let Some(shape) = src.features.row(r).filter(fits).and_then(|f| f.shape()) else {
                     placed.push(true);
+                    continue;
+                };
+                match super::clipboard_source::placed(shape, &steps, &heights, &mut drops) {
+                    Ok(shape) => {
+                        converted.push((r, Some(shape)));
+                        placed.push(true);
+                    }
+                    Err(_) => placed.push(false),
                 }
-                Err(_) => placed.push(false),
             }
+            // What the conversion dropped it counted above; the write itself counts nothing, as
+            // the row's own shape is the one converted.
+            src.features.set_shapes(converted, &mut rustgis_data::ZmDrops::default());
+            row = end;
         }
     }
     let unplaced = placed.iter().filter(|p| !**p).count();

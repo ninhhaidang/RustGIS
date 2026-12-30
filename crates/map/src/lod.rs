@@ -195,6 +195,7 @@ pub(crate) fn project_budgeted(features: &rustgis_data::Features, rows: Rows, le
         features.len(),
         budget,
         |row| features.geometry(row),
+        |row| features.row(row).map_or((0, 0), row_size),
         |g| match rows {
             Rows::LonLat => project_thinned(g, &crate::projection::Flat::Mercator, tol),
             Rows::MapUnits => simplify(g, tol),
@@ -221,7 +222,11 @@ pub(crate) fn thin_budgeted(geoms: crate::shapes::Shapes<'_>, tol: f64, budget: 
         // A layer's own rows, read in place (or rows taken from several places): no list of them
         // beside the level.
         crate::shapes::Shapes::Rows(_) | crate::shapes::Shapes::Refs(_) => {
-            map_budgeted_at(geoms.len(), budget, |row| geoms.get(row), |g| thin(g, tol))
+            let size = |row: usize| match geoms {
+                crate::shapes::Shapes::Rows(f) => f.row(row).map_or((0, 0), row_size),
+                _ => geoms.get(row).map_or((0, 0), |g| geometry_size(&g)),
+            };
+            map_budgeted_at(geoms.len(), budget, |row| geoms.get(row), size, |g| thin(g, tol))
         }
         crate::shapes::Shapes::Copies(c) => map_budgeted(c, budget, Option::as_ref, |g| thin(g, tol)),
     }
@@ -237,18 +242,25 @@ fn map_budgeted<T: Sync>(
     geometry: impl Fn(&T) -> Option<&Geometry> + Sync,
     build: impl Fn(&Geometry) -> Geometry + Sync,
 ) -> Option<Vec<Option<Geometry>>> {
-    map_budgeted_at(items.len(), budget, |i| geometry(&items[i]).map(Cow::Borrowed), build)
+    map_budgeted_at(
+        items.len(),
+        budget,
+        |i| geometry(&items[i]).map(Cow::Borrowed),
+        |i| geometry(&items[i]).map_or((0, 0), geometry_size),
+        build,
+    )
 }
 
-/// [`map_budgeted`] of rows `0..len`, each row's geometry read by `geometry` where it is.
+/// [`map_budgeted`] of rows `0..len`, each row's geometry read by `geometry` where it is, and its
+/// vertices and [`row_scratch`] by `size`, without reading the geometry.
 fn map_budgeted_at<'g>(
     len: usize,
     budget: usize,
     geometry: impl Fn(usize) -> Option<Cow<'g, Geometry>> + Sync,
+    size: impl Fn(usize) -> (usize, usize),
     build: impl Fn(&Geometry) -> Geometry + Sync,
 ) -> Option<Vec<Option<Geometry>>> {
-    let (total, biggest) =
-        (0..len).filter_map(&geometry).fold((0usize, 0usize), |(t, b), g| (t.saturating_add(vertices(&g)), b.max(row_scratch(&g))));
+    let (total, biggest) = (0..len).map(size).fold((0usize, 0usize), |(t, b), (v, s)| (t.saturating_add(v), b.max(s)));
     let threads = threads_for(total, biggest, rustgis_data::threads::for_items(len), rustgis_data::memory::thread_scratch());
     map_budgeted_rows(len, budget, threads, |row| geometry(row).map(|g| build(&g)))
 }
@@ -268,12 +280,47 @@ pub fn threads_for(total: usize, biggest: usize, most: usize, scratch: usize) ->
 /// What building a level's copy of `g` takes before the row is counted in the budget: its
 /// vertices ([`SCRATCH_PER_VERTEX`]) and its parts, empty ones too ([`SCRATCH_PER_PART`]).
 pub fn row_scratch(g: &Geometry) -> usize {
-    let parts = match g {
-        Geometry::Point(_) | Geometry::MultiPoint(_) => 1,
-        Geometry::Line(parts) => parts.len(),
-        Geometry::Polygon(polys) => polys.iter().map(|rings| rings.len().saturating_add(1)).fold(0, usize::saturating_add),
+    geometry_size(g).1
+}
+
+/// A geometry's vertices and [`row_scratch`].
+fn geometry_size(g: &Geometry) -> (usize, usize) {
+    let (polys, rings, coords) = match g {
+        Geometry::Point(_) => (1, 1, 1),
+        Geometry::MultiPoint(p) => (1, 1, p.len()),
+        Geometry::Line(parts) => (1, parts.len(), g.coord_count()),
+        Geometry::Polygon(polys) => (polys.len(), polys.iter().map(Vec::len).fold(0, usize::saturating_add), g.coord_count()),
     };
-    vertices(g).saturating_mul(SCRATCH_PER_VERTEX).saturating_add(parts.saturating_mul(SCRATCH_PER_PART))
+    sized(g.kind(), (polys, rings, coords))
+}
+
+/// A layer's row's vertices and [`row_scratch`], from its counts: the row isn't read. A row is
+/// built from where it is stored before it is read, so its scratch also holds that copy: its
+/// vertices and a list a part, as the level's copy has (a row kept whole is read in place, so
+/// that overstates it).
+fn row_size(row: rustgis_data::RowRef<'_>) -> (usize, usize) {
+    row.kind().map_or((0, 0), |kind| {
+        let (coords, scratch) = sized(kind, row.counts());
+        let built = match kind {
+            rustgis_data::GeometryType::Point | rustgis_data::GeometryType::None => 0,
+            _ => scratch
+                .saturating_sub(coords.saturating_mul(SCRATCH_PER_VERTEX))
+                .saturating_add(coords.saturating_mul(std::mem::size_of::<Coord>())),
+        };
+        (coords, scratch.saturating_add(built))
+    })
+}
+
+/// The vertices and [`row_scratch`] of a geometry of `kind` with these polygons, rings and
+/// vertices: its parts are its rings, and a polygon's own part each.
+fn sized(kind: rustgis_data::GeometryType, (polys, rings, coords): (usize, usize, usize)) -> (usize, usize) {
+    use rustgis_data::GeometryType as T;
+    let parts = match kind {
+        T::Point | T::None => 1,
+        T::Polyline => rings,
+        T::Polygon => rings.saturating_add(polys),
+    };
+    (coords, coords.saturating_mul(SCRATCH_PER_VERTEX).saturating_add(parts.saturating_mul(SCRATCH_PER_PART)))
 }
 
 /// [`map_budgeted_rows`] of `items`.
@@ -671,6 +718,33 @@ mod tests {
         for g in [&empty_runs, &empty_rings] {
             assert!(row_scratch(g) >= 700_000 * SCRATCH_PER_PART);
             assert_eq!(threads_for(10_000_000, row_scratch(g), 16, 4 * row_scratch(g)), 5);
+        }
+    }
+
+    /// A layer's row is built from where it is stored before a level's copy of it is: its scratch
+    /// holds that copy too, a list a part and its vertices. A point is built without one.
+    #[test]
+    fn a_layer_rows_scratch_holds_the_row_it_builds() {
+        let ring = |n: usize| (0..n).map(|i| Coord::new(i as f64, (i % 2) as f64)).collect::<Vec<_>>();
+        let rows = [
+            Geometry::Line(vec![ring(10), ring(5)]),
+            Geometry::Polygon(vec![vec![ring(8), ring(4)], vec![ring(6)]]),
+            Geometry::Point(Coord::new(1.0, 2.0)),
+        ];
+        let features = rustgis_data::Features::from(
+            rows.iter().enumerate().map(|(i, g)| rustgis_data::Feature::new(i as u64 + 1, Some(g.clone()), vec![])).collect::<Vec<_>>(),
+        );
+        for (i, g) in rows.iter().enumerate() {
+            let (coords, scratch) = geometry_size(g);
+            let built = match g {
+                // Points, one or many, are never thinned: no copy is counted for them.
+                Geometry::Point(_) | Geometry::MultiPoint(_) => 0,
+                Geometry::Line(parts) => parts.len() * SCRATCH_PER_PART + coords * std::mem::size_of::<Coord>(),
+                Geometry::Polygon(polys) => {
+                    (polys.len() + polys.iter().map(Vec::len).sum::<usize>()) * SCRATCH_PER_PART + coords * std::mem::size_of::<Coord>()
+                }
+            };
+            assert_eq!(features.row(i).map(row_size), Some((coords, scratch + built)), "row {i}");
         }
     }
 

@@ -297,12 +297,15 @@ impl Dataset {
         if converted.is_empty() {
             return Err(format!("{}: it has no heights to convert", self.name));
         }
-        self.features.with_geometry_rows(|rows| {
-            for (i, zm) in converted {
-                if let Some(f) = rows.get_mut(i) {
+        // By row, in order: each run takes the heights of its own rows.
+        let mut converted = converted.into_iter().peekable();
+        let Ok(()) = self.features.try_geometry_runs(|rows, start| {
+            while let Some((i, zm)) = converted.next_if(|(i, _)| *i < start.saturating_add(rows.len())) {
+                if let Some(f) = i.checked_sub(start).and_then(|i| rows.get_mut(i)) {
                     f.zm = Some(Box::new(zm));
                 }
             }
+            Ok::<(), std::convert::Infallible>(())
         });
         self.crs_block = Some(to.clone());
         Ok(())

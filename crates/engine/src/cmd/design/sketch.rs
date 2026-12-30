@@ -122,14 +122,9 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     if own.is_some() {
         cuts = cut_up.into_iter().map(|(r, f, pieces)| (r, f.to_feature(), pieces)).collect();
     } else {
-        let originals: Vec<std::borrow::Cow<'_, Geometry>> = cut_up.iter().filter_map(|(_, f, _)| f.geometry()).collect();
-        let originals: Vec<&Geometry> = originals.iter().map(|g| &**g).collect();
-        let held = super::held_places(
-            s,
-            id,
-            &originals,
-            &cut_up.iter().flat_map(|(_, _, pieces)| pieces).map(rustgis_data::Shape::geometry).collect::<Vec<_>>(),
-        );
+        let originals = cut_up.iter().filter_map(|(_, f, _)| f.geometry());
+        let pieces = cut_up.iter().flat_map(|(_, _, pieces)| pieces).map(rustgis_data::Shape::geometry).collect::<Vec<_>>();
+        let held = super::held_places_of(s, id, originals, &pieces);
         for (r, f, pieces) in cut_up {
             // Converted vertex for vertex, so each keeps its height and measure.
             let own = |piece: rustgis_data::Shape| piece.moved_by(|g| l.dataset.edit_from_lonlat(g, &held), &mut drops);
@@ -146,10 +141,13 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let (mut changes, mut selection) = (Vec::new(), Vec::new());
+    // The first pieces written together (`set_shapes`), so the layer's vertices after each polygon
+    // aren't moved along for every polygon cut.
+    let mut firsts = Vec::with_capacity(cuts.len());
     for (r, before, pieces) in cuts {
         let mut pieces = pieces.into_iter();
         if let Some(first) = pieces.next() {
-            l.dataset.features.set_shape(r, Some(first), &mut drops);
+            firsts.push((r, Some(first)));
         }
         changes.push(Change { before: Some(before.clone()), row: Some(r) });
         selection.push(r);
@@ -160,6 +158,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
             selection.push(row);
         }
     }
+    l.dataset.features.set_shapes(firsts, &mut drops);
     let cut = changes.iter().filter(|c| c.before.is_some()).count();
     let pieces = selection.len();
     l.selection = selection;

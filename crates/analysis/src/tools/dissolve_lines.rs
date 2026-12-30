@@ -181,11 +181,10 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
                     if pace.stop(1) {
                         return Err(crate::control::Cancelled.into());
                     }
-                    if let Some(row) = ds.features.row(row)
-                        && let Some(zm) = row.zm()
-                    {
-                        dimensions[0] |= zm.z().is_some();
-                        dimensions[1] |= zm.m().is_some();
+                    if let Some(row) = ds.features.row(row).filter(|row| row.has_zm()) {
+                        let (z, m) = row.zm_lists();
+                        dimensions[0] |= z.is_some();
+                        dimensions[1] |= m.is_some();
                         source_count = source_count.saturating_add(row.coord_count());
                     }
                 }

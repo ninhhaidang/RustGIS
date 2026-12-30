@@ -35,6 +35,7 @@ use geo::{
 use rustgis_data::overlay::Overlay as _;
 use rustgis_data::{Coord, Geometry};
 use rustgis_geom::{Aeqd, geodesic_interpolate, haversine_m, lonlat_to_plane, plane_to_lonlat, spherical_centre};
+use std::borrow::Cow;
 
 /// A feature within this distance of its centre is buffered in one projection (the error is
 /// under 0.01%).
@@ -225,21 +226,38 @@ pub(crate) fn geodesic_buffers_with_limit(
     metres: f64,
     limit: usize,
 ) -> Result<(Vec<Option<Geometry>>, usize), &'static str> {
-    buffers_on(geoms, metres, crate::parallel::threads_for(geoms.len(), PARALLEL_FEATURES), limit)
+    buffers_on(geoms, |g| Some(Cow::Borrowed(*g)), metres, crate::parallel::threads_for(geoms.len(), PARALLEL_FEATURES), limit)
 }
 
-/// [`geodesic_buffers_with_limit`] on `threads` threads, through [`crate::parallel::try_map_on`]:
-/// a buffer past the budget stops the others.
-fn buffers_on(geoms: &[&Geometry], metres: f64, threads: usize, limit: usize) -> Result<(Vec<Option<Geometry>>, usize), &'static str> {
+/// [`geodesic_buffers_with_limit`] of rows, each built on the thread that buffers it rather than
+/// all held built at once: `None` for a row without a geometry.
+pub(crate) fn geodesic_buffers_of_rows(
+    rows: &[rustgis_data::RowRef<'_>],
+    metres: f64,
+    limit: usize,
+) -> Result<(Vec<Option<Geometry>>, usize), &'static str> {
+    buffers_on(rows, |r| r.geometry(), metres, crate::parallel::threads_for(rows.len(), PARALLEL_FEATURES), limit)
+}
+
+/// [`geodesic_buffers_with_limit`] of `items`, `shape` giving each one's geometry, on `threads`
+/// threads, through [`crate::parallel::try_map_on`]: a buffer past the budget stops the others.
+fn buffers_on<T: Sync>(
+    items: &[T],
+    shape: impl Fn(&T) -> Option<Cow<'_, Geometry>> + Sync,
+    metres: f64,
+    threads: usize,
+    limit: usize,
+) -> Result<(Vec<Option<Geometry>>, usize), &'static str> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (remaining, coarse) = (AtomicUsize::new(limit), AtomicUsize::new(0));
-    crate::control::begin(geoms.len());
+    crate::control::begin(items.len());
     let buffers = crate::parallel::try_map_on(
-        geoms,
+        items,
         threads,
         || (),
-        |_, _, g| -> Result<Option<Geometry>, &'static str> {
-            let buffered = geodesic_buffer_with_limit(g, metres, remaining.load(Ordering::Relaxed))?;
+        |_, _, item| -> Result<Option<Geometry>, &'static str> {
+            let Some(g) = shape(item) else { return Ok(None) };
+            let buffered = geodesic_buffer_with_limit(&g, metres, remaining.load(Ordering::Relaxed))?;
             charge(&remaining, limit, buffered.charged_vertices)?;
             coarse.fetch_add(usize::from(buffered.coarse), Ordering::Relaxed);
             Ok(buffered.geometry)
@@ -807,12 +825,23 @@ mod tests {
         let vertices: usize = alone.iter().flatten().map(Geometry::coord_count).sum();
         // The exact shared limit succeeds; one vertex less fails on every thread count.
         for threads in [1, 3, 16] {
-            assert_eq!(buffers_on(&refs, 5_000.0, threads, vertices).unwrap(), (alone.clone(), 0));
-            assert_eq!(buffers_on(&refs, 5_000.0, threads, vertices - 1).unwrap_err(), VERTEX_BUDGET_ERROR);
-            assert_eq!(buffers_on(&refs, 5_000.0, threads, usize::MAX).unwrap(), (alone.clone(), 0), "{threads} threads");
-            assert_eq!(buffers_on(&refs[..3], 5_000.0, threads, usize::MAX).unwrap().0, alone[..3], "{threads} threads, 3 features");
+            assert_eq!(buffers_on(&refs, |g: &&Geometry| Some(Cow::Borrowed(*g)), 5_000.0, threads, vertices).unwrap(), (alone.clone(), 0));
+            assert_eq!(
+                buffers_on(&refs, |g: &&Geometry| Some(Cow::Borrowed(*g)), 5_000.0, threads, vertices - 1).unwrap_err(),
+                VERTEX_BUDGET_ERROR
+            );
+            assert_eq!(
+                buffers_on(&refs, |g: &&Geometry| Some(Cow::Borrowed(*g)), 5_000.0, threads, usize::MAX).unwrap(),
+                (alone.clone(), 0),
+                "{threads} threads"
+            );
+            assert_eq!(
+                buffers_on(&refs[..3], |g: &&Geometry| Some(Cow::Borrowed(*g)), 5_000.0, threads, usize::MAX).unwrap().0,
+                alone[..3],
+                "{threads} threads, 3 features"
+            );
         }
-        assert!(buffers_on(&[], 5_000.0, 3, 0).unwrap().0.is_empty());
+        assert!(buffers_on(&[], |g: &&Geometry| Some(Cow::Borrowed(*g)), 5_000.0, 3, 0).unwrap().0.is_empty());
         // A ring 5,000 km out from its plane's center, where straight edges stray most, of 2,000
         // edges, needs far more than MAX_ADDED points: its edges are left so, and the buffer says
         // so. A ring of 10 km round the center needs none.
@@ -844,8 +873,11 @@ mod tests {
         let disc_vertices = geodesic_buffer(&Geometry::Point(Coord::new(0.0, 0.0)), 5_000.0).unwrap().coord_count();
         let charge = refs.len() * 2 * disc_vertices;
         for threads in [1, 3, 16] {
-            assert!(buffers_on(&refs, 5_000.0, threads, charge).is_ok());
-            assert_eq!(buffers_on(&refs, 5_000.0, threads, charge - 1).unwrap_err(), VERTEX_BUDGET_ERROR);
+            assert!(buffers_on(&refs, |g: &&Geometry| Some(Cow::Borrowed(*g)), 5_000.0, threads, charge).is_ok());
+            assert_eq!(
+                buffers_on(&refs, |g: &&Geometry| Some(Cow::Borrowed(*g)), 5_000.0, threads, charge - 1).unwrap_err(),
+                VERTEX_BUDGET_ERROR
+            );
         }
     }
 

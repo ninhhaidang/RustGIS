@@ -2324,13 +2324,12 @@ fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> R
         let kept = features.held_bytes_counted(&mut counted) as u64;
         // Existing rows gain padding when a later batch widens the table.
         let widened = (features.len() as u64).saturating_mul((width - old_width) as u64).saturating_mul(cell_bytes);
-        // The chunk as rows, and beside them the columns its values move into: an id, a geometry
-        // slot and a value for each field, a row, for every row of the chunk. A full part is typed
-        // then, but a column it can't type (all null, as padding a ragged row) stays as values.
-        let part = size_of::<u64>()
-            .saturating_add(size_of::<Option<crate::Geometry>>())
-            .saturating_add(width.saturating_mul(size_of::<crate::Value>()));
-        let part = (chunk.len() as u64).saturating_mul(part as u64);
+        // The chunk as rows, and beside them the columns its values move into: an id and a value
+        // for each field, a row, for every row of the chunk; and what copying its vertices adds
+        // to the geometry buffers, an unfinished last part's included. A full part is typed then,
+        // but a column it can't type (all null, as padding a ragged row) stays as values.
+        let part = size_of::<u64>().saturating_add(width.saturating_mul(size_of::<crate::Value>()));
+        let part = (chunk.len() as u64).saturating_mul(part as u64).saturating_add(features.read_geometry_bytes(&chunk) as u64);
         let rows = chunk.iter().fold((chunk.len() as u64).saturating_mul(row_bytes).saturating_add(part), |n, f| {
             n.saturating_add(chunk_memory::feature_bytes(f) as u64)
         });

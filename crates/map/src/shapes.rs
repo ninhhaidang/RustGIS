@@ -62,6 +62,40 @@ impl<'a> Shapes<'a> {
         }
     }
 
+    /// Row `row`'s kind, without building its geometry: `None` past the last row, or for a row
+    /// without one.
+    pub fn kind(self, row: usize) -> Option<rustgis_data::GeometryType> {
+        match self {
+            Shapes::Rows(f) => f.row(row)?.kind(),
+            Shapes::Copies(c) => c.get(row)?.as_ref().map(Geometry::kind),
+            Shapes::Refs(r) => r.get(row).copied().flatten().map(Geometry::kind),
+        }
+    }
+
+    /// Row `row`'s parts, when it is a line, each a run of its vertices read where they are kept
+    /// ([`rustgis_data::RowRef::line_parts`]): `None` past the last row, or for another kind.
+    pub fn line_parts(self, row: usize) -> Option<rustgis_data::LineParts<'a>> {
+        let parts = |g: &'a Geometry| match g {
+            Geometry::Line(parts) => Some(rustgis_data::LineParts::of(parts)),
+            _ => None,
+        };
+        match self {
+            Shapes::Rows(f) => f.row(row)?.line_parts(),
+            Shapes::Copies(c) => c.get(row)?.as_ref().and_then(parts),
+            Shapes::Refs(r) => r.get(row).copied().flatten().and_then(parts),
+        }
+    }
+
+    /// How many vertices row `row` has ([`crate::lod::vertices`]), without building its
+    /// geometry: 0 past the last row, or without a geometry.
+    pub fn coord_count(self, row: usize) -> usize {
+        match self {
+            Shapes::Rows(f) => f.row(row).map_or(0, rustgis_data::RowRef::coord_count),
+            Shapes::Copies(c) => c.get(row).and_then(Option::as_ref).map_or(0, crate::lod::vertices),
+            Shapes::Refs(r) => r.get(row).copied().flatten().map_or(0, crate::lod::vertices),
+        }
+    }
+
     /// How many vertices the rows have ([`crate::lod::vertices`]).
     pub fn vertices(self) -> usize {
         match self {
@@ -222,8 +256,16 @@ mod tests {
             for (row, g) in shapes.iter().enumerate() {
                 assert_eq!(s.get(row).as_deref(), g.as_ref());
                 assert_eq!(s.extent(row), g.as_ref().map_or(Extent::EMPTY, Geometry::extent), "row {row}");
+                assert_eq!(s.kind(row), g.as_ref().map(Geometry::kind), "row {row}");
+                assert_eq!(s.coord_count(row), g.as_ref().map_or(0, crate::lod::vertices), "row {row}");
+                let want = match g {
+                    Some(Geometry::Line(p)) => Some(p.iter().map(Vec::as_slice).collect::<Vec<_>>()),
+                    _ => None,
+                };
+                assert_eq!(s.line_parts(row).map(Iterator::collect::<Vec<_>>), want, "row {row}");
             }
             assert_eq!((s.get(shapes.len()), s.extent(shapes.len())), (None, Extent::EMPTY), "past the end");
+            assert_eq!((s.kind(shapes.len()), s.coord_count(shapes.len())), (None, 0), "past the end");
             assert_eq!(s.vertices(), shapes.iter().flatten().map(crate::lod::vertices).sum::<usize>());
             assert_eq!(s.thinnable(), shapes.iter().flatten().map(crate::lod::thinnable).sum::<usize>());
             assert!(s.same(s));

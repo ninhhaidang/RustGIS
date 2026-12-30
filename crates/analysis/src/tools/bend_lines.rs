@@ -177,7 +177,7 @@ fn output_bytes(ds: &Dataset, rows: &[usize], arc: Arc) -> Result<u64, String> {
         for line in lines {
             let mut bends = ends(line).is_ok();
             // Which of the two it is matters only when a copy would take more than the arc.
-            if bends && (line.len() > arc.vertices || f.zm().is_some()) {
+            if bends && (line.len() > arc.vertices || f.has_zm()) {
                 if pace.stop(arc.vertices) {
                     return Err(crate::control::Cancelled.into());
                 }

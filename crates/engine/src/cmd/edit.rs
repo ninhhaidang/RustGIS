@@ -1149,13 +1149,16 @@ fn delete(s: &mut Session, p: &Json) -> CmdResult {
         let mut sel = std::mem::take(&mut l.selection);
         sel.sort_unstable();
         sel.dedup();
-        let mut changes = Vec::new();
-        for r in sel.into_iter().rev() {
-            if let Some(before) = l.dataset.features.remove_row(r) {
-                changes.push(super::design::Change { before: Some(before), row: None });
-                n += 1;
-            }
-        }
+        // In one pass over the layer; the changes in reverse row order, as removing each in turn.
+        sel.reverse();
+        let changes: Vec<_> = l
+            .dataset
+            .features
+            .remove_rows(&sel)
+            .into_iter()
+            .map(|before| super::design::Change { before: Some(before), row: None })
+            .collect();
+        n += changes.len();
         l.touch_geometry();
         removed.push((l.id, changes));
     }

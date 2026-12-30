@@ -962,6 +962,57 @@ fn whole_read_budget_includes_the_packed_tail_a_chunk_decodes() {
     assert_eq!(read.to_rows(), [first, second].concat());
 }
 
+/// A chunk whose row brings the first heights to an unfinished part is refused when padding the
+/// vertices already there, and moving them to a larger buffer, would take the read past its budget.
+#[test]
+fn whole_read_budget_includes_the_heights_a_chunk_pads() {
+    struct Lines(SourceInfo);
+    fn flat(id: u64) -> Feature {
+        let line = Geometry::Line(vec![(0..500).map(|j| Coord::new(f64::from(j), id as f64)).collect()]);
+        Feature::new(id, Some(line), vec![])
+    }
+    fn tall() -> Feature {
+        let line = Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]]);
+        let zm = crate::Zm::new(Some(vec![1.0, 2.0]), None).unwrap();
+        Feature::with_shape(100, Some(crate::Shape::with_zm(line, zm).unwrap()), vec![])
+    }
+    impl FeatureSource for Lines {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+        fn read(&self, _: &Request) -> Result<Batch> {
+            Err(DataError::Format("not read".into()))
+        }
+        fn visit_chunks(&self, _: Option<Extent>, _: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+            for from in (0..100).step_by(10) {
+                visit((from..from + 10).map(flat).collect())?;
+            }
+            visit(vec![tall()])?;
+            Ok(Batch { matched: 101, complete: true, ..Batch::default() })
+        }
+    }
+    let source = Lines(SourceInfo {
+        name: "lines".into(),
+        format: "Test",
+        geometry_type: GeometryType::Polyline,
+        fields: vec![],
+        extent: Extent::EMPTY,
+        count: Some(101),
+        crs: "EPSG:4326".into(),
+        indexed: false,
+        notes: Default::default(),
+        zm_dropped: false,
+        crs_block: None,
+    });
+    // The vertices read take 800,000 bytes. The last chunk makes 400,000 of heights for them while
+    // they are moved: 2,000,000 in all, where the chunks before never need more than 1,650,000.
+    let error = read_chunks(&source, 1_800_000, None).unwrap_err().to_string();
+    assert!(error.contains("Clip or filter it first"), "{error}");
+    let (_, read) = read_chunks(&source, 2_050_000, None).unwrap();
+    assert_eq!(read.len(), 101);
+    assert!(read.held_bytes() > 1_200_000 && read.held_bytes() <= 2_050_000, "{}", read.held_bytes());
+}
+
 /// A whole read of a source that can be read a chunk at a time holds what one read gives, and is
 /// refused once its features outgrow the memory budget (#1111).
 #[test]
@@ -8564,4 +8615,55 @@ fn an_area_filter_reads_a_loop_by_the_side_its_source_says() {
         assert_eq!(filter.matches(&feature), kept, "polygon_on_left: {left}");
         assert_eq!(filter.refusal(), None);
     }
+}
+
+/// An area read admitted on its estimate holds no more than that once its rows are columns: a
+/// budget of just the estimate takes it, the geometry copied into buffers reserved at its size.
+#[test]
+fn an_area_read_within_its_estimate_holds_no_more() {
+    struct Source(SourceInfo);
+    impl FeatureSource for Source {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+
+        fn read(&self, _: &Request) -> Result<Batch> {
+            Err(DataError::Format("not read".into()))
+        }
+    }
+    let src = Source(SourceInfo {
+        name: "lines".into(),
+        format: "Test",
+        geometry_type: GeometryType::Polyline,
+        fields: vec![Field::new("n", FieldType::Integer)],
+        extent: Extent::EMPTY,
+        count: None,
+        crs: "EPSG:4326".into(),
+        indexed: false,
+        notes: Default::default(),
+        zm_dropped: false,
+        crs_block: None,
+    });
+    let line = |i: usize, n: usize| Geometry::Line(vec![(0..n).map(|j| Coord::new(j as f64, i as f64)).collect()]);
+    let features: Vec<Feature> = (0..6_000usize)
+        .map(|i| {
+            let shape = match i % 4 {
+                0 => None,
+                // Heights on some rows only, so the rest of their part is padded.
+                1 if i > 3_000 => {
+                    let z = (0..5).map(|j| j as f64).collect();
+                    Some(crate::Shape::with_zm(line(i, 5), crate::Zm::new(Some(z), None).unwrap()).unwrap())
+                }
+                // One row kept whole.
+                2 if i == 10 => Some(crate::Shape::flat(line(i, 1 << 16))),
+                _ => Some(crate::Shape::flat(line(i, 2 + i % 7))),
+            };
+            Feature::with_shape(i as u64 + 1, shape, vec![Value::Int(i as i64)])
+        })
+        .collect();
+    let budget = chunk_memory::features_bytes(&features).max(crate::Features::held_bytes_for_rows(&features)) as u64;
+    let batch = Batch { matched: features.len() as u64, complete: true, features, ..Batch::default() };
+    let (ds, _) = finish_extent(&src, batch, budget, "box").unwrap();
+    assert_eq!(ds.features.len(), 6_000);
+    assert!(ds.features.held_bytes() as u64 <= budget, "{} over {budget}", ds.features.held_bytes());
 }

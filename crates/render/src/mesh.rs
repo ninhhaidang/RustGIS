@@ -588,15 +588,16 @@ pub(crate) fn collect_layer(
     // band's tiles are many times the layer's size, so most of a layer on its tiles can be off
     // its ground.
     let off_ground = tiling.as_ref().and_then(|t| Some((t.band?, ground_reach(layer, t, side?, wireframe, ppp, map_per_px)? + t.margin)));
-    for (row, g) in geoms.iter().enumerate() {
-        let Some(g) = g else { continue };
-        // Culled on the extent the CPU path culls on (the full geometry's, cached), so both
-        // backends keep the same features; the globe has none cached.
-        let e = extents.get(row).copied().unwrap_or_else(|| g.extent());
-        let marker = matches!(*g, Geometry::Point(_) | Geometry::MultiPoint(_));
+    // A row's geometry is built only once it is kept: its kind and box are read without it.
+    for row in 0..geoms.len() {
         if rows.get(row) != Some(&true) {
             continue;
         }
+        let Some(kind) = geoms.kind(row) else { continue };
+        // Culled on the extent the CPU path culls on (the full geometry's, cached), so both
+        // backends keep the same features; the globe has none cached.
+        let e = extents.get(row).copied().unwrap_or_else(|| geoms.extent(row));
+        let marker = kind == rustgis_data::GeometryType::Point;
         let seen = match &near {
             Some(near) if !marker => e.intersects(near),
             _ => visible(&e),
@@ -610,12 +611,14 @@ pub(crate) fn collect_layer(
         // still reach the band's ground isn't drawn on it: a known limit, for a stroke widened
         // past 8 tiles, which only a very wide stroke at a steep pitch is.
         let mut symbol = None;
+        let mut built = None;
         if !seen {
             let reaches_in = !marker
                 && tiling.as_ref().is_some_and(|t| {
                     t.band.is_some() && band_reach.is_some_and(|(near, most)| e.padded(0.0, most).intersects(&near)) && {
                         let s = layer.symbol(row);
-                        let reach = t.widened(stroke_reach(&g, &s, wireframe, ppp, map_per_px));
+                        let Some(g) = built.insert(geoms.get(row)) else { return false };
+                        let reach = t.widened(stroke_reach(g, &s, wireframe, ppp, map_per_px));
                         symbol = Some(s);
                         reach > 0.0 && e.padded(0.0, band_reach.map_or(0.0, |(_, most)| reach.min(most))).intersects(t.area)
                     }
@@ -630,6 +633,7 @@ pub(crate) fn collect_layer(
         {
             continue;
         }
+        let Some(g) = built.unwrap_or_else(|| geoms.get(row)) else { continue };
         ext = ext.union(&e);
         let s = symbol.unwrap_or_else(|| layer.symbol(row));
         if marker {
@@ -638,7 +642,7 @@ pub(crate) fn collect_layer(
                 return Err(TessError::Refused);
             }
             marked = marked.union(&e);
-            markers.push((g, s));
+            markers.push((crate::mesh_tiles::Shape::of(&g, geoms, row), s));
             continue;
         }
         let n = estimate_vertices(&g, &s, wireframe);
@@ -655,7 +659,9 @@ pub(crate) fn collect_layer(
         let reach = stroke_reach(&g, &s, wireframe, ppp, map_per_px);
         let reach = tiling.as_ref().map_or(reach, |t| t.widened(reach));
         farthest = farthest.max(reach);
-        features.push(crate::mesh_tiles::Feature { geometry: g, symbol: s, estimate: n, extent: e, reach });
+        // Kept by its row where it was built for this pass: built again as it is meshed.
+        let geometry = crate::mesh_tiles::Shape::of(&g, geoms, row);
+        features.push(crate::mesh_tiles::Feature { geometry, symbol: s, estimate: n, extent: e, reach });
     }
     if ext.is_empty() {
         return Ok(0);
@@ -710,7 +716,8 @@ pub(crate) fn collect_layer(
                 if v.len().saturating_add(f.estimate) > one {
                     return Err(TessError::TooDense);
                 }
-                append_geometry(&mut v, &mut i, &mut Vec::new(), &f.geometry, &f.symbol, origin, wireframe, ppp, map_per_px, one)?;
+                let Some(g) = f.geometry.get() else { continue };
+                append_geometry(&mut v, &mut i, &mut Vec::new(), &g, &f.symbol, origin, wireframe, ppp, map_per_px, one)?;
             }
             let used = v.len();
             let mesh = (!i.is_empty()).then(|| DrawCmd::Mesh { origin, vertices: Arc::new(v), indices: Arc::new(i), square: None });
@@ -723,8 +730,9 @@ pub(crate) fn collect_layer(
     } else {
         let origin = origin_for(&marked, map_per_px)?;
         let mut pts = Vec::new();
-        for (g, s) in &markers {
-            match &**g {
+        for (shape, s) in &markers {
+            let Some(g) = shape.get() else { continue };
+            match &*g {
                 Geometry::Point(c) => pts.extend(marker_instances(*c, origin, s, ppp, None)),
                 Geometry::MultiPoint(cs) => cs.iter().for_each(|c| pts.extend(marker_instances(*c, origin, s, ppp, None))),
                 _ => {}

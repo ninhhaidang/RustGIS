@@ -1985,7 +1985,7 @@ impl Layer {
     pub fn merged_shapes<'g>(
         &self,
         rows: &[usize],
-        geometry: impl Fn(usize) -> Option<std::borrow::Cow<'g, Geometry>> + Sync,
+        geometry: Shapes<'g>,
         shapes: (usize, usize),
         view: String,
         level: Option<i32>,
@@ -2443,7 +2443,7 @@ impl Layer {
         }
         let mut unplaced = None;
         let projected: Vec<Option<Geometry>> = if crs == Crs::LonLat {
-            self.dataset.features.rows().map(|r| r.geometry().map(|g| flat.project(&g))).collect()
+            self.dataset.features.rows().map(|r| flat.project_row(r)).collect()
         } else {
             match flat.held(crs) {
                 // Every place is drawn as it is, those longitude/latitude can't give too: the

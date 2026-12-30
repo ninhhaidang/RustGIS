@@ -613,14 +613,17 @@ fn row_bytes(f: crate::RowRef<'_>, order: Option<&[usize]>) -> usize {
         None => f.values().map(value).fold(0usize, usize::saturating_add),
     };
     // A height or a measure is written as its bits, at most 21 bytes each.
-    let zm = f.zm().map_or(0, |zm| zm.vertices().saturating_mul(48).saturating_add(32));
+    // The lists and the counts are read where the row keeps them: no geometry is built.
+    let (z, m) = f.zm_lists();
+    let zm = z.or(m).map_or(0, |values| values.len().saturating_mul(48).saturating_add(32));
     // Each part and ring opens and closes a list (at most 8 bytes with its comma).
-    let nests = |g: &crate::Geometry| match g {
-        crate::Geometry::Point(_) | crate::Geometry::MultiPoint(_) => 1,
-        crate::Geometry::Line(parts) => parts.len(),
-        crate::Geometry::Polygon(polygons) => polygons.iter().map(|rings| rings.len() + 1).fold(0usize, usize::saturating_add),
+    let (polygons, rings, coords) = f.counts();
+    let nests = match f.kind() {
+        Some(crate::GeometryType::Polyline) => rings,
+        Some(crate::GeometryType::Polygon) => rings.saturating_add(polygons),
+        _ => 1,
     };
-    let geometry = f.geometry().map_or(0, |g| g.coord_count().saturating_mul(64).saturating_add(nests(&g).saturating_mul(8)));
+    let geometry = if f.has_geometry() { coords.saturating_mul(64).saturating_add(nests.saturating_mul(8)) } else { 0 };
     geometry.saturating_add(zm).saturating_add(values).saturating_add(64)
 }
 

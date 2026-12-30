@@ -1772,11 +1772,26 @@ fn sync_area_counting(
                 .max()
                 .unwrap_or(0)
                 .max(sl.dataset.features.highest_id());
-            for f in ol_ds.features.rows() {
+            // The rows whose shape the area's replaces, and where in the area's copy that is: written
+            // together (`set_shapes`), in row order, so the map's vertices after each aren't moved
+            // along for every one. Nothing below reads a shape written but its own row's, which is
+            // written before it is looked at again.
+            let mut shapes_written: Vec<(usize, usize)> = Vec::new();
+            let mut pending = std::collections::HashSet::new();
+            let write_shapes =
+                |features: &mut rustgis_data::Features, rows: &mut Vec<(usize, usize)>, drops: &mut rustgis_data::ZmDrops| {
+                    rows.sort_by_key(|&(r, _)| r);
+                    features.set_shapes(rows.drain(..).map(|(r, at_area)| (r, ol_ds.features.row(at_area).and_then(|f| f.shape()))), drops);
+                };
+            for (at_area, f) in ol_ds.features.rows().enumerate() {
                 let fid = f.id();
                 if had.contains(&fid) {
                     let changed_offline = !unchanged_offline(fid, f);
                     let row = at.get(&fid).copied();
+                    if row.is_some_and(|r| pending.contains(&r)) {
+                        write_shapes(&mut sl.dataset.features, &mut shapes_written, drops);
+                        pending.clear();
+                    }
                     let differs = row.and_then(|r| sl.dataset.features.row(r)).map(|x| !same_on(f, x, &to_source, false));
                     match (row, differs) {
                         (Some(r), Some(true)) if changed_offline => {
@@ -1814,7 +1829,8 @@ fn sync_area_counting(
                                 }
                             }
                             if writes_shape {
-                                sl.dataset.features.set_shape(r, f.shape(), drops);
+                                shapes_written.push((r, at_area));
+                                pending.insert(r);
                             }
                             for &(i, j, _) in &writes {
                                 sl.dataset.features.set_value(r, j, f.value(i).to_value());
@@ -1869,6 +1885,7 @@ fn sync_area_counting(
                     added += 1;
                 }
             }
+            write_shapes(&mut sl.dataset.features, &mut shapes_written, drops);
             if let Some(own) = held {
                 // Its own coordinates back while the merge is converted (and kept, should that fail):
                 // the features it left as they were stay as stored, only those it wrote are converted.

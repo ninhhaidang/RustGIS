@@ -1341,6 +1341,29 @@ fn mobile_map(mut m: Map) -> Map {
     m
 }
 
+/// Every row of `features` simplified within `tol` degrees, in longitude/latitude, for a mobile map
+/// package; what Simplify said of them added to `notes`. A piece of storage's rows at a time,
+/// written together (`set_shapes`), so the layer's vertices after each simplified row aren't moved
+/// along for every row, and no more than a piece's simplified shapes are held.
+fn simplify_rows(features: &mut rustgis_data::Features, tol: f64, notes: &mut rustgis_analysis::SimplifyNotes) -> Result<(), String> {
+    let mut row = 0;
+    while row < features.len() {
+        let end = features.rows_stored_with(row).end.max(row + 1);
+        let mut simple = Vec::new();
+        for r in row..end {
+            let Some(g) = features.geometry(r) else { continue };
+            let zm = features.zm(r);
+            let (shape, said) = rustgis_analysis::simplify_shape(&g, zm.as_deref(), tol * 111_320.0, "Mobile map package")?;
+            notes.add(&said);
+            simple.push((r, shape));
+        }
+        // It has its heights and measures, so there are none to drop.
+        features.set_shapes(simple, &mut rustgis_data::ZmDrops::default());
+        row = end;
+    }
+    Ok(())
+}
+
 /// A package of the active map; `mobile` drops hidden layers that nothing drawn needs and
 /// simplifies geometry.
 fn package_map(
@@ -1381,15 +1404,7 @@ fn package_map(
                 unplaced.0 += lost;
                 unplaced.1.push(l.name.clone());
             }
-            for row in 0..l.dataset.features.len() {
-                let features = &l.dataset.features;
-                let Some(g) = features.geometry(row) else { continue };
-                let zm = features.zm(row);
-                let (simple, said) = rustgis_analysis::simplify_shape(&g, zm.as_deref(), tol * 111_320.0, "Mobile map package")?;
-                notes.add(&said);
-                // It has its heights and measures, so there are none to drop.
-                l.dataset.features.set_shape(row, simple, &mut rustgis_data::ZmDrops::default());
-            }
+            simplify_rows(&mut l.dataset.features, tol, &mut notes)?;
             l.touch_geometry();
         }
     }
@@ -3055,5 +3070,51 @@ mod local_style_tests {
         assert_eq!(paths[0].0, "/data/maps/style.json");
         map.tiles[0].url = "https://example.test/style.json".into();
         assert!(left_linked("Package Project", [&map]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod simplify_rows_tests {
+    use super::*;
+    use rustgis_data::{Coord, Feature, Features, Geometry, Shape, Zm, ZmDrops};
+
+    /// A mobile package's rows, simplified a piece of storage at a time, are what simplifying and
+    /// writing each in turn gave, with the same notes: over a layer of several pieces, with heights
+    /// on some lines, rows without a geometry, and lines Simplify leaves as they are.
+    #[test]
+    fn rows_simplified_together_are_those_simplified_one_at_a_time() {
+        let line = |i: usize| {
+            Geometry::Line(vec![
+                (0..50).map(|v| Coord::new(10.0 + v as f64 * 1e-4, 45.0 + (i % 97) as f64 * 1e-3 + ((v * 7) % 5) as f64 * 1e-6)).collect(),
+            ])
+        };
+        let rows: Vec<Feature> = (0..9_000usize)
+            .map(|i| {
+                let shape = match i % 5 {
+                    0 => None,
+                    1 => Some(Shape::with_zm(line(i), Zm::new(Some((0..50).map(|v| v as f64).collect()), None).unwrap()).unwrap()),
+                    // Two vertices: nothing to simplify.
+                    2 => Some(Shape::flat(Geometry::Line(vec![vec![Coord::new(10.0, 45.0), Coord::new(10.1, 45.0)]]))),
+                    _ => Some(Shape::flat(line(i))),
+                };
+                Feature::with_shape(i as u64 + 1, shape, vec![rustgis_data::Value::Int(i as i64)])
+            })
+            .collect();
+        let tol = 1e-5;
+        let mut want = Features::from(rows.clone());
+        let mut want_notes = rustgis_analysis::SimplifyNotes::default();
+        for row in 0..want.len() {
+            let Some(g) = want.geometry(row) else { continue };
+            let zm = want.zm(row);
+            let (simple, said) = rustgis_analysis::simplify_shape(&g, zm.as_deref(), tol * 111_320.0, "Mobile map package").unwrap();
+            want_notes.add(&said);
+            want.set_shape(row, simple, &mut ZmDrops::default());
+        }
+        let mut got = Features::from(rows.clone());
+        let mut notes = rustgis_analysis::SimplifyNotes::default();
+        simplify_rows(&mut got, tol, &mut notes).unwrap();
+        assert_eq!(notes, want_notes);
+        assert_eq!(got.to_rows(), want.to_rows());
+        assert_ne!(got.to_rows(), rows, "simplified");
     }
 }
