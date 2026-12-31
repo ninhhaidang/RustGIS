@@ -5,7 +5,11 @@ mod common;
 
 mod automation_and_log;
 mod command_limits;
+mod connections_and_sources;
 mod layer_references;
+#[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
+#[path = "../../../../tests/support/ogc_server.rs"]
+mod ogc_server;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../common/process_fixture.rs"]
 mod process_fixture;
@@ -13,7 +17,9 @@ mod project_documents;
 #[path = "../common/range_server_fixture.rs"]
 mod range_server_fixture;
 mod reports_and_presentations;
+mod service_catalogues;
 mod workflow_commands;
+mod workflow_validation;
 
 mod antimeridian_edit;
 mod change_notices;

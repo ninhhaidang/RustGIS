@@ -36,7 +36,9 @@ mod qgis_atlas;
 mod qgis_services;
 #[path = "../common/range_server_fixture.rs"]
 mod range_server_fixture;
+mod raster_io;
 mod raster_mask;
+mod raster_relief;
 #[cfg(not(target_arch = "wasm32"))]
 mod remembered_database_packets;
 mod reverse_geocode;

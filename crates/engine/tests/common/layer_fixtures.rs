@@ -56,3 +56,32 @@ pub fn no_fill_layer(mut s: Session, mixed: bool) -> (Session, u32) {
     s.run("layer.symbology", &json!({"type": "unique", "field": "kind"})).unwrap();
     (s, id)
 }
+
+/// A LAS 1.2 file of point format 0 in longitude/latitude: (x, y, z, class) per point.
+pub fn las_bytes(points: &[(f64, f64, f64, u8)]) -> Vec<u8> {
+    let mut b = vec![0u8; 227];
+    b[0..4].copy_from_slice(b"LASF");
+    b[24] = 1;
+    b[25] = 2;
+    b[94..96].copy_from_slice(&227u16.to_le_bytes());
+    b[96..100].copy_from_slice(&227u32.to_le_bytes());
+    b[105..107].copy_from_slice(&20u16.to_le_bytes());
+    b[107..111].copy_from_slice(&(points.len() as u32).to_le_bytes());
+    for k in 0..3 {
+        b[131 + k * 8..139 + k * 8].copy_from_slice(&1e-6f64.to_le_bytes());
+    }
+    // max x, min x, max y, min y, max z, min z.
+    for (at, v) in [(179, 11.0f64), (187, 10.0), (195, 51.0), (203, 50.0), (211, 400.0), (219, 300.0)] {
+        b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    for p in points {
+        let mut r = [0u8; 20];
+        for (k, v) in [p.0, p.1, p.2].iter().enumerate() {
+            r[k * 4..k * 4 + 4].copy_from_slice(&((v / 1e-6).round() as i32).to_le_bytes());
+        }
+        r[14] = 0x09;
+        r[15] = p.3;
+        b.extend_from_slice(&r);
+    }
+    b
+}

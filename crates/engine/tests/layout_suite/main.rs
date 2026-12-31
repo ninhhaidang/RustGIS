@@ -8,6 +8,7 @@ use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
 mod layout_documents;
+mod layout_export;
 mod publication_and_legend;
 
 mod layout_bivariate;

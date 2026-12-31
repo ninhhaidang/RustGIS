@@ -2,8 +2,7 @@
 //! and ephemeral PKI, never a change to the machine's root store or the suite's process environment.
 #![expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 
-#[path = "../../../../tests/support/ogc.rs"]
-mod ogc;
+use crate::ogc_server as ogc;
 
 use rustgis_engine::render::rustgis_tiles::{cache, template};
 use rustgis_engine::{Project, Session};
