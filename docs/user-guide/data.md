@@ -638,7 +638,8 @@ time, like a large GeoParquet: the view's box is matched against the column's sp
 when more rows match than a view draws, an evenly spread sample of them is numbered on the server,
 so only those cross the network. Smaller tables are loaded whole, so they can be edited. The
 server converts geometry to longitude/latitude (`ST_Transform`, so every coordinate system in its
-`spatial_ref_sys` works) and curves to lines; give `"crs"` (such as `EPSG:2263`) for a column whose
+`spatial_ref_sys` works) and curves to straight segments. A notice counts features whose arcs became
+straight segments (`approximated.curve`). Give `"crs"` (such as `EPSG:2263`) for a column whose
 geometry doesn't say its coordinate system. A column of mixed geometry types becomes a layer per
 type, points on top, and empty tables (such as the TIGER geocoder's) are left out. Features keep
 their ids between views: the table's integer primary key, else the row's place in the table (the
@@ -749,7 +750,9 @@ and measures were taken away, but not moved, keeps those the table has, and the 
 edited or new geometry without any would lose them or be given made-up ones: the
 save is refused and nothing is written. So is an edited geometry of a row loaded with only some of
 its parts, such as a collection of a point and a polygon, which the save would reduce to the parts
-loaded. Undo the shape edits to save the rest, or export the layer to a new table (`pg.exportLayer`) or file. A new row
+loaded. A shape edit that would replace a stored curve type also stops the whole save, even
+when all its segments are straight. You can still edit the row's attributes. Undo the shape edits to
+save the rest, or export the layer to a new table (`pg.exportLayer`) or file. A new row
 takes the value of its key field, else the table's default key (`serial`, identity), else its
 feature id, and its feature takes the key it was saved with. A new row's empty fields take their
 column's default, NULL when it has none. Fields the table has no column for

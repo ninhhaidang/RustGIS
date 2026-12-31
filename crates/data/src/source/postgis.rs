@@ -1842,7 +1842,7 @@ pub struct PostgisSource {
     /// apart to be edited only with one.
     key: Option<String>,
     /// The expression of each column read: the id, the geometry (as WKB, in [`Self::held`]),
-    /// then the fields.
+    /// then the fields and whether an arc became segments.
     select: Vec<String>,
     /// Converts a request's extent to the table's coordinates, when RustGIS knows the coordinate
     /// system itself; else the server does.
@@ -2055,6 +2055,7 @@ impl PostgisSource {
         }
         let mut select = vec![id, wkb];
         select.extend(casts);
+        select.push(approximated_arc_sql(&native, &read_in));
         let key = pk;
 
         let family = family.or(table.declared_family());
@@ -2196,13 +2197,18 @@ impl PostgisSource {
             other_srid,
             server_id,
         };
+        let mut curves = 0;
         for r in &rows {
             // Dates that aren't ones are counted in the rows kept.
             let mut unread = Vec::new();
             let decoded = self.feature(r, &mut unread)?;
             let row_version = r.try_get::<_, Option<i64>>(version).ok().flatten();
+            if row_version.is_some() && decoded.as_ref().is_some_and(|(_, lost)| lost.curve) {
+                curves += 1;
+            }
             out.push_decoded(decoded, row_version, &unread);
         }
+        out.notes.extend(curve_note(curves));
         Ok(out)
     }
 
@@ -2218,7 +2224,7 @@ impl PostgisSource {
         let (shape, infinite) = wkb::shape(geometry, body)?;
         let attrs = self.row_attrs(r, unread);
         // A negative key keeps its bits: still one id per row, and the same on every read.
-        Ok(Some((Feature::with_shape(id.cast_unsigned(), Some(shape), attrs), Lost { part, infinite })))
+        Ok(Some((Feature::with_shape(id.cast_unsigned(), Some(shape), attrs), Lost { part, infinite, curve: self.approximated_arc(r)? })))
     }
 
     /// Reads back a saved row, allowing a NULL geometry so attribute-only inserts into a nullable
@@ -2229,11 +2235,18 @@ impl PostgisSource {
             Some(body) => {
                 let Some((geometry, part)) = wkb::decode_parts(body) else { return Ok(None) };
                 let (shape, infinite) = wkb::shape(geometry, body)?;
-                (Some(shape), Lost { part, infinite })
+                (Some(shape), Lost { part, infinite, curve: self.approximated_arc(r)? })
             }
             None => (None, Lost::default()),
         };
         Ok(Some((Feature::with_shape(id.cast_unsigned(), shape, self.row_attrs(r, unread)), lost)))
+    }
+
+    /// `open_with` selects the id and WKB, one column per field, then the approximation flag.
+    /// Any version or count columns follow that list, including on readback.
+    fn approximated_arc(&self, row: &postgres::Row) -> Result<bool> {
+        row.try_get(self.info.fields.len() + 2)
+            .map_err(|e| DataError::Format(format!("{}: cannot tell whether an arc became segments: {e}", self.table.label())))
     }
 
     fn row_attrs(&self, r: &postgres::Row, unread: &mut Vec<usize>) -> Vec<Value> {
@@ -2363,9 +2376,9 @@ impl PostgisSource {
 
     /// The feature row `r` gives, when it is within `req`: `None` for one outside it, and for one
     /// whose shape can't be read or placed, which is counted in `out.skipped`. Its dates that
-    /// aren't ones, and an infinite height or measure, are counted in `out` when it is kept. Returns whether its shape kept only some
-    /// of its parts.
-    fn kept(&self, r: &postgres::Row, req: &Request, out: &mut Batch) -> Result<Option<(Feature, bool)>> {
+    /// aren't ones, and an infinite height or measure, are counted in `out` when it is kept. Returns the
+    /// losses for the caller to count across the rows it keeps.
+    fn kept(&self, r: &postgres::Row, req: &Request, out: &mut Batch) -> Result<Option<(Feature, Lost)>> {
         let mut unread = Vec::new();
         let Some((mut feature, lost)) = self.feature(r, &mut unread)? else {
             out.skipped += 1;
@@ -2392,7 +2405,7 @@ impl PostgisSource {
         }
         super::add_unread_dates(&mut out.unread_dates, &unread);
         out.notes.count_infinite_zm(lost.infinite.into());
-        Ok(Some((feature, lost.part)))
+        Ok(Some((feature, lost)))
     }
 
     /// A longitude/latitude extent in the table's coordinates; a refused box is an error,
@@ -2951,8 +2964,8 @@ impl PostgisSource {
             let now: std::collections::HashMap<i64, i64> = t
                 .query(format!("SELECT {k}::int8, xmin::text::int8 FROM {from} WHERE {k} = ANY($1::int8[]) FOR UPDATE").as_str(), &[&read])?
                 .iter()
-                .filter_map(|r| Some((r.try_get(0).ok()?, r.try_get(1).ok()?)))
-                .collect();
+                .map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
+                .collect::<std::result::Result<_, postgres::Error>>()?;
             let mut conflicts = Vec::new();
             for (id, version) in edits.updates.iter().map(|(f, v)| (f.id, *v)).chain(edits.deletes.iter().copied()) {
                 match now.get(&id.cast_signed()) {
@@ -3005,7 +3018,7 @@ impl PostgisSource {
                 let (placed, placed_zm) = place_for_table(heights.as_ref(), to_table.as_ref(), g, zm)?;
                 Some(wkb::encode_with(&placed, placed_zm.as_deref()))
             };
-            let ids: Vec<i64> = edits.updates.iter().map(|(f, _)| f.id.cast_signed()).collect();
+            let mut ids: Vec<i64> = edits.updates.iter().map(|(f, _)| f.id.cast_signed()).collect();
             // In the system the edits are in, so an unchanged geometry compares equal.
             let cols: Vec<String> = self
                 .select
@@ -3102,11 +3115,47 @@ impl PostgisSource {
                     }
                 }
             }
+            // The rows are locked. Check the stored types together before writing anything.
+            // Inspecting a collection can cost a second encoding of the whole shape, so leave
+            // out deletes and attribute-only edits. Reuse the update keys and the comparison.
+            // An absent shape might be a removal unless the original geometry was NULL too.
+            ids.clear();
+            let mut shape_changes = Vec::with_capacity(edits.updates.len());
+            for (f, _) in &edits.updates {
+                if let Err(e) = crate::progress::check() {
+                    return Ok(Err(e.to_string()));
+                }
+                let was = current.get(&f.id);
+                let stored = was.map_or((false, false), |w| w.has);
+                let zm = match storable(f.zm(), holds.of(stored, f.zm()).unwrap_or((true, true))) {
+                    Ok(zm) => zm,
+                    Err(e) => return Ok(Err(e)),
+                };
+                let as_flat = was.is_some_and(|w| w.as_flat);
+                let reshaped = !as_flat
+                    && (f.geometry.as_ref().is_some_and(|g| was.and_then(|w| w.row.geometry.as_ref()) != Some(g))
+                        || zm.is_some() && was.and_then(|w| w.row.zm()) != zm.as_deref());
+                shape_changes.push(reshaped);
+                if reshaped || (f.geometry.is_none() && was.is_none_or(|w| w.wkb.is_some())) {
+                    ids.push(f.id.cast_signed());
+                }
+            }
+            if !ids.is_empty() {
+                let curve = stored_curve_type(&self.table.geom());
+                let sql = format!("SELECT {k}::int8 FROM {from} WHERE {k} = ANY($1::int8[]) AND ({curve}) LIMIT 1");
+                if let Some(row) = t.query_opt(sql.as_str(), &[&ids])? {
+                    let id: i64 = row.try_get(0)?;
+                    return Ok(Err(format!(
+                        "{}: row {id} has an edited shape, but its stored shape uses a curve type. Nothing was saved. Undo the shape edit to save the other changes",
+                        self.table.label()
+                    )));
+                }
+            }
             let mut zm_left_out = 0usize;
             // The server's conversion of a vertex whose height isn't a number gives it no place.
             let unplaced =
                 |zm: Option<&Zm>| self.converted_on_server(own) && zm.and_then(Zm::z).is_some_and(|z| z.iter().any(|z| z.is_nan()));
-            for (f, _) in &edits.updates {
+            for ((f, _), reshaped) in edits.updates.iter().zip(shape_changes) {
                 let was = current.get(&f.id);
                 let given = f.zm();
                 let stored = was.map_or((false, false), |w| w.has);
@@ -3117,10 +3166,6 @@ impl PostgisSource {
                     Err(e) => return Ok(Err(e)),
                 };
                 let left_out = super::edits::left_out(given, zm.as_deref());
-                let as_flat = was.is_some_and(|w| w.as_flat);
-                let reshaped = !as_flat
-                    && (f.geometry.as_ref().is_some_and(|g| was.and_then(|w| w.row.geometry.as_ref()) != Some(g))
-                        || zm.is_some() && was.and_then(|w| w.row.zm()) != zm.as_deref());
                 let mut sets = Vec::new();
                 // The columns whose moments are taken back, as text, and their fields.
                 let (mut back, mut asked): (Vec<String>, Vec<usize>) = Default::default();
@@ -3503,6 +3548,7 @@ impl PostgisSource {
 
             let mut unread = Vec::new();
             let mut parts = 0;
+            let mut curves = 0;
             for (id, read) in finals {
                 let Some(w) = written.get(&id) else { continue };
                 saved.versions.push((id.cast_unsigned(), read.version));
@@ -3510,6 +3556,7 @@ impl PostgisSource {
                 saved.zm_kept += usize::from(read.kept);
                 zm_left_out += usize::from(read.left_out);
                 parts += usize::from(read.lost.part);
+                curves += usize::from(read.lost.curve);
                 saved.read_notes.count_infinite_zm(read.lost.infinite.into());
                 for (field, n) in read.unread {
                     super::unread_dates_by(&mut unread, field, n);
@@ -3520,6 +3567,7 @@ impl PostgisSource {
             }
             saved.read_notes.extend(super::unread_dates_note(&self.info.fields, &unread));
             saved.read_notes.extend(super::part_kept_note(parts));
+            saved.read_notes.extend(curve_note(curves));
             saved.zm_left_out = zm_left_out;
             Ok(Ok(Ok(saved)))
         })?;
@@ -3696,11 +3744,60 @@ fn rows_moved(
     Some((moved, twice.into_iter().collect()))
 }
 
+/// Even when all its segments are straight, writing the decoded shape would replace a curve
+/// type. In a collection the outer type stays the same, so check the members too. Compare WKB
+/// only for collections without arcs, where linearization cannot expand the point count.
+fn stored_curve_type(g: &str) -> String {
+    format!(
+        "CASE WHEN ST_GeometryType({g}) = 'ST_GeometryCollection' THEN \
+            CASE WHEN ST_HasArc({g}) THEN true ELSE ST_AsBinary({g}) <> ST_AsBinary(ST_CurveToLine({g})) END \
+         ELSE COALESCE(ST_GeometryType({g}) IN \
+            ('ST_CircularString','ST_CompoundCurve','ST_CurvePolygon','ST_MultiCurve','ST_MultiSurface'), false) END"
+    )
+}
+
+/// ST_HasArc also finds circular strings with collinear points. Only inspect those rows,
+/// one circular string at a time. Each even point is the middle of an arc. Three non-collinear
+/// points describe a bend, and matching ends with a distinct middle describe a full circle.
+/// A shallow arc can still have just three vertices after ST_CurveToLine.
+/// Test the type before reprojection. Only circular strings need the points in the system in
+/// which ST_CurveToLine runs.
+fn approximated_arc_sql(native: &str, read_in: &str) -> String {
+    format!(
+        "CASE WHEN ST_HasArc({native}) THEN EXISTS (
+            SELECT 1 FROM ST_Dump({read_in}) AS part WHERE ST_HasArc(part.geom) AND EXISTS (
+                SELECT 1 FROM (
+                    SELECT p.path[1] AS i, lag(p.geom) OVER pts AS a, p.geom AS b, lead(p.geom) OVER pts AS c
+                    FROM ST_DumpPoints(part.geom) AS p WINDOW pts AS (ORDER BY p.path)
+                ) AS triples WHERE i % 2 = 0 AND (
+                    (ST_X(a) = ST_X(c) AND ST_Y(a) = ST_Y(c) AND (ST_X(a) <> ST_X(b) OR ST_Y(a) <> ST_Y(b)))
+                    OR (ST_X(b)-ST_X(a))*(ST_Y(c)-ST_Y(a)) <> (ST_Y(b)-ST_Y(a))*(ST_X(c)-ST_X(a))
+                )
+            )
+        ) ELSE false END"
+    )
+}
+
+/// Count only rows the read kept, once each even when a shape has several arcs.
+fn curve_note(count: usize) -> Option<crate::loss::Note> {
+    let features = match count {
+        0 => return None,
+        1 => "feature",
+        _ => "features",
+    };
+    Some(crate::loss::Note::loss(
+        crate::loss::LossCode::ApproximatedCurve,
+        format!("{count} {features} had curves read as straight segments"),
+    ))
+}
+
 /// What a row's geometry lost as it was read.
 #[derive(Clone, Copy, Default)]
 struct Lost {
     /// Whether it kept only some of its parts ([`wkb::decode_parts`]).
     part: bool,
+    /// The straight segments in the WKB stand for a curve in the table.
+    curve: bool,
     /// Whether it had an infinite height or measure, read as missing.
     infinite: bool,
 }
@@ -3948,14 +4045,17 @@ impl FeatureSource for PostgisSource {
         let step = stride(matched, limit);
         out.matched = matched;
         let mut part_kept = 0usize;
+        let mut curves = 0;
         for r in &rows {
-            if let Some((feature, part)) = self.kept(r, req, &mut out)? {
-                part_kept += usize::from(part);
+            if let Some((feature, lost)) = self.kept(r, req, &mut out)? {
+                part_kept += usize::from(lost.part);
+                curves += usize::from(lost.curve);
                 out.features.push(feature);
             }
         }
         out.complete = step <= 1 && (rows.len() as u64) >= out.matched;
         out.notes.extend(super::part_kept_note(part_kept));
+        out.notes.extend(curve_note(curves));
         Ok(out)
     }
 
@@ -4041,6 +4141,7 @@ impl PostgisSource {
         let sql = format!("SELECT {} FROM {} WHERE {filter}", cols.join(", "), self.table.sql_from());
         let mut out = Batch { complete: true, ..Batch::default() };
         let mut part_kept = 0usize;
+        let mut curves = 0;
         let probe = crate::progress::current();
         let cancelled = || probe.as_ref().is_some_and(|p| p.cancelled());
         crate::progress::check()?;
@@ -4138,8 +4239,9 @@ impl PostgisSource {
                         out.matched += 1;
                         let body = row_wkb(&r);
                         let held = super::split::check_server_wkb(&sink, body)?;
-                        if let Some((feature, part)) = self.kept(&r, &req, &mut out)? {
-                            part_kept += usize::from(super::split::push(&mut sink, feature, part, body, held, true)?);
+                        if let Some((feature, lost)) = self.kept(&r, &req, &mut out)? {
+                            curves += usize::from(lost.curve);
+                            part_kept += usize::from(super::split::push(&mut sink, feature, lost.part, body, held, true)?);
                         }
                         crate::progress::step(1)?;
                         waiting.store(since(), Ordering::Release);
@@ -4182,6 +4284,7 @@ impl PostgisSource {
         match walked {
             Ok(()) => {
                 out.notes.extend(super::split::lost_note(&sink, part_kept));
+                out.notes.extend(curve_note(curves));
                 Ok(out)
             }
             Err(_) if idle.load(Ordering::Relaxed) => Err(DataError::Format(format!(
@@ -5563,6 +5666,65 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+    fn postgis_live_curve_edits_protect_the_stored_shape() {
+        let Ok(dsn) = std::env::var("RUSTGIS_TEST_POSTGIS") else { return };
+        let super::super::duckdb::Database::Postgres(dsn) = super::super::duckdb::Database::parse(&dsn) else { panic!("not a connection") };
+        let writer = connect_writable(&dsn, true).unwrap_or_else(|e| panic!("{e}"));
+        let name = format!("{SCRATCH}curves_{}", std::process::id());
+        struct Dropped<'a>(&'a Conn, &'a str);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                // A failed drop leaves the table behind, which the next run drops first.
+                let _ = self.0.with(|c| c.batch_execute(&format!("DROP TABLE IF EXISTS {}", self.1)));
+            }
+        }
+        let _dropped = Dropped(&writer, &name);
+        let setup = format!(
+            "CREATE TABLE {name} (id integer PRIMARY KEY, note text, geom geometry(Geometry, 4326)); \
+             INSERT INTO {name} VALUES (1, 'old', 'SRID=4326;CIRCULARSTRING(0 0,1 1,2 0)'), \
+             (2, 'line', 'SRID=4326;LINESTRING(0 1,1 2)'), (3, 'arc', 'SRID=4326;CIRCULARSTRING(3 0,4 1,5 0)')"
+        );
+        writer.with(|c| c.batch_execute(&setup)).unwrap();
+        let src = PostgisSource::open(writer.clone(), find_table(&writer, &name).unwrap(), None, None).unwrap();
+        let note = src.info().fields.iter().position(|f| f.name == "note").unwrap();
+        let read = src.read_editable(None, 10).unwrap();
+        let edit = |id| {
+            let i = read.features.iter().position(|f| f.id == id).unwrap();
+            (read.features[i].clone(), read.versions[i].1)
+        };
+        let mut changed = edit(1);
+        let Some(crate::Geometry::Line(lines)) = &mut changed.0.geometry else { panic!("expected a line") };
+        lines[0][0].x = -0.1;
+        let mut straight = edit(2);
+        straight.0.attrs[note] = Value::Text("rolled back".into());
+        let edits = Edits { updates: vec![straight, changed], ..Edits::default() };
+        let save = |edits: &Edits| src.save(edits, &src.info().fields, src.coord_crs());
+        let error = save(&edits).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("row 1") && error.contains("curve") && error.contains("Nothing was saved"), "{error}");
+
+        let mut attributes = edit(1);
+        attributes.0.attrs[note] = Value::Text("renamed".into());
+        assert_eq!(save(&Edits { updates: vec![attributes], ..Edits::default() }).unwrap().unwrap().updated, 1);
+        let sql = format!("SELECT ST_AsText(geom), note, (SELECT note FROM {name} WHERE id=2) FROM {name} WHERE id=1");
+        let stored: (String, String, String) =
+            writer.with(|c| c.query_one(sql.as_str(), &[]).and_then(|r| Ok((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?)))).unwrap();
+        assert_eq!(stored, ("CIRCULARSTRING(0 0,1 1,2 0)".into(), "renamed".into(), "line".into()));
+
+        let check = |notes: &crate::loss::Notes| {
+            let curves: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::ApproximatedCurve)).collect();
+            assert_eq!(curves.len(), 1);
+            assert!(curves[0].text.starts_with("2 "), "{curves:?}");
+        };
+        check(&read.notes);
+        check(&src.read(&Request::all()).unwrap().notes);
+        check(&src.visit_chunks(None, 1 << 20, &mut |_| Ok(())).unwrap().notes);
+        let clean = src.read_editable(Some("id = 2"), 10).unwrap();
+        assert_eq!(clean.features.len(), 1);
+        assert!(clean.notes.is_empty());
+    }
+
     /// A collection of a point and a line loads with the parts of its first type, which every read
     /// says, but a whole read gives each type a layer. A save refuses its edited shape, which would
     /// replace the line, but not its attributes.
@@ -5809,7 +5971,7 @@ mod tests {
         assert!(one.text.contains("1 row") && one.text.contains("wasn't loaded"), "{}", one.text);
 
         // Missing xmin version also increments `skipped`.
-        out.push_decoded(Some((good, Lost { part: true, infinite: true })), None, &[1]);
+        out.push_decoded(Some((good, Lost { part: true, infinite: true, curve: true })), None, &[1]);
         assert!(out.notes.is_empty(), "a skipped row's heights are not counted");
         assert_eq!((out.features.len(), out.versions.len(), out.skipped, out.part_kept), (1, 1, 2, 0));
         let two = skipped_editable_note(out.skipped).unwrap();
