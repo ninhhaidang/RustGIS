@@ -1840,7 +1840,7 @@ pub struct PostgisSource {
     /// apart to be edited only with one.
     key: Option<String>,
     /// The expression of each column read: the id, the geometry (as WKB, in [`Self::held`]),
-    /// then the fields.
+    /// then the fields and whether an arc became segments.
     select: Vec<String>,
     /// Converts a request's extent to the table's coordinates, when RustGIS knows the coordinate
     /// system itself; else the server does.
@@ -2053,9 +2053,7 @@ impl PostgisSource {
         }
         let mut select = vec![id, wkb];
         select.extend(casts);
-        // The WKB is already straight. Ask about the stored shape in the same row, including
-        // the locked read before a save. Keep the attribute columns at their usual indices.
-        select.push(format!("ST_HasArc({native})"));
+        select.push(approximated_arc(&read_in));
         let key = pk;
 
         let family = family.or(table.declared_family());
@@ -2224,7 +2222,7 @@ impl PostgisSource {
         let (shape, infinite) = wkb::shape(geometry, body)?;
         let attrs = self.row_attrs(r, unread);
         // A negative key keeps its bits: still one id per row, and the same on every read.
-        Ok(Some((Feature::with_shape(id.cast_unsigned(), Some(shape), attrs), Lost { part, infinite, curve: self.has_arc(r)? })))
+        Ok(Some((Feature::with_shape(id.cast_unsigned(), Some(shape), attrs), Lost { part, infinite, curve: self.approximated_arc(r)? })))
     }
 
     /// Reads back a saved row, allowing a NULL geometry so attribute-only inserts into a nullable
@@ -2235,16 +2233,18 @@ impl PostgisSource {
             Some(body) => {
                 let Some((geometry, part)) = wkb::decode_parts(body) else { return Ok(None) };
                 let (shape, infinite) = wkb::shape(geometry, body)?;
-                (Some(shape), Lost { part, infinite, curve: self.has_arc(r)? })
+                (Some(shape), Lost { part, infinite, curve: self.approximated_arc(r)? })
             }
             None => (None, Lost::default()),
         };
         Ok(Some((Feature::with_shape(id.cast_unsigned(), shape, self.row_attrs(r, unread)), lost)))
     }
 
-    fn has_arc(&self, row: &postgres::Row) -> Result<bool> {
+    /// `open_with` selects the id and WKB, one column per field, then the approximation flag.
+    /// Any version or count columns follow that list, including on readback.
+    fn approximated_arc(&self, row: &postgres::Row) -> Result<bool> {
         row.try_get(self.info.fields.len() + 2)
-            .map_err(|e| DataError::Format(format!("{}: cannot tell whether the stored shape has a curve: {e}", self.table.label())))
+            .map_err(|e| DataError::Format(format!("{}: cannot tell whether an arc became segments: {e}", self.table.label())))
     }
 
     fn row_attrs(&self, r: &postgres::Row, unread: &mut Vec<usize>) -> Vec<Value> {
@@ -2959,16 +2959,18 @@ impl PostgisSource {
             // The rows read: locked, and still as they were.
             let read: Vec<i64> =
                 edits.updates.iter().map(|(f, _)| f.id.cast_signed()).chain(edits.deletes.iter().map(|(k, _)| k.cast_signed())).collect();
-            let now: std::collections::HashMap<i64, i64> = t
-                .query(format!("SELECT {k}::int8, xmin::text::int8 FROM {from} WHERE {k} = ANY($1::int8[]) FOR UPDATE").as_str(), &[&read])?
+            let curve = stored_curve_type(&self.table.geom());
+            let sql = format!("SELECT {k}::int8, xmin::text::int8, {curve} FROM {from} WHERE {k} = ANY($1::int8[]) FOR UPDATE");
+            let now: std::collections::HashMap<i64, (i64, bool)> = t
+                .query(sql.as_str(), &[&read])?
                 .iter()
-                .filter_map(|r| Some((r.try_get(0).ok()?, r.try_get(1).ok()?)))
-                .collect();
+                .map(|r| Ok((r.try_get(0)?, (r.try_get(1)?, r.try_get(2)?))))
+                .collect::<std::result::Result<_, postgres::Error>>()?;
             let mut conflicts = Vec::new();
             for (id, version) in edits.updates.iter().map(|(f, v)| (f.id, *v)).chain(edits.deletes.iter().copied()) {
                 match now.get(&id.cast_signed()) {
                     None => conflicts.push(Conflict::Deleted(id)),
-                    Some(v) if *v != version => conflicts.push(Conflict::Changed(id)),
+                    Some((v, _)) if *v != version => conflicts.push(Conflict::Changed(id)),
                     Some(_) => {}
                 }
             }
@@ -3080,7 +3082,7 @@ impl PostgisSource {
                     } else if let Some(to) = &to_held {
                         f.geometry = f.geometry.as_ref().and_then(|g| to.whole_geometry(g));
                     }
-                    Ok((f.id, Stored { row: f, as_flat, part: lost.part, curve: lost.curve, has, wkb }))
+                    Ok((f.id, Stored { row: f, as_flat, part: lost.part, has, wkb }))
                 })
                 .collect();
             let current = match current {
@@ -3153,9 +3155,9 @@ impl PostgisSource {
                     params.push(Box::new(text_in_zone(value.view(), tg.zoned, &tg.ty)));
                     sets.push(format!("{} = CAST(${}::text AS {})", ident(&tg.name), params.len(), tg.ty));
                 }
-                if (reshaped || f.geometry.is_none()) && was.is_some_and(|w| w.curve) {
+                if (reshaped || f.geometry.is_none()) && now.get(&f.id.cast_signed()).is_some_and(|&(_, curve)| curve) {
                     return Ok(Err(format!(
-                        "{}: {} has an edited shape, but its stored shape has a curve. Nothing was saved. Undo the shape edit to save the other changes",
+                        "{}: {} has an edited shape, but its stored shape uses a curve type. Nothing was saved. Undo the shape edit to save the other changes",
                         self.table.label(),
                         what(0, true, f)
                     )));
@@ -3717,6 +3719,38 @@ fn rows_moved(
     Some((moved, twice.into_iter().collect()))
 }
 
+/// Even when all its segments are straight, writing the decoded shape would replace a curve
+/// type. In a collection the outer type stays the same, so check the members too. Compare WKB
+/// only for collections without arcs, where linearization cannot expand the point count.
+fn stored_curve_type(g: &str) -> String {
+    format!(
+        "CASE WHEN ST_GeometryType({g}) = 'ST_GeometryCollection' THEN \
+            CASE WHEN ST_HasArc({g}) THEN true ELSE ST_AsBinary({g}) <> ST_AsBinary(ST_CurveToLine({g})) END \
+         ELSE COALESCE(ST_GeometryType({g}) IN \
+            ('ST_CircularString','ST_CompoundCurve','ST_CurvePolygon','ST_MultiCurve','ST_MultiSurface'), false) END"
+    )
+}
+
+/// ST_HasArc also finds circular strings with collinear points. Only inspect those rows,
+/// one circular string at a time. Each even point is the middle of an arc. Three non-collinear
+/// points describe a bend, and matching ends with a distinct middle describe a full circle.
+/// A shallow arc can still have just three vertices after ST_CurveToLine.
+fn approximated_arc(g: &str) -> String {
+    format!(
+        "CASE WHEN ST_HasArc({g}) THEN EXISTS (
+            SELECT 1 FROM ST_Dump({g}) AS part WHERE ST_HasArc(part.geom) AND EXISTS (
+                SELECT 1 FROM (
+                    SELECT p.path[1] AS i, lag(p.geom) OVER pts AS a, p.geom AS b, lead(p.geom) OVER pts AS c
+                    FROM ST_DumpPoints(part.geom) AS p WINDOW pts AS (ORDER BY p.path)
+                ) AS triples WHERE i % 2 = 0 AND (
+                    (ST_X(a) = ST_X(c) AND ST_Y(a) = ST_Y(c) AND (ST_X(a) <> ST_X(b) OR ST_Y(a) <> ST_Y(b)))
+                    OR (ST_X(b)-ST_X(a))*(ST_Y(c)-ST_Y(a)) <> (ST_Y(b)-ST_Y(a))*(ST_X(c)-ST_X(a))
+                )
+            )
+        ) ELSE false END"
+    )
+}
+
 /// Count only rows the read kept, once each even when a shape has several arcs.
 fn curve_note(count: usize) -> Option<crate::loss::Note> {
     let features = match count {
@@ -3750,8 +3784,6 @@ struct Stored {
     as_flat: bool,
     /// Read with only some of its parts.
     part: bool,
-    /// An edited shape must not replace the original curve with its straight segments.
-    curve: bool,
     /// Whether it has heights, and whether it has measures.
     has: (bool, bool),
     /// Fingerprint of the pre-update WKB bytes read from the table.
