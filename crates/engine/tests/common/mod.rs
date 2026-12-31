@@ -1,13 +1,16 @@
 #![allow(dead_code, reason = "shared test helpers; each integration crate uses a subset")]
 
-use rustgis_engine::{Project, Session};
+use rustgis_engine::{Project, Session, cmd};
 use serde_json::{Value, json};
 
 pub mod credit_fixture;
+pub mod export_files_fixture;
 pub mod layer_fixtures;
 pub mod layout_notices;
 pub mod picture_fixture;
 pub mod raster_fixture;
+pub mod scaled_raster_fixture;
+pub mod session_fixtures;
 pub mod temp_dir;
 
 pub static NO_CLASS_LABELS: rustgis_map::layout::ClassLabels = rustgis_map::layout::ClassLabels::NONE;

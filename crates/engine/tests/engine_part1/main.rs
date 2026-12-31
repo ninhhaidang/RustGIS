@@ -7,8 +7,10 @@ use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod layer_editing_and_display;
 mod layer_ids;
 mod map_and_label_commands;
+mod map_view_commands;
 mod vector_style_commands;
 
 mod area_selection;

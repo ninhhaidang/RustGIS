@@ -11,9 +11,6 @@ mod arc_grid;
 mod city_model_group;
 mod elevation_tiles;
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "../common/export_files_fixture.rs"]
-mod export_files_fixture;
-#[cfg(not(target_arch = "wasm32"))]
 mod export_own_source;
 #[cfg(not(target_arch = "wasm32"))]
 mod export_selected;
@@ -43,8 +40,6 @@ mod raster_mask;
 #[cfg(not(target_arch = "wasm32"))]
 mod remembered_database_packets;
 mod reverse_geocode;
-#[path = "../common/scaled_raster_fixture.rs"]
-mod scaled_raster_fixture;
 mod scaled_tiles;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../common/scene_export_fixture.rs"]

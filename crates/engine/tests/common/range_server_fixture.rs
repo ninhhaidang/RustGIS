@@ -1,6 +1,27 @@
 #![allow(dead_code, reason = "each test target uses a subset of these HTTP fixtures")]
 #![expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 
+/// Serves a fixed response, closing the listener after `n` requests. A request under `/missing` gets a 404.
+pub fn serve_limited(body: &'static [u8], n: usize) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::Builder::new()
+        .spawn(move || {
+            for stream in listener.incoming().take(n) {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let read = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..read]);
+                let status = if req.contains("/missing") { "404 Not Found" } else { "200 OK" };
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(body);
+            }
+        })
+        .unwrap();
+    format!("http://{addr}")
+}
+
 /// Serves `body` with byte ranges (`Range: bytes=a-b` answered 206) until the test ends; returns
 /// the base address and the count of bytes sent.
 pub fn serve_ranges(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {

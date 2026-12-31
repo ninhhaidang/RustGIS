@@ -3,8 +3,16 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod automation_and_log;
 mod command_limits;
 mod layer_references;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../common/process_fixture.rs"]
+mod process_fixture;
+mod project_documents;
+#[path = "../common/range_server_fixture.rs"]
+mod range_server_fixture;
+mod reports_and_presentations;
 mod workflow_commands;
 
 mod antimeridian_edit;
