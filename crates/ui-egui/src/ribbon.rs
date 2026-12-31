@@ -6989,6 +6989,21 @@ fn apply_label_size_drag(app: &mut RustGisApp, drag: LabelSizeDrag) {
     }
 }
 
+/// The heading as drawn and its logical name for assistive technology.
+fn labeling_layer_heading(name: &str) -> (String, String) {
+    use rustgis_engine::data::display_marks::back_to_front;
+
+    let logical = crate::i18n::fmt_raw("Labels for {layer}", &[("layer", name)]);
+    // Egui lays out the whole heading in the direction of its first strong character.
+    // Start with the layer when a left-to-right prefix would reverse its letters.
+    let shown = if back_to_front(name) && !back_to_front(&logical) {
+        crate::i18n::fmt("{layer} · Labels", &[("layer", name)])
+    } else {
+        crate::i18n::display(&logical)
+    };
+    (shown, logical)
+}
+
 /// The label groups edit the class chosen in the Labeling pane, and choose it too (#858).
 fn label_groups(app: &mut RustGisApp, ui: &mut Ui) {
     let Some(layer) = app.session.active_layer.and_then(|id| app.session.map().layer(id)).cloned() else { return };
@@ -7010,7 +7025,9 @@ fn label_groups(app: &mut RustGisApp, ui: &mut Ui) {
     });
     group(ui, "Label Class", |ui| {
         ui.vertical(|ui| {
-            ui.add_space(6.0);
+            let (shown, accessible) = labeling_layer_heading(&layer.name);
+            ui.add_sized(vec2(172.0, 16.0), egui::Label::new(egui::RichText::new(shown).font(semibold(11.5))).truncate().selectable(false))
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible));
             ui.horizontal(|ui| {
                 let input_label = ui.label(egui::RichText::new(tl!("Class")).size(11.5));
                 crate::labelpane::class_combo(app, ui, &layer, &c, 140.0)
@@ -8481,6 +8498,30 @@ mod tests {
         h.run();
         assert_eq!(h.state().ui.right, Some(crate::RightPane::LayerProperties));
         assert_eq!(h.state().ui.layer_properties_tab, crate::layerprops::Topic::Query);
+    }
+
+    #[test]
+    fn the_labeling_heading_draws_a_right_to_left_name_in_order() {
+        let (shown, accessible) = labeling_layer_heading("فارسی");
+        assert!(rustgis_engine::data::display_marks::back_to_front(&shown), "the painted line must start right to left");
+        assert_eq!(crate::i18n::outgoing(&shown), "فارسی · Labels");
+        assert_eq!(accessible, "Labels for فارسی");
+    }
+
+    #[test]
+    fn the_labeling_ribbon_names_the_active_layer() {
+        let mut h = tab_harness(cities(), labeling_tab);
+        assert!(
+            h.query_by_role_and_label(egui::accesskit::Role::Label, "Labels for Cities").is_some(),
+            "the ribbon names the selected layer"
+        );
+        h.state_mut().run("layer.select", json!({"layer": "Countries"})).unwrap();
+        h.run();
+        assert!(
+            h.query_by_role_and_label(egui::accesskit::Role::Label, "Labels for Countries").is_some(),
+            "the ribbon follows the new selection"
+        );
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Label, "Labels for Cities").is_none(), "the previous target is gone");
     }
 
     /// The Labeling tab holds every label group (#897): a feature layer's, then the map's, which
