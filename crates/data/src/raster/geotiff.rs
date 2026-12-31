@@ -3549,6 +3549,33 @@ fn put_cells<T: Sync, const N: usize>(
     })
 }
 
+/// Writes the bands `written` of `r` as `img`'s strips, at the end of `out`: `cell` gives a value of
+/// the band of that place in `written`. Each strip is interleaved as it is made, with no copy of the
+/// bands made first.
+fn put_bands<const N: usize>(
+    r: &Raster,
+    written: &[usize],
+    img: super::cogwrite::Strips,
+    cell: impl Fn(usize, f32) -> [u8; N] + Sync,
+    out: &mut (impl std::io::Write + std::io::Seek),
+) -> Result<()> {
+    let bands: Vec<&[f32]> = written
+        .iter()
+        .map(|&b| r.bands.get(b).map(|b| b.data.as_slice()))
+        .collect::<Option<_>>()
+        .ok_or_else(|| err("the raster has fewer bands than its colours need"))?;
+    let width = img.w as usize;
+    super::cogwrite::write_strips(img, out, |rows, buf| {
+        buf.reserve(rows.len().saturating_mul(width).saturating_mul(bands.len() * N));
+        for i in rows.start * width..rows.end * width {
+            for (place, data) in bands.iter().enumerate() {
+                buf.extend_from_slice(&cell(place, data.get(i).copied().unwrap_or(f32::NAN)));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// [`write`] (or with `every`, [`write_all`]). Whether a single 8-bit band's cells are all bytes
 /// is one look over the band, on several threads, with no look at Cancel inside it: Cancel is
 /// checked after it. The writing thread checks Cancel at each strip, including when workers
@@ -3568,13 +3595,9 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
     if r.bands.iter().any(|b| b.data.len() != (w as usize) * (h as usize)) {
         return Err(err(format!("a band of the raster doesn't hold its {w} × {h} values")));
     }
-    let bytes = |b: usize| -> Option<Vec<u8>> {
-        let band = r.bands.get(b)?;
-        // No-data pixels keep the no-data value, so the written GDAL_NODATA tag still matches.
-        let nodata = r.nodata.map(|d| d as u8);
-        fits_bytes(r, b)
-            .then(|| band.data.iter().map(|v| if r.is_valid(*v) { v.clamp(0.0, 255.0) as u8 } else { nodata.unwrap_or(0) }).collect())
-    };
+    // A value as a byte: no-data pixels keep the no-data value, so the written GDAL_NODATA tag still
+    // matches.
+    let byte = |_: usize, v: f32| [if r.is_valid(v) { v.clamp(0.0, 255.0) as u8 } else { r.nodata.map_or(0, |d| d as u8) }];
     let rgb = matches!(r.color, ColorHint::Rgb { .. }) && r.bands.len() >= 3;
     // The image each branch below writes: `written` names the bands it writes as samples, whose
     // names, and the first one's class names (the red band's, for a colour file), go to GDAL's
@@ -3616,7 +3639,7 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
     // cells outside a reprojected RGBI image). Keep those samples as floats instead. With alpha,
     // a hole its alpha hides is fine (the cell is see-through), but one under an opaque alpha
     // would be written as an opaque 0. A pass over the bands, listening for Cancel: the byte
-    // branch asks it once the bands fit bytes, before it copies them.
+    // branch asks it once the bands fit bytes.
     let byte_holes = || colour_byte_holes(r, band);
     let all: Vec<usize> = (0..r.bands.len()).collect();
     if every && written_bands(r, band).len() < all.len() {
@@ -3632,86 +3655,36 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         // valid value a whole number in 0–255, and an empty cell only where no-data can mark it.
         // An 8-bit raster can hold fractions after resampling; those stay floats.
         let as_bytes = every_in_bytes(r);
-        macro_rules! wide {
-            ($sample:expr, $kind:expr, $le:expr) => {{
-                super::cogwrite::write_strips(image(&all, $kind, extras)?, out, |rows, buf| {
-                    let width = w as usize;
-                    for i in rows.start * width..rows.end * width {
-                        for (bi, band) in r.bands.iter().enumerate() {
-                            let value = $sample(bi, band.data.get(i).copied().unwrap_or(f32::NAN));
-                            buf.extend_from_slice(&$le(value));
-                        }
-                    }
-                    Ok(())
-                })?;
-            }};
-        }
         if as_bytes {
-            let nodata = r.nodata.map_or(0, |d| d as u8);
-            let byte = |_: usize, v: f32| if r.is_valid(v) { v.clamp(0.0, 255.0) as u8 } else { nodata };
-            wide!(byte, Sample::UInt8, u8::to_le_bytes);
+            put_bands(r, &all, image(&all, Sample::UInt8, extras)?, byte, out)?;
             return Ok(Some(Sample::UInt8));
+        }
+        let (opaque, alpha_band) = (super::alpha_max(&r.data_type), alpha.then_some(if rgb { 3 } else { 1 }));
+        let nan_cells = alpha_band.and_then(|a| r.bands.get(a)).is_some_and(|b| alpha_hits_no_data(r, opaque, &b.data));
+        nan_tag.set(nan_cells);
+        let cell = |bi: usize, v: f32| float_cell(r, opaque, nan_cells, Some(bi) == alpha_band, v).to_le_bytes();
+        put_bands(r, &all, image(&all, Sample::Float32, extras)?, cell, out)?;
+        return Ok(Some(Sample::Float32));
+    } else if rgb {
+        // The bands written_bands gives a colour file: red, green and blue, and the fourth.
+        let fourth_band = written_bands(r, band).contains(&3);
+        let written = if fourth_band { &[0, 1, 2, 3][..] } else { &[0, 1, 2][..] };
+        let extra = if fourth_band { fourth() } else { Vec::new() };
+        if written.iter().all(|&b| fits_bytes(r, b)) && !byte_holes()? {
+            put_bands(r, written, image(written, Sample::UInt8, extra)?, byte, out)?;
         } else {
-            let (opaque, alpha_band) = (super::alpha_max(&r.data_type), alpha.then_some(if rgb { 3 } else { 1 }));
-            let nan_cells = alpha_band.and_then(|a| r.bands.get(a)).is_some_and(|b| alpha_hits_no_data(r, opaque, &b.data));
+            // Colour bands that aren't bytes (three embedding dimensions): kept as 32-bit floats, with
+            // their alpha band when they have one, scaled by [`float_cell`]. Only a declared alpha:
+            // the fourth band of an RGBI image is data.
+            let opaque = if matches!(r.color, ColorHint::Rgb { alpha: true }) { super::alpha_max(&r.data_type) } else { 1.0 };
+            let nan_cells = fourth_band && r.bands.get(3).is_some_and(|b| alpha_hits_no_data(r, opaque, &b.data));
             nan_tag.set(nan_cells);
-            wide!(|bi: usize, v: f32| float_cell(r, opaque, nan_cells, Some(bi) == alpha_band, v), Sample::Float32, f32::to_le_bytes);
-            return Ok(Some(Sample::Float32));
-        }
-    } else if rgb
-        && (!written_bands(r, band).contains(&3) || fits_bytes(r, 3))
-        && (0..3).all(|b| fits_bytes(r, b))
-        && !byte_holes()?
-        && let (Some(red), Some(green), Some(blue)) = (bytes(0), bytes(1), bytes(2))
-    {
-        let alpha = if written_bands(r, band).contains(&3) { bytes(3) } else { None };
-        let n = (w as usize) * (h as usize);
-        if let Some(a) = alpha {
-            let mut data = Vec::with_capacity(n * 4);
-            for i in 0..n {
-                data.extend([red.get(i), green.get(i), blue.get(i), a.get(i)].map(|v| v.copied().unwrap_or(0)));
-            }
-            put(image(&[0, 1, 2, 3], Sample::UInt8, fourth())?, &data, u8::to_le_bytes, out)?;
-        } else {
-            let mut data = Vec::with_capacity(n * 3);
-            for i in 0..n {
-                data.extend([red.get(i), green.get(i), blue.get(i)].map(|v| v.copied().unwrap_or(0)));
-            }
-            put(image(&[0, 1, 2], Sample::UInt8, Vec::new())?, &data, u8::to_le_bytes, out)?;
-        }
-    } else if rgb && let (Some(red), Some(green), Some(blue)) = (r.bands.first(), r.bands.get(1), r.bands.get(2)) {
-        // Colour bands that aren't bytes (three embedding dimensions): kept as 32-bit floats, with
-        // their alpha band when they have one, scaled by [`float_cell`].
-        let n = (w as usize) * (h as usize);
-        let at = |b: &crate::raster::Band, i: usize| b.data.get(i).copied().unwrap_or(f32::NAN);
-        // Only a declared alpha: the fourth band of an RGBI image is data.
-        let opaque = if matches!(r.color, ColorHint::Rgb { alpha: true }) { super::alpha_max(&r.data_type) } else { 1.0 };
-        match r.bands.get(3).filter(|_| written_bands(r, band).contains(&3)) {
-            Some(alpha) => {
-                let nan_cells = alpha_hits_no_data(r, opaque, &alpha.data);
-                nan_tag.set(nan_cells);
-                let cell = |is_alpha: bool, v: f32| float_cell(r, opaque, nan_cells, is_alpha, v);
-                // Reserved first, so a raster this machine can't hold again is an error, and a
-                // cancel is heard while the samples are copied.
-                let mut data = super::room(n.saturating_mul(4), w as usize, h as usize)?;
-                for i in 0..n {
-                    if i % (1 << 20) == 0 {
-                        crate::progress::check()?;
-                    }
-                    data.extend([cell(false, at(red, i)), cell(false, at(green, i)), cell(false, at(blue, i)), cell(true, at(alpha, i))]);
-                }
-                put(image(&[0, 1, 2, 3], Sample::Float32, fourth())?, &data, f32::to_le_bytes, out)?;
-            }
-            None => {
-                let mut data = super::room(n.saturating_mul(3), w as usize, h as usize)?;
-                for i in 0..n {
-                    if i % (1 << 20) == 0 {
-                        crate::progress::check()?;
-                    }
-                    data.extend([at(red, i), at(green, i), at(blue, i)]);
-                }
-                put(image(&[0, 1, 2], Sample::Float32, Vec::new())?, &data, f32::to_le_bytes, out)?;
-            }
+            let cell = |place: usize, v: f32| {
+                // Without a fourth band the values go out as they are.
+                let v = if fourth_band { float_cell(r, opaque, nan_cells, place == 3, v) } else { v };
+                v.to_le_bytes()
+            };
+            put_bands(r, written, image(written, Sample::Float32, extra)?, cell, out)?;
         }
     } else {
         let b = r.bands.get(band).ok_or_else(|| err(format!("the raster has no band {}", band + 1)))?;
@@ -9108,5 +9081,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A colour file's strips are interleaved one at a time from the bands: the file is the one that
+    /// interleaving the whole image first gives (#6202).
+    #[test]
+    fn colour_strips_are_those_of_the_whole_image_interleaved_first() {
+        use super::super::cogwrite::{Sample, Strips};
+        // Several strips, and a last one that isn't full.
+        let (w, h) = (700u32, 1_501u32);
+        let n = (w * h) as usize;
+        let bands: Vec<Vec<f32>> = (0..4).map(|b| (0..n).map(|i| ((i * (b + 3) + i / 700) % 256) as f32).collect()).collect();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 0.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("rgba", w, h, bands, gt, Crs::LonLat, None, ColorHint::Rgb { alpha: true }, "UInt8").unwrap();
+        for written in [&[0, 1, 2][..], &[0, 1, 2, 3][..]] {
+            let img = |sample| Strips {
+                w,
+                h,
+                spp: written.len() as u16,
+                sample,
+                photometric: 2,
+                extra: vec![2; written.len() - 3],
+                classes: false,
+                tags: Vec::new(),
+            };
+            let whole: Vec<f32> = (0..n).flat_map(|i| written.iter().map(move |&b| (b, i))).map(|(b, i)| r.bands[b].data[i]).collect();
+            let file = |make: &dyn Fn(&mut std::io::Cursor<Vec<u8>>)| {
+                let mut out = std::io::Cursor::new(Vec::new());
+                make(&mut out);
+                out.into_inner()
+            };
+            let floats = file(&|out| put_bands(&r, written, img(Sample::Float32), |_, v| v.to_le_bytes(), out).unwrap());
+            assert_eq!(floats, file(&|out| put(img(Sample::Float32), &whole, f32::to_le_bytes, out).unwrap()));
+            let bytes = file(&|out| put_bands(&r, written, img(Sample::UInt8), |_, v| [v as u8], out).unwrap());
+            assert_eq!(bytes, file(&|out| put_cells(img(Sample::UInt8), &whole, |v| [*v as u8], out).unwrap()));
+        }
+        // A colour file of fewer bands than its colours is refused, not padded.
+        let img = Strips { w, h, spp: 5, sample: Sample::UInt8, photometric: 2, extra: vec![0; 2], classes: false, tags: Vec::new() };
+        assert!(put_bands(&r, &[0, 1, 2, 3, 4], img, |_, v| [v as u8], &mut std::io::Cursor::new(Vec::new())).is_err());
     }
 }
