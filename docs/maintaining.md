@@ -579,6 +579,15 @@ require it too, so an older reader refuses them instead of ignoring `"table"` an
 active layer. A project whose tables and saved commands use neither omits the field and requires
 nothing for it.
 
+A saved `select.byAttributes` with a non-null `"table"` (#4254, #4602) requires `select-table`, so
+an older reader refuses the project instead of ignoring `"table"` and selecting in a layer. A
+`"layer"` that names a standalone table requires nothing: the saved command doesn't say which it is.
+
+The cell that a saved `notebook.addCell` or `notebook.editCell` writes requires what its command
+lines would where they are saved themselves (#4602). A cell added as text requires nothing. A cell
+whose lines write command lines in another cell isn't followed: it requires every capability, as
+created task steps that create steps again do.
+
 Projects with a layout table whose columns are chosen (`fields` on a table element), whose text
 isn't 8 points (`text_size`) or whose header is off (`header`) require `layout-table-look`, so an
 older reader refuses them instead of drawing the whole table and saving it again without (#3409).

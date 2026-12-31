@@ -515,6 +515,22 @@ fn eval_command_step(
         }
         return;
     }
+    if let Some(cell) = written_cell(id, params) {
+        // Each line parsed once here, not once for each check. A line that writes a cell again is
+        // left to `collect_opened_project` below.
+        for line in cell.lines().take(crate::cmd::workflows::MAX_SCRIPT_LINES) {
+            if let Some(Ok((line_id, line_params))) = crate::script_line(line)
+                && written_cell(&line_id, &line_params).is_none()
+            {
+                eval_command_step(found, export_order, opened, reads, inline, depth, script_depth, &line_id, &line_params);
+            }
+        }
+        for (hit, &(_, uses)) in found.iter_mut().zip(COMMAND_CAPABILITIES) {
+            *hit = *hit || uses(id, params);
+        }
+        collect_opened_project(opened, reads, depth, id, params);
+        return;
+    }
     for (hit, &(_, uses)) in found.iter_mut().zip(COMMAND_CAPABILITIES) {
         if !*hit && command_uses(&uses, id, params) {
             *hit = true;
@@ -791,7 +807,8 @@ fn walk_inline_text(params: &Value) -> Option<(Option<String>, InlineText<'_>)> 
 /// requires.
 ///
 /// It also adds every capability for a `task.new` or `task.addStep` that creates task steps two
-/// levels down ([`creates_steps_two_levels_down`]), which no walk reads.
+/// levels down ([`creates_steps_two_levels_down`]), and for a notebook cell whose lines write
+/// another ([`writes_cells_two_levels_down`]), which no walk reads.
 ///
 /// Returns nothing: it is called from a walk over saved commands ([`command_uses`], a script's
 /// lines, a model's graph) as `|id, params| { collect_opened_project(..); false }`, so that the
@@ -818,8 +835,8 @@ fn collect_opened_project(found: &RefCell<Vec<&'static str>>, reads: &OpenedRead
         "style.import" => (Opened::StyleSource, data_else_text()),
         "layer.addLayerFile" => (Opened::LayerFile, data_else_text()),
         "map.import" => (Opened::MapFile, data_else_text()),
-        "task.new" | "task.addStep" => {
-            if creates_steps_two_levels_down(id, params) {
+        "task.new" | "task.addStep" | "notebook.addCell" | "notebook.editCell" => {
+            if creates_steps_two_levels_down(id, params) || writes_cells_two_levels_down(id, params) {
                 let mut found = found.borrow_mut();
                 for &name in super::CAPABILITIES {
                     if !found.contains(&name) {
@@ -1077,7 +1094,19 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::BLEND_ADD, command_blends_additively),
     (super::FEATURE_BLEND, command_blends_features),
     (super::BLEND_TONES, command_blends_tones),
+    (super::SELECT_TABLE, command_selects_in_a_table),
 ];
+
+/// A saved `select.byAttributes` given a standalone table via `"table"` (#4254): an older reader
+/// ignores `"table"` and selects in a layer instead (#4602). A `"layer"` that names a table isn't
+/// counted: a saved command can't tell the two apart, and an older reader refuses that name.
+fn command_selects_in_a_table(id: &str, params: &Value) -> bool {
+    match id {
+        "select.byAttributes" => params.get("table").is_some_and(|t| !t.is_null()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_selects_in_a_table)),
+        _ => false,
+    }
+}
 
 /// A saved `layer.definitionQuery` targeting a standalone table via `"table"` (#4075): an older
 /// reader ignores `"table"` and applies the query to the active layer instead.
@@ -4192,7 +4221,8 @@ fn svg_picture(p: rustgis_map::Picture) -> bool {
 
 /// Use the executor's line grammar; comments/invalid lines are not executable commands, and
 /// script_line refuses nested scripts, so this check cannot recurse through script.run. The one
-/// level it reads further is the steps a line creates ([`created_task_steps_use`]).
+/// level it reads further is the steps a line creates ([`created_task_steps_use`]) and the cell it
+/// writes ([`written_cell`]).
 fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
     script_lines_use(script, |id, params| command_uses(&uses, id, params))
 }
@@ -4210,16 +4240,56 @@ fn script_lines_use(script: &str, check: impl Fn(&str, &Value) -> bool) -> bool 
 /// (#2758), and for `model.new` given its `steps` inline, on each step: that graph or those steps
 /// are in no saved model, so nothing else reads them, and an older reader would replay them with
 /// the option dropped. For the same reason, on the steps that `task.new` and `task.addStep` create
-/// ([`created_task_steps_use`], #3657).
+/// ([`created_task_steps_use`], #3657), and on the lines of the notebook cell that
+/// `notebook.addCell` and `notebook.editCell` write ([`written_cell`], #4602).
 fn command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
-    own_command_uses(uses, id, params) || created_task_steps_use(id, params, uses)
+    inline_command_uses(uses, id, params)
+        || created_task_steps_use(id, params, uses)
+        || written_cell(id, params).is_some_and(|cell| {
+            script_lines_use(cell, |id, params| inline_command_uses(uses, id, params) || created_task_steps_use(id, params, uses))
+        })
 }
 
-/// [`command_uses`] without the task steps the command creates.
+/// [`command_uses`] without the task steps that the command, or a cell it writes, creates.
 fn own_command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
+    inline_command_uses(uses, id, params)
+        || written_cell(id, params).is_some_and(|cell| script_lines_use(cell, |id, params| inline_command_uses(uses, id, params)))
+}
+
+/// `uses` on a command and on the graph or steps it is given inline, without the lines of a cell it
+/// writes: a cell's own lines are read this way, so a cell written from a cell isn't followed
+/// ([`writes_cells_two_levels_down`]).
+fn inline_command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
     uses(id, params)
         || (matches!(id, "model.run" | "model.new" | "model.save") && inline_graph_uses(params, uses))
         || (id == "model.new" && inline_steps_uses(params, uses))
+}
+
+/// The source of the notebook cell command `id` writes, if its lines may run as commands:
+/// `notebook.addCell`'s unless its `kind` is another than code, and `notebook.editCell`'s, which
+/// doesn't say the kind of the cell it changes. In a notebook in another language the lines aren't
+/// commands; the step doesn't say that either, so one that reads as a command is counted.
+fn written_cell<'a>(id: &str, params: &'a Value) -> Option<&'a str> {
+    match id {
+        "notebook.addCell" if crate::cmd::ps(params, "kind").unwrap_or("code") == "code" => crate::cmd::ps(params, "source"),
+        "notebook.editCell" => crate::cmd::ps(params, "source"),
+        _ => None,
+    }
+}
+
+/// Whether command `id` writes a cell that holds a command line, whatever the line needs. The line
+/// grammar takes any single word as a command, so a cell of text or of another language would
+/// count: only words joined by dots, as commands are named (`map.theme.add`), do.
+fn writes_a_command_line(id: &str, params: &Value) -> bool {
+    let word = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    written_cell(id, params).is_some_and(|cell| script_lines_use(cell, |id, _| id.contains('.') && id.split('.').all(word)))
+}
+
+/// Whether the cell that command `id` writes has a line that writes command lines in a cell again.
+/// No walk reads those ([`inline_command_uses`]): they can be nested as deep as a file cares to
+/// write, as with created steps ([`creates_steps_two_levels_down`]).
+fn writes_cells_two_levels_down(id: &str, params: &Value) -> bool {
+    written_cell(id, params).is_some_and(|cell| script_lines_use(cell, writes_a_command_line))
 }
 
 /// Whether a saved task's step is read for what it requires. A task refuses every `task.` step when
@@ -4276,20 +4346,29 @@ fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value)
     })
 }
 
-/// Whether a script that a created step runs creates task steps again: a line whose steps name a
-/// command a task runs, as a created step is read ([`created_task_steps_use`]). Any such step
-/// counts, even one that needs nothing, such as `map.zoomIn`: telling them apart would mean reading
-/// the nest this avoids. One that can't be taken as a step, such as a bare `task.addStep`, creates
-/// nothing.
+/// Whether a step that command `id` creates holds lines that no walk reads: those of a script or a
+/// cell that create task steps again, or that write command lines in a cell from a cell. A line
+/// creates steps when one of them names a command a task runs, as a created step is read
+/// ([`created_task_steps_use`]). Any such step counts, even one that needs nothing, such as
+/// `map.zoomIn`: telling them apart would mean reading the nest this avoids. One that can't be
+/// taken as a step, such as a bare `task.addStep`, creates nothing.
 fn creates_steps_two_levels_down(id: &str, params: &Value) -> bool {
-    let takes_a_step = |step: &Value| {
-        let (command, _) = created_step(step);
-        !command.is_empty() && read_as_task_step(command)
+    let creates_steps = |id: &str, params: &Value| {
+        created_steps(id, params).iter().any(|step| {
+            let (command, _) = created_step(step);
+            !command.is_empty() && read_as_task_step(command)
+        })
     };
-    created_steps(id, params)
-        .iter()
-        .filter_map(created_script)
-        .any(|script| script_lines_use(script, |id, params| created_steps(id, params).iter().any(takes_a_step)))
+    let unread_in_cell = |cell: &str| script_lines_use(cell, |id, params| creates_steps(id, params) || writes_a_command_line(id, params));
+    created_steps(id, params).iter().any(|step| {
+        let (command, params) = created_step(step);
+        match created_script(step) {
+            Some(script) => {
+                script_lines_use(script, |id, params| creates_steps(id, params) || written_cell(id, params).is_some_and(unread_in_cell))
+            }
+            None => written_cell(command, params).is_some_and(unread_in_cell),
+        }
+    })
 }
 
 /// A `model.new`'s inline `steps` read as it reads them: an array of `{tool, params}`, at most
@@ -7004,6 +7083,131 @@ mod tests {
         saved_requires_of_inline("model.run", run)
     }
 
+    /// The cell that a saved `notebook.addCell` or `notebook.editCell` writes requires what its
+    /// command lines do, wherever the command is saved (#4602): an older reader would write the
+    /// cell, and its lines would run there without what they need.
+    #[test]
+    fn a_cell_a_saved_command_writes_requires_what_its_lines_do() {
+        let weigh = |weight: u64| format!("labels.placement {}", json!({"weight": weight}));
+        let plain = u64::from(rustgis_map::symbology::DEFAULT_LABEL_WEIGHT);
+        let task = |step: Value| format!("task.new {}", json!({"steps": [step]}));
+        let fixture =
+            Project::from_json(include_str!("../../../schema/fixtures/layout_extent_indicators.rgis")).unwrap().saved_text(None).unwrap().0;
+        for (command, params, expected) in [
+            ("notebook.addCell", json!({"source": weigh(9)}), Some("label-weight")),
+            ("notebook.addCell", json!({"kind": "code", "source": format!("# Labels\n\n{}", weigh(9))}), Some("label-weight")),
+            ("notebook.addCell", json!({"kind": null, "source": weigh(9)}), Some("label-weight")),
+            ("notebook.editCell", json!({"cell": 0, "source": weigh(9)}), Some("label-weight")),
+            // What a line opens, exports or creates, as where the line is saved itself.
+            (
+                "notebook.addCell",
+                json!({"source": format!("project.openText {}", json!({"text": fixture}))}),
+                Some("layout-extent-indicators"),
+            ),
+            ("notebook.addCell", json!({"source": r#"share.exportTable {"path":"a.csv","sort":"name"}"#}), Some("table-export-order")),
+            (
+                "notebook.addCell",
+                json!({"source": task(json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}}))}),
+                Some("label-weight"),
+            ),
+            // Lines that need nothing, text, a kind the command refuses, and what isn't a source.
+            ("notebook.addCell", json!({"source": weigh(plain)}), None),
+            ("notebook.addCell", json!({"kind": "markdown", "source": weigh(9)}), None),
+            ("notebook.addCell", json!({"kind": "text", "source": weigh(9)}), None),
+            ("notebook.addCell", json!({"kind": "sql", "source": weigh(9)}), None),
+            ("notebook.addCell", json!({"source": 7}), None),
+            ("notebook.addCell", json!({}), None),
+            ("notebook.editCell", json!({"cell": 0, "source": "What the map shows"}), None),
+            ("notebook.removeCell", json!({"cell": 0, "source": weigh(9)}), None),
+        ] {
+            let expected = expected.map(|name| json!([name]));
+            for saved in saved_requires_of_inline(command, &params) {
+                assert_eq!(saved, expected, "{command} {params}");
+            }
+            // The walk over a file of its own, such as a task's, finds the same.
+            let own = serde_json::to_value(commands_capabilities([(command, &params)])).unwrap();
+            assert_eq!(own, expected.unwrap_or_else(|| json!([])), "{command} {params}");
+        }
+        // Written by a step that a saved command creates.
+        let step = json!({"title": "C", "command": "notebook.addCell", "params": {"source": weigh(9)}});
+        for saved in &saved_requires_of_inline("task.new", &json!({"steps": [step]}))[1..] {
+            assert_eq!(*saved, Some(json!(["label-weight"])));
+        }
+    }
+
+    /// A cell whose lines write command lines in a cell again, or create steps that do, isn't
+    /// followed: it requires every capability a release knows, so an older one refuses it.
+    #[test]
+    fn a_cell_that_writes_a_cell_requires_everything() {
+        let escaped = |s: &str| format!("\"{}\"", s.replace('\\', "\\u005c").replace('"', "\\u0022"));
+        let nest = |levels: usize| {
+            (1..levels).fold("map.zoomIn".to_string(), |line, _| format!(r#"notebook.addCell {{"source":{}}}"#, escaped(&line)))
+        };
+        let everything = |command: &str, params: &Value| {
+            let own = commands_capabilities([(command, params)]);
+            assert!(crate::project::CAPABILITIES.iter().all(|name| own.contains(name)), "{command} {params:.80}");
+            for saved in saved_requires_of_inline(command, params) {
+                let saved: Vec<String> = serde_json::from_value(saved.unwrap_or_default()).unwrap_or_default();
+                assert!(crate::project::CAPABILITIES.iter().all(|name| saved.iter().any(|s| s == name)), "{command} {params:.80}");
+            }
+        };
+        assert_eq!(commands_capabilities([("notebook.addCell", &json!({"source": nest(1)}))]), Vec::<&str>::new());
+        // 100 levels still fit in a cell, which holds 200,000 characters.
+        for levels in [2, 3, 100] {
+            everything("notebook.addCell", &json!({"source": nest(levels)}));
+        }
+        let script =
+            |line: &str| format!("task.new {}", json!({"steps": [{"title": "S", "command": "script.run", "params": {"script": line}}]}));
+        everything("notebook.addCell", &json!({"source": script(&nest(3))}));
+        everything("notebook.addCell", &json!({"source": r#"notebook.addCell {"source":"map.theme.add {\"name\":\"Day\"}"}"#}));
+        everything("notebook.addCell", &json!({"source": script(&script("map.zoomIn"))}));
+        // A cell that a created script writes is read, so it requires no more than its lines do.
+        let weigh = r#"labels.placement {"weight":9}"#;
+        let cell = |line: &str| format!("notebook.addCell {}", json!({"source": line}));
+        for (line, expected) in [(weigh, vec!["label-weight"]), ("map.zoomIn", vec![])] {
+            for command in ["script.run", "notebook.addCell"] {
+                let key = if command == "script.run" { "script" } else { "source" };
+                assert_eq!(commands_capabilities([(command, &json!({key: script(&cell(line))}))]), expected, "{command} {line}");
+            }
+        }
+        // Text written by the inner command is no command line.
+        for note in [
+            r#"notebook.addCell {"kind":"markdown","source":"map.zoomIn"}"#,
+            r#"notebook.editCell {"cell":0,"source":"Overview"}"#,
+            r#"notebook.editCell {"cell":0,"source":"The end."}"#,
+            r#"notebook.addCell {"source":"x=1"}"#,
+        ] {
+            assert_eq!(commands_capabilities([("notebook.addCell", &json!({"source": note}))]), Vec::<&str>::new(), "{note}");
+        }
+    }
+
+    /// A saved `select.byAttributes` given a standalone table (#4254) requires `select-table`
+    /// wherever it is saved (#4602): an older reader ignores `"table"` and selects in a layer.
+    #[test]
+    fn selecting_in_a_standalone_table_is_required_wherever_it_is_saved() {
+        for (params, expected) in [
+            (json!({"table": "stats", "where": "1=1"}), Some(json!(["select-table"]))),
+            (json!({"table": 1, "where": "1=1"}), Some(json!(["select-table"]))),
+            (json!({"table": null, "where": "1=1"}), None),
+            (json!({"layer": "stats", "where": "1=1"}), None),
+            (json!({"where": "1=1"}), None),
+        ] {
+            for saved in saved_requires_of_inline("select.byAttributes", &params) {
+                assert_eq!(saved, expected, "{params}");
+            }
+            let cell = json!({"source": format!("select.byAttributes {params}")});
+            for saved in saved_requires_of_inline("notebook.addCell", &cell) {
+                assert_eq!(saved, expected, "{cell}");
+            }
+            let script = json!({"script": format!("select.byAttributes {params}")});
+            assert_eq!(requires("select-table", "script.run", script), expected.is_some(), "a model's script: {params}");
+        }
+        // The fixture opens and is saved with the same requirement.
+        let project = Project::from_json(include_str!("../../../schema/fixtures/select_table.rgis")).unwrap();
+        assert_eq!(project.tasks[0].steps[0].command, "select.byAttributes");
+        assert_eq!(serde_json::to_value(&project).unwrap()["requires"], json!(["select-table"]));
+    }
+
     /// `command` with `run` as its parameters, saved as [`saved_requires_of_inline_graph`] saves it.
     fn saved_requires_of_inline(command: &str, run: &Value) -> Vec<Option<Value>> {
         let script = format!("# Run\n{command} {run}");
@@ -7645,6 +7849,9 @@ mod tests {
             (&["table-definition-query"], "layer.definitionQuery", json!({"table": "Stats", "where": ""})),
             (&[], "layer.definitionQuery", json!({"layer": "Cities", "where": "pop > 1"})),
             (&[], "layer.definitionQuery", json!({"table": null, "where": "pop > 1"})),
+            // A selection in a standalone table (#4602), as a definition query on one.
+            (&["select-table"], "select.byAttributes", json!({"table": 1, "where": "v > 5"})),
+            (&[], "select.byAttributes", json!({"layer": "Cities", "where": "pop > 1"})),
             // Needs attention exclusions: commands and `"excluded": true` on `attention.features`.
             (
                 &["attention-exclusions"],
