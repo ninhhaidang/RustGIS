@@ -184,13 +184,19 @@ standard deviation is the population one (divided by n), as in Summary Statistic
 whole numbers is added up exactly, so a sum, minimum or maximum past 2^53 keeps all its digits;
 when a column mixes whole numbers past 2^53 with decimals, a notice says how many were rounded. A
 sum or mean too large for a decimal number is left out, with a notice. A text or date column gives
-its count, distinct values, and first and last values in order. The distinct count stops at
-100,000 entries or 8 MiB of distinct text. A notice then gives the lower bound.
+its count, distinct values, and first and last values in order. Column Statistics keeps up to
+100,000 distinct values and 8 MiB of distinct text. Reaching either limit still gives an exact
+count. If another distinct value would exceed either limit, a notice reports the distinct count
+as a lower bound.
 
 For date-times, `distinct` counts the different ways the stored values are written. For example,
 in a field set to `America/Chicago`, `2026-03-05T14:30:00` and `2026-03-05T20:30:00Z` count as
 two distinct values. They represent the same moment, so Summary Statistics counts them once
-with `UNIQUE`. Column Statistics uses the time zone to order date-times for `min` and `max`.
+with `UNIQUE`.
+
+For `min` and `max`, Column Statistics compares clock times if none of the date-times counted
+have a UTC offset. Otherwise it compares instants. When the rows mix values with and without
+offsets, it reads those without an offset in the field's time zone, or in UTC if no zone is set.
 
 The count runs in the background in the desktop app, with progress and Cancel. Scripts run `table.statistics` (`"layer"`, `"field"` or `"index"` (the field's zero-based position in dataset order, for columns of the same name; Move Left/Right does not change it), and `"selected"` for the selected rows only), which
 answers the same numbers as JSON, with `"definitionQuery"` (whether a query was applied) and
