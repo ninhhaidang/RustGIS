@@ -3634,11 +3634,7 @@ fn cube_choice<'a>(input: &impl super::InputSource, p: &'a Value) -> Result<Cube
         return Ok(CubeChoice::Zarr { layer: None });
     }
     let id = s.layer_id(p)?;
-    let zarr = s
-        .map()
-        .layer(id)
-        .and_then(|l| l.raster.as_ref())
-        .is_some_and(|r| r.time_zarr.is_some() || r.subdataset.as_deref().is_some_and(|d| d.contains('[')));
+    let zarr = s.map().layer(id).and_then(|l| l.raster.as_ref()).is_some_and(rustgis_map::RasterLayer::is_zarr);
     Ok(if zarr { CubeChoice::Zarr { layer: Some(id) } } else { CubeChoice::Bands(id) })
 }
 /// Binds the chosen in-project cube inputs and leaves explicit external locations in frozen parameters.

@@ -1098,7 +1098,7 @@ pub fn time_series(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let layers: Vec<String> = map
         .layers
         .iter()
-        .filter(|l| l.raster.as_ref().is_some_and(|r| r.time_zarr.is_some() || r.subdataset.as_deref().is_some_and(|s| s.contains('['))))
+        .filter(|l| l.raster.as_ref().is_some_and(rustgis_engine::map::RasterLayer::is_zarr))
         .map(|l| l.name.clone())
         .collect();
     if layers.is_empty() {

@@ -114,6 +114,7 @@ pub const CAPABILITIES: &[&str] = &[
     "ascii-grid-crs",
     "geotiff-crs",
     "grads-undef-kept",
+    "grads-grid",
     "layout-element-ink",
     "layout-element-wrap",
     "layout-text-block",

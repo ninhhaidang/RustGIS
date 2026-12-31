@@ -9409,7 +9409,7 @@ fn a_pdf_is_added_back_as_a_raster() {
             place,
             layers,
             None,
-            true,
+            &Default::default(),
         )
         .unwrap();
         let id = s.download_started();
@@ -9519,7 +9519,7 @@ fn an_uploaded_or_downloaded_pdf_with_layers_is_added_as_a_group_of_them() {
         place,
         layers_wanted,
         None,
-        true,
+        &Default::default(),
     )
     .unwrap();
     let mut d = new_session(Project::default());

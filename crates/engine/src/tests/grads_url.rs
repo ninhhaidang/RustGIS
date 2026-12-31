@@ -10,6 +10,10 @@ fn cells() -> Vec<u8> {
     cells.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+fn read_as(undef: bool) -> crate::cmd::raster::GradsRead {
+    crate::cmd::raster::GradsRead { undef, ..Default::default() }
+}
+
 fn said(s: &Session, mark: u64, text: &str) -> usize {
     s.notices_since(mark).iter().filter(|n| n.text.contains(text)).count()
 }
@@ -48,7 +52,7 @@ fn a_grads_descriptor_is_added_by_address_and_reopens() {
         said(
             &s,
             mark,
-            "the \"layer\" and \"crs\" given are ignored: a GrADS descriptor is read at its first variable, level and time, and a GrADS grid is read as WGS 84 longitude/latitude"
+            "the \"layer\" and \"crs\" given are ignored: a GrADS descriptor's grid is chosen with \"variable\" and \"index\", and a GrADS grid is read as WGS 84 longitude/latitude"
         ),
         1,
         "{notices:?}"
@@ -225,7 +229,8 @@ fn the_apps_download_of_a_grads_address_is_added_from_its_bytes() {
     let (name, ..) = crate::cmd::raster::download_page(&url, &p, &pack).expect("a pair is read off the frame");
     assert_eq!(name, "S1.ctl");
     let page =
-        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, true).unwrap();
+        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, &read_as(true))
+            .unwrap();
     // The GeoTIFF the project keeps is written there too, so the frame only adds it.
     assert!(matches!(page, crate::cmd::raster::DownloadRead::Written(..)));
     let id = s.download_started();
@@ -355,7 +360,7 @@ fn a_moved_grads_descriptor_has_its_data_file_beside_where_it_answered() {
     let (tx, rx) = std::sync::mpsc::channel();
     crate::cmd::layer::download_data(&format!("{base}/catalog/S1.ctl"), 1 << 20, Box::new(move |r| drop(tx.send(r))));
     let pack = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the download landed").unwrap();
-    let r = rustgis_data::raster::grads::read_pack(&pack, "S1", 1 << 20).unwrap();
+    let r = rustgis_data::raster::grads::read_pack(&pack, "S1", &Default::default(), 1 << 20).unwrap();
     assert_eq!(r.value(0, 1, 0), Some(603.0));
     assert!(!asked.lock().unwrap().iter().any(|p| p == "/catalog/S1.bin"), "{:?}", asked.lock().unwrap());
 }
@@ -475,7 +480,8 @@ fn undef_false_by_address_keeps_the_cells_in_the_grid_kept() {
     let kept = json!({"undef": false});
     let (name, ..) = crate::cmd::raster::download_page(&url, &kept, &pack).unwrap();
     let page =
-        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, false).unwrap();
+        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, &read_as(false))
+            .unwrap();
     let crate::cmd::raster::DownloadRead::Written(r, _) = &page else { panic!("a GrADS pair is written off the frame") };
     assert_eq!((r.nodata, r.value(0, 0, 0)), (None, Some(0.0)));
     let id = s.download_started();
@@ -495,7 +501,8 @@ fn undef_false_by_address_keeps_the_cells_in_the_grid_kept() {
     // Read off the frame without it, the read isn't taken for an add asked with it.
     let plain = json!({});
     let page =
-        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, true).unwrap();
+        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, &read_as(true))
+            .unwrap();
     let id = s.download_started();
     assert!(s.download_landed_page(id, pack.clone(), name, &plain, page));
     let added = s.run("layer.addDownload", &json!({"id": id, "url": url, "undef": false})).unwrap();

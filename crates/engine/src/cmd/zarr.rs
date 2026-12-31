@@ -1684,7 +1684,7 @@ fn series_source(s: &Session, p: &Value) -> Result<SeriesSource, String> {
             });
         }
         // A slice: its store is its folder, or the address it was read from.
-        let label = rl.subdataset.clone().ok_or_else(|| format!("{} isn't a Zarr layer", l.name))?;
+        let label = rl.subdataset.clone().filter(|_| !rl.is_grads_pick()).ok_or_else(|| format!("{} isn't a Zarr layer", l.name))?;
         let root = rl
             .path
             .clone()

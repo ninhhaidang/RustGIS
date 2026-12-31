@@ -310,6 +310,10 @@ without them.
 Projects, map files and layer files with a GrADS descriptor added by path with `"undef": false`
 (#3888) require `grads-undef-kept`: the layer keeps the descriptor's `UNDEF` cells as values, and an
 older reader refuses it instead of reading them as no data and saving it again without the choice.
+The same files with a GrADS descriptor added by path with `"variable"` or `"index"` require
+`grads-grid`, as does a saved `layer.addData`, `layer.addUrl` or `layer.addDownload` command that
+gives either, and a saved `layer.repairSource` whose `"table"` names a grid of a descriptor: an older
+reader would read the first variable, level and time instead.
 By address the grid is kept as a GeoTIFF with no no-data value, which needs nothing. A saved
 `layer.addData`, `layer.addUrl` or `layer.addDownload` command with `"undef"` needs nothing either:
 an older RustGIS says it ignores the key when it runs.

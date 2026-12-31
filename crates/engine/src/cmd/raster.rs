@@ -1346,8 +1346,9 @@ pub(crate) fn loss_lines(losses: Vec<(String, rustgis_data::loss::Note)>) -> Vec
 /// Sessions that wait for in-place reads return the completed size. An interactive session can
 /// return `pending: true` and null sizes while the layer's overview is still being read.
 /// `crs` is the coordinate system an ASCII grid is read with ([`ascii_crs`]). A GrADS descriptor's
-/// cells equal to its `UNDEF` are no data unless `undef` is false ([`grads_undef`]): the layer
-/// keeps that choice, so the project reads them so again.
+/// cells equal to its `UNDEF` are no data unless `undef` is false ([`grads_read`]): the layer
+/// keeps that choice, so the project reads them so again. `page` is a PDF's page, or which of a
+/// GrADS file's grids is read ([`raster::grads::Pick::kept`]).
 pub fn add_path(
     s: &mut Session,
     path: &str,
@@ -1458,7 +1459,7 @@ fn add_path_read(
             (RasterLayer::tiled_file(r, full).with_scaled(scaled), None)
         }
     };
-    // A PDF's page, kept so the project opens the same page again.
+    // A PDF's page or a GrADS file's grid, kept so the project opens the same one again.
     rl.subdataset = page.map(str::to_string);
     rl.crs = crs.filter(|_| keep_crs).map(str::to_string);
     rl.undef_kept = undef_kept;
@@ -1742,6 +1743,8 @@ const DOWNLOAD_READ_OPTIONS: &[&str] = &[
     "stream",
     "crs",
     "undef",
+    "variable",
+    "index",
     "ctl",
     "service",
     "coverage",
@@ -1803,26 +1806,25 @@ pub fn read_download_shared_page(
     place: bool,
     layers: bool,
     crs: Option<&str>,
-    undef: bool,
+    grads: &GradsRead,
 ) -> Result<DownloadRead, String> {
     if layers {
         return read_shared_pdf(name, bytes, page);
     }
     // A GrADS descriptor and its data file, fetched by address and held as one, its `UNDEF` cells
-    // no data unless `undef` is false ([`grads_undef`]).
+    // no data unless `undef` is false ([`grads_read`]).
     if raster::grads::is_descriptor_name(name) {
-        return read_grads_pack(name, &bytes, undef).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
+        return read_grads_pack(name, &bytes, grads).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
     }
     raster::read_shared_page_with_crs(name, bytes, page, place, crs).map(DownloadRead::Page).map_err(|e| e.with_context(name))
 }
 
 /// A GrADS descriptor named `name` and the data file fetched beside it ([`raster::grads::pack`]),
-/// read as they are by path: the first variable's first level at the first time, its cells equal to
-/// `UNDEF` no data unless `undef` is false ([`grads_undef`]).
-pub(crate) fn read_grads_pack(name: &str, pack: &[u8], undef: bool) -> Result<Raster, String> {
+/// read as they are by path, as `grads` asks ([`grads_read`]).
+pub(crate) fn read_grads_pack(name: &str, pack: &[u8], grads: &GradsRead) -> Result<Raster, String> {
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("grads");
-    let mut r = raster::grads::read_pack(pack, stem, raster::max_samples()).map_err(|e| format!("{name}: {e}"))?;
-    if !undef {
+    let mut r = raster::grads::read_pack(pack, stem, &grads.pick, raster::max_samples()).map_err(|e| format!("{name}: {e}"))?;
+    if !grads.undef {
         // Its UNDEF cells, when it has any, kept as values: the GeoTIFF written of it then has no
         // no-data value.
         let _ = raster::grads::keep_undef(&mut r);
@@ -1839,25 +1841,81 @@ pub(crate) const GRADS_UNDEF_TAKES: &str = "\"undef\" must be true or false";
 /// Why `"undef"` does nothing for a file or address that isn't a GrADS descriptor's.
 pub(crate) const GRADS_UNDEF_IGNORED: &str = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
 
-/// Whether a GrADS descriptor's cells equal to its `UNDEF` are no data (`"undef"`, #3888): true
-/// when it is left out or `null`, as before; `false` keeps them as values
-/// ([`raster::grads::keep_undef`]). It is read as other true/false parameters are
-/// ([`super::bool_value`]); anything else is refused ([`GRADS_UNDEF_TAKES`]).
-pub fn grads_undef(p: &Value) -> Result<bool, String> {
-    match p.get("undef").filter(|v| !v.is_null()) {
-        None => Ok(true),
-        Some(v) => super::bool_value(v).ok_or_else(|| GRADS_UNDEF_TAKES.to_string()),
+/// What `"variable"` and `"index"` take, said when they are given anything else (#3888).
+pub(crate) const GRADS_VARIABLE_TAKES: &str = "\"variable\" must be the name of one of the GrADS descriptor's variables";
+pub(crate) const GRADS_INDEX_TAKES: &str =
+    "\"index\" must be an object with \"level\" or \"time\", each a whole number counted from 0, as {\"level\": 2, \"time\": 0}";
+
+/// Why `"variable"` and `"index"` do nothing for a file or address that isn't a GrADS grid's.
+pub(crate) const GRADS_PICK_IGNORED: &str =
+    "the \"variable\" and \"index\" given are ignored: they choose a GrADS grid's variable, level and time";
+
+/// How a GrADS grid is read, as a command asks for it ([`grads_read`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GradsRead {
+    /// Whether its cells equal to `UNDEF` are no data.
+    pub undef: bool,
+    /// The variable, level and time read.
+    pub pick: raster::grads::Pick,
+}
+
+impl Default for GradsRead {
+    /// The first grid, its cells equal to `UNDEF` no data.
+    fn default() -> Self {
+        Self { undef: true, pick: raster::grads::Pick::default() }
     }
 }
 
-/// [`grads_undef`] for a command whose file or address is a GrADS descriptor's when `grads`: one
-/// that isn't says the `"undef"` given is ignored ([`GRADS_UNDEF_IGNORED`]).
-pub(crate) fn grads_undef_for(s: &mut Session, p: &Value, grads: bool) -> Result<bool, String> {
-    let undef = grads_undef(p)?;
-    if !grads && p.get("undef").is_some_and(|v| !v.is_null()) {
+/// How `p` asks for a GrADS grid to be read (#3888). `"undef"`: whether its cells equal to `UNDEF`
+/// are no data, true when it is left out or `null`, as before; `false` keeps them as values
+/// ([`raster::grads::keep_undef`]). It is read as other true/false parameters are
+/// ([`super::bool_value`]). `"variable"` and `"index"`: which of its grids, the first where they are
+/// left out, `null` or blank. Anything else is refused.
+pub fn grads_read(p: &Value) -> Result<GradsRead, String> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let undef = match given("undef") {
+        None => true,
+        Some(v) => super::bool_value(v).ok_or(GRADS_UNDEF_TAKES)?,
+    };
+    let mut pick = raster::grads::Pick::default();
+    if let Some(v) = given("variable") {
+        let name = v.as_str().ok_or(GRADS_VARIABLE_TAKES)?.trim();
+        pick.variable = (!name.is_empty()).then(|| name.to_string());
+    }
+    if let Some(v) = given("index") {
+        for (key, at) in v.as_object().ok_or(GRADS_INDEX_TAKES)? {
+            let at = if at.is_null() { None } else { Some(at.as_u64().ok_or(GRADS_INDEX_TAKES)?) };
+            match key.as_str() {
+                "level" => pick.level = at,
+                "time" => pick.time = at,
+                _ => return Err(GRADS_INDEX_TAKES.into()),
+            }
+        }
+    }
+    Ok(GradsRead { undef, pick })
+}
+
+/// [`grads_read`] for the file `name`: what chooses a grid is looked at for a descriptor only, as
+/// any other file ignores it ([`grads_read_for`] says so).
+pub fn grads_read_named(name: &str, p: &Value) -> Result<GradsRead, String> {
+    if raster::grads::is_descriptor_name(name) { grads_read(p) } else { grads_read(&json!({"undef": p.get("undef")})) }
+}
+
+/// [`grads_read`] for a command whose file or address is a GrADS grid's when `grads`: one that
+/// isn't says what was given for it is ignored ([`GRADS_UNDEF_IGNORED`], [`GRADS_PICK_IGNORED`]).
+pub(crate) fn grads_read_for(s: &mut Session, p: &Value, grads: bool) -> Result<GradsRead, String> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if grads {
+        return grads_read(p);
+    }
+    let read = grads_read(&json!({"undef": p.get("undef")}))?;
+    if given("undef") {
         s.notify(GRADS_UNDEF_IGNORED, false);
     }
-    Ok(undef)
+    if given("variable") || given("index") {
+        s.notify(GRADS_PICK_IGNORED, false);
+    }
+    Ok(read)
 }
 
 /// What `"ctl"` takes, said when it is given anything else (#3888).
@@ -1954,7 +2012,7 @@ pub(crate) fn grads_ctl<'a>(p: &'a Value, name: &str) -> Result<Option<&'a str>,
 
 /// The grid of a GrADS data file named `name` read with the descriptor given as text (`read`,
 /// [`raster::grads::read_given`]), with the GeoTIFF the project keeps of it: its cells equal to
-/// `UNDEF` no data unless `undef` is false ([`grads_undef`]).
+/// `UNDEF` no data unless `undef` is false ([`grads_read`]).
 pub(crate) fn grads_given_written(name: &str, read: rustgis_data::Result<Raster>, undef: bool) -> GradsGiven {
     let mut r = read.map_err(|e| format!("{name}: {e}"))?;
     if !undef {
@@ -1968,27 +2026,27 @@ pub(crate) type GradsGiven = Result<(Raster, Vec<u8>), String>;
 
 /// [`grads_given_written`] for the data file at `path`, read a row at a time
 /// ([`raster::grads::read_given_file`]): off the frame in the desktop app ([`grads_given_key`]).
-pub(crate) fn read_grads_given_path(path: &str, ctl: &str, undef: bool) -> GradsGiven {
-    grads_given_written(path, raster::grads::read_given_file(ctl, Path::new(path)), undef)
+pub(crate) fn read_grads_given_path(path: &str, ctl: &str, grads: &GradsRead) -> GradsGiven {
+    grads_given_written(path, raster::grads::read_given_file(ctl, Path::new(path), &grads.pick), grads.undef)
 }
 
-/// The key a read ahead of [`read_grads_given_path`] is kept by: the file, the descriptor given and `undef`.
-pub(crate) fn grads_given_key(path: &str, ctl: &str, undef: bool) -> String {
+/// The key a read ahead of [`read_grads_given_path`] is kept by: the file, the descriptor given and what is read of it.
+pub(crate) fn grads_given_key(path: &str, ctl: &str, grads: &GradsRead) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     ctl.hash(&mut h);
-    format!("grads-ctl:{undef}:{:016x}:{path}", h.finish())
+    format!("grads-ctl:{}:{:?}:{:016x}:{path}", grads.undef, grads.pick.text(), h.finish())
 }
 
 /// Adds a GrADS data file at `path` read with the descriptor given as text (`"ctl"`, #3888), as a
 /// `.ctl`'s grid by address is kept ([`add_grads_written`]): the read the app made off the frame,
 /// else one made here.
-pub(crate) fn add_grads_given_path(s: &mut Session, p: &Value, path: &str, ctl: &str, undef: bool) -> CmdResult {
+pub(crate) fn add_grads_given_path(s: &mut Session, p: &Value, path: &str, ctl: &str, grads: &GradsRead) -> CmdResult {
     if p.get("scaled").is_some_and(|v| !v.is_null()) {
         s.notify(GRADS_SCALED_IGNORED, false);
     }
     let read =
-        super::reads::take::<GradsGiven>(s, &grads_given_key(path, ctl, undef)).unwrap_or_else(|| read_grads_given_path(path, ctl, undef));
+        super::reads::take::<GradsGiven>(s, &grads_given_key(path, ctl, grads)).unwrap_or_else(|| read_grads_given_path(path, ctl, grads));
     let (r, tiff) = read?;
     grads_given_ignored(s, p, path);
     add_grads_written(s, p, r, tiff, None, GRADS_GIVEN_KEPT)
@@ -2018,9 +2076,10 @@ fn add_grads_given(
             (r, tiff)
         }
         _ => {
-            let read = raster::grads::read_given(ctl, &bytes, name, raster::max_samples());
+            let grads = grads_read(p)?;
+            let read = raster::grads::read_given(ctl, &bytes, name, &grads.pick, raster::max_samples());
             drop(bytes);
-            grads_given_written(name, read, grads_undef(p)?)?
+            grads_given_written(name, read, grads.undef)?
         }
     };
     grads_given_ignored(s, p, name);
@@ -2038,8 +2097,9 @@ pub fn read_download_given(name: &str, bytes: &[u8], p: &Value) -> Option<Result
     if super::layer::is_html_page(bytes) {
         return Some(Err(format!("{name}: a web page answered, not a data file")));
     }
-    let read = |undef| grads_given_written(name, raster::grads::read_given(ctl, bytes, name, raster::max_samples()), undef);
-    Some(grads_undef(p).and_then(read).map(|(r, tiff)| DownloadRead::Written(r, tiff)))
+    let read =
+        |g: GradsRead| grads_given_written(name, raster::grads::read_given(ctl, bytes, name, &g.pick, raster::max_samples()), g.undef);
+    Some(grads_read(p).and_then(read).map(|(r, tiff)| DownloadRead::Written(r, tiff)))
 }
 
 /// What a GrADS data file read with the descriptor given says of what the project keeps of it.
@@ -2074,7 +2134,7 @@ fn add_grads_pack(
         }
         // The pack is let go once the grid is read, before the GeoTIFF is written.
         _ => {
-            let r = read_grads_pack(name, &pack, grads_undef(p)?)?;
+            let r = read_grads_pack(name, &pack, &grads_read(p)?)?;
             drop(pack);
             written_grads(name, r)?
         }

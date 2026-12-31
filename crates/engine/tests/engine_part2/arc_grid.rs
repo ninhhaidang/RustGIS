@@ -242,3 +242,35 @@ fn grid_folder_options_and_value_table_notice() {
     // No-data cells stay no-data even though `"undef": false` was passed.
     assert_eq!(r.value(0, 3, 0), None);
 }
+
+/// An Arc/Info grid's folder can be named `.ctl`: a GrADS layer repaired to it keeps no choice of a
+/// GrADS grid.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_grads_choice_isnt_kept_for_an_arc_info_grid_named_ctl() {
+    struct Root(std::path::PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = Root(std::env::temp_dir().join(format!("rustgis-aig-ctl-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let grid = root.0.join("rain.ctl");
+    std::fs::create_dir_all(&grid).unwrap();
+    write_grid(&grid);
+    let ctl = root.0.join("W.ctl");
+    let text = "DSET ^W.bin\nUNDEF -1\nXDEF 2 LINEAR 10 1\nYDEF 2 LINEAR 40 1\nZDEF 1 LEVELS 1000\nTDEF 2 LINEAR 00Z01JAN2026 1dy\nVARS 1\nrr 0 99 rain\nENDVARS\n";
+    std::fs::write(&ctl, text).unwrap();
+    std::fs::write(root.0.join("W.bin"), [1f32, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0].map(f32::to_le_bytes).concat()).unwrap();
+    let mut s = crate::common::new_session(Project::default());
+    let r = s.run("layer.addData", &json!({"path": ctl, "index": {"time": 1}})).unwrap();
+    let kept = |s: &Session| s.map().layers[0].raster.as_ref().unwrap().subdataset.clone();
+    assert_eq!(kept(&s).as_deref(), Some("grads:[time=1]"));
+    for path in [&grid, &ctl] {
+        s.run("layer.repairSource", &json!({"layer": r["layer"], "path": path})).unwrap();
+        assert_eq!(kept(&s), None, "{}", path.display());
+        let saved = serde_json::to_value(&s.project).unwrap();
+        assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-grid"))), "{}", path.display());
+    }
+}

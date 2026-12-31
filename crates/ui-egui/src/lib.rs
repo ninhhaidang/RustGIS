@@ -924,8 +924,8 @@ fn read_download(
     let _probe = rustgis_engine::data::progress::install(Some(std::sync::Arc::new(syncmark::Stop(left.clone()))));
     // An ASCII grid's CRS must be text, as an import's is: a number or an object is refused, not read as none.
     let crs = raster::given_crs(p, name, !place)?;
-    // A GrADS descriptor's `UNDEF` cells kept as values when `"undef"` is false (#3888).
-    let undef = raster::grads_undef(p)?;
+    // How a GrADS grid is read: its `UNDEF` cells, and which of its grids (#3888).
+    let grads = raster::grads_read_named(name, p)?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // A GrADS data file with its descriptor given as text (`"ctl"`, #3888).
         if let Some(read) = raster::read_download_given(name, bytes, p) {
@@ -934,7 +934,7 @@ fn read_download(
         if raster::reads_rows(name) {
             return raster::read_download_rows(name, bytes.clone(), p);
         }
-        raster::read_download_shared_page(name, bytes.clone(), page, place, layers, crs, undef)
+        raster::read_download_shared_page(name, bytes.clone(), page, place, layers, crs, &grads)
     }))
     .unwrap_or_else(|payload| Err(crate::bug(tl!("Reading the download"), payload.as_ref())))
 }
@@ -10097,7 +10097,8 @@ impl RustGisApp {
             // address, such as a plugin's: the dialog gives none of these).
             // "fields": a Parquet table's columns read (#3539); "columns": a GeoParquet's nested
             // columns (#3889); "scaled": a raster's values as stored; "undef": a GrADS grid's UNDEF
-            // cells kept as values, and "ctl": the descriptor a GrADS data file is read with (#3888).
+            // cells kept as values, "variable" and "index": which of its grids, and "ctl": the
+            // descriptor a GrADS data file is read with (#3888).
             for k in [
                 "x",
                 "y",
@@ -10113,6 +10114,8 @@ impl RustGisApp {
                 "columns",
                 "scaled",
                 "undef",
+                "variable",
+                "index",
                 "ctl",
             ] {
                 if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
@@ -14391,6 +14394,25 @@ mod record_tests {
         assert_eq!(layer.dataset.features.len(), 1);
         let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert!(said.iter().any(|t| t.contains("1 column asked for isn't in the file: nope")), "{said:?}");
+    }
+
+    /// What chooses a GrADS grid is ignored for a download that isn't one, and said, whatever it is.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_download_that_isnt_grads_ignores_a_grid_chosen() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let grid = b"ncols 2\nnrows 1\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n".to_vec();
+        let mut p = json!({"url": "https://example.com/grid.asc", "variable": 3, "index": 2});
+        let left = std::sync::Arc::default();
+        let read = crate::read_download("grid.asc", &std::sync::Arc::new(grid.clone()), (None, true, false), &p, &left).unwrap();
+        let id = app.session.download_started();
+        assert!(app.session.download_landed_page(id, grid, "grid.asc".into(), &p, read));
+        let mark = app.session.notice_mark();
+        p["id"] = json!(id);
+        app.run("layer.addDownload", p).unwrap();
+        assert_eq!(app.session.map().layers.len(), 1);
+        let ignored = "\"variable\" and \"index\" given are ignored";
+        assert_eq!(app.session.notices_since(mark).iter().filter(|n| n.text.contains(ignored)).count(), 1);
     }
 
     /// A GrADS data file by its address with its descriptor given as text (`"ctl"`, #3888): the

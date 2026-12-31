@@ -48,6 +48,15 @@ const MAX_COUNT: usize = 1 << 20;
 /// Why a descriptor can't be read from its bytes alone (an upload).
 pub const NEEDS_ITS_DATA: &str = "a GrADS descriptor (.ctl) names a data file beside it, which an upload doesn't bring: add the .ctl by its path (desktop, command line and Python) or by its address";
 
+/// What a layer's kept choice starts with (`grads:rr[level=2]`): a folder named `.ctl` can be a Zarr
+/// store or an Arc/Info grid, and a Zarr store's slice is named as [`Pick::text`] is.
+const KEPT: &str = "grads:";
+
+/// Whether a layer's `subdataset` is the grid chosen of a GrADS file ([`Pick::kept`]).
+pub fn is_kept_pick(subdataset: &str) -> bool {
+    subdataset.starts_with(KEPT)
+}
+
 /// Whether a file name is a GrADS descriptor's (`.ctl`).
 pub fn is_descriptor_name(name: &str) -> bool {
     Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ctl"))
@@ -126,9 +135,69 @@ struct Variable {
     grids: usize,
 }
 
+/// Which of a data file's grids is read (`"variable"` and `"index"`, #3888): what isn't given is
+/// the first. Levels count from 0 in `ZDEF`'s order, whichever way they are stored, and times from
+/// 0 in the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pick {
+    pub variable: Option<String>,
+    pub level: Option<u64>,
+    pub time: Option<u64>,
+}
+
+impl Pick {
+    /// The choice as one text, as a Zarr store's slice is named (`rr[level=2,time=3]`), which a
+    /// layer keeps to read the same grid again; `None` when nothing is chosen.
+    pub fn text(&self) -> Option<String> {
+        let name = self.variable.as_deref().unwrap_or_default();
+        let at: Vec<String> =
+            [("level", self.level), ("time", self.time)].into_iter().filter_map(|(k, v)| v.map(|v| format!("{k}={v}"))).collect();
+        if at.is_empty() && !name.contains('[') {
+            return self.variable.clone();
+        }
+        Some(format!("{name}[{}]", at.join(",")))
+    }
+
+    /// The choice as a layer keeps it: [`Pick::text`] after [`KEPT`], which no other kind of
+    /// raster's dataset starts with.
+    pub fn kept(&self) -> Option<String> {
+        self.text().map(|text| format!("{KEPT}{text}"))
+    }
+
+    /// The choice a text says ([`Pick::text`]), or the one a layer keeps ([`Pick::kept`]).
+    pub fn of_text(text: &str) -> Result<Pick> {
+        let text = text.strip_prefix(KEPT).unwrap_or(text);
+        let Some((name, at)) = text.strip_suffix(']').and_then(|t| t.rsplit_once('[')) else {
+            return Ok(Pick { variable: Some(text.to_string()).filter(|t| !t.is_empty()), ..Pick::default() });
+        };
+        let mut pick = Pick { variable: Some(name.to_string()).filter(|t| !t.is_empty()), ..Pick::default() };
+        for one in at.split(',').filter(|one| !one.is_empty()) {
+            let (key, n) = one.split_once('=').unwrap_or((one, ""));
+            let n = n.parse().map_err(|_| bad(format!("{} doesn't say which of its grids to read", name_said(text))))?;
+            match key {
+                "level" => pick.level = Some(n),
+                "time" => pick.time = Some(n),
+                _ => return Err(bad(format!("{} doesn't say which of its grids to read", name_said(text)))),
+            }
+        }
+        Ok(pick)
+    }
+}
+
+/// The grid a read takes ([`Descriptor::pick`]): the variable's and level's places, counted from 0,
+/// and the time's, with which of the three were chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Chosen {
+    variable: usize,
+    level: usize,
+    time: u64,
+    given: [bool; 3],
+}
+
 /// What a descriptor says about its data file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Descriptor {
+    chosen: Chosen,
     /// The data file's name, in the descriptor's folder.
     pub data_file: String,
     undef: f64,
@@ -332,6 +401,7 @@ impl Descriptor {
         let mut vars: Option<Vec<Variable>> = None;
         let mut sample: Option<Sample> = None;
         let mut d = Descriptor {
+            chosen: Chosen::default(),
             data_file: String::new(),
             undef: 0.0,
             undef_text: String::new(),
@@ -566,6 +636,70 @@ impl Descriptor {
         Ok((d, note))
     }
 
+    /// Takes the grid `pick` names in place of the first variable's first level at the first time. A
+    /// variable the descriptor doesn't list, or a level the variable doesn't have, is refused; a time
+    /// is checked where the times the data file holds are known, as it is read.
+    pub fn pick(mut self, pick: &Pick) -> Result<Descriptor> {
+        let variable = match pick.variable.as_deref() {
+            None => 0,
+            // GrADS takes a variable's name in any case: the same one first.
+            Some(name) => self
+                .vars
+                .iter()
+                .position(|v| v.name == name)
+                .or_else(|| self.vars.iter().position(|v| v.name.eq_ignore_ascii_case(name)))
+                .ok_or_else(|| bad(format!("it has no variable {}: it has {}", name_said(name), self.names())))?,
+        };
+        let var = self.vars.get(variable).ok_or_else(|| bad("it has no variables"))?;
+        let level = match pick.level {
+            None => 0,
+            Some(at) => {
+                usize::try_from(at).ok().filter(|at| *at < var.grids).ok_or_else(|| past("level", at, var.grids as u64, &var.name))?
+            }
+        };
+        let given = [pick.variable.is_some(), pick.level.is_some(), pick.time.is_some()];
+        self.chosen = Chosen { variable, level, time: pick.time.unwrap_or(0), given };
+        Ok(self)
+    }
+
+    /// What a layer of the grid read is named, `stem` being its file's: with what was chosen, so the
+    /// layers of one file's grids are told apart.
+    fn grid_name(&self, stem: &str) -> String {
+        let Chosen { variable, level, time, given } = self.chosen;
+        let pick = Pick {
+            variable: self.vars.get(variable).filter(|_| given[0]).map(|v| v.name.clone()),
+            level: given[1].then_some(level as u64),
+            time: given[2].then_some(time),
+        };
+        pick.text().map_or_else(|| stem.to_string(), |grid| format!("{stem} {grid}"))
+    }
+
+    /// The variables' names, the first 20, for a message.
+    fn names(&self) -> String {
+        let names: Vec<&str> = self.vars.iter().take(20).map(|v| v.name.as_str()).collect();
+        format!("{}{}", names.join(", "), if self.vars.len() > 20 { ", …" } else { "" })
+    }
+
+    /// The variable read.
+    fn variable(&self) -> Result<&Variable> {
+        self.vars.get(self.chosen.variable).ok_or_else(|| bad("it has no variables"))
+    }
+
+    /// Where the grid read begins in the data file: its values, or a sequential file's marker
+    /// before them. `None` when that can't be added up in 64 bits.
+    fn grid_at(&self) -> Option<u64> {
+        let Chosen { variable, level, time, .. } = self.chosen;
+        let before = self.vars.iter().take(variable).try_fold(0u64, |n, v| n.checked_add(v.grids as u64))?;
+        let grids = self.vars.get(variable)?.grids;
+        // `zrev` stores the levels last first.
+        let stored = if self.zrev { grids.checked_sub(level + 1)? } else { level };
+        time.checked_mul(self.time_span()?)?
+            .checked_add(before.checked_add(stored as u64)?.checked_mul(self.grid_span()?)?)?
+            .checked_add(self.file_header)?
+            .checked_add(self.time_header)?
+            .checked_add(self.grid_header)
+    }
+
     /// The bytes of one grid's values.
     fn grid_bytes(&self) -> Option<u64> {
         (self.x.count as u64).checked_mul(self.y.count as u64)?.checked_mul(self.sample.size() as u64)
@@ -592,7 +726,7 @@ impl Descriptor {
     }
 
     /// The rows of the box `[west, south, east, north]` (degrees, in the grid's longitudes:
-    /// [`Descriptor::edges`]) in the first variable's first level at the first time, as [`read`]
+    /// [`Descriptor::edges`]) in the grid picked ([`Descriptor::pick`]), as [`read`]
     /// reads that grid: the box snapped outwards onto the grid's cells, and its whole rows, which are
     /// one run of octets of the data file. A box past the grid's edges is cut at them (said by
     /// [`BoxRows::cut`]); one outside the grid is refused.
@@ -623,13 +757,12 @@ impl Descriptor {
         // The file's rows run north first with `yrev`, else south first.
         let (f0, f1) = if self.yrev { (r0, r1) } else { (ch - 1 - r1, ch - 1 - r0) };
         let too_large = || bad("its sizes overflow");
-        let first = self.vars.first().ok_or_else(|| bad("it has no variables"))?;
-        let level = if self.zrev { first.grids - 1 } else { 0 };
+        // The times the data file holds aren't known here, and TDEF can count more or fewer: rows
+        // past its end are refused as they are read.
         let row = (cw as u64).checked_mul(self.sample.size() as u64).ok_or_else(too_large)?;
-        let record = (level as u64)
-            .checked_mul(self.grid_span().ok_or_else(too_large)?)
-            .and_then(|z| z.checked_add(self.file_header)?.checked_add(self.time_header)?.checked_add(self.grid_header))
-            .ok_or_else(too_large)?;
+        // A time so far on that its place can't be counted is in no file.
+        let time = self.chosen.time;
+        let record = self.grid_at().ok_or_else(|| if time > 0 { bad(format!("it has no time {time}")) } else { too_large() })?;
         let marker = self.sequential.then_some(record);
         let at = if self.sequential { record.checked_add(4).ok_or_else(too_large)? } else { record };
         let start = at.checked_add((f0 as u64).checked_mul(row).ok_or_else(too_large)?).ok_or_else(too_large)?;
@@ -650,27 +783,39 @@ impl Descriptor {
     }
 }
 
-/// Reads the descriptor at `path` and the first variable's first level at the first time from
-/// the data file it names beside it.
+/// Why the level or time `at` (`what`) isn't read: `of` has `count`.
+fn past(what: &str, at: u64, count: u64, of: &str) -> DataError {
+    let has = match count {
+        0 => format!("no {what}s"),
+        1 => format!("1 {what}, {what} 0"),
+        _ => format!("{count} {what}s, 0 to {}", count - 1),
+    };
+    bad(format!("it has no {what} {at}: {of} has {has}"))
+}
+
+/// Reads the descriptor at `path` and the grid `pick` names from the data file beside it: the first
+/// variable's first level at the first time where nothing is picked.
 ///
 /// Memory: the grid it gives (4 bytes a cell), one row of the file and the descriptor's text
 /// (at most [`MAX_DESCRIPTOR_BYTES`]); the data file is read a row at a time, never whole. It
-/// counts its progress by rows and stops between rows when cancelled.
-pub fn read_file(path: &Path) -> Result<Raster> {
+/// counts its progress by rows and stops between rows when cancelled. With it, whether the grid is
+/// the file's first, the one read when nothing is chosen.
+pub fn read_file(path: &Path, pick: &Pick) -> Result<(Raster, bool)> {
     // Read up to one byte past the limit, so a file that grew since it was listed is refused too.
     let mut bytes = Vec::new();
     crate::provenance::open(path)?.take(MAX_DESCRIPTOR_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_DESCRIPTOR_BYTES {
         return Err(bad(format!("it is more than the {MAX_DESCRIPTOR_BYTES} bytes read")));
     }
-    let d = Descriptor::parse_bytes(&bytes)?;
+    let d = Descriptor::parse_bytes(&bytes)?.pick(pick)?;
     let data = path.parent().unwrap_or(Path::new(".")).join(&d.data_file);
     let data_meta = std::fs::metadata(&data).map_err(|e| bad(format!("its data file {}: {e}", d.data_file)))?;
     if !data_meta.is_file() {
         return Err(bad(format!("its data file {} is not a regular file", d.data_file)));
     }
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("grads");
-    read(&d, name, std::io::BufReader::new(crate::provenance::open(&data)?), data_meta.len(), super::max_samples())
+    let r = read(&d, &d.grid_name(name), std::io::BufReader::new(crate::provenance::open(&data)?), data_meta.len(), super::max_samples())?;
+    Ok((r, (d.chosen.variable, d.chosen.level, d.chosen.time) == (0, 0, 0)))
 }
 
 /// The end of a descriptor and its data file fetched by address and held together ([`pack`]).
@@ -703,38 +848,40 @@ pub fn is_pack(bytes: &[u8]) -> bool {
 
 /// Reads a [`pack`] as [`read_file`] reads a descriptor and its data file, named `name`, holding
 /// at most `max` cells. The data file is read where it lies in `bytes`.
-pub fn read_pack(bytes: &[u8], name: &str, max: usize) -> Result<Raster> {
+pub fn read_pack(bytes: &[u8], name: &str, pick: &Pick, max: usize) -> Result<Raster> {
     let torn = || bad("the descriptor and its data file fetched by address are damaged");
     let body = bytes.strip_suffix(PACK_MAGIC).ok_or_else(torn)?;
     let (rest, len) = body.split_last_chunk::<8>().ok_or_else(torn)?;
     let len = usize::try_from(u64::from_le_bytes(*len)).map_err(|_| torn())?;
     let at = rest.len().checked_sub(len).filter(|_| len as u64 <= MAX_DESCRIPTOR_BYTES).ok_or_else(torn)?;
     let (data, descriptor) = rest.split_at(at);
-    let d = Descriptor::parse_bytes(descriptor)?;
-    read(&d, name, std::io::Cursor::new(data), data.len() as u64, max)
+    let d = Descriptor::parse_bytes(descriptor)?.pick(pick)?;
+    read(&d, &d.grid_name(name), std::io::Cursor::new(data), data.len() as u64, max)
 }
 
 /// Reads the data file `data`, fetched by address and named `name`, with the descriptor given as
 /// text ([`Descriptor::given`]), as [`read_pack`] reads a pair: where it lies, holding at most `max` cells.
-pub fn read_given(text: &str, data: &[u8], name: &str, max: usize) -> Result<Raster> {
+pub fn read_given(text: &str, data: &[u8], name: &str, pick: &Pick, max: usize) -> Result<Raster> {
     let (d, aside) = Descriptor::given(text, name)?;
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("grads");
-    let mut r = read(&d, stem, std::io::Cursor::new(data), data.len() as u64, max)?;
+    let d = d.pick(pick)?;
+    let mut r = read(&d, &d.grid_name(stem), std::io::Cursor::new(data), data.len() as u64, max)?;
     r.lost.extend(aside);
     Ok(r)
 }
 
 /// Reads the data file at `path` with the descriptor given as text ([`Descriptor::given`]), as
 /// [`read_file`] reads the one a `.ctl` names: a row at a time, never whole.
-pub fn read_given_file(text: &str, path: &Path) -> Result<Raster> {
+pub fn read_given_file(text: &str, path: &Path, pick: &Pick) -> Result<Raster> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (d, aside) = Descriptor::given(text, &name)?;
+    let d = d.pick(pick)?;
     let meta = std::fs::metadata(path)?;
     if !meta.is_file() {
         return Err(bad(format!("its data file {} is not a regular file", name_said(&name))));
     }
     let stem = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("grads");
-    let mut r = read(&d, stem, std::io::BufReader::new(crate::provenance::open(path)?), meta.len(), super::max_samples())?;
+    let mut r = read(&d, &d.grid_name(stem), std::io::BufReader::new(crate::provenance::open(path)?), meta.len(), super::max_samples())?;
     r.lost.extend(aside);
     Ok(r)
 }
@@ -817,14 +964,15 @@ pub fn read_box(d: &Descriptor, name: &str, b: &BoxRows, run: &[u8], max: usize)
     // The box as a grid of its own: one variable, level and time, nothing around it. Its first
     // column within −180…180°, so the box is placed where it was asked, whatever turn the file's
     // longitudes take.
-    let first = d.vars.first().ok_or_else(|| bad("it has no variables"))?;
+    let var = d.variable()?;
     let start = (d.x.start + c0 as f64 * d.x.step + 180.0).rem_euclid(360.0) - 180.0;
     let sub = Descriptor {
         x: Axis { start, step: d.x.step, count: c1 - c0 + 1 },
         y: Axis { start: d.y.start + (d.y.count - 1 - r1) as f64 * d.y.step, step: d.y.step, count: r1 - r0 + 1 },
         levels: 1,
         times: 1,
-        vars: vec![Variable { name: first.name.clone(), grids: 1 }],
+        vars: vec![Variable { name: var.name.clone(), grids: 1 }],
+        chosen: Chosen::default(),
         zrev: false,
         sequential: false,
         file_header: 0,
@@ -834,7 +982,7 @@ pub fn read_box(d: &Descriptor, name: &str, b: &BoxRows, run: &[u8], max: usize)
         grid_trailer: 0,
         ..d.clone()
     };
-    let mut r = read(&sub, name, cells, len, max)?;
+    let mut r = read(&sub, &d.grid_name(name), cells, len, max)?;
     if let Some(note) = left_out(d, d.times, "its descriptor gives") {
         r.lost.push(note);
     }
@@ -884,26 +1032,27 @@ fn shown(v: f64) -> f64 {
     (v * 1e9).round() / 1e9
 }
 
-/// What else the file holds past the first variable's first level at the first time, which a
-/// read leaves out: its variables, levels and `held` times, as `whose` says them.
+/// What else the file holds past the grid read, where none was chosen ([`Descriptor::pick`]): its
+/// variables, levels and `held` times, as `whose` says them.
 fn left_out(d: &Descriptor, held: u64, whose: &str) -> Option<crate::loss::Note> {
-    let first = d.vars.first()?;
+    let var = d.variable().ok()?;
+    let Chosen { level, time, given: [variable_given, level_given, time_given], .. } = d.chosen;
     let mut held_too = Vec::new();
-    if d.vars.len() > 1 {
-        let names: Vec<&str> = d.vars.iter().take(20).map(|v| v.name.as_str()).collect();
-        let more = if d.vars.len() > 20 { ", …" } else { "" };
-        held_too.push(format!("{} variables ({}{more})", d.vars.len(), names.join(", ")));
+    if d.vars.len() > 1 && !variable_given {
+        held_too.push(format!("{} variables ({})", d.vars.len(), d.names()));
     }
-    if first.grids > 1 {
-        held_too.push(format!("{} levels of {}", first.grids, first.name));
+    if var.grids > 1 && !level_given {
+        held_too.push(format!("{} levels of {}", var.grids, var.name));
     }
-    if held > 1 {
+    if held > 1 && !time_given {
         held_too.push(format!("{held} times"));
     }
     (!held_too.is_empty()).then(|| {
+        let level = if level == 0 { "first level".to_string() } else { format!("level {level}") };
+        let time = if time == 0 { "the first time".to_string() } else { format!("time {time}") };
         crate::loss::Note::loss(
             crate::loss::LossCode::DroppedFeature,
-            format!("only {}'s first level at the first time is read: {whose} {}", first.name, held_too.join(", ")),
+            format!("only {}'s {level} at {time} is read: {whose} {}", var.name, held_too.join(", ")),
         )
     })
 }
@@ -914,7 +1063,7 @@ fn read(d: &Descriptor, name: &str, mut source: impl Read + Seek, len: u64, max:
     let (w, h) = (d.x.count, d.y.count);
     let x_span = d.x.step * (w - 1) as f64;
     let too_large = || bad("its sizes overflow");
-    let (span, time) = (d.grid_span().ok_or_else(too_large)?, d.time_span().ok_or_else(too_large)?);
+    let time = d.time_span().ok_or_else(too_large)?;
     // Times are whole blocks after the file's header; what is left past the last isn't read.
     let body = len.saturating_sub(d.file_header);
     let held = body / time;
@@ -925,14 +1074,10 @@ fn read(d: &Descriptor, name: &str, mut source: impl Read + Seek, len: u64, max:
             time.saturating_add(d.file_header)
         )));
     }
-    // The first variable's first level: the last stored one with `zrev`.
-    let first = d.vars.first().ok_or_else(|| bad("it has no variables"))?;
-    let level = if d.zrev { first.grids - 1 } else { 0 };
-    let at = (level as u64)
-        .checked_mul(span)
-        .and_then(|z| z.checked_add(d.file_header)?.checked_add(d.time_header)?.checked_add(d.grid_header))
-        .ok_or_else(too_large)?;
-    source.seek(SeekFrom::Start(at))?;
+    if d.chosen.time >= held {
+        return Err(past("time", d.chosen.time, held, "its data file"));
+    }
+    source.seek(SeekFrom::Start(d.grid_at().ok_or_else(too_large)?))?;
     if d.sequential {
         let mut m = [0u8; 4];
         source.read_exact(&mut m)?;
@@ -1062,7 +1207,7 @@ mod tests {
         let own = read(&Descriptor::parse(RAIN).unwrap(), "S1", Cursor::new(&data), data.len() as u64, 1 << 20).unwrap();
         let templated = RAIN.replace("DSET ^S11166352_202612060120.bin\nOPTIONS yrev", "dset ^S%y4%m2%d2.bin\nOPTIONS template yrev");
         assert!(Descriptor::parse(&templated).is_err(), "a .ctl can't use it");
-        let given = read_given(&templated, &data, "S1.bin", 1 << 20).unwrap();
+        let given = read_given(&templated, &data, "S1.bin", &Pick::default(), 1 << 20).unwrap();
         assert_eq!((given.width, given.height, given.nodata, given.transform), (own.width, own.height, own.nodata, own.transform));
         let bits = |r: &Raster| r.bands[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&given), bits(&own));
@@ -1074,19 +1219,19 @@ mod tests {
         // Each kind is said once, however often it is given.
         let twice = format!("DSET ^a.bin\nOPTIONS template\n{templated}");
         assert_eq!(
-            texts(&read_given(&twice, &data, "S1.bin", 1 << 20).unwrap())[3..],
+            texts(&read_given(&twice, &data, "S1.bin", &Pick::default(), 1 << 20).unwrap())[3..],
             [
                 "the GrADS descriptor given (\"ctl\") is read with this data file, its 2 DSET lines (the first DSET ^a.bin) and OPTIONS template set aside"
             ]
         );
         let bare = RAIN.replace("DSET ^S11166352_202612060120.bin\n", "");
-        assert_eq!(texts(&read_given(&bare, &data, "S1.bin", 1 << 20).unwrap()), texts(&own));
+        assert_eq!(texts(&read_given(&bare, &data, "S1.bin", &Pick::default(), 1 << 20).unwrap()), texts(&own));
         // A variable inside VARS named `dset` or `options` is preserved, not treated as a directive.
         let dset_var = RAIN.replace("rr    0 -1,40,2,1", "dset  0 -1,40,2,1");
-        let with_dset_var = read_given(&dset_var, &data, "S1.bin", 1 << 20).unwrap();
+        let with_dset_var = read_given(&dset_var, &data, "S1.bin", &Pick::default(), 1 << 20).unwrap();
         assert_eq!(bits(&with_dset_var), bits(&own));
         let long = format!("{RAIN}{}", "*".repeat(1 << 20));
-        let e = read_given(&long, &data, "S1.bin", 1 << 20).unwrap_err().to_string();
+        let e = read_given(&long, &data, "S1.bin", &Pick::default(), 1 << 20).unwrap_err().to_string();
         assert!(e.ends_with("GrADS descriptor: it is more than the 1048576 bytes read"), "{e}");
     }
 
@@ -1189,6 +1334,104 @@ mod tests {
         wrong[24 + 3] = 15;
         let e = read_bytes(ctl, &wrong).unwrap_err().to_string();
         assert!(e.ends_with("a sequential record's marker gives 15 bytes, not the grid's 16"), "{e}");
+    }
+
+    #[test]
+    fn the_grid_picked_is_read_whole_and_by_box() {
+        // a: 3 levels; b: one; c: 2 levels; 4 times of 2 × 2 cells, each valued by its place.
+        let head = "DSET ^x.dat\nUNDEF -1\nXDEF 2 LINEAR 10 1\nYDEF 2 LINEAR 0 1\nZDEF 3 LEVELS 1000 850 500\n\
+            TDEF 4 LINEAR 00Z01JAN2000 1hr\nVARS 3\na 3 99 x\nb 0 99 x\nC 2 99 x\nENDVARS\n";
+        for options in ["", "OPTIONS zrev\n", "OPTIONS sequential zrev yrev\n", "FILEHEADER 3\nTHEADER 4\nXYHEADER 8\n"] {
+            let ctl = format!("{options}{head}");
+            let d = Descriptor::parse(&ctl).unwrap();
+            let mut data = vec![9u8; d.file_header as usize];
+            for t in 0..4 {
+                data.extend(vec![9u8; d.time_header as usize]);
+                for (var, levels) in [(1, 3), (2, 1), (3, 2)] {
+                    for stored in 0..levels {
+                        let z = if d.zrev { levels - 1 - stored } else { stored };
+                        let marker = if d.sequential { 16u32.to_le_bytes().to_vec() } else { Vec::new() };
+                        data.extend(&marker);
+                        data.extend(vec![9u8; d.grid_header as usize]);
+                        for row in 0..2 {
+                            for col in 0..2 {
+                                let south = if d.yrev { 1 - row } else { row };
+                                data.extend(((t * 1000 + var * 100 + z * 10 + south * 2 + col) as f32).to_le_bytes());
+                            }
+                        }
+                        data.extend(&marker);
+                    }
+                }
+            }
+            for (variable, level, time, base) in [
+                (None, None, None, 100.0),
+                (None, Some(2), None, 120.0),
+                (Some("b"), None, Some(1), 1200.0),
+                (Some("b"), Some(0), Some(0), 200.0),
+                (Some("c"), Some(1), Some(3), 3310.0),
+                (Some("C"), None, Some(2), 2300.0),
+            ] {
+                let pick = Pick { variable: variable.map(str::to_string), level, time };
+                assert_eq!(pick.text().map_or(Ok(Pick::default()), |t| Pick::of_text(&t)).unwrap(), pick);
+                let picked = d.clone().pick(&pick).unwrap();
+                let r = read(&picked, "x", std::io::Cursor::new(&data), data.len() as u64, 1 << 20).unwrap();
+                // North first: the south row's first cell is the grid's base value.
+                assert_eq!([r.value(0, 0, 1), r.value(0, 1, 0)], [Some(base), Some(base + 3.0)], "{options}{pick:?}");
+                // The box of the north-east cell alone, from its octets.
+                let b = picked.box_rows([10.6, 0.6, 11.4, 1.4]).unwrap();
+                let part = read_box(&picked, "x", &b, &data[b.first as usize..=b.last as usize], 1 << 20).unwrap();
+                assert_eq!((part.width, part.height, part.value(0, 0, 0)), (1, 1, Some(base + 3.0)), "{options}{pick:?}");
+                if let Some(at) = b.marker {
+                    picked.check_marker(&data[at as usize..at as usize + 4]).unwrap();
+                }
+                // Only what wasn't chosen is said left out.
+                let said = |r: &Raster| texts(r).into_iter().find(|t| t.contains(" is read: "));
+                assert_eq!(
+                    said(&r).is_none(),
+                    variable.is_some() && time.is_some() && (level.is_some() || variable == Some("b")),
+                    "{pick:?}"
+                );
+                if pick.text().as_deref() == Some("[level=2]") {
+                    assert_eq!(
+                        said(&r).as_deref(),
+                        Some("only a's level 2 at the first time is read: the file holds 3 variables (a, b, C), 4 times")
+                    );
+                }
+            }
+            let refused = |variable: Option<&str>, level, time| {
+                let pick = Pick { variable: variable.map(str::to_string), level, time };
+                let read = d.clone().pick(&pick).and_then(|d| read(&d, "x", std::io::Cursor::new(&data), data.len() as u64, 1 << 20));
+                read.unwrap_err().to_string()
+            };
+            assert!(refused(Some("rr"), None, None).ends_with("it has no variable rr: it has a, b, C"));
+            assert!(refused(None, Some(3), None).ends_with("it has no level 3: a has 3 levels, 0 to 2"));
+            assert!(refused(Some("b"), Some(1), None).ends_with("it has no level 1: b has 1 level, level 0"));
+            assert!(refused(None, None, Some(4)).ends_with("it has no time 4: its data file has 4 times, 0 to 3"));
+            let far = d.clone().pick(&Pick { time: Some(u64::MAX), ..Pick::default() }).unwrap();
+            assert!(far.box_rows([10.0, 0.0, 11.0, 1.0]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_picks_text_says_it_again() {
+        let pick =
+            |variable: &str, level, time| Pick { variable: Some(variable).filter(|v| !v.is_empty()).map(str::to_string), level, time };
+        for (pick, text) in [
+            (pick("rr", None, None), "rr"),
+            (pick("rr", Some(2), Some(3)), "rr[level=2,time=3]"),
+            (pick("", None, Some(3)), "[time=3]"),
+            (pick("a[1]", None, None), "a[1][]"),
+        ] {
+            assert_eq!(pick.text().as_deref(), Some(text));
+            assert_eq!(Pick::of_text(text).unwrap(), pick);
+            let kept = pick.kept().unwrap();
+            assert!(is_kept_pick(&kept) && !is_kept_pick(text));
+            assert_eq!(Pick::of_text(&kept).unwrap(), pick);
+        }
+        assert_eq!((Pick::default().text(), Pick::default().kept()), (None, None));
+        for text in ["rr[level=x]", "rr[member=1]", "rr[2]"] {
+            assert!(Pick::of_text(text).is_err(), "{text}");
+        }
     }
 
     #[test]
@@ -1328,7 +1571,7 @@ mod tests {
         assert_eq!(
             said.as_deref(),
             Some(
-                "the \"layer\" and \"crs\" given are ignored: a GrADS descriptor is read at its first variable, level and time, and a GrADS grid is read as WGS 84 longitude/latitude"
+                "the \"layer\" and \"crs\" given are ignored: a GrADS descriptor's grid is chosen with \"variable\" and \"index\", and a GrADS grid is read as WGS 84 longitude/latitude"
             )
         );
         assert_eq!(super::super::elevation_ignores("rain.ctl", Some(" "), None), None);
@@ -1401,12 +1644,12 @@ mod tests {
         let data: Vec<u8> = (1..=12u16).flat_map(|v| v.to_le_bytes()).collect();
         let packed = pack(data.clone(), RAIN.as_bytes()).unwrap();
         assert!(is_pack(&packed) && !is_pack(&data) && !is_pack(RAIN.as_bytes()) && !is_pack(b""));
-        let r = read_pack(&packed, "rain", 1 << 20).unwrap();
+        let r = read_pack(&packed, "rain", &Pick::default(), 1 << 20).unwrap();
         let by_hand = read_bytes(RAIN, &data).unwrap();
         assert_eq!((r.name.as_str(), r.bands[0].data.clone(), texts(&r)), ("rain", by_hand.bands[0].data.clone(), texts(&by_hand)));
         assert_eq!(r.value(0, 0, 0), Some(1.0));
         // Not a pack, a length longer than what is there, one past the limit, and a cut-off pack.
-        let torn = |bytes: &[u8]| read_pack(bytes, "x", 1 << 20).unwrap_err().to_string();
+        let torn = |bytes: &[u8]| read_pack(bytes, "x", &Pick::default(), 1 << 20).unwrap_err().to_string();
         const DAMAGED: &str = "GrADS descriptor: the descriptor and its data file fetched by address are damaged";
         assert_eq!(torn(&data), DAMAGED);
         assert_eq!(torn(PACK_MAGIC), DAMAGED);

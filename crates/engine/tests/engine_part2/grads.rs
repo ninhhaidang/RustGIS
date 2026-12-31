@@ -27,7 +27,7 @@ fn a_grads_descriptor_is_added_by_path_and_reopens() {
     assert_eq!(said(&s, "7 of its 12 cells are UNDEF (0), read as no data"), 1, "{:?}", s.notices);
     assert_eq!(said(&s, "TDEF gives 31 times, but the data file holds 1 time"), 1, "{:?}", s.notices);
     assert_eq!(
-        said(&s, "the \"layer\" given is ignored: a GrADS descriptor is read at its first variable, level and time"),
+        said(&s, "the \"layer\" given is ignored: a GrADS descriptor's grid is chosen with \"variable\" and \"index\""),
         1,
         "{:?}",
         s.notices
@@ -274,7 +274,7 @@ fn a_grads_data_file_by_path_is_read_with_the_descriptor_given_and_reopens() {
     assert_eq!(
         ending(
             &s,
-            "the \"layer\" and \"crs\" given are ignored: a GrADS descriptor is read at its first variable, level and time, and a GrADS grid is read as WGS 84 longitude/latitude"
+            "the \"layer\" and \"crs\" given are ignored: a GrADS descriptor's grid is chosen with \"variable\" and \"index\", and a GrADS grid is read as WGS 84 longitude/latitude"
         ),
         1,
         "{:?}",
