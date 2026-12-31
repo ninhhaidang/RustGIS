@@ -440,6 +440,9 @@ impl EditTable {
             let wrote =
                 tx.execute(&format!("UPDATE {table} SET {} WHERE {pk} = ?", sets.join(", ")), params_from_iter(args)).map_err(err)?;
             if wrote == 0 {
+                // The submitted geometry was never written. Use the observer to tell whether a
+                // trigger changed the stored one, so layer-only Z/M can stay at unchanged vertices.
+                own_geometry.remove(&f.id.cast_signed());
                 ignored_updates += 1;
                 continue;
             }

@@ -477,6 +477,54 @@ fn an_ignored_geopackage_update_reports_the_skipped_edit() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A skipped height edit leaves the stored height. A measure only the layer has can stay
+/// on that point, but must not be transferred from a point moved elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_skipped_geopackage_update_keeps_measures_only_at_the_same_place() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Shape, Value, Zm, ZmDrops};
+
+    let dir = std::env::temp_dir().join(format!("rustgis-skipped-height-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("t.gpkg");
+    let point = |x, z, m| {
+        let zm = Zm::new(Some(vec![z]), m).unwrap();
+        Shape::with_zm(Geometry::Point(Coord::new(x, 1.0)), zm).unwrap()
+    };
+    let mut ds = Dataset::new("t", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    for _ in 0..2 {
+        ds.push_shape(Some(point(1.0, 5.0, None)), vec![Value::Text("a".into())]);
+    }
+    rustgis_data::io::write_path(&ds, &path).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER skip BEFORE UPDATE ON t BEGIN SELECT RAISE(IGNORE); END;")
+        .unwrap();
+    let mut s = crate::common::new_session(Project::default());
+    let loaded = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
+    let id = loaded["layer"].as_u64().unwrap() as u32;
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
+    for (row, x) in [1.0, 3.0].into_iter().enumerate() {
+        features.set_shape(row, Some(point(x, 8.0, Some(vec![42.0]))), &mut ZmDrops::default());
+    }
+    let mark = s.notice_mark();
+    let saved = s.run("gpkg.saveEdits", &json!({"layer": id})).unwrap();
+    assert_eq!(saved["updated"], 0);
+    let features = &s.map().layer(id).unwrap().dataset.features;
+    for row in 0..2 {
+        assert_eq!(features.geometry(row).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 1.0))));
+        assert_eq!(features.zm(row).unwrap().z(), Some([5.0].as_slice()));
+    }
+    assert_eq!(features.zm(0).unwrap().m(), Some([42.0].as_slice()));
+    assert_eq!(features.zm(1).unwrap().m(), None);
+    let skipped: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::ChangedDatabase)).collect();
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].text.contains("2 GeoPackage updates"), "{}", skipped[0].text);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new feature of a GeoPackage layer held in a third system with a coordinate that isn't a
 /// number is named as one on save, not as "row new".
 #[cfg(not(target_arch = "wasm32"))]
