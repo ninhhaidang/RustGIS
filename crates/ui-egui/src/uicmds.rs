@@ -141,6 +141,8 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::new("ui.exportReport"),
     UiCommand::new("ui.exportTable"),
     UiCommand::new("ui.georeference"),
+    UiCommand::new("ui.georeference.redoPoints"),
+    UiCommand::new("ui.georeference.undoPoints"),
     UiCommand::new("ui.gp.open"),
     UiCommand { shortcut: Shortcut::Portable, ..UiCommand::new("ui.identify") },
     UiCommand::new("ui.importLayout"),

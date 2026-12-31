@@ -128,6 +128,24 @@ enum DragKind {
     },
 }
 
+/// A mark of `row` grabbed, as the press on it leaves the drag.
+#[cfg(test)]
+pub(crate) fn georef_mark_drag_begin_for_test(app: &mut RustGisApp, row: usize) {
+    app.map.drag = Some((Pos2::ZERO, DragKind::GeorefMark { row, map: false, target: None }));
+}
+
+#[cfg(test)]
+pub(crate) fn georef_mark_dragging_for_test(app: &RustGisApp) -> bool {
+    matches!(app.map.drag, Some((_, DragKind::GeorefMark { .. })))
+}
+
+/// Drops the drag of a Georeference mark: its row was named before a change of the table (Undo, Redo of its points, #6411).
+pub(crate) fn georef_mark_drag_end(app: &mut RustGisApp) {
+    if matches!(app.map.drag, Some((_, DragKind::GeorefMark { .. }))) {
+        app.map.drag = None;
+    }
+}
+
 /// The corners of the box a scan lies over, on the screen: none when one can't be placed (off the globe's near side).
 fn scan_quad(app: &RustGisApp, rect: Rect, bbox: [f64; 4]) -> Option<[Pos2; 4]> {
     let c = crate::georefscan::corners(bbox);

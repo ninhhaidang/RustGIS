@@ -7368,6 +7368,9 @@ impl RustGisApp {
             // The Georeference section on a raster layer, from its right-click menu; asks before dropping
             // the points of another.
             "ui.georeference" => analysispane::open_georeference(self, p)?,
+            // Undo and Redo of the Georeference points table: its own history, not the project's (#6411).
+            "ui.georeference.undoPoints" => analysispane::step_points(self, false)?,
+            "ui.georeference.redoPoints" => analysispane::step_points(self, true)?,
             // The Labeling pane, on `{"layer": id}` when given (a layer's right-click menu).
             "ui.pane.labeling" => {
                 // The layer given, else the selected one; checked before it is selected, so a
