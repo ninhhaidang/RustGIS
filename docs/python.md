@@ -433,8 +433,8 @@ loaded now, which may be only part of the layer; for a feature layer `s.layers()
 the source's total or `None`, and `loaded`, what is in memory; a raster's entry has neither); `to_geojson` and `to_geopandas` read all of
 its features from the source each time they're called (unless asked for the selected features
 only), as Load All Features does, and rows that can't be read are left out and said in
-`s.notices()`. A feature's `properties` in `to_geojson` come sorted by name; `layer.fields` has the
-layer's order. `to_file` can be cheaper for a large layer: to GeoJSON, CSV,
+`s.notices()`. A feature's `properties` in `to_geojson` come in the order of
+`layer.fields`. `to_file` can be cheaper for a large layer: to GeoJSON, CSV,
 FlatGeobuf, GeoPackage or GeoParquet it writes a chunk at a time where the source allows;
 otherwise it reads the layer whole too.
 

@@ -331,11 +331,11 @@ impl Engine {
                 if let Some(note) = rustgis_engine::data::unplaced_note(&format!("{name} as GeoJSON"), &ds.name, unplaced) {
                     session.say(note);
                 }
-                return Ok(rustgis_engine::data::io::to_geojson(&lonlat).to_string());
+                return rustgis_engine::data::io::to_geojson_text(&lonlat).map_err(|e| e.to_string());
             }
             if !selected {
                 let (lonlat, unplaced) = found.dataset.in_lonlat_leaving_out()?;
-                let text = rustgis_engine::data::io::to_geojson(&lonlat).to_string();
+                let text = rustgis_engine::data::io::to_geojson_text(&lonlat).map_err(|e| e.to_string())?;
                 let target = format!("{} as GeoJSON", found.name);
                 let mut notes = rustgis_engine::data::export_notes_holding(
                     [(&found.dataset, found.dataset.lonlat_extent())],
@@ -396,7 +396,7 @@ impl Engine {
                     ds.features.set_shape(at, Some(shape), &mut rustgis_engine::data::ZmDrops::default());
                 }
             }
-            let text = rustgis_engine::data::io::to_geojson(&ds).to_string();
+            let text = rustgis_engine::data::io::to_geojson_text(&ds).map_err(|e| e.to_string())?;
             // The selected rows lack what the layer's do: said of the layer, whose system and body
             // the copy in longitude/latitude no longer holds, at the selected rows' places.
             let target = format!("{} as GeoJSON", ds.name);

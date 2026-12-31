@@ -114,6 +114,26 @@ def test_geojson_round_trip(sample):
     assert "Megacities" not in [l["name"] for l in sample.layers()]
 
 
+def test_geojson_keeps_the_layers_field_order(tmp_path):
+    source = {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-45, -20]}, "properties": {"b": 1, "C": "x", "a": 2}},
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-44, -20]}, "properties": {"b": 3, "C": "y", "a": 4}},
+        ],
+    }
+    path = tmp_path / "ordered.geojson"
+    path.write_text(json.dumps(source), encoding="utf-8")
+    session = rustgis.Session()
+    layer = session.add_data(path)
+    layer.select("a = 4")
+    whole, selected = layer.to_geojson(), layer.to_geojson(selected=True)
+    assert [len(c["features"]) for c in (whole, selected)] == [2, 1]
+    for feature in whole["features"] + selected["features"]:
+        assert list(feature["properties"]) == ["b", "C", "a"]
+    assert whole["features"][1]["properties"] == selected["features"][0]["properties"] == source["features"][1]["properties"]
+
+
 def test_png(sample, tmp_path):
     out = tmp_path / "map.png"
     png = sample.to_png(out, width=400, height=200)

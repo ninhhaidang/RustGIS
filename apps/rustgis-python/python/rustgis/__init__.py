@@ -396,7 +396,8 @@ class Layer:
     # Reading and writing -------------------------------------------------------------------
 
     def to_geojson(self, selected: bool = False) -> Dict[str, Any]:
-        """The layer's features as a GeoJSON FeatureCollection, in longitude and latitude.
+        """The layer's features as a GeoJSON FeatureCollection, in longitude and latitude, each
+        feature's properties in the order of the layer's fields.
 
         All of a layer read in place (a large file, a database table) is read from its source on
         each call, into memory, as Load All Features reads it and within its limits; rows that
