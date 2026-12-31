@@ -990,7 +990,7 @@ Text could not be represented in its source or destination encoding, so replacem
 
 The database stored different coordinates, heights, measures or field values for a feature. The layer shows the saved values.
 
-**Where you see it:** Save to PostGIS (`pg.saveEdits`) when a trigger or a column changes a value.
+**Where you see it:** Save to PostGIS (`pg.saveEdits`) when a trigger or a column changes a value. Save to GeoPackage (`gpkg.saveEdits`) also reports how many updates the table skipped, for example when a trigger uses `RAISE(IGNORE)`. The layer shows the values read back from the table.
 
 **What to do:** Check the column types, defaults and triggers on the table before you edit the feature again.
 

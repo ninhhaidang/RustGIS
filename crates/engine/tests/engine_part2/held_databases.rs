@@ -435,6 +435,48 @@ fn a_geopackage_layer_held_in_a_third_system_saves_twice_in_place() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An update a GeoPackage trigger skips leaves the saved value in the layer. Say that once,
+/// without saying the save rounded a time or left out a zone it never wrote (#5866).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_ignored_geopackage_update_reports_the_skipped_edit() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+
+    let dir = std::env::temp_dir().join(format!("rustgis-ignored-update-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("t.gpkg");
+    let mut ds = Dataset::new("t", GeometryType::Point, vec![Field::new("seen", FieldType::DateTime)]);
+    let original = Value::parse("2026-03-05T14:30:00", FieldType::DateTime);
+    ds.push(Some(Geometry::Point(rustgis_data::Coord::new(1.0, 2.0))), vec![original.clone()]);
+    rustgis_data::io::write_path(&ds, &path).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER skip BEFORE UPDATE ON t WHEN NEW.seen LIKE '2026-03-05%' BEGIN SELECT RAISE(IGNORE); END;")
+        .unwrap();
+    let mut s = crate::common::new_session(Project::default());
+    s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    s.run("edit.fieldTimeZone", &json!({"layer": "T", "field": "seen", "zone": "America/Chicago"})).unwrap();
+    for (time, updated) in [("2026-03-05T14:31:00.123456", 0), ("2026-03-06T14:31:00Z", 1)] {
+        s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "seen", "value": time})).unwrap();
+        let mark = s.notice_mark();
+        let result = s.run("gpkg.saveEdits", &json!({"layer": "T"})).unwrap();
+        let losses: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).collect();
+        assert_eq!(result["updated"], updated, "{losses:?}");
+        let ds = &s.map().layer_by_name("T").unwrap().dataset;
+        let seen = ds.value(0, ds.field_index("seen").unwrap()).to_value();
+        if updated == 0 {
+            assert_eq!(losses, [LossCode::ChangedDatabase]);
+            assert_eq!(seen, original);
+        } else {
+            assert!(losses.is_empty(), "{losses:?}");
+            assert_eq!(seen, Value::parse(time, FieldType::DateTime));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new feature of a GeoPackage layer held in a third system with a coordinate that isn't a
 /// number is named as one on save, not as "row new".
 #[cfg(not(target_arch = "wasm32"))]
