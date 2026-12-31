@@ -2053,7 +2053,7 @@ impl PostgisSource {
         }
         let mut select = vec![id, wkb];
         select.extend(casts);
-        select.push(approximated_arc(&read_in));
+        select.push(approximated_arc_sql(&native, &read_in));
         let key = pk;
 
         let family = family.or(table.declared_family());
@@ -2959,18 +2959,16 @@ impl PostgisSource {
             // The rows read: locked, and still as they were.
             let read: Vec<i64> =
                 edits.updates.iter().map(|(f, _)| f.id.cast_signed()).chain(edits.deletes.iter().map(|(k, _)| k.cast_signed())).collect();
-            let curve = stored_curve_type(&self.table.geom());
-            let sql = format!("SELECT {k}::int8, xmin::text::int8, {curve} FROM {from} WHERE {k} = ANY($1::int8[]) FOR UPDATE");
-            let now: std::collections::HashMap<i64, (i64, bool)> = t
-                .query(sql.as_str(), &[&read])?
+            let now: std::collections::HashMap<i64, i64> = t
+                .query(format!("SELECT {k}::int8, xmin::text::int8 FROM {from} WHERE {k} = ANY($1::int8[]) FOR UPDATE").as_str(), &[&read])?
                 .iter()
-                .map(|r| Ok((r.try_get(0)?, (r.try_get(1)?, r.try_get(2)?))))
+                .map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
                 .collect::<std::result::Result<_, postgres::Error>>()?;
             let mut conflicts = Vec::new();
             for (id, version) in edits.updates.iter().map(|(f, v)| (f.id, *v)).chain(edits.deletes.iter().copied()) {
                 match now.get(&id.cast_signed()) {
                     None => conflicts.push(Conflict::Deleted(id)),
-                    Some((v, _)) if *v != version => conflicts.push(Conflict::Changed(id)),
+                    Some(v) if *v != version => conflicts.push(Conflict::Changed(id)),
                     Some(_) => {}
                 }
             }
@@ -3018,7 +3016,7 @@ impl PostgisSource {
                 let (placed, placed_zm) = place_for_table(heights.as_ref(), to_table.as_ref(), g, zm)?;
                 Some(wkb::encode_with(&placed, placed_zm.as_deref()))
             };
-            let ids: Vec<i64> = edits.updates.iter().map(|(f, _)| f.id.cast_signed()).collect();
+            let mut ids: Vec<i64> = edits.updates.iter().map(|(f, _)| f.id.cast_signed()).collect();
             // In the system the edits are in, so an unchanged geometry compares equal.
             let cols: Vec<String> = self
                 .select
@@ -3115,11 +3113,47 @@ impl PostgisSource {
                     }
                 }
             }
+            // The rows are locked. Check the stored types together before writing anything.
+            // Inspecting a collection can cost a second encoding of the whole shape, so leave
+            // out deletes and attribute-only edits. Reuse the update keys and the comparison.
+            // An absent shape might be a removal unless the original geometry was NULL too.
+            ids.clear();
+            let mut shape_changes = Vec::with_capacity(edits.updates.len());
+            for (f, _) in &edits.updates {
+                if let Err(e) = crate::progress::check() {
+                    return Ok(Err(e.to_string()));
+                }
+                let was = current.get(&f.id);
+                let stored = was.map_or((false, false), |w| w.has);
+                let zm = match storable(f.zm(), holds.of(stored, f.zm()).unwrap_or((true, true))) {
+                    Ok(zm) => zm,
+                    Err(e) => return Ok(Err(e)),
+                };
+                let as_flat = was.is_some_and(|w| w.as_flat);
+                let reshaped = !as_flat
+                    && (f.geometry.as_ref().is_some_and(|g| was.and_then(|w| w.row.geometry.as_ref()) != Some(g))
+                        || zm.is_some() && was.and_then(|w| w.row.zm()) != zm.as_deref());
+                shape_changes.push(reshaped);
+                if reshaped || (f.geometry.is_none() && was.is_none_or(|w| w.wkb.is_some())) {
+                    ids.push(f.id.cast_signed());
+                }
+            }
+            if !ids.is_empty() {
+                let curve = stored_curve_type(&self.table.geom());
+                let sql = format!("SELECT {k}::int8 FROM {from} WHERE {k} = ANY($1::int8[]) AND ({curve}) LIMIT 1");
+                if let Some(row) = t.query_opt(sql.as_str(), &[&ids])? {
+                    let id: i64 = row.try_get(0)?;
+                    return Ok(Err(format!(
+                        "{}: row {id} has an edited shape, but its stored shape uses a curve type. Nothing was saved. Undo the shape edit to save the other changes",
+                        self.table.label()
+                    )));
+                }
+            }
             let mut zm_left_out = 0usize;
             // The server's conversion of a vertex whose height isn't a number gives it no place.
             let unplaced =
                 |zm: Option<&Zm>| self.converted_on_server(own) && zm.and_then(Zm::z).is_some_and(|z| z.iter().any(|z| z.is_nan()));
-            for (f, _) in &edits.updates {
+            for ((f, _), reshaped) in edits.updates.iter().zip(shape_changes) {
                 let was = current.get(&f.id);
                 let given = f.zm();
                 let stored = was.map_or((false, false), |w| w.has);
@@ -3130,10 +3164,6 @@ impl PostgisSource {
                     Err(e) => return Ok(Err(e)),
                 };
                 let left_out = super::edits::left_out(given, zm.as_deref());
-                let as_flat = was.is_some_and(|w| w.as_flat);
-                let reshaped = !as_flat
-                    && (f.geometry.as_ref().is_some_and(|g| was.and_then(|w| w.row.geometry.as_ref()) != Some(g))
-                        || zm.is_some() && was.and_then(|w| w.row.zm()) != zm.as_deref());
                 let mut sets = Vec::new();
                 // The columns whose moments are taken back, as text, and their fields.
                 let (mut back, mut asked): (Vec<String>, Vec<usize>) = Default::default();
@@ -3154,13 +3184,6 @@ impl PostgisSource {
                     }
                     params.push(Box::new(text_in_zone(value.view(), tg.zoned, &tg.ty)));
                     sets.push(format!("{} = CAST(${}::text AS {})", ident(&tg.name), params.len(), tg.ty));
-                }
-                if (reshaped || f.geometry.is_none()) && now.get(&f.id.cast_signed()).is_some_and(|&(_, curve)| curve) {
-                    return Ok(Err(format!(
-                        "{}: {} has an edited shape, but its stored shape uses a curve type. Nothing was saved. Undo the shape edit to save the other changes",
-                        self.table.label(),
-                        what(0, true, f)
-                    )));
                 }
                 // A removed shape isn't written, so nothing of a row read in part is lost, but the
                 // edit can't be kept either.
@@ -3735,10 +3758,12 @@ fn stored_curve_type(g: &str) -> String {
 /// one circular string at a time. Each even point is the middle of an arc. Three non-collinear
 /// points describe a bend, and matching ends with a distinct middle describe a full circle.
 /// A shallow arc can still have just three vertices after ST_CurveToLine.
-fn approximated_arc(g: &str) -> String {
+/// Test the type before reprojection. Only circular strings need the points in the system in
+/// which ST_CurveToLine runs.
+fn approximated_arc_sql(native: &str, read_in: &str) -> String {
     format!(
-        "CASE WHEN ST_HasArc({g}) THEN EXISTS (
-            SELECT 1 FROM ST_Dump({g}) AS part WHERE ST_HasArc(part.geom) AND EXISTS (
+        "CASE WHEN ST_HasArc({native}) THEN EXISTS (
+            SELECT 1 FROM ST_Dump({read_in}) AS part WHERE ST_HasArc(part.geom) AND EXISTS (
                 SELECT 1 FROM (
                     SELECT p.path[1] AS i, lag(p.geom) OVER pts AS a, p.geom AS b, lead(p.geom) OVER pts AS c
                     FROM ST_DumpPoints(part.geom) AS p WINDOW pts AS (ORDER BY p.path)

@@ -605,6 +605,9 @@ fn postgis_save_preserves_curves_live() {
         ("GEOMETRYCOLLECTION(MULTICURVE((0 0,1 0)))", false),
         ("CIRCULARSTRING(0 0,1 0,2 0,3 0.000001,4 0)", true),
         ("CIRCULARSTRING(0 0,1 0,0 0)", true),
+        ("CURVEPOLYGON(CIRCULARSTRING(0 0,1 1,2 0,1 -1,0 0))", true),
+        ("GEOMETRYCOLLECTION(MULTICURVE(CIRCULARSTRING(0 0,1 1,2 0)))", true),
+        ("COMPOUNDCURVE((0 0,0 1,0 2),CIRCULARSTRING(0 2,1 3,2 2))", true),
     ] {
         live.db.batch_execute(&format!("TRUNCATE {table}; INSERT INTO {table} VALUES (1, 'Curve', 'SRID=4326;{wkt}')")).unwrap();
         let mut s = live.session();
