@@ -1523,8 +1523,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   **Format** pane, which opens as a tab beside the other right-hand panes. Closing the pane keeps
   the element selected; selecting an element, or clicking the selected one, opens it again. With
   the layout in a [window of its own](#a-layout-in-a-window-of-its-own), the pane is in that
-  window, beside the sheet, and stays there. The
-  wheel zooms the page, and each layout keeps its own zoom and pan while the project is open.
+  window, beside the sheet, and stays there. With a map frame selected, use **Full Extent** near
+  the top of the **Format** pane to fit its map after resizing the frame.
+  The wheel zooms the page, and each layout keeps its own zoom and pan while the project is open.
   **Delete** (or **Backspace**, the delete key on a
   Mac) deletes the selected element, and **Ctrl+D** (**⌘D** on a Mac) duplicates it: the copy is
   placed 5 mm down and to the right, on top, and selected. The **arrow keys** nudge it 1 mm, or

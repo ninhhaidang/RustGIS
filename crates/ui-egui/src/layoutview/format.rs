@@ -395,6 +395,18 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
     if e.kind.flow_polygon().is_some() {
         text_section(app, ui, layout, li, &e, &update);
     }
+    if let ElementKind::MapFrame { .. } = e.kind {
+        ui.add_space(8.0);
+        ui.toggle_value(&mut app.layout.navigate, tl!("Pan and Zoom Map"))
+            .on_hover_text(tl!("Drag inside map frames to pan their maps and turn the wheel to zoom them, instead of moving them."));
+        ui.horizontal_wrapped(|ui| {
+            for (label, to) in [("Zoom To Map View", "view"), ("Full Extent", "full"), ("Selection", "selection")] {
+                if ui.button(tl!(label)).clicked() {
+                    let _ = app.run("layout.frameZoom", json!({"layout": li, "element": id, "to": to}));
+                }
+            }
+        });
+    }
     crate::textform::section(ui, "Element", |ui| {
         egui::Grid::new(("layout_props", id)).num_columns(2).min_col_width(crate::textform::LABEL_W).spacing(vec2(8.0, 6.0)).show(
             ui,
@@ -536,17 +548,6 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
     // Its soft shadow (#3458), for every element that casts one.
     shadow_section(app, ui, li, &e, &update);
     ui.add_space(8.0);
-    if let ElementKind::MapFrame { .. } = e.kind {
-        ui.toggle_value(&mut app.layout.navigate, tl!("Pan and Zoom Map"))
-            .on_hover_text(tl!("Drag inside map frames to pan their maps and turn the wheel to zoom them, instead of moving them."));
-        ui.horizontal_wrapped(|ui| {
-            for (label, to) in [("Zoom To Map View", "view"), ("Full Extent", "full"), ("Selection", "selection")] {
-                if ui.button(tl!(label)).clicked() {
-                    let _ = app.run("layout.frameZoom", json!({"layout": li, "element": id, "to": to}));
-                }
-            }
-        });
-    }
 }
 
 /// The dash pattern of a layout line or outline `width` points wide, picked from the Symbology
