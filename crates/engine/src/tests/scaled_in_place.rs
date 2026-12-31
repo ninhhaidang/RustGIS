@@ -95,6 +95,67 @@ fn red_difference(a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap) -> f64 {
     total as f64 / a.pixels().len() as f64
 }
 
+/// A band item or a Copyright tag RustGIS can't read doesn't send a large tiled file to an
+/// overview: it is read in place at full size and says so, as when held whole. A file with nothing
+/// left out says nothing.
+#[test]
+fn unread_header_metadata_is_said_and_the_file_still_read_in_place() {
+    let d = dir("unread-item");
+    let clean = scaled_file(&d);
+    let mut bytes = std::fs::read(&clean).unwrap();
+    let role = br#"role="scale""#;
+    let at = bytes.windows(role.len()).position(|w| w == role).unwrap();
+    bytes[at..at + role.len()].copy_from_slice(br#"role="units""#);
+    let item = d.0.join("item.tif");
+    std::fs::write(&item, bytes).unwrap();
+    let gt = rustgis_data::raster::GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.001, pixel_height: -0.001 };
+    let gray = rustgis_data::raster::ColorHint::Gray;
+    let mut r = rustgis_data::raster::Raster::new(
+        "c",
+        1024,
+        1024,
+        vec![vec![1.0; 1024 * 1024]],
+        gt,
+        rustgis_data::raster::Crs::LonLat,
+        None,
+        gray,
+        "UInt8",
+    )
+    .unwrap();
+    r.copyright = Some("Example Survey".into());
+    let mut bytes = rustgis_data::raster::cogwrite::write(&r, 0).unwrap();
+    // The first directory's Copyright entry (33432) retyped as BYTE, so it isn't text.
+    let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let tags = u16::from_le_bytes(bytes[ifd..ifd + 2].try_into().unwrap()) as usize;
+    let entry = (0..tags).map(|i| ifd + 2 + i * 12).find(|&e| bytes[e..e + 2] == 33432u16.to_le_bytes()).unwrap();
+    bytes[entry + 2..entry + 4].copy_from_slice(&1u16.to_le_bytes());
+    let copyright = d.0.join("copyright.tif");
+    std::fs::write(&copyright, bytes).unwrap();
+    for (name, path, expected) in [
+        ("aeti", clean, None),
+        ("item", item.display().to_string(), Some("its GDAL metadata: 1 band item(s) not read")),
+        ("copyright", copyright.display().to_string(), Some("its Copyright tag:")),
+    ] {
+        // Held whole, then past what is held whole.
+        for held in [None, Some(500_000)] {
+            let mut s = Session::new(Project::default());
+            let mark = s.notice_mark();
+            let answer = {
+                let _held = held.map(HeldWhole::at);
+                s.run("layer.addData", &json!({"path": path})).unwrap()
+            };
+            assert_eq!(raster(&s, name).tiled, held.is_some(), "{answer}");
+            assert!(answer["inPlaceReason"].is_null(), "{answer}");
+            let said = s.notices_since(mark);
+            let count = |what: &str| said.iter().filter(|n| n.text.contains(what)).count();
+            match expected {
+                Some(what) => assert_eq!(count(what), 1, "held {held:?}: {said:?}"),
+                None => assert_eq!(count("not read") + count("Copyright tag"), 0, "held {held:?}: {said:?}"),
+            }
+        }
+    }
+}
+
 /// A local tiled file read in place agrees with the same file held whole, both in physical units:
 /// its overview (Float32, a tenth of the stored values), the map drawn zoomed in, identify, and a
 /// tool reading the file. Nothing is said as not applied; `"scaled": false` keeps the values as

@@ -2332,7 +2332,8 @@ pub(crate) fn tiled_in_place(path: &str) -> bool {
 }
 
 /// A large tiled local GeoTIFF qualifies once the header scan reaches the end without
-/// losses, its sidecar metadata is supported, and one image fits the overview budget.
+/// losses, its sidecar metadata is supported, and one image fits the overview budget. Band
+/// metadata or a Copyright tag it can't read doesn't count: that is said, as when read whole.
 /// The header wait runs off the UI thread and has the existing two-minute timeout.
 #[cfg(not(target_arch = "wasm32"))]
 fn tiled_admission(path: &str) -> Result<Arc<crate::render::rustgis_tiles::cog::Info>, AdmissionRefusal> {
@@ -2374,8 +2375,9 @@ fn local_layout_admission(info: &crate::render::rustgis_tiles::cog::Info) -> Res
         let detail = layout.scan_stop_reason().unwrap_or_default();
         return Err(AdmissionRefusal::IncompleteScan(detail.to_string()));
     }
-    if let Some(detail) = layout.lost.texts().chain(layout.described.iter().flat_map(|d| d.lost.texts())).next() {
-        return Err(AdmissionRefusal::HeaderNotice(detail.to_string()));
+    let copyright = Some(rustgis_data::loss::LossCode::DroppedCopyright);
+    if let Some(note) = layout.lost.iter().find(|note| note.loss != copyright) {
+        return Err(AdmissionRefusal::HeaderNotice(note.text.clone()));
     }
     cog::raster::local_overview_choice(info).map_err(AdmissionRefusal::OverviewLimit)?;
     Ok(())
