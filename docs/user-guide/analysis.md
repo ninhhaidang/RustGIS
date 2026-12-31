@@ -448,8 +448,8 @@ Learning**: a large run shows its progress, and **Cancel** stops it within a mom
 its rows. Neither does `rustgis-cli run` typed at a terminal, which Ctrl-C stops. Where a run can't
 be stopped while it goes (a script, a model, the AI Assistant, Python, the web app, and `rustgis-cli
 run` called from another program, such as an agent or a CI job, which may wait with a timeout),
-Viewshed, IDW Interpolation and Kriging refuse a run that would take more than a second or two of
-work on one thread (a ray step, a cell-point pair), Kernel Density one whose points' search windows
+IDW Interpolation and Kriging refuse a run that would take more than a second or two of
+work on one thread (a cell-point pair), Kernel Density one whose points' search windows
 (the square around each point's radius) cover more than 50 million cells, and Deep Learning a model
 too large for its raster; its training fits a share of the sampled pixels, or fewer epochs, instead,
 and says how many of each it trained on (`"limited"` in `dl.train`'s and `dl.classify`'s answer). A task or model recorded from a pane run keeps these limits
@@ -460,16 +460,17 @@ times more work as the threads it runs on. Threads share cores and memory, so a 
 can take up to about twice as long as a one-thread run at its own (measured on one machine, a Xeon
 Silver 4114; it can be longer on others); in the web app, on one thread, the limits stay as they
 are. The error names the limit on this computer and the threads it counted. The limits on memory
-(the cells a grid may have, and those on the following pages) hold everywhere. Viewshed has no limit
-on its window (a radius past the raster's diagonal is taken as the diagonal), only on its ray steps,
-counted before it starts as the most it can take: each cell within the radius a step per cell
-between it and the observer (two with bilinear heights), though a ray stops where the ground first
-hides its cell and a cell with no data walks none. With no radius it covers the whole raster, so
-on a large one it can be refused where a run can't be stopped (listed above); a smaller radius, or
-a run from its pane on the desktop or with `rustgis-cli run` typed at a terminal, gets it through.
-Nothing caps it there, so a whole-raster viewshed of a large DEM can take long: its steps are at
-most its cells times the raster's longer side (counted twice with bilinear heights). Its progress
-shows, and **Cancel** stops it. A tool's own default cell size still follows the one-thread limit,
+(the cells a grid may have, and those on the following pages) hold everywhere. Default
+(`bilinear`) Viewshed uses an O(R²) reference-plane sweep (visiting each cell within the radius
+once, bounded by the raster's cells), so it has no ray-step work cap and does not refuse
+whole-raster requests; on the desktop its four quadrants around the observer run on up to 4
+threads (an edge observer uses 2 quadrants/threads and a corner observer uses 1). In `nearest`
+mode, Viewshed traces each cell's own sightline and keeps a thread-scaled ray-step work limit for
+runs that can't be stopped (refusing runs that exceed it, with a suggestion to use a smaller
+radius or bilinear heights). A radius past the raster's diagonal covers the whole raster; only the
+raster's memory limits and the observer height range (0 to 10,000 m) apply. On the desktop its
+progress shows, and **Cancel** stops it.
+A tool's own default cell size still follows the one-thread limit,
 so it makes the same grid on any computer and from any caller; a finer cell size given is what a
 larger limit, or none, lets through.
 
@@ -2521,7 +2522,7 @@ click them on the map:
 | Process | Clips a raster to the view or to a polygon layer, or resamples it ([below](#zonal-statistics-and-polygon-clipping)) |
 | Mosaic Rasters | Joins tiles of one grid into one raster, in the order listed or by the mean, least or greatest value where they overlap, and can write it to a GeoTIFF ([under Imagery](#imagery)) |
 | Suitability Modeler | Scores rasters 1–10 and adds them with weights |
-| Visibility Analysis | A viewshed from a point on an elevation raster, with the Earth's curvature and the refraction of visible light (1/7, as `gdal_viewshed`). The ground along each ray is read between the cells' centres by default (`heights: "bilinear"`, **Ground heights › Between cells (bilinear)** in the Workflows pane); `heights: "nearest"` (**Ground heights › Nearest cell**) reads the cell each point falls in instead. Both are estimates of the ground between cell centres; between cells is closer on ground that bulges (a hill seen from its top), where the nearest cell can hide cells just inside the horizon. With no radius, or one longer than the raster's diagonal, the viewshed covers the whole raster. The map's **Viewshed N km Here** reads the ground as the Workflows pane's **Ground heights** says. On a raster round the whole Earth the rays don't cross its east–west edge, which the analysis says when the radius reaches it and the way across is shorter: the ground just across the edge is left out, worked out the long way round where the radius reaches the far edge through the raster too (always with no radius), or partly both, near the observer's row and not farther from it. The observer's height must be from 0 to 10,000 m. Ground with no data hides nothing, and next to it bilinear heights take the nearest cell's height; the analysis says how many cells this touched, in a notice. The answer gives both counts (0 when there is nothing to say): `acrossNoData` counts the visible cells whose rays crossed ground with no data (a hidden cell stays hidden whatever that ground is, so it isn't counted, and 0 doesn't mean no ray crossed any); `readNearest` counts every cell, visible or hidden, whose ray took a nearest height next to no data in bilinear mode |
+| Visibility Analysis | A viewshed from a point on an elevation raster, with the Earth's curvature and the refraction of visible light (1/7, as `gdal_viewshed`). The ground along each ray is read between the cells' centres by default (`heights: "bilinear"`, **Ground heights › Between cells (bilinear)** in the Workflows pane); `heights: "nearest"` (**Ground heights › Nearest cell**) reads the cell each point falls in instead. Both are estimates of the ground between cell centres; between cells is closer on ground that bulges (a hill seen from its top), where the nearest cell can hide cells just inside the horizon. With no radius, or one longer than the raster's diagonal, the viewshed covers the whole raster. The map's **Viewshed N km Here** reads the ground as the Workflows pane's **Ground heights** says. On a raster round the whole Earth the rays don't cross its east–west edge, which the analysis says when the radius reaches it and the way across is shorter: the ground just across the edge is left out, worked out the long way round where the radius reaches the far edge through the raster too (always with no radius), or partly both, near the observer's row and not farther from it. The observer's height must be from 0 to 10,000 m. Ground with no data hides nothing, and next to it bilinear heights take the nearest cell's height; the analysis says how many cells this touched, in a notice. The answer gives both counts (0 when there is nothing to say): `acrossNoData` counts the visible cells whose reference-plane predecessors crossed ground with no data (a hidden cell stays hidden whatever that ground is, so it isn't counted, and 0 doesn't mean no sightline crossed any); `readNearest` counts every cell, visible or hidden, whose reference-plane evaluation in bilinear mode depended on a nearest-predecessor fallback next to no data. Under `bilinear`, both counts propagate conservatively across both predecessors' dependency cone as upper bounds (the notice words them as upper bounds), and on the desktop Viewshed sweeps each non-empty quadrant around the observer on its own thread (up to 4 threads, or 1–2 for corner or edge observers). Under `nearest`, each cell walks its own sightline (with a thread-scaled ray-step work limit in non-stoppable runs), so `acrossNoData` counts only cells whose sightline crossed no data and `readNearest` is 0 |
 | Exploratory 3D Analysis | A line of sight between two points, split into seen and hidden parts, with the same curvature and refraction. The ground is read between the cells' centres (bilinear) at 400 points along the line, or at one more point than the line is cells long when that is more (counted along its longer axis on the grid, as the viewshed's rays step), so that each cell along its longer axis is read, as a viewshed's ray reads it (a line clipping a cell's corner can still miss that cell). The points are spread evenly in longitude and latitude; on a projected grid, where that path can bend (a parallel near a pole is an arc on a polar grid), more are read until no two are more than a cell apart. That is at most 10,000 points: a line 10,000 cells long or more on the grid reads them farther apart than a cell, as does a shorter one on a grid whose scale changes a lot along it (Web Mercator toward a pole) where its cells are smallest, and a ridge between two of them can be missed, which a notice ([`approximated.sight-line`](loss-codes.md#approximated.sight-line)) says with the spacing. Points off the raster or on no-data count as hidden and hide nothing behind them, and a notice under the same code says how many. On a raster read in place from a file on this computer, the part of the file under the line is read, at full resolution when it fits what a run holds, in the app on a thread of its own before the line is drawn; read from a coarser level of the file, or from the overview the layer holds where the line crosses 180° or the edge of a raster round the world, or runs on from it, or where the app couldn't read it first (a desktop script's line, the Assistant, or an agent attached to the app), a notice ([`approximated.overview`](loss-codes.md#approximated.overview)) says which level, its size and the raster's |
 | Geostatistical Wizard | An IDW surface from feature values, using 12 nearest neighbours by default |
 | Network Analysis | The shortest (or cheapest, by a cost field) route over a line layer |
@@ -2744,7 +2745,7 @@ beyond the first thread's. A
 GeoTIFF read keeps the default count whatever that budget, as before; only a higher setting is
 bounded by it. **Settings › Performance › Threads** in the desktop app, the command
 line's `--threads` and Python's `Session(threads=…)` set the same count. A lower setting also
-lowers the work limits above that grow with the threads a run takes (Viewshed, IDW, Kriging and
+lowers the work limits above that grow with the threads a run takes (Viewshed in nearest mode, IDW, Kriging and
 Kernel Density): a run that passes on 16 threads can be refused on 4. Only you change it: the AI
 Assistant asks first, and plugins, imported models and tasks, and MCP agents without full access
 can't. `gp.threads`
