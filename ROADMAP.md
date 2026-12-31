@@ -108,7 +108,7 @@ features build on.
 - Recovering a project with an invalid date
   ([#853](https://github.com/opengeos/RustGIS/issues/853) has the plan for dates; the date types,
   files, database providers and a time zone for a field's date-times without one are in).
-- A way to convert a layer's heights to another vertical system, the rest of Phase 1 of
+- A way to convert a layer's heights to another vertical system, a follow-up to the finished Phase 1 of
   [#726](https://github.com/opengeos/RustGIS/issues/726). The formats that can hold heights and
   measures now keep them, and so do the tools whose results follow their input's own vertices and
   edges. [Data formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in
