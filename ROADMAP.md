@@ -142,9 +142,9 @@ Big layers work, or say plainly where they stop
 - Waiting on upstream releases: Control-click menus on macOS
   ([#707](https://github.com/opengeos/RustGIS/issues/707)) and asking to save on ⌘Q
   ([#966](https://github.com/opengeos/RustGIS/issues/966)), both on winit.
-- Docs: a pass over the user guide and the comparison pages against the app today, and short task
-  tutorials for newcomers: buffer, select and export a list; edit a layer and save the result; a
-  print layout _(open)_.
+- Docs: a pass over the user guide and the comparison pages against the app today, and a short
+  task tutorial for newcomers: a print layout _(open)_. The buffer, spatial selection and export,
+  and edit and save walkthroughs are in [Getting Started](docs/getting-started.md).
 
 ### Plugins
 What plugin authors have asked for. An addition that plugins declare through
