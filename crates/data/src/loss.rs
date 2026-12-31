@@ -164,8 +164,8 @@ loss_codes! {
     DroppedSourceDetails => (
         "dropped.source-details",
         Dropped,
-        "Unsupported details of a saved data source were left out when this session replaced its configuration.",
-        "Review the saved data source and re-enter its details in a version of RustGIS that supports them.",
+        "Details of a saved data source were left out: ones this version doesn't support, when this session replaced its configuration, or ones given that can't be kept.",
+        "Review the saved data source and give its details as short text, or re-enter unsupported ones in a version of RustGIS that supports them.",
     ),
     DroppedSortOrder => (
         "dropped.sort-order",

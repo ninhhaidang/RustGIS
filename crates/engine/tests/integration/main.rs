@@ -37,6 +37,7 @@ mod recovery_paths;
 mod snap_boxes;
 mod snapping_modes;
 mod snapping_point_types;
+mod source_details;
 #[path = "../common/symbology_dem.rs"]
 mod symbology_dem;
 mod table_selection;

@@ -2,6 +2,7 @@
 //! [`crate::sources`]). Lists only; adding a source is its own command's (`layer.addData`,
 //! `service.add`, `layer.addDatabase`…), as `sources.list` says for each kind.
 
+use crate::notice_text::NoticeText;
 use serde_json::{Value, json};
 
 use super::ps;
@@ -82,13 +83,73 @@ fn keep(s: &mut Session, p: &Value, list: &str) -> CmdResult {
     let src = source(p)?;
     let before = s.sources.secrets_left_out();
     let replaced = s.sources.replaced_details();
+    let given = src.extra.clone();
     let kept = s.sources.keep(list, src)?;
-    s.say_replaced_source_details(s.sources.replaced_details().saturating_sub(replaced));
+    say_details_dropped(s, &given, &kept.extra, s.sources.replaced_details().saturating_sub(replaced));
     let left_out = s.sources.secrets_left_out().saturating_sub(before);
     if left_out > 0 {
         s.notify(crate::sources::secrets_notice(left_out), false);
     }
     Ok(shown(&kept))
+}
+
+/// Says in one notice which of the `given` details the source doesn't hold as `kept`, and whether
+/// saving it also removed `replaced` stored ones.
+fn say_details_dropped(s: &mut Session, given: &Value, kept: &Value, replaced: usize) {
+    let Some(mut text) = details_not_kept(given, kept) else {
+        s.say_replaced_source_details(replaced);
+        return;
+    };
+    if replaced > 0 {
+        text = NoticeText::format(
+            "{message} Unsupported details saved for it before were removed too, because this session replaced its configuration.",
+            [("message", text)],
+        );
+    }
+    s.notify_loss(rustgis_data::loss::LossCode::DroppedSourceDetails, text);
+}
+
+/// Which of the `given` details aren't among those `kept`, by name only: a value may be a secret.
+fn details_not_kept(given: &Value, kept: &Value) -> Option<NoticeText> {
+    const NAMED: usize = 8;
+    let text = match given {
+        Value::Null => return None,
+        Value::Object(o) => {
+            let mut lost: Vec<String> = o
+                .keys()
+                .filter(|k| kept.get(k.as_str()).is_none())
+                .map(|k| {
+                    let mut chars = k.chars().filter(|c| !c.is_control());
+                    let mut name: String = chars.by_ref().take(32).collect();
+                    if chars.next().is_some() {
+                        name.push('…');
+                    }
+                    name
+                })
+                .collect();
+            if lost.is_empty() {
+                return None;
+            }
+            lost.sort();
+            let count = lost.len();
+            let more = count.saturating_sub(NAMED);
+            lost.truncate(NAMED);
+            let mut names = NoticeText::from(lost.join(", "));
+            if more > 0 {
+                names = NoticeText::format("{list}; {count} more", [("list", names), ("count", more.to_string().into())]);
+            }
+            NoticeText::format(
+                if count == 1 {
+                    "1 detail of the data source was not kept: {names}. A detail is short text under a short name, never a password, key or token, and at most 8 are kept."
+                } else {
+                    "{count} details of the data source were not kept: {names}. A detail is short text under a short name, never a password, key or token, and at most 8 are kept."
+                },
+                [("count", count.to_string().into()), ("names", names)],
+            )
+        }
+        _ => NoticeText::term("The data source's details were not kept: \"extra\" is an object of text values."),
+    };
+    Some(text)
 }
 
 fn favourite(s: &mut Session, p: &Value) -> CmdResult {
