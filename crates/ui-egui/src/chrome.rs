@@ -2061,6 +2061,7 @@ fn search_action(id: &str) -> Option<SearchAction> {
         // Add From Database with Load for editing ticked.
         "pg.connect" | "pg.addLayer" => Dialog("pgAddLayer"),
         "pg.saveEdits" => Dialog("pgSave"),
+        "pg.exportLayer" => Dialog("pgExportLayer"),
         "pg.discardEdits" => Dialog("pgDiscard"),
         "gpkg.addLayer" => Dialog("gpkgAddLayer"),
         "gpkg.saveEdits" => Dialog("gpkgSave"),

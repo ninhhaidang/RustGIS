@@ -125,7 +125,13 @@ fn nothing_selected(l: &rustgis_map::Layer) -> String {
 
 /// The ids of the selected features of layer `l` (one read in place shares them with its source),
 /// gathered on the export's thread within the planned memory budget.
-fn ids_to_export(l: &rustgis_map::Layer) -> Result<std::collections::HashSet<u64>, String> {
+pub(crate) fn ids_to_export(l: &rustgis_map::Layer) -> Result<std::collections::HashSet<u64>, String> {
+    if l.unstable_selection_ids()? {
+        return Err(format!(
+            "{}: this keyless source numbers rows per query, so selected features can't be matched against the full source; export all features instead",
+            l.name
+        ));
+    }
     // HashSet<u64> keeps one u64 plus control bytes and hash-table load slack (~24 bytes per entry
     // at capacity). Charge against the planned memory budget before allocating so overcommitting
     // systems refuse with a way out instead of exhausting memory.
@@ -1144,10 +1150,7 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
         };
         let mut wrote = write_layer((&l, only.as_ref()), &path, &path, asked, project, (gpkg, layout, parquet_given), download)?;
         if unused > 0 {
-            wrote.notes.push(Note::plain(format!(
-                "{path}: the selection on {} ({unused} selected) was not used: selectedOnly exports the selected features alone",
-                l.name
-            )));
+            wrote.notes.push(unused_selection_note(&path, &l.name, unused));
         }
         wrote.notes.extend(note);
         if let Some(note) = compatibility {
@@ -1155,6 +1158,14 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
         }
         Ok(wrote)
     }))
+}
+
+/// What an export of layer `layer` to `to` says of its selection of `unused` features, all being
+/// written.
+pub(crate) fn unused_selection_note(to: &str, layer: &str, unused: usize) -> Note {
+    Note::plain(format!(
+        "{to}: the selection on {layer} ({unused} selected) was not used: selectedOnly exports the selected features alone"
+    ))
 }
 
 /// What a whole read of layer `layer` for the export to `file` did to its dates: values read as
@@ -1226,12 +1237,6 @@ pub(crate) fn write_layer(
     (gpkg, layout, parquet_given): (GpkgTable, ParquetLayout, bool),
     download: Option<Room>,
 ) -> Result<Wrote, String> {
-    if ids.is_some() && l.unstable_selection_ids()? {
-        return Err(format!(
-            "{}: this keyless source numbers rows per query, so selected features can't be matched against the full source; export all features instead",
-            l.name
-        ));
-    }
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     // A layer read in place from the GeoPackage it goes into is read whole first: SQLite can't
     // write a file while the same export is reading it.

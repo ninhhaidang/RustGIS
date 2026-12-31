@@ -156,10 +156,17 @@ impl<'a> Matcher<'a> {
     /// `skipped` unreadable rows during chunked traversal), or whose query left out (`filtered`)
     /// every selected feature.
     fn check_selection(&self, found: usize, filtered: usize, skipped: usize) -> Result<()> {
+        Keep { query: None, ids: self.ids, unread: self.unread.saturating_add(skipped) }.check_selection(found, filtered)
+    }
+}
+
+impl Keep<'_> {
+    /// [`Matcher::check_selection`], the rows skipped among `unread`.
+    pub(crate) fn check_selection(&self, found: usize, filtered: usize) -> Result<()> {
         let Some(ids) = self.ids else { return Ok(()) };
         let missing = ids.len().saturating_sub(found);
         if missing > 0 {
-            let unread = self.unread.saturating_add(skipped);
+            let unread = self.unread;
             if unread > 0 {
                 return Err(DataError::Format(format!(
                     "{missing} selected feature(s) could not be exported ({unread} feature(s) in the source could not be read)"

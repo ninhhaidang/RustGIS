@@ -776,9 +776,15 @@ connect or save at all.
 
 ### Exporting a layer to a new PostGIS table
 
-On the desktop, with a connection (`pg.connect`), `pg.exportLayer` writes a layer to a table that
-doesn't exist yet, as **Export Features** writes a new GeoPackage table. It takes the layer, the
-new `table`, a `schema` (default `public`) and `replace`:
+On the desktop, choose **PostGIS** as the format in **Export Features**, then under **Into** either
+**A new table in PostGIS** or **A table replaced in PostGIS**, and give the schema and the table's
+name. With no database connected, the dialog also asks for the connection (a saved one, or typed as
+in Add From Database) and its password, and connects as it exports. The database stays connected, as
+one with a table loaded for editing does; **Disconnect** in the dialog leaves it for another.
+
+As a command, with a connection (`pg.connect`), `pg.exportLayer` does the same. It takes the layer,
+the new `table`, a `schema` (default `public`), `replace` and `selectedOnly` (only the selected
+features, as **Selected Features Only** does):
 
 ```sh
 rustgis-cli run --data permits.geojson \

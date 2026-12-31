@@ -12,7 +12,9 @@
 //! `LIMIT`, and statements time out.
 
 mod export;
-pub use export::{ExportTarget, Exported, MAX_NAME_BYTES, check_name, export_columns, export_new_table, export_new_table_filtered};
+pub use export::{
+    ExportTarget, Exported, MAX_NAME_BYTES, check_name, export_columns, export_new_table, export_new_table_filtered, plain_name,
+};
 
 /// Whether two PostgreSQL connections (saved `Database::label()` values or raw DSNs) address the
 /// same database or an ambiguous hostname-vs-IP or Unix-socket-vs-TCP pair on the same database

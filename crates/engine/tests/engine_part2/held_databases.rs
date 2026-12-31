@@ -1443,6 +1443,35 @@ fn postgis_export_layer_round_trips_live() {
     }
 }
 
+/// `selectedOnly` writes the selected features alone, less those the layer's query leaves out;
+/// without it all are written, and the selection left unused is said.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_writes_the_selection_live() {
+    let Some(mut live) = ExportDb::open(&["export_selected", "export_whole"]) else { return };
+    let (table, whole) = (live.tables[0].clone(), live.tables[1].clone());
+    let mut s = live.session();
+    squares(&mut s, "Squares", "name", &["a", "b", "c", "d"]);
+    s.run("select.byAttributes", &json!({"layer": "Squares", "where": "n >= 10"})).unwrap();
+    s.run("layer.definitionQuery", &json!({"layer": "Squares", "where": "n <= 20"})).unwrap();
+    let r = s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table, "selectedOnly": true})).unwrap();
+    assert_eq!(r["features"].as_u64(), Some(2), "{r}");
+    let names: String =
+        live.db.query_one(&format!("SELECT string_agg(name, ',' ORDER BY name) FROM public.\"{table}\""), &[]).unwrap().get(0);
+    assert_eq!(names, "b,c");
+    let mark = s.notice_mark();
+    s.run("pg.exportLayer", &json!({"layer": "Squares", "table": whole})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("was not used: selectedOnly")));
+    assert_eq!(live.count(&whole), 3);
+    // A query that leaves out all that is selected doesn't replace a table by an empty one.
+    s.run("layer.definitionQuery", &json!({"layer": "Squares", "where": "n < 10"})).unwrap();
+    let replace = json!({"layer": "Squares", "table": whole, "selectedOnly": true, "replace": true});
+    let e = s.run("pg.exportLayer", &replace).unwrap_err();
+    assert!(e.contains("leaves out every selected feature"), "{e}");
+    assert_eq!(live.count(&whole), 3);
+}
+
 /// A name already taken is refused with the table unchanged; `replace` replaces a table that
 /// holds a geometry column, and nothing else: not one without, nor one a view uses.
 #[cfg(not(target_arch = "wasm32"))]

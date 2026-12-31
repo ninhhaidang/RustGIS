@@ -8,6 +8,7 @@
 //! and the changes are given back to be said.
 
 use super::{Conn, Param, count_offset, ident, refs, text_in_zone, unzoned};
+use crate::export::{Keep, QueryReport};
 use crate::source::edits::Saved;
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, Result, wkb};
 use std::collections::HashSet;
@@ -96,15 +97,7 @@ pub fn export_columns(fields: &[Field], reserved: &HashSet<String>) -> (Vec<Stri
         ["id", "geom", "xmin", "xmax", "cmin", "cmax", "ctid", "tableoid"].iter().map(|s| (*s).to_string()).collect();
     let (mut columns, mut renamed) = (Vec::with_capacity(fields.len()), Vec::new());
     for field in fields {
-        let mut base: String =
-            field.name.chars().flat_map(char::to_lowercase).map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
-        if base.is_empty() {
-            base.push_str("field");
-        }
-        if base.starts_with(|c: char| c.is_ascii_digit()) {
-            base.insert(0, '_');
-        }
-        let base = cut(&base, MAX_NAME_BYTES);
+        let base = plain_name(&field.name, "field");
         let mut name = base.clone();
         let mut n = 0usize;
         while used.contains(&name) || reserved.contains(&name) {
@@ -119,6 +112,20 @@ pub fn export_columns(fields: &[Field], reserved: &HashSet<String>) -> (Vec<Stri
         columns.push(name);
     }
     (columns, renamed)
+}
+
+/// `name` (`empty` when it has none) as PostgreSQL takes a name without quoting it: lower case,
+/// letters, digits and `_`, not a digit first, at most 63 bytes. It may still be a reserved word.
+pub fn plain_name(name: &str, empty: &str) -> String {
+    let mut plain: String =
+        name.chars().flat_map(char::to_lowercase).map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    if plain.is_empty() {
+        plain.push_str(empty);
+    }
+    if plain.starts_with(|c: char| c.is_ascii_digit()) {
+        plain.insert(0, '_');
+    }
+    cut(&plain, MAX_NAME_BYTES)
 }
 
 /// `text` cut to at most `bytes` bytes, at a character boundary.
@@ -137,19 +144,36 @@ struct RowMask {
 }
 
 impl RowMask {
-    fn from_query(ds: &Dataset, query: &crate::rows::Query) -> Result<(Self, usize)> {
+    /// The rows of `ds` that `query` keeps, of those with an id in `only` when given, and how many
+    /// of these the query left out. An id of `only` that several rows have is refused: which of
+    /// them was selected isn't known, and counted as rows they would hide a feature that is gone.
+    fn new(ds: &Dataset, query: Option<&crate::rows::Query>, only: Option<&HashSet<u64>>) -> Result<(Self, usize)> {
         let len = ds.features.len();
         let words = len.div_ceil(64);
         let mut bits = Vec::new();
         bits.try_reserve_exact(words).map_err(|_| DataError::Format("not enough memory to filter export rows".into()))?;
         bits.resize(words, 0);
+        // The ids found, at most one for each selected.
+        let most = only.map_or(0, HashSet::len);
+        let mut found: Vec<u64> = Vec::new();
+        let room = crate::memory::Kept::new();
+        room.charge(most.saturating_mul(8), "not enough memory to match the selected features; select fewer or export them all")
+            .map_err(DataError::Format)?;
+        found.try_reserve_exact(most).map_err(|_| DataError::Format("not enough memory to match the selected features".into()))?;
         let mut kept = 0usize;
         let mut filtered = 0usize;
         for i in 0..len {
             if i % 4096 == 0 {
                 crate::progress::check()?;
             }
-            if query.matches_in_chunk(ds, i, 0) {
+            if let Some(ids) = only {
+                let Some(id) = ds.features.row(i).map(|row| row.id()).filter(|id| ids.contains(id)) else { continue };
+                if found.len() == most {
+                    return Err(repeated_id());
+                }
+                found.push(id);
+            }
+            if query.is_none_or(|query| query.matches_in_chunk(ds, i, 0)) {
                 if let Some(word) = bits.get_mut(i / 64) {
                     *word |= 1u64 << (i % 64);
                 }
@@ -158,12 +182,36 @@ impl RowMask {
                 filtered += 1;
             }
         }
+        found.sort_unstable();
+        if found.windows(2).any(|pair| matches!(pair, [a, b] if a == b)) {
+            return Err(repeated_id());
+        }
         Ok((Self { bits, kept }, filtered))
     }
 
     fn is_kept(&self, row: usize) -> bool {
         self.bits.get(row / 64).is_some_and(|w| (w & (1u64 << (row % 64))) != 0)
     }
+}
+
+fn repeated_id() -> DataError {
+    DataError::Format(
+        "several features have the same id as a selected one, so which was selected isn't known; export all the features instead".into(),
+    )
+}
+
+/// The rows of `ds` that `keep` does (`None`: all), and what its query left out. A selection with a
+/// feature that isn't there, or that the query leaves out whole, is refused, as exports to files
+/// refuse it, before a table is made or replaced.
+fn kept_rows(ds: &Dataset, keep: Keep<'_>) -> Result<(Option<RowMask>, QueryReport)> {
+    let (query, mut report) = crate::export::export_query(keep.query, ds);
+    if query.is_none() && keep.ids.is_none() {
+        return Ok((None, report));
+    }
+    let (mask, filtered) = RowMask::new(ds, query.as_ref(), keep.ids)?;
+    keep.check_selection(mask.kept + filtered, filtered)?;
+    report.filtered = filtered;
+    Ok((Some(mask), report))
 }
 
 /// The geometry column's type for `ds` (restricted to `mask` when present), and whether its points
@@ -337,28 +385,20 @@ fn validate_export(ds: &Dataset, target: &ExportTarget<'_>, mask: Option<&RowMas
 /// nothing behind; the index is built in one statement with no check for Cancel, and a dropped
 /// connection during commit may have committed.
 pub fn export_new_table(conn: &Conn, ds: &Dataset, target: &ExportTarget<'_>) -> Result<Exported> {
-    export_new_table_filtered(conn, ds, target, None, None).map(|(exported, _)| exported)
+    export_new_table_filtered(conn, ds, target, Default::default(), None).map(|(exported, _)| exported)
 }
 
-/// Like [`export_new_table`], applying `definition_query` in place without cloning `ds` and
-/// running `before_replace` (given the live server-side cluster/database identity) right after
+/// Like [`export_new_table`], writing only the rows `keep` does, without cloning `ds`, and running
+/// `before_replace` (given the live server-side cluster/database identity) right after
 /// `LOCK TABLE` and before `DROP TABLE` when replacing an existing table.
 pub fn export_new_table_filtered(
     conn: &Conn,
     ds: &Dataset,
     target: &ExportTarget<'_>,
-    definition_query: Option<&str>,
+    keep: Keep<'_>,
     before_replace: Option<&dyn Fn(Option<&str>) -> std::result::Result<(), String>>,
 ) -> Result<(Exported, crate::export::QueryReport)> {
-    let (query, mut query_report) = crate::export::export_query(definition_query, ds);
-    let mask = match query.as_ref() {
-        Some(expr) => {
-            let (mask, filtered) = RowMask::from_query(ds, expr)?;
-            query_report.filtered = filtered;
-            Some(mask)
-        }
-        None => None,
-    };
+    let (mask, query_report) = kept_rows(ds, keep)?;
     validate_export(ds, target, mask.as_ref())?;
     if !conn.writable {
         return Err(DataError::Format("this connection only reads".into()));
@@ -675,7 +715,7 @@ mod tests {
         assert_eq!(declared(&mixed, None), "geom geometry CHECK (ST_SRID(geom) = 3857)");
         // Only the rows written count.
         let query = crate::rows::Query::compile(Some("n = 0"), &mixed).unwrap();
-        let (mask, _) = RowMask::from_query(&mixed, &query).unwrap();
+        let (mask, _) = RowMask::new(&mixed, Some(&query), None).unwrap();
         assert_eq!(declared(&mixed, Some(&mask)), "geom geometry(PointZ, 3857)");
     }
 
@@ -686,7 +726,7 @@ mod tests {
         ds.push(Some(Geometry::Point(Coord::new(f64::NAN, 2.0))), vec![crate::Value::Int(0)]);
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]])), vec![crate::Value::Int(0)]);
         let query = crate::rows::Query::compile(Some("keep = 1"), &ds).unwrap();
-        let (mask, filtered) = RowMask::from_query(&ds, &query).unwrap();
+        let (mask, filtered) = RowMask::new(&ds, Some(&query), None).unwrap();
         assert_eq!((mask.kept, filtered), (1, 2));
         assert!(mask.is_kept(0) && !mask.is_kept(1) && !mask.is_kept(2));
         let target = ExportTarget { schema: "public", table: "t", replace: false, srid: 4326 };
@@ -762,7 +802,7 @@ mod tests {
         let mut ds = Dataset::new("L", GeometryType::Point, fields);
         ds.push(None, vec![crate::Value::parse("9999-12-31T23:59:59", FieldType::DateTime), crate::Value::Int(0)]);
         let query = crate::rows::Query::compile(Some("keep = 1"), &ds).unwrap();
-        let (mask, _) = RowMask::from_query(&ds, &query).unwrap();
+        let (mask, _) = RowMask::new(&ds, Some(&query), None).unwrap();
         assert!(validate_export(&ds, &target, Some(&mask)).is_ok());
     }
 
@@ -791,5 +831,44 @@ mod tests {
         ));
         assert!(!super::super::same_database("postgres:host=10.0.0.10 dbname=gis", "postgres:host=10.0.0.11 dbname=gis"));
         assert!(!super::super::same_database("postgres:host=a dbname=gis", "postgres:host=b dbname=gis"));
+    }
+
+    /// The selected rows alone are kept, less those the query leaves out, which are the ones
+    /// counted: a row neither selected nor kept isn't.
+    #[test]
+    fn row_mask_keeps_the_selected_rows_the_query_keeps() {
+        let mut ds = Dataset::new("P", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        for n in 0..5 {
+            ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(f64::from(n), 0.0))), vec![crate::Value::Int(n.into())]);
+        }
+        let ids: Vec<u64> = ds.features.rows().map(|r| r.id()).collect();
+        let only: HashSet<u64> = [ids[1], ids[3], ids[4]].into();
+        let kept = |mask: &RowMask| (0..5).filter(|&i| mask.is_kept(i)).collect::<Vec<_>>();
+        let (mask, left_out) = RowMask::new(&ds, None, Some(&only)).unwrap();
+        assert_eq!((kept(&mask), mask.kept, left_out), (vec![1, 3, 4], 3, 0));
+        let (query, _) = crate::export::export_query(Some("n > 3"), &ds);
+        let (mask, left_out) = RowMask::new(&ds, query.as_ref(), Some(&only)).unwrap();
+        assert_eq!((kept(&mask), mask.kept, left_out), (vec![4], 1, 2));
+        // What an export to a file refuses is refused here, so no table is replaced by an empty one.
+        let refused = |query, ids: &HashSet<u64>, unread| kept_rows(&ds, Keep { query, ids: Some(ids), unread }).err().unwrap().to_string();
+        assert!(refused(Some("n > 9"), &only, 0).contains("leaves out every selected feature"));
+        let gone: HashSet<u64> = only.iter().copied().chain([u64::MAX]).collect();
+        assert!(refused(None, &gone, 0).contains("no longer in the source"));
+        assert!(refused(None, &gone, 3).contains("1 selected feature(s) could not be exported (3 feature(s)"));
+        // Ids that repeat, as those of inherited tables may, don't stand for a feature that is gone,
+        // nor is it known which of them was selected; those not selected are no matter.
+        ds.features =
+            [1, 1, 2, 5, 5].into_iter().map(|id| crate::Feature::new(id, None, vec![crate::Value::Int(0)])).collect::<Vec<_>>().into();
+        for ids in [HashSet::from([1, 7]), HashSet::from([1]), HashSet::from([1, 2])] {
+            for query in [None, Some("n > 9")] {
+                let e = kept_rows(&ds, Keep { query, ids: Some(&ids), unread: 0 }).err().unwrap().to_string();
+                assert!(e.contains("have the same id as a selected one"), "{ids:?}: {e}");
+            }
+        }
+        let (mask, _) = kept_rows(&ds, Keep { query: None, ids: Some(&HashSet::from([2])), unread: 0 }).unwrap();
+        assert_eq!(kept(&mask.unwrap()), [2]);
+        // Without a selection a query may leave no row, as before.
+        let (mask, report) = kept_rows(&ds, Some("n > 9").into()).unwrap();
+        assert_eq!((mask.unwrap().kept, report.filtered), (0, 5));
     }
 }
