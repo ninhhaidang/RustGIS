@@ -219,3 +219,91 @@ fn gdal_reads_every_system_colour_and_tile_we_write() {
     wrong.extend(written(&gray((520, 515), vec![cells], utm, None, PixelType::Float32), utm.1, false, ExportOptions::default()));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Compare every pixel with GDAL, then give the in-place decoder only the metadata and one chunk
+/// at a time, as a range reader does. The GDAL-dependent case runs on hosts with its CLI.
+#[test]
+fn packed_wide_geotiffs_agree_with_gdal() {
+    use super::{FileRevision, cog};
+
+    if !super::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let (source, packed) = (path("source.tif"), path("packed.tif"));
+    let system = SYSTEMS[0];
+    let (width, height) = (131, 129);
+    for (bits, endian, driver, interleave, bands) in [
+        (12, "LITTLE", "COG", "PIXEL", 1),
+        (15, "LITTLE", "COG", "PIXEL", 3),
+        (12, "BIG", "GTiff", "PIXEL", 3),
+        (15, "BIG", "GTiff", "BAND", 3),
+        (24, "LITTLE", "GTiff", "PIXEL", 1),
+        (24, "BIG", "GTiff", "PIXEL", 1),
+    ] {
+        let max = (1u32 << bits) - 1;
+        let values = (0..bands).map(|b| (0..width * height).map(|i| ((i * 253 + b * 1597) & max) as f32).collect()).collect();
+        let (source_type, packed_type) = if bits < 16 { (PixelType::UInt16, "UInt16") } else { (PixelType::Int32, "UInt32") };
+        let r = raster((width, height), values, system, None, ColorHint::Gray, source_type);
+        let options = ExportOptions { data_type: Some(source_type), ..ExportOptions::default() };
+        std::fs::write(&source, geotiff::write_all_as(&r, options).unwrap().0).unwrap();
+        let nbits = format!("NBITS={bits}");
+        let endian = format!("ENDIANNESS={endian}");
+        let interleave = format!("INTERLEAVE={interleave}");
+        let mut args = vec!["-q", "-of", driver, "-ot", packed_type, "-co", &nbits, "-co", "COMPRESS=DEFLATE"];
+        if driver == "COG" {
+            args.extend(["-co", "BLOCKSIZE=128"]);
+        } else {
+            args.extend(["-co", &endian, "-co", &interleave, "-co", "TILED=YES", "-co", "BLOCKXSIZE=128", "-co", "BLOCKYSIZE=128"]);
+        }
+        args.extend([source.as_str(), packed.as_str()]);
+        gdal("gdal_translate", &args);
+        let bytes = std::fs::read(&packed).unwrap();
+        assert_eq!(&bytes[..2], if endian == "ENDIANNESS=BIG" { b"MM" } else { b"II" });
+        let r = geotiff::read(std::io::Cursor::new(&bytes), "packed").unwrap();
+        assert_eq!(r.data_type, packed_type);
+        for b in 0..bands {
+            let xyz = gdal("gdal_translate", &["-q", "-of", "XYZ", "-b", &(b + 1).to_string(), &packed, "/vsistdout/"]);
+            let reference = xyz.lines().map(|s| s.split_whitespace().nth(2).unwrap().parse::<f32>().unwrap()).collect::<Vec<_>>();
+            let values = &r.bands[b as usize].data;
+            assert_eq!(values.len(), reference.len());
+            let first_difference = values.iter().zip(reference).position(|(a, b)| *a != b);
+            assert_eq!(first_difference, None, "{bits} bits, {endian}, band {b}");
+        }
+        let mut header = cog::Sparse::default().with_len(bytes.len() as u64);
+        for range in geotiff::metadata_ranges(std::io::Cursor::new(&bytes), geotiff::MAX_IFDS).unwrap() {
+            header = header.with(range.start, bytes[range.start as usize..range.end as usize].to_vec());
+        }
+        let cog::Parse::Done(layout) = cog::layout(&header).unwrap() else { panic!("packed GeoTIFF has no in-place layout") };
+        let level = &layout.levels[0];
+        for (i, (&offset, &count)) in level.offsets.iter().zip(&level.counts).enumerate() {
+            let chunk = bytes[offset as usize..(offset + count) as usize].to_vec();
+            let tile = cog::decode_tile(&header, &layout, 0, i as u32, chunk.clone()).unwrap();
+            let cached = cog::CachedTile::stored(&header, &layout, 0, i as u32, chunk).unwrap();
+            let tile_index = i as u32 % level.tiles();
+            let x0 = tile_index % level.across() * level.tile_width;
+            let y0 = tile_index / level.across() * level.tile_height;
+            for (b, band) in tile.iter().enumerate() {
+                let source_band = if layout.planar { i / level.tiles() as usize } else { b };
+                for y in y0..(y0 + level.tile_height).min(height) {
+                    for x in x0..(x0 + level.tile_width).min(width) {
+                        let at = ((y - y0) * level.tile_width + x - x0) as usize;
+                        let expected = r.bands[source_band].data[(y * width + x) as usize];
+                        assert_eq!(band[at], expected);
+                        assert_eq!(cached.value(b, at), Some(expected));
+                    }
+                }
+            }
+        }
+        let revision = FileRevision::of(Path::new(&packed)).unwrap();
+        let held = cog::hold_local_level(Path::new(&packed), &revision, &header, &layout, 0)
+            .unwrap()
+            .into_raster("packed", &packed, &layout, 0, revision)
+            .unwrap();
+        assert_eq!((held.width, held.height, held.bands.len()), (width, height, bands as usize));
+        for (local, whole) in held.bands.iter().zip(r.bands.iter()) {
+            assert_eq!(local.data.as_slice(), whole.data.as_slice());
+        }
+    }
+}

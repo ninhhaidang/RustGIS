@@ -19,6 +19,8 @@ use crate::capped::Limit;
 use crate::loss::{LossCode, Note};
 use crate::{DataError, Result};
 
+mod packed;
+
 fn err(e: impl std::fmt::Display) -> DataError {
     DataError::Format(format!("GeoTIFF: {e}"))
 }
@@ -1184,14 +1186,18 @@ pub(crate) fn read_chunk<R: Read + Seek>(
     read_chunk_within(dec, index, table, webp_budget())
 }
 
-/// [`read_chunk`] with the bytes a WebP frame may hold, for callers whose decoder has a tighter
-/// limit than [`webp_budget`] (the COG tile reader's [`super::cog::MAX_TILE_BYTES`]).
+/// [`read_chunk`] with a tighter buffer limit for WebP and packed integers (used by the COG
+/// tile reader with [`super::cog::MAX_TILE_BYTES`]).
 pub(crate) fn read_chunk_within<R: Read + Seek>(
     dec: &mut Decoder<R>,
     index: u32,
     table: &mut super::lerc::Table<'_>,
-    webp_limit: usize,
+    limit: usize,
 ) -> Result<(DecodingResult, Option<Vec<bool>>)> {
+    let bits = bits(dec);
+    if packed::wide(bits) {
+        return Ok((packed::chunk(dec, index, table, bits, limit)?, None));
+    }
     if super::lerc::is_lerc(dec) {
         let c = super::lerc::chunk(dec, index, table)?;
         return Ok((c.samples, c.gaps));
@@ -1199,15 +1205,18 @@ pub(crate) fn read_chunk_within<R: Read + Seek>(
     if webp(dec) {
         let tiled = matches!(dec.get_chunk_type(), tiff::decoder::ChunkType::Tile);
         let (offset, count) = table.get(dec, tiled, index).or_else(|_| webp_chunk_range(dec, index))?;
-        webp_frame_within(dec, offset, count, webp_limit)?;
+        webp_frame_within(dec, offset, count, limit)?;
     }
     // Refused before decoding, which may fail first with a less telling error (read in place).
-    refuse_sub_byte(dec)?;
+    refuse_packed(dec, bits)?;
     let v = match dec.read_chunk(index) {
         Ok(v) => v,
         Err(e) if lzw(dec) => super::lzw::chunk(dec, index).map_err(|l| err(format!("{e}; {l}")))?,
         Err(e) => return Err(err(e)),
     };
+    if !matches!(bits, 1 | 2 | 4) {
+        return Ok((v, None));
+    }
     // Several samples a byte: unpacked, a byte each, the chunk's rows as wide as its data.
     let row = |dec: &mut Decoder<R>| chunk_columns(dec, index).saturating_mul(samples_in_chunk(dec));
     Ok((unpack_bits(dec, v, row)?, None))
@@ -1244,7 +1253,7 @@ fn unpack_bits<R: Read + Seek>(
     if !matches!(bits, 1 | 2 | 4) {
         return Ok(buf);
     }
-    refuse_sub_byte(dec)?;
+    refuse_packed(dec, bits as u16)?;
     let DecodingResult::U8(packed) = buf else {
         return Err(err(format!("{bits}-bit samples came in a type this reader doesn't unpack")));
     };
@@ -1253,7 +1262,7 @@ fn unpack_bits<R: Read + Seek>(
     if row == 0 {
         return Err(err("a strip or tile's width can't be read"));
     }
-    // Only uncompressed samples come here with a FillOrder of 2 (see [`refuse_sub_byte`]).
+    // Only uncompressed samples come here with a FillOrder of 2 (see [`refuse_packed`]).
     let lsb_first = fill_order_2(dec);
     let row_bytes = row.checked_mul(bits).map(|b| b.div_ceil(8)).ok_or_else(|| err("a strip or tile is too large to read"))?;
     let rows = packed.len() / row_bytes;
@@ -1273,16 +1282,12 @@ fn unpack_bits<R: Read + Seek>(
     Ok(DecodingResult::U8(out))
 }
 
-/// Samples of fewer than 8 bits [`unpack_bits`] can't read, refused: signed ones, in any sample
-/// (the decoder gives them packed in `I8`s, which aren't read as either), floating-point ones
-/// (which no float of so few bits is), those with an alpha band (whose opacity would be read out
-/// of 255, not of the samples' own range), and compressed ones with
-/// a FillOrder of 2, whose compressed bytes are reversed, which the decoders don't undo (GDAL
-/// reads them). Said before a read too, which a sparse file may finish without decoding a chunk.
-fn refuse_sub_byte<R: Read + Seek>(dec: &mut Decoder<R>) -> Result<()> {
-    let bits = bits(dec);
-    if !matches!(bits, 1 | 2 | 4) {
-        return Ok(());
+/// Validate packed samples even if a sparse image has no chunks to decode. The unpackers
+/// handle unsigned integers, and the display uses the expanded type's range for alpha.
+/// FillOrder 2 is handled for uncompressed samples only.
+fn refuse_packed<R: Read + Seek>(dec: &mut Decoder<R>, bits: u16) -> Result<u16> {
+    if !matches!(bits, 1 | 2 | 4) && !packed::wide(bits) {
+        return Ok(1);
     }
     // A SampleFormat that can't be read is an error, not unsigned: it may say signed.
     let formats = dec.find_tag_unsigned_vec::<u16>(Tag::SampleFormat).map_err(err)?.unwrap_or_default();
@@ -1291,6 +1296,9 @@ fn refuse_sub_byte<R: Read + Seek>(dec: &mut Decoder<R>) -> Result<()> {
     }
     if formats.contains(&3) {
         return Err(err(format!("floating-point samples of {bits} bits aren't supported")));
+    }
+    if packed::wide(bits) && formats.iter().any(|f| !matches!(f, 1 | 4)) {
+        return Err(err(format!("sample format {formats:?} isn't supported for {bits}-bit packed samples")));
     }
     let extra = dec.find_tag_unsigned_vec::<u16>(Tag::ExtraSamples).map_err(err)?.unwrap_or_default();
     if extra.iter().any(|e| matches!(e, 1 | 2)) {
@@ -1302,7 +1310,7 @@ fn refuse_sub_byte<R: Read + Seek>(dec: &mut Decoder<R>) -> Result<()> {
     if fill_order == Some(2) && compression != 1 {
         return Err(err(format!("compressed {bits}-bit samples with a FillOrder of 2 aren't supported")));
     }
-    Ok(())
+    Ok(compression)
 }
 
 /// Whether the current image's bits are in a byte lowest first (a FillOrder of 2).
@@ -1356,7 +1364,9 @@ fn bits<R: Read + Seek>(dec: &mut Decoder<R>) -> u16 {
 
 /// Bytes per sample of the current image (from its bits per sample).
 fn sample_bytes<R: Read + Seek>(dec: &mut Decoder<R>) -> usize {
-    (bits(dec) as usize).div_ceil(8).max(1)
+    let bits = bits(dec);
+    let bytes = usize::from(bits).div_ceil(8).max(1);
+    if packed::wide(bits) { bytes.next_power_of_two() } else { bytes }
 }
 
 /// The type the current image's header gives its samples, as [`to_f32`] names them: an image with
@@ -2050,22 +2060,25 @@ fn decimate<R: Read + Seek>(
     let (ow, oh) = (span.width(), span.height());
     let chunks = Chunks::new(dec, w, h, nbands, planar);
     let examined = chunks.count_in(span, k);
-    // A chunk larger than its decoder takes can't be read: said before the bands are set aside,
-    // which can be gigabytes for a header claiming a vast image (a few hundred bytes of file, found
-    // by fuzzing, #1952). LERC chunks go to its reader only, which holds 8 bytes a sample with a
-    // tile's padding; LZW ones to the tiff crate, then to our reader, which keeps the padding too
-    // (below 8 bits it keeps the image's columns only, so this is an upper bound for those);
-    // the rest to the tiff crate only, which holds a chunk cropped to the image.
-    refuse_sub_byte(dec)?;
+    // Refuse an oversized chunk before allocating the destination bands (#1952).
+    // LERC, the LZW fallback and the wide packed decoder can hold tile padding. The
+    // default decoder holds the chunk cropped to the image.
     let sample_bits = bits(dec);
-    // Samples of fewer than 8 bits are unpacked to a byte each: sized as such.
-    let (cropped, padded) = chunks.first_bytes(if matches!(sample_bits, 1 | 2 | 4) { 8 } else { sample_bits });
+    refuse_packed(dec, sample_bits)?;
+    let (cropped, padded) = chunks.first_bytes(if packed::wide(sample_bits) || matches!(sample_bits, 1 | 2 | 4) {
+        sample_bits.next_power_of_two().max(8)
+    } else {
+        sample_bits
+    });
     // The LZW reader's own allowance covers samples held as read; those below 8 bits are unpacked
     // to a byte each, so they are held to the decoding limit as other codecs' are.
     let lzw_reads = lzw(dec) && matches!(sample_bits, 8 | 16 | 32 | 64);
     let refused = if super::lerc::is_lerc(dec) {
         let lerc = chunks.first_bytes(64).1;
         (lerc > super::lerc::MAX_CHUNK_BYTES as u64).then_some(((chunks.cw, chunks.ch), lerc))
+    } else if packed::wide(sample_bits) {
+        let raw = chunks.first_bytes(sample_bits).1;
+        (raw.max(cropped) > webp_budget() as u64).then_some(((chunks.cw, chunks.ch), raw.max(cropped)))
     } else {
         let tiff = (chunks.cw.min(w), if chunks.planes > 1 { chunks.ch } else { chunks.ch.min(h) });
         (cropped > decoding_limit() as u64 && (!lzw_reads || padded > super::lzw::MAX_CHUNK_BYTES as u64)).then_some((tiff, cropped))
@@ -2576,8 +2589,11 @@ pub fn peak_read_bytes<R: Read + Seek>(input: R) -> Option<u64> {
     // Use `chunks.cw` x `chunks.ch` directly so padded edge tiles are bounded above, as in
     // `Chunks::bytes` and `Chunks::first_bytes`.
     let chunk_pixels = u64::from(chunks.cw).saturating_mul(u64::from(chunks.ch)).saturating_mul(chunks.samples as u64);
-    let chunk_live = chunk_pixels.saturating_mul(chunk_per_sample).saturating_mul(workers);
-    let whole_peak = if pixels < (1 << 20) {
+    let sample_bits = bits(&mut dec);
+    // The packed path keeps the source bytes of one chunk alongside its expanded words.
+    let packed_bytes = if packed::wide(sample_bits) { chunks.first_bytes(sample_bits).1 } else { 0 };
+    let chunk_live = chunk_pixels.saturating_mul(chunk_per_sample).saturating_add(packed_bytes).saturating_mul(workers);
+    let whole_peak = if !packed::wide(sample_bits) && pixels < (1 << 20) {
         let raw_image = pixels.saturating_mul(bands as u64).saturating_mul(raw_sample);
         let convert_peak = if is_f32 { output } else { raw_image.saturating_add(output) };
         let split_peak = if bands > 1 { output.saturating_mul(2) } else { output };
@@ -2985,8 +3001,10 @@ fn read_image(
     // A sparse file's chunks aren't there to decode: the decoder fails on them, or reads another
     // part of the file. Read a chunk at a time, they hold the file's no-data value, or 0, as they
     // do in place and as GDAL reads them.
-    let by_chunk = decimate_by > 1 || extra_samples || planar_tiles || chunked || lerc || span.is_some();
-    refuse_sub_byte(&mut dec)?;
+    // Packed widths over a byte go straight to our chunk decoder.
+    let bits = bits(&mut dec);
+    let by_chunk = decimate_by > 1 || extra_samples || planar_tiles || chunked || lerc || packed::wide(bits) || span.is_some();
+    refuse_packed(&mut dec, bits)?;
     let (_, absent) = super::lerc::Table::default().chunks(&mut dec);
     let sparse = !by_chunk && absent > 0;
     let whole = if by_chunk || sparse {
@@ -7133,18 +7151,30 @@ mod tests {
         }
     }
 
+    fn packed_tiff(
+        w: u32,
+        h: u32,
+        bits: u32,
+        layout: (u32, Option<u32>),
+        lsb_first: bool,
+        lzw: bool,
+        pixel: impl Fn(u32, u32) -> u8,
+    ) -> Vec<u8> {
+        packed_tiff_words(w, h, bits, layout, lsb_first, lzw, pixel)
+    }
+
     /// A little-endian TIFF of one band of `bits` a sample (1, 2 or 4), `w` × `h`, uncompressed or (with
     /// `lzw`) LZW-compressed: in
     /// strips of `rows` rows, or in tiles of `tile` a side, each row of a chunk starting on a byte,
     /// pixel (x, y) being `pixel(x, y)`; with `lsb_first`, FillOrder 2.
-    fn packed_tiff(
+    fn packed_tiff_words<T: Into<u32>>(
         w: u32,
         h: u32,
         bits: u32,
         (rows, tile): (u32, Option<u32>),
         lsb_first: bool,
         lzw: bool,
-        pixel: impl Fn(u32, u32) -> u8,
+        pixel: impl Fn(u32, u32) -> T,
     ) -> Vec<u8> {
         let (cw, ch) = tile.map_or((w, rows), |t| (t, t));
         let (across, down) = (w.div_ceil(cw), h.div_ceil(ch));
@@ -7158,9 +7188,11 @@ mod tests {
             for y in y0..y0 + lines {
                 let mut line = vec![0u8; (cols * bits).div_ceil(8) as usize];
                 for x in 0..cols {
-                    let v = if x0 + x < w && y < h { pixel(x0 + x, y) } else { 0 };
-                    let at = x * bits;
-                    line[(at / 8) as usize] |= v << (8 - bits - at % 8);
+                    let v = if x0 + x < w && y < h { pixel(x0 + x, y).into() } else { 0 };
+                    for bit in 0..bits {
+                        let at = x * bits + bit;
+                        line[(at / 8) as usize] |= (((v >> (bits - 1 - bit)) & 1) as u8) << (7 - at % 8);
+                    }
                 }
                 if lsb_first {
                     line.iter_mut().for_each(|b| *b = b.reverse_bits());
@@ -7218,6 +7250,29 @@ mod tests {
         out.extend([0; 4]);
         out.extend(data);
         out
+    }
+
+    #[test]
+    fn packed_wide_samples_read_whole_and_by_chunk() {
+        for bits in [12, 15, 17, 31] {
+            let pixel = |x, y| ((1u32 << bits) - 2) ^ (x * 31 + y * 97);
+            for (layout, lzw) in [((5, None), false), ((1, Some(16)), true)] {
+                let bytes = packed_tiff_words(37, 21, bits, layout, false, lzw, pixel);
+                let r = read(std::io::Cursor::new(&bytes), "packed").unwrap();
+                let want = (0..21).flat_map(|y| (0..37).map(move |x| pixel(x, y) as f32)).collect::<Vec<_>>();
+                assert_eq!(r.bands[0].data.as_slice(), want);
+                let rounded =
+                    (0..21).flat_map(|y| (0..37).map(move |x| pixel(x, y))).filter(|&v| f64::from(v as f32) != f64::from(v)).count() as u64;
+                assert_eq!(r.rounded.first().copied().unwrap_or(0), rounded);
+                let mut dec = Decoder::new(reader(std::io::Cursor::new(&bytes)).unwrap()).unwrap();
+                let (chunk, _) = read_chunk(&mut dec, 0, &mut super::super::lerc::Table::default()).unwrap();
+                match chunk {
+                    DecodingResult::U16(v) if bits < 16 => assert_eq!(u32::from(v[1]), pixel(1, 0)),
+                    DecodingResult::U32(v) if bits > 16 => assert_eq!(v[1], pixel(1, 0)),
+                    v => panic!("unexpected samples: {v:?}"),
+                }
+            }
+        }
     }
 
     /// Samples of 1, 2 and 4 bits are read, each a byte, in strips and tiles, either bit order, on

@@ -203,7 +203,7 @@ impl Tile {
 }
 
 /// PackBits-decodes `input`, at most `max` bytes of it.
-fn packbits(input: &[u8], max: usize) -> Vec<u8> {
+pub(super) fn packbits(input: &[u8], max: usize) -> Vec<u8> {
     let (mut out, mut i) = (Vec::new(), 0);
     while i < input.len() && out.len() < max {
         let n = input.get(i).map_or(0, |b| *b as i8);
