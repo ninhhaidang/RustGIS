@@ -29,7 +29,7 @@ fn page(s: &mut Session, map: &str) {
 /// The map the frame of page `k` of the first presentation is drawn over.
 fn drawn_over(s: &Session, k: usize) -> String {
     let pres = &s.project.presentations[0];
-    let layout = crate::cmd::presentation::page_layout(s, pres, &pres.pages[k]);
+    let layout = rustgis_engine::cmd::presentation::page_layout(s, pres, &pres.pages[k]);
     layout
         .elements
         .iter()
@@ -70,7 +70,7 @@ fn deleting_a_map_a_page_shows_says_so_and_the_page_keeps_the_name() {
     assert_eq!(drawn_over(&s, 1), s.map().name);
     // Exporting draws it as before, with nothing more said.
     let mark = s.notice_mark();
-    crate::cmd::presentation::export_bytes(&mut s, 0, "html", 120.0).unwrap();
+    rustgis_engine::cmd::presentation::export_bytes(&mut s, 0, "html", 120.0).unwrap();
     assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("which the project doesn't have")));
     // A map of that name brings the page back to it.
     s.run("map.new", &json!({"name": "Other"})).unwrap();
@@ -237,7 +237,7 @@ fn held(s: &Session) -> Vec<String> {
 #[test]
 fn opening_a_project_says_the_pages_whose_map_is_missing() {
     let text = text_of(&project_showing("Gone"));
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     assert_eq!(missing(&mut s, "project.openText", text), [GONE_ON_PAGE_2]);
     let PageKind::Map { map, .. } = &s.project.presentations[0].pages[1].kind else { panic!("a map page") };
     assert_eq!(map, "Gone");
@@ -252,7 +252,7 @@ fn opening_a_saved_file_after_deleting_the_map_says_so() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tour.rgis");
     saved.project.save(&path).unwrap();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let said = missing(&mut s, "project.open", json!({"path": path}));
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(said, [GONE_ON_PAGE_2.replace("'Gone'", "'Other'")]);
@@ -261,29 +261,29 @@ fn opening_a_saved_file_after_deleting_the_map_says_so() {
 #[test]
 fn a_session_started_with_such_a_project_says_so() {
     let text = serde_json::to_string(&project_showing("Gone").project).unwrap();
-    let s = Session::new(Project::from_json(&text).unwrap());
+    let s = new_session(Project::from_json(&text).unwrap());
     assert_eq!(held(&s), [GONE_ON_PAGE_2]);
 }
 
 #[test]
 fn a_peer_opening_such_a_project_says_so() {
     let text = serde_json::to_string(&project_showing("Gone").project).unwrap();
-    let mut s = Session::new(Project::default());
-    s.open_peer_text(crate::Peer::Embedder, &text).unwrap();
+    let mut s = new_session(Project::default());
+    s.open_peer_text(rustgis_engine::Peer::Embedder, &text).unwrap();
     assert_eq!(held(&s), [GONE_ON_PAGE_2]);
 }
 
 #[test]
 fn opening_a_project_whose_pages_have_their_maps_says_nothing() {
     let text = text_of(&project_showing("oTHER"));
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     assert_eq!(missing(&mut s, "project.openText", text), Vec::<String>::new());
 }
 
 #[test]
 fn opening_a_project_with_no_presentation_says_nothing() {
     let text = text_of(&world());
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     assert_eq!(missing(&mut s, "project.openText", text), Vec::<String>::new());
 }
 
@@ -293,7 +293,7 @@ fn opening_a_project_says_the_pages_of_two_presentations_once() {
     saved.run("presentation.new", &json!({"name": "Second"})).unwrap();
     let gone = saved.project.presentations[0].pages[1].clone();
     saved.project.presentations[1].pages.push(gone);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     assert_eq!(
         missing(&mut s, "project.openText", text_of(&saved)),
         [

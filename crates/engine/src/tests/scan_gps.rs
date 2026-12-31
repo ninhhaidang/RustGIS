@@ -1,6 +1,6 @@
 //! A geotagged JPEG added as a scan (#3689) says its GPS position wasn't used to place it.
 
-use super::layout_credits::Dir;
+use super::credit_fixture::Dir;
 use super::*;
 use base64::Engine as _;
 

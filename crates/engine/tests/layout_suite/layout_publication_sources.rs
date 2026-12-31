@@ -1,6 +1,6 @@
 //! `layout.publication`'s Sources default to the visible layers' credits (#5081).
 
-use super::layout_credits::{Dir, credited_with};
+use super::credit_fixture::{Dir, credited_with};
 use super::*;
 use rustgis_map::layout::{ElementKind, Layout};
 
@@ -89,9 +89,9 @@ fn visible_layers_without_credit_warn_by_name_and_hidden_do_not() {
 fn default_sources_cap_credits_and_uncredited_layer_names() {
     use rustgis_data::{Dataset, Geometry, GeometryType};
     use rustgis_geom::Coord;
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().basemap = rustgis_map::Basemap::Blank;
-    let limit = crate::cmd::layout::MAX_PUBLICATION_LINES;
+    let limit = rustgis_engine::cmd::layout::MAX_PUBLICATION_LINES;
     // `add_dataset` inserts on top: add in reverse so index 0 is Layer 0 and Blank 0 is first.
     for i in (0..7).rev() {
         let mut ds = Dataset::new(format!("Blank {i}"), GeometryType::Point, vec![]);
@@ -178,7 +178,7 @@ fn default_sources_follow_fitted_scale_without_grid_label_strips() {
             _ => None,
         })
         .expect("MapFrame");
-    let final_render_scale = crate::render::layout::frame_render_scale(s.map(), center, scale);
+    let final_render_scale = rustgis_render::layout::frame_render_scale(s.map(), center, scale);
     // Set Lakes' min_scale slightly above the final render scale (about +3%), which is below the
     // narrower gridded estimate's render scale (+10%).
     let min_scale = (final_render_scale * 1.03).round();

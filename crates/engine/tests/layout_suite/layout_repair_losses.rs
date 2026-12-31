@@ -14,7 +14,7 @@ fn with_layout() -> (Session, Value) {
 }
 
 /// The code and text of each notice carrying one.
-fn losses<'a>(notices: impl IntoIterator<Item = &'a crate::Notice>) -> Vec<(LossCode, String)> {
+fn losses<'a>(notices: impl IntoIterator<Item = &'a rustgis_engine::Notice>) -> Vec<(LossCode, String)> {
     notices.into_iter().filter_map(|n| n.loss().map(|code| (code, n.text.clone()))).collect()
 }
 
@@ -41,7 +41,7 @@ fn said_by_every_read(layout: Value) -> Vec<(LossCode, String)> {
     let (mut s, _) = with_layout();
     let project = project_with(&s, vec![layout.clone()]);
     let on_import = imported(&mut s, &layout);
-    let at_start = losses(&Session::new(Project::from_json(&project).unwrap()).notices);
+    let at_start = losses(&new_session(Project::from_json(&project).unwrap()).notices);
     let mark = s.notice_mark();
     s.run("project.openText", &json!({"text": project})).unwrap();
     let reopened = losses(s.notices_since(mark));
@@ -159,7 +159,7 @@ fn layouts_past_the_limit_are_dropped_as_over_the_limit() {
             l
         })
         .collect();
-    let opened = Session::new(Project::from_json(&project_with(&s, layouts)).unwrap());
+    let opened = new_session(Project::from_json(&project_with(&s, layouts)).unwrap());
     let said = losses(&opened.notices);
     assert_eq!(codes(&said), ["dropped.over-limit"], "{said:?}");
     assert!(said[0].1.contains("1 layout(s) beyond the 200"), "{said:?}");
@@ -174,7 +174,7 @@ fn maps_imported_from_a_project_say_nothing_of_its_layouts() {
     s.run("map.import", &json!({"text": project.clone()})).unwrap();
     assert_eq!(losses(s.notices_since(mark)), []);
     // The same text does say its repair when it opens, so the silence above is the import's.
-    let opened = Session::new(Project::from_json(&project).unwrap());
+    let opened = new_session(Project::from_json(&project).unwrap());
     assert_eq!(codes(&losses(&opened.notices)), ["changed.repaired"]);
 }
 
@@ -240,7 +240,7 @@ fn opened_with(edit: impl FnOnce(&mut Value)) -> Vec<(LossCode, String)> {
     let (s, _) = with_layout();
     let mut project = serde_json::to_value(&s.project).unwrap();
     edit(&mut project);
-    losses(&Session::new(Project::from_json(&project.to_string()).unwrap()).notices)
+    losses(&new_session(Project::from_json(&project.to_string()).unwrap()).notices)
 }
 
 #[test]
@@ -285,7 +285,7 @@ fn the_count_of_layouts_past_the_ones_named_is_translatable() {
             l
         })
         .collect();
-    let opened = Session::new(Project::from_json(&project_with(&s, layouts)).unwrap());
+    let opened = new_session(Project::from_json(&project_with(&s, layouts)).unwrap());
     let notice = opened.notices.iter().find(|n| n.loss().is_some()).unwrap();
     assert!(notice.text.contains("(in \"Layout 0\", \"Layout 1\", \"Layout 2\" and 1 more)"), "{}", notice.text);
     let said = notice.translated(|key, args| format!("<{key}>{}", args.iter().map(|(_, v)| *v).collect::<String>())).unwrap();
@@ -374,7 +374,7 @@ fn a_project_saved_after_a_damaged_font_name_opens_without_a_word() {
     let (mut s, layout) = with_layout();
     imported(&mut s, &fonted(layout, &FONTED, &json!(5)));
     let saved = serde_json::to_string(&s.project).unwrap();
-    assert_eq!(losses(&Session::new(Project::from_json(&saved).unwrap()).notices), []);
+    assert_eq!(losses(&new_session(Project::from_json(&saved).unwrap()).notices), []);
 }
 
 #[test]
@@ -389,7 +389,7 @@ fn a_read_that_fails_leaves_no_font_name_counted_for_the_next() {
 #[test]
 fn a_saved_project_with_damaged_font_names_opens_saying_so() {
     let project = Project::from_json(include_str!("../../../../schema/fixtures/layout_damaged_font.rgis")).unwrap();
-    let said = losses(&Session::new(project).notices);
+    let said = losses(&new_session(project).notices);
     assert_eq!(codes(&said), ["dropped.value"], "{said:?}");
     assert!(said[0].1.contains("4 layout element(s) with a font name") && said[0].1.contains("\"Fonts\""), "{said:?}");
 }

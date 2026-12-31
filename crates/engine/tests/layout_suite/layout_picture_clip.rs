@@ -2,9 +2,9 @@
 //! draws, and what a project saves, reopens and undoes.
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::layout_pictures::{picture_world, png_b64};
+use super::picture_fixture::{picture_world, png_b64};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::Session;
+use rustgis_engine::Session;
 #[cfg(not(target_arch = "wasm32"))]
 use rustgis_map::layout::PictureClip;
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,7 +41,7 @@ fn a_photo_cut_to_a_circle_leaves_its_corners_in_a_png() {
     let corner_and_centre = |s: &mut Session, name: &str| {
         let path = dir.0.join(name);
         s.run("layout.export", &json!({"layout": "L", "path": path.display().to_string(), "dpi": 96})).unwrap();
-        let pm = crate::render::decode_png(&std::fs::read(&path).unwrap()).unwrap();
+        let pm = rustgis_render::decode_png(&std::fs::read(&path).unwrap()).unwrap();
         let k = 96.0 / 25.4;
         let px = |x: f64, y: f64| {
             let p = pm.pixel((x * k) as u32, (y * k) as u32).unwrap().demultiply();
@@ -172,7 +172,7 @@ fn a_clip_is_undone_saved_and_reopened() {
     assert_eq!(clip_of(&s, &id), (PictureClip::Rounded, 4.0));
     let saved = serde_json::to_value(&s.project).unwrap();
     assert!(saved["requires"].as_array().unwrap().contains(&json!("layout-picture-clip")), "{}", saved["requires"]);
-    let reopened = crate::Project::from_json(&saved.to_string()).unwrap();
+    let reopened = rustgis_engine::Project::from_json(&saved.to_string()).unwrap();
     let l = reopened.layouts.iter().find(|l| l.name == "L").unwrap();
     assert_eq!(l.element(id.as_u64().unwrap() as u32).unwrap().kind.picture_clip(), Some((PictureClip::Rounded, 4.0)));
     let requires = |s: &Session| {

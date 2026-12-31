@@ -22,7 +22,7 @@ fn atlas(dir: &std::path::Path) -> Session {
         path
     };
     let (classes, pages) = (write("classes.geojson", classes), write("paginas.geojson", pages));
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("layer.addData", &json!({"path": classes, "name": "Classes"})).unwrap();
     s.run("layer.addData", &json!({"path": pages, "name": "Paginas"})).unwrap();
     s.run("layer.symbology", &json!({"layer": "Classes", "type": "unique", "field": "classe"})).unwrap();

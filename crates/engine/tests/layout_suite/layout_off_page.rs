@@ -6,13 +6,12 @@ use super::*;
 use rustgis_data::loss::LossCode;
 
 fn blank() -> Session {
-    isolate_plugins();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("layout.new", &json!({"template": "blank", "width": 120, "height": 90})).unwrap();
     s
 }
 
-fn off_page_notes(s: &Session) -> Vec<&crate::Notice> {
+fn off_page_notes(s: &Session) -> Vec<&rustgis_engine::Notice> {
     s.notices.iter().filter(|n| n.text.contains("past the page's") || n.text.contains("off the page")).collect()
 }
 
@@ -194,7 +193,8 @@ fn a_frame_and_its_profile_placed_or_moved_past_the_edge_are_told() {
 
 #[test]
 fn a_series_a_report_and_a_region_say_what_they_cut() {
-    let mut s = Session::new(crate::sample::world_project());
+    isolate();
+    let mut s = new_session(rustgis_engine::sample::world_project());
     let mut shops = rustgis_data::Dataset::new("Shops", rustgis_data::GeometryType::Point, Vec::new());
     for x in [0.0, 1.0] {
         shops.push(Some(rustgis_data::Geometry::Point(rustgis_data::Coord::new(x, 0.0))), Vec::new());
@@ -231,10 +231,10 @@ fn a_series_a_report_and_a_region_say_what_they_cut() {
         }
         // A region says only what it shows.
         let mark = s.notice_mark();
-        crate::cmd::layout::layout_png(&mut s, li, 24.0, Some([0.0, 0.0, 50.0, 50.0])).unwrap();
+        rustgis_engine::cmd::layout::layout_png(&mut s, li, 24.0, Some([0.0, 0.0, 50.0, 50.0])).unwrap();
         assert!(coded(&s, mark).is_empty(), "{:?}", coded(&s, mark));
         let mark = s.notice_mark();
-        crate::cmd::layout::layout_png(&mut s, li, 24.0, Some([90.0, 0.0, 30.0, 50.0])).unwrap();
+        rustgis_engine::cmd::layout::layout_png(&mut s, li, 24.0, Some([90.0, 0.0, 30.0, 50.0])).unwrap();
         assert_eq!(coded(&s, mark).len(), usize::from(!clean), "{:?}", coded(&s, mark));
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -242,8 +242,8 @@ fn a_series_a_report_and_a_region_say_what_they_cut() {
 
 #[test]
 fn a_colorbar_turned_or_a_text_rotated_past_the_edge_is_told() {
-    isolate_plugins();
-    let mut s = Session::new(sample::world_project());
+    isolate();
+    let mut s = new_session(sample::world_project());
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
     s.run("layout.new", &json!({"template": "blank", "width": 120, "height": 90})).unwrap();
     s.run("layout.addFrame", &json!({"x": 10, "y": 10, "w": 60, "h": 50})).unwrap();

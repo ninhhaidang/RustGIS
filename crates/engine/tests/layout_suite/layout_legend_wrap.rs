@@ -1,5 +1,6 @@
 //! The width a legend's names and class labels are broken to (#3854).
 
+use super::layout_notices::legend_said;
 use super::*;
 
 /// A world layout and its legend.
@@ -122,9 +123,9 @@ fn a_saved_wrap_width_is_drawn_on_the_page_in_pixels_and_svg_and_said_when_rows_
     s.run("layout.update", &json!({"element": legend, "labels": {"Countries": long}, "w": 60, "h": 120})).unwrap();
     let drawn = |s: &mut Session| {
         let layout = s.project.layouts[0].clone();
-        let info = crate::render::layout::PageInfo::default();
-        let page = crate::render::layout::render(&layout, &mut s.project.maps, 96.0, &info).unwrap();
-        let (svg, _) = crate::render::svg::layout_svg(&layout, &mut s.project.maps, 96.0, &info).unwrap();
+        let info = rustgis_render::layout::PageInfo::default();
+        let page = rustgis_render::layout::render(&layout, &mut s.project.maps, 96.0, &info).unwrap();
+        let (svg, _) = rustgis_render::svg::layout_svg(&layout, &mut s.project.maps, 96.0, &info).unwrap();
         (page.data().to_vec(), svg)
     };
     let one_line = drawn(&mut s);

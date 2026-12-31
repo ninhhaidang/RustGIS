@@ -1,6 +1,6 @@
 //! A layer wholly transparent exports as a hidden one does, byte for byte, in PNG, PDF and SVG.
 
-use super::layout_credits::Dir;
+use super::credit_fixture::Dir;
 use super::*;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 use rustgis_data::{Coord, Dataset, Geometry, GeometryType};

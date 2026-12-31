@@ -2,7 +2,7 @@
 //! said as a `dropped.geometry` loss, so `--strict`, Python and MCP see it (#4200); a file whose
 //! features all place says nothing of it.
 
-use super::layout_credits::Dir;
+use super::credit_fixture::Dir;
 use super::*;
 
 /// A UTM 17N point collection of `at` places, as GeoJSON text.

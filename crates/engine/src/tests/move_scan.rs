@@ -120,7 +120,7 @@ fn a_fitted_scan_and_a_raster_with_coordinates_are_not_moved() {
 
 #[test]
 fn a_moved_scan_reopens_in_its_new_box() {
-    let dir = super::layout_credits::Dir::new("move-scan-reopen");
+    let dir = super::credit_fixture::Dir::new("move-scan-reopen");
     let project = dir.0.join("moved.rgis").display().to_string();
     let mut s = scan(6);
     s.run("raster.moveScan", &json!({"layer": "portrait", "extent": [10.0, 20.0, 14.0, 22.0]})).unwrap();
@@ -207,7 +207,7 @@ fn a_turn_is_one_undo_step_that_brings_back_box_angle_and_pixels() {
 
 #[test]
 fn a_turned_scan_reopens_turned_in_its_box() {
-    let dir = super::layout_credits::Dir::new("move-scan-turn-reopen");
+    let dir = super::credit_fixture::Dir::new("move-scan-turn-reopen");
     let project = dir.0.join("turned.rgis").display().to_string();
     let mut s = scan(6);
     s.run("raster.moveScan", &json!({"layer": "portrait", "extent": BOX, "turn": 30})).unwrap();

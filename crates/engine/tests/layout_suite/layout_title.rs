@@ -12,8 +12,8 @@ fn drawn(s: &Session, li: usize, name: &str) -> String {
     let ElementKind::MapFrame { map, .. } = &l.element(l.first_frame().unwrap()).unwrap().kind else { panic!() };
     let m = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)).unwrap();
     let cam = rustgis_map::layout::frame_camera(m, rustgis_geom::Coord::new(0.0, 0.0), 1.0e7, 0.0, 0.0);
-    let info = crate::render::layout::PageInfo { page: 1, pages: 1, page_name: String::new() };
-    crate::render::layout::expand(text, l, &info, Some((m, cam)))
+    let info = rustgis_render::layout::PageInfo { page: 1, pages: 1, page_name: String::new() };
+    rustgis_render::layout::expand(text, l, &info, Some((m, cam)))
 }
 
 /// The text stored in the layout `li`'s element `name`.
@@ -82,8 +82,8 @@ fn drawn_lines(s: &Session, li: usize, name: &str) -> Vec<String> {
     for e in &mut l.elements {
         e.visible = e.id == id;
     }
-    let info = crate::render::layout::PageInfo { page: 1, pages: 1, page_name: String::new() };
-    let svg = crate::render::svg::layout_svg(&l, &mut s.project.maps.clone(), 96.0, &info).unwrap().0;
+    let info = rustgis_render::layout::PageInfo { page: 1, pages: 1, page_name: String::new() };
+    let svg = rustgis_render::svg::layout_svg(&l, &mut s.project.maps.clone(), 96.0, &info).unwrap().0;
     let text = svg.split("<text ").nth(1).unwrap().split("</text>").next().unwrap();
     let after_tag = |t: &str| t.split_once('>').unwrap().1.to_string();
     if text.contains("<tspan") {
@@ -97,7 +97,7 @@ fn drawn_lines(s: &Session, li: usize, name: &str) -> Vec<String> {
 fn sized_lines(s: &Session, li: usize, name: &str, pad: f64) -> usize {
     let e = element(s, li, name);
     let ElementKind::Text { size, .. } = &e.kind else { panic!("{name} isn't text") };
-    let lines = (e.h - pad) / crate::render::layout::line_pitch_mm(*size);
+    let lines = (e.h - pad) / rustgis_render::layout::line_pitch_mm(*size);
     assert!((lines - lines.round()).abs() < 1e-6, "{name}: {lines} lines");
     lines.round() as usize
 }
@@ -176,11 +176,11 @@ fn a_wrapped_map_title_is_sized_for_its_drawn_lines() {
         };
         // The page's lines for `name` in that box, where the sheet's line breaking counts them differently.
         let breaks_differ = |name: &str, (w, size, bold, font, align): (f64, f64, bool, FontFamily, TextAlign)| {
-            let by_the_sheet = crate::render::report::wrap_with(name, w, |x| match font {
-                FontFamily::Serif => crate::render::report::serif_width_mm(x, size as f32, bold),
-                FontFamily::Sans => crate::render::report::width_mm(x, size as f32, bold),
+            let by_the_sheet = rustgis_render::report::wrap_with(name, w, |x| match font {
+                FontFamily::Serif => rustgis_render::report::serif_width_mm(x, size as f32, bold),
+                FontFamily::Sans => rustgis_render::report::width_mm(x, size as f32, bold),
             });
-            let by_the_page = crate::render::layout::wrapped_lines(name, w, size, bold, font, align);
+            let by_the_page = rustgis_render::layout::wrapped_lines(name, w, size, bold, font, align);
             (by_the_page.len() > 1 && by_the_sheet.len() != by_the_page.len()).then_some(by_the_page.len())
         };
         // The lines the sheet's title is drawn in, which its box must be sized for.

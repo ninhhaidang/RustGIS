@@ -39,7 +39,7 @@ fn slide_publication_profiles_are_fixed_landscape_and_default_to_panel() {
         assert_eq!(r["profile"], id);
         assert_eq!(r["style"], "panel");
         dimensions(s.project.layouts.last().unwrap(), ratio);
-        let profiles = &crate::cmd::layout::PUBLICATION_PROFILES;
+        let profiles = &rustgis_engine::cmd::layout::PUBLICATION_PROFILES;
         assert!(profiles.iter().any(|p| p.id == id && p.sheet));
         assert!(!profiles.iter().any(|p| p.id == format!("{id}-portrait") || p.id == format!("{id}-landscape")));
         let count = s.project.layouts.len();
@@ -51,7 +51,7 @@ fn slide_publication_profiles_are_fixed_landscape_and_default_to_panel() {
 #[test]
 fn slide_publications_fit_every_style_and_keep_presentation_text_sizes() {
     for (id, ratio) in SLIDES {
-        for style in crate::cmd::layout::PUBLICATION_STYLES.iter().map(|(id, _)| *id).chain(["mosaic"]) {
+        for style in rustgis_engine::cmd::layout::PUBLICATION_STYLES.iter().map(|(id, _)| *id).chain(["mosaic"]) {
             let mut s = world();
             let mut p = json!({"style": style});
             if style == "mosaic" {
@@ -129,19 +129,19 @@ fn slide_colorbar_labels_are_larger_and_fit_without_changing_paper() {
     )
     .unwrap();
     let bytes = geotiff::write(&raster, 0).unwrap();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().add_raster(name, rustgis_map::RasterLayer::from_bytes(raster, "elevation.tif", bytes));
     for (profile, expected) in
         [("slide-16x9", 12.0), ("slide-4x3", 12.0), ("a4-portrait", 8.0), ("a0-landscape", 8.0), ("figure-2col", 8.0)]
     {
-        for style in crate::cmd::layout::PUBLICATION_STYLES.iter().map(|(id, _)| *id) {
+        for style in rustgis_engine::cmd::layout::PUBLICATION_STYLES.iter().map(|(id, _)| *id) {
             publish_slide(&mut s, profile, json!({"style": style, "legend": "none"}));
             let l = s.project.layouts.last().unwrap();
             let bar = l.elements.iter().find(|e| e.name == "Colorbar").unwrap();
             let ElementKind::Colorbar { text_size, .. } = &bar.kind else { panic!("not a colorbar") };
             assert_eq!(*text_size, expected, "{profile} {style}");
             for dpi in [96.0, 300.0] {
-                let loss = crate::render::layout::text_loss(l, &s.project.maps, dpi, &Default::default(), bar.id);
+                let loss = rustgis_render::layout::text_loss(l, &s.project.maps, dpi, &Default::default(), bar.id);
                 assert!(loss.is_none(), "{profile} {style} at {dpi} dpi: {loss:?}");
             }
         }

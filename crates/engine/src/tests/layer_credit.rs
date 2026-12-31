@@ -2,7 +2,7 @@
 //! layers' credits in the map's credit line and kept by a map exported to a GeoTIFF, and saved
 //! with the project, which then requires `layer-credit`.
 
-use super::layout_credits::Dir;
+use super::credit_fixture::Dir;
 use super::*;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
 
@@ -61,7 +61,7 @@ fn a_hidden_layers_credit_isnt_shown() {
 #[test]
 fn a_layers_credit_follows_the_tile_layers_credits() {
     let dir = Dir::new("credit-order");
-    let mut s = super::layout_credits::credited_with(&dir, "© Tiles");
+    let mut s = super::credit_fixture::credited_with(&dir, "© Tiles");
     s.run("layer.credit", &json!({"layer": "Countries", "credit": "Boundaries: Example Agency"})).unwrap();
     s.run("map.goToXY", &json!({"lon": 10.0, "lat": 20.0, "scale": 50_000_000})).unwrap();
     assert_eq!(exported(&mut s, &dir, "both.tif"), "© Tiles | Boundaries: Example Agency");
@@ -124,7 +124,7 @@ fn add_data_refuses_a_credit_it_cant_keep_and_says_one_with_no_layer() {
 #[test]
 fn add_data_gives_a_tile_archives_layer_the_credit() {
     let dir = Dir::new("credit-add-tiles");
-    let mut s = super::layout_credits::credited_with(&dir, "Archive Agency");
+    let mut s = super::credit_fixture::credited_with(&dir, "Archive Agency");
     let path = dir.0.join("tiles.mbtiles");
     let copy = dir.0.join("copy.mbtiles");
     std::fs::copy(&path, &copy).unwrap();

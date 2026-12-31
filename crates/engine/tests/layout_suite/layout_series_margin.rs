@@ -1,9 +1,10 @@
 //! A map series' margin is the whole room round its page's feature (#4496): `margin: 0` fits the
 //! feature to the frame, with no spare added to it.
 
-use crate::{Project, Session};
+use super::new_session;
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
+use rustgis_engine::{Project, Session};
 use serde_json::json;
 
 /// The texts of the notices with `code` since `mark`.
@@ -24,7 +25,7 @@ fn atlas_with(projection: &str, extra: Option<Geometry>) -> Session {
 
 /// [`atlas`] with `extra` after the three sheets, each named "Extra" (`None`: no geometry).
 fn atlas_rows(projection: &str, extra: Vec<Option<Geometry>>) -> Session {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("map.projection", &json!({"type": projection})).unwrap();
     let mut index = Dataset::new("Sheets", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
     // Held in its own system, as a file read in it is (`Dataset::coord_crs`).
@@ -292,7 +293,7 @@ fn a_series_of_an_emptied_index_refuses_to_step() {
 /// A series on a map of Europe (`europeEqualArea`, which shows -35° to 50° east and 25° to 75°
 /// north) over an index in longitude/latitude whose one page is `page`.
 fn europe_series(page: Geometry) -> Session {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("map.projection", &json!({"type": "europeEqualArea"})).unwrap();
     let mut index = Dataset::new("Sheets", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
     index.push(Some(page), vec![Cell::Text("Page".into())]);

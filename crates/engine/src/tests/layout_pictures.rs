@@ -1,23 +1,11 @@
 //! Layout pictures and the files they were read from: what they draw, say, save and require.
 
 #[cfg(not(target_arch = "wasm32"))]
+use super::picture_fixture::{Dir, picture_world, png_b64};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::Session;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
-
-/// A `w` x `h` PNG, each pixel the opaque colour `colours` gives it, as base64: made when the test
-/// runs, for a picture whose declared size alone decides what it is answered.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn png_b64(w: u32, h: u32, colours: impl Fn(u32, u32) -> [u8; 3]) -> String {
-    use base64::Engine as _;
-    let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
-    for (i, px) in pm.pixels_mut().iter_mut().enumerate() {
-        let i = i as u32;
-        let [r, g, b] = colours(i % w, i / w);
-        *px = tiny_skia::ColorU8::from_rgba(r, g, b, 255).premultiply();
-    }
-    base64::engine::general_purpose::STANDARD.encode(pm.encode_png().unwrap())
-}
 
 /// The PNG the render pins draw (a copy of `rustgis_render`'s), frozen so an encoder's new output
 /// can't move a pin: 40 x 20, its left half (columns 0 to 19) `#1F5C84`, its right half
@@ -85,17 +73,6 @@ fn mismatches(what: &str, got: &[(String, u64)], pinned: &[u64]) -> Vec<String> 
         wrong.push(format!("{what}s, {} of {} pinned, all:\n{}", got.len(), pinned.len(), all.join("\n")));
     }
     wrong
-}
-
-/// Removed however the test ends.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) struct Dir(pub(super) std::path::PathBuf);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
 }
 
 /// What main saves for pictures not read from a file, and says when a layout of pictures that draw
@@ -324,16 +301,6 @@ fn pictures_save_and_say_as_before() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// A folder of the test's own, removed however it ends, and a session with a layout "L".
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn picture_world(test: &str) -> (Dir, Session) {
-    let dir = Dir(std::env::temp_dir().join(format!("rustgis-{test}-{}", std::process::id())));
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let mut s = super::world();
-    s.run("layout.new", &json!({"name": "L"})).unwrap();
-    (dir, s)
 }
 
 /// A `w` x `h` PNG of one colour written to `name` in `dir`: its path, and its image as base64.

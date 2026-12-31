@@ -158,7 +158,7 @@ fn a_code_and_a_text_are_written_in_an_svg() {
     let (mut s, legend) = laid_out();
     give(&mut s, legend, json!({"Countries": {"Africa": {"code": "Af", "title": "The south", "text": "Dry"}}}));
     let layout = s.project.layouts[0].clone();
-    let (svg, _) = crate::render::svg::layout_svg(&layout, &mut s.project.maps, 72.0, &Default::default()).unwrap();
+    let (svg, _) = rustgis_render::svg::layout_svg(&layout, &mut s.project.maps, 72.0, &Default::default()).unwrap();
     for text in ["Af", "The south", "Dry"] {
         assert!(svg.contains(&format!(r#"aria-label="{text}""#)), "{text}");
     }
@@ -175,7 +175,7 @@ fn details_follow_a_renamed_or_removed_layer_and_are_said_when_lost() {
     s.run("layer.rename", &json!({"layer": "Nations", "name": "Rivers"})).unwrap();
     assert_eq!(details(&s, legend), Value::Null);
     let said = "'Nations', renamed 'Rivers', lost its class details in 1 legend(s): another layer is called 'Rivers', and a legend gives class details by layer name";
-    assert!(s.notices.iter().any(|n| n.text == said && n.loss == Some(LossCode::DroppedLegendSetting)), "{:?}", s.notices);
+    assert!(s.notices.iter().any(|n| n.text == said && n.loss() == Some(LossCode::DroppedLegendSetting)), "{:?}", s.notices);
     let (mut s, legend) = laid_out();
     give(&mut s, legend, json!({"Countries": africa}));
     s.run("layer.remove", &json!({"layer": "Countries"})).unwrap();
@@ -190,7 +190,7 @@ fn a_files_text_is_read_without_a_notice() {
     give(&mut s, legend, given.clone());
     let saved = serde_json::to_string(&s.project).unwrap();
     let layout = serde_json::to_string(&s.project.layouts[0]).unwrap();
-    let quiet = |s: &Session| assert!(s.notices.iter().all(|n| n.loss != Some(LossCode::DroppedLegendDetail)), "{:?}", s.notices);
+    let quiet = |s: &Session| assert!(s.notices.iter().all(|n| n.loss() != Some(LossCode::DroppedLegendDetail)), "{:?}", s.notices);
     s.notices.clear();
     s.run("layout.import", &json!({"text": layout})).unwrap();
     quiet(&s);

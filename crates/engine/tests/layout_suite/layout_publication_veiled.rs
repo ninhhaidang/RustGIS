@@ -24,7 +24,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 
 #[test]
 fn a_publication_legend_keeps_its_columns_on_a_veiled_map() {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let fill = [-30.0, 35.0, 70.0, 82.0];
     let [w, so, e, n] = fill;
     let ring = json!([[[w, so], [e, so], [e, n], [w, n], [w, so]]]);

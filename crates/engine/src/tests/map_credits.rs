@@ -1,6 +1,6 @@
 //! A map export whose view is narrower than its credits says so (#3581).
 
-use super::layout_credits::{Dir, credited, credited_with};
+use super::credit_fixture::{Dir, credited, credited_with};
 use super::*;
 
 /// The notice, with the points the credit overruns by as `N` ([`credits_said`] writes it so).

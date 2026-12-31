@@ -113,7 +113,7 @@ fn an_inset_locator_follows_a_frame_moved_for_the_legend() {
     std::fs::write(&path, data.to_string()).unwrap();
     // A legend long enough to move the map aside, then one that has it drawn at a smaller scale.
     for (layers, extent, said) in [(30, [0.0, 0.0, 15.0, 10.0], "the map is moved"), (12, [5.0, 4.0, 8.7, 6.0], "the map is drawn at 1:")] {
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         for _ in 0..layers {
             s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
         }

@@ -80,7 +80,7 @@ fn an_edge_sheet_runs_its_map_from_side_to_side() {
 
 #[test]
 fn an_edge_sheet_fits_every_page_size() {
-    for profile in crate::cmd::layout::PUBLICATION_PROFILES.iter().filter(|p| p.sheet) {
+    for profile in rustgis_engine::cmd::layout::PUBLICATION_PROFILES.iter().filter(|p| p.sheet) {
         let mut s = world();
         edge(&mut s, json!({"profile": profile.id, "kicker": "Day 22"})).unwrap_or_else(|e| panic!("{}: {e}", profile.id));
         assert_edge_to_edge(last(&s), profile.id);
@@ -223,7 +223,7 @@ fn a_kicker_with_the_map_token_keeps_it_and_wraps_as_drawn() {
     let ElementKind::Text { text, wrap, .. } = &kicker.kind else { panic!() };
     assert_eq!((text.as_str(), *wrap), ("{map}", true));
     // More than one line's height, and clear of the title.
-    assert!(kicker.h > 2.0 * crate::render::layout::line_pitch_mm(9.0 * l.width / 210.0), "{}", kicker.h);
+    assert!(kicker.h > 2.0 * rustgis_render::layout::line_pitch_mm(9.0 * l.width / 210.0), "{}", kicker.h);
     assert!(kicker.y + kicker.h <= title.y + 1e-6);
 }
 
@@ -390,7 +390,7 @@ fn headline_figures_take_the_papers_ink() {
 
 #[test]
 fn headline_figures_fit_every_page_size() {
-    for profile in crate::cmd::layout::PUBLICATION_PROFILES.iter().filter(|p| p.sheet) {
+    for profile in rustgis_engine::cmd::layout::PUBLICATION_PROFILES.iter().filter(|p| p.sheet) {
         let mut s = world();
         edge(&mut s, json!({"profile": profile.id, "kicker": "Day 22", "figures": three_figures()}))
             .unwrap_or_else(|e| panic!("{}: {e}", profile.id));

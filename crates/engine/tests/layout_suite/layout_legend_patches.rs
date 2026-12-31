@@ -124,7 +124,7 @@ fn a_patch_the_legend_cannot_give_is_refused_and_changes_nothing() {
 
 #[test]
 fn patches_follow_a_renamed_or_removed_layer_and_a_shared_name_is_said() {
-    let dropped = |s: &Session| s.notices.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedLegendSetting));
+    let dropped = |s: &Session| s.notices.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedLegendSetting));
     let (mut s, legend) = laid_out();
     patch(&mut s, legend, json!({"Rivers": {"outline": "#FF0000"}}));
     s.notices.clear();
@@ -141,7 +141,7 @@ fn patches_follow_a_renamed_or_removed_layer_and_a_shared_name_is_said() {
     assert_eq!(patches(&s, legend), Value::Null);
     let said = "'Rivers', renamed 'Countries', lost its patches in 1 legend(s)";
     assert!(
-        s.notices.iter().any(|n| n.text.contains(said) && n.loss == Some(rustgis_data::loss::LossCode::DroppedLegendSetting)),
+        s.notices.iter().any(|n| n.text.contains(said) && n.loss() == Some(rustgis_data::loss::LossCode::DroppedLegendSetting)),
         "{:?}",
         s.notices
     );

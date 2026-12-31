@@ -8,7 +8,8 @@ const THIN: &str = "the chart is too small for its bars: some draw under 1 pt un
 
 /// A layout "Charts" over a map with the points layer "Shops": `region` (E, N, S), `kind` and `n`.
 fn shops() -> Session {
-    let mut s = Session::new(sample::world_project());
+    isolate();
+    let mut s = new_session(sample::world_project());
     let mut ds = Dataset::new(
         "Shops",
         GeometryType::Point,
@@ -68,7 +69,7 @@ fn an_export_says_what_each_chart_leaves_out() {
         assert_eq!(exported(&mut s, ext), std::slice::from_ref(&want), "{ext}");
     }
     // A project opened again says it too: nothing is kept from adding the chart.
-    let mut again = Session::new(serde_json::from_value(serde_json::to_value(&s.project).unwrap()).unwrap());
+    let mut again = new_session(serde_json::from_value(serde_json::to_value(&s.project).unwrap()).unwrap());
     assert_eq!(exported(&mut again, "png"), [want]);
 }
 
@@ -161,7 +162,7 @@ fn a_view_of_the_layout_says_the_notices_of_the_charts_it_shows() {
     let id = chart(&mut s, json!({"bars": 2, "x": 10, "y": 10, "w": 60, "h": 40}));
     let mut viewed = |region| {
         let mark = s.notice_mark();
-        crate::cmd::layout::layout_png(&mut s, 0, 36.0, region).unwrap();
+        rustgis_engine::cmd::layout::layout_png(&mut s, 0, 36.0, region).unwrap();
         s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("chart")).collect::<Vec<_>>()
     };
     for region in [None, Some([0.0, 0.0, 40.0, 30.0])] {
@@ -251,7 +252,7 @@ fn a_report_says_what_the_charts_of_its_layout_pages_leave_out() {
     let want = of_page(&s, 0, id, TWO_OF_THREE);
     assert_eq!(reported(&mut s, "pdf"), std::slice::from_ref(&want));
     // A project opened again says it too.
-    let mut again = Session::new(serde_json::from_value(serde_json::to_value(&s.project).unwrap()).unwrap());
+    let mut again = new_session(serde_json::from_value(serde_json::to_value(&s.project).unwrap()).unwrap());
     assert_eq!(reported(&mut again, "pdf"), std::slice::from_ref(&want));
     // The layout's own export names no layout.
     assert_eq!(exported(&mut s, "pdf"), [of(&s, id, TWO_OF_THREE)]);
@@ -604,7 +605,8 @@ fn percent_is_said_where_it_isnt_read() {
 /// A layout "Ranges" over a map with the points layer "Biomes": `name`, `mar` and `sep`, one row
 /// with only `mar` and one with neither (#5314).
 fn biomes() -> Session {
-    let mut s = Session::new(sample::world_project());
+    isolate();
+    let mut s = new_session(sample::world_project());
     let fields = vec![Field::new("name", FieldType::Text), Field::new("mar", FieldType::Double), Field::new("sep", FieldType::Double)];
     let mut ds = Dataset::new("Biomes", GeometryType::Point, fields);
     let n = |v: Option<f64>| v.map_or(Data::Null, Data::Float);
@@ -818,7 +820,8 @@ fn a_range_of_one_grouped_field_says_what_it_reads() {
 /// says so, as does a stale second field kept on bars when it is made a range again.
 #[test]
 fn a_grouped_range_says_each_fields_losses_and_a_second_field_gone() {
-    let mut s = Session::new(sample::world_project());
+    isolate();
+    let mut s = new_session(sample::world_project());
     let fields =
         ["zone", "mar", "sep", "huge"].iter().map(|f| Field::new(*f, if *f == "zone" { FieldType::Text } else { FieldType::Double }));
     let mut ds = Dataset::new("Zones", GeometryType::Point, fields.collect());

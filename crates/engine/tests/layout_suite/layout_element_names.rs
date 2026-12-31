@@ -67,7 +67,8 @@ fn a_rename_to_a_name_in_use_is_refused_and_changes_nothing() {
 
 #[test]
 fn a_profiles_rename_is_refused_too() {
-    let (mut s, _) = super::layer_ids::with_dem();
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
     s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
     let frame = s.project.layouts[0].first_frame().unwrap();
     s.run("layout.update", &json!({"element": frame, "center": [10.02, 45.02], "scale": 1e5})).unwrap();
@@ -228,7 +229,7 @@ fn a_name_with_spaces_from_a_file_addresses_its_own_element() {
 #[test]
 fn layout_selection_reports_the_cause_without_changing_the_project() {
     use rustgis_data::error::ErrorCode;
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mut codes = Vec::new();
     for count in 0..=2 {
         if count > 0 {
