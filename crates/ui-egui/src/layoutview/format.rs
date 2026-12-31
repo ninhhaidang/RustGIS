@@ -277,6 +277,11 @@ pub fn format(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 fn element_format(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let on_screen = app.session.active_layout.filter(|_| !app.mb.shown() || super::window::detached(app));
     let layout = on_screen.and_then(|li| Some((li, shown_layout(app, li)?)));
+    if let Some((li, l)) = &layout
+        && polygon_flow::controls(app, ui, *li, l)
+    {
+        return;
+    }
     let selected = layout.as_ref().and_then(|(li, l)| Some((*li, app.layout.selected.filter(|id| l.element(*id).is_some())?)));
     match (layout, selected) {
         (Some((li, layout)), Some(drawn)) => {
@@ -311,6 +316,20 @@ fn element_format(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// What the Format pane says of a text's lines left out (#2346), below its box or past the 200
 /// a text draws, as the page drawn counts them: `None` when they all fit.
 pub(super) fn lines_left_out_label(loss: &rustgis_engine::render::layout::TextLoss) -> Option<String> {
+    if let Some(o) = loss.flow {
+        let label = match (o.words, o.partial) {
+            (1, true) => tl!("Overflow · part of one word").to_string(),
+            (1, false) => tl!("Overflow · one word").to_string(),
+            (_, true) => crate::i18n::fmt("Overflow · {n} words including one partial word", &[("n", &o.words.to_string())]),
+            _ => crate::i18n::fmt("Overflow · {n} words", &[("n", &o.words.to_string())]),
+        };
+        let remedy = if o.limited {
+            tl!("Split into shorter paragraphs before export.")
+        } else {
+            tl!("Enlarge the polygon or reduce the font size before export.")
+        };
+        return Some([label, remedy.to_string()].join(". "));
+    }
     // Lines past the 200 a text draws aren't the box's: no box draws them. Lines left out of
     // both are said of both, as the command's notice says them.
     let n = || loss.left_out.max(1).to_string();
@@ -373,6 +392,9 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
     // Where the page draws it, for an element anchored to a place: its box stored isn't.
     let Some(placed) = placed_layout(app, li) else { return };
     let drawn = placed.element(id).unwrap_or(&e);
+    if e.kind.flow_polygon().is_some() {
+        text_section(app, ui, layout, li, &e, &update);
+    }
     crate::textform::section(ui, "Element", |ui| {
         egui::Grid::new(("layout_props", id)).num_columns(2).min_col_width(crate::textform::LABEL_W).spacing(vec2(8.0, 6.0)).show(
             ui,
@@ -455,7 +477,9 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
             },
         );
     });
-    text_section(app, ui, layout, li, &e, &update);
+    if e.kind.flow_polygon().is_none() {
+        text_section(app, ui, layout, li, &e, &update);
+    }
     legend_layers(app, ui, layout, li, &e, &update);
     table_columns(app, ui, layout, &e, &update);
     frame_sections(app, ui, layout, li, &e, &update);

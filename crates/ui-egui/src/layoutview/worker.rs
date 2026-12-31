@@ -15,6 +15,7 @@ use std::sync::{Arc, mpsc};
 /// process's, shared with the interface thread's own cache (`rustgis_render`'s `picture::decoded`),
 /// so this thread's pictures don't add another budget beside it.
 struct Job {
+    preview: Option<Box<super::polygon_flow::Preview>>,
     layout: Arc<Layout>,
     copy: PageMaps,
     dpi: f64,
@@ -238,6 +239,7 @@ fn run(jobs: mpsc::Receiver<Option<Work>>) {
             None => None,
         };
         let Some(Job {
+            preview,
             layout,
             mut copy,
             dpi,
@@ -277,7 +279,8 @@ fn run(jobs: mpsc::Receiver<Option<Work>>) {
                 }
                 assert!(!panic, "a bug in drawing, said in {}", crate::i18n::current().code());
             }
-            let (page, maps) = copy.for_page(&layout);
+            let (mut page, maps) = copy.for_page(&layout);
+            super::polygon_flow::apply(&mut page, preview);
             draw_view_page(&page, maps, dpi, &info, pictures)
         }));
         // After the page, which keeps what they read; one that can't be drawn still has them. Apart
@@ -496,6 +499,7 @@ pub(super) fn start(
     let (reply, done) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let job = Job {
+        preview: super::polygon_flow::preview(&app.layout, key.1, layout),
         layout: layout.clone(),
         copy,
         dpi,

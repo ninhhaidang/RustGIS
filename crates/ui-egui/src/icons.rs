@@ -1218,6 +1218,10 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
             p.fill(&pts, p.tint(70));
             p.closed(&pts, 1.4, ink);
         }
+        "polygon_text" => {
+            p.closed(&[(2.5, 3.0), (21.5, 3.0), (18.0, 12.0), (21.5, 21.0), (2.5, 21.0)], 1.6, accent);
+            p.text(10.5, 12.0, "A", 13.0, ink);
+        }
         "g_text" => {
             p.text(12.0, 12.5, "A", 17.0, ink);
             p.line(&[(5.0, 21.0), (19.0, 21.0)], 1.6, accent);

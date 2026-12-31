@@ -127,6 +127,8 @@ pub struct Fields<'a> {
     /// Justified (#5198), a layout text's: offered as a fourth alignment, picked it sets this and
     /// the alignment to left, and another alignment clears it.
     pub justify: Option<&'a mut bool>,
+    /// A polygon paragraph wraps to its boundary and uses a scrolling editor.
+    pub polygon: bool,
     /// Broken into lines to fit its box's width (#2346): a layout text's.
     pub wrap: Option<&'a mut bool>,
     /// Its marked parts drawn in their own looks (#5198): a layout text's.
@@ -211,8 +213,27 @@ pub fn show(
     let id = egui::Id::unique(id);
     let mut out = Settled::default();
     let hint = tl!("Shift+Enter starts a new line.");
-    let mut edit =
-        crate::dialogs::text_box(f.text).id_salt(id.with("text")).hint_text(hint).desired_rows(3).desired_width(f32::INFINITY).show(ui);
+    // A polygon wraps automatically. Keep long paragraphs scrollable
+    // without moving their formatting controls out of a narrow pane.
+    let polygon = f.polygon;
+    let edit = crate::dialogs::text_box(f.text)
+        .id_salt(id.with("text"))
+        .hint_text(hint)
+        .desired_rows(if polygon { 5 } else { 3 })
+        .desired_width(f32::INFINITY);
+    let mut edit = if polygon {
+        egui::ScrollArea::vertical()
+            .id_salt(id.with("paragraph"))
+            .max_height(132.)
+            .auto_shrink([false, true])
+            .show(ui, |ui| edit.show(ui))
+            .inner
+    } else {
+        edit.show(ui)
+    };
+    if polygon {
+        edit.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!("Paragraph text")));
+    }
     if f.select {
         edit.response.request_focus();
         let end = f.text.chars().count();
@@ -652,6 +673,7 @@ mod tests {
                         bold: f.styled.then_some(&mut f.bold),
                         italic: f.styled.then_some(&mut f.italic),
                         align: f.styled.then_some(&mut f.align),
+                        polygon: false,
                         justify: f.wraps.then_some(&mut f.justify),
                         wrap: f.wraps.then_some(&mut f.wrap),
                         markup: f.wraps.then_some(&mut f.markup),

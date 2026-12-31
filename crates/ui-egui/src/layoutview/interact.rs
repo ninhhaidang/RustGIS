@@ -112,6 +112,9 @@ pub(super) fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response,
     }
     app.layout.drag_page = Some((page, s));
     let pointer_mm = resp.interact_pointer_pos().map(|p| to_mm(page, s, p));
+    if polygon_flow::interact_boundary(app, li, layout, resp, page, s) {
+        return;
+    }
     // Drawing a polygon or lasso frame.
     if let Some(tool) = app.layout.tool {
         if tool == "polygon" {

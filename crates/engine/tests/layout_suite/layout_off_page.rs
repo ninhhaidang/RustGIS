@@ -271,3 +271,71 @@ fn a_colorbar_turned_or_a_text_rotated_past_the_edge_is_told() {
     // Its ink is said too, as it is laid out (`say_text_fit`).
     assert_eq!(told.iter().filter(|t| t.contains("runs 10 mm past the page's right edge")).count(), 1, "{told:?}");
 }
+
+#[test]
+fn a_polygon_overflow_warns_only_in_the_preview_region_that_shows_it() {
+    let mut s = blank();
+    s.run(
+        "layout.addElement",
+        &json!({"kind":"text", "x":10,"y":10,"w":20,"h":10,"size":12,
+        "text":"A paragraph that needs a much larger boundary to fit all its words.",
+        "flowPolygon":[[0,0],[1,0],[1,1],[0,1]]}),
+    )
+    .unwrap();
+    for (x, warning) in [(60., false), (0., true)] {
+        let mark = s.notice_mark();
+        rustgis_engine::cmd::layout::layout_png(&mut s, 0, 48., Some([x, 0., 50., 50.])).unwrap();
+        assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("Text is cut off")), warning);
+    }
+}
+
+#[test]
+fn polygon_clear_respects_locks_and_checks_the_restored_box() {
+    let mut s = blank();
+    let id = s
+        .run(
+            "layout.addElement",
+            &json!({"kind":"text", "w":40,"h":10,"size":12,
+        "text":"first\nsecond\nthird\nfourth\nfifth","flowPolygon":[[0,0],[1,0],[1,1],[0,1]]}),
+        )
+        .unwrap()["element"]
+        .clone();
+    s.run("layout.update", &json!({"element":id,"locked":true})).unwrap();
+    let clear = json!({"element":id,"flowPolygon":null});
+    let before = s.project.layouts[0].clone();
+    assert!(s.run("layout.update", &clear).unwrap_err().contains("locked"));
+    assert_eq!(s.project.layouts[0], before);
+    s.run("layout.update", &json!({"element":id,"locked":false})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.update", &clear).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("make the box taller")));
+}
+
+#[test]
+fn polygon_ink_rechecks_only_visible_effects() {
+    let mut s = blank();
+    let id = s
+        .run(
+            "layout.addElement",
+            &json!({"kind":"text","text":"M","size":12,"w":40,"h":7,
+        "flowPolygon":[[0,0],[1,0],[1,1],[0,1]]}),
+        )
+        .unwrap()["element"]
+        .clone();
+    for (mut change, overflow) in [
+        (json!({"outline":{"color":"#00000000","width":5}}), false),
+        (json!({"outline":{"color":"#000000","width":5}}), true),
+        (json!({"outline":null}), false),
+        (json!({"halo":true,"haloWidth":10}), true),
+        (json!({"haloColor":"#ffffff00"}), false),
+        (json!({"haloColor":null}), true),
+    ] {
+        change["element"] = id.clone();
+        let mark = s.notice_mark();
+        s.run("layout.update", &change).unwrap();
+        assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("1 unplaced word")), overflow, "{change}");
+        let mark = s.notice_mark();
+        rustgis_engine::cmd::layout::layout_png(&mut s, 0, 96., None).unwrap();
+        assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("Text is cut off")), overflow, "{change}");
+    }
+}

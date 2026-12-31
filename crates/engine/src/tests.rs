@@ -52439,6 +52439,7 @@ fn the_footer_lines_up_with_a_legend_at_the_right() {
     let text = |t: &str, size: f64| ElementKind::Text {
         text: t.into(),
         literal: false,
+        flow_polygon: None,
         size,
         color: rustgis_map::Rgba::rgb(0, 0, 0),
         bold: false,

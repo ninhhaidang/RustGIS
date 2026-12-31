@@ -213,36 +213,39 @@ pub(crate) fn let_go_on_panel_press(ctx: &egui::Context) {
 type EscapeNote = (Option<egui::Id>, Option<(egui::Id, u64)>);
 
 /// Where [`note_escape`] keeps its [`EscapeNote`].
-fn escape_key() -> egui::Id {
-    egui::Id::unique("escaped_field")
+fn escape_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("escaped_field").with(ctx.viewport_id())
 }
 
 /// Notes the field Escape takes the focus from, for [`escaped`]. Called each frame before the
 /// panes are drawn.
 pub(crate) fn note_escape(ctx: &egui::Context) {
+    let key = escape_key(ctx);
     let now = ctx.memory(|m| m.focused());
     let pass = ctx.cumulative_pass_nr();
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     ctx.data_mut(|d| {
-        let (before, escaped) = d.get_temp::<EscapeNote>(escape_key()).unwrap_or_default();
+        let (before, escaped) = d.get_temp::<EscapeNote>(key).unwrap_or_default();
         let escaped = match before {
             Some(id) if escape && now != Some(id) => Some((id, pass)),
             // The field taken back: what it sets from here on is not what Escape dropped.
             _ => escaped.filter(|(id, _)| now != Some(*id)),
         };
-        d.insert_temp(escape_key(), (now, escaped));
+        d.insert_temp(key, (now, escaped));
     });
 }
 
 /// The widget that had the focus when the pass began, as [`note_escape`] noted it: egui may have
 /// taken the focus from a field drawn earlier in the pass, which sets its number only in the next.
 pub(crate) fn focused_at_pass_start(ctx: &egui::Context) -> Option<egui::Id> {
-    ctx.data(|d| d.get_temp::<EscapeNote>(escape_key())).and_then(|(now, _)| now)
+    let key = escape_key(ctx);
+    ctx.data(|d| d.get_temp::<EscapeNote>(key)).and_then(|(now, _)| now)
 }
 
 /// The widget this pass's Escape took the focus from, as [`note_escape`] noted it.
 pub(crate) fn escaped_this_pass(ctx: &egui::Context) -> Option<egui::Id> {
-    let (_, escaped) = ctx.data(|d| d.get_temp::<EscapeNote>(escape_key()))?;
+    let key = escape_key(ctx);
+    let (_, escaped) = ctx.data(|d| d.get_temp::<EscapeNote>(key))?;
     escaped.filter(|(_, pass)| *pass == ctx.cumulative_pass_nr()).map(|(id, _)| id)
 }
 
@@ -258,7 +261,8 @@ pub(crate) fn text_box_has_escape(ctx: &egui::Context) -> bool {
 /// without the Escape. The caller drops the change, so Escape brings back the value from before
 /// (#1194).
 pub(crate) fn escaped(r: &Response) -> bool {
-    let escaped = r.ctx.data(|d| d.get_temp::<EscapeNote>(escape_key())).and_then(|(_, e)| e);
+    let key = escape_key(&r.ctx);
+    let escaped = r.ctx.data(|d| d.get_temp::<EscapeNote>(key)).and_then(|(_, e)| e);
     // The Escape's pass or one of the two after it.
     escaped.is_some_and(|(id, pass)| id == r.id && (pass..=pass + 2).contains(&r.ctx.cumulative_pass_nr()))
 }

@@ -360,7 +360,7 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
                     None => info.as_ref().map(|i| i.1.clone()).unwrap_or_default(),
                 },
             };
-            clipped.extend(rustgis_render::layout::clipped_text(layout, &s.project.maps, dpi, &info));
+            clipped.extend(rustgis_render::layout::export_clipping(layout, &s.project.maps, dpi, &info)?);
             for off in rustgis_render::layout::elements_off_page_placed(layout, &s.project.maps) {
                 if !anchored_off.iter().any(|o| o.id == off.id) && layout.element(off.id).is_some_and(|e| e.anchor.is_some()) {
                     anchored_off.push(off);
@@ -765,7 +765,7 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     };
     // Rendering borrows the current layout; it does not step or modify the series page.
     let layout = s.project.layouts.get(li).ok_or("no layout")?;
-    let clipped = rustgis_render::layout::clipped_text(layout, &s.project.maps, dpi, &info);
+    let clipped = rustgis_render::layout::export_clipping(layout, &s.project.maps, dpi, &info)?;
     let note = rustgis_render::layout::clipped_text_notice(layout, &clipped);
     let off = rustgis_render::layout::elements_off_page_placed(layout, &s.project.maps);
     let hidden = rustgis_render::layout::anchored_hidden(layout, &s.project.maps);

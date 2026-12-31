@@ -175,13 +175,18 @@ pub(super) fn text_section(
         let (mut just, mut marks, mut typed) = (*justify, *markup, *literal);
         let tokens = [rustgis_engine::map::graphics::TOKENS, rustgis_engine::map::layout::PAGE_TOKENS];
         let layers = || crate::textform::StatLayer::of(layout, &app.session.project.maps);
-        let warning = app
+        let mut warning = app
             .layout
             .text_losses
             .as_ref()
             .filter(|(drawn, _)| *drawn == li)
             .and_then(|(_, losses)| losses.iter().find(|l| l.id == id))
             .and_then(lines_left_out_label);
+        let flow = e.kind.flow_polygon().is_some();
+        if flow && let Some(note) = warning.take() {
+            ui.add(egui::Label::new(egui::RichText::new(note).color(ui.visuals().warn_fg_color).strong()).wrap());
+        }
+        let original = flow.then(|| buf.clone());
         let fields = crate::textform::Fields {
             text: &mut buf,
             size: &mut sz,
@@ -189,12 +194,13 @@ pub(super) fn text_section(
             bold: Some(&mut bb),
             italic: Some(&mut it),
             align: Some(&mut al),
+            polygon: flow,
             justify: Some(&mut just),
-            wrap: Some(&mut wr),
+            wrap: (!flow).then_some(&mut wr),
             markup: Some(&mut marks),
             literal: Some(&mut typed),
             warning,
-            valign: Some(&mut va),
+            valign: e.kind.flow_polygon().is_none().then_some(&mut va),
             line_spacing: Some(&mut line_sp),
             case: Some(&mut cs),
             letter_spacing: Some(&mut ls),
@@ -207,6 +213,9 @@ pub(super) fn text_section(
             crate::textform::section(ui, "Text", |ui| crate::textform::show(ui, ("layout_text", li, id), &tokens, layers, fields))
                 .unwrap_or_default();
         if settled.typing {
+            if original.is_some_and(|was| was != buf) {
+                app.layout.redraw();
+            }
             app.layout.typing.insert(key, buf);
         } else if settled.text
             && let Some(new_text) = send(app, &key, text, buf)

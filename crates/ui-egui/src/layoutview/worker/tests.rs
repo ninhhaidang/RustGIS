@@ -1045,3 +1045,25 @@ fn checks_made_before_a_drawing_was_let_go_are_not_lost() {
     });
     assert_eq!((said(&h, "failed unexpectedly"), said(&h, UNSHAPED)), (1, 0));
 }
+
+#[test]
+fn polygon_preview_on_the_worker_leaves_the_saved_text_alone() {
+    let mut app = app();
+    let id = app
+        .run(
+            "layout.addElement",
+            json!({"kind":"text","text":"M","w":40,"h":10,
+        "flowPolygon":[[0,0],[1,0],[1,1],[0,1]]}),
+        )
+        .unwrap()["element"]
+        .as_u64()
+        .unwrap() as u32;
+    let li = app.session.active_layout.unwrap();
+    let saved = app.session.project.layouts[li].clone();
+    app.layout.selected = Some(id);
+    app.layout.typing.insert((li, id, super::super::format::Field::Own("text")), "paragraph ".repeat(40));
+    let mut h = view(app);
+    settle(&mut h);
+    assert!(h.state().layout.text_losses.as_ref().is_some_and(|(_, losses)| losses.iter().any(|l| l.id == id && l.flow.is_some())));
+    assert_eq!(h.state().session.project.layouts[li], saved);
+}

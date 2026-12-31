@@ -118,6 +118,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-element-wrap",
     "layout-text-block",
     "layout-text-justify",
+    "layout-text-polygon",
     "layout-text-markup",
     "layout-text-literal",
     "layout-curved-lines",

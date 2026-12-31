@@ -291,6 +291,7 @@ fn window<P: Part>(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     ctx.show_viewport_immediate(viewport::<P>(), builder, |ui, _| {
         let ctx = ui.ctx().clone();
+        crate::widgets::note_escape(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             P::state(app).asked = Some(false);
         }

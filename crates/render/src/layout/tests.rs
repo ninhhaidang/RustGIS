@@ -4776,6 +4776,7 @@ fn a_wrapped_text_past_its_last_drawn_line_is_reported_cut() {
     assert_eq!(
         loss,
         vec![TextLoss {
+            flow: None,
             id,
             name: "Note".into(),
             left_out: 1,
@@ -4805,6 +4806,7 @@ fn a_text_counts_the_lines_left_out_of_its_box() {
     assert_eq!(
         loss,
         vec![TextLoss {
+            flow: None,
             id,
             name: "Note".into(),
             left_out: 3,
@@ -4868,6 +4870,7 @@ fn a_text_past_the_pages_edge_is_told_with_its_advice() {
     }
     // A text that doesn't cross says nothing, whatever else is lost.
     let inside = TextLoss {
+        flow: None,
         id,
         name: "Note".into(),
         left_out: 1,
@@ -4938,6 +4941,7 @@ fn a_long_text_counts_every_line_left_out() {
     assert_eq!(
         loss,
         vec![TextLoss {
+            flow: None,
             id,
             name: "Note".into(),
             left_out: 2999,
@@ -4958,6 +4962,7 @@ fn a_long_text_counts_every_line_left_out() {
     assert_eq!(
         loss,
         vec![TextLoss {
+            flow: None,
             id,
             name: "Note".into(),
             left_out: 50,
@@ -4979,6 +4984,7 @@ fn a_long_text_counts_every_line_left_out() {
     assert_eq!(
         text_losses(&l, &[], 96.0, &info),
         vec![TextLoss {
+            flow: None,
             id,
             name: "Note".into(),
             left_out: 1,
@@ -9317,6 +9323,7 @@ fn a_shortened_or_left_out_unit_label_is_said() {
     // Not even a letter of it fits after the bar's last label in a box this narrow.
     assert_eq!(cut(20.0, Some(&long), UnitLabelPosition::AfterLabels), Some(UnitLabelCut::LeftOut));
     let loss = |name: &str, unit_label| TextLoss {
+        flow: None,
         id: 1,
         name: name.into(),
         left_out: 0,

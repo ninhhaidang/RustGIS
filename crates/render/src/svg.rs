@@ -150,6 +150,7 @@ fn elements(
                 fill,
                 markup,
                 literal,
+                flow_polygon,
             } => {
                 let first = layout.first_frame().and_then(|id| layout.element(id)).and_then(|f| match &f.kind {
                     ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } => {
@@ -165,181 +166,214 @@ fn elements(
                 // lines the page breaks it into (#2346), each its own line, and those it spreads
                 // ([`crate::layout::drawn_text`]).
                 let filled = |t: &str| if *literal { t.to_string() } else { expand(t, layout, info, first) };
-                let drawn = crate::layout::drawn_text(t, *markup, filled, *case, *wrap, w, *size, style);
-                let words = drawn.words();
-                // As the page draws it: the size in points, the block at the top, middle or bottom
-                // of the box (from the top when taller than it), lines 1.25 em times the line
-                // spacing apart, the first baseline 0.6 of the size below the block's top, lines
-                // past the frame left out.
-                let em = size.clamp(2.0, 400.0) * 1.33 / PT_PER_MM;
-                let ls = f64::from(style.line_spacing);
-                let top = y + crate::layout::text_shift(style.valign, h, em, words.s, ls);
-                let (anchor, tx) = match style.align {
-                    TextAlign::Left => ("start", x),
-                    TextAlign::Center => ("middle", x + w / 2.0),
-                    TextAlign::Right => ("end", x + w),
-                };
-                // A spread line (#5198) a word at a time, each where the page draws it, so it stays
-                // text with its spaces: `None` for a line drawn whole.
-                let lines: Vec<(f64, Line, Option<Vec<(Line, f64)>>)> = words
-                    .lines()
-                    .take(200)
-                    .enumerate()
-                    .map(|(i, l)| (top + em * (0.6 + 1.25 * ls * i as f64), l))
-                    .take_while(|(ly, _)| *ly <= y + h + em)
-                    .map(|(ly, (l, spread))| {
-                        let pieces = spread.then(|| crate::layout::spread_pieces_mm(l, w, *size, style)).flatten();
-                        (ly, l, pieces)
-                    })
-                    .collect();
-                // A named family first (#762), quoted as CSS has it (its own backslashes and
-                // quotes escaped), then the generic one, for a viewer without it.
-                let generic = if *font == FontFamily::Serif { "serif" } else { "sans-serif" };
-                let family = match font_name {
-                    Some(n) => format!("'{}', {generic}", n.replace('\\', "\\\\").replace('\'', "\\'")),
-                    None => generic.to_string(),
-                };
-                // A line's text: each part a mark draws in a look of its own (#5198) in a
-                // `<tspan>`, its colour painted by `own`.
-                let marked = |line: Line, own: &dyn Fn(Rgba) -> String| {
-                    let mut out = String::new();
-                    for (part, look) in line.parts() {
-                        let mut attrs = String::new();
-                        if look.bold && !*bold {
-                            attrs.push_str(r#" font-weight="bold""#);
+                let drawn = crate::layout::drawn_text(t, *markup, filled, *case, *wrap && flow_polygon.is_none(), w, *size, style);
+                let plan = crate::layout::polygon_flow::compose(drawn, e, *size, style);
+                let style = plan.style;
+                let centre = (x + w / 2., y + h / 2.);
+                // Apply opacity once to the combined halo. Hold the foreground
+                // until all the fragments behind it have been written.
+                let mut foreground = String::new();
+                let mut coat = None;
+                for (index, piece) in plan.pieces.iter().enumerate() {
+                    let (dx, dy, piece_width, piece_height) = piece.rect;
+                    let (x, y) = (x + dx, y + dy);
+                    let words = piece.drawn.words();
+                    // As the page draws it: the size in points, the block at the top, middle or bottom
+                    // of the box (from the top when taller than it), lines 1.25 em times the line
+                    // spacing apart, the first baseline 0.6 of the size below the block's top, lines
+                    // past the frame left out.
+                    let em = size.clamp(2.0, 400.0) * 1.33 / PT_PER_MM;
+                    let ls = f64::from(style.line_spacing);
+                    let top = y + crate::layout::text_shift(style.valign, piece_height, em, words.s, ls);
+                    let (anchor, tx) = match style.align {
+                        TextAlign::Left => ("start", x),
+                        TextAlign::Center => ("middle", x + piece_width / 2.0),
+                        TextAlign::Right => ("end", x + piece_width),
+                    };
+                    // A spread line (#5198) a word at a time, each where the page draws it, so it stays
+                    // text with its spaces: `None` for a line drawn whole.
+                    let lines: Vec<(f64, Line, Option<Vec<(Line, f64)>>)> = words
+                        .lines()
+                        .take(200)
+                        .enumerate()
+                        .map(|(i, l)| (top + em * (0.6 + 1.25 * ls * i as f64), l))
+                        .take_while(|(ly, _)| *ly <= y + piece_height + em)
+                        .map(|(ly, (l, spread))| {
+                            let pieces = spread.then(|| crate::layout::spread_pieces_mm(l, piece_width, *size, style)).flatten();
+                            (ly, l, pieces)
+                        })
+                        .collect();
+                    // A named family first (#762), quoted as CSS has it (its own backslashes and
+                    // quotes escaped), then the generic one, for a viewer without it.
+                    let generic = if *font == FontFamily::Serif { "serif" } else { "sans-serif" };
+                    let family = match font_name {
+                        Some(n) => format!("'{}', {generic}", n.replace('\\', "\\\\").replace('\'', "\\'")),
+                        None => generic.to_string(),
+                    };
+                    // A line's text: each part a mark draws in a look of its own (#5198) in a
+                    // `<tspan>`, its colour painted by `own`.
+                    let marked = |line: Line, own: &dyn Fn(Rgba) -> String| {
+                        let mut out = String::new();
+                        for (part, look) in line.parts() {
+                            let mut attrs = String::new();
+                            if look.bold && !*bold {
+                                attrs.push_str(r#" font-weight="bold""#);
+                            }
+                            if look.italic && !*italic {
+                                attrs.push_str(r#" font-style="italic""#);
+                            }
+                            attrs.push_str(&look.color.map(own).unwrap_or_default());
+                            let _ = match attrs.as_str() {
+                                "" => write!(out, "{}", esc(part)),
+                                attrs => write!(out, "<tspan{attrs}>{}</tspan>", esc(part)),
+                            };
                         }
-                        if look.italic && !*italic {
-                            attrs.push_str(r#" font-style="italic""#);
+                        out
+                    };
+                    // The `<text>` painted by `paint_attrs`: itself, and under it the copy its halo is.
+                    let element = |s: &mut String, paint_attrs: &str, own: &dyn Fn(Rgba) -> String| {
+                        let _ = write!(
+                            s,
+                            r#"<text x="{}" y="{}" font-family="{}" font-size="{}" font-weight="{}" font-style="{}" text-anchor="{anchor}" letter-spacing="{}"{paint_attrs} xml:space="preserve""#,
+                            num(tx),
+                            num(lines.first().map_or(top + em * 0.6, |l| l.0)),
+                            esc(&family),
+                            num(em),
+                            if *bold { "bold" } else { "normal" },
+                            if *italic { "italic" } else { "normal" },
+                            num(*letter_spacing * 1.33 / PT_PER_MM),
+                        );
+                        // Turned about the box's centre: clockwise, as SVG's `rotate` turns on a page
+                        // whose y runs down.
+                        if *rotation != 0.0 {
+                            let _ = write!(s, r#" transform="rotate({} {} {})""#, num(*rotation), num(centre.0), num(centre.1));
                         }
-                        attrs.push_str(&look.color.map(own).unwrap_or_default());
-                        let _ = match attrs.as_str() {
-                            "" => write!(out, "{}", esc(part)),
-                            attrs => write!(out, "<tspan{attrs}>{}</tspan>", esc(part)),
-                        };
-                    }
-                    out
-                };
-                // The `<text>` painted by `paint_attrs`: itself, and under it the copy its halo is.
-                let element = |s: &mut String, paint_attrs: &str, own: &dyn Fn(Rgba) -> String| {
-                    let _ = write!(
-                        s,
-                        r#"<text x="{}" y="{}" font-family="{}" font-size="{}" font-weight="{}" font-style="{}" text-anchor="{anchor}" letter-spacing="{}"{paint_attrs} xml:space="preserve""#,
-                        num(tx),
-                        num(lines.first().map_or(top + em * 0.6, |l| l.0)),
-                        esc(&family),
-                        num(em),
-                        if *bold { "bold" } else { "normal" },
-                        if *italic { "italic" } else { "normal" },
-                        num(*letter_spacing * 1.33 / PT_PER_MM),
-                    );
-                    // Turned about the box's centre: clockwise, as SVG's `rotate` turns on a page
-                    // whose y runs down.
-                    if *rotation != 0.0 {
-                        let _ = write!(s, r#" transform="rotate({} {} {})""#, num(*rotation), num(x + w / 2.0), num(y + h / 2.0));
-                    }
-                    s.push('>');
-                    match lines.as_slice() {
-                        [(_, only, None)] => s.push_str(&marked(*only, own)),
-                        many => {
-                            for (ly, l, pieces) in many {
-                                match pieces {
-                                    Some(pieces) => {
-                                        for (k, (piece, pen)) in pieces.iter().enumerate() {
-                                            let down = if k == 0 { format!(r#" y="{}""#, num(*ly)) } else { String::new() };
-                                            let _ = write!(s, r#"<tspan x="{}"{down}>{}</tspan>"#, num(x + pen), marked(*piece, own));
+                        s.push('>');
+                        match lines.as_slice() {
+                            [(_, only, None)] => s.push_str(&marked(*only, own)),
+                            many => {
+                                for (ly, l, pieces) in many {
+                                    match pieces {
+                                        Some(pieces) => {
+                                            for (k, (piece, pen)) in pieces.iter().enumerate() {
+                                                let down = if k == 0 { format!(r#" y="{}""#, num(*ly)) } else { String::new() };
+                                                let _ = write!(s, r#"<tspan x="{}"{down}>{}</tspan>"#, num(x + pen), marked(*piece, own));
+                                            }
                                         }
-                                    }
-                                    None => {
-                                        let _ = write!(s, r#"<tspan x="{}" y="{}">{}</tspan>"#, num(tx), num(*ly), marked(*l, own));
+                                        None => {
+                                            let _ = write!(s, r#"<tspan x="{}" y="{}">{}</tspan>"#, num(tx), num(*ly), marked(*l, own));
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    s.push_str("</text>\n");
-                };
-                // Its halo, as a PDF page keeps it (#1815): the text again under itself, filled and
-                // stroked in the halo's colour, in one coat at its alpha, and not read twice.
-                let owns = lines.iter().flat_map(|(_, line, _)| line.parts().map(|(_, look)| look.color));
-                if let Some((behind, width)) = halo.drawn(crate::layout::halo_ink(*color, owns)) {
-                    let opaque = behind.with_alpha(255);
-                    let reach = f64::from(crate::text::halo_reach(width as f32)) * 1.33 / PT_PER_MM;
-                    let _ = writeln!(s, r#"<g aria-hidden="true" opacity="{}">"#, num(f64::from(behind.a()) / 255.0));
-                    let haloed = format!("{}{}", paint("fill", opaque), paint("stroke", opaque));
-                    // A part in a clear colour takes none, as a clear text doesn't.
-                    let own = |c: Rgba| match c.a() {
-                        0 => r#" fill="none" stroke="none""#.to_string(),
-                        // Said where the text itself, clear, takes none.
-                        _ if color.a() == 0 => haloed.clone(),
-                        _ => String::new(),
+                        s.push_str("</text>\n");
                     };
-                    let stroked = format!(
-                        r#"{} stroke-width="{}" stroke-linejoin="round""#,
-                        if color.a() == 0 { own(*color) } else { haloed.clone() },
-                        num(2.0 * reach)
-                    );
-                    element(&mut s, &stroked, &own);
+                    // Its halo, as a PDF page keeps it (#1815): the text again under itself, filled and
+                    // stroked in the halo's colour, in one coat at its alpha, and not read twice.
+                    if index == 0 {
+                        // A single box can have lines below it. Only drawn lines
+                        // supply the automatic halo colour.
+                        let ink = if plan.pieces.len() == 1 {
+                            let owns = lines.iter().flat_map(|(_, line, _)| line.parts().map(|(_, look)| look.color));
+                            crate::layout::halo_ink(*color, owns)
+                        } else {
+                            let owns = plan
+                                .pieces
+                                .iter()
+                                .flat_map(|p| p.drawn.words().lines())
+                                .flat_map(|(line, _)| line.parts().map(|(_, look)| look.color));
+                            crate::layout::halo_ink(*color, owns)
+                        };
+                        coat = halo.drawn(ink);
+                        if let Some((ink, _)) = coat {
+                            let _ = writeln!(s, r#"<g aria-hidden="true" opacity="{}">"#, num(f64::from(ink.a()) / 255.0));
+                        }
+                    }
+                    if let Some((behind, width)) = coat {
+                        let opaque = behind.with_alpha(255);
+                        let reach = f64::from(crate::text::halo_reach(width as f32)) * 1.33 / PT_PER_MM;
+                        let haloed = format!("{}{}", paint("fill", opaque), paint("stroke", opaque));
+                        // A part in a clear colour takes none, as a clear text doesn't.
+                        let own = |c: Rgba| match c.a() {
+                            0 => r#" fill="none" stroke="none""#.to_string(),
+                            // Said where the text itself, clear, takes none.
+                            _ if color.a() == 0 => haloed.clone(),
+                            _ => String::new(),
+                        };
+                        let stroked = format!(
+                            r#"{} stroke-width="{}" stroke-linejoin="round""#,
+                            if color.a() == 0 { own(*color) } else { haloed.clone() },
+                            num(2.0 * reach)
+                        );
+                        element(&mut s, &stroked, &own);
+                    }
+                    let front = if coat.is_some() { &mut foreground } else { &mut s };
+                    // Its outline (#3459): the text's own stroke, over its fill or alone, as a PDF writes
+                    // it, its width in points as the size is. Hatched letters are filled with a
+                    // pattern of lines in the text's colour, at its angle, spacing and width.
+                    // A pattern for each colour the letters are hatched in: the text's, then its marks'.
+                    let mut inks = vec![*color];
+                    for (_, line, _) in &lines {
+                        for c in line.parts().filter_map(|(_, look)| look.color) {
+                            if !inks.contains(&c) {
+                                inks.push(c);
+                            }
+                        }
+                    }
+                    let key = if index == 0 { e.id.to_string() } else { format!("{}-flow-{index}", e.id) };
+                    let pattern = |c: Rgba| match inks.iter().position(|i| *i == c) {
+                        None | Some(0) => format!("hatch-{key}"),
+                        Some(n) => format!("hatch-{key}-{n}"),
+                    };
+                    let mut painted = match fill.kept() {
+                        TextFill::Hatch(hatch) => {
+                            let (spacing, width) = hatch.drawn(*size);
+                            let mm = |pt: f64| pt * 1.33 / PT_PER_MM;
+                            let (spacing, width) = (mm(spacing), mm(width));
+                            // A band `width` tall in each tile `spacing` tall, turned to the angle
+                            // (counter-clockwise, as SVG's `rotate` turns clockwise on a page whose y runs
+                            // down).
+                            for ink in &inks {
+                                let _ = writeln!(
+                                    front,
+                                    r#"<defs><pattern id="{}" patternUnits="userSpaceOnUse" width="{}" height="{}" patternTransform="rotate({})"><rect y="{}" width="{}" height="{}"{}/></pattern></defs>"#,
+                                    pattern(*ink),
+                                    num(spacing),
+                                    num(spacing),
+                                    num(-hatch.angle),
+                                    num((spacing - width) / 2.0),
+                                    num(spacing),
+                                    num(width),
+                                    paint("fill", *ink)
+                                );
+                            }
+                            format!(r#" fill="url(#{})""#, pattern(*color))
+                        }
+                        TextFill::None if outline.is_some() => r#" fill="none""#.to_string(),
+                        _ => paint("fill", *color),
+                    };
+                    if let Some(o) = outline.map(|o| o.in_range()) {
+                        let _ = write!(
+                            painted,
+                            r#"{} stroke-width="{}" stroke-linejoin="round""#,
+                            paint("stroke", o.color),
+                            num(o.width * 1.33 / PT_PER_MM)
+                        );
+                    }
+                    // A part's own colour fills it as the text's fills the rest.
+                    element(front, &painted, &|c| match fill.kept() {
+                        TextFill::Hatch(_) => format!(r#" fill="url(#{})""#, pattern(c)),
+                        TextFill::None if outline.is_some() => String::new(),
+                        // An opaque one says so in a see-through text, whose opacity it would take.
+                        _ if c.a() == 255 && color.a() < 255 => format!(r#"{} fill-opacity="1""#, paint("fill", c)),
+                        _ => paint("fill", c),
+                    });
+                }
+                if coat.is_some() {
                     s.push_str("</g>\n");
+                    s.push_str(&foreground);
                 }
-                // Its outline (#3459): the text's own stroke, over its fill or alone, as a PDF writes
-                // it, its width in points as the size is. Hatched letters are filled with a
-                // pattern of lines in the text's colour, at its angle, spacing and width.
-                // A pattern for each colour the letters are hatched in: the text's, then its marks'.
-                let mut inks = vec![*color];
-                for (_, line, _) in &lines {
-                    for c in line.parts().filter_map(|(_, look)| look.color) {
-                        if !inks.contains(&c) {
-                            inks.push(c);
-                        }
-                    }
-                }
-                let pattern = |c: Rgba| match inks.iter().position(|i| *i == c) {
-                    None | Some(0) => format!("hatch-{}", e.id),
-                    Some(n) => format!("hatch-{}-{n}", e.id),
-                };
-                let mut painted = match fill.kept() {
-                    TextFill::Hatch(hatch) => {
-                        let (spacing, width) = hatch.drawn(*size);
-                        let mm = |pt: f64| pt * 1.33 / PT_PER_MM;
-                        let (spacing, width) = (mm(spacing), mm(width));
-                        // A band `width` tall in each tile `spacing` tall, turned to the angle
-                        // (counter-clockwise, as SVG's `rotate` turns clockwise on a page whose y runs
-                        // down).
-                        for ink in &inks {
-                            let _ = writeln!(
-                                s,
-                                r#"<defs><pattern id="{}" patternUnits="userSpaceOnUse" width="{}" height="{}" patternTransform="rotate({})"><rect y="{}" width="{}" height="{}"{}/></pattern></defs>"#,
-                                pattern(*ink),
-                                num(spacing),
-                                num(spacing),
-                                num(-hatch.angle),
-                                num((spacing - width) / 2.0),
-                                num(spacing),
-                                num(width),
-                                paint("fill", *ink)
-                            );
-                        }
-                        format!(r#" fill="url(#{})""#, pattern(*color))
-                    }
-                    TextFill::None if outline.is_some() => r#" fill="none""#.to_string(),
-                    _ => paint("fill", *color),
-                };
-                if let Some(o) = outline.map(|o| o.in_range()) {
-                    let _ = write!(
-                        painted,
-                        r#"{} stroke-width="{}" stroke-linejoin="round""#,
-                        paint("stroke", o.color),
-                        num(o.width * 1.33 / PT_PER_MM)
-                    );
-                }
-                // A part's own colour fills it as the text's fills the rest.
-                element(&mut s, &painted, &|c| match fill.kept() {
-                    TextFill::Hatch(_) => format!(r#" fill="url(#{})""#, pattern(c)),
-                    TextFill::None if outline.is_some() => String::new(),
-                    // An opaque one says so in a see-through text, whose opacity it would take.
-                    _ if c.a() == 255 && color.a() < 255 => format!(r#"{} fill-opacity="1""#, paint("fill", c)),
-                    _ => paint("fill", c),
-                });
             }
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
                 let rx = radius.min(w.min(h) / 2.0).max(0.0);

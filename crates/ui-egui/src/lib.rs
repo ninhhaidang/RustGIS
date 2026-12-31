@@ -9249,7 +9249,19 @@ impl RustGisApp {
                     }
                 }
             }
+            "ui.layoutPolygonText" => {
+                let page = self
+                    .session
+                    .active_layout
+                    .and_then(|li| self.session.project.layouts.get(li))
+                    .ok_or_else(|| tl!("Open a layout first.").to_string())?;
+                self.layout.draw_text(page.instance_id());
+                if !layoutview::detached(self) {
+                    self.ui.open_right(RightPane::Format);
+                }
+            }
             "ui.layoutTool" => {
+                self.layout.cancel_tool();
                 self.layout.tool = match p.get("shape").and_then(Value::as_str) {
                     Some("polygon") => Some("polygon"),
                     Some("lasso") => Some("lasso"),

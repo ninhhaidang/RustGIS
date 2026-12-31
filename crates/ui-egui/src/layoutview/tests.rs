@@ -2117,6 +2117,7 @@ fn the_format_pane_tells_the_box_from_the_200_line_limit() {
     use crate::layoutview::lines_left_out_label;
     use rustgis_engine::render::layout::TextLoss;
     let loss = |left_out, below_box, past_limit| TextLoss {
+        flow: None,
         id: 1,
         name: "Note".into(),
         left_out,
@@ -7127,4 +7128,59 @@ fn layout_wizard_frame_and_neatline_do_not_block_map_click_or_pan() {
     assert_eq!(layout.hit(margin_mm.0, margin_mm.1), Some(neat.id), "neatline margin hits the neatline");
     click(&mut h, to_screen(page, s, margin_mm));
     assert_eq!(h.state().layout.selected, Some(neat.id), "click on neatline margin selects the neatline");
+}
+
+#[test]
+fn editing_polygon_coordinates_keeps_the_boundary_open() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"template":"blank"})).unwrap();
+    let id = app
+        .run(
+            "layout.addElement",
+            json!({"kind":"text","text":"Test","x":10,"y":10,"w":80,"h":60,
+        "flowPolygon":[[0.1,0],[0.9,0],[0.5,1]]}),
+        )
+        .unwrap()["element"]
+        .as_u64()
+        .unwrap() as u32;
+    app.layout.selected = Some(id);
+    app.run("ui.pane.format", json!({})).unwrap();
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200., 900.)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            crate::widgets::note_escape(ui.ctx());
+            crate::chrome::shortcuts(app, &ui.ctx().clone());
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.get_by_label("Edit vertices").click();
+    h.run_steps(3);
+    // Applying an untouched inset triangle must preserve the box used
+    // for rotation and for restoring rectangular text.
+    let li = h.state().session.active_layout.unwrap();
+    let before = h.state().session.project.layouts[li].clone();
+    h.get_by_label("Apply changes").click();
+    h.run_steps(3);
+    assert!(!h.state().layout.drawing_text());
+    assert_eq!(h.state().session.project.layouts[li], before);
+    h.get_by_label("Edit vertices").click();
+    h.run_steps(3);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        h.get_by_role_and_label(Role::SpinButton, "X (mm)").focus();
+        h.run_steps(3);
+        h.event(egui::Event::Text("15".into()));
+        h.run_steps(2);
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(h.state().layout.drawing_text(), "{key:?} belongs to the coordinate field");
+    }
 }

@@ -1297,7 +1297,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
                     && !crate::boxedit::drawing(app)
                     && !crate::circleedit::drawing(app)
                     // A frame being drawn on a layout in this window.
-                    && !((app.layout.tool.is_some() || app.layout.navigate) && !crate::layoutview::detached(app))
+                    && !((app.layout.tool.is_some() || app.layout.drawing_text() || app.layout.navigate) && !crate::layoutview::detached(app))
             }
         }
         && ctx.input_mut(|i| {
@@ -1511,7 +1511,7 @@ fn nudges_in(app: &RustGisApp, pane: Pane) -> bool {
 /// An element selected in the open layout, with `pane`'s keys acting on it: the layout is in the
 /// view, or `pane` is its window's.
 fn element_in(app: &RustGisApp, pane: Pane) -> bool {
-    crate::layoutview::on_layout(app, pane) && app.layout.selected.is_some()
+    crate::layoutview::on_layout(app, pane) && !app.layout.drawing_text() && app.layout.selected.is_some()
 }
 
 /// Whether Undo takes off the last vertex of what is being drawn: a sketch on the map in view,
@@ -1629,6 +1629,9 @@ fn repeat_stops(app: &RustGisApp, held: Pane, pane: Pane) -> bool {
 fn typing(app: &RustGisApp, ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.egui_wants_keyboard_input()
+        // Escape releases the vertex coordinate field before shortcuts run.
+        // Leave it for that field rather than switching to the Explore tool.
+        || (app.layout.drawing_text() && crate::widgets::escaped_this_pass(ctx).is_some())
         || crate::completion::menu_is_open(ctx)
         || crate::crspicker::list_is_open(ctx)
         || crate::searchbox::had_focus(&app.ui.search, pass)

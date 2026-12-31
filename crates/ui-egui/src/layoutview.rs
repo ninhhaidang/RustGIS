@@ -22,6 +22,7 @@ mod format;
 mod frame_shape_tests;
 mod handles;
 mod interact;
+mod polygon_flow;
 #[cfg(test)]
 mod refused_tests;
 #[cfg(test)]
@@ -174,6 +175,7 @@ fn redraw_due(w: PageWait, landed: (u64, u64), now: f64, legends_pending: impl F
 
 #[derive(Default)]
 pub struct LayoutView {
+    flow: Option<polygon_flow::Draft>,
     /// Whether the open layout is in a window of its own, and where that window is.
     pub(crate) window: crate::detach::Detached,
     /// The layout its window showed last frame: another one opened brings the window forward.
@@ -298,6 +300,7 @@ pub(crate) fn follow_project(app: &mut RustGisApp) {
     if app.layout.project.is_some_and(|p| p != opened) {
         app.layout.selected = None;
         app.layout.formatted = None;
+        app.layout.flow = None;
         app.layout.drawn = None;
         app.layout.typing.clear();
         app.layout.sent.clear();
@@ -443,8 +446,21 @@ impl LayoutView {
         self.worker.drawing()
     }
 
+    pub(crate) fn drawing_text(&self) -> bool {
+        self.flow.is_some()
+    }
+
+    pub(crate) fn draw_text(&mut self, page: u64) {
+        self.cancel_tool();
+        self.selected = None;
+        self.flow = Some(polygon_flow::Draft::new(page));
+    }
+
     /// Stops drawing a polygon or lasso frame, or navigating map frames (Esc).
     pub fn cancel_tool(&mut self) {
+        if self.flow.take().is_some() {
+            self.redraw();
+        }
         self.navigate = false;
         self.tool = None;
         self.sketch.clear();
@@ -610,6 +626,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     let Some(li) = app.session.active_layout else { return };
     let Some(layout) = shown_layout(app, li) else { return };
     app.layout.view_layout(&layout.name);
+    if app.layout.drawing_text() && !polygon_flow::active(&app.layout, &layout) {
+        app.layout.cancel_tool();
+    }
     let t = Tokens::get(ui.ctx());
     if app.layout.selected.is_some_and(|id| layout.element(id).is_none()) {
         app.layout.selected = None;
@@ -706,8 +725,12 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         if !worker::start(app, ui.ctx(), &layout, key, dpi, &info, pictures) {
             worker::say_checks_here(app, &layout);
             let started = web_time::Instant::now();
-            let drawn =
-                app.session.on_page(&layout, |page, maps| rustgis_engine::cmd::layout::draw_view_page(page, maps, dpi, &info, pictures));
+            let preview = polygon_flow::preview(&app.layout, li, &layout);
+            let drawn = app.session.on_page(&layout, |page, maps| {
+                let mut page = std::borrow::Cow::Borrowed(page);
+                polygon_flow::apply(&mut page, preview);
+                rustgis_engine::cmd::layout::draw_view_page(&page, maps, dpi, &info, pictures)
+            });
             match drawn {
                 Ok(drawn) => show_page(app, ui.ctx(), li, key, landed, started, drawn),
                 Err(failed) => page_failed(app, ui.ctx(), (layout.instance_id(), &layout.name), key, landed, started.elapsed(), failed),
@@ -824,11 +847,21 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         let rot = placed.element(dragged).map_or(0.0, |e| e.rotation());
         painter.add(egui::Shape::closed_line(turned_corners(page, s, r, rot).to_vec(), Stroke::new(1.5, accent)));
     }
-    if let Some(e) = app.layout.selected.and_then(|id| placed.element(id)) {
+    if !polygon_flow::active(&app.layout, &layout)
+        && let Some(e) = app.layout.selected.and_then(|id| placed.element(id))
+    {
         let r = Rect::from_min_max(to_screen(page, s, (e.x, e.y)), to_screen(page, s, (e.x + e.w, e.y + e.h)));
         // A turned text's box turned with it.
         let [lt, rt, rb, lb] = turned_corners(page, s, (e.x, e.y, e.w, e.h), e.rotation());
         painter.extend(egui::Shape::dashed_line(&[lt, rt, rb, lb, lt], Stroke::new(1.2, accent), 5.0, 3.0));
+        if let Some(ring) = e.kind.flow_polygon() {
+            let path = ring
+                .points()
+                .iter()
+                .map(|&(u, v)| screen_turn(to_screen(page, s, (e.x + u * e.w, e.y + v * e.h)), r.center(), e.rotation()))
+                .collect();
+            painter.add(egui::Shape::closed_line(path, Stroke::new(1.5, accent)));
+        }
         // The handle under the pointer, or being dragged, is filled.
         let active = match app.layout.drag {
             Some(Drag::Resize(id, h, _)) if id == e.id => Some(h),
@@ -887,6 +920,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         }
         painter.add(egui::Shape::closed_line(pts, Stroke::new(2.0, Color32::from_rgb(0x16, 0x9A, 0x5A))));
     }
+    polygon_flow::paint(&app.layout, &layout, &painter, page, s);
     // The rulers, and room for them beside the notes drawn over the view.
     let inset = if app.layout.no_rulers {
         0.0
@@ -901,6 +935,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     }
     // Status: page size, zoom and hint.
     let hint = match app.layout.tool {
+        _ if polygon_flow::active(&app.layout, &layout) => tl!("Paragraph boundary · Enter to finish · Esc to cancel").to_string(),
         Some("polygon") => tl!("Click the frame's corners · double-click to finish · Esc to stop").to_string(),
         Some(_) => tl!("Drag the frame's outline · Esc to stop").to_string(),
         None if app.layout.navigate => tl!("Drag a map frame to pan its map, wheel to zoom it · Esc to stop").to_string(),

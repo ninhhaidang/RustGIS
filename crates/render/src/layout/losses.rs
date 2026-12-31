@@ -14,13 +14,14 @@ pub fn clipped_text(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo) ->
 
 /// A text element (or a legend's title) [`clipped_text`] finds cut off, with the lines of it
 /// left out of the page (#2346).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TextLoss {
     pub id: u32,
     pub name: String,
     /// Its lines with ink that aren't drawn: below its box, or past the 200 a text draws. 0 when
     /// only its ink crosses the page's edge.
     pub left_out: usize,
+    pub flow: Option<polygon_flow::Overflow>,
     /// It has more lines left out than `left_out` counts: a wrapped text is broken only up to
     /// the line past the 200 drawn ([`wrapped`]).
     pub at_least: bool,
@@ -41,6 +42,25 @@ pub struct TextLoss {
     /// A scale bar's unit label shortened with an ellipsis to fit its room, or left out with no
     /// room for even its first character; `None` for a text, or a unit label drawn whole.
     pub unit_label: Option<UnitLabelCut>,
+}
+
+// Keep the measured diagnostics of rectangular text and legend titles stable.
+// Only polygon overflow adds a word count to the existing line counts.
+impl std::fmt::Debug for TextLoss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { id, name, left_out, flow, at_least, below_box, past_limit, off_page, unit_label } = self;
+        let mut loss = f.debug_struct("TextLoss");
+        loss.field("id", id).field("name", name).field("left_out", left_out);
+        if let Some(flow) = flow {
+            loss.field("flow", flow);
+        }
+        loss.field("at_least", at_least)
+            .field("below_box", below_box)
+            .field("past_limit", past_limit)
+            .field("off_page", off_page)
+            .field("unit_label", unit_label)
+            .finish()
+    }
 }
 
 /// How a scale bar's unit label is cut to fit its room ([`TextLoss::unit_label`]).
@@ -143,6 +163,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                 }
                 let (off_page, cramped, unit_label) = bar_labels_cut(layout, maps, e, r, ppp, (w as f32, h as f32))?;
                 return (off_page || cramped || unit_label.is_some()).then(|| TextLoss {
+                    flow: None,
                     id: e.id,
                     name: e.name.clone(),
                     left_out: 0,
@@ -157,6 +178,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             // (#3316).
             if let ElementKind::Profile(p) = &e.kind {
                 return profile_title_cut(layout, maps, p, r, ppp).then(|| TextLoss {
+                    flow: None,
                     id: e.id,
                     name: e.name.clone(),
                     left_out: 0,
@@ -170,6 +192,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             // A bivariate key's titles or shares without the room to be drawn whole (#5197).
             if let ElementKind::Bivariate(key) = &e.kind {
                 return bivariate_cut(layout, maps, key, r, ppp).then(|| TextLoss {
+                    flow: None,
                     id: e.id,
                     name: e.name.clone(),
                     left_out: 0,
@@ -190,6 +213,19 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             let mut looks = Vec::new();
             // Those of what its wrap left off past the most lines drawn.
             let mut rest = Vec::new();
+            // A text's outline is centred on its letters' edge, so half its width lies outside
+            // their ink (#3459), and can run off the page where the letters don't.
+            let stroke = match &e.kind {
+                ElementKind::Text { outline: Some(o), .. } if o.color.a() > 0 => o.in_range().width as f32 * 1.33 * ppp / 2.0,
+                _ => 0.0,
+            };
+            // Whether a part of a marked text in a colour of its own (none, the text's) has ink.
+            let shows = |own: Option<Rgba>| match &e.kind {
+                ElementKind::Text { color, fill, outline, markup: true, .. } => {
+                    rustgis_map::layout::text_shows(own.unwrap_or(*color), *fill, *outline)
+                }
+                _ => true,
+            };
             // `fits`: how many of its lines the element draws, when it decides that itself.
             let (s, size, face, align, spacing, title, broken, fits, block) = match &e.kind {
                 ElementKind::Text {
@@ -211,6 +247,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     fill,
                     markup,
                     literal,
+                    flow_polygon,
                     ..
                 } if rustgis_map::layout::text_shows(*color, *fill, *outline) || *markup && marked_shows(t, *fill) => {
                     let style = text_style(*bold, *italic, *font, font_name.as_deref(), *align, *letter_spacing)
@@ -219,7 +256,43 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     // Its lines as they are drawn: in its case, a wrapped text's broken to its box.
                     let s;
                     let filled = |t: &str| if *literal { t.to_string() } else { expand(t, layout, info, first) };
-                    DrawnText { s, spread, looks, rest } = drawn_text(t, *markup, filled, *case, *wrap, e.w, *size, style);
+                    let drawn = drawn_text(t, *markup, filled, *case, *wrap && flow_polygon.is_none(), e.w, *size, style);
+                    if flow_polygon.is_some() {
+                        let plan = polygon_flow::compose(drawn, e, *size, style);
+                        let off_page = plan.pieces.iter().any(|p| {
+                            let (x, y, width, _) = p.rect;
+                            let mm = |v: f64| (v * k) as f32;
+                            let Some((line, spread)) = p.drawn.words().lines().next() else { return false };
+                            let px = size.clamp(2., 400.) as f32 * 1.33 * ppp;
+                            let space = style.spacing * 1.33 * ppp;
+                            let parts = spread.then(|| spread_line(line, mm(width), px, style.face, space)).flatten();
+                            let ink = match parts {
+                                Some(parts) => spread_bounds(&parts, px, style.face, space, shows),
+                                None => line.bounds_of(px, style.face, space, shows),
+                            };
+                            let (x, y) = (r.x() + mm(x), r.y() + mm(y) + 0.6 * px);
+                            ink.is_some_and(|i| {
+                                ink_off_page(
+                                    e,
+                                    r,
+                                    [x + i.left() - stroke, y + i.top() - stroke, x + i.right() + stroke, y + i.bottom() + stroke],
+                                    (w as f32, h as f32),
+                                )
+                            })
+                        });
+                        return (off_page || plan.overflow.is_some()).then(|| TextLoss {
+                            id: e.id,
+                            name: e.name.clone(),
+                            flow: plan.overflow,
+                            off_page,
+                            left_out: 0,
+                            at_least: false,
+                            below_box: plan.overflow.is_some(),
+                            past_limit: plan.overflow.is_some_and(|o| o.limited),
+                            unit_label: None,
+                        });
+                    }
+                    DrawnText { s, spread, looks, rest } = drawn;
                     (
                         s,
                         *size as f32,
@@ -307,19 +380,6 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                 r.y() + shift + px * 0.6
             };
             let turn = Transform::from_rotate_at(e.rotation() as f32, r.x() + r.width() / 2.0, r.y() + r.height() / 2.0);
-            // A text's outline is centred on its letters' edge, so half its width lies outside
-            // their ink (#3459), and can run off the page where the letters don't.
-            let stroke = match &e.kind {
-                ElementKind::Text { outline: Some(o), .. } if o.color.a() > 0 => o.in_range().width as f32 * 1.33 * ppp / 2.0,
-                _ => 0.0,
-            };
-            // Whether a part of a marked text in a colour of its own (none, the text's) has ink.
-            let shows = |own: Option<Rgba>| match &e.kind {
-                ElementKind::Text { color, fill, outline, markup: true, .. } => {
-                    rustgis_map::layout::text_shows(own.unwrap_or(*color), *fill, *outline)
-                }
-                _ => true,
-            };
             let lines = s.lines();
             let (mut cut, mut left_out, mut below_box, mut past_limit, mut off_page) = (false, 0, false, false, false);
             for (i, line) in lines.enumerate() {
@@ -402,6 +462,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             let at_least = broken && s.lines().nth(200).is_some();
             below_box |= labels_cut;
             (cut || off_page || labels_cut).then(|| TextLoss {
+                flow: None,
                 id: e.id,
                 name: e.name.clone(),
                 left_out,
@@ -432,7 +493,7 @@ pub fn clipped_text_notice(layout: &Layout, clipped: &[(u32, String)]) -> Option
     let wraps = clipped
         .iter()
         .map(|(id, _)| match layout.element(*id).map(|e| &e.kind) {
-            Some(ElementKind::Text { wrap, .. }) => Some(*wrap),
+            Some(ElementKind::Text { wrap, flow_polygon, .. }) => Some(*wrap || flow_polygon.is_some()),
             // A legend's title (#3129) and a colorbar's wrap to their boxes.
             Some(ElementKind::Legend { .. } | ElementKind::Colorbar { .. }) => Some(true),
             _ => None,
@@ -526,6 +587,12 @@ pub fn scale_bar_fit_notices(losses: &[TextLoss]) -> Vec<String> {
 /// lines is left out. Lines below its box want a taller box or a smaller text; lines past the 200
 /// a text draws, splitting the text, as no box draws them.
 pub fn lines_left_out_notice(loss: &TextLoss) -> Option<String> {
+    if let Some(o) = loss.flow {
+        let unit = if o.words == 1 { "word" } else { "words" };
+        let partial = if o.partial { " (including one partial word)" } else { "" };
+        let remedy = if o.limited { "Split the paragraph into shorter texts." } else { "Enlarge the polygon or reduce the font size." };
+        return Some(format!("Polygon text {} ({}): {} unplaced {unit}{partial}. {remedy}", loss.name, loss.id, o.words));
+    }
     let n = loss.left_out;
     if n == 0 && !loss.at_least {
         return None;
@@ -937,4 +1004,13 @@ pub fn colorbars_said(layout: &Layout, maps: &[Map]) -> Vec<(u32, rustgis_data::
         }
     }
     said
+}
+
+/// Exports cannot silently substitute the visible prefix for a paragraph.
+pub fn export_clipping(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo) -> Result<Vec<(u32, String)>, String> {
+    let losses = text_losses(layout, maps, dpi, info);
+    if let Some(note) = losses.iter().filter(|l| l.flow.is_some()).find_map(lines_left_out_notice) {
+        return Err(format!("{} on page {}. {note}", layout.name, info.page));
+    }
+    Ok(losses.into_iter().map(|l| (l.id, l.name)).collect())
 }

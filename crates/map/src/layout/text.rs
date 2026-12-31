@@ -777,3 +777,94 @@ pub(super) fn cut_to(text: &mut String, most: usize) -> bool {
     text.truncate(end);
     cut
 }
+
+/// Simple unit-square ring. Keep the invariant for file and command input alike.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(transparent)]
+pub struct FlowPolygon(Vec<(f64, f64)>);
+
+impl FlowPolygon {
+    pub const MAX: usize = 128;
+
+    pub fn new(mut p: Vec<(f64, f64)>) -> Result<Self, &'static str> {
+        if p.len() > 3 && p.first() == p.last() {
+            p.pop();
+        }
+        if p.len() > Self::MAX || !flow_valid(&p) {
+            return Err("flowPolygon needs 3 to 128 distinct [u,v] corners in 0..1 forming a simple polygon without crossings");
+        }
+        Ok(Self(p))
+    }
+
+    pub(super) fn contains(&self, (x, y): (f64, f64)) -> bool {
+        flow_edges(&self.0).filter(|&(a, b)| (a.1 > y) != (b.1 > y) && x < a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1))).count() % 2 == 1
+    }
+
+    pub fn points(&self) -> &[(f64, f64)] {
+        &self.0
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FlowPolygon {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Ring;
+        impl<'de> serde::de::Visitor<'de> for Ring {
+            type Value = FlowPolygon;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a simple flowPolygon of [u,v] corners")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<FlowPolygon, A::Error> {
+                let mut p = Vec::new();
+                while let Some(q) = seq.next_element::<(f64, f64)>()? {
+                    if p.len() > FlowPolygon::MAX {
+                        return Err(serde::de::Error::custom("flowPolygon exceeds 128 vertices"));
+                    }
+                    p.push(q);
+                }
+                FlowPolygon::new(p).map_err(serde::de::Error::custom)
+            }
+        }
+        d.deserialize_seq(Ring)
+    }
+}
+
+impl ElementKind {
+    pub fn flow_polygon(&self) -> Option<&FlowPolygon> {
+        if let Self::Text { flow_polygon, .. } = self { flow_polygon.as_ref() } else { None }
+    }
+}
+fn flow_edges(p: &[(f64, f64)]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
+    p.iter().copied().zip(p.iter().copied().cycle().skip(1))
+}
+
+fn flow_turn(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+}
+
+fn flow_valid(p: &[(f64, f64)]) -> bool {
+    if p.len() < 3 || p.iter().any(|&(x, y)| !(0.0..=1.).contains(&x) || !(0.0..=1.).contains(&y)) {
+        return false;
+    }
+    for (i, (a, b)) in flow_edges(p).enumerate() {
+        if a == b {
+            return false;
+        }
+        for (j, (c, d)) in flow_edges(p).enumerate().skip(i + 1) {
+            if j == i + 1 || (i == 0 && j + 1 == p.len()) {
+                let (u, v, w) = if j == i + 1 { (a, b, d) } else { (c, d, b) };
+                if flow_turn(u, v, w).abs() < 1e-14 && (u.0 - v.0) * (w.0 - v.0) + (u.1 - v.1) * (w.1 - v.1) >= 0. {
+                    return false;
+                }
+                continue;
+            }
+            let apart = |a: f64, b: f64, c: f64, d: f64| a.max(b) < c.min(d) || c.max(d) < a.min(b);
+            if apart(a.0, b.0, c.0, d.0) || apart(a.1, b.1, c.1, d.1) {
+                continue;
+            }
+            if flow_turn(a, b, c) * flow_turn(a, b, d) <= 0. && flow_turn(c, d, a) * flow_turn(c, d, b) <= 0. {
+                return false;
+            }
+        }
+    }
+    true
+}

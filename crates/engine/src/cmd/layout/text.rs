@@ -207,7 +207,7 @@ pub(in crate::cmd::layout) fn say_justify_unwrapped(s: &mut Session, li: usize, 
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
     let unwrapped = matches!(
         s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind),
-        Some(ElementKind::Text { justify: true, wrap: false, .. })
+        Some(ElementKind::Text { justify: true, wrap: false, flow_polygon: None, .. })
     );
     if unwrapped && (given("align") || given("wrap")) {
         s.notify(JUSTIFY_UNWRAPPED, false);
@@ -384,7 +384,7 @@ pub(crate) fn text_fit_losses(s: &mut Session, li: usize, ids: &[u32]) -> Vec<ru
 /// them, among them. A move, a turn or a block alignment changes no line, so `update` says only
 /// whether the text runs off the page then (#2703); nor does a colour (the Format pane sets one at
 /// each step of a pick), except one that shows a text without ink, which `update` tells apart.
-pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 16] = [
+pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 17] = [
     "text",
     "size",
     "w",
@@ -400,6 +400,7 @@ pub(in crate::cmd::layout) const TEXT_FIT_KEYS: [&str; 16] = [
     "lineSpacing",
     "case",
     "markup",
+    "flowPolygon",
     "literal",
 ];
 
@@ -841,4 +842,16 @@ pub(in crate::cmd::layout) fn font_warning(
             (font == FontFamily::Serif && !serif).then(|| "no serif font is installed here, so the text is drawn in the sans-serif".into())
         }
     }
+}
+
+/// Omitted keeps the current boundary, null clears it, an array replaces it.
+pub(super) fn flow_change(p: &Value, text: bool) -> Result<Option<Option<rustgis_map::layout::FlowPolygon>>, String> {
+    let Some(value) = p.get("flowPolygon") else { return Ok(None) };
+    if !text {
+        return Err("only text elements take flowPolygon".into());
+    }
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    serde::Deserialize::deserialize(value).map(|ring| Some(Some(ring))).map_err(|e| format!("invalid flowPolygon: {e}"))
 }

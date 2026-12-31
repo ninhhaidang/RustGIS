@@ -223,6 +223,7 @@ pub(in crate::cmd::layout) fn pub_text_in(
         case: TextCase::None,
         markup: false,
         literal: false,
+        flow_polygon: None,
         halo: Default::default(),
         outline: None,
         fill: Default::default(),

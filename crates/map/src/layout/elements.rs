@@ -415,6 +415,9 @@ pub enum ElementKind {
         /// another party wrote. Left out when off, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "is_false")]
         literal: bool,
+        /// A simple boundary, relative to this text's box. Always wraps when present.
+        #[serde(default, rename = "flowPolygon", skip_serializing_if = "Option::is_none")]
+        flow_polygon: Option<FlowPolygon>,
     },
     Picture {
         /// Base64 PNG or JPEG.
@@ -861,6 +864,7 @@ impl ElementKind {
             fill: TextFill::Solid,
             markup: false,
             literal: false,
+            flow_polygon: None,
         }
     }
 
@@ -1179,7 +1183,7 @@ impl ElementKind {
                 self,
                 ElementKind::Text { .. } | ElementKind::NorthArrow { .. } | ElementKind::ScaleBar { .. } | ElementKind::Legend { .. }
             ) && matches!(key, "haloColor" | "haloWidth"))
-            || (matches!(self, ElementKind::Text { .. }) && matches!(key, "outline" | "fill"))
+            || (matches!(self, ElementKind::Text { .. }) && matches!(key, "outline" | "fill" | "flowPolygon"))
             || (matches!(self, ElementKind::Table { .. }) && key == "sort")
             || (matches!(self, ElementKind::Profile(_)) && matches!(key, "fills" | "highlight"))
             || (matches!(self, ElementKind::MapFrame { .. }) && key == "theme")

@@ -4067,6 +4067,17 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
         if big(ui, app, "g_text", "Text", "Add a text element.", "ui.menu", Value::Null, false, false).clicked() {
             add(app, json!({"kind": "text"}));
         }
+        big(
+            ui,
+            app,
+            "polygon_text",
+            "Polygon\nText",
+            "Draw the boundary of a paragraph on the layout.",
+            "ui.layoutPolygonText",
+            Value::Null,
+            app.layout.drawing_text(),
+            false,
+        );
         big_menu(ui, app, "dynamic_text", "Dynamic\nText", "Add text that updates: page, date, scale, map and more.", |ui, app| {
             for (token, what) in [
                 ("{date}", "Current date"),

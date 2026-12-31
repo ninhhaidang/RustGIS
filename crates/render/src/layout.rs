@@ -34,6 +34,7 @@ mod losses;
 mod marked;
 mod north;
 mod picture;
+pub mod polygon_flow;
 mod profile;
 mod profile_fills;
 mod scale_bar;
@@ -1372,6 +1373,7 @@ fn draw_page(
                 fill,
                 markup,
                 literal,
+                flow_polygon,
             } => {
                 let first = layout.first_frame().and_then(frame);
                 let style = text_style(*bold, *italic, *font, font_name.as_deref(), *align, *letter_spacing)
@@ -1382,10 +1384,26 @@ fn draw_page(
                 let filled = |t: &str| {
                     if *literal { t.to_string() } else { expand(t, layout, info, first.and_then(|f| maps.get(f.1).map(|m| (m, f.2)))) }
                 };
-                let drawn = drawn_text(t, *markup, filled, *case, *wrap, e.w, *size, style);
+                let drawn = drawn_text(t, *markup, filled, *case, *wrap && flow_polygon.is_none(), e.w, *size, style);
                 let words = drawn.words();
                 let look = TextLook { halo: *halo, outline: *outline, fill: *fill };
-                if *rotation == 0.0 {
+                if flow_polygon.is_some() {
+                    let plan = polygon_flow::compose(drawn, e, *size, style);
+                    let paint = |c: &mut Canvas, r: Rect, scale: f64| {
+                        let mm = |d: f64| (d * k * scale) as f32;
+                        let blocks = plan.pieces.iter().filter_map(|piece| {
+                            let (x, y, w, h) = piece.rect;
+                            let at = Rect::from_xywh(r.x() + mm(x), r.y() + mm(y), mm(w), mm(h))?;
+                            Some((at, piece.drawn.words()))
+                        });
+                        text_blocks(c, blocks, *size as f32, *color, look, plan.style, ppp * scale);
+                    };
+                    if *rotation == 0. {
+                        paint(&mut pm, r, 1.)
+                    } else if let Some(area) = Rect::from_xywh(0., 0., r.width(), r.height()) {
+                        draw_turned_box(&mut pm, r, *rotation as f32, area, paint);
+                    }
+                } else if *rotation == 0.0 {
                     text_block(&mut pm, r, words, *size as f32, *color, look, style, ppp);
                 } else if let Some(area) = text_area(r, words, *size as f32, style, ppp) {
                     // Room for its halo and its outline, which may reach farther than the margin

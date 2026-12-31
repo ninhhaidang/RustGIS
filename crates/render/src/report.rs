@@ -213,13 +213,16 @@ fn inked(start: usize, word: &str) -> (usize, &str) {
     (start + word.len() - ink.len(), ink)
 }
 
+pub(crate) fn word_separator(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
 /// The words of a line and where each starts in it, split at its spaces: a no-break space (U+00A0, U+2007, U+202F) keeps the
 /// words on either side together, as one, so `10 km` or `Fig. 1` written with one stays on a line.
 fn words(line: &str) -> impl Iterator<Item = (usize, &str)> {
-    let space = |c: char| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}');
     let mut next = 0;
-    line.split_inclusive(space).filter_map(move |piece| {
-        let (at, word) = (next, piece.trim_end_matches(space));
+    line.split_inclusive(word_separator).filter_map(move |piece| {
+        let (at, word) = (next, piece.trim_end_matches(word_separator));
         next += piece.len();
         (!word.is_empty()).then_some((at, word))
     })

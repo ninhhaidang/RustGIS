@@ -701,6 +701,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if !matches!(kind, "text" | "dynamicText") && gives(p, "markup") {
         return Err(super::text::ONLY_TEXT_MARKUP.into());
     }
+    let flow_polygon = super::text::flow_change(p, matches!(kind, "text" | "dynamicText"))?.flatten();
     if !matches!(kind, "text" | "dynamicText") && gives(p, "literal") {
         return Err(super::text::ONLY_TEXT_LITERAL.into());
     }
@@ -980,6 +981,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 fill,
                 markup: super::text::text_markup(p)?.unwrap_or(false),
                 literal: super::text::text_literal(p)?.unwrap_or(false),
+                flow_polygon,
             };
             (if kind == "text" { "Text" } else { "Dynamic Text" }, place(p, l, (15.0, 12.0, 120.0, (size * 0.5).max(8.0)))?, k)
         }
@@ -1989,6 +1991,7 @@ const ADD_TEXT_KEYS: &[&str] = &[
     "lineSpacing",
     "case",
     "markup",
+    "flowPolygon",
     "literal",
     "halo",
     "haloColor",

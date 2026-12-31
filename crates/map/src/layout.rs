@@ -431,6 +431,12 @@ impl Element {
     /// on the background, padding included.
     pub fn contains(&self, x: f64, y: f64) -> bool {
         let (x, y) = self.unturned(x, y);
+        // A map in a paragraph's notch stays selectable.
+        if self.background.is_none()
+            && let Some(ring) = self.kind.flow_polygon()
+        {
+            return ring.contains(((x - self.x) / self.w, (y - self.y) / self.h));
+        }
         let (bx, by, bw, bh) = self.background_box();
         x >= bx && x <= bx + bw && y >= by && y <= by + bh
     }

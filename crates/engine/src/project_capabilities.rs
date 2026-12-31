@@ -919,6 +919,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-element-wrap", command_uses_element_wrap),
     ("layout-text-block", command_uses_text_block),
     ("layout-text-justify", command_justifies_text),
+    ("layout-text-polygon", command_flows_text),
     ("layout-text-markup", command_marks_text),
     ("layout-text-literal", command_keeps_text_literal),
     ("layout-curved-lines", command_curves_line),
@@ -2881,6 +2882,19 @@ fn command_uses_text_block(id: &str, params: &Value) -> bool {
             imported_layout_uses(id, params, &["\"valign\"", "\"line_spacing\"", "\"case\""], text_blocks)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_text_block)),
+        _ => false,
+    }
+}
+
+/// A future reader must understand the boundary. Null clears it, leaving a rectangle.
+fn command_flows_text(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params.get("flowPolygon").is_some_and(|v| !v.is_null()),
+        "layout.import" | "report.existingTemplate" => {
+            imported_layout_if(id, params, |s| s.contains("flowPolygon") || may_hold_listed_text(s))
+                .is_some_and(|l| l.elements.iter().any(|e| e.kind.flow_polygon().is_some()))
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_flows_text)),
         _ => false,
     }
 }
@@ -5289,6 +5303,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(wraps), "layout-element-wrap"),
         (elements().any(text_blocks), "layout-text-block"),
         (elements().any(justifies), "layout-text-justify"),
+        (elements().any(|e| e.kind.flow_polygon().is_some()), "layout-text-polygon"),
         (elements().any(marks), "layout-text-markup"),
         (elements().any(literal), "layout-text-literal"),
         (elements().any(curves), "layout-curved-lines"),
@@ -7082,6 +7097,7 @@ mod tests {
             (&["layout-element-ink"], "layout.import", json!({"text": ink_layout})),
             (&["layout-element-wrap"], "layout.addElement", json!({"kind": "text", "wrap": true})),
             (&["layout-text-block"], "layout.update", json!({"element": 1, "lineSpacing": 1.5})),
+            (&["layout-text-polygon"], "layout.update", json!({"element":1,"flowPolygon":[[0,0],[1,0],[0,1]]})),
             (&["layout-text-justify"], "layout.update", json!({"element": 1, "align": "justify"})),
             (&["layout-text-markup"], "layout.update", json!({"element": 1, "markup": true})),
             (&["layout-text-literal"], "layout.update", json!({"element": 1, "literal": true})),
@@ -9052,6 +9068,45 @@ mod tests {
                 let saved = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
                 let requires = saved.get("requires").and_then(Value::as_array).cloned().unwrap_or_default();
                 assert_eq!(requires.contains(&json!("layout-text-justify")), required, "{id} {params}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_polygon_capability_follows_saved_layouts_and_commands() {
+        use rustgis_map::layout::ElementKind;
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_text_polygon.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["layout-text-polygon"]));
+        let reread = Project::from_json(&saved.to_string()).unwrap();
+        assert!(reread.layouts[0].elements[1].kind.flow_polygon().is_some());
+        assert!(reread.layouts[0].elements[2].kind.flow_polygon().is_none());
+        let mut clean = fixture;
+        for e in &mut clean.layouts[0].elements {
+            if let ElementKind::Text { text, size, color, bold, .. } = &e.kind {
+                e.kind = ElementKind::text(text.clone(), *size, *color, *bold);
+            }
+        }
+        let base = serde_json::to_value(&clean).unwrap();
+        assert!(base.get("requires").is_none() && !base["layouts"].to_string().contains("flowPolygon"), "a plain text needs nothing");
+        for (id, params, required) in [
+            ("layout.import", json!({"text":saved["layouts"][0].to_string()}), true),
+            ("report.existingTemplate", json!({"text":saved["layouts"][0].to_string()}), true),
+            ("layout.import", json!({"text":base["layouts"][0].to_string()}), false),
+            ("layout.addElement", json!({"kind":"text","flowPolygon":[[0,0],[1,0],[0,1]]}), true),
+            ("layout.update", json!({"element":2,"flowPolygon":[[0,0],[1,0],[0,1]]}), true),
+            ("layout.update", json!({"element":2,"flowPolygon":null}), false),
+        ] {
+            let script = format!("{id}= {params}");
+            for value in [
+                json!([{"name": "Task", "steps": [{"title": "Text", "command": id, "params": params}]}]),
+                json!([{"name": "Script", "steps": [{"title": "Text", "command": "script.run", "params": {"script": script}}]}]),
+            ] {
+                let mut document = base.clone();
+                document["tasks"] = value;
+                let saved = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
+                let requires = saved.get("requires").and_then(Value::as_array).cloned().unwrap_or_default();
+                assert_eq!(requires.contains(&json!("layout-text-polygon")), required, "{id} {params}");
             }
         }
     }

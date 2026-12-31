@@ -1560,7 +1560,7 @@ fn report_pages_bytes(
             // The page's own number, as the page draws it: a text that shows it may only be cut
             // off on some pages.
             let info = rustgis_render::layout::PageInfo { page: k + 1, pages: pages.len(), page_name: String::new() };
-            let cut = rustgis_render::layout::clipped_text(layout, &s.project.maps, dpi, &info);
+            let cut = rustgis_render::layout::export_clipping(layout, &s.project.maps, dpi, &info)?;
             if !cut.is_empty() {
                 clipped.entry(li).or_default().extend(cut);
             }

@@ -370,3 +370,44 @@ fn a_turned_clear_text_keeps_the_halo_of_its_part() {
     };
     assert!(turned(true).data() == turned(false).data(), "the halo is cut");
 }
+
+fn polygon_page(text: &str) -> Layout {
+    page(text, true, |k| {
+        if let ElementKind::Text { flow_polygon, .. } = k {
+            *flow_polygon = Some(rustgis_map::layout::FlowPolygon::new(vec![(0., 0.), (1., 0.), (1., 1.), (0., 1.)]).unwrap());
+        }
+    })
+}
+
+#[test]
+fn polygon_ink_includes_outlines_and_skips_clear_marks() {
+    let losses = |l: &Layout| text_losses(l, &[], 96., &PageInfo::default());
+    let clear = format!("{{color=#00000000}}{}{{/color}}", "clear ".repeat(120));
+    let mut l = polygon_page(&clear);
+    l.elements[0].x = -12.;
+    assert!(losses(&l).is_empty());
+    let mixed = polygon_page(&format!("{clear}visible"));
+    assert_eq!(losses(&mixed)[0].flow.unwrap().words, 1);
+    let mut l = polygon_page("M");
+    l.elements[0].x = -2.4;
+    if let ElementKind::Text { outline, .. } = &mut l.elements[0].kind {
+        *outline = Some(rustgis_map::layout::TextOutline { color: Rgba::rgb(0, 0, 0), width: 5., color_unread: false });
+    }
+    assert!(losses(&l).iter().any(|loss| loss.off_page));
+    l.elements[0].x = 0.;
+    assert!(losses(&l).is_empty());
+}
+
+#[test]
+fn polygon_halo_is_one_coat_behind_all_lines() {
+    let mut l = polygon_page("First\nSecond");
+    if let ElementKind::Text { halo, .. } = &mut l.elements[0].kind {
+        (halo.on, halo.color, halo.width) = (true, Some(Rgba::rgb(0, 0, 255)), 2.);
+    }
+    let out = svg(&l);
+    assert_eq!(out.matches("aria-hidden").count(), 1);
+    let (behind, front) = out.split_once("</g>").unwrap();
+    for word in ["First", "Second"] {
+        assert!(behind.contains(word) && front.contains(word));
+    }
+}
