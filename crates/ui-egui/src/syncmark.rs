@@ -61,6 +61,19 @@ impl rustgis_engine::data::progress::Probe for Stop {
     fn advance(&self, _: u64) {}
 }
 
+/// [`Stop`], and once the permission a download was started with no longer holds.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct StopUnless(pub(crate) Arc<AtomicBool>, pub(crate) Option<rustgis_engine::render::rustgis_tiles::cache::Still>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl rustgis_engine::data::progress::Probe for StopUnless {
+    fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed) || self.1.as_ref().is_some_and(|still| !still())
+    }
+    fn begin(&self, _: u64) {}
+    fn advance(&self, _: u64) {}
+}
+
 impl Entry {
     /// Takes in its hash if it has landed: the answer, when it hashed the layer as the entry has
     /// it. Whether a hash landed, freeing its turn.

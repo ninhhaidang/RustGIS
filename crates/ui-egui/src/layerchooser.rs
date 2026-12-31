@@ -266,38 +266,54 @@ pub(crate) fn with_package_folder(
     then: impl FnOnce(&mut RustGisApp, &str) -> Result<Value, String> + 'static,
 ) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
-    if is_package(path) {
-        let named = std::env::var_os(rustgis_engine::data::dirs::PACKAGES_ENV).is_some_and(|v| !v.is_empty());
-        if !app.ui.ask_packages_folder || named || cfg!(any(target_os = "android", target_os = "ios")) {
-            return then(app, path);
-        }
-        // Kept as given: a relative one is read from the folder of the project it is added to.
-        let path = path.to_string();
-        let file = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-        let title = crate::i18n::fmt("Choose Where to Unpack {name}", &[("name", &file)]);
-        let id = app.ui.folder_asks.iter().map(|a| a.id).max().map_or(0, |id| id.wrapping_add(1));
-        let follows_open = crate::reading_a_project(app);
-        app.ui.folder_asks.push(FolderAsk { id, opened: app.session.opened, follows_open, lost: false });
-        return app.ask_folder(Some(&title), move |app, folder| {
-            let Some(i) = app.ui.folder_asks.iter().position(|a| a.id == id) else { return Ok(Value::Null) };
-            let asked = app.ui.folder_asks.remove(i);
-            let Some(folder) = folder else { return Ok(Value::Null) };
-            // The dialog may answer later: what was asked for in one project may not land in
-            // another. One asked for while a project is still being read goes with that open.
-            if let Some(refusal) = asked.refusal(app) {
-                app.session.notify(refusal, false);
-                return Ok(Value::Null);
-            }
-            // The pickers hand paths over as text: a name that isn't would be another folder.
-            if folder.contains('\u{FFFD}') {
-                let text = tl!("That folder's name isn't readable as text, so nothing was added: choose another folder.");
-                app.session.notify(text.to_string(), false);
-                return Ok(Value::Null);
-            }
-            unpacking_in(app, &path, Some(std::path::PathBuf::from(folder)), |app| then(app, &path))
-        });
+    if is_package(path) && asks_package_folder(app) {
+        let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+        return ask_package_folder(app, path, &file, then);
     }
     then(app, path)
+}
+
+/// Whether the folder to unpack each package in is asked for: Ask Where to Unpack Packages is on,
+/// `RUSTGIS_PACKAGES_DIR` names none, and it isn't a phone.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn asks_package_folder(app: &RustGisApp) -> bool {
+    let named = std::env::var_os(rustgis_engine::data::dirs::PACKAGES_ENV).is_some_and(|v| !v.is_empty());
+    app.ui.ask_packages_folder && !named && !cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+/// Asks for the folder to unpack the package `file` in, then runs `then` with its `path`, or its
+/// address, and that folder set for it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ask_package_folder(
+    app: &mut RustGisApp,
+    path: &str,
+    file: &str,
+    then: impl FnOnce(&mut RustGisApp, &str) -> Result<Value, String> + 'static,
+) -> Result<Value, String> {
+    // Kept as given: a relative one is read from the folder of the project it is added to.
+    let path = path.to_string();
+    let title = crate::i18n::fmt("Choose Where to Unpack {name}", &[("name", file)]);
+    let id = app.ui.folder_asks.iter().map(|a| a.id).max().map_or(0, |id| id.wrapping_add(1));
+    let follows_open = crate::reading_a_project(app);
+    app.ui.folder_asks.push(FolderAsk { id, opened: app.session.opened, follows_open, lost: false });
+    app.ask_folder(Some(&title), move |app, folder| {
+        let Some(i) = app.ui.folder_asks.iter().position(|a| a.id == id) else { return Ok(Value::Null) };
+        let asked = app.ui.folder_asks.remove(i);
+        let Some(folder) = folder else { return Ok(Value::Null) };
+        // The dialog may answer later: what was asked for in one project may not land in
+        // another. One asked for while a project is still being read goes with that open.
+        if let Some(refusal) = asked.refusal(app) {
+            app.session.notify(refusal, false);
+            return Ok(Value::Null);
+        }
+        // The pickers hand paths over as text: a name that isn't would be another folder.
+        if folder.contains('\u{FFFD}') {
+            let text = tl!("That folder's name isn't readable as text, so nothing was added: choose another folder.");
+            app.session.notify(text.to_string(), false);
+            return Ok(Value::Null);
+        }
+        unpacking_in(app, &path, Some(std::path::PathBuf::from(folder)), |app| then(app, &path))
+    })
 }
 
 /// [`add_file`] for a data file: asks which layers to add, or adds it.
@@ -1535,6 +1551,54 @@ mod tests {
         };
         let next = RustGisApp::new(Session::new(Project::default())).with_services(services);
         assert!(next.ui.ask_packages_folder);
+    }
+
+    /// A package by its address (#5086): the folder is asked for before anything is fetched, and
+    /// the package that comes is unpacked there, off the frame.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_package_by_address_asks_for_its_folder_first() {
+        if std::env::var_os(rustgis_engine::data::dirs::PACKAGES_ENV).is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let _turn = crate::fetching::turn();
+        let dir = tempfile::tempdir().unwrap();
+        // As above: a file stands where the folder would be, so nothing is written.
+        let chosen = dir.path().join("chosen");
+        std::fs::write(&chosen, "").unwrap();
+        let server = crate::fetching::slow_ranges(vec![0u8; 32]);
+        let p = json!({"url": format!("{}/Chile.ppkx", server.origin)});
+        let mut app = RustGisApp::new(Session::new(Project::default()));
+        app.ui.ask_packages_folder = true;
+
+        // What a package doesn't take is refused before its folder is asked for.
+        crate::dialogs::PICKED.with(|p| *p.borrow_mut() = Some(chosen.display().to_string()));
+        for key in ["cog", "cube"] {
+            let mut p = p.clone();
+            p[key] = json!(true);
+            let error = app.run("ui.addUrl", p).unwrap_err();
+            assert!(error.contains(&format!("leave out \"{key}\"")), "{error}");
+        }
+        assert!(app.ui.downloads.is_empty() && crate::dialogs::PICKED.with(|p| p.borrow().is_some()), "no folder was asked for");
+
+        crate::dialogs::PICKED.with(|p| *p.borrow_mut() = None);
+        app.run("ui.addUrl", p.clone()).unwrap();
+        assert!(app.ui.downloads.is_empty(), "cancelled, nothing is fetched");
+
+        crate::dialogs::PICKED.with(|p| *p.borrow_mut() = Some(chosen.display().to_string()));
+        let mark = app.session.notice_mark();
+        app.run("ui.addUrl", p).unwrap();
+        assert_eq!(app.ui.downloads.len(), 1);
+        let started = web_time::Instant::now();
+        while !app.ui.downloads.is_empty() || !app.ui.page_reads.is_empty() || !app.ui.page_queue.is_empty() {
+            assert!(started.elapsed().as_secs() < 60, "the package didn't land");
+            app.poll_data_downloads();
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: it is downloaded and unpacked on threads
+        }
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(said.iter().any(|t| t.contains(&chosen.display().to_string())), "{said:?}");
+        app.poll_data_downloads();
+        assert!(app.ui.package_folders.is_empty());
     }
 
     /// The system's folder dialog answers later: an answer for a project replaced meanwhile adds

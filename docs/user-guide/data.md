@@ -159,9 +159,16 @@ by its path (`p30/city.xml`). The browser has no folder to unpack to,
 and can't open a `.gdb` folder either: open the package in the desktop app, or convert its data
 to a format the browser reads (such as a GeoPackage) and add that.
 
+On the desktop and the command line, a package on the web is added by its address, with
+**From URL…** or `layer.addUrl`: its file name must be in the address (`…/Chile.ppkx`, whatever query follows).
+It is downloaded whole (512 MB at most), unpacked to the packages folder and added as above, all its datasets, the
+one `"layer"` names or those `"layers"` lists; **From URL…** doesn't list them to choose from. The project keeps the path of the
+data in that folder, not the address, and the same package downloaded again, or opened from a file,
+reuses the folder.
+
 To choose the folder instead, turn **Ask Where to Unpack Packages** on in the Add Data menu of the
 desktop app. It then asks for a folder each time you open a package with Add Data, Open Project, the
-Browser pane, a saved data source or a drop, and unpacks it to a folder of its own inside the one
+Browser pane, a saved data source, **From URL…** (before it is downloaded) or a drop, and unpacks it to a folder of its own inside the one
 chosen. The folder is for that one add. Choose a folder only you can change: a package already
 unpacked there is used as it is. It doesn't ask while `RUSTGIS_PACKAGES_DIR` is set, or for a file
 named on the command line, a script, a model or the Assistant: those use the packages folder.

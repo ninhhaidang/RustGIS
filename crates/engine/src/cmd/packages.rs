@@ -9,6 +9,9 @@
 //! What the package holds that isn't data (its project, maps and layers, toolboxes and styles) is
 //! said with its loss code; its older version folders, copies of the same data, are said too.
 //!
+//! One given by its address (`layer.addUrl`, #5086) is downloaded, unpacked from the bytes that came
+//! ([`fetched`]) and added the same way: the project names its data in the folder, not the address.
+//!
 //! In the desktop app the unpack and the datasets' reads run on Add Data's read thread
 //! ([`ahead`]), with progress and Cancel. Native only: the browser has no folder to unpack to.
 
@@ -26,7 +29,7 @@ const NAME: &str = "Add Data";
 const MAX_NAMED: usize = 12;
 
 /// Whether `path` is named like an ArcGIS package (by its extension, in any case).
-fn has_package_name(path: &str) -> bool {
+pub(crate) fn has_package_name(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -61,7 +64,7 @@ struct Member {
 /// What [`ahead`] read: the package opened, or why not. The unpacking folders that couldn't be
 /// removed meanwhile wait to be said, whether or not the read lands
 /// ([`Session::say_packages_left_behind`]).
-pub(crate) struct PackageRead {
+pub struct PackageRead {
     opened: Result<Opened, String>,
 }
 
@@ -71,13 +74,13 @@ fn key(p: &Value) -> String {
 }
 
 /// The packages folder for `s`, or why there is none.
-fn folder(s: &Session, path: &str) -> Result<PathBuf, String> {
-    s.packages_folder_for(path).ok_or_else(|| {
-        format!(
-            "{path}: there is no folder to unpack packages to (no documents folder); name one with {}",
-            rustgis_data::dirs::PACKAGES_ENV
-        )
-    })
+pub(crate) fn folder(s: &Session, path: &str) -> Result<PathBuf, String> {
+    s.packages_folder_for(path).ok_or_else(|| no_folder(path))
+}
+
+/// Why the package `path` can't be unpacked when there is no packages folder.
+pub(crate) fn no_folder(path: &str) -> String {
+    format!("{path}: there is no folder to unpack packages to (no documents folder); name one with {}", rustgis_data::dirs::PACKAGES_ENV)
 }
 
 /// An item's path inside the package, with `/` between its parts on every system.
@@ -478,13 +481,18 @@ impl Index {
 
 /// Unpacks the package at `path` into `packages` and picks what `p` asks for: the dataset or layer
 /// `"layer"` names, those `"layers"` names, or every dataset. The package is looked through once,
-/// whatever the number of names.
-fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
+/// whatever the number of names. `held`: its bytes, for one that is no file on this computer, whose
+/// `path` is its file name.
+fn open(path: &str, held: Option<&[u8]>, packages: &Path, p: &Value) -> Result<Opened, String> {
     // Each error names the package or the file it is about; its cause's code goes in front.
     let in_words = |e: rustgis_data::DataError| e.code().map_or_else(|| e.to_string(), |code| code.message(&e));
     let shown = Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
     let Wanted { names: wanted, list: listed_by_name } = wanted(p, &shown)?;
-    let unpacked = package::unpack_within(Path::new(path), packages, package::Limits::default()).map_err(in_words)?;
+    let unpacked = match held {
+        Some(bytes) => package::unpack_bytes(path, bytes, packages, package::Limits::default()),
+        None => package::unpack_within(Path::new(path), packages, package::Limits::default()),
+    }
+    .map_err(in_words)?;
     #[cfg(test)]
     LOOKS.with(|n| n.set(n.get() + 1));
     let contents = package::contents(&unpacked.folder).map_err(in_words)?;
@@ -842,27 +850,80 @@ pub(crate) fn ahead(s: &Session, p: &Value, preview: bool) -> Option<super::read
     let path = ps(p, "path")?.to_string();
     let packages = folder(s, &path).ok()?;
     let p = p.clone();
-    Some(super::reads::ahead(NAME, key(&p), move || {
-        let opened = open(&path, &packages, &p).and_then(|opened| within_memory(&path, opened)).and_then(|mut opened| {
-            for member in &mut opened.members {
-                // Cancel looked at between datasets too, which a reader may not.
-                rustgis_data::progress::check().map_err(|e| e.to_string())?;
-                // A dataset's read that fails gives its failure to the command, as Add Data's own.
-                member.ready = super::layer::add_data_ahead(&member.params, preview).and_then(|work| work.run_here().ok());
-                // A geodatabase's feature classes and tables too, which Add Data reads as it adds
-                // them when the geodatabase is added by itself: here on the read thread, Cancel
-                // looked at row by row.
-                if let Some(gdb) = ps(&member.params, "path").filter(|path| rustgis_data::filegdb::is_geodatabase(Path::new(path))) {
-                    let layer = ps(&member.params, "layer").map(str::trim).filter(|l| !l.is_empty());
-                    let read = rustgis_data::filegdb::read_dir(Path::new(gdb), layer);
-                    super::missing_codes::look_through(read.iter().flat_map(|read| &read.layers));
-                    member.geodatabase = Some(read);
-                }
-            }
-            Ok(opened)
-        });
-        PackageRead { opened }
-    }))
+    Some(super::reads::ahead(NAME, key(&p), move || PackageRead { opened: open_and_read(&path, None, &packages, &p, preview) }))
+}
+
+/// [`open`], with each dataset's own read made after it, within the memory planned for.
+fn open_and_read(path: &str, held: Option<&[u8]>, packages: &Path, p: &Value, preview: bool) -> Result<Opened, String> {
+    let mut opened = open(path, held, packages, p).and_then(|opened| within_memory(path, opened))?;
+    for member in &mut opened.members {
+        // Cancel looked at between datasets too, which a reader may not.
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        // A dataset's read that fails gives its failure to the command, as Add Data's own.
+        member.ready = super::layer::add_data_ahead(&member.params, preview).and_then(|work| work.run_here().ok());
+        // A geodatabase's feature classes and tables too, which Add Data reads as it adds
+        // them when the geodatabase is added by itself: here on the read thread, Cancel
+        // looked at row by row.
+        if let Some(gdb) = ps(&member.params, "path").filter(|path| rustgis_data::filegdb::is_geodatabase(Path::new(path))) {
+            let layer = ps(&member.params, "layer").map(str::trim).filter(|l| !l.is_empty());
+            let read = rustgis_data::filegdb::read_dir(Path::new(gdb), layer);
+            super::missing_codes::look_through(read.iter().flat_map(|read| &read.layers));
+            member.geodatabase = Some(read);
+        }
+    }
+    Ok(opened)
+}
+
+/// What a download's parameters give each dataset of a package, as `layer.addData` takes it: the
+/// rest say how the file is fetched, or are the command's own.
+const FOR_DATASETS: &[&str] = &[
+    "layer",
+    "layers",
+    "name",
+    "x",
+    "y",
+    "wkt",
+    "crs",
+    "encoding",
+    "delimiter",
+    "paperSpace",
+    "blocks",
+    "stream",
+    "pdfLayers",
+    "fields",
+    "columns",
+    "scaled",
+];
+
+/// The package downloaded as `bytes`, named `name`, unpacked in `packages` and opened as `p`
+/// asks: for [`add_fetched`]. With `ahead` (the app, off its window), its datasets are read here
+/// too; without, as each is added.
+pub(crate) fn fetched(name: &str, bytes: &[u8], packages: &Path, p: &Value, ahead: bool) -> Result<PackageRead, String> {
+    if super::layer::is_html_page(bytes) {
+        return Err(format!("{name}: a web page answered, not a data file"));
+    }
+    let given: serde_json::Map<String, Value> = FOR_DATASETS.iter().filter_map(|&k| p.get(k).map(|v| (k.to_string(), v.clone()))).collect();
+    let p = Value::Object(given);
+    let opened = if ahead {
+        open_and_read(name, Some(bytes), packages, &p, true)?
+    } else {
+        open(name, Some(bytes), packages, &p).and_then(|opened| within_memory(name, opened))?
+    };
+    Ok(PackageRead { opened: Ok(opened) })
+}
+
+/// Adds a package downloaded ([`fetched`]), as [`add`] adds one on this computer. With `"zoom"`
+/// false the view stays, on an empty map too.
+pub(crate) fn add_fetched(s: &mut Session, p: &Value, name: &str, read: PackageRead) -> CmdResult {
+    let map = s.map().instance_id();
+    let view = (super::b(p, "zoom") == Some(false)).then(|| s.map().camera);
+    let out = add_read(s, p, name, read)?;
+    if let Some(view) = view
+        && s.map().instance_id() == map
+    {
+        s.map_mut().camera = view;
+    }
+    Ok(out)
 }
 
 /// Add Data of a package: unpacks it (or takes the read made ahead) and adds the datasets it
@@ -874,9 +935,14 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
         // Bounded as the read made ahead is: here each dataset is read and added in turn, but the
         // whole of it is held by the project after (#4159).
         None => PackageRead {
-            opened: folder(s, path).and_then(|packages| open(path, &packages, p)).and_then(|opened| within_memory(path, opened)),
+            opened: folder(s, path).and_then(|packages| open(path, None, &packages, p)).and_then(|opened| within_memory(path, opened)),
         },
     };
+    add_read(s, p, path, read)
+}
+
+/// Adds what was read of the package at `path` (or of that file name).
+fn add_read(s: &mut Session, p: &Value, path: &str, read: PackageRead) -> CmdResult {
     s.say_packages_left_behind();
     let Opened { unpacked, contents, members, unresolved } = read.opened?;
     let shown = Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
@@ -1109,7 +1175,7 @@ pub(crate) fn list_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWor
 
 /// The package at `path` unpacked and its datasets listed ([`ListRead`]).
 fn unpack_and_list(path: &str, packages: &Path, p: &Value) -> Result<(Opened, Vec<Option<DatasetLayers>>), String> {
-    let opened = open(path, packages, &json!({"path": path}))?;
+    let opened = open(path, None, packages, &json!({"path": path}))?;
     let mut listed = Vec::with_capacity(opened.contents.items.len());
     // One session for the listings, its notices taken after each.
     let mut own = Session::new(crate::Project::default());
@@ -1533,7 +1599,7 @@ mod tests {
         let path = package_of(&dir, &[("esriinfo/item.pkinfo", INFO), ("p30/many.gpkg", &gpkg)]);
         let p = json!({"path": path.display().to_string(), "layers": ["p30/many.gpkg", "p30/many.gpkg/f_20", "p30/many.gpkg/a_15", "p30/many.gpkg/a_01"]});
         LISTINGS.with(|n| n.set(0));
-        let opened = open(&path.display().to_string(), &dir.join("Packages"), &p).unwrap();
+        let opened = open(&path.display().to_string(), None, &dir.join("Packages"), &p).unwrap();
         assert_eq!(LISTINGS.with(std::cell::Cell::get), 1, "the GeoPackage catalog is read once");
         let layers: Vec<Option<&str>> = opened.members.iter().map(|m| ps(&m.params, "layer")).collect();
         assert_eq!(layers, [None, Some("a_15")], "f_20 and a_01 are brought by the whole add; a_15 is not");
@@ -1549,7 +1615,7 @@ mod tests {
         let layers: Vec<String> = (0..30_000).map(|i| format!("p30/doc.pdf/{i}")).collect();
         let p = json!({"path": path.display().to_string(), "layers": layers});
         let started = std::time::Instant::now();
-        let opened = open(&path.display().to_string(), &dir.join("Packages"), &p).unwrap();
+        let opened = open(&path.display().to_string(), None, &dir.join("Packages"), &p).unwrap();
         assert_eq!(opened.members.len(), 30_000);
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
         assert!(opened.members.iter().all(|m| m.params.get("layers").is_none()));
