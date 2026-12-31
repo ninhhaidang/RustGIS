@@ -42,6 +42,7 @@ mod range_server_fixture;
 mod raster_mask;
 #[cfg(not(target_arch = "wasm32"))]
 mod remembered_database_packets;
+mod reverse_geocode;
 #[path = "../common/scaled_raster_fixture.rs"]
 mod scaled_raster_fixture;
 mod scaled_tiles;

@@ -2249,6 +2249,7 @@ pub(crate) fn ahead_on_copy_with_sql(
         copy.zones_ahead = Some(super::imagery::ZonesAhead::Recording(Vec::new()));
         copy.points_ahead = Some(super::imagery::PointsAhead::Recording(Vec::new()));
         copy.models_ahead = Some(ModelsAhead::Recording(Vec::new()));
+        copy.geocodes_ahead = Some(super::geocode::Ahead::Recording(Vec::new()));
         rustgis_data::source::duckdb::with_local_passwords(|| {
             let prefix = copy.run(command, &p);
             let mut ran = super::gp::ran_ahead(&mut copy);

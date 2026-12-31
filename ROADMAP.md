@@ -245,7 +245,7 @@ attributes kept.
   (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer
   or the view, today).
 - ISEA3H (DGGAL) and DGGRID grids, next to Generate Tessellation's H3, S2, A5 and hexagons _(open)_.
-- Reverse geocoding; a viewshed that fetches its own elevation, where today Elevation From Tiles
+- Reverse geocoding of a layer's points; a viewshed that fetches its own elevation, where today Elevation From Tiles
   makes the DEM layer first _(open)_.
 
 ### Lay out and share

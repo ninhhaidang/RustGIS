@@ -379,6 +379,7 @@ map.removeTiles name? index? id?
 map.rename name map?
 map.repairTiles name? index? id? path
 map.resetNorth
+map.reverseGeocode lon lat provider? url?
 map.route from to via? mode? avoid? imperial? language? url? addLayer? zoom? answer? route?
 map.save path map?
 map.search query limit? go?

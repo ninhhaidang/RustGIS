@@ -1358,6 +1358,7 @@ pub(crate) struct RanAheads {
     /// Selection effects and inner reads keep the parent admission through live replay.
     pub(crate) selection_admission: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
     grids: Vec<crate::image_grid::Prepared>,
+    geocodes: Vec<super::geocode::Answered>,
     /// `layer.addSql` queries by script line or task step: those prepared past the copy-ahead
     /// prefix (#4846), and a task's own that the copy ran (#5670).
     pub(crate) sql_steps: std::collections::VecDeque<(usize, super::layer::PreparedSql)>,
@@ -1381,6 +1382,7 @@ impl RanAheads {
             retained: None,
             selection_admission: None,
             grids: Vec::new(),
+            geocodes: Vec::new(),
             sql_steps,
             item: None,
         }
@@ -1412,6 +1414,7 @@ pub(crate) fn taking<T>(s: &mut Session, ran: RanAheads, run: impl FnOnce(&mut S
     s.points_ahead = Some(super::imagery::PointsAhead::Taking(ran.points.into()));
     s.models_ahead = Some(super::workflows::ModelsAhead::Taking(ran.models.into()));
     s.sql_ahead = ran.sql_steps;
+    s.geocodes_ahead = Some(super::geocode::Ahead::Taking(ran.geocodes.into()));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(s)));
     s.tools_ahead = None;
     s.files_ahead = None;
@@ -1421,6 +1424,7 @@ pub(crate) fn taking<T>(s: &mut Session, ran: RanAheads, run: impl FnOnce(&mut S
     s.sql_ahead.clear();
     s.selection_admission = previous_admission;
     s.grids_ahead = None;
+    s.geocodes_ahead = None;
     r.unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
 
@@ -1463,6 +1467,10 @@ pub(crate) fn ran_ahead(s: &mut Session) -> RanAheads {
         Some(crate::image_grid::Ahead::Recording(read)) => read,
         _ => Vec::new(),
     };
+    let geocodes = match s.geocodes_ahead.take() {
+        Some(super::geocode::Ahead::Recording(answers)) => answers,
+        _ => Vec::new(),
+    };
     let mut sql_steps = std::collections::VecDeque::new();
     let tools = tools
         .into_iter()
@@ -1482,6 +1490,7 @@ pub(crate) fn ran_ahead(s: &mut Session) -> RanAheads {
         points,
         models,
         grids,
+        geocodes,
         retained: None,
         selection_admission: s.selection_admission.clone(),
         sql_steps,

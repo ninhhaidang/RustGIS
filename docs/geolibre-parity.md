@@ -187,7 +187,8 @@ model-builder.md, segmentation.md, obia.md_
   (_Roadmap: analyse_).
 - [ ] **Geocoding**: forward, batch and reverse, with multiple providers and a place search box.
   Partial: place search and address tables (Nominatim, Photon, PDOK's Locatieserver or your own server), a local locator,
-  a search box. Missing: reverse geocoding (_Roadmap: analyse_).
+  a search box, and the address at a point. Missing:
+  reverse geocoding of a layer's points (_Roadmap: analyse_).
 - [ ] **Spatial statistics**: Emerging Hot Spot (Getis-Ord Gi\*), composite score builder.
   Partial: Suitability Modeler (_Roadmap: analyse_ for hot spots).
 - [ ] **H3 and DGGS grids**: H3, A5, DGGRID, DGGAL. Partial: H3, S2, A5 and anchored hexagon grids (Generate Tessellation, Aggregate Points to Grid; [#2726](https://github.com/opengeos/RustGIS/issues/2726)); DGGRID and DGGAL _Roadmap: analyse_.

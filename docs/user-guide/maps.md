@@ -373,6 +373,19 @@ Bureau for U.S. street addresses (desktop/CLI, or a CORS-enabled proxy on the we
 own given by its address) and zooms to the one picked. The search goes to that server over the network; see
 [Geocoding addresses](data.md#geocoding-addresses) for whole tables.
 
+The other way round, right-click the map and pick **Find Address Here** to get the address at
+that point from OpenStreetMap's Nominatim, with how far from the point the place it found is. The
+clicked coordinates go to that server. The app's own lookups there (Find Address Here, Find
+Place, the search box, Directions and Geocode Addresses) share one queue: each waits until the
+one before is answered (the desktop app gives up on one after a minute) and 1.1 seconds have passed since it was sent, as the server's
+[usage policy](https://operations.osmfoundation.org/policies/nominatim/) asks. Commands aren't
+counted in it. From the command line or a desktop script, `map.reverseGeocode` takes `lon` and
+`lat` (in the web app, which can't run it from a script, use the map's menu), and also asks a
+[Photon](https://photon.komoot.io) server (`"provider": "photon"`) or a geocoder of your own
+(`url`). It returns `found: true` with the `place` and `distanceMeters`, or only `found: false`
+where the server knows no address. The PDOK and Census geocoders aren't asked
+for addresses at a point.
+
 The **search box** at the foot of the left pane searches the map as you type: a latitude and
 longitude (`40.7, -74.0`, `40.7N 74W` or `40°42'46"N 74°0'21"W`; latitude first unless the
 letters or a number past ±90 say otherwise), a UTM position or an MGRS reference (see

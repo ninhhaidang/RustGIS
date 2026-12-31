@@ -1899,6 +1899,9 @@ pub struct Session {
     /// Original grids read by a script worker and consumed at landing without file I/O.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) grids_ahead: Option<image_grid::Ahead>,
+    /// Geocoder answers a script worker fetched, taken as the live script reaches their lines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) geocodes_ahead: Option<cmd::geocode::Ahead>,
     /// The zones' spectral means a script read on that copy, which its run here takes
     /// ([`cmd::imagery::ZonesAhead`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -2703,6 +2706,8 @@ impl Session {
             files_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             grids_ahead: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            geocodes_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             zones_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]

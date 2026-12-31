@@ -459,13 +459,8 @@ fn pick(app: &mut RustGisApp, row: Row) {
         Row::SearchPlaces => {
             match Geocoder::new(None, None) {
                 Ok(g) => {
-                    let slot: Answer = crate::Slot::default();
-                    let land = slot.clone();
                     let url = g.url(&st.searched, PLACES);
-                    rustgis_engine::render::rustgis_tiles::cache::download(
-                        &url,
-                        Box::new(move |r| *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r)),
-                    );
+                    let slot = crate::geocodeui::fetch(&mut app.ui.geocode.nominatim, &g, &url);
                     st.pending = Some((g, slot));
                     st.places = Places::Searching;
                     st.open = true;
