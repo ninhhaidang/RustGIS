@@ -2515,6 +2515,8 @@ pub struct RustGisApp {
     pub quit_requested: bool,
     /// Hosted inside an untrusted web frame (`?embed`): project imports stay peer-contained.
     pub embedded: bool,
+    /// A web PR preview keeps preferences only until the page closes.
+    pub web_preview: bool,
     logo: Option<egui::TextureHandle>,
     pub services: Services,
     /// Autosave's interval, its last copy, and the copy an earlier run left (#873).
@@ -2935,6 +2937,7 @@ impl RustGisApp {
             sent_title: String::new(),
             quit_requested: false,
             embedded: false,
+            web_preview: false,
             logo: None,
             services: Services::default(),
             #[cfg(not(target_arch = "wasm32"))]

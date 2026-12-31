@@ -1232,7 +1232,10 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   and says why. After a crash it starts with the sample too, in case the project is what crashed, and offers
   back the [recovery copy](#autosave-and-recovery) autosave kept of unsaved work, if any;
   starting `rustgis --sample` also skips the start-up project. The choices are remembered on this
-  computer, or in this browser for the web app. Opening files from the command line starts a blank
-  map.
+  computer, or in this browser for the web app. **Start With** supplies the default for the next
+  launch. A launch option such as `?blank` can override it.
+  In an embedded web view, **This Session Only** sets the basemap of new maps during that visit.
+  The host controls which project opens.
+  Opening files from the command line starts a blank map.
   The Project › Start page's **Recent Projects** list (the desktop app, [see Projects](index.md#projects)) is
   kept the same way and doesn't change what RustGIS opens with.

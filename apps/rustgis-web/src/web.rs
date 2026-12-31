@@ -107,6 +107,7 @@ pub fn start() {
                         host_queue.clone(),
                     ));
                     app.embedded = embedded;
+                    app.web_preview = preview;
                     // Settings › Start-up, unless `?blank`, `?projection=EPSG:3010` (a preset id,
                     // `mercator`, `globe`) or `?extent=minLon,minLat,maxLon,maxLat` says otherwise
                     // for this visit.

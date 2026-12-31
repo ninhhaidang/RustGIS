@@ -4595,7 +4595,15 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         language_menu(app, ui);
         worldview_menu(app, ui);
     });
-    group(ui, "Start-up", |ui| start_project_menu(app, ui));
+    let startup_caption = if app.embedded { "This Session Only" } else { "Start-up" };
+    group_as(ui, "Start-up", startup_caption, |ui| {
+        if !app.embedded {
+            start_project_menu(app, ui);
+            start_projection_menu(app, ui);
+            start_extent_menu(app, ui);
+        }
+        start_basemap_menu(app, ui);
+    });
     group(ui, "Zoom", |ui| {
         point_scale_menu(app, ui);
         scale_list_menu(app, ui);
@@ -4956,6 +4964,13 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
         "What RustGIS opens with: the World Atlas sample or a blank map."
     };
     big_menu(ui, app, "map", &label, tip, move |ui, app| {
+        let note = if app.web_preview {
+            "Preview settings last until this page closes."
+        } else {
+            "The saved choice is the default for the next launch."
+        };
+        ui.label(tl!(note));
+        ui.separator();
         for (w, name) in [(StartWith::Sample, tl!("World Atlas")), (StartWith::Blank, tl!("Blank Map"))] {
             if choice_row(ui, with == w, name).clicked() {
                 let _ = app.run("ui.startup", json!({"project": w.json()}));
@@ -4994,9 +5009,6 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
             }
         }
     });
-    start_projection_menu(app, ui);
-    start_extent_menu(app, ui);
-    start_basemap_menu(app, ui);
 }
 
 /// Settings › Start-up › Basemap: what new maps are drawn on, and the blank one's paper colour.
@@ -7520,6 +7532,36 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    #[test]
+    fn start_with_is_hidden_in_an_embedded_view() {
+        let mut h = tab_harness(RustGisApp::with_sample(), settings_tab);
+        assert!(h.query_by_label_contains("Start With").is_some(), "the normal app offers the startup choice");
+
+        h.state_mut().embedded = true;
+        h.run();
+        assert!(h.query_by_label_contains("Start With").is_none(), "an embedded app cannot save a startup project");
+        assert!(h.query_by_label_contains("Projection").is_none(), "embedded views cannot apply a startup projection");
+        assert!(h.query_by_label_contains("Extent").is_none(), "embedded views cannot apply a startup extent");
+        assert!(h.query_by_label_contains("Basemap").is_some(), "the basemap still applies to new maps");
+    }
+
+    #[test]
+    fn start_with_explains_how_long_preferences_last() {
+        let mut h = tab_harness(RustGisApp::with_sample(), settings_tab);
+        h.get_by_label_contains("Start With").click();
+        h.run();
+        let saved = "The saved choice is the default for the next launch.";
+        assert!(h.query_by_label(saved).is_some());
+
+        h.state_mut().web_preview = true;
+        h.run();
+        assert!(
+            h.query_by_label("Preview settings last until this page closes.").is_some(),
+            "the preview explains its preference lifetime"
+        );
+        assert!(h.query_by_label(saved).is_none());
     }
 
     /// The Display Filters box is the selected layer's: its own filter, or what was typed for it,
