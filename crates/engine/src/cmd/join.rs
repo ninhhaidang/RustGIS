@@ -36,6 +36,8 @@ thread_local! {
     static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many rows were matched against a joined side.
     static MATCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many fields a `not_given` call indexes.
+    static INDEXED_FIELDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn commands() -> Vec<C> {
@@ -501,6 +503,10 @@ fn patch(layers: &mut [Layer], tables: &[Table], at: usize) -> bool {
         // The joined values too: ids are given again, and a command that drops a row and adds one
         // with its id and key leaves only its lack of them to tell the two apart.
         let rows = features.rows_differing(&join.applied.seen, &pairs);
+        // For large edits, rebuilding the join avoids writing most rows one cell at a time.
+        if rows.len() > features.len() / 2 {
+            return false;
+        }
         if !rows.is_empty() {
             let Ok(from) = source(layers, tables, layer, join) else { return false };
             // What the other rows' values keep, against the planned memory. A full join counts
@@ -1148,8 +1154,21 @@ fn differ(a: ValueRef, b: ValueRef) -> bool {
 pub(super) fn not_given<'a>(s: &mut Session, layer: u32, meant: impl Iterator<Item = (usize, &'a str, rustgis_data::Value)>) -> usize {
     s.refresh_joins();
     let Some(ds) = s.map().layer(layer).map(|l| &l.dataset) else { return 0 };
-    let given = |row: usize, name: &str| ds.field_index(name).map(|i| ds.value(row, i));
-    meant.filter(|(row, name, value)| given(*row, name).is_none_or(|g| differ(g, value.into()))).count()
+    let mut fields = HashMap::with_capacity(ds.fields.len());
+    for (at, field) in ds.fields.iter().enumerate() {
+        #[cfg(test)]
+        INDEXED_FIELDS.set(INDEXED_FIELDS.get() + 1);
+        fields.entry(field.name.to_ascii_lowercase()).or_insert(at);
+    }
+    let mut lookup_name = String::new();
+    meant
+        .filter(|(row, name, value)| {
+            lookup_name.clear();
+            lookup_name.push_str(name);
+            lookup_name.make_ascii_lowercase();
+            fields.get(&lookup_name).is_none_or(|&at| differ(ds.value(*row, at), value.into()))
+        })
+        .count()
 }
 
 /// The first joined field that `now` doesn't hold as `old` did, and its join: gone, defined
@@ -2943,6 +2962,73 @@ mod tests {
             assert!(all_values(&s) == all_values(&joined_whole(&s)), "seed step {step}: {told:#?}");
         }
         few
+    }
+
+    /// Patch exactly half the rows, but rebuild the join for a majority.
+    #[test]
+    fn a_patch_stops_at_half_the_rows() {
+        let mut s = session();
+        let layer = s.map().layer_by_name("areas").unwrap().id;
+        s.map_mut().layer_mut(layer).unwrap().dataset.features.truncate_rows(2);
+        add(&mut s, "areas", "census").unwrap();
+        let key = s.map().layer(layer).unwrap().dataset.field_index("code").unwrap();
+        s.map_mut().layer_mut(layer).unwrap().dataset.features.set_value(0, key, rustgis_data::Value::Int(2));
+        assert_eq!(matched(&mut s, Session::refresh_joins), 1, "one changed row is patched");
+        assert_eq!(people(&s).unwrap(), ["45", "45"]);
+
+        let mut s = joined_session();
+        let layer = s.map().layer_by_name("areas").unwrap().id;
+        let key = s.map().layer(layer).unwrap().dataset.field_index("code").unwrap();
+        s.map_mut().layer_mut(layer).unwrap().dataset.features.set_value(0, key, rustgis_data::Value::Int(0));
+        s.map_mut().layer_mut(layer).unwrap().dataset.features.set_value(1, key, rustgis_data::Value::Int(1));
+        assert_eq!(matched(&mut s, Session::refresh_joins), 3, "two changed rows fall back to matching the whole layer");
+        assert_eq!(people(&s).unwrap(), ["", "120", ""]);
+    }
+
+    /// A later join can reject a patch after an earlier one ran. The full fallback replaces both.
+    #[test]
+    fn a_later_join_falling_back_replaces_an_earlier_partial_patch() {
+        let mut s = session();
+        add(&mut s, "areas", "census").unwrap();
+        s.run("layer.addDataText", &json!({"fileName": "notes.csv", "text": "kind,note\na,alpha\nb,beta\nc,gamma\n", "name": "notes"}))
+            .unwrap();
+        s.run("layer.addJoin", &json!({"layer": "areas", "field": "kind", "joinTable": "notes"})).unwrap();
+        let layer = s.map().layer_by_name("areas").unwrap().id;
+        let ds = &s.map().layer(layer).unwrap().dataset;
+        let (code, kind) = (ds.field_index("code").unwrap(), ds.field_index("kind").unwrap());
+        {
+            let ds = &mut s.map_mut().layer_mut(layer).unwrap().dataset;
+            ds.features.set_value(0, code, rustgis_data::Value::Int(2));
+            ds.features.set_value(0, kind, rustgis_data::Value::Text("b".into()));
+            ds.features.set_value(1, kind, rustgis_data::Value::Text("c".into()));
+        }
+        assert_eq!(matched(&mut s, Session::refresh_joins), 7, "one row was patched, then both three-row joins were rebuilt");
+        assert_eq!(people(&s).unwrap(), ["45", "45", ""]);
+        assert_eq!(column(&s, "notes.note").unwrap(), ["beta", "gamma", "gamma"]);
+        assert_eq!(all_values(&s), all_values(&joined_whole(&s)));
+    }
+
+    /// Pasted values use one field index, with the first case-insensitive match as `field_index` does.
+    #[test]
+    fn not_given_indexes_fields_once_and_keeps_the_first_case_insensitive_match() {
+        use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value as Cell};
+
+        let mut ds = Dataset::new(
+            "twins",
+            GeometryType::None,
+            vec![Field::new("Tag", FieldType::Text), Field::new("tag", FieldType::Text), Field::new("other", FieldType::Integer)],
+        );
+        ds.push(None, vec![Cell::Text("first".into()), Cell::Text("second".into()), Cell::Int(7)]);
+        let mut s = Session::new(Project::default());
+        let layer = s.map_mut().add_dataset(ds);
+        let meant = (0..24).map(|i| match i % 3 {
+            0 => (0, "TAG", Cell::Text("first".into())),
+            1 => (0, "tag", Cell::Text("second".into())),
+            _ => (0, "OTHER", Cell::Int(7)),
+        });
+        super::INDEXED_FIELDS.set(0);
+        assert_eq!(super::not_given(&mut s, layer, meant), 8);
+        assert_eq!(super::INDEXED_FIELDS.get(), 3, "each field is indexed once for all pasted values");
     }
 
     #[test]
