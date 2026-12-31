@@ -14,6 +14,9 @@ Before picking work, read [ROADMAP.md](ROADMAP.md) (check Underway) and
 | the browser app (`apps/rustgis-web`) | [`apps/rustgis-web/AGENTS.md`](apps/rustgis-web/AGENTS.md) |
 | a reply to a review comment | [`.agents/skills/review-replies/SKILL.md`](.agents/skills/review-replies/SKILL.md) |
 
+To add a command, tool, format, pane, dialog or saved setting, see
+[where each one goes](docs/contributing.md#i-want-to-add).
+
 ## Never crash
 - No `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!` or `unsafe` in non-test code.
 - Input from files and command parameters is hostile: `get()` over indexing, clamp sizes, bound
