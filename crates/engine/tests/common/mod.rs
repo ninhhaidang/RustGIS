@@ -7,6 +7,7 @@ pub mod credit_fixture;
 pub mod layout_notices;
 pub mod picture_fixture;
 pub mod raster_fixture;
+mod temp_dir;
 
 pub static NO_CLASS_LABELS: rustgis_map::layout::ClassLabels = rustgis_map::layout::ClassLabels::NONE;
 pub static NO_HIDDEN_CLASSES: rustgis_map::layout::HiddenClasses = rustgis_map::layout::HiddenClasses::NONE;

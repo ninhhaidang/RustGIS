@@ -1,7 +1,9 @@
 //! A map export whose view is narrower than its credits says so (#3581).
 
-use super::credit_fixture::{Dir, credited, credited_with};
-use super::*;
+use crate::common::credit_fixture::{Dir, credited, credited_with};
+use crate::common::world;
+use rustgis_engine::Session;
+use serde_json::{Value, json};
 
 /// The notice, with the points the credit overruns by as `N` ([`credits_said`] writes it so).
 const SAID: &str = "the map's credits are N points wider than the picture, so their ends are cut off; fewer credited layers, or a wider picture, would show them whole";
@@ -96,7 +98,7 @@ fn the_map_image_narrower_than_its_credit_says_so() {
     let dir = Dir::new("map-image");
     let mut s = credited(&dir);
     let mark = s.notice_mark();
-    crate::cmd::share::map_png(&mut s, Some(100.0), Some(100.0), None).unwrap();
+    rustgis_engine::cmd::share::map_png(&mut s, Some(100.0), Some(100.0), None).unwrap();
     assert_eq!(credits_said(&s, mark), [format!("The map image: {SAID}")]);
 }
 

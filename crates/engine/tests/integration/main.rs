@@ -5,6 +5,7 @@ mod common;
 
 mod antimeridian_edit;
 mod change_notices;
+mod command_params;
 mod cut_reshape_trace;
 mod define_projection;
 mod field_time_zone;

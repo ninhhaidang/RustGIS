@@ -2,20 +2,23 @@
 //! layers' credits in the map's credit line and kept by a map exported to a GeoTIFF, and saved
 //! with the project, which then requires `layer-credit`.
 
-use super::credit_fixture::Dir;
-use super::*;
+use crate::common::credit_fixture::Dir;
+use crate::common::{new_session, world};
+use crate::range_server_fixture::serve_ranges;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+use rustgis_engine::{Project, Session};
+use serde_json::{Value, json};
 
 /// A session with one small raster layer, "Grid", whose GeoTIFF has the copyright `copyright`.
 fn gridded(copyright: Option<&str>) -> Session {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().basemap = rustgis_map::Basemap::Blank;
     s.view_size = (300.0, 200.0);
     let gt = GeoTransform { origin_x: 10.0, origin_y: 42.0, pixel_width: 1.0, pixel_height: -1.0 };
     let mut r = Raster::new("Grid", 2, 2, vec![vec![1.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
     r.copyright = copyright.map(str::to_string);
     let bytes = geotiff::write(&r, 0).unwrap();
-    crate::cmd::raster::add_raster(&mut s, "Grid", rustgis_map::RasterLayer::from_bytes(r, "grid.tif", bytes)).unwrap();
+    rustgis_engine::cmd::raster::add_raster(&mut s, "Grid", rustgis_map::RasterLayer::from_bytes(r, "grid.tif", bytes)).unwrap();
     s.run("map.goToXY", &json!({"lon": 11.0, "lat": 41.0, "scale": 5_000_000})).unwrap();
     s
 }
@@ -61,7 +64,7 @@ fn a_hidden_layers_credit_isnt_shown() {
 #[test]
 fn a_layers_credit_follows_the_tile_layers_credits() {
     let dir = Dir::new("credit-order");
-    let mut s = super::credit_fixture::credited_with(&dir, "© Tiles");
+    let mut s = crate::common::credit_fixture::credited_with(&dir, "© Tiles");
     s.run("layer.credit", &json!({"layer": "Countries", "credit": "Boundaries: Example Agency"})).unwrap();
     s.run("map.goToXY", &json!({"lon": 10.0, "lat": 20.0, "scale": 50_000_000})).unwrap();
     assert_eq!(exported(&mut s, &dir, "both.tif"), "© Tiles | Boundaries: Example Agency");
@@ -91,7 +94,7 @@ fn add_data_gives_its_layers_the_credit_given() {
     r.copyright = Some("Survey Office".into());
     std::fs::write(&grid, geotiff::write(&r, 0).unwrap()).unwrap();
     for (credit, want) in [(json!("Own"), Some("Own")), (json!(""), None), (json!(null), Some("Survey Office"))] {
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         s.run("layer.addData", &json!({"path": grid.display().to_string(), "credit": credit})).unwrap();
         assert_eq!(credits(&s), [want.map(str::to_string)], "{credit}");
     }
@@ -105,7 +108,7 @@ fn add_data_refuses_a_credit_it_cant_keep_and_says_one_with_no_layer() {
     let table = dir.0.join("names.csv");
     std::fs::write(&table, "name,people\nA,1\nB,2\n").unwrap();
     let table = table.display().to_string();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let long = "x".repeat(rustgis_map::MAX_CREDIT + 1);
     let refused = s.run("layer.addData", &json!({"path": table, "credit": long})).unwrap_err();
     assert_eq!(refused, "credit is 501 characters; a layer's credit is at most 500");
@@ -124,7 +127,7 @@ fn add_data_refuses_a_credit_it_cant_keep_and_says_one_with_no_layer() {
 #[test]
 fn add_data_gives_a_tile_archives_layer_the_credit() {
     let dir = Dir::new("credit-add-tiles");
-    let mut s = super::credit_fixture::credited_with(&dir, "Archive Agency");
+    let mut s = crate::common::credit_fixture::credited_with(&dir, "Archive Agency");
     let path = dir.0.join("tiles.mbtiles");
     let copy = dir.0.join("copy.mbtiles");
     std::fs::copy(&path, &copy).unwrap();
@@ -150,7 +153,7 @@ fn add_data_bytes_gives_its_layer_the_credit() {
     use base64::Engine;
     let point = r#"{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [10.0, 40.0]}}"#;
     let data = base64::engine::general_purpose::STANDARD.encode(format!(r#"{{"type": "FeatureCollection", "features": [{point}]}}"#));
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let add = |credit: serde_json::Value| json!({"fileName": "sites.geojson", "data": data, "credit": credit});
     assert!(s.run("layer.addDataBytes", &add(json!(7))).is_err());
     assert!(s.map().layers.is_empty(), "nothing added");
@@ -167,15 +170,15 @@ fn a_refused_credit_starts_no_read_ahead() {
     let path = dir.0.join("grid.asc");
     std::fs::write(&path, grid).unwrap();
     let data = base64::engine::general_purpose::STANDARD.encode(grid);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     for (command, mut p) in [
         ("layer.addData", json!({"path": path.display().to_string()})),
         ("layer.addDataBytes", json!({"fileName": "grid.asc", "data": data})),
     ] {
         p["credit"] = json!("Example Agency");
-        assert!(crate::cmd::reads::read_ahead(&mut s, command, &p).unwrap().reads(), "{command}");
+        assert!(rustgis_engine::cmd::reads::read_ahead(&mut s, command, &p).unwrap().reads(), "{command}");
         p["credit"] = json!(7);
-        let refused = crate::cmd::reads::read_ahead(&mut s, command, &p).err();
+        let refused = rustgis_engine::cmd::reads::read_ahead(&mut s, command, &p).err();
         assert_eq!(refused.as_deref(), Some("credit is text, \"\" for none, or null for what the file says"), "{command}");
     }
 }
@@ -201,7 +204,7 @@ fn a_saved_credit_requires_layer_credit_and_opens_again() {
     s.run("layer.credit", &json!({"layer": "Grid", "credit": "Example Agency"})).unwrap();
     assert!(requires(&s).as_array().is_some_and(|r| r.contains(&json!("layer-credit"))), "{}", requires(&s));
     let text = serde_json::to_string(&s.project).unwrap();
-    let mut again = Session::new(Project::default());
+    let mut again = new_session(Project::default());
     again.run("project.openText", &json!({"text": text})).unwrap();
     assert_eq!(again.map().layers[0].credit.as_deref(), Some("Example Agency"));
     // An empty credit, showing none, is kept too.
@@ -220,7 +223,7 @@ fn a_credit_too_long_for_the_line_is_kept_and_left_out_with_a_notice() {
     let mut saved = serde_json::to_value(&s.project).unwrap();
     let long = "y".repeat(rustgis_map::MAX_CREDIT + 20);
     saved["maps"][0]["layers"][0]["credit"] = json!(long);
-    let mut again = Session::new(Project::default());
+    let mut again = new_session(Project::default());
     again.run("project.openText", &json!({"text": saved.to_string()})).unwrap();
     assert_eq!(again.map().layers[0].credit.as_deref(), Some(long.as_str()), "kept whole");
     assert_eq!(serde_json::to_value(&again.project).unwrap()["maps"][0]["layers"][0]["credit"], json!(long), "saved unchanged");
@@ -247,7 +250,7 @@ fn a_cog_window_keeps_the_files_credit() {
     let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 1.0 / 512.0, pixel_height: -1.0 / 512.0 };
     let mut r = Raster::new("Scene", 512, 512, vec![vec![1.0; 512 * 512]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
     r.copyright = Some("Survey Office".into());
-    let (base, _) = super::serve_ranges(rustgis_data::raster::cogwrite::write(&r, 0).unwrap());
+    let (base, _) = serve_ranges(rustgis_data::raster::cogwrite::write(&r, 0).unwrap());
     let mut s = world();
     s.run("layer.addUrl", &json!({"url": format!("{base}/scene.tif"), "bbox": [10.25, 45.5, 10.5, 45.75], "name": "Window"})).unwrap();
     let window = s.map().layer_by_name("Window").unwrap();
@@ -267,7 +270,7 @@ fn the_add_data_credit_fixture_runs_with_its_credit() {
     let p = Project::from_json(include_str!("../../../../schema/fixtures/add_data_credit.rgis")).unwrap();
     assert_eq!(serde_json::to_value(&p).unwrap()["requires"], json!(["add-data-credit"]));
     let step = p.tasks[0].steps[0].clone();
-    let mut s = Session::new(p);
+    let mut s = new_session(p);
     s.run(&step.command, &step.params).unwrap();
     assert_eq!(s.map().layers[0].credit.as_deref(), Some("Survey Office"));
 }

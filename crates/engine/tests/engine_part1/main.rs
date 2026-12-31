@@ -7,10 +7,18 @@ use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod area_selection;
+mod class_alpha;
 mod elevation_tiles;
 mod heights_edits;
 mod label_lock_pictures;
+mod labels_convert;
+mod layer_credit;
+mod layer_order;
+mod map_credits;
 mod message_runs;
+#[path = "../common/range_server_fixture.rs"]
+mod range_server_fixture;
 mod raster_palette;
 #[cfg(not(target_arch = "wasm32"))]
 mod refused_first_read;

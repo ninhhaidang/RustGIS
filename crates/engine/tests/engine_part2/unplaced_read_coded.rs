@@ -2,8 +2,10 @@
 //! said as a `dropped.geometry` loss, so `--strict`, Python and MCP see it (#4200); a file whose
 //! features all place says nothing of it.
 
-use super::credit_fixture::Dir;
-use super::*;
+use crate::common::credit_fixture::Dir;
+use crate::common::new_session;
+use rustgis_engine::Project;
+use serde_json::json;
 
 /// A UTM 17N point collection of `at` places, as GeoJSON text.
 fn geojson(at: &[&str]) -> String {
@@ -20,7 +22,7 @@ fn losses_of_adding(name: &str, text: &str) -> Vec<String> {
     let dir = Dir::new("unplaced-read-coded");
     let path = dir.0.join(name);
     std::fs::write(&path, text).unwrap();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
     s.notices_since(mark).iter().filter(|n| n.loss().is_some_and(|l| l.spec().id == "dropped.geometry")).map(|n| n.text.clone()).collect()

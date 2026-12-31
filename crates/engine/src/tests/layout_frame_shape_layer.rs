@@ -163,7 +163,7 @@ fn rings_a_frames_own_outline_leaves_out_are_said_by_the_export() {
         s.notices_since(mark).iter().filter(|n| n.loss() == code).map(|n| n.text.clone()).collect()
     };
     assert_eq!(losses(&s, mark), Vec::<String>::new(), "the block's outline isn't the one drawn");
-    let dir = super::credit_fixture::Dir::new("own-outline");
+    let dir = super::temp_dir::Dir::new("own-outline");
     for ext in ["png", "pdf", "svg"] {
         let mark = s.notice_mark();
         s.run("layout.export", &json!({"path": dir.0.join(format!("page.{ext}")), "dpi": 36})).unwrap();

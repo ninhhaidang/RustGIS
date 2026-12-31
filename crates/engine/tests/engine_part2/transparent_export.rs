@@ -1,15 +1,16 @@
 //! A layer wholly transparent exports as a hidden one does, byte for byte, in PNG, PDF and SVG.
 
-use super::credit_fixture::Dir;
-use super::*;
+use crate::common::credit_fixture::Dir;
+use crate::common::new_session;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+use rustgis_engine::{Project, Session};
+use serde_json::json;
 
 /// A session whose map holds a raster "Relief" under a polygon layer "Square" (unlabelled), and a
 /// layout "Sheet" of one map frame over both: the raster's id and the polygons'.
 fn sheet() -> (Session, u32, u32) {
-    isolate_plugins();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let map = s.map_mut();
     map.basemap = rustgis_map::Basemap::Blank;
     map.graticule = false;

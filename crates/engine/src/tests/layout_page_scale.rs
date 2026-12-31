@@ -1,6 +1,6 @@
 //! A layout export past the page's pixel limit says the dpi it is drawn at (#3463).
 
-use super::credit_fixture::Dir;
+use super::temp_dir::Dir;
 use super::*;
 use rustgis_data::loss::LossCode;
 
