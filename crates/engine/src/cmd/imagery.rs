@@ -4318,7 +4318,7 @@ impl Tiles {
         let name = if given.is_empty() { format!("{}_mosaic", first.name) } else { given };
         let at: Vec<(usize, usize)> = places.iter().map(|(pc, pr)| ((pc - c0) as usize, (pr - r0) as usize)).collect();
         let size = (w as usize, h as usize);
-        let bands = match overlap {
+        let (bands, lost) = match overlap {
             None => first_wins(&rs, &at, size, fill)?,
             Some(overlap) => {
                 let placed: Vec<(&Raster, (usize, usize))> = rs.iter().map(|r| &**r).zip(at).collect();
@@ -4328,14 +4328,13 @@ impl Tiles {
                     let text = format!("{name}: {rounded} value(s) rounded to whole numbers, which is what {} holds", first.data_type);
                     losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::ChangedRounded, text));
                 }
-                if lost > 0 {
-                    let text =
-                        format!("{name}: {lost} value(s) equal {fill}, the mosaic's no-data value ({}'s), and read as no-data", first.name);
-                    losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, text));
-                }
-                bands
+                (bands, lost)
             }
         };
+        if lost > 0 {
+            let text = format!("{name}: {lost} value(s) equal {fill}, the mosaic's no-data value ({}'s), and read as no-data", first.name);
+            losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, text));
+        }
         let o = first.transform.to_world(c0 as f64, r0 as f64);
         let gt = GeoTransform { origin_x: o.x, origin_y: o.y, ..first.transform };
         let mut out = Raster::new(name, w, h, bands, gt, first.crs, nodata, first.color.clone(), first.data_type.clone())
@@ -4392,8 +4391,13 @@ impl Tiles {
 }
 
 /// `rs`, each `places` cells from the corner of a grid of `w` × `h`: a cell takes the first one's
-/// value with data there, or `fill`. Counts the inputs' rows, as [`Tiles::join`] says.
-fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usize), fill: f32) -> Result<Vec<Vec<f32>>, String> {
+/// value with data there, or `fill`. Also returns how many cells took a value equal to `fill`,
+/// which reads as no-data. Counts the inputs' rows, as [`Tiles::join`] says.
+fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usize), fill: f32) -> Result<(Vec<Vec<f32>>, usize), String> {
+    // Holds the place of a cell that took a value equal to `fill`, so no later input fills it. A
+    // NaN no input gives, as NaN is never a valid value.
+    const TAKEN: u32 = 0x7fc0_7a6b;
+    let mut lost = 0;
     let mut bands = (0..rs.first().map_or(0, |r| r.band_count()))
         .map(|_| raster::filled(w, h, fill))
         .collect::<Result<Vec<_>, _>>()
@@ -4414,8 +4418,13 @@ fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usi
                     };
                     for (d, v) in dst.iter_mut().zip(src) {
                         // Earlier inputs keep their cells; later ones only fill the gaps.
-                        if (*d == fill || d.is_nan()) && r.is_valid(*v) {
-                            *d = *v;
+                        if (*d == fill || d.is_nan()) && d.to_bits() != TAKEN && r.is_valid(*v) {
+                            if *v == fill {
+                                *d = f32::from_bits(TAKEN);
+                                lost += 1;
+                            } else {
+                                *d = *v;
+                            }
                         }
                     }
                 }
@@ -4423,7 +4432,15 @@ fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usi
             }
         }
     }
-    Ok(bands)
+    if lost > 0 {
+        for piece in bands.iter_mut().flat_map(|band| band.chunks_mut(MOSAIC_PIECE)) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            for d in piece.iter_mut().filter(|d| d.to_bits() == TAKEN) {
+                *d = fill;
+            }
+        }
+    }
+    Ok((bands, lost))
 }
 
 /// About how many cells a mosaic copies between two looks at Cancel: whole rows, one at least.
