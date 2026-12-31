@@ -3367,6 +3367,26 @@ fn as_area(keys: &[u16]) -> Vec<u16> {
     keys
 }
 
+/// The byte a float file's alpha `a`, opaque at 1, is drawn with.
+pub(super) fn opacity_byte(a: f32) -> u8 {
+    (a.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Whether an opacity of float band `alpha`, written as a byte, is the raster's no-data value and
+/// so would read back as no value.
+pub(super) fn alpha_byte_hits_no_data(r: &Raster, alpha: usize) -> Result<bool> {
+    // Only a whole byte can be hit, so most rasters need no look at the band.
+    let byte = |n: &f64| (0.0..=255.0).contains(n) && n.fract() == 0.0;
+    let Some((nodata, band)) = r.nodata.filter(byte).zip(r.bands.get(alpha)) else { return Ok(false) };
+    for chunk in band.data.chunks(1 << 20) {
+        crate::progress::check()?;
+        if chunk.iter().any(|a| r.is_valid(*a) && f64::from(opacity_byte(*a)) == nodata) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether band `b` is written as bytes: whole numbers within 0–255 (or no valid pixels at all),
 /// and a no-data value that is one too. A colour band's statistics leave out the cells its alpha
 /// draws see-through (#1810), so those cells' values are looked at too: a file is written in the
@@ -3670,8 +3690,15 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
         let fourth_band = written_bands(r, band).contains(&3);
         let written = if fourth_band { &[0, 1, 2, 3][..] } else { &[0, 1, 2][..] };
         let extra = if fourth_band { fourth() } else { Vec::new() };
-        if written.iter().all(|&b| fits_bytes(r, b)) && !byte_holes()? {
-            put_bands(r, written, image(written, Sample::UInt8, extra)?, byte, out)?;
+        // A float raster's alpha is opaque at 1, a byte file's at 255.
+        let float_alpha = fourth_band && matches!(r.color, ColorHint::Rgb { alpha: true }) && super::alpha_max(&r.data_type) == 1.0;
+        if written.iter().all(|&b| fits_bytes(r, b))
+            // An alpha byte equal to no-data would read back as no value: keep floats.
+            && !(float_alpha && alpha_byte_hits_no_data(r, 3)?)
+            && !byte_holes()?
+        {
+            let cell = |b: usize, v: f32| if float_alpha && b == 3 && r.is_valid(v) { [opacity_byte(v)] } else { byte(b, v) };
+            put_bands(r, written, image(written, Sample::UInt8, extra)?, cell, out)?;
         } else {
             // Colour bands that aren't bytes (three embedding dimensions): kept as 32-bit floats, with
             // their alpha band when they have one, scaled by [`float_cell`]. Only a declared alpha:
@@ -5225,6 +5252,27 @@ mod tests {
         let opaque = crate::raster::alpha_max(&back.data_type);
         assert_eq!((back.band_count(), &back.color), (2, &ColorHint::GrayAlpha));
         assert_eq!(back.bands[1].data.iter().map(|a| (a / opaque * 255.0).round()).collect::<Vec<_>>(), [255.0, 128.0, 255.0]);
+    }
+
+    /// A float raster's alpha is opaque at 1. Written as bytes, for whole-number colours, it is
+    /// opaque at 255, so the file is as see-through as the map draws the raster (#6402).
+    #[test]
+    fn float_alpha_written_as_bytes_keeps_its_opacity() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let opacity =
+            |r: &Raster, i: usize| ((r.bands[3].data[i] / crate::raster::alpha_max(&r.data_type)).clamp(0.0, 1.0) * 255.0).round();
+        // Opaque at 1, an alpha already on the byte scale (drawn opaque from 1 up), and a no-data
+        // value of 255, which an opaque byte alpha would be read as.
+        for (alpha, nodata) in [([1.0, 0.0, 1.0], None), ([255.0, 0.0, 128.0], None), ([1.0, 0.0, 1.0], Some(255.0))] {
+            let bands = vec![vec![10.0, 20.0, 30.0], vec![40.0; 3], vec![50.0; 3], alpha.to_vec()];
+            let r = Raster::new("rgba", 3, 1, bands, gt, Crs::LonLat, nodata, ColorHint::Rgb { alpha: true }, "Float32").unwrap();
+            let back = read(std::io::Cursor::new(write(&r, 0).unwrap()), "back").unwrap();
+            for i in 0..3 {
+                assert_eq!(back.bands[0].data[i], r.bands[0].data[i], "{alpha:?} {nodata:?}");
+                assert!(back.value(3, i as i64, 0).is_some(), "{alpha:?} {nodata:?}: {:?}", back.bands[3].data);
+                assert_eq!(opacity(&back, i), opacity(&r, i), "{alpha:?} {nodata:?}: {:?}", back.bands[3].data);
+            }
+        }
     }
 
     /// An alpha cell equal to the no-data value is no value, and stays one when written as floats:
