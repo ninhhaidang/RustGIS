@@ -2354,7 +2354,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// [`write_new`], the new file taking the mode of the file at `like` (on Unix, when there is one)
 /// before any content is written: a private part (`0600`) stays private once the new file
 /// replaces it, and its content is never readable by others meanwhile. A mode that can't be set
-/// is an error, rather than a part made readable.
+/// is an error, rather than a part made readable. On Linux its access control list is kept the
+/// same way ([`access_acl`]).
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn write_new_like(path: &Path, like: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -2364,10 +2365,17 @@ fn write_new_like(path: &Path, like: &Path, bytes: &[u8]) -> std::io::Result<()>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
+    #[cfg(target_os = "linux")]
+    let acl = if mode.is_some() { access_acl(like).map_err(|e| acl_error(like, e))? } else { None };
     #[cfg(not(unix))]
     let _ = like;
     write_new_with(path, |file, w| {
         // Through the handle opened, not the path, which could name another file by now.
+        // The list goes first: it sets the mode's group bits, which a list's mask takes.
+        #[cfg(target_os = "linux")]
+        if mode.is_some() {
+            set_access_acl(file, acl.as_deref()).map_err(|e| acl_error(like, e))?;
+        }
         #[cfg(unix)]
         if let Some(mode) = mode {
             use std::os::unix::fs::PermissionsExt;
@@ -2379,6 +2387,47 @@ fn write_new_like(path: &Path, like: &Path, bytes: &[u8]) -> std::io::Result<()>
         let _ = file;
         w.write_all(bytes)
     })
+}
+
+/// Where Linux keeps a file's POSIX access control list.
+#[cfg(target_os = "linux")]
+const ACCESS_ACL: &str = "system.posix_acl_access";
+
+/// The access control list of the file at `path`, as the kernel stores it: `None` when it has
+/// only a mode, or the filesystem has no such lists.
+#[cfg(target_os = "linux")]
+fn access_acl(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use rustix::io::Errno;
+    // The most the kernel lets an extended attribute hold.
+    let mut acl = vec![0; 64 << 10];
+    match rustix::fs::lgetxattr(path, ACCESS_ACL, &mut acl[..]) {
+        Ok(len) => {
+            acl.truncate(len);
+            Ok(Some(acl))
+        }
+        Err(Errno::NODATA | Errno::NOTSUP) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Gives `file` the access control list `acl`, or with `None` takes away the one it got from its
+/// folder's default list.
+#[cfg(target_os = "linux")]
+fn set_access_acl(file: &std::fs::File, acl: Option<&[u8]>) -> std::io::Result<()> {
+    use rustix::io::Errno;
+    match acl {
+        Some(acl) => Ok(rustix::fs::fsetxattr(file, ACCESS_ACL, acl, rustix::fs::XattrFlags::empty())?),
+        None => match rustix::fs::fremovexattr(file, ACCESS_ACL) {
+            Ok(()) | Err(Errno::NODATA | Errno::NOTSUP) => Ok(()),
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
+/// `e`, saying that it was the access control list of the file at `path` that couldn't be kept.
+#[cfg(target_os = "linux")]
+fn acl_error(path: &Path, e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{}: can't keep its access control list: {e}", path.display()))
 }
 
 /// [`write_new`] with the content written by `write`, through a buffer, as it goes; `write` is
@@ -13894,6 +13943,42 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         assert!(open_lock_file(&path, false, 0o600).is_ok());
         assert!(open_lock_file(&path, true, 0o600).is_ok());
+    }
+
+    /// A file replacing one with an access control list gets that list, and one replacing a file
+    /// without a list doesn't gain its folder's (#5403).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_staged_part_keeps_the_access_control_list() {
+        use std::os::unix::fs::PermissionsExt;
+        // Version 2, then each entry's tag, permissions and id: the owner reads and writes, the
+        // owning group is denied, group 12345 reads, the mask allows reading, others are denied.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [(1u16, 6u16, u32::MAX), (4, 0, u32::MAX), (8, 4, 12345), (0x10, 4, u32::MAX), (0x20, 0, u32::MAX)] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(perm.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (listed, plain) = (dir.path().join("listed.shp"), dir.path().join("plain.shp"));
+        for path in [&listed, &plain] {
+            std::fs::write(path, b"old").unwrap();
+        }
+        match set_access_acl(&std::fs::File::open(&listed).unwrap(), Some(&acl)) {
+            // The temporary folder's filesystem, or its user namespace, has no such lists.
+            Err(e) if matches!(e.raw_os_error(), Some(95 | 22)) => return,
+            set => set.unwrap(),
+        }
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o640)).unwrap();
+        rustix::fs::setxattr(dir.path(), "system.posix_acl_default", &acl, rustix::fs::XattrFlags::empty()).unwrap();
+
+        let staged = stage_shapefile(&[(listed, b"new".to_vec()), (plain, b"new".to_vec())]).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for ((tmp, _), acl) in staged.iter().zip([Some(acl), None]) {
+            assert_eq!(std::fs::read(tmp).unwrap(), b"new");
+            assert_eq!(access_acl(tmp).unwrap(), acl);
+            assert_eq!(mode(tmp), 0o640);
+        }
     }
 
     /// A mode the destination is given while a file is written to replace it is kept.
