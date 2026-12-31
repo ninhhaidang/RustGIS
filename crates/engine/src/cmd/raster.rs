@@ -5118,7 +5118,7 @@ fn export_pixels(
         let wrote = wrote_geotiff(r, bi, every, path, cog_info, hint, summary.as_ref())?;
         Ok(super::exports::Wrote { download: Some(Arc::new(bytes)), ..wrote })
     } else if every {
-        let most = rustgis_data::memory::planned(256 << 20, usize::MAX, 1);
+        let most = plain_room();
         let (bytes, summary) = match options {
             Some(opts) => {
                 let (bytes, summary) = every_band_bytes_as(r, opts, path, most)?;
@@ -5134,7 +5134,7 @@ fn export_pixels(
                 raster::cogwrite::write_file_as(r, bi, opts, Path::new(path)).map_err(|e| super::exports::data_error(&e, path))?;
             (Some(info), summary)
         } else {
-            let (bytes, summary) = raster::geotiff::write_as(r, bi, opts).map_err(|e| super::exports::data_error(&e, path))?;
+            let (bytes, summary) = plain_export(path, |limit| raster::geotiff::write_as_within(r, bi, opts, limit))?;
             rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| super::exports::io_error(&e, path))?;
             (None, summary)
         };
@@ -5145,9 +5145,7 @@ fn export_pixels(
 }
 
 /// The file of every band of `r`, encoded in memory for `path` and held to `most` bytes (what the
-/// memory plans for: [`rustgis_data::memory::planned`]): about the layer's own size again, as the
-/// single-band file `write_geotiff` buffers is, so a raster too large for it is refused, not
-/// left to run the computer out of memory. Cancel is looked at as each strip is encoded.
+/// memory plans for: [`plain_room`]). Cancel is looked at as each strip is encoded.
 pub(crate) fn every_band_bytes(r: &Raster, path: &str, most: usize) -> Result<Vec<u8>, String> {
     let limit = Limit::new(most);
     raster::geotiff::write_all_within(r, &limit).map_err(|why| {
@@ -5157,7 +5155,7 @@ pub(crate) fn every_band_bytes(r: &Raster, path: &str, most: usize) -> Result<Ve
                 super::exports::mib(most)
             )
         } else {
-            why.code().map_or_else(|| why.to_string(), |code| code.message(&why))
+            super::exports::data_error(&why, path)
         }
     })
 }
@@ -5183,7 +5181,7 @@ pub(crate) fn plain_bytes(r: &Raster, path: &str, most: usize) -> Result<(Vec<u8
     })
 }
 
-/// What the memory plans for a plain file encoded in memory: about the raster's own size again.
+/// The available memory share for the encoded file, with a floor of 256 MiB.
 pub(crate) fn plain_room() -> usize {
     #[cfg(test)]
     if let Some(room) = PLAIN_ROOM.with(std::cell::Cell::get) {
@@ -5213,7 +5211,24 @@ fn every_band_bytes_as(
                 super::exports::mib(most)
             )
         } else {
-            why.code().map_or_else(|| why.to_string(), |code| code.message(&why))
+            super::exports::data_error(&why, path)
+        }
+    })
+}
+
+/// A plain file holds its encoded bytes until they can be written. Unlike a warp, an
+/// export or mosaic can deliberately write just the selected band or the colour bands.
+fn plain_export<T>(path: &str, encode: impl FnOnce(&Limit) -> rustgis_data::Result<T>) -> Result<T, String> {
+    let most = plain_room();
+    let limit = Limit::new(most);
+    encode(&limit).map_err(|why| {
+        if limit.passed() {
+            rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+                "{path}: a plain GeoTIFF would take more than the {} MiB there is memory for. Write a smaller raster or export the layer as a cloud-optimised GeoTIFF with share.exportRaster (\"cog\": true).",
+                super::exports::mib(most)
+            ))
+        } else {
+            super::exports::data_error(&why, path)
         }
     })
 }
@@ -5245,7 +5260,7 @@ pub(super) fn write_geotiff_with_guidance(
         // Tiles go to the file as they are made: the whole file is never held in memory.
         Some(raster::cogwrite::write_file(r, bi, Path::new(path)).map_err(|e| super::exports::data_error(&e, path))?)
     } else {
-        let bytes = raster::geotiff::write(r, bi).map_err(|e| super::exports::data_error(&e, path))?;
+        let bytes = plain_export(path, |limit| raster::geotiff::write_within(r, bi, limit))?;
         rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| super::exports::io_error(&e, path))?;
         None
     };
@@ -5303,8 +5318,8 @@ pub(crate) fn write_plain_staged(
     use std::io::Write;
     let bytes: std::borrow::Cow<'_, [u8]> = match encoded {
         Some(bytes) => bytes.into(),
-        None if every => raster::geotiff::write_all(r).map_err(|e| super::exports::data_error(&e, path))?.into(),
-        None => raster::geotiff::write(r, bi).map_err(|e| super::exports::data_error(&e, path))?.into(),
+        None if every => every_band_bytes(r, path, plain_room())?.into(),
+        None => plain_export(path, |limit| raster::geotiff::write_within(r, bi, limit))?.into(),
     };
     let look = || rustgis_data::progress::check().map_err(std::io::Error::other);
     let (staged, ()) = rustgis_data::io::stage_streamed(Path::new(path), |w| {
@@ -5810,6 +5825,119 @@ pub(crate) fn say_scaled(s: &mut Session, what: &str, counts: raster::ScaleCount
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod plain_files {
+        use super::*;
+
+        fn bands() -> Raster {
+            Raster::new(
+                "bands",
+                2,
+                2,
+                vec![vec![10., 11., 12., 13.], vec![201., 202., 203., 204.]],
+                raster::GeoTransform { origin_x: 10., origin_y: 20., pixel_width: 1., pixel_height: -1. },
+                raster::Crs::LonLat,
+                None,
+                raster::ColorHint::Gray,
+                "UInt8",
+            )
+            .unwrap()
+        }
+
+        fn check_write(
+            name: &str,
+            band: usize,
+            options: Option<raster::ExportOptions>,
+            write: impl Fn(&Raster, &str) -> Result<(), String>,
+        ) {
+            let dir = std::env::temp_dir().join(format!("rustgis-plain-{name}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join(name);
+            let text = path.display().to_string();
+            std::fs::write(&path, b"earlier").unwrap();
+            let r = bands();
+            let with_room = |most| {
+                let old = PLAIN_ROOM.replace(Some(most));
+                let result = write(&r, &text);
+                PLAIN_ROOM.set(old);
+                result
+            };
+            let error = with_room(1).unwrap_err();
+            assert!(error.starts_with("[error.memory-budget-exceeded]") && error.contains(name), "{error}");
+            assert!(error.contains("smaller") && error.contains("cloud-optimised"), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no partial output");
+
+            with_room(1 << 20).unwrap();
+            let (expected, kind) = match options {
+                Some(opts) => (raster::geotiff::write_as(&r, band, opts).unwrap().0, "UInt16"),
+                None => (raster::geotiff::write(&r, band).unwrap(), "UInt8"),
+            };
+            assert_eq!(std::fs::read(&path).unwrap(), expected);
+            let back = raster::read_path(&path).unwrap();
+            assert_eq!((back.band_count(), back.data_type.as_str()), (1, kind));
+            assert_eq!(back.bands[0].data, r.bands[band].data);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_plain_export_holds_to_room_and_keeps_the_selected_band() {
+            check_write("selected.tif", 1, None, |r, path| write_geotiff(r, 1, false, path).map(|_| ()));
+        }
+
+        #[test]
+        fn a_plain_export_with_a_pixel_type_holds_to_room_before_writing() {
+            let options = Some(raster::ExportOptions { data_type: Some(raster::PixelType::UInt16), nodata: None });
+            check_write("typed.tif", 1, options, |r, path| export_pixels(r, 1, false, false, options, path, None).map(|_| ()));
+        }
+
+        #[test]
+        fn all_band_writes_refuse_before_replacing_or_staging_a_file() {
+            let dir = std::env::temp_dir().join(format!("rustgis-all-bands-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("all.tif");
+            let text = path.display().to_string();
+            std::fs::write(&path, b"earlier").unwrap();
+            let r = bands();
+            let old = PLAIN_ROOM.replace(Some(1));
+            let staged = write_plain_staged(&r, 0, true, &text, RESULT_BAND, None).map(|_| ());
+            let direct = export_pixels(&r, 0, true, false, None, &text, None).map(|_| ());
+            PLAIN_ROOM.set(old);
+            for result in [staged, direct] {
+                let error = result.unwrap_err();
+                assert!(error.contains(&text) && error.contains("every band") && error.contains("smaller raster"), "{error}");
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn all_band_encoding_errors_keep_the_destination() {
+            let mut r = bands();
+            r.transform.pixel_height = 1.0;
+            let path = "south-up.tif";
+            let options = Some(raster::ExportOptions { data_type: Some(raster::PixelType::UInt16), nodata: None });
+            let staged = write_plain_staged(&r, 0, true, path, RESULT_BAND, None).map(|_| ());
+            let typed = export_pixels(&r, 0, true, false, options, path, None).map(|_| ());
+            for result in [staged, typed] {
+                let error = result.unwrap_err();
+                assert!(error.contains(path) && error.contains("north-up"), "{error}");
+            }
+        }
+
+        #[test]
+        fn a_plain_mosaic_holds_to_room_before_staging_its_first_band() {
+            check_write("mosaic.tif", 0, None, |r, path| {
+                // A mosaic that writes only one of its bands has no encoded file to reuse.
+                let (_, staged) = write_plain_staged(r, 0, false, path, RESULT_BAND, None)?;
+                assert_eq!(std::fs::read(path).unwrap(), b"earlier");
+                staged.commit().unwrap();
+                Ok(())
+            });
+        }
+    }
 
     /// A GeoParquet's bytes read ahead for one geometry column (`"layer"`) or system (`"crs"`) are
     /// never taken for another: the key holds both.
