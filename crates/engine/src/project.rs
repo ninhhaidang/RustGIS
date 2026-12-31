@@ -238,6 +238,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layer-tone-mask",
     "layer-joins",
     "layer-credit",
+    "layer-credit-sources",
     "add-data-credit",
     ATTENTION_EXCLUSIONS,
     "unique-keep-order",

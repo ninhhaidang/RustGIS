@@ -641,6 +641,11 @@ pub fn commands() -> Vec<C> {
             let credit = credit_given(p)?;
             let id = s.layer_id(p)?;
             let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+            // Back to the file's, a cube's output still joins the credits it was made with, where
+            // the file's Copyright tag holds them as they are.
+            if credit.is_some() {
+                l.credit_sources.clear();
+            }
             l.credit = credit;
             Ok(json!({"credit": l.credit_shown()}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -3622,6 +3627,7 @@ pub(crate) fn with_credit(s: &mut Session, p: &Value, add: impl FnOnce(&mut Sess
     let mut added = false;
     for l in s.project.maps.iter_mut().flat_map(|m| &mut m.layers).filter(|l| !before.contains(&l.instance_id())) {
         l.credit = Some(credit.clone());
+        l.credit_sources.clear();
         added = true;
     }
     if !added {

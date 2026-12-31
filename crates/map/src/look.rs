@@ -92,6 +92,7 @@ fn bare(layer: &Layer) -> Layer {
         connection,
         anonymous,
         credit,
+        credit_sources,
         exclusions: _,
         instance_id,
         replacement_rev,
@@ -194,6 +195,7 @@ fn bare(layer: &Layer) -> Layer {
         connection: connection.clone(),
         anonymous: *anonymous,
         credit: credit.clone(),
+        credit_sources: credit_sources.clone(),
         // Not drawn, so not compared.
         exclusions: Default::default(),
         instance_id: *instance_id,
@@ -315,6 +317,7 @@ impl LayerLook {
             anonymous: _,
             // Shown in the map's credit line, drawn over the layers, not in the layer's picture.
             credit: _,
+            credit_sources: _,
             // Which features need attention: not drawn.
             exclusions: _,
             instance_id,

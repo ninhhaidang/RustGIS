@@ -4825,6 +4825,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.feature_blend != Blend::Normal, super::FEATURE_BLEND),
         // A credit of its own: an older reader would show the file's, or none, and save it so.
         (layer.credit.is_some(), "layer-credit"),
+        // Which credits it joins (#5081): an older reader would save it without, for good.
+        (!layer.credit_sources.is_empty(), "layer-credit-sources"),
         // Exclusions from Needs attention: an older reader would drop them on saving.
         (!layer.exclusions.is_empty(), super::ATTENTION_EXCLUSIONS),
         (raster_scaled(layer), "raster-scaled"),
@@ -4894,6 +4896,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         mut grid_color,
     ) = (false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false);
     let (mut polygon, mut svg, mut raster_mask, mut class_order, mut shared, mut credit) = (false, false, false, false, false, false);
+    let mut credit_sources = false;
     let mut scaled = false;
     let mut public_dates = false;
     let mut oriented = false;
@@ -5063,6 +5066,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         tone |= map.layers.iter().any(|layer| layer.tone.is_some()) || map.tiles.iter().any(|t| t.tone.is_some());
         tone_mask |= map.layers.iter().map(|l| &l.tone).chain(map.tiles.iter().map(|t| &t.tone)).flatten().any(|t| t.mask.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
+        credit_sources |= map.layers.iter().any(|layer| !layer.credit_sources.is_empty());
         exclusions |= map.layers.iter().any(|layer| !layer.exclusions.is_empty());
         scaled |= map.layers.iter().any(raster_scaled) || map.tiles.iter().any(tile_scaled);
         public_dates |= map.tiles.iter().any(tile_public_dates);
@@ -5125,6 +5129,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (tone, "layer-tone"),
         (tone_mask, "layer-tone-mask"),
         (credit, "layer-credit"),
+        (credit_sources, "layer-credit-sources"),
         (exclusions, super::ATTENTION_EXCLUSIONS),
         (scaled, "raster-scaled"),
         (public_dates, "tile-public-dates"),

@@ -1725,6 +1725,24 @@ mod tests {
         assert!(h.query_by_label("Use the File's Credit").is_none(), "Cities' file gives no credit");
     }
 
+    /// A credit with bars in it is in the box whole, and left as it is by Enter there.
+    #[test]
+    fn the_credit_box_shows_a_credit_with_bars_whole() {
+        let mut app = with_cities();
+        let id = app.session.active_layer.unwrap();
+        let credit = "Survey | Registry |";
+        app.session.run("layer.credit", &json!({"layer": id, "credit": credit})).unwrap();
+        let mut h = harness(app);
+        h.run();
+        open_tab(&mut h, "Source");
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Credit").value().as_deref(), Some(credit));
+        h.get_by_role_and_label(Role::TextInput, "Credit").click();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().session.map().layer(id).unwrap().credit_shown(), Some(credit));
+    }
+
     /// The box takes no more characters than `layer.rename` keeps, and says so once it is full, so
     /// what doesn't fit (a paste) isn't cut unsaid.
     #[test]

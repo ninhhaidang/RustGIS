@@ -141,6 +141,8 @@ given as `mask` by a saved `layer.tone` step),
 `feature-blend` (a layer whose features blend with each other, stored as `feature_blend` or set as
 `features` by a saved `layer.blend` step),
 `layer-credit` (a layer's own credit, stored as `credit` or set by a saved `layer.credit` step),
+`layer-credit-sources` (the credits a layer made from others joins, stored as `credit_sources`: an
+older reader shows the same text and would save it without the list, which can't be had back),
 `add-data-credit` (a saved `layer.addData` or `layer.addDataBytes` step with `"credit"`, except
 `null`: a reader with `layer-credit` alone would add the data without it),
 `unique-keep-order` (Unique Values classes kept in the order they are listed in, stored as

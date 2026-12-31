@@ -286,6 +286,8 @@ pub(crate) struct Continuation {
     pub(super) sources: Vec<(super::plan::LayerKey, serde_json::Value)>,
     pub(super) tables: Vec<(u32, serde_json::Value)>,
     pub(super) time_sources: Option<Vec<(u64, u32, String)>>,
+    /// For a tool: the credits of the layers it reads, for those it makes (#5081).
+    pub(crate) credits: Vec<String>,
     pub(super) s3: Option<Vec<crate::render::rustgis_tiles::s3::AccountIdentity>>,
 }
 

@@ -38,7 +38,7 @@ fn encode(value: impl Serialize) -> Result<Vec<u8>, String> {
 pub fn start(s: &mut Session, tool: &str, params: &Value) -> Result<(u64, Vec<u8>), String> {
     let op = admitted_saying(s, tool, params)?;
     let continuation = s.tool_continuation(&op)?;
-    let crate::policy::ToolOp { pin, params: resolved } = op.op();
+    let crate::policy::ToolOp { pin, params: resolved, .. } = op.op();
     let spec = pin.spec();
     if !supports(spec.id) || rustgis_analysis::is_external(spec) {
         return Err("unsupported worker tool".into());

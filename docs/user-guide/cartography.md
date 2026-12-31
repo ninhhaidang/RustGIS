@@ -1453,6 +1453,9 @@ ribbon and the layer's right-click menu. A tab per topic shows one part at a tim
   (`layer.credit`). A script can give it as the data is added: `layer.addData` with `"credit"`
   sets it on each layer the file adds,
   or on the tile layer of a PMTiles or MBTiles archive.
+  The vector layers a geoprocessing tool makes from vector layers, and the layers of `cube.reduce`,
+  keep the credits of the layers they are made from, each once and as it was given, with a bar
+  between them.
 - **Display**: the visibility range (**Out Beyond**, **In Beyond**, **Clear Limits**),
   **Transparency**, **Layer Blend**, **Masking**, a raster's **Tone** or a feature layer's
   **Reference scale**, and the **Depth priority** that View › Scene › Raise and Lower Priority change (a

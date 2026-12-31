@@ -252,6 +252,8 @@ mod layout_empty_series;
 #[path = "tests/chlorophyll_and_gemi_indices.rs"]
 mod chlorophyll_and_gemi_indices;
 
+#[path = "tests/credit_passed_on.rs"]
+mod credit_passed_on;
 #[path = "tests/layout_page_scale.rs"]
 mod layout_page_scale;
 #[cfg(not(target_arch = "wasm32"))]

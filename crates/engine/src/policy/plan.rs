@@ -1010,7 +1010,17 @@ impl<'a> Builder<'a> {
                 }
                 if matches!(p.kind, Layer | PolygonLayer | PointLayer | LineLayer | VectorLayer | RasterLayer | VectorLayers | RasterLayers)
                 {
+                    // A built-in tool's input of one layer reads its whole text as the name, so one
+                    // with a `;` in it is that layer, not the two its parts may name (#5081).
+                    let one =
+                        !matches!(p.kind, VectorLayers | RasterLayers) && rustgis_analysis::TOOLS.iter().any(|t| std::ptr::eq(t, spec));
+                    let is_whole = |name: &str| {
+                        let (map, tables) = (self.context().map(), &self.s.project.tables);
+                        self.symbol(name).is_some()
+                            || crate::cmd::gp::project_input(map, tables, name, matches!(p.kind, RasterLayer)).is_some()
+                    };
                     let names: Vec<&str> = match params.get(p.name) {
+                        Some(Value::String(v)) if one && v.contains(';') && is_whole(v) => vec![v.as_str()],
                         Some(Value::String(v)) => v.split(';').map(str::trim).filter(|s| !s.is_empty()).collect(),
                         Some(Value::Array(v)) => {
                             if self.strict && v.iter().any(|v| !v.is_string()) {

@@ -1352,6 +1352,9 @@ pub struct Raster {
     /// when this raster is exported; a raster made from it (clipped, reprojected) starts
     /// without.
     pub copyright: Option<String>,
+    /// The credits `copyright` joins, each as it was given, when it was made from several. Not in the
+    /// file: a layer keeps them (`Layer::credit_sources`).
+    pub credits: Vec<String>,
     /// The file says 0 is white (a TIFF's MinIsWhite): the values are as stored, and a stretch of
     /// them is drawn the other way round. A raster with other values made from it starts without.
     pub white_is_zero: bool,
@@ -1578,6 +1581,7 @@ impl Raster {
             rounded: Vec::new(),
             rounded_some: Vec::new(),
             copyright: None,
+            credits: Vec::new(),
             white_is_zero: false,
             sample_bits: None,
             in_physical_units: false,

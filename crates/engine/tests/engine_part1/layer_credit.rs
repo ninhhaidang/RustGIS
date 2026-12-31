@@ -264,6 +264,18 @@ fn the_layer_credit_fixture_opens_with_its_credit() {
     assert_eq!(serde_json::to_value(&p).unwrap()["requires"], json!(["layer-credit"]));
 }
 
+/// A layer made from others lists the credits its text joins, a bar in one of them its own.
+#[test]
+fn the_credit_sources_fixture_opens_with_each_credit() {
+    let p = Project::from_json(include_str!("../../../../schema/fixtures/layer_credit_sources.rgis")).unwrap();
+    assert_eq!(p.map().layers[0].credits_shown(), ["Survey | Registry", "Example Survey Office"]);
+    assert_eq!(serde_json::to_value(&p).unwrap()["requires"], json!(["layer-credit", "layer-credit-sources"]));
+    // The list alone, as a summary whose GeoTIFF holds its credits has it.
+    let mut alone = p;
+    alone.map_mut().layers[0].credit = None;
+    assert_eq!(serde_json::to_value(&alone).unwrap()["requires"], json!(["layer-credit-sources"]));
+}
+
 /// A step that adds data with its credit isn't one a reader of `layer.credit` alone runs whole.
 #[test]
 fn the_add_data_credit_fixture_runs_with_its_credit() {
