@@ -280,7 +280,18 @@ fn bend_geometry(g: Option<&Geometry>, zm: Option<&Zm>, arc: Arc) -> Result<(Opt
                     counts.zm_interpolated += interpolated;
                     counts.zm_missing += missing;
                     counts.zm_coincident += coincident;
-                    values.take(Some(zm), start..start + 1, false, TOOL)?;
+                    // An end without a value takes the one another vertex of the line has there.
+                    let at_end = |own: usize, made: usize| {
+                        let at = |zm: &Zm, v: usize| [zm.z(), zm.m()].map(|l| l.and_then(|l| l.get(v)).copied().unwrap_or(f64::NAN));
+                        let mut value = at(zm, own);
+                        if let Some(picked) = &picked {
+                            for (own, found) in value.iter_mut().zip(at(picked, made)).filter(|(own, _)| own.is_nan()) {
+                                *own = found;
+                            }
+                        }
+                        value
+                    };
+                    values.take_values(at_end(start, 0), TOOL)?;
                     if let Some(picked) = &picked {
                         values.take(Some(picked), 1..arc.len() - 1, false, TOOL)?;
                     } else {
@@ -289,7 +300,7 @@ fn bend_geometry(g: Option<&Geometry>, zm: Option<&Zm>, arc: Arc) -> Result<(Opt
                             values.take_none(TOOL)?;
                         }
                     }
-                    values.take(Some(zm), end - 1..end, false, TOOL)?;
+                    values.take_values(at_end(end - 1, arc.len() - 1), TOOL)?;
                 }
                 (Some(arc), _) if part != arc => {
                     // The arc between the ends of a single straight segment has no other
@@ -420,6 +431,26 @@ mod tests {
             let (out, counts) = bend_geometry(Some(&line), Some(&zm), arc).unwrap();
             assert_eq!(out.unwrap().zm().unwrap().z(), Some([1.0, 2.0, 4.0].as_slice()));
             assert_eq!((counts.zm_coincident, counts.zm_missing), (lost, 0));
+        }
+    }
+
+    /// An end given twice, once without a value, keeps the one it has (#6369).
+    #[test]
+    fn a_bent_line_takes_the_value_beside_an_empty_end() {
+        let c = Coord::new;
+        let _plane = install(RunPlane { plane: Plane::Own, unit_m: 1.0, axes: [(1.0, 0.0), (0.0, 1.0)] });
+        let (a, b, nan) = (c(0.0, 0.0), c(1.0, 0.0), f64::NAN);
+        let line = Geometry::Line(vec![vec![a, a, b, b]]);
+        for (z, ends) in [
+            ([nan, 7.0, 8.0, nan], [7.0, 8.0]),
+            ([7.0, nan, nan, 8.0], [7.0, 8.0]),
+            ([1.0, 7.0, 8.0, 2.0], [1.0, 2.0]),
+            ([nan, nan, 8.0, 8.0], [nan, 8.0]),
+        ] {
+            let zm = Zm::new(Some(z.to_vec()), Some(vec![5.0; 4])).unwrap();
+            let (out, _) = bend_geometry(Some(&line), Some(&zm), Arc { bulge: 0.2, vertices: 3 }).unwrap();
+            let values = Zm::new(Some(vec![ends[0], nan, ends[1]]), Some(vec![5.0, nan, 5.0])).unwrap();
+            assert_eq!(out.unwrap().zm(), Some(&values), "{z:?}");
         }
     }
 

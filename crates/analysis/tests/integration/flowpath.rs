@@ -148,7 +148,8 @@ fn no_basins_gives_no_centroidal_row_and_a_flat_line_is_refused() {
 #[test]
 fn a_height_lost_at_a_repeated_end_is_counted() {
     use rustgis_data::loss::LossCode;
-    for (at, other, lost) in [(0, 7.0, 1), (100, 7.0, 1), (50, 7.0, 0), (0, 3.0, 0), (100, 3.0, 0)] {
+    let none = f64::NAN;
+    for (at, other, lost) in [(0, 7.0, 1), (100, 7.0, 1), (50, 7.0, 0), (0, 3.0, 0), (100, 3.0, 0), (0, none, 0), (100, none, 0)] {
         for head_first in [true, false] {
             let fp = flowpath(head_first);
             let Some(Geometry::Line(mut parts)) = fp.features.geometry(0).map(|g| g.into_owned()) else { panic!("a line") };
@@ -163,6 +164,14 @@ fn a_height_lost_at_a_repeated_end_is_counted() {
             let r =
                 rustgis_analysis::run("flowpathCharacteristics", &l, &json!({"flowpath": "fp", "input": "dem", "basins": "b"})).unwrap();
             let said: Vec<_> = r.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect();
+            if other != 7.0 {
+                let Output::Layer(out) = &r.output else { panic!("a layer") };
+                assert!(
+                    out.features.rows().all(|row| row.zm().is_some_and(|zm| zm.z().unwrap().iter().all(|z| *z == 3.0))),
+                    "{at} {other}"
+                );
+                assert_eq!(out.features.len(), 3, "{at} {other}");
+            }
             if lost > 0 {
                 assert!(matches!(&said[..], [t] if t.contains("1 point(s) lost a height or measure")), "{at} {other}: {said:?}");
             } else {

@@ -307,14 +307,14 @@ pub(crate) struct RowValues<'a> {
     lists: Lists<'a>,
     /// The runs of the row's vertices at one place whose values differ, in order.
     repeated: Vec<Range<usize>>,
-    /// The vertices read of those runs.
-    read: BTreeSet<usize>,
+    /// The vertices of those runs whose height was read, and those whose measure was.
+    read: [BTreeSet<usize>; 2],
     lost: usize,
 }
 
 impl<'a> RowValues<'a> {
     pub(crate) fn new(ds: &'a Dataset) -> Self {
-        Self { ds, row: None, lists: (None, None), repeated: Vec::new(), read: BTreeSet::new(), lost: 0 }
+        Self { ds, row: None, lists: (None, None), repeated: Vec::new(), read: Default::default(), lost: 0 }
     }
 
     /// The lists of `row`, from the last call when it was for the same row.
@@ -354,38 +354,57 @@ impl<'a> RowValues<'a> {
         Ok(self.lists)
     }
 
-    /// Says that the value `t` of the way between two of the row's vertices was read
-    /// ([`between_lists`]): at an end, that vertex's.
-    pub(crate) fn read(&mut self, ends: [usize; 2], t: f64) {
-        let vertex = match ends {
-            [first, _] if t <= 0.0 => first,
-            [_, last] if t >= 1.0 => last,
-            _ => return,
-        };
+    /// The run with differing values that `vertex` is in.
+    fn run(&self, vertex: usize) -> Option<Range<usize>> {
         let after = self.repeated.partition_point(|run| run.start <= vertex);
-        if after.checked_sub(1).and_then(|i| self.repeated.get(i)).is_some_and(|run| run.contains(&vertex)) {
-            self.read.insert(vertex);
+        after.checked_sub(1).and_then(|i| self.repeated.get(i)).filter(|run| run.contains(&vertex)).cloned()
+    }
+
+    /// The height and the measure `t` of the way between two of the row's vertices, `None` where the
+    /// row hasn't those vertices. A vertex without a value takes the nearest one its repeats have.
+    pub(crate) fn between(&mut self, ends: [usize; 2], t: f64, said: &mut Between) -> Option<[f64; 2]> {
+        let mut at = [ends; 2];
+        for (run, end) in ends.map(|vertex| self.run(vertex)).into_iter().zip(0..) {
+            let Some(run) = run else { continue };
+            for ((list, pair), read) in [self.lists.0, self.lists.1].into_iter().zip(&mut at).zip(&mut self.read) {
+                let (Some(list), Some(vertex)) = (list, pair.get_mut(end)) else { continue };
+                let real = |v: &usize| list.get(*v).is_some_and(|v| v.is_finite());
+                if !real(vertex) {
+                    *vertex = run.clone().filter(real).min_by_key(|v| v.abs_diff(*vertex)).unwrap_or(*vertex);
+                }
+                if (end == 0 && t <= 0.0) || (end == 1 && t >= 1.0) {
+                    read.insert(*vertex);
+                }
+            }
+        }
+        between_lists(self.lists, at, t, said)
+    }
+
+    /// Says that the values of `vertex` were copied as they are.
+    pub(crate) fn copied(&mut self, vertex: usize) {
+        if self.run(vertex).is_some() {
+            for read in &mut self.read {
+                read.insert(vertex);
+            }
         }
     }
 
     /// Ends what was read of the row: a pass that reads it again starts anew.
     pub(crate) fn finish(&mut self) {
-        if self.read.is_empty() {
+        if self.read.iter().all(BTreeSet::is_empty) {
             return;
         }
         let (z, m) = self.lists;
         for run in &self.repeated {
-            if self.read.range(run.clone()).next().is_none() {
-                continue;
-            }
-            let lost = [z, m].into_iter().flatten().any(|list| {
+            let lost = [z, m].into_iter().zip(&self.read).any(|(list, read)| {
+                let Some(list) = list.filter(|_| read.range(run.clone()).next().is_some()) else { return false };
                 // Adding 0 makes both zeros one.
-                let kept: HashSet<u64> = self.read.range(run.clone()).filter_map(|&v| list.get(v)).map(|v| (v + 0.0).to_bits()).collect();
+                let kept: HashSet<u64> = read.range(run.clone()).filter_map(|&v| list.get(v)).map(|v| (v + 0.0).to_bits()).collect();
                 list.get(run.clone()).into_iter().flatten().any(|v| v.is_finite() && !kept.contains(&(v + 0.0).to_bits()))
             });
             self.lost += usize::from(lost);
         }
-        self.read.clear();
+        self.read.iter_mut().for_each(BTreeSet::clear);
     }
 
     /// The places that lost a value, over every row read.
@@ -405,20 +424,16 @@ pub(crate) fn repeats_text(lost: usize) -> Option<String> {
 /// that differ the value as far along, or none (NaN) when an end has none. `None` when the geometry
 /// has no such vertex.
 pub(crate) fn between(zm: &Zm, ends: [usize; 2], t: f64, said: &mut Between) -> Option<Zm> {
-    let [z, m] = between_values(zm, ends, t, said)?;
+    let [z, m] = between_lists((zm.z(), zm.m()), [ends; 2], t, said)?;
     Zm::new(zm.z().map(|_| vec![z]), zm.m().map(|_| vec![m])).ok()
 }
 
-/// The two dimensions at a place on a source edge, without allocating a point's sidecar.
-pub(crate) fn between_values(zm: &Zm, ends: [usize; 2], t: f64, said: &mut Between) -> Option<[f64; 2]> {
-    between_lists((zm.z(), zm.m()), ends, t, said)
-}
-
-/// [`between_values`] of the heights and the measures as two lists, each where the geometry has it
-/// ([`rustgis_data::RowRef::zm_lists`]).
-pub(crate) fn between_lists((z, m): Lists<'_>, ends: [usize; 2], t: f64, said: &mut Between) -> Option<[f64; 2]> {
+/// The two dimensions `t` of the way along a source edge, of the heights and the measures as two
+/// lists, each where the geometry has it ([`rustgis_data::RowRef::zm_lists`]) and between its own two
+/// vertices.
+fn between_lists((z, m): Lists<'_>, [z_ends, m_ends]: [[usize; 2]; 2], t: f64, said: &mut Between) -> Option<[f64; 2]> {
     let (mut interpolated, mut missing) = (false, false);
-    let mut value = |values: Option<&[f64]>| -> Option<f64> {
+    let mut value = |values: Option<&[f64]>, ends: [usize; 2]| -> Option<f64> {
         let Some(values) = values else { return Some(f64::NAN) };
         let (a, b) = (*values.get(ends[0])?, *values.get(ends[1])?);
         Some(if t <= 0.0 || same(Some(a), Some(b)) {
@@ -432,7 +447,7 @@ pub(crate) fn between_lists((z, m): Lists<'_>, ends: [usize; 2], t: f64, said: &
             v
         })
     };
-    let values = [value(z)?, value(m)?];
+    let values = [value(z, z_ends)?, value(m, m_ends)?];
     said.interpolated += usize::from(interpolated);
     said.missing += usize::from(missing);
     Some(values)

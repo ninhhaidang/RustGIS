@@ -7583,7 +7583,11 @@ fn points_along_lines(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
     let mut between = crate::heights::Between::default();
     // The progress counts features; a cancel stops the walk at the next point, line or feature.
     crate::control::begin(feats().count());
-    for (i, f) in feats().enumerate() {
+    // Which of two real heights at one place a point has is the tool's rule (the one the line leaves
+    // with), so the others there aren't counted as lost.
+    let mut values = crate::heights::RowValues::new(ds);
+    let numbered = selected_rows(sel, ds.features.len()).filter_map(|row| Some((row, ds.features.row(row)?)));
+    for (i, (row, f)) in numbered.enumerate() {
         crate::control::check()?;
         crate::control::reached(i);
         if list.stopped() {
@@ -7601,7 +7605,8 @@ fn points_along_lines(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
         let fid = Value::Int(f.id().cast_signed());
         let mut has_segments = false;
         // Where each line's first vertex is among the feature's, for their heights and measures.
-        let (zm, mut next) = (f.zm(), 0usize);
+        let mut next = 0usize;
+        let (z, m) = values.of(row, TOOL)?;
         for_each_line(&g, |line, ring| {
             let start = next;
             next = line.iter().map(Vec::len).fold(start, usize::saturating_add);
@@ -7627,10 +7632,16 @@ fn points_along_lines(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
                 // (In a projected system's own plane, as it is.)
                 let c = if own_plane { c } else { Coord::new(rustgis_geom::fold_lon(c.x), c.y.clamp(-90.0, 90.0)) };
                 let ends = ends.map(|i| usize::try_from(i).unwrap_or(usize::MAX).saturating_add(start));
-                let own = zm.as_deref().and_then(|zm| crate::heights::between(zm, ends, share, &mut between));
-                if own.is_none() && zm.is_some() {
-                    return list.misplaced();
-                }
+                let own = if z.is_some() || m.is_some() {
+                    let one = values.between(ends, share, &mut between);
+                    let own = one.and_then(|[zv, mv]| rustgis_data::Zm::new(z.map(|_| vec![zv]), m.map(|_| vec![mv])).ok());
+                    if own.is_none() {
+                        return list.misplaced();
+                    }
+                    own
+                } else {
+                    None
+                };
                 list.push((c, own), f.values(), kept, [fid.clone(), Value::Float(along / unit), Value::Float(angle)])
             });
         });
@@ -15566,7 +15577,9 @@ mod tests {
             (vec![b, a, a], vec![20.0, 20.0, 10.0], 1),
             (vec![a, a, b], vec![20.0, 20.0, 20.0], 0),
             (vec![a, a, b], vec![nan, 20.0, 20.0], 0),
-            (vec![a, a, b], vec![20.0, nan, 20.0], 1),
+            (vec![a, a, b], vec![20.0, nan, 20.0], 0),
+            (vec![b, a, a], vec![20.0, nan, 20.0], 0),
+            (vec![a, a, a, b], vec![10.0, 20.0, nan, 20.0], 1),
             (vec![a, a, a, b, b], vec![10.0, 15.0, 20.0, 20.0, 30.0], 2),
         ] {
             let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
@@ -15582,6 +15595,9 @@ mod tests {
                 ("traceNetwork", serde_json::json!({"network": "lines", "starts": "at", "direction": "connected"})),
             ] {
                 let result = crate::run(tool, &input, &p).unwrap();
+                let Output::Layer(out) = &result.output else { panic!("a vector layer") };
+                let zm = out.features.zm(0).unwrap();
+                assert!(zm.z().unwrap().iter().all(|v| v.is_finite()), "{tool} {z:?}: {zm:?}");
                 let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect::<Vec<_>>();
                 if lost > 0 {
                     let want = format!("{lost} point(s) lost a height or measure where coincident source values disagreed");
@@ -19298,6 +19314,39 @@ mod tests {
         assert!(first.len() == 2 && first[1].0 == a && (first[1].1 - 2.0 * leg).abs() < 1e-6, "{first:?}");
         let second = of(&along(&m, serde_json::json!({"input": "lines", "distance": 2.0 * leg, "startOffset": leg, "units": "Meters"})), 2);
         assert!(second.len() == 2 && second.iter().all(|(p, _)| *p == b) && (second[1].1 - 3.0 * leg).abs() < 1e-6, "{second:?}");
+    }
+
+    /// A point on a vertex the line repeats has the height one of the repeats has; of two real ones,
+    /// the one the line leaves with.
+    #[test]
+    fn points_along_lines_take_a_real_height_beside_an_empty_one() {
+        use rustgis_data::loss::LossCode;
+        let (a, b, nan) = (Coord::new(0.0, 0.0), Coord::new(0.01, 0.0), f64::NAN);
+        for (line, z, want) in [
+            (vec![a, a, b], vec![20.0, nan, 10.0], [20.0, 10.0]),
+            (vec![a, a, b], vec![nan, 20.0, 10.0], [20.0, 10.0]),
+            (vec![a, b, b], vec![20.0, nan, 10.0], [20.0, 10.0]),
+            (vec![a, b, b], vec![20.0, 10.0, nan], [20.0, 10.0]),
+            (vec![a, a, b], vec![5.0, 20.0, 10.0], [20.0, 10.0]),
+            (vec![a, a, b], vec![nan, nan, 10.0], [nan, 10.0]),
+        ] {
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+            let m = z.iter().map(|v| -v).collect();
+            let zm = Zm::new(Some(z.clone()), Some(m)).unwrap();
+            lines.push_next_shape(Some(Shape::with_zm(Geometry::Line(vec![line]), zm).unwrap()), vec![]);
+            let input = Map(HashMap::from([("lines".into(), lines)]));
+            let params = serde_json::json!({"input": "lines", "distance": 5, "units": "Kilometers", "includeEnd": true});
+            let result = crate::run("pointsAlongLines", &input, &params).unwrap();
+            let Output::Layer(out) = &result.output else { panic!("a point layer") };
+            assert_eq!(out.features.len(), 2, "{z:?}");
+            for (row, want) in want.into_iter().enumerate() {
+                let zm = out.features.zm(row).unwrap();
+                let got = [zm.z().unwrap()[0], -zm.m().unwrap()[0]];
+                assert!(got.iter().all(|got| *got == want || (got.is_nan() && want.is_nan())), "{z:?}: {got:?}");
+            }
+            let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect::<Vec<_>>();
+            assert!(said.is_empty(), "{z:?}: {said:?}");
+        }
     }
 
     #[test]
