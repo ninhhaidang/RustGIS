@@ -62,7 +62,8 @@ const READ_NOTE_KINDS: usize = 32;
 /// read of another sample) is the same kind. A count is a number that starts the note or a clause
 /// (after `: `, `, `, `; ` or `(`) and is followed by a space, as notes put their counts ("3 of the
 /// shapes read …", "so far, 2 values …"). Any other number (an EPSG code, a column's place, a
-/// count written mid-clause) is kept, so notes that differ in it are kinds of their own.
+/// count written mid-clause) is kept, so notes that differ in it are kinds of their own. The
+/// unreadable geometry notice changes the noun with the count, so both forms share a kind.
 fn note_kind(note: &str) -> String {
     let mut kind = String::with_capacity(note.len());
     let mut rest = note;
@@ -73,8 +74,13 @@ fn note_kind(note: &str) -> String {
         // A run of digits is whole, so only the note's first can have nothing before it.
         let opens = (kind.is_empty() && before.is_empty()) || [": ", ", ", "; ", "("].iter().any(|p| before.ends_with(p));
         kind.push_str(before);
-        kind.push_str(if opens && after.starts_with(' ') { "#" } else { digits });
-        rest = after;
+        if opens && let Some(tail) = after.strip_prefix(" features had unreadable geometry") {
+            kind.push_str("# feature had unreadable geometry");
+            rest = tail;
+        } else {
+            kind.push_str(if opens && after.starts_with(' ') { "#" } else { digits });
+            rest = after;
+        }
     }
     kind.push_str(rest);
     kind
@@ -5785,6 +5791,14 @@ mod tests {
         let expected = [&notes[0], &notes[2], &notes[4], &notes[5], &notes[6], &notes[7], &notes[8], &notes[9]];
         assert_eq!(said.iter().collect::<Vec<_>>(), expected);
         assert_eq!(super::note_kind("12 of 40 read; 3 left"), "# of 40 read; # left");
+
+        use rustgis_data::loss::{LossCode, Note};
+        let single = Note::loss(LossCode::DroppedFeature, "1 feature had unreadable geometry");
+        let multiple = Note::loss(LossCode::DroppedFeature, "2 features had unreadable geometry");
+        let older_single = Note::loss(LossCode::DroppedFeature, "1 features had unreadable geometry");
+        let mut source = super::SourceLayer::default();
+        source.saw_read_notes(&[single.clone(), multiple, older_single]);
+        assert_eq!(source.take_read_notes(), [single], "count and singular/plural grammar stay one note kind");
     }
 
     /// A layer brought back by undo keeps what its live opening said; another opening keeps its own.
