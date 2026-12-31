@@ -564,9 +564,8 @@ fn listed_crs(
     }
 }
 
-/// The tile files a list names, by their paths, for one that keeps what it read of the list (Add
-/// Data's opening made ahead) only while they are as they were ([`tile_stamps`]). `None` when
-/// the list can't be read.
+/// The tile paths alone, or `None` when the list can't be read. To open the same tiles,
+/// use [`crate::source::lidar::LidarSource::open_vpc_ahead`] so the list is parsed once.
 pub fn tile_paths(path: &Path) -> Option<Vec<PathBuf>> {
     // Checked as the reader checks it, under a run's guard (#5300).
     crate::open_guard::check(path).ok()?;
@@ -814,6 +813,16 @@ impl Limits {
 
 /// [`read`] within `limits`.
 fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Result<Cloud> {
+    read_list(path, name, crs, limits, None)
+}
+
+/// Gives the worker the tile paths after parsing the list, before reading the first header.
+pub(crate) fn read_ahead(path: &Path, name: &str, crs: Option<Crs>, mut stamp: impl FnMut(Vec<PathBuf>)) -> Result<Cloud> {
+    read_list(path, name, crs, Limits::READ, Some(&mut stamp))
+}
+
+fn read_list(path: &Path, name: &str, crs: Option<Crs>, limits: Limits, stamp: Option<&mut dyn FnMut(Vec<PathBuf>)>) -> Result<Cloud> {
+    crate::open_guard::check(path)?;
     regular(path).map_err(|e| bad(name, e))?;
     let mut text = Vec::new();
     crate::provenance::open(path)?.take(MAX_VPC_BYTES + 1).read_to_end(&mut text)?;
@@ -822,6 +831,9 @@ fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Res
     }
     let (found, mut left) = tiles(&text, name, path.parent().unwrap_or(Path::new(".")))?;
     drop(text);
+    if let Some(stamp) = stamp {
+        stamp(found.iter().map(|tile| tile.path.clone()).collect());
+    }
     let mut readable: Vec<Ready> = Vec::with_capacity(found.len());
     let mut has_rgb = false;
     // A tile named twice is read once: its points would be shown, and counted, twice.
@@ -1744,6 +1756,22 @@ mod tests {
         let changed = tile_stamps(&list, &paths);
         dir.tile("gone.las", &[(1.0, 2.0, 3.0, 2)], 0);
         assert_ne!(tile_stamps(&list, &paths), changed);
+    }
+
+    /// Rewrite the list between stamping and reading its tiles. A second parse would fail.
+    #[test]
+    fn read_ahead_opens_the_tiles_it_stamped() {
+        let dir = Dir::new("prepared");
+        dir.tile("a.las", &[(1.0, 2.0, 3.0, 2)], 0);
+        let list = dir.list(&["../tiles/a.las"]);
+        let mut stamped = Vec::new();
+        let source = LidarSource::open_vpc_ahead(&list, "area", None, |paths| {
+            stamped.extend(tile_stamps(&list, &paths));
+            std::fs::write(&list, "{}").unwrap();
+        })
+        .unwrap();
+        assert_eq!(stamped.len(), 1);
+        assert_eq!(source.info().count, Some(1));
     }
 
     /// Under a run's guard, a protected list isn't read for its tiles, and a protected tile isn't

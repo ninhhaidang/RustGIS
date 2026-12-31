@@ -67,6 +67,12 @@ impl LidarSource {
         Self::from_read(crate::vpc::read(path, name, crs, colours)?)
     }
 
+    /// Opens a new virtual point cloud on a worker. Calls `stamp` once with the paths from
+    /// the parsed list before opening the tiles, so the worker can detect later changes.
+    pub fn open_vpc_ahead(path: &Path, name: &str, crs: Option<Crs>, stamp: impl FnMut(Vec<std::path::PathBuf>)) -> Result<LidarSource> {
+        Self::from_read(crate::vpc::read_ahead(path, name, crs, stamp)?)
+    }
+
     /// Keeps the file count separate from its retained display sample.
     fn from_read(cloud: crate::lidar::Cloud) -> Result<LidarSource> {
         let crate::lidar::Cloud { ds, report, count, places, .. } = cloud;
