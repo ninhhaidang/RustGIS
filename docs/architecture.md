@@ -24,7 +24,8 @@ engine scriptable and the front end swappable.
 Engine actions are `CommandSpec`s with an id, label, ribbon location, shortcut, parameter
 description, an `enabled` check and a `run` function. The ribbon, keyboard shortcuts, command
 search, CLI and Python dispatch engine commands through `Session::run`. UI-only commands
-(`ui.*`) live in `crates/ui-egui/src/lib.rs`; engine commands never open dialogs.
+(`ui.*`) are declared in `crates/ui-egui/src/uicmds.rs` and handled in `run_ui` in
+`crates/ui-egui/src/lib.rs`; engine commands never open dialogs.
 
 The UI exports `big_split_menu` for a large ribbon control with independent, accessible primary
 and alternatives buttons. Pass the primary command id and parameters separately from the menu

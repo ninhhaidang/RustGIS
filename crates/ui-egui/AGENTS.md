@@ -20,6 +20,8 @@ These rules add to the root [AGENTS.md](../../AGENTS.md).
 - **Every control can be reached**: add a new pane, dialog, main view or sheet to the lists in
   `src/layout_reach/desktop.rs` or `crates/ui-touch/src/layout_reach.rs`; the tests see only what
   those name. A control drawn by hand gives itself a role and name (`widget_info`).
+- **A UI regression test drives the real app frame** and the widget that does the work, found by
+  role and accessible name. It must fail without the fix.
 
 ## Looking at the app
 - `cargo run --release -p rustgis` opens the World Atlas sample.

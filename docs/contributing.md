@@ -5,7 +5,7 @@ for the conventions.
 
 1. Fork the repository and create a branch.
 2. Make your change with tests. Engine behaviour is a command in `crates/engine/src/cmd/`;
-   UI-only commands (`ui.*`) live in `crates/ui-egui/src/lib.rs`. See each new or changed test fail:
+   UI-only commands (`ui.*`) are declared in `crates/ui-egui/src/uicmds.rs`. See each new or changed test fail:
    for a fix, run it without the fix and quote the failure in the pull request's Testing section;
    for a new check, name a change that breaks what it checks and say the test then fails.
 3. Run `cargo xtask ci` and `pre-commit run --all-files`.
@@ -145,9 +145,9 @@ When a future change would cause an older reader to misinterpret or lose meaning
 information on resaving, name it in the document's `requires` and add the name to `CAPABILITIES`
 where it is read; a format beyond `READ_FORMAT` is for a change a capability can't describe. This
 includes additive fields that parse successfully but disappear when an older writer saves. Task,
-presentation and notebook documents, and models inside a task's steps, don't check `requires` yet:
-a change to them that an older reader would lose needs that check first (see
-[maintaining](maintaining.md#saved-files-and-settings)). A style file needing
+presentation and notebook (`.rgisnb`) documents follow the same rule (see
+[maintaining](maintaining.md#saved-files-and-settings)); a notebook saved as `.ipynb` has no
+`requires`, and none is checked when it is read. A style file needing
 metadata is written as that object, never as the legacy array, which can't hold it.
 A payload or wrapper for such a new format belongs in that future change. Keep existing legacy
 readers and test that unsupported versions fail before typed deserialization, normalization or
