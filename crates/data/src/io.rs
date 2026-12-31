@@ -3542,7 +3542,8 @@ pub(crate) struct FeatureMembers {
 
 /// What a read says of `n` GeoJSON features left out for their geometry.
 pub fn unreadable_geometry(n: usize) -> crate::loss::Note {
-    crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, format!("{n} features had unreadable geometry"))
+    let feature = if n == 1 { "feature" } else { "features" };
+    crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, format!("{n} {feature} had unreadable geometry"))
 }
 
 impl FeatureMembers {
@@ -15538,9 +15539,29 @@ mod tests {
             let losses = notes.iter().filter(|note| note.loss == Some(crate::loss::LossCode::DroppedFeature));
             assert_eq!(
                 losses.map(|note| note.as_str()).collect::<Vec<_>>(),
-                ["Repeated GeoJSON \"features\" member: dropped 2 earlier features", "1 features had unreadable geometry"]
+                ["Repeated GeoJSON \"features\" member: dropped 2 earlier features", "1 feature had unreadable geometry"]
             );
         }
+    }
+
+    #[test]
+    fn geojson_unreadable_geometry_says_the_count_with_matching_grammar() {
+        let bad = r#"{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":"x"}}"#;
+        for (skipped, message) in [(1, "1 feature had unreadable geometry"), (2, "2 features had unreadable geometry")] {
+            let features = vec![bad; skipped].join(",");
+            let text = format!(r#"{{"type":"FeatureCollection","features":[{features}]}}"#);
+            let (ds, report) = read_geojson(&text, "features").unwrap();
+            assert!(ds.features.is_empty(), "unreadable features must not be retained");
+            assert_eq!(report.skipped, skipped);
+            assert_eq!(report.messages.texts().collect::<Vec<_>>(), [message]);
+            assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::DroppedFeature));
+        }
+
+        let clean = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+        let (ds, report) = read_geojson(clean, "features").unwrap();
+        assert_eq!(ds.features.len(), 1);
+        assert_eq!(report.skipped, 0);
+        assert!(report.messages.is_empty(), "clean input must not report a geometry loss: {:?}", report.messages);
     }
 
     #[test]
@@ -15810,7 +15831,7 @@ mod tests {
                 let (ds, report) = read_geojson(&root.to_string(), "collection").unwrap();
                 assert!(ds.features.is_empty(), "must not retain a partial collection: {root}");
                 assert_eq!(report.skipped, 1);
-                assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 features had unreadable geometry"]);
+                assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 feature had unreadable geometry"]);
                 assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::DroppedFeature));
                 assert!(to_geojson(&ds)["features"].as_array().unwrap().is_empty());
             }
@@ -16146,7 +16167,7 @@ mod tests {
         let (ds, rep) = read_geojson(mixed, "mixed").unwrap();
         assert!(ds.features.is_empty() && !ds.zm_dropped && !said(&rep));
         assert_eq!(rep.skipped, 1);
-        assert_eq!(rep.messages.texts().collect::<Vec<_>>(), ["1 features had unreadable geometry"]);
+        assert_eq!(rep.messages.texts().collect::<Vec<_>>(), ["1 feature had unreadable geometry"]);
         let curve = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Curve","coordinates":[[1,2,3]]}},{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
         let (ds, rep) = read_geojson(curve, "curve").unwrap();
         assert!(!ds.zm_dropped && !said(&rep) && rep.skipped == 1, "{rep:?}");
