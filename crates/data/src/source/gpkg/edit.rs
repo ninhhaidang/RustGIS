@@ -362,6 +362,9 @@ impl EditTable {
         let mut zone_left_out = vec![0usize; fields.len()];
         let mut fine_dates = vec![0usize; fields.len()];
         let (mut unread_dates, mut rounded_dates, mut not_utf8) = (Vec::new(), Vec::new(), Vec::new());
+        let mut ignored_updates = 0usize;
+        // Reuse one row of field indices. Count date losses only after SQLite applies the update.
+        let mut changed_fields = Vec::new();
         // The geometry, hashed, the save wrote in each row it gave one, or none to a new row.
         let mut own_geometry = HashMap::with_capacity(edits.inserts.len());
         // The heights a trigger gave a row that the save's own write replaced.
@@ -371,6 +374,7 @@ impl EditTable {
             let row = current.get(&f.id.cast_signed()).ok_or_else(|| self.shape_error())?;
             let mut sets = Vec::new();
             let mut args = Vec::new();
+            changed_fields.clear();
             for &(i, c) in &targets {
                 let field = fields.get(i).ok_or_else(|| self.shape_error())?;
                 let old = row.get(c).ok_or_else(|| self.shape_error())?;
@@ -382,8 +386,7 @@ impl EditTable {
                 if previous != *attr && !same_nan {
                     sets.push(format!("{} = ?", quote(columns.get(c).ok_or_else(|| self.shape_error())?)));
                     args.push(sql_value(attr.view(), field.ty));
-                    count_utc(&mut utc_dates, &mut fine_dates, i, attr, field.ty);
-                    count_unzoned(&mut zone_left_out, i, attr, field);
+                    changed_fields.push(i);
                 }
             }
             let old = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
@@ -436,14 +439,24 @@ impl EditTable {
             args.push(Sql::Integer(f.id.cast_signed()));
             let wrote =
                 tx.execute(&format!("UPDATE {table} SET {} WHERE {pk} = ?", sets.join(", ")), params_from_iter(args)).map_err(err)?;
-            // An update a trigger had ignored wrote over nothing.
-            if wrote > 0
-                && let Some(over) = over
-            {
+            if wrote == 0 {
+                // The submitted geometry was never written. Use the observer to tell whether a
+                // trigger changed the stored one, so layer-only Z/M can stay at unchanged vertices.
+                own_geometry.remove(&f.id.cast_signed());
+                ignored_updates += 1;
+                continue;
+            }
+            if let Some(over) = over {
                 written_over.insert(f.id.cast_signed(), over);
             }
             direct_changes += wrote as u64;
             saved.updated += 1;
+            for &i in &changed_fields {
+                let field = fields.get(i).ok_or_else(|| self.shape_error())?;
+                let attr = f.attrs.get(i).unwrap_or(&Value::Null);
+                count_utc(&mut utc_dates, &mut fine_dates, i, attr, field.ty);
+                count_unzoned(&mut zone_left_out, i, attr, field);
+            }
         }
         // What the updated rows held before the save, to tell a value the save changed from one the
         // load already said. Only a value a read can say something of is kept (see `said`); the
@@ -575,6 +588,14 @@ impl EditTable {
         let mut geometry_by_trigger = HashSet::new();
         let (mut part_kept, mut zm_written_over) = (0usize, 0usize);
         let mut notes = crate::loss::Notes::new();
+        if ignored_updates > 0 {
+            let count = ignored_updates;
+            let what = if count == 1 { "update" } else { "updates" };
+            notes.push(crate::loss::Note::loss(
+                crate::loss::LossCode::ChangedDatabase,
+                format!("the layer shows the stored values for {count} GeoPackage {what} skipped by a trigger"),
+            ));
+        }
         let originals = edits
             .updates
             .iter()
@@ -2603,6 +2624,73 @@ mod tests {
         assert_eq!(saved.features[0].attrs[seen], loaded.features[0].attrs[seen]);
         // Said once, when it loaded: reading it back isn't counted again.
         assert!(saved.rounded_dates.iter().all(|&n| n == 0), "{:?}", saved.rounded_dates);
+    }
+
+    /// A trigger can ignore one update without affecting another. Only the row SQLite applied
+    /// contributes to the write count and losses describing values the save would leave out.
+    #[test]
+    fn gpkg_ignored_update_does_not_count_write_only_losses() {
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE roads ADD COLUMN offset_seen DATETIME;
+             ALTER TABLE roads ADD COLUMN fine_seen DATETIME;
+             ALTER TABLE roads ADD COLUMN local_seen DATETIME;
+             UPDATE roads SET offset_seen = '2026-01-01T00:00:00Z',
+               fine_seen = '2026-01-01T00:00:00Z', local_seen = '2026-01-01T00:00:00Z';
+             INSERT INTO roads (fid, geom, name, lanes, photo, offset_seen, fine_seen, local_seen)
+               SELECT 2, geom, 'other', lanes, photo, offset_seen, fine_seen, local_seen FROM roads WHERE fid = 1;
+             CREATE TRIGGER ignore_first_update BEFORE UPDATE ON roads WHEN OLD.fid = 1
+               BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+        let table = EditTable::open(&path, "roads").unwrap();
+        let mut fields = table.info().fields.clone();
+        let (name, offset_seen, fine_seen, local_seen) = (
+            fields.iter().position(|f| f.name == "name").unwrap(),
+            fields.iter().position(|f| f.name == "offset_seen").unwrap(),
+            fields.iter().position(|f| f.name == "fine_seen").unwrap(),
+            fields.iter().position(|f| f.name == "local_seen").unwrap(),
+        );
+        fields[local_seen].zone = crate::Zone::find("America/Chicago");
+        let loaded = table.read_editable(MAX_EDITABLE).unwrap();
+        let replacements = [
+            Value::DateTime(crate::DateTime::parse("2026-03-05T14:30:00.123-05:00").unwrap()),
+            Value::DateTime(crate::DateTime::parse("2026-03-05T14:30:00.123456Z").unwrap()),
+            Value::DateTime(crate::DateTime::parse("2026-03-05T14:30:00.123").unwrap()),
+        ];
+        let updates = loaded
+            .features
+            .iter()
+            .zip(&loaded.versions)
+            .map(|(loaded_feature, (_, version))| {
+                let mut feature = loaded_feature.clone();
+                feature.attrs[name] = Value::Text("changed".into());
+                feature.attrs[offset_seen] = replacements[0].clone();
+                feature.attrs[fine_seen] = replacements[1].clone();
+                feature.attrs[local_seen] = replacements[2].clone();
+                (feature, *version)
+            })
+            .collect();
+        let edits = Edits { updates, ..Default::default() };
+        let saved = table.save(&edits, &fields, std::iter::empty(), &loaded.revision, table.coord_crs()).unwrap().unwrap();
+
+        assert_eq!((saved.changes.updated, saved.changes.unchanged), (1, 0));
+        assert_eq!(saved.features.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(saved.features[0].attrs[name], loaded.features[0].attrs[name]);
+        assert_eq!(saved.features[1].attrs[name], Value::Text("changed".into()));
+        assert_eq!(saved.features[0].attrs[offset_seen], loaded.features[0].attrs[offset_seen]);
+        assert_eq!(saved.features[1].attrs[offset_seen], Value::DateTime(crate::DateTime::parse("2026-03-05T19:30:00.123Z").unwrap()));
+        assert_eq!(saved.features[0].attrs[fine_seen], loaded.features[0].attrs[fine_seen]);
+        assert_eq!(saved.features[1].attrs[fine_seen], Value::DateTime(crate::DateTime::parse("2026-03-05T14:30:00.123Z").unwrap()));
+        assert_eq!(saved.features[0].attrs[local_seen], loaded.features[0].attrs[local_seen]);
+        assert_eq!(saved.features[1].attrs[local_seen], replacements[2]);
+        assert_eq!(saved.utc_dates.get(offset_seen), Some(&1), "{:?}", saved.utc_dates);
+        assert_eq!(saved.fine_dates.get(fine_seen), Some(&1), "{:?}", saved.fine_dates);
+        assert_eq!(saved.zone_left_out.get(local_seen), Some(&1), "{:?}", saved.zone_left_out);
+        let ignored: Vec<_> = saved.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::ChangedDatabase)).collect();
+        assert_eq!(ignored.len(), 1, "{:?}", saved.notes);
+        assert!(ignored[0].contains("1 GeoPackage update") && ignored[0].contains("trigger"), "{:?}", ignored[0]);
     }
 
     /// A trigger that rewrites the edited row's own date-time with digits past the microsecond, to
