@@ -153,7 +153,7 @@ Add Data reads one beside any file. Data the package holds outside those folders
 too deep or that can't be read, is counted and said too (`dropped.package-data`), as are its text files (`.txt`, `.dat`) and
 an `.xml` that is neither a dataset's metadata nor a CityGML model: a text file may be a table or
 notes, which can't be told apart surely, so it isn't guessed. Add one by itself with `"layer"` and
-its path in the package (`p30/stations.txt`). A CityGML model named `.xml` is told by its root
+its path in the package (`p30/stations.txt`, in any letter case). A CityGML model named `.xml` is told by its root
 (read from the start of the file, not its name), and is listed and added like any other dataset, picked
 by its path (`p30/city.xml`). The browser has no folder to unpack to,
 and can't open a `.gdb` folder either: open the package in the desktop app, or convert its data

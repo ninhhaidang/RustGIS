@@ -649,8 +649,9 @@ fn folded(path: &Path) -> String {
     parts.join("/")
 }
 
-/// One part of a path, folded as [`folded`] does.
-fn folded_name(part: &str) -> String {
+/// One part of a path as names are compared in a package: without regard to case, nor to whether an
+/// accent is written with its letter or after it.
+pub fn folded_name(part: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     part.nfc().collect::<String>().to_lowercase()
 }
