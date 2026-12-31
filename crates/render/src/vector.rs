@@ -913,7 +913,7 @@ fn replay_with(items: &[Item], pm: &mut Pixmap, base: Transform, decoded: &mut D
                     own.apply_mask(&m);
                 }
                 let pp = PixmapPaint { opacity: g.opacity, blend_mode: crate::blend_mode(g.blend), ..PixmapPaint::default() };
-                pm.draw_pixmap(area.x(), area.y(), own.as_ref(), &pp, Transform::identity(), None);
+                crate::color_blend::place_pixmap(&mut pm.as_mut(), area.x(), area.y(), own.as_ref(), &pp);
             }
         }
     }

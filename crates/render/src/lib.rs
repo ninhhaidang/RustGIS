@@ -13,6 +13,7 @@ mod block;
 pub mod cancel;
 mod canvas;
 mod chart_pixels;
+mod color_blend;
 mod diagrams;
 mod effects;
 pub mod families;
@@ -11367,6 +11368,8 @@ fn map_ground_res(view: &View, map: &Map) -> f64 {
     (view.camera.res * map.plane_ground_per_unit(view.camera.center)).max(1e-9)
 }
 
+/// tiny-skia's mode for `b`. Color and Luminosity are drawn by [`color_blend`], as tiny-skia's own
+/// ones leave dark colours too bright.
 pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode {
     use rustgis_map::effects::Blend;
     match b {
@@ -11375,6 +11378,10 @@ pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode
         Blend::Screen => tiny_skia::BlendMode::Screen,
         Blend::Add => tiny_skia::BlendMode::Plus,
         Blend::Overlay => tiny_skia::BlendMode::Overlay,
+        Blend::SoftLight => tiny_skia::BlendMode::SoftLight,
+        Blend::HardLight => tiny_skia::BlendMode::HardLight,
+        Blend::Color => tiny_skia::BlendMode::Color,
+        Blend::Luminosity => tiny_skia::BlendMode::Luminosity,
         Blend::Darken => tiny_skia::BlendMode::Darken,
         Blend::Lighten => tiny_skia::BlendMode::Lighten,
         Blend::Difference => tiny_skia::BlendMode::Difference,
@@ -26651,6 +26658,8 @@ mod mask_union_tests;
 
 #[cfg(test)]
 mod additive_blend_tests;
+#[cfg(test)]
+mod blend_tones_tests;
 #[cfg(test)]
 mod feature_blend_tests;
 

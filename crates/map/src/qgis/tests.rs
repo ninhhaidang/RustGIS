@@ -4730,8 +4730,9 @@ fn blending_modes_read_by_the_numbers_qgis_saves() {
         (6, Blend::Multiply, false),
         (8, Blend::Overlay, false),
         (11, Blend::Difference, false),
+        (9, Blend::SoftLight, false),
+        (10, Blend::HardLight, false),
         (13, Blend::Normal, true),
-        (10, Blend::Normal, true),
     ] {
         let mut report = Report::default();
         let s = read_style(&format!("<qgis><blendMode>{number}</blendMode></qgis>"), "L", &mut report).unwrap();

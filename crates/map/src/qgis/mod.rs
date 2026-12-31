@@ -2327,6 +2327,8 @@ fn blend_of(mode: i32) -> Option<Blend> {
         5 => Blend::Darken,
         6 => Blend::Multiply,
         8 => Blend::Overlay,
+        9 => Blend::SoftLight,
+        10 => Blend::HardLight,
         11 => Blend::Difference,
         _ => return None,
     })

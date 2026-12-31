@@ -1076,6 +1076,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-picture-clip", command_clips_picture),
     (super::BLEND_ADD, command_blends_additively),
     (super::FEATURE_BLEND, command_blends_features),
+    (super::BLEND_TONES, command_blends_tones),
 ];
 
 /// A saved `layer.definitionQuery` targeting a standalone table via `"table"` (#4075): an older
@@ -1572,15 +1573,32 @@ fn command_uses_themes(id: &str, params: &Value) -> bool {
     }
 }
 
-/// A saved `layer.blend`, `map.addTiles` or `map.setTiles` asking for the additive blend (#2521), read
-/// as the commands read it: an older reader refuses the mode, so the step would fail where it runs.
-fn command_blends_additively(id: &str, params: &Value) -> bool {
-    let adds = |key: &str| crate::cmd::ps(params, key).and_then(Blend::from_code) == Some(Blend::Add);
+/// Whether a saved `layer.blend`, `map.addTiles` or `map.setTiles` asks for a blend `wanted` takes,
+/// read as the commands read it.
+fn blend_asked(id: &str, params: &Value, wanted: fn(Blend) -> bool) -> bool {
+    let asks = |key: &str| crate::cmd::ps(params, key).and_then(Blend::from_code).is_some_and(wanted);
     match id {
-        "layer.blend" => adds("mode") || adds("features"),
-        "map.addTiles" | "map.setTiles" => adds("blend"),
-        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_blends_additively)),
+        "layer.blend" => asks("mode") || asks("features"),
+        "map.addTiles" | "map.setTiles" => asks("blend"),
         _ => false,
+    }
+}
+
+/// A saved step asking for Soft Light, Hard Light, Color or Luminosity (#3998): an older reader
+/// refuses the mode, so the step would fail where it runs.
+fn command_blends_tones(id: &str, params: &Value) -> bool {
+    match id {
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_blends_tones)),
+        _ => blend_asked(id, params, Blend::is_tones),
+    }
+}
+
+/// A saved step asking for the additive blend (#2521): an older reader refuses the mode, so the step
+/// would fail where it runs.
+fn command_blends_additively(id: &str, params: &Value) -> bool {
+    match id {
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_blends_additively)),
+        _ => blend_asked(id, params, |b| b == Blend::Add),
     }
 }
 
@@ -4823,6 +4841,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.blend == Blend::Add || layer.feature_blend == Blend::Add, super::BLEND_ADD),
         // Its features blended with each other: an older reader would draw and save it without.
         (layer.feature_blend != Blend::Normal, super::FEATURE_BLEND),
+        // Blended with one of the modes added after it (#3998): an older reader doesn't know them.
+        (layer.blend.is_tones() || layer.feature_blend.is_tones(), super::BLEND_TONES),
         // A credit of its own: an older reader would show the file's, or none, and save it so.
         (layer.credit.is_some(), "layer-credit"),
         // Which credits it joins (#5081): an older reader would save it without, for good.
@@ -4934,7 +4954,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
     let mut tile_mask = false;
-    let (mut additive, mut feature_blend) = (false, false);
+    let (mut additive, mut feature_blend, mut blend_tones) = (false, false, false);
     let mut earth_engine = false;
     let mut ascii_crs = false;
     let mut tiff_crs = false;
@@ -4993,7 +5013,10 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         // A tile layer masked by a polygon layer (#2530), which an older reader would draw whole.
         tile_mask |= map.tiles.iter().any(|t| t.mask.is_some());
         let blends = map.layers.iter().flat_map(|l| [l.blend, l.feature_blend]);
-        additive |= blends.chain(map.tiles.iter().map(|t| t.blend)).any(|b| b == Blend::Add);
+        for blend in blends.chain(map.tiles.iter().map(|t| t.blend)) {
+            additive |= blend == Blend::Add;
+            blend_tones |= blend.is_tones();
+        }
         feature_blend |= map.layers.iter().any(|l| !l.feature_blend.is_normal());
         // What an Earth Engine layer shows (#5550), which an older reader would save it without:
         // once its map expired nothing could make it again, nor say where a raster's cells came from.
@@ -5159,6 +5182,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (tile_mask, "tile-mask"),
         (additive, super::BLEND_ADD),
         (feature_blend, super::FEATURE_BLEND),
+        (blend_tones, super::BLEND_TONES),
         (earth_engine, "earth-engine-source"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
@@ -7332,6 +7356,10 @@ mod tests {
             (&["blend-add", "feature-blend"], "layer.blend", json!({"features": "add"})),
             (&[], "layer.blend", json!({"mode": "screen", "features": null})),
             (&["blend-add"], "map.addTiles", json!({"blend": "add"})),
+            (&["blend-tones"], "layer.blend", json!({"layer": "Relief", "mode": "softlight"})),
+            (&["feature-blend", "blend-tones"], "layer.blend", json!({"features": "hardLight"})),
+            (&["blend-tones"], "map.addTiles", json!({"blend": "color"})),
+            (&["blend-tones"], "map.setTiles", json!({"index": 0, "blend": "luminosity"})),
             (&["blend-add"], "map.setTiles", json!({"index": 0, "blend": "add"})),
             (&[], "layer.blend", json!({"mode": "screen"})),
             (&[], "layer.blend", json!({"mode": null})),

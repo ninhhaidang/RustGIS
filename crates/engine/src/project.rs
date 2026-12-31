@@ -305,7 +305,11 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-picture-clip",
     BLEND_ADD,
     FEATURE_BLEND,
+    BLEND_TONES,
 ];
+/// A layer or tile layer blended with Soft Light, Hard Light, Color or Luminosity
+/// (`Blend::is_tones`, #3998): an older reader doesn't know the mode, so it can't read the layer.
+pub(crate) const BLEND_TONES: &str = "blend-tones";
 /// A layer whose features blend with each other (`Layer::feature_blend`, #2521): an older reader
 /// would draw them over one another and save the project again without it.
 pub(crate) const FEATURE_BLEND: &str = "feature-blend";

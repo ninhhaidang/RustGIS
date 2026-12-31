@@ -118,8 +118,15 @@ pub fn write_style_within(layer: &Layer, most: usize) -> Result<Option<Written>,
     if !labels::labeling(&mut out, layer, g, &mut said, most) {
         return Ok(None);
     }
-    let _ = writeln!(out, "  <blendMode>{}</blendMode>", blend_mode(layer.blend));
-    let _ = writeln!(out, "  <featureBlendMode>{}</featureBlendMode>", blend_mode(layer.feature_blend));
+    for (tag, blend, what) in
+        [("blendMode", layer.blend, "the layer's blend"), ("featureBlendMode", layer.feature_blend, "its features' blend")]
+    {
+        let mode = blend_mode(blend).unwrap_or_else(|| {
+            said.approximated(format!("{what}, {}, which QGIS doesn't have, written as Normal", blend.label()));
+            0
+        });
+        let _ = writeln!(out, "  <{tag}>{mode}</{tag}>");
+    }
     // (A transparency that isn't a number, which no command sets, is written opaque, and said.)
     let opacity = layer.opacity();
     if opacity.is_nan() {
@@ -1388,9 +1395,10 @@ fn ramp(first: Rgba, last: Rgba, stops: &Stops, discrete: bool) -> Vec<(&'static
     props
 }
 
-/// QGIS's number for a blending mode, as its style files hold it (and Import QGIS Style reads it).
-fn blend_mode(b: Blend) -> u8 {
-    match b {
+/// QGIS's number for a blending mode, as its style files hold it (and Import QGIS Style reads it);
+/// `None` for one QGIS doesn't have.
+fn blend_mode(b: Blend) -> Option<u8> {
+    Some(match b {
         Blend::Normal => 0,
         Blend::Lighten => 1,
         Blend::Screen => 2,
@@ -1398,8 +1406,11 @@ fn blend_mode(b: Blend) -> u8 {
         Blend::Darken => 5,
         Blend::Multiply => 6,
         Blend::Overlay => 8,
+        Blend::SoftLight => 9,
+        Blend::HardLight => 10,
         Blend::Difference => 11,
-    }
+        Blend::Color | Blend::Luminosity => return None,
+    })
 }
 
 /// QGIS's `layerGeometryType`: 0 points, 1 lines, 2 polygons.

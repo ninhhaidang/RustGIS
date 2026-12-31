@@ -110,10 +110,23 @@ fn unique_values_on_points_read_back_as_written() {
     assert!(near(back.min_scale, 250_000.0) && near(back.max_scale, 5_000.0), "{:?} {:?}", back.min_scale, back.max_scale);
 }
 
-/// Every blend is written as the number that reads back as it, with nothing to say (#2521).
+/// Every blend QGIS has is written as the number that reads back as it, with nothing to say (#2521);
+/// one it hasn't is written as Normal, saying so (#3998).
 #[test]
 fn every_blend_reads_back_as_written() {
-    for blend in crate::effects::Blend::ALL {
+    use crate::effects::Blend;
+    for (blend, label) in [(Blend::Color, "Color"), (Blend::Luminosity, "Luminosity")] {
+        let mut l = layer(GeometryType::Point);
+        (l.blend, l.feature_blend) = (blend, blend);
+        let said: Vec<_> = write_style(&l).unwrap().notes.iter().map(|n| (n.loss, n.text.clone())).collect();
+        let wants =
+            ["the layer's blend", "its features' blend"].map(|what| format!("{what}, {label}, which QGIS doesn't have, written as Normal"));
+        let coded = |loss: Option<LossCode>| loss == Some(LossCode::ApproximatedQgisExport);
+        assert!(said.len() == 2 && said.iter().zip(&wants).all(|((loss, said), want)| coded(*loss) && said.contains(want)), "{said:?}");
+        let back = round_trip(&l).0;
+        assert_eq!((back.blend, back.feature_blend), (Blend::Normal, Blend::Normal));
+    }
+    for blend in Blend::ALL.into_iter().filter(|b| !matches!(b, Blend::Color | Blend::Luminosity)) {
         let mut l = layer(GeometryType::Point);
         l.blend = blend;
         let (back, report) = round_trip(&l);

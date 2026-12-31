@@ -140,6 +140,8 @@ given as `mask` by a saved `layer.tone` step),
 `layer.blend`, `map.addTiles` or `map.setTiles` step),
 `feature-blend` (a layer whose features blend with each other, stored as `feature_blend` or set as
 `features` by a saved `layer.blend` step),
+`blend-tones` (a layer or tile layer blended with Soft Light, Hard Light, Color or Luminosity, or a
+layer's features so, stored or set by the same steps),
 `layer-credit` (a layer's own credit, stored as `credit` or set by a saved `layer.credit` step),
 `layer-credit-sources` (the credits a layer made from others joins, stored as `credit_sources`: an
 older reader shows the same text and would save it without the list, which can't be had back),

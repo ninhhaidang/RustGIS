@@ -1676,11 +1676,12 @@ that isn't extruded yet refuses the whole list and changes none; the message nam
 (a list whose first layer isn't polygons is refused as that one layer would be).
 
 **Layer Blend** sets how a raster or feature layer's colours combine with what is beneath it:
-**Normal**, **Multiply**, **Screen**, **Additive**, **Overlay**, **Darken**, **Lighten** or
-**Difference**. For a raster it is in **Style › Raster Effects**, for a feature layer in **Style ›
-Drawing Effects**, and for both on the Layer Properties pane's Display tab (`layer.blend`, with
-`"mode": "add"` for Additive). It is the whole layer that blends, as one picture: how its own
-features combine with each other is its **Feature Blend**.
+**Normal**, **Multiply**, **Screen**, **Additive**, **Overlay**, **Soft Light**, **Hard Light**,
+**Color**, **Luminosity**, **Darken**, **Lighten** or **Difference**. For a raster it is in **Style ›
+Raster Effects**, for a feature layer in **Style › Drawing Effects**, and for both on the Layer
+Properties pane's Display tab (`layer.blend`, with `"mode": "add"` for Additive). It is the whole
+layer that blends, as one picture: how its own features combine with each other is its **Feature
+Blend**.
 
 **Additive** sums the layer's colours and those beneath, up to white, so bright points or lines light
 up a dark basemap, and light it more where another additive layer crosses them. Other programs call
@@ -1690,6 +1691,18 @@ Screen, which can be darker, and the export says so
 ([`approximated.pdf-blend`](loss-codes.md#approximated.pdf-blend)). An SVG has it as
 `plus-lighter`, which current web browsers draw; a program that doesn't know that mode may draw
 Screen or no blend.
+
+Four modes put a relief and colours together without the darkening of Multiply:
+
+| Mode | `"mode"` | What it does |
+|---|---|---|
+| **Soft Light** | `softLight` | Darkens below mid grey and lightens above it, gently; mid grey changes nothing. For a grey relief over imagery. |
+| **Hard Light** | `hardLight` | The same, stronger. |
+| **Color** | `color` | The layer's hue and saturation, with the brightness of what is beneath. For a hypsometric tint or a land cover map over a grey relief. |
+| **Luminosity** | `luminosity` | The layer's brightness, with the hue and saturation of what is beneath. For a grey relief over a coloured map. |
+
+QGIS has the first two; a layer with either of the others is exported to a QGIS style as Normal, and
+the export says so.
 
 **Feature Blend** sets how a feature layer's features combine with each other where they overlap, in
 the same modes: at the end of the **Layer Blend** menu and on the Display tab (`layer.blend` with

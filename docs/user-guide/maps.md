@@ -752,9 +752,10 @@ the south. Use `"tms": true` in `map.addTiles` for a direct template. RustGIS re
 it ignores that option on adding a layer, opening a project or importing a map. A GeoLibre
 layer's TMS setting does not override a TileJSON. Without a scheme, the default is XYZ.
 
-A blend mode (Multiply, Screen, Additive, Overlay, Darken, Lighten, Difference) combines a tile layer with
-what is drawn beneath it (tile layers, the basemap, and map layers when it's placed over them): stack imagery over a hillshade and set it to Multiply to
-let the terrain show through. Overlays stay over the basemaps; choosing a built-in basemap
+A blend mode (Multiply, Screen, Additive, Overlay, Soft Light, Hard Light, Color, Luminosity,
+Darken, Lighten, Difference) combines a tile layer with what is drawn beneath it (tile layers, the
+basemap, and map layers when it's placed over them): stack imagery over a hillshade and set it to
+Multiply to let the terrain show through. Overlays stay over the basemaps; choosing a built-in basemap
 removes the web basemaps but keeps the overlays. Tile layers are saved with the project, and
 their credits are shown in the corner of the map and drawn on exports. A layer's own credit
 (`attribution`) stands in place of its tiles' (a TileJSON's or an archive's), which show when it
