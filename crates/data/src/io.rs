@@ -688,6 +688,11 @@ impl<'a> Placing<'a> {
         self.to.filter(|to| self.leaving_out && !to.is_identity()).map(|_| self.converted)
     }
 
+    /// Whether a layer is written with no target system, so its geometries are not converted.
+    pub(crate) fn is_unconverted(&self) -> bool {
+        self.to.is_none()
+    }
+
     /// Gives `add` `ds`'s rows as features, a run at a time, in order, converted when they are to
     /// be: as they are held, the parts they are kept in ([`crate::Features::visit_row_chunks`]);
     /// converted, runs of enough rows to convert on several threads, within about
@@ -732,7 +737,7 @@ impl<'a> Placing<'a> {
         geometry: bool,
         add: &mut dyn FnMut(&dyn crate::source::parquet::GroupRows) -> Result<()>,
     ) -> Result<()> {
-        use crate::source::parquet::{WRITE_GROUP_ROWS, group_end, group_row_bytes, text_columns};
+        use crate::source::parquet::{WRITE_GROUP_ROWS, group_end, group_row_bytes, group_row_bytes_with_coords, text_columns};
         (self.unplaced, self.converted) = (0, rustgis_geom::Extent::EMPTY);
         let len = order.map_or(ds.features.len(), <[usize]>::len);
         let row = |i: usize| match order {
@@ -741,7 +746,7 @@ impl<'a> Placing<'a> {
         };
         let (text, width) = (text_columns(&ds.fields), ds.fields.len());
         let size = |i: usize, g: Option<&Geometry>| row(i).map_or(0, |r| group_row_bytes(r, g, &text, width));
-        let held = |i: usize| size(i, row(i).and_then(|r| r.geometry()).as_deref());
+        let held = |i: usize| row(i).map_or(0, |r| group_row_bytes_with_coords(r, r.coord_count(), &text, width));
         let mut group = Vec::with_capacity(WRITE_GROUP_ROWS.min(len));
         // The converted geometry of the rows from `start` on, with their heights and measures when
         // they change with it, ahead of the cut.
@@ -895,10 +900,17 @@ impl crate::source::parquet::GroupRows for LayerRows<'_> {
         self.rows.get(i).copied()
     }
 
-    fn geometry(&self, i: usize) -> Option<Cow<'_, Geometry>> {
+    fn geometry_into<'s>(&'s self, i: usize, out: &'s mut Option<Geometry>) -> Option<&'s Geometry> {
         match &self.placed {
-            Some(converted) => converted.get(i).and_then(|(g, _)| g.as_ref()).map(Cow::Borrowed),
-            None => self.rows.get(i).and_then(|row| row.geometry()),
+            Some(converted) => converted.get(i).and_then(|(g, _)| g.as_ref()),
+            None => self.rows.get(i).and_then(|row| row.geometry_into(out)),
+        }
+    }
+
+    fn extent(&self, i: usize) -> rustgis_geom::Extent {
+        match &self.placed {
+            Some(converted) => converted.get(i).and_then(|(g, _)| g.as_ref()).map_or(rustgis_geom::Extent::EMPTY, Geometry::extent),
+            None => self.rows.get(i).map_or(rustgis_geom::Extent::EMPTY, |row| row.extent()),
         }
     }
 

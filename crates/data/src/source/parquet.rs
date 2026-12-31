@@ -1765,7 +1765,18 @@ impl ParquetSource {
     /// With `only`, the rows hold just the fields at those places (in [`SourceInfo::fields`]) and
     /// no geometry, and only their columns and the geometry's are read; the same rows are read and
     /// left out.
-    fn visit_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>, only: Option<&[usize]>) -> Result<Batch> {
+    fn visit_rows(&self, extent: Option<Extent>, sink: super::chunk_memory::ReadRows<'_>, only: Option<&[usize]>) -> Result<Batch> {
+        self.visit_rows_on(crate::threads::max(), extent, sink, only)
+    }
+
+    /// As [`Self::visit_rows`], decoding WKB chunks on at most `threads` threads.
+    fn visit_rows_on(
+        &self,
+        threads: usize,
+        extent: Option<Extent>,
+        mut sink: super::chunk_memory::ReadRows<'_>,
+        only: Option<&[usize]>,
+    ) -> Result<Batch> {
         let decoded = std::cell::LazyCell::new(|| self.decoded_limit());
         if self.remote.is_some() {
             return Err(DataError::Unsupported("a whole GeoParquet by its web address read a chunk at a time".into()));
@@ -1936,55 +1947,242 @@ impl ParquetSource {
             }
             let mut decoder = workspace.map_or(0, |_| whole_group_bytes(&take, &geoms, &attrs).saturating_add(counts));
             let slots = block(width.saturating_mul(size_of::<Value>()));
-            for (k, (r, _)) in take.iter().enumerate().filter(|(_, t)| **t).enumerate() {
-                crate::progress::step(1)?;
-                // The stored geometry of a feature that kept only some of its parts.
-                let (mut part, mut lossy) = (false, None);
-                let geometry = if let Some(encoded) = geoms.get_mut(k).and_then(Option::take) {
-                    if let Some(check) = workspace {
-                        check(decoder.saturating_add(wkb::shape_workspace(&encoded)))?;
-                        decoder = decoder.saturating_sub(block(encoded.capacity()));
+            let keep_geom = only.is_none();
+            let splitting = sink.split().is_some();
+            // Decode WKB geometries in parallel chunks on desktop when there are enough rows,
+            // checking both `memory::thread_scratch` and any whole-read workspace budget for each
+            // chunk and falling back to sequential decoding if a chunk's upper bound exceeds either.
+            #[cfg(not(target_arch = "wasm32"))]
+            const WKB_CHUNK: usize = 4096;
+            #[cfg(not(target_arch = "wasm32"))]
+            let use_parallel = threads > 1 && wanted >= WKB_CHUNK;
+            #[cfg(target_arch = "wasm32")]
+            let use_parallel = {
+                let _ = threads;
+                false
+            };
+
+            if use_parallel {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let mut k = 0;
+                    while k < wanted {
+                        let end = (k + WKB_CHUNK).min(wanted);
+                        let chunk_len = end - k;
+                        let chunk_geoms = geoms.get_mut(k..end).unwrap_or_default();
+                        let chunk_bound: usize =
+                            chunk_geoms.iter().flatten().map(|b| wkb::shape_workspace_bound(b)).fold(0usize, usize::saturating_add);
+                        let fits_chunk = chunk_bound <= crate::memory::thread_scratch()
+                            && workspace.is_none_or(|check| check(decoder.saturating_add(chunk_bound.saturating_mul(2))).is_ok());
+                        if fits_chunk {
+                            let workers = threads.min(chunk_len.div_ceil(512)).max(1);
+                            let slice_len = chunk_len.div_ceil(workers);
+                            let n_tasks = chunk_len.div_ceil(slice_len);
+                            let decoded_chunks = on_threads(n_tasks, workers, &|t| {
+                                let lo = t.saturating_mul(slice_len);
+                                let hi = (lo + slice_len).min(chunk_len);
+                                let mut results = Vec::with_capacity(hi - lo);
+                                for j in lo..hi {
+                                    if (j - lo) & 63 == 0 {
+                                        crate::progress::check()?;
+                                    }
+                                    let Some(encoded) = chunk_geoms.get(j).and_then(|o| o.as_deref()) else {
+                                        results.push(Ok((None, false, false, false)));
+                                        continue;
+                                    };
+                                    let decoded = wkb::decode(encoded).and_then(|geom| self.reproject.place(geom, &req));
+                                    let part = decoded.as_ref().is_some_and(|g| wkb::drops_members(encoded, &g.geometry));
+                                    if let Some(g) = &decoded {
+                                        self.stored.count(encoded, &g.geometry);
+                                    }
+                                    let Some(placed) = decoded else {
+                                        results.push(Err(true));
+                                        continue;
+                                    };
+                                    if !placed.inside {
+                                        results.push(Err(false));
+                                        continue;
+                                    }
+                                    let (kept, infinite) = shape(keep_geom.then_some(placed.geometry), Some(encoded))?;
+                                    results.push(Ok((kept, part, infinite, part && splitting)));
+                                }
+                                Ok(results)
+                            })?;
+                            let mut pending_shapes: usize = if workspace.is_some() {
+                                decoded_chunks
+                                    .iter()
+                                    .flatten()
+                                    .filter_map(|item| item.as_ref().ok())
+                                    .map(|(geom, ..)| geom.heap_bytes(&block))
+                                    .fold(0usize, usize::saturating_add)
+                            } else {
+                                0
+                            };
+                            for (offset, item) in decoded_chunks.into_iter().flatten().enumerate() {
+                                let idx = k + offset;
+                                crate::progress::step(1)?;
+                                let raw = chunk_geoms.get_mut(offset).and_then(Option::take);
+                                if workspace.is_some()
+                                    && let Some(ref b) = raw
+                                {
+                                    decoder = decoder.saturating_sub(block(b.capacity()));
+                                }
+                                let (geometry, part, infinite, keep_lossy) = match item {
+                                    Ok(v) => v,
+                                    Err(skipped) => {
+                                        if skipped {
+                                            out.skipped += 1;
+                                        }
+                                        continue;
+                                    }
+                                };
+                                let geom_bytes = if workspace.is_some() { geometry.heap_bytes(&block) } else { 0 };
+                                pending_shapes = pending_shapes.saturating_sub(geom_bytes);
+                                out.notes.count_infinite_zm(infinite.into());
+                                let lossy = if keep_lossy { raw } else { None };
+                                if let Some(check) = workspace {
+                                    let encoded_sz = lossy.as_ref().map_or(0, |b| block(b.capacity()));
+                                    check(
+                                        decoder
+                                            .saturating_add(pending_shapes)
+                                            .saturating_add(encoded_sz)
+                                            .saturating_add(slots)
+                                            .saturating_add(geom_bytes),
+                                    )?;
+                                }
+                                let mut values = Vec::new();
+                                values
+                                    .try_reserve_exact(width)
+                                    .map_err(|_| DataError::Format("not enough memory for a Parquet row".into()))?;
+                                for (field, col) in attrs.iter_mut().enumerate() {
+                                    col.note(idx, field, &mut out.unread_dates, &mut out.rounded_dates);
+                                    let cell = col.values.get_mut(idx).map(std::mem::take).unwrap_or_default();
+                                    if workspace.is_some() {
+                                        decoder = decoder.saturating_sub(cell.heap_bytes(&block));
+                                    }
+                                    values.push(cell);
+                                }
+                                let feature = Feature::with_shape(start.saturating_add(idx as u64 + 1), geometry, values);
+                                out.matched += 1;
+                                let row_decoder = decoder
+                                    .saturating_add(pending_shapes)
+                                    .saturating_add(lossy.as_ref().map_or(0, |b| block(b.capacity())));
+                                part_kept +=
+                                    usize::from(super::split::push(&mut sink, feature, part, lossy.as_deref(), row_decoder, true)?);
+                            }
+                            k = end;
+                            continue;
+                        }
+                        // Fallback: row-by-row for a chunk whose upper bound exceeds workspace or thread scratch.
+                        for idx in k..end {
+                            crate::progress::step(1)?;
+                            let (mut part, mut lossy) = (false, None);
+                            let geometry = if let Some(encoded) = geoms.get_mut(idx).and_then(Option::take) {
+                                if let Some(check) = workspace {
+                                    if check(decoder.saturating_add(wkb::shape_workspace_bound(&encoded))).is_err() {
+                                        check(decoder.saturating_add(wkb::shape_workspace(&encoded)))?;
+                                    }
+                                    decoder = decoder.saturating_sub(block(encoded.capacity()));
+                                }
+                                let decoded = wkb::decode(&encoded).and_then(|geom| self.reproject.place(geom, &req));
+                                part = decoded.as_ref().is_some_and(|g| wkb::drops_members(&encoded, &g.geometry));
+                                if let Some(g) = &decoded {
+                                    self.stored.count(&encoded, &g.geometry);
+                                }
+                                let Some(placed) = decoded else {
+                                    out.skipped += 1;
+                                    continue;
+                                };
+                                if !placed.inside {
+                                    continue;
+                                }
+                                let (kept, infinite) = shape(keep_geom.then_some(placed.geometry), Some(&encoded))?;
+                                out.notes.count_infinite_zm(infinite.into());
+                                lossy = (part && splitting).then_some(encoded);
+                                kept
+                            } else {
+                                None
+                            };
+                            if let Some(check) = workspace {
+                                let encoded_sz = lossy.as_ref().map_or(0, |b| block(b.capacity()));
+                                check(
+                                    decoder.saturating_add(encoded_sz).saturating_add(slots).saturating_add(geometry.heap_bytes(&block)),
+                                )?;
+                            }
+                            let mut values = Vec::new();
+                            values.try_reserve_exact(width).map_err(|_| DataError::Format("not enough memory for a Parquet row".into()))?;
+                            for (field, col) in attrs.iter_mut().enumerate() {
+                                col.note(idx, field, &mut out.unread_dates, &mut out.rounded_dates);
+                                let cell = col.values.get_mut(idx).map(std::mem::take).unwrap_or_default();
+                                if workspace.is_some() {
+                                    decoder = decoder.saturating_sub(cell.heap_bytes(&block));
+                                }
+                                values.push(cell);
+                            }
+                            let feature = Feature::with_shape(start.saturating_add(idx as u64 + 1), geometry, values);
+                            out.matched += 1;
+                            let row_decoder = decoder.saturating_add(lossy.as_ref().map_or(0, |b| block(b.capacity())));
+                            part_kept += usize::from(super::split::push(&mut sink, feature, part, lossy.as_deref(), row_decoder, true)?);
+                        }
+                        k = end;
                     }
-                    let decoded = wkb::decode(&encoded).and_then(|geom| self.reproject.place(geom, &req));
-                    part = decoded.as_ref().is_some_and(|g| wkb::drops_members(&encoded, &g.geometry));
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(g) = &decoded {
-                        self.stored.count(&encoded, &g.geometry);
-                    }
-                    let Some(placed) = decoded else {
-                        out.skipped += 1;
-                        continue;
+                }
+            } else {
+                for k in 0..wanted {
+                    crate::progress::step(1)?;
+                    // The stored geometry of a feature that kept only some of its parts.
+                    let (mut part, mut lossy) = (false, None);
+                    let geometry = if let Some(encoded) = geoms.get_mut(k).and_then(Option::take) {
+                        if let Some(check) = workspace {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if check(decoder.saturating_add(wkb::shape_workspace_bound(&encoded))).is_err() {
+                                check(decoder.saturating_add(wkb::shape_workspace(&encoded)))?;
+                            }
+                            #[cfg(target_arch = "wasm32")]
+                            check(decoder.saturating_add(wkb::shape_workspace(&encoded)))?;
+                            decoder = decoder.saturating_sub(block(encoded.capacity()));
+                        }
+                        let decoded = wkb::decode(&encoded).and_then(|geom| self.reproject.place(geom, &req));
+                        part = decoded.as_ref().is_some_and(|g| wkb::drops_members(&encoded, &g.geometry));
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(g) = &decoded {
+                            self.stored.count(&encoded, &g.geometry);
+                        }
+                        let Some(placed) = decoded else {
+                            out.skipped += 1;
+                            continue;
+                        };
+                        if !placed.inside {
+                            continue;
+                        }
+                        // A read of some fields keeps none.
+                        let (kept, infinite) = shape(keep_geom.then_some(placed.geometry), Some(&encoded))?;
+                        out.notes.count_infinite_zm(infinite.into());
+                        // Kept only for a read that takes the other types too.
+                        lossy = (part && splitting).then_some(encoded);
+                        kept
+                    } else {
+                        None
                     };
-                    if !placed.inside {
-                        continue;
+                    if let Some(check) = workspace {
+                        let encoded = lossy.as_ref().map_or(0, |b| block(b.capacity()));
+                        check(decoder.saturating_add(encoded).saturating_add(slots).saturating_add(geometry.heap_bytes(&block)))?;
                     }
-                    // A read of some fields keeps none.
-                    let (kept, infinite) = shape(only.is_none().then_some(placed.geometry), Some(&encoded))?;
-                    out.notes.count_infinite_zm(infinite.into());
-                    // Kept only for a read that takes the other types too.
-                    lossy = (part && sink.split().is_some()).then_some(encoded);
-                    kept
-                } else {
-                    None
-                };
-                if let Some(check) = workspace {
-                    let encoded = lossy.as_ref().map_or(0, |b| block(b.capacity()));
-                    check(decoder.saturating_add(encoded).saturating_add(slots).saturating_add(geometry.heap_bytes(&block)))?;
-                }
-                let mut values = Vec::new();
-                values.try_reserve_exact(width).map_err(|_| DataError::Format("not enough memory for a Parquet row".into()))?;
-                for (field, col) in attrs.iter_mut().enumerate() {
-                    col.note(k, field, &mut out.unread_dates, &mut out.rounded_dates);
-                    let cell = col.values.get_mut(k).map(std::mem::take).unwrap_or_default();
-                    if workspace.is_some() {
-                        decoder = decoder.saturating_sub(cell.heap_bytes(&block));
+                    let mut values = Vec::new();
+                    values.try_reserve_exact(width).map_err(|_| DataError::Format("not enough memory for a Parquet row".into()))?;
+                    for (field, col) in attrs.iter_mut().enumerate() {
+                        col.note(k, field, &mut out.unread_dates, &mut out.rounded_dates);
+                        let cell = col.values.get_mut(k).map(std::mem::take).unwrap_or_default();
+                        if workspace.is_some() {
+                            decoder = decoder.saturating_sub(cell.heap_bytes(&block));
+                        }
+                        values.push(cell);
                     }
-                    values.push(cell);
+                    let feature = Feature::with_shape(start.saturating_add(k as u64 + 1), geometry, values);
+                    out.matched += 1;
+                    let decoder = decoder.saturating_add(lossy.as_ref().map_or(0, |b| block(b.capacity())));
+                    part_kept += usize::from(super::split::push(&mut sink, feature, part, lossy.as_deref(), decoder, true)?);
                 }
-                let feature = Feature::with_shape(start.saturating_add(r as u64 + 1), geometry, values);
-                out.matched += 1;
-                let decoder = decoder.saturating_add(lossy.as_ref().map_or(0, |b| block(b.capacity())));
-                part_kept += usize::from(super::split::push(&mut sink, feature, part, lossy.as_deref(), decoder, true)?);
             }
         }
         sink.finish()?;
@@ -4246,12 +4444,18 @@ fn write_group_bytes() -> usize {
 /// geometry or part, 4 a ring) are left out: beside 16 bytes a coordinate they count only for
 /// geometries of a few coordinates, which come nowhere near the bound.
 pub(crate) fn group_row_bytes(row: crate::RowRef<'_>, geometry: Option<&crate::Geometry>, text: &[usize], width: usize) -> usize {
+    let coords = geometry.map_or(0, crate::Geometry::coord_count);
+    group_row_bytes_with_coords(row, coords, text, width)
+}
+
+/// [`group_row_bytes`] given the row's coordinate count directly, without building its geometry.
+pub(crate) fn group_row_bytes_with_coords(row: crate::RowRef<'_>, coords: usize, text: &[usize], width: usize) -> usize {
     let text = text.iter().fold(0usize, |n, &k| match row.value(k) {
         crate::ValueRef::Text(s) => n.saturating_add(s.len()),
         _ => n,
     });
-    let coords = geometry.map_or(0, crate::Geometry::coord_count);
-    let values = row.zm().map_or(0, |zm| usize::from(zm.z().is_some()) + usize::from(zm.m().is_some()));
+    let (z, m) = row.zm_lists();
+    let values = usize::from(z.is_some()) + usize::from(m.is_some());
     coords.saturating_mul(16 + 8 * values).saturating_add(text).saturating_add(width.saturating_mul(8))
 }
 
@@ -4370,7 +4574,7 @@ fn type_name(code: i32) -> &'static str {
     }
 }
 
-/// Writes a dataset as GeoParquet 1.1 (WGS 84 longitude/latitude, WKB geometry, Zstd level 9), with a
+/// Writes a dataset as GeoParquet 1.1 (WGS 84 longitude/latitude, WKB geometry, Zstd level 3), with a
 /// `bbox` covering column so readers can skip rows and row groups by extent. A table without
 /// geometry is written as plain Parquet.
 pub fn write(ds: &crate::Dataset) -> Result<Vec<u8>> {
@@ -4646,11 +4850,182 @@ pub(crate) fn write_layer<W: std::io::Write + Send>(
     placing: &mut crate::io::Placing<'_>,
     out: W,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
+    write_layer_on(crate::threads::max(), ds, crs, layout, placing, out)
+}
+
+/// [`write_layer`] using at most `threads` threads.
+fn write_layer_on<W: std::io::Write + Send>(
+    threads: usize,
+    ds: &crate::Dataset,
+    crs: Crs,
+    layout: ParquetLayout,
+    placing: &mut crate::io::Placing<'_>,
+    out: W,
+) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
     let order =
         if layout.spatial_order() && ds.geometry_type != GeometryType::None { Some(crate::hilbert::order(&ds.features)?) } else { None };
-    write_groups_on(crate::threads::max(), layout, ds.geometry_type, &ds.fields, &FileCrs::of(ds, crs), out, &mut |geometry, add| {
+    if placing.is_unconverted() && threads > 1 && !cfg!(target_arch = "wasm32") {
+        return write_unconverted_layer_on(threads, layout, ds, &FileCrs::of(ds, crs), order.as_deref(), out);
+    }
+    write_groups_on(threads, layout, ds.geometry_type, &ds.fields, &FileCrs::of(ds, crs), out, &mut |geometry, add| {
         placing.visit_groups(ds, order.as_deref(), geometry, add)
     })
+}
+
+/// A slice of a layer's rows, optionally indexed through a spatial `order`, read directly from
+/// `ds.features` without copying rows or geometries.
+struct DatasetSlice<'a> {
+    features: &'a crate::Features,
+    order: Option<&'a [usize]>,
+    range: std::ops::Range<usize>,
+}
+
+impl GroupRows for DatasetSlice<'_> {
+    fn len(&self) -> usize {
+        self.range.len()
+    }
+
+    fn row(&self, i: usize) -> Option<crate::RowRef<'_>> {
+        let pos = self.range.start.checked_add(i).filter(|&p| p < self.range.end)?;
+        let idx = match self.order {
+            Some(order) => *order.get(pos)?,
+            None => pos,
+        };
+        self.features.row(idx)
+    }
+}
+
+/// Writes an unconverted in-memory dataset, encoding batches of row groups in parallel across
+/// `threads` threads within [`crate::memory::thread_scratch`] and splicing them in exact group
+/// order so the output is bit-identical to one thread.
+fn write_unconverted_layer_on<W: std::io::Write + Send>(
+    threads: usize,
+    laid: ParquetLayout,
+    ds: &crate::Dataset,
+    crs: &FileCrs,
+    order: Option<&[usize]>,
+    out: W,
+) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
+    let len = order.map_or(ds.features.len(), <[usize]>::len);
+    let (text, width) = (text_columns(&ds.fields), ds.fields.len());
+    let row_size = |i: usize| {
+        let idx = match order {
+            Some(order) => match order.get(i) {
+                Some(&idx) => idx,
+                None => return 0,
+            },
+            None => i,
+        };
+        ds.features.row(idx).map_or(0, |r| group_row_bytes_with_coords(r, r.coord_count(), &text, width))
+    };
+    let mut ranges: Vec<(std::ops::Range<usize>, usize, usize)> = Vec::new();
+    let mut start = 0;
+    while start < len {
+        crate::progress::check()?;
+        let end = group_end(start, len, row_size);
+        let held = (start..end).map(row_size).fold(0usize, usize::saturating_add);
+        let widest = if text.is_empty() {
+            0
+        } else {
+            let mut col_text = vec![0usize; text.len()];
+            for i in start..end {
+                let idx = match order {
+                    Some(order) => match order.get(i) {
+                        Some(&idx) => idx,
+                        None => continue,
+                    },
+                    None => i,
+                };
+                if let Some(row) = ds.features.row(idx) {
+                    for (slot, &k) in col_text.iter_mut().zip(text.iter()) {
+                        if let crate::ValueRef::Text(s) = row.value(k) {
+                            *slot = slot.saturating_add(s.len());
+                        }
+                    }
+                }
+            }
+            col_text.into_iter().max().unwrap_or(0)
+        };
+        let encoder_each = (end - start).saturating_mul(COLUMN_ROW_BYTES).saturating_add(widest).max(1);
+        ranges.push((start..end, held, encoder_each));
+        start = end;
+    }
+    let scratch_budget = crate::memory::thread_scratch();
+    // Fall back to `write_groups_on` when there is at most one group or any single group's encoded
+    // columns plus one active column encoder cannot fit in `thread_scratch`: when a group exceeds
+    // the scratch budget, run `write_groups_on` on 1 thread so columns stream serially.
+    let exceeds_scratch = ranges.iter().any(|(_, held, each)| held.saturating_add(*each) > scratch_budget);
+    if ranges.len() <= 1 || exceeds_scratch {
+        let fallback_threads = if exceeds_scratch { 1 } else { threads };
+        return write_groups_on(fallback_threads, laid, ds.geometry_type, &ds.fields, crs, out, &mut |_, add| {
+            for (range, _, _) in &ranges {
+                add(&DatasetSlice { features: &ds.features, order, range: range.clone() })?;
+            }
+            Ok(())
+        });
+    }
+
+    let mut date_layout = DateLayout::default();
+    if ds.fields.iter().any(|f| f.ty == FieldType::DateTime) {
+        for (range, _, _) in &ranges {
+            let slice = DatasetSlice { features: &ds.features, order, range: range.clone() };
+            for s in (0..slice.len()).step_by(BATCH) {
+                date_layout.add(&ds.fields, (s..slice.len().min(s.saturating_add(BATCH))).filter_map(|i| slice.row(i)))?;
+            }
+        }
+    }
+    let mut state = ParquetWriterState::new(laid, ds.geometry_type, &ds.fields, &date_layout, crs, out)?;
+    let parts = state.group.parts();
+    let n_parts = parts.len();
+    let mut at = 0;
+    while at < ranges.len() {
+        crate::progress::check()?;
+        // Choose how many row groups fit in `thread_scratch` together with the active column
+        // encoders' working buffers (at least one group, at most `threads`).
+        let mut batch_end = at + 1;
+        let (mut batch_held, mut max_each) = ranges.get(at).map_or((0, 1), |(_, h, e)| (*h, *e));
+        while batch_end < ranges.len() && batch_end - at < threads {
+            let (next_held, next_each) = ranges.get(batch_end).map_or((0, 1), |(_, h, e)| (*h, *e));
+            let cand_held = batch_held.saturating_add(next_held);
+            let cand_each = max_each.max(next_each);
+            let cand_tasks = (batch_end + 1 - at).saturating_mul(n_parts);
+            let cand_workers = threads.min(cand_tasks).max(1);
+            if cand_held.saturating_add(cand_workers.saturating_mul(cand_each)) > scratch_budget {
+                break;
+            }
+            batch_held = cand_held;
+            max_each = cand_each;
+            batch_end += 1;
+        }
+        let batch = ranges.get(at..batch_end).unwrap_or_default();
+        let slices: Vec<DatasetSlice<'_>> =
+            batch.iter().map(|(r, _, _)| DatasetSlice { features: &ds.features, order, range: r.clone() }).collect();
+        let total_rows: usize = slices.iter().map(GroupRows::len).sum();
+        crate::progress::step(total_rows)?;
+        let total_tasks = slices.len().saturating_mul(n_parts);
+        let encoder_budget = scratch_budget.saturating_sub(batch_held);
+        let max_workers = (encoder_budget / max_each.max(1)).max(1);
+        let worker_count = threads.min(total_tasks).min(max_workers).max(1);
+        let encoded = on_threads(total_tasks, worker_count, &|task| {
+            let g_idx = task / n_parts;
+            let p_idx = task % n_parts;
+            match (slices.get(g_idx), parts.get(p_idx)) {
+                (Some(slice), Some(&part)) => state.group.encode(part, slice),
+                _ => Err(DataError::Format("GeoParquet: a column part out of range".into())),
+            }
+        })?;
+        let mut iter = encoded.into_iter();
+        for _ in 0..slices.len() {
+            let mut rg = state.writer.next_row_group().map_err(err)?;
+            for part in &parts {
+                let done = iter.next().ok_or_else(|| DataError::Format("GeoParquet: missing encoded column".into()))?;
+                state.accum.append_part(&mut rg, *part, done)?;
+            }
+            rg.close().map_err(err)?;
+        }
+        at = batch_end;
+    }
+    state.finish(&ds.fields)
 }
 
 /// The rows of a row group as its columns are encoded from them: features, or a layer's rows
@@ -4660,9 +5035,13 @@ pub(crate) trait GroupRows: Sync {
     fn len(&self) -> usize;
     /// Row `i`, its values as the file takes them.
     fn row(&self, i: usize) -> Option<crate::RowRef<'_>>;
-    /// Row `i`'s geometry as the file takes it.
-    fn geometry(&self, i: usize) -> Option<Cow<'_, crate::Geometry>> {
-        self.row(i).and_then(crate::RowRef::geometry)
+    /// Row `i`'s geometry built into `out` to reuse its allocations across rows.
+    fn geometry_into<'s>(&'s self, i: usize, out: &'s mut Option<crate::Geometry>) -> Option<&'s crate::Geometry> {
+        self.row(i).and_then(|r| r.geometry_into(out))
+    }
+    /// Row `i`'s bounding box, empty without a geometry.
+    fn extent(&self, i: usize) -> Extent {
+        self.row(i).map_or(Extent::EMPTY, crate::RowRef::extent)
     }
     /// The heights and measures of the vertices of row `i`'s geometry as the file takes it.
     fn held_zm(&self, i: usize) -> Option<Cow<'_, Zm>> {
@@ -4714,12 +5093,6 @@ fn write_groups_on<W: std::io::Write + Send>(
     out: W,
     feed: &mut dyn FnMut(bool, &mut dyn FnMut(&dyn GroupRows) -> Result<()>) -> Result<()>,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
-    use parquet::basic::{Compression, Encoding, Repetition, ZstdLevel};
-    use parquet::file::metadata::KeyValue;
-    use parquet::file::properties::WriterProperties;
-    use parquet::file::writer::SerializedFileWriter;
-    use parquet::schema::types::{ColumnPath, Type};
-
     let mut layout = DateLayout::default();
     if fields.iter().any(|f| f.ty == FieldType::DateTime) {
         feed(false, &mut |rows| {
@@ -4729,149 +5102,209 @@ fn write_groups_on<W: std::io::Write + Send>(
             Ok(())
         })?;
     }
-    let has_geom = geometry_type != GeometryType::None;
-    // Before anything is written: a system the file couldn't say would be read as degrees.
-    let crs_json = match (crs.crs(), crs.compound_projjson()) {
-        _ if !has_geom => None,
-        (_, Some(compound)) => Some(compound.clone()),
-        (Crs::LonLat, None) => None,
-        (other, None) => Some(
-            projjson(other).ok_or_else(|| DataError::Unsupported(format!(".parquet in {}: {}", other.label(), projjson_refusal(other))))?,
-        ),
-    };
-    let geom_name = free_name(fields, "geometry");
-    let bbox_name = free_name(fields, "bbox");
-    let (covering, native) = (has_geom && laid.covering(), laid.version == GeoParquetVersion::V2_0);
-    let prim = |name: &str, t: Physical, rep: Repetition, logical: Option<LogicalType>| {
-        Type::primitive_type_builder(name, t).with_repetition(rep).with_logical_type(logical).build().map(Arc::new).map_err(err)
-    };
-    let mut cols = Vec::new();
-    if has_geom {
-        // 2.0: Parquet's GEOMETRY type, with the system inline as PROJJSON (none: OGC:CRS84).
-        let ty = native.then(|| LogicalType::geometry(crs_json.as_ref().map(serde_json::Value::to_string)));
-        cols.push(prim(&geom_name, Physical::BYTE_ARRAY, Repetition::OPTIONAL, ty)?);
-    }
-    if covering {
-        let corners = ["xmin", "ymin", "xmax", "ymax"]
-            .iter()
-            .map(|k| prim(k, Physical::DOUBLE, Repetition::REQUIRED, None))
-            .collect::<Result<Vec<_>>>()?;
-        cols.push(Arc::new(
-            Type::group_type_builder(&bbox_name).with_repetition(Repetition::OPTIONAL).with_fields(corners).build().map_err(err)?,
-        ));
-    }
-    for (k, f) in fields.iter().enumerate() {
-        cols.push(match f.ty {
-            FieldType::Integer => prim(&f.name, Physical::INT64, Repetition::OPTIONAL, None)?,
-            FieldType::Double => prim(&f.name, Physical::DOUBLE, Repetition::OPTIONAL, None)?,
-            FieldType::Boolean => prim(&f.name, Physical::BOOLEAN, Repetition::OPTIONAL, None)?,
-            FieldType::Date => prim(&f.name, Physical::INT32, Repetition::OPTIONAL, Some(LogicalType::Date))?,
-            FieldType::DateTime if layout.modes.get(k) != Some(&3) => prim(
-                &f.name,
-                Physical::INT64,
-                Repetition::OPTIONAL,
-                Some(LogicalType::timestamp(layout.modes.get(k) == Some(&2), parquet::basic::TimeUnit::MICROS)),
-            )?,
-            FieldType::Text | FieldType::DateTime => prim(&f.name, Physical::BYTE_ARRAY, Repetition::OPTIONAL, Some(LogicalType::String))?,
-        });
-    }
-    let schema = Arc::new(Type::group_type_builder("schema").with_fields(cols).build().map_err(err)?);
-
-    let mut props = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::try_new(9).map_err(err)?))
-        .set_created_by("RustGIS".to_string());
-    if covering {
-        // Keep the covering for range reads; split its doubles into byte streams so Zstd can
-        // compress their shared exponent bytes without rounding any coordinate values.
-        for corner in ["xmin", "ymin", "xmax", "ymax"] {
-            let path = ColumnPath::new(vec![bbox_name.clone(), corner.to_string()]);
-            props = props.set_column_dictionary_enabled(path.clone(), false).set_column_encoding(path, Encoding::BYTE_STREAM_SPLIT);
-        }
-    }
-    let props = Arc::new(props.build());
-    let leaves = parquet::schema::types::SchemaDescriptor::new(schema.clone());
-    let mut w = SerializedFileWriter::new(out, schema, props.clone()).map_err(err)?;
-    let group = GroupWriter { fields, layout: &layout, has_geom, covering, native, leaves: &leaves, props: &props };
-
-    let mut types: Vec<i32> = Vec::new();
-    let mut extent = Extent::EMPTY;
-    let (mut heights, mut measures) = (Range::default(), Range::default());
-    // Per field, the values written as null because its type couldn't hold them.
-    let mut unfit_counts = vec![0usize; fields.len()];
+    let mut state = ParquetWriterState::new(laid, geometry_type, fields, &layout, crs, out)?;
+    let parts = state.group.parts();
     feed(true, &mut |rows| {
         crate::progress::step(rows.len())?;
-        for (i, g) in (0..rows.len()).filter_map(|i| Some((i, rows.geometry(i)?))) {
-            rows.check_zm(i, &g)?;
-            let zm = rows.zm(i, native);
-            let t = wkb_type_code_with(&g, zm.as_deref());
-            if !types.contains(&t) {
-                types.push(t);
-            }
-            extent = extent.union(&g.extent());
-            heights.add(zm.as_deref().and_then(Zm::z));
-            measures.add(zm.as_deref().and_then(Zm::m));
-        }
         // A large group's columns are encoded apart on several threads and spliced into the file
         // in schema order: the same bytes whichever thread encoded them. On one thread each is
         // written before the next is encoded, so only one is held, and an output with a limit
         // (a browser download) stops at the column that passes it.
-        let parts = group.parts();
         let at_once = encode_threads(rows, parts.len(), threads);
-        let mut rg = w.next_row_group().map_err(err)?;
-        let mut append = |part: &Part, done: Encoded| -> Result<()> {
-            if let Part::Field(i) = part
-                && let Some(c) = unfit_counts.get_mut(*i)
-            {
-                *c = c.saturating_add(done.unfit);
-            }
-            for (bytes, close) in done.columns {
-                crate::progress::check()?;
-                rg.append_column(&bytes, close).map_err(err)?;
-            }
-            Ok(())
-        };
         if at_once <= 1 {
-            for part in &parts {
+            let mut rg = state.writer.next_row_group().map_err(err)?;
+            for &part in &parts {
                 crate::progress::check()?;
-                append(part, group.encode(*part, rows)?)?;
+                let done = state.group.encode(part, rows)?;
+                state.accum.append_part(&mut rg, part, done)?;
             }
+            rg.close().map_err(err)?;
         } else {
             let encoded = on_threads(parts.len(), at_once, &|k| match parts.get(k) {
-                Some(part) => group.encode(*part, rows),
+                Some(&part) => state.group.encode(part, rows),
                 None => Err(DataError::Format("GeoParquet: a column part out of range".into())),
             })?;
-            for (part, done) in parts.iter().zip(encoded) {
-                append(part, done)?;
+            let mut rg = state.writer.next_row_group().map_err(err)?;
+            for (&part, done) in parts.iter().zip(encoded) {
+                state.accum.append_part(&mut rg, part, done)?;
             }
+            rg.close().map_err(err)?;
         }
-        rg.close().map_err(err)?;
         Ok(())
     })?;
-    // A run cancelled during the last row group gets no footer either.
-    crate::progress::check()?;
-    if has_geom {
-        let mut types: Vec<String> = types.into_iter().map(type_name_with).collect();
-        types.sort_unstable();
-        let e = extent;
-        let mut col = serde_json::json!({"encoding": "WKB", "geometry_types": types});
-        if covering {
-            col["covering"] = serde_json::json!({"bbox": {
-                "xmin": [bbox_name, "xmin"], "ymin": [bbox_name, "ymin"],
-                "xmax": [bbox_name, "xmax"], "ymax": [bbox_name, "ymax"],
-            }});
+    state.finish(fields)
+}
+
+/// File-level metadata accumulated across row groups as their encoded columns are appended.
+struct WriteAccum {
+    types: Vec<i32>,
+    extent: Extent,
+    heights: Range,
+    measures: Range,
+    unfit_counts: Vec<usize>,
+}
+
+impl WriteAccum {
+    fn new(fields: usize) -> Self {
+        Self {
+            types: Vec::new(),
+            extent: Extent::EMPTY,
+            heights: Range::default(),
+            measures: Range::default(),
+            unfit_counts: vec![0; fields],
         }
-        if let Some(bbox) = metadata_bbox(&e, heights, measures) {
-            col["bbox"] = bbox;
-        }
-        if let Some(c) = crs_json {
-            col["crs"] = c;
-        }
-        let version = if native { "2.0.0" } else { "1.1.0" };
-        let geo = serde_json::json!({"version": version, "primary_column": geom_name, "columns": {geom_name.clone(): col}});
-        w.append_key_value_metadata(KeyValue::new("geo".to_string(), geo.to_string()));
     }
-    // Without a target: the caller says the path the export is written to.
-    Ok((w.into_inner().map_err(err)?, unfit_counts, layout.notes(fields, "")))
+
+    fn append_part<W: std::io::Write + Send>(
+        &mut self,
+        rg: &mut parquet::file::writer::SerializedRowGroupWriter<'_, W>,
+        part: Part,
+        done: Encoded,
+    ) -> Result<()> {
+        if let Part::Field(i) = part
+            && let Some(c) = self.unfit_counts.get_mut(i)
+        {
+            *c = c.saturating_add(done.unfit);
+        }
+        if let Some(meta) = done.geom_meta {
+            for t in meta.types {
+                if !self.types.contains(&t) {
+                    self.types.push(t);
+                }
+            }
+            self.extent = self.extent.union(&meta.extent);
+            self.heights.merge(meta.heights);
+            self.measures.merge(meta.measures);
+        }
+        for (bytes, close) in done.columns {
+            crate::progress::check()?;
+            rg.append_column(&bytes, close).map_err(err)?;
+        }
+        Ok(())
+    }
+}
+
+/// Shared state for writing a GeoParquet file row group by row group (or in parallel batches).
+struct ParquetWriterState<'a, W: std::io::Write + Send> {
+    writer: parquet::file::writer::SerializedFileWriter<W>,
+    group: GroupWriter<'a>,
+    geom_name: String,
+    bbox_name: String,
+    crs_json: Option<serde_json::Value>,
+    accum: WriteAccum,
+}
+
+impl<'a, W: std::io::Write + Send> ParquetWriterState<'a, W> {
+    fn new(
+        laid: ParquetLayout,
+        geometry_type: GeometryType,
+        fields: &'a [Field],
+        layout: &'a DateLayout,
+        crs: &FileCrs,
+        out: W,
+    ) -> Result<Self> {
+        use parquet::basic::{Compression, Encoding, Repetition, ZstdLevel};
+        use parquet::file::properties::WriterProperties;
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::types::{ColumnPath, Type};
+
+        let has_geom = geometry_type != GeometryType::None;
+        // Before anything is written: a system the file couldn't say would be read as degrees.
+        let crs_json = match (crs.crs(), crs.compound_projjson()) {
+            _ if !has_geom => None,
+            (_, Some(compound)) => Some(compound.clone()),
+            (Crs::LonLat, None) => None,
+            (other, None) => Some(
+                projjson(other)
+                    .ok_or_else(|| DataError::Unsupported(format!(".parquet in {}: {}", other.label(), projjson_refusal(other))))?,
+            ),
+        };
+        let geom_name = free_name(fields, "geometry");
+        let bbox_name = free_name(fields, "bbox");
+        let (covering, native) = (has_geom && laid.covering(), laid.version == GeoParquetVersion::V2_0);
+        let prim = |name: &str, t: Physical, rep: Repetition, logical: Option<LogicalType>| {
+            Type::primitive_type_builder(name, t).with_repetition(rep).with_logical_type(logical).build().map(Arc::new).map_err(err)
+        };
+        let mut cols = Vec::new();
+        if has_geom {
+            // 2.0: Parquet's GEOMETRY type, with the system inline as PROJJSON (none: OGC:CRS84).
+            let ty = native.then(|| LogicalType::geometry(crs_json.as_ref().map(serde_json::Value::to_string)));
+            cols.push(prim(&geom_name, Physical::BYTE_ARRAY, Repetition::OPTIONAL, ty)?);
+        }
+        if covering {
+            let corners = ["xmin", "ymin", "xmax", "ymax"]
+                .iter()
+                .map(|k| prim(k, Physical::DOUBLE, Repetition::REQUIRED, None))
+                .collect::<Result<Vec<_>>>()?;
+            cols.push(Arc::new(
+                Type::group_type_builder(&bbox_name).with_repetition(Repetition::OPTIONAL).with_fields(corners).build().map_err(err)?,
+            ));
+        }
+        for (k, f) in fields.iter().enumerate() {
+            cols.push(match f.ty {
+                FieldType::Integer => prim(&f.name, Physical::INT64, Repetition::OPTIONAL, None)?,
+                FieldType::Double => prim(&f.name, Physical::DOUBLE, Repetition::OPTIONAL, None)?,
+                FieldType::Boolean => prim(&f.name, Physical::BOOLEAN, Repetition::OPTIONAL, None)?,
+                FieldType::Date => prim(&f.name, Physical::INT32, Repetition::OPTIONAL, Some(LogicalType::Date))?,
+                FieldType::DateTime if layout.modes.get(k) != Some(&3) => prim(
+                    &f.name,
+                    Physical::INT64,
+                    Repetition::OPTIONAL,
+                    Some(LogicalType::timestamp(layout.modes.get(k) == Some(&2), parquet::basic::TimeUnit::MICROS)),
+                )?,
+                FieldType::Text | FieldType::DateTime => {
+                    prim(&f.name, Physical::BYTE_ARRAY, Repetition::OPTIONAL, Some(LogicalType::String))?
+                }
+            });
+        }
+        let schema = Arc::new(Type::group_type_builder("schema").with_fields(cols).build().map_err(err)?);
+
+        let mut props = WriterProperties::builder()
+            .set_compression(Compression::ZSTD(ZstdLevel::try_new(3).map_err(err)?))
+            .set_created_by("RustGIS".to_string());
+        if covering {
+            // Keep the covering for range reads; split its doubles into byte streams so Zstd can
+            // compress their shared exponent bytes without rounding any coordinate values.
+            for corner in ["xmin", "ymin", "xmax", "ymax"] {
+                let path = ColumnPath::new(vec![bbox_name.clone(), corner.to_string()]);
+                props = props.set_column_dictionary_enabled(path.clone(), false).set_column_encoding(path, Encoding::BYTE_STREAM_SPLIT);
+            }
+        }
+        let props = Arc::new(props.build());
+        let leaves = parquet::schema::types::SchemaDescriptor::new(schema.clone());
+        let writer = SerializedFileWriter::new(out, schema, props.clone()).map_err(err)?;
+        let group = GroupWriter { fields, layout, has_geom, covering, native, leaves, props };
+        Ok(Self { writer, group, geom_name, bbox_name, crs_json, accum: WriteAccum::new(fields.len()) })
+    }
+
+    fn finish(mut self, fields: &[Field]) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
+        use parquet::file::metadata::KeyValue;
+        // A run cancelled during the last row group gets no footer either.
+        crate::progress::check()?;
+        if self.group.has_geom {
+            let mut types: Vec<String> = self.accum.types.into_iter().map(type_name_with).collect();
+            types.sort_unstable();
+            let e = self.accum.extent;
+            let mut col = serde_json::json!({"encoding": "WKB", "geometry_types": types});
+            if self.group.covering {
+                col["covering"] = serde_json::json!({"bbox": {
+                    "xmin": [self.bbox_name, "xmin"], "ymin": [self.bbox_name, "ymin"],
+                    "xmax": [self.bbox_name, "xmax"], "ymax": [self.bbox_name, "ymax"],
+                }});
+            }
+            if let Some(bbox) = metadata_bbox(&e, self.accum.heights, self.accum.measures) {
+                col["bbox"] = bbox;
+            }
+            if let Some(c) = self.crs_json {
+                col["crs"] = c;
+            }
+            let version = if self.group.native { "2.0.0" } else { "1.1.0" };
+            let geo = serde_json::json!({"version": version, "primary_column": self.geom_name, "columns": {self.geom_name.clone(): col}});
+            self.writer.append_key_value_metadata(KeyValue::new("geo".to_string(), geo.to_string()));
+        }
+        // Without a target: the caller says the path the export is written to.
+        Ok((self.writer.into_inner().map_err(err)?, self.accum.unfit_counts, self.group.layout.notes(fields, "")))
+    }
 }
 
 /// One part of a row group's columns, encoded on its own: the geometry, its four box corners, or
@@ -4883,11 +5316,20 @@ enum Part {
     Field(usize),
 }
 
+/// File-level geometry metadata gathered while encoding a row group's geometry column.
+struct GeomMeta {
+    types: Vec<i32>,
+    extent: Extent,
+    heights: Range,
+    measures: Range,
+}
+
 /// A part encoded: its column chunks in schema order, as Parquet bytes with what closing each
 /// column gave, and the values written as null because a field's type couldn't hold them.
 struct Encoded {
     columns: Vec<(Bytes, parquet::column::writer::ColumnCloseResult)>,
     unfit: usize,
+    geom_meta: Option<GeomMeta>,
 }
 
 /// What encoding a row group's columns needs: the schema's leaves and the writer's settings.
@@ -4899,8 +5341,8 @@ struct GroupWriter<'a> {
     covering: bool,
     /// The geometry column is Parquet's GEOMETRY type, whose statistics give each row group's box.
     native: bool,
-    leaves: &'a parquet::schema::types::SchemaDescriptor,
-    props: &'a parquet::file::properties::WriterPropertiesPtr,
+    leaves: parquet::schema::types::SchemaDescriptor,
+    props: parquet::file::properties::WriterPropertiesPtr,
 }
 
 /// Cells (rows × columns) in a row group below which its columns are encoded on one thread.
@@ -4939,26 +5381,52 @@ impl GroupWriter<'_> {
         let first_field = usize::from(self.has_geom) + if self.covering { 4 } else { 0 };
         match part {
             Part::Geometry => {
-                let (vals, defs) = levels((0..rows.len()).map(|i| {
-                    let zm = rows.zm(i, self.native);
-                    rows.geometry(i).map(|g| ByteArray::from(wkb::encode_with(&g, zm.as_deref())))
-                }));
+                let n = rows.len();
+                let mut wkb_buf = Vec::new();
+                let mut spans: Vec<(usize, usize)> = Vec::with_capacity(n);
+                let mut defs: Vec<i16> = Vec::with_capacity(n);
+                let mut geom_scratch = None;
+                let mut types: Vec<i32> = Vec::new();
+                let mut extent = Extent::EMPTY;
+                let (mut heights, mut measures) = (Range::default(), Range::default());
+                for i in 0..n {
+                    match rows.geometry_into(i, &mut geom_scratch) {
+                        Some(g) => {
+                            rows.check_zm(i, g)?;
+                            let zm = rows.zm(i, self.native);
+                            let t = wkb_type_code_with(g, zm.as_deref());
+                            if !types.contains(&t) {
+                                types.push(t);
+                            }
+                            extent = extent.union(&g.extent());
+                            heights.add(zm.as_deref().and_then(Zm::z));
+                            measures.add(zm.as_deref().and_then(Zm::m));
+                            let start = wkb_buf.len();
+                            wkb::encode_with_into(g, zm.as_deref(), &mut wkb_buf);
+                            spans.push((start, wkb_buf.len()));
+                            defs.push(1);
+                        }
+                        None => defs.push(0),
+                    }
+                }
+                let slab = Bytes::from(wkb_buf);
+                let vals: Vec<ByteArray> = spans.into_iter().map(|(s, e)| ByteArray::from(slab.slice(s..e))).collect();
                 let (bytes, mut closed) =
                     self.column(0, &mut |c| c.typed::<ByteArrayType>().write_batch(&vals, Some(&defs), None).map(drop))?;
                 if self.native {
-                    let stats = Box::new(geo_statistics((0..rows.len()).filter_map(|i| {
-                        let (g, zm) = (rows.geometry(i)?, rows.zm(i, true));
-                        let code = wkb_type_code_with(&g, zm.as_deref());
-                        Some((g, zm, code))
-                    })));
+                    let stats = Box::new(build_geo_statistics(extent, heights, measures, types.clone()));
                     closed.metadata = closed.metadata.into_builder().set_geo_statistics(stats).build().map_err(err)?;
                 }
-                Ok(Encoded { columns: vec![(bytes, closed)], unfit: 0 })
+                Ok(Encoded { columns: vec![(bytes, closed)], unfit: 0, geom_meta: Some(GeomMeta { types, extent, heights, measures }) })
             }
             Part::Corners => {
                 // A feature's bounding box, `None` without geometry (or with an empty one).
-                let boxes: Vec<Option<Extent>> =
-                    (0..rows.len()).map(|i| rows.geometry(i).map(|g| g.extent()).filter(|e| !e.is_empty())).collect();
+                let boxes: Vec<Option<Extent>> = (0..rows.len())
+                    .map(|i| {
+                        let e = rows.extent(i);
+                        (!e.is_empty()).then_some(e)
+                    })
+                    .collect();
                 let columns = (0..4)
                     .map(|corner| {
                         crate::progress::check()?;
@@ -4973,7 +5441,7 @@ impl GroupWriter<'_> {
                         self.column(1 + corner, &mut |c| c.typed::<DoubleType>().write_batch(&vals, Some(&defs), None).map(drop))
                     })
                     .collect::<Result<Vec<_>>>()?;
-                Ok(Encoded { columns, unfit: 0 })
+                Ok(Encoded { columns, unfit: 0, geom_meta: None })
             }
             Part::Field(i) => {
                 let f = self.fields.get(i).ok_or_else(|| DataError::Format("GeoParquet: a field out of range".into()))?;
@@ -5008,19 +5476,38 @@ impl GroupWriter<'_> {
                             v.len()
                         }
                         FieldType::Text | FieldType::DateTime => {
-                            let (v, d) = levels(cells(rows, i, &mut values).map(|v| match v {
-                                ValueRef::Null => None,
-                                v if unfit(f.ty, v) => None,
-                                ValueRef::Text(s) => Some(ByteArray::from(s.as_bytes().to_vec())),
-                                v => Some(ByteArray::from(v.to_string().into_bytes())),
-                            }));
-                            c.typed::<ByteArrayType>().write_batch(&v, Some(&d), None)?;
+                            let n = rows.len();
+                            let mut buf = Vec::new();
+                            let mut spans: Vec<(usize, usize)> = Vec::with_capacity(n);
+                            let mut defs: Vec<i16> = Vec::with_capacity(n);
+                            for v in cells(rows, i, &mut values) {
+                                match v {
+                                    ValueRef::Null => defs.push(0),
+                                    v if unfit(f.ty, v) => defs.push(0),
+                                    ValueRef::Text(s) => {
+                                        let start = buf.len();
+                                        buf.extend_from_slice(s.as_bytes());
+                                        spans.push((start, buf.len()));
+                                        defs.push(1);
+                                    }
+                                    v => {
+                                        use std::io::Write;
+                                        let start = buf.len();
+                                        let _ = write!(&mut buf, "{v}");
+                                        spans.push((start, buf.len()));
+                                        defs.push(1);
+                                    }
+                                }
+                            }
+                            let slab = Bytes::from(buf);
+                            let v: Vec<ByteArray> = spans.into_iter().map(|(s, e)| ByteArray::from(slab.slice(s..e))).collect();
+                            c.typed::<ByteArrayType>().write_batch(&v, Some(&defs), None)?;
                             v.len()
                         }
                     };
                     Ok(())
                 })?;
-                Ok(Encoded { columns: vec![column], unfit: values.saturating_sub(written) })
+                Ok(Encoded { columns: vec![column], unfit: values.saturating_sub(written), geom_meta: None })
             }
         }
     }
@@ -5032,7 +5519,7 @@ impl GroupWriter<'_> {
         k: usize,
         write: &mut dyn FnMut(&mut parquet::file::writer::SerializedColumnWriter<'_>) -> parquet::errors::Result<()>,
     ) -> Result<(Bytes, parquet::column::writer::ColumnCloseResult)> {
-        encode_column(self.leaf(k)?, self.props, write)
+        encode_column(self.leaf(k)?, &self.props, write)
     }
 }
 
@@ -5091,16 +5578,34 @@ pub(crate) fn encode_columns(
         .collect()
 }
 
+/// Builds Parquet `GeospatialStatistics` from an accumulated bounding box, Z/M ranges, and WKB
+/// type codes.
+fn build_geo_statistics(
+    extent: Extent,
+    heights: Range,
+    measures: Range,
+    mut types: Vec<i32>,
+) -> parquet::geospatial::statistics::GeospatialStatistics {
+    use parquet::geospatial::{bounding_box::BoundingBox, statistics::GeospatialStatistics};
+    types.sort_unstable();
+    let bbox = (!extent.is_empty()).then(|| {
+        let xy = BoundingBox::new(extent.min_x, extent.max_x, extent.min_y, extent.max_y);
+        let xyz = heights.0.map_or(xy.clone(), |(low, high)| xy.with_zrange(low, high));
+        measures.0.map_or(xyz.clone(), |(low, high)| xyz.with_mrange(low, high))
+    });
+    GeospatialStatistics::new(bbox, (!types.is_empty()).then_some(types))
+}
+
 /// A row group's statistics of its geometry column (Parquet's GEOMETRY type): the box of its
 /// geometries that aren't empty, and the ISO WKB codes of the types of all of them, as written
 /// (each given with its geometry, and the heights and measures written with it). Set on the column
 /// as it is closed: the `parquet` crate leaves them to an accumulator built only with its `geospatial`
 /// feature or registered once for the whole process, which whatever writes a GEOMETRY column first
 /// would fix.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn geo_statistics<'g, G: std::borrow::Borrow<crate::Geometry>>(
     geometries: impl Iterator<Item = (G, Option<Cow<'g, Zm>>, i32)>,
 ) -> parquet::geospatial::statistics::GeospatialStatistics {
-    use parquet::geospatial::{bounding_box::BoundingBox, statistics::GeospatialStatistics};
     let mut extent = Extent::EMPTY;
     let mut types: Vec<i32> = Vec::new();
     let (mut heights, mut measures) = (Range::default(), Range::default());
@@ -5112,13 +5617,7 @@ pub(crate) fn geo_statistics<'g, G: std::borrow::Borrow<crate::Geometry>>(
             types.push(code);
         }
     }
-    types.sort_unstable();
-    let bbox = (!extent.is_empty()).then(|| {
-        let xy = BoundingBox::new(extent.min_x, extent.max_x, extent.min_y, extent.max_y);
-        let xyz = heights.0.map_or(xy.clone(), |(low, high)| xy.with_zrange(low, high));
-        measures.0.map_or(xyz.clone(), |(low, high)| xyz.with_mrange(low, high))
-    });
-    GeospatialStatistics::new(bbox, (!types.is_empty()).then_some(types))
+    build_geo_statistics(extent, heights, measures, types)
 }
 
 /// The least and greatest of the heights, or of the measures, given to it: `None` until one that is
@@ -5130,6 +5629,12 @@ impl Range {
     fn add(&mut self, values: Option<&[f64]>) {
         for &v in values.unwrap_or_default().iter().filter(|v| !v.is_nan()) {
             self.0 = Some(self.0.map_or((v, v), |(low, high)| (low.min(v), high.max(v))));
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        if let Some((ol, oh)) = other.0 {
+            self.0 = Some(self.0.map_or((ol, oh), |(low, high)| (low.min(ol), high.max(oh))));
         }
     }
 }
@@ -5295,6 +5800,244 @@ mod tests {
             let back = ParquetSource::open_bytes(one, "points").unwrap();
             assert_eq!(back.info().count, Some(rows.len() as u64));
         }
+    }
+
+    #[test]
+    fn write_layer_parallel_row_groups_match_serial_and_round_trip() {
+        use crate::{Coord, Dataset, Geometry, Shape, Zm};
+        let fields = vec![Field::new("n", FieldType::Integer), Field::new("label", FieldType::Text)];
+        let mut ds = Dataset::new("polys", GeometryType::Polygon, fields);
+        let n = WRITE_GROUP_ROWS + 5_000;
+        for id in 0..n as u64 {
+            let x = (id % 100) as f64;
+            let y = (id / 100) as f64;
+            let shape = if id % 19 == 0 {
+                None
+            } else {
+                let ring =
+                    vec![Coord::new(x, y), Coord::new(x + 1.0, y), Coord::new(x + 1.0, y + 1.0), Coord::new(x, y + 1.0), Coord::new(x, y)];
+                let geom = Geometry::Polygon(vec![vec![ring]]);
+                if id % 5 == 0 {
+                    let zm = Zm::new(Some(vec![10.0, 11.0, 12.0, 13.0, 10.0]), Some(vec![1.0, 2.0, 3.0, 4.0, 1.0])).unwrap();
+                    Some(Shape::try_with_zm(geom, zm).unwrap().unwrap())
+                } else {
+                    Some(Shape::flat(geom))
+                }
+            };
+            ds.features.push_row(Feature::with_shape(
+                id + 1,
+                shape,
+                vec![Value::Int(id as i64), if id % 7 == 0 { Value::Null } else { Value::Text(format!("p-{id}")) }],
+            ));
+        }
+        let v2 = ParquetLayout { version: GeoParquetVersion::V2_0, covering: None, spatial_order: None };
+        for layout in [ParquetLayout::default(), v2] {
+            let write = |threads| {
+                let mut placing = crate::io::Placing::held();
+                write_layer_on(threads, &ds, Crs::LonLat, layout, &mut placing, Vec::new()).unwrap()
+            };
+            let (one, unfit1, _) = write(1);
+            for threads in [2, 4, 8] {
+                let (many, unfit, _) = write(threads);
+                assert!(many == one, "{threads} threads wrote different bytes ({layout:?})");
+                assert_eq!(unfit, unfit1);
+            }
+            // Tight thread_scratch (1 share) forces fallback to `write_groups_on` with bit-identical output.
+            crate::threads::within_share(4, 1, || {
+                let (fallback, unfit, _) = write(4);
+                assert!(fallback == one, "tight-scratch fallback wrote different bytes ({layout:?})");
+                assert_eq!(unfit, unfit1);
+            });
+            // Round-trip through `visit_rows_on` with explicit >1 threads (so parallel WKB decode
+            // runs even on a 1-core runner) and compare against 1-thread decode.
+            let src = ParquetSource::open_bytes(one, "polys").unwrap();
+            let read_with = |threads: usize| -> Vec<Feature> {
+                let mut rows = Vec::new();
+                let mut visit = |f: Feature, _: usize| {
+                    rows.push(f);
+                    Ok(())
+                };
+                let ok_workspace = |_: usize| Ok(());
+                let sink = crate::source::chunk_memory::ReadRows::Whole {
+                    check_workspace: &ok_workspace,
+                    workspace_left: None,
+                    visit: &mut visit,
+                    split: None,
+                };
+                src.visit_rows_on(threads, None, sink, None).unwrap();
+                rows
+            };
+            let serial_rows = read_with(1);
+            let parallel_rows = read_with(4);
+            assert_eq!(parallel_rows.len(), ds.features.len());
+            assert_eq!(parallel_rows, serial_rows);
+            if !layout.spatial_order() {
+                assert_eq!(parallel_rows[0].attrs, ds.features.row(0).unwrap().values().collect::<Vec<_>>());
+                assert!(parallel_rows[19].geometry.is_none());
+                assert!(parallel_rows[5].zm.is_some());
+            } else {
+                // V2.0 reorders rows spatially along a Hilbert curve; verify null-geometry and Z/M counts match.
+                let null_geoms = parallel_rows.iter().filter(|r| r.geometry.is_none()).count();
+                let expected_nulls = ds.features.rows().filter(|r| !r.has_geometry()).count();
+                assert_eq!(null_geoms, expected_nulls);
+                let with_zm = parallel_rows.iter().filter(|r| r.zm.is_some()).count();
+                let expected_zm = ds.features.rows().filter(|r| r.zm().is_some()).count();
+                assert_eq!(with_zm, expected_zm);
+            }
+        }
+    }
+
+    #[test]
+    fn visit_rows_parallel_wkb_falls_back_under_tight_workspace_and_scratch() {
+        use crate::{Coord, Dataset, Geometry, Shape, Zm};
+        let fields = vec![Field::new("n", FieldType::Integer)];
+        let mut ds = Dataset::new("polys", GeometryType::Polygon, fields);
+        // More than one 4096-row WKB chunk with Z values so `chunk_bound` exceeds the serial peak.
+        let n = 5_000usize;
+        let zs = vec![10.0; 5];
+        for id in 0..n as u64 {
+            let x = (id % 100) as f64;
+            let y = (id / 100) as f64;
+            let ring =
+                vec![Coord::new(x, y), Coord::new(x + 1.0, y), Coord::new(x + 1.0, y + 1.0), Coord::new(x, y + 1.0), Coord::new(x, y)];
+            let shape = Shape::try_with_zm(Geometry::Polygon(vec![vec![ring]]), Zm::new(Some(zs.clone()), None).unwrap()).unwrap().unwrap();
+            ds.features.push_row(Feature::with_shape(id + 1, Some(shape), vec![Value::Int(id as i64)]));
+        }
+        let mut placing = crate::io::Placing::held();
+        let (bytes, _, _) = write_layer_on(1, &ds, Crs::LonLat, ParquetLayout::default(), &mut placing, Vec::new()).unwrap();
+        let src = ParquetSource::open_bytes(bytes, "polys").unwrap();
+
+        let measure = |threads: usize| -> (Vec<Feature>, usize) {
+            let peak = std::cell::Cell::new(0usize);
+            let mut rows = Vec::new();
+            let check = |bytes: usize| -> Result<()> {
+                peak.set(peak.get().max(bytes));
+                Ok(())
+            };
+            let mut visit = |f: Feature, _: usize| {
+                rows.push(f);
+                Ok(())
+            };
+            let sink = crate::source::chunk_memory::ReadRows::Whole {
+                check_workspace: &check,
+                workspace_left: None,
+                visit: &mut visit,
+                split: None,
+            };
+            src.visit_rows_on(threads, None, sink, None).unwrap();
+            (rows, peak.get())
+        };
+        let (expected, serial_peak) = measure(1);
+        let (parallel_rows, parallel_peak) = measure(4);
+        assert_eq!(expected.len(), n);
+        assert_eq!(parallel_rows, expected);
+        assert!(parallel_peak > serial_peak, "parallel chunk bound ({parallel_peak}) should exceed serial peak ({serial_peak})");
+
+        // 1) Whole-read workspace check capped at `serial_peak`: rejects the 4096-row chunk bound
+        //    (forcing the sequential row-by-row fallback) while allowing single-row decoding.
+        let rejected = std::cell::Cell::new(false);
+        let mut tight_rows = Vec::new();
+        {
+            let check = |bytes: usize| -> Result<()> {
+                if bytes > serial_peak {
+                    rejected.set(true);
+                    return Err(DataError::Format("tight workspace".into()));
+                }
+                Ok(())
+            };
+            let mut visit = |f: Feature, _: usize| {
+                tight_rows.push(f);
+                Ok(())
+            };
+            let sink = crate::source::chunk_memory::ReadRows::Whole {
+                check_workspace: &check,
+                workspace_left: None,
+                visit: &mut visit,
+                split: None,
+            };
+            src.visit_rows_on(4, None, sink, None).unwrap();
+        }
+        assert!(rejected.get(), "tight workspace check must trigger the sequential fallback");
+        assert_eq!(tight_rows, expected);
+
+        // 2) Chunked read (`workspace == None`) under a 1-byte thread_scratch share: forces
+        //    `chunk_bound <= memory::thread_scratch()` to be false and falls back sequentially.
+        let mut chunked_rows = Vec::new();
+        crate::threads::within_share(4, 1, || {
+            let mut visit = |chunk: Vec<Feature>| {
+                chunked_rows.extend(chunk);
+                Ok(())
+            };
+            let chunks = crate::source::chunk_memory::Chunker::new(1 << 20, &mut visit).unwrap();
+            src.visit_rows_on(4, None, crate::source::chunk_memory::ReadRows::Chunks(chunks), None).unwrap();
+        });
+        assert_eq!(chunked_rows, expected);
+
+        // 3) Callback `decoder` byte count includes undelivered decoded shapes in the 4096-row
+        //    parallel chunk: compare row 0's count directly against serial decoding (which holds
+        //    only the single delivered row, so any excess on row 0 is pending decoded shapes).
+        let serial_probe = std::sync::Arc::new(crate::progress::tests::Counted::default());
+        let mut serial_counts = Vec::new();
+        let mut checks_before_row0 = 0u64;
+        {
+            let probe: std::sync::Arc<dyn crate::progress::Probe> = serial_probe.clone();
+            let _guard = crate::progress::install(Some(probe));
+            let check = |_: usize| Ok(());
+            let mut visit = |_: Feature, decoder_bytes: usize| {
+                if serial_counts.is_empty() {
+                    checks_before_row0 = serial_probe.checks.load(std::sync::atomic::Ordering::Relaxed);
+                }
+                serial_counts.push(decoder_bytes);
+                Ok(())
+            };
+            let sink = crate::source::chunk_memory::ReadRows::Whole {
+                check_workspace: &check,
+                workspace_left: None,
+                visit: &mut visit,
+                split: None,
+            };
+            src.visit_rows_on(1, None, sink, None).unwrap();
+        }
+        let mut decoder_counts = Vec::new();
+        {
+            let check = |_: usize| Ok(());
+            let mut visit = |_: Feature, decoder_bytes: usize| {
+                decoder_counts.push(decoder_bytes);
+                Ok(())
+            };
+            let sink = crate::source::chunk_memory::ReadRows::Whole {
+                check_workspace: &check,
+                workspace_left: None,
+                visit: &mut visit,
+                split: None,
+            };
+            src.visit_rows_on(4, None, sink, None).unwrap();
+        }
+        assert_eq!(decoder_counts.len(), n);
+        assert_eq!(serial_counts.len(), n);
+        assert!(
+            decoder_counts[0] > serial_counts[0],
+            "parallel row 0 ({}) should exceed serial row 0 ({}) by the undelivered chunk shapes",
+            decoder_counts[0],
+            serial_counts[0],
+        );
+
+        // 4) Cancelling inside parallel WKB decode workers stops before row 0 is delivered.
+        //    `checks_before_row0 + 5` passes all row-group/column-read checks and triggers inside
+        //    the chunk's worker decode loop (which checks every 64 rows, 64 times per 4096-row chunk).
+        let cancelled_probe =
+            std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(checks_before_row0 + 5), ..Default::default() });
+        let _guard = crate::progress::install(Some(cancelled_probe));
+        let check = |_: usize| Ok(());
+        let mut delivered = 0usize;
+        let mut visit = |_: Feature, _: usize| {
+            delivered += 1;
+            Ok(())
+        };
+        let sink =
+            crate::source::chunk_memory::ReadRows::Whole { check_workspace: &check, workspace_left: None, visit: &mut visit, split: None };
+        assert!(matches!(src.visit_rows_on(4, None, sink, None), Err(DataError::Cancelled)));
+        assert_eq!(delivered, 0, "worker-thread cancellation must stop before delivering row 0");
     }
 
     /// A row group ends at [`WRITE_GROUP_ROWS`] rows or before the row that would take it past

@@ -79,6 +79,13 @@ pub(crate) fn shape_workspace(bytes: &[u8]) -> usize {
     if has_zm(bytes) { decoded.saturating_mul(3).saturating_add(crate::memory::allocation_block(64)) } else { decoded }
 }
 
+/// Fast O(1) upper bound on [`shape_workspace`] from the WKB header and slice length alone.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn shape_workspace_bound(bytes: &[u8]) -> usize {
+    let decoded = decode_workspace_bound(bytes);
+    if has_zm(bytes) { decoded.saturating_mul(3).saturating_add(crate::memory::allocation_block(64)) } else { decoded }
+}
+
 /// Upper bound on a decode's buffers, obtained from the same counts as the decoder without
 /// allocating coordinates. Includes the compound geometry's members and their merge workspace.
 /// A malformed record may allocate the containers it reached before being rejected.
@@ -174,6 +181,12 @@ pub(crate) fn encode_with(g: &Geometry, zm: Option<&Zm>) -> Vec<u8> {
     let mut out = Vec::with_capacity(wkb_size(g, zm));
     encode_into(g, zm, &mut out, false);
     out
+}
+
+/// Appends [`encode_with`]'s ISO WKB bytes directly onto `out`.
+pub(crate) fn encode_with_into(g: &Geometry, zm: Option<&Zm>, out: &mut Vec<u8>) {
+    out.reserve(wkb_size(g, zm));
+    encode_into(g, zm, out, false);
 }
 
 /// The geometry's fingerprint ([`crate::subject::Fingerprint`]): XXH3-128 over its ISO WKB (2D,

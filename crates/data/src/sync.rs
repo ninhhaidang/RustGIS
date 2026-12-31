@@ -572,8 +572,10 @@ fn non_finite<'a>(w: &mut impl std::io::Write, attrs: impl Iterator<Item = crate
 }
 
 /// A row's values as [`crate::RowRef::saved_values`] writes them, in `order` when one is given.
+#[cfg(test)]
 struct Saved<'a>(crate::RowRef<'a>, Option<&'a [usize]>);
 
+#[cfg(test)]
 impl serde::Serialize for Saved<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         match self.1 {
@@ -651,26 +653,153 @@ struct Pass<'a> {
     rewrite: Option<Rewrite<'a>>,
 }
 
+/// Writes `&(geometry, Saved(f, order))` as JSON followed by `0xff`, byte-for-byte identical to
+/// `put(w, &(geometry, Saved(f, order)))`, without serde map/struct/key-escaping overhead.
+fn put_row_json(w: &mut impl std::io::Write, geometry: Option<&crate::Geometry>, f: crate::RowRef<'_>, order: Option<&[usize]>) {
+    fn write_coord(w: &mut impl std::io::Write, c: &crate::Coord) {
+        let _ = w.write_all(b"{\"x\":");
+        let _ = serde_json::to_writer(&mut *w, &c.x);
+        let _ = w.write_all(b",\"y\":");
+        let _ = serde_json::to_writer(&mut *w, &c.y);
+        let _ = w.write_all(b"}");
+    }
+    fn write_coords(w: &mut impl std::io::Write, coords: &[crate::Coord]) {
+        let _ = w.write_all(b"[");
+        for (i, c) in coords.iter().enumerate() {
+            if i > 0 {
+                let _ = w.write_all(b",");
+            }
+            write_coord(w, c);
+        }
+        let _ = w.write_all(b"]");
+    }
+    fn write_parts(w: &mut impl std::io::Write, parts: &[Vec<crate::Coord>]) {
+        let _ = w.write_all(b"[");
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                let _ = w.write_all(b",");
+            }
+            write_coords(w, part);
+        }
+        let _ = w.write_all(b"]");
+    }
+    fn write_value(w: &mut impl std::io::Write, v: crate::ValueRef<'_>) {
+        match v {
+            crate::ValueRef::Float(x) if !x.is_finite() => {
+                let _ = w.write_all(b"\"Null\"");
+            }
+            crate::ValueRef::Null => {
+                let _ = w.write_all(b"\"Null\"");
+            }
+            crate::ValueRef::Int(n) => {
+                let _ = w.write_all(b"{\"Int\":");
+                let _ = serde_json::to_writer(&mut *w, &n);
+                let _ = w.write_all(b"}");
+            }
+            crate::ValueRef::Float(x) => {
+                let _ = w.write_all(b"{\"Float\":");
+                let _ = serde_json::to_writer(&mut *w, &x);
+                let _ = w.write_all(b"}");
+            }
+            crate::ValueRef::Text(t) => {
+                let _ = w.write_all(b"{\"Text\":");
+                let _ = serde_json::to_writer(&mut *w, t);
+                let _ = w.write_all(b"}");
+            }
+            crate::ValueRef::Bool(true) => {
+                let _ = w.write_all(b"{\"Bool\":true}");
+            }
+            crate::ValueRef::Bool(false) => {
+                let _ = w.write_all(b"{\"Bool\":false}");
+            }
+            crate::ValueRef::Date(d) => {
+                let _ = w.write_all(b"{\"Date\":");
+                let _ = serde_json::to_writer(&mut *w, &d);
+                let _ = w.write_all(b"}");
+            }
+            crate::ValueRef::DateTime(dt) => {
+                let _ = w.write_all(b"{\"DateTime\":");
+                let _ = serde_json::to_writer(&mut *w, &dt);
+                let _ = w.write_all(b"}");
+            }
+        }
+    }
+    let _ = w.write_all(b"[");
+    match geometry {
+        None => {
+            let _ = w.write_all(b"null");
+        }
+        Some(crate::Geometry::Point(c)) => {
+            let _ = w.write_all(b"{\"Point\":");
+            write_coord(w, c);
+            let _ = w.write_all(b"}");
+        }
+        Some(crate::Geometry::MultiPoint(pts)) => {
+            let _ = w.write_all(b"{\"MultiPoint\":");
+            write_coords(w, pts);
+            let _ = w.write_all(b"}");
+        }
+        Some(crate::Geometry::Line(parts)) => {
+            let _ = w.write_all(b"{\"Line\":");
+            write_parts(w, parts);
+            let _ = w.write_all(b"}");
+        }
+        Some(crate::Geometry::Polygon(polys)) => {
+            let _ = w.write_all(b"{\"Polygon\":[");
+            for (i, poly) in polys.iter().enumerate() {
+                if i > 0 {
+                    let _ = w.write_all(b",");
+                }
+                write_parts(w, poly);
+            }
+            let _ = w.write_all(b"]}");
+        }
+    }
+    let _ = w.write_all(b",[");
+    match order {
+        Some(order) => {
+            for (i, &col) in order.iter().enumerate() {
+                if i > 0 {
+                    let _ = w.write_all(b",");
+                }
+                write_value(w, f.value(col));
+            }
+        }
+        None => {
+            for (i, v) in f.values().enumerate() {
+                if i > 0 {
+                    let _ = w.write_all(b",");
+                }
+                write_value(w, v);
+            }
+        }
+    }
+    let _ = w.write_all(b"]]\xff");
+}
+
 impl Pass<'_> {
-    /// Writes row `f` to `a` and `b`, the two digests' bytes.
-    fn row(&self, f: crate::RowRef<'_>, a: &mut impl std::io::Write, b: &mut impl std::io::Write) {
+    /// Writes row `f` to `a` and `b`, the two digests' bytes, reusing `geom_buf` across rows.
+    fn row(&self, f: crate::RowRef<'_>, geom_buf: &mut Option<crate::Geometry>, a: &mut impl std::io::Write, b: &mut impl std::io::Write) {
         // Only a row whose geometry is rewritten is copied, and only for its own hash.
         let rewritten = self.rewrite.and_then(|r| r(f));
         let (geometry, zm) = match &rewritten {
-            Some(shape) => (Some(std::borrow::Cow::Borrowed(shape.geometry())), shape.zm().map(std::borrow::Cow::Borrowed)),
-            None => (f.geometry(), f.zm()),
+            Some(shape) => (Some(shape.geometry()), shape.zm().map(std::borrow::Cow::Borrowed)),
+            None => (f.geometry_into(geom_buf), f.zm()),
         };
-        let (geometry, zm) = (geometry.as_deref(), zm.as_deref());
+        let zm = zm.as_deref();
         if self.lonlat {
             match self.converts {
-                Some(to) => put(a, &(&geometry.map(|g| to.geometry(g)), Saved(f, self.order))),
-                None => put(a, &(geometry, Saved(f, self.order))),
+                Some(to) => {
+                    let converted = geometry.map(|g| to.geometry(g));
+                    put_row_json(a, converted.as_ref(), f, self.order);
+                }
+                None => put_row_json(a, geometry, f, self.order),
             }
             heights(a, zm);
             self.non_finite_in(a, f);
         }
         if self.native {
-            put(b, &(geometry, Saved(f, self.order)));
+            put_row_json(b, geometry, f, self.order);
             heights(b, zm);
             self.non_finite_in(b, f);
         }
@@ -745,8 +874,9 @@ impl Pass<'_> {
     fn rows(&self, features: &crate::Features, threads: usize, a: &mut Fnv, b: &mut Fnv) -> crate::Result<()> {
         use std::io::Write;
         if threads <= 1 || cfg!(target_arch = "wasm32") || !over_one_piece(features, |f| self.bytes(f)) {
+            let mut geom_buf = None;
             for f in features.rows() {
-                self.row(f, a, b);
+                self.row(f, &mut geom_buf, a, b);
                 crate::progress::step(1)?;
             }
             return Ok(());
@@ -793,7 +923,7 @@ impl Pass<'_> {
         // `rows` written out from the first until [`PIECE_BYTES`] are, or up to a row that may
         // write more than [`STRAIGHT_BYTES`], which is a piece of its own written straight to the
         // digests (`None`) when it comes first: the piece, the rows left, and the buffers unused.
-        let write = |rows: std::ops::Range<usize>, (mut x, mut y): (Vec<u8>, Vec<u8>)| -> Written {
+        let write = |rows: std::ops::Range<usize>, (mut x, mut y): (Vec<u8>, Vec<u8>), geom_buf: &mut Option<crate::Geometry>| -> Written {
             let start = rows.start;
             for i in rows.clone() {
                 let Some(f) = features.row(i) else { continue };
@@ -803,7 +933,7 @@ impl Pass<'_> {
                     }
                     return (start..i, Some((x, y)), i..rows.end, None);
                 }
-                self.row(f, &mut x, &mut y);
+                self.row(f, geom_buf, &mut x, &mut y);
                 if x.len().saturating_add(y.len()) >= PIECE_BYTES {
                     return (start..i + 1, Some((x, y)), i + 1..rows.end, None);
                 }
@@ -831,12 +961,13 @@ impl Pass<'_> {
         let work = || {
             let _probe = crate::progress::install(probe.clone());
             let _stop = Stop(&shared, &changed);
+            let mut geom_buf = None;
             let mut p = lock();
             while !p.stop && (p.next < n || !p.back.is_empty()) {
                 match take(&mut p, None) {
                     Some((rows, spare)) => {
                         drop(p);
-                        let written = write(rows, spare);
+                        let written = write(rows, spare, &mut geom_buf);
                         p = lock();
                         place(&mut p, written);
                         changed.notify_all();
@@ -849,6 +980,7 @@ impl Pass<'_> {
             let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
             let _stop = Stop(&shared, &changed);
             let done = (|| -> crate::Result<()> {
+                let mut geom_buf = None;
                 let mut p = lock();
                 let mut at = 0;
                 while at < n {
@@ -865,7 +997,7 @@ impl Pass<'_> {
                         match take(&mut p, Some(at)) {
                             Some((rows, spare)) => {
                                 drop(p);
-                                let written = write(rows, spare);
+                                let written = write(rows, spare, &mut geom_buf);
                                 p = lock();
                                 place(&mut p, written);
                                 changed.notify_all();
@@ -887,7 +1019,7 @@ impl Pass<'_> {
                         }
                         None => {
                             for f in (at..end).filter_map(|i| features.row(i)) {
-                                self.row(f, a, b);
+                                self.row(f, &mut geom_buf, a, b);
                             }
                         }
                     }
@@ -1150,6 +1282,31 @@ mod native {
                 files.push((name, stamp));
             }
             Ok(FileSync { every_spelling: shapefile_record(&files), files })
+        }
+
+        /// The record of a single-file source (such as a GeoParquet) from the exact bytes already
+        /// read from `path`, checking Cancel every 1 MiB. Does not touch thread-local provenance;
+        /// callers computing on a worker thread should record the digest on the calling thread via
+        /// [`FileSync::record_provenance`].
+        pub fn of_bytes(path: &Path, bytes: &[u8]) -> Result<FileSync> {
+            use sha2::Digest;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut hasher = sha2::Sha256::new();
+            for chunk in bytes.chunks(1 << 20) {
+                crate::progress::check()?;
+                hasher.update(chunk);
+            }
+            crate::progress::check()?;
+            let sha256: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            Ok(FileSync { every_spelling: false, files: vec![(name, Some(FileStamp { len: bytes.len() as u64, sha256 }))] })
+        }
+
+        /// Records the primary file's digest in the calling thread's provenance capture, using the
+        /// metadata captured when its bytes were read.
+        pub fn record_provenance(&self, path: &Path, metadata: Option<&std::fs::Metadata>) {
+            if let Some(stamp) = self.files.first().and_then(|(_, stamp)| stamp.as_ref()) {
+                crate::provenance::hashed(path, metadata, stamp.sha256.clone());
+            }
         }
 
         /// Runs `read`, which reads the source at `path`, and returns with its result the files
@@ -1711,11 +1868,12 @@ mod tests {
         // Four threads, whatever the machine has, so the pieces are written out on several.
         pass.rows(&ds.features, 4, &mut a, &mut b).unwrap();
         let (mut x, mut y) = (Fnv(1), Fnv(2));
+        let mut geom_buf = None;
         for f in ds.features.rows() {
-            pass.row(f, &mut x, &mut y);
+            pass.row(f, &mut geom_buf, &mut x, &mut y);
             // What bounds the pieces is no less than what a row writes.
             let (mut p, mut q) = (Vec::new(), Vec::new());
-            pass.row(f, &mut p, &mut q);
+            pass.row(f, &mut geom_buf, &mut p, &mut q);
             assert!(p.len() + q.len() <= pass.bytes(f), "row {} writes more than estimated", f.id());
         }
         assert_eq!((a.0, b.0), (x.0, y.0));
@@ -1837,5 +1995,70 @@ mod tests {
         }
         assert!(matches!(record.try_changed(&path), Err(crate::DataError::Io(_))));
         assert_eq!(record.changed(&path).unwrap(), vec!["a.geojson"]);
+    }
+
+    #[test]
+    fn put_row_json_matches_serde_json() {
+        use crate::{Coord, Dataset, Date, DateTime, Feature, Field, FieldType, Geometry, GeometryType, Value};
+        let fields = vec![
+            Field::new("i", FieldType::Integer),
+            Field::new("f", FieldType::Double),
+            Field::new("t", FieldType::Text),
+            Field::new("b", FieldType::Boolean),
+            Field::new("d", FieldType::Date),
+            Field::new("dt", FieldType::DateTime),
+        ];
+        let mut ds = Dataset::new("test", GeometryType::Polygon, fields);
+        let geoms = [
+            None,
+            Some(Geometry::Point(Coord::new(-0.0, 36.125))),
+            Some(Geometry::MultiPoint(vec![Coord::new(1.0, 2.0), Coord::new(-86.5, 36.25)])),
+            Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.5, 2.5)]])),
+            Some(Geometry::Polygon(vec![vec![
+                vec![Coord::new(0.0, 0.0), Coord::new(4.0, 0.0), Coord::new(4.0, 4.0), Coord::new(0.0, 0.0)],
+                vec![Coord::new(1.0, 1.0), Coord::new(2.0, 1.0), Coord::new(2.0, 2.0), Coord::new(1.0, 1.0)],
+            ]])),
+        ];
+        for (idx, g) in geoms.into_iter().enumerate() {
+            let vals = vec![
+                if idx == 0 { Value::Null } else { Value::Int(-(idx as i64) * 17) },
+                match idx {
+                    0 => Value::Float(f64::NAN),
+                    1 => Value::Float(f64::INFINITY),
+                    _ => Value::Float(idx as f64 * 0.125),
+                },
+                Value::Text(format!("row \"{idx}\"\n\\tab\t")),
+                Value::Bool(idx % 2 == 0),
+                Date::from_days(19_000 + idx as i64).map_or(Value::Null, Value::Date),
+                DateTime::with_offset(1_700_000_000_000_000 + idx as i64, 0).map_or(Value::Null, Value::DateTime),
+            ];
+            ds.features.push_row(Feature::new(idx as u64 + 1, g, vals));
+        }
+        let orders: [Option<&[usize]>; 2] = [None, Some(&[5, 2, 0, 1, 3, 4])];
+        for order in orders {
+            for row in ds.features.rows() {
+                let geom = row.geometry();
+                let mut fast = Vec::new();
+                put_row_json(&mut fast, geom.as_deref(), row, order);
+                let mut expected = Vec::new();
+                put(&mut expected, &(geom.as_deref(), Saved(row, order)));
+                assert_eq!(fast, expected, "mismatch for row {} order {order:?}", row.id());
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn file_sync_of_bytes_honors_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.parquet");
+        let payload = vec![0xABu8; (1 << 20) + 17];
+        std::fs::write(&path, &payload).unwrap();
+        let from_file = FileSync::read(&path).unwrap();
+        let from_bytes = FileSync::of_bytes(&path, &payload).unwrap();
+        assert_eq!(from_bytes, from_file);
+
+        let _guard = crate::progress::install(Some(crate::progress::tests::Counted::cancelling_after(0)));
+        assert!(matches!(FileSync::of_bytes(&path, &payload), Err(crate::DataError::Cancelled)));
     }
 }
