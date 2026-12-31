@@ -41671,6 +41671,12 @@ fn a_point_cloud_opened_ahead_and_changed_since_is_refused() {
     // The tile, not the list, changes.
     std::fs::write(dir.join("a.las"), las_bytes(&[(10.0, 50.5, 300.0, 2), (10.1, 50.5, 310.0, 2)])).unwrap();
     let why = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    assert!(why.contains("changed while it was being opened"), "{why}");
+
+    let read = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap().run(&Control::new()).unwrap();
+    // The list itself, as well as every tile it named, is part of the opening's stamp.
+    std::fs::write(&list, "{}").unwrap();
+    let why = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(why.contains("changed while it was being opened"), "{why}");
 }
