@@ -2064,11 +2064,10 @@ impl Layer {
     /// label classes that don't apply at `scale` (and `distance`, the viewing distance in metres,
     /// for a class's `closest`/`farthest`) are left out, when one is given.
     pub fn drawing_expressions(&self, scale: Option<f64>, distance: Option<f64>, labels: bool) -> Vec<&str> {
-        let by = &self.symbol_by;
         let mut texts = vec![self.renderer.expression()];
         texts.push(self.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref()));
         texts.extend(self.display_filters.iter().filter(|f| scale.is_none_or(|s| f.applies(s))).map(|f| Some(f.where_.as_str())));
-        texts.extend([by.size.as_deref(), by.fill.as_deref(), by.stroke.as_deref(), by.stroke_width.as_deref(), by.angle.as_deref()]);
+        texts.extend(self.symbol_by.texts().map(Some));
         let drawn = |class: &LabelClass| {
             let at = |s: f64| class.min_scale.is_none_or(|m| s <= m) && class.max_scale.is_none_or(|m| s >= m);
             let away = |d: f64| class.closest.is_none_or(|c| d >= c) && class.farthest.is_none_or(|f| d <= f);
@@ -2226,7 +2225,18 @@ impl Layer {
     /// Whether a stroke's colour changes along its line: one it doesn't, or that markers or an arrow
     /// draw instead, is drawn as any other.
     pub fn fades_along_lines(&self) -> bool {
+        // Two ends of one colour may be given others by an expression.
+        if self.symbol_by.sets_gradient() {
+            return self.draws_stroke_gradients();
+        }
         let fades = |strokes: &[LineStroke]| strokes.iter().any(|s| s.fade().is_some_and(|g| g.from != g.to));
+        fades(&self.line_strokes) || self.renderer.any_class_strokes(fades)
+    }
+
+    /// Whether a stroke of the layer's, or of one of its classes', is drawn with a gradient
+    /// ([`symbology::LineStroke::fade`]), its two colours alike or not.
+    pub fn draws_stroke_gradients(&self) -> bool {
+        let fades = |strokes: &[LineStroke]| strokes.iter().any(|s| s.fade().is_some());
         fades(&self.line_strokes) || self.renderer.any_class_strokes(fades)
     }
 

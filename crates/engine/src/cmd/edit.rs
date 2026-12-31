@@ -1694,6 +1694,8 @@ fn clean_converted_field_refs(
         (&mut l.symbol_by.stroke, "outline colour", false),
         (&mut l.symbol_by.stroke_width, "outline width", true),
         (&mut l.symbol_by.angle, "angle", true),
+        (&mut l.symbol_by.gradient_from, "gradient's first colour", false),
+        (&mut l.symbol_by.gradient_to, "gradient's last colour", false),
     ] {
         if slot.as_deref().is_some_and(|e| broken_expr(e, numeric)) {
             *slot = None;
@@ -2097,7 +2099,8 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     let heat_read = l.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref()).is_some_and(needs);
     // The symbol's expressions by feature that read the field, found while it is there (#2081).
     let by = &l.symbol_by;
-    let by_read = [&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].map(|t| t.as_deref().is_some_and(needs));
+    let by_read = [&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle, &by.gradient_from, &by.gradient_to]
+        .map(|t| t.as_deref().is_some_and(needs));
     // And the labels' expressions by feature that read it, class by class, Default first (#2147).
     let label_read: Vec<[bool; 5]> = std::iter::once(&l.labels.default)
         .chain(&l.labels.classes)
@@ -2416,6 +2419,8 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         (&mut by.stroke, "outline colour"),
         (&mut by.stroke_width, "outline width"),
         (&mut by.angle, "angle"),
+        (&mut by.gradient_from, "gradient's first colour"),
+        (&mut by.gradient_to, "gradient's last colour"),
     ];
     let mut gone = Vec::new();
     for ((text, part), read) in parts.into_iter().zip(by_read) {

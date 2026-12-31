@@ -1068,6 +1068,15 @@ fn a_line_nobody_sees_is_no_obstacle() {
         set(m.layer_mut(id).unwrap());
         assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)), "{case}");
     }
+    // A gradient clear at both ends, until an expression gives one a colour (#2524).
+    let mut m = base.clone();
+    let id = road_through(&mut m, &v, here, 10);
+    let clear = Rgba::new(0, 0, 0, 0);
+    let gradient = Some(rustgis_map::LineGradient { from: clear, to: clear });
+    m.layer_mut(id).unwrap().line_strokes = vec![LineStroke { gradient, ..LineStroke::default() }];
+    assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)), "a clear gradient");
+    m.layer_mut(id).unwrap().symbol_by.gradient_to = Some("'red'".into());
+    assert!(!placed(&mut m, &v).is_some_and(|p| near(p, here)), "coloured by expression");
 }
 
 #[test]

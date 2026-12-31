@@ -305,7 +305,7 @@ layer.shadow layer? dx? dy? blur? color? opacity? off?
 layer.sizeBy layer? field? min? max? minSize? maxSize? scaling?
 layer.strokeLevels layer? on? outlineLevel?
 layer.swipe layer? position? off?
-layer.symbolBy layer? size? fill? stroke? strokeWidth? angle?
+layer.symbolBy layer? size? fill? stroke? strokeWidth? angle? gradientFrom? gradientTo?
 layer.symbology layer? type field? expression? classes? maxClasses? heading? method? breaks? ramp? min? max? minSize? maxSize?
 layer.template template name?
 layer.tone layer? index? saturation? brightness? contrast? mask? reset?

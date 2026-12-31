@@ -124,9 +124,7 @@ impl Look {
 fn named_fields(l: &Layer, label_expressions: &[String]) -> Vec<(String, FieldType)> {
     let mut names: Vec<&str> = l.renderer.field().into_iter().collect();
     // The fields its expressions read: a text field of that name reads, but draws nothing alike.
-    let by = &l.symbol_by;
-    let own = [&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].into_iter().flatten().map(String::as_str);
-    for e in l.renderer.expression().into_iter().chain(own).chain(label_expressions.iter().map(String::as_str)) {
+    for e in l.renderer.expression().into_iter().chain(l.symbol_by.texts()).chain(label_expressions.iter().map(String::as_str)) {
         if let Ok(parsed) = rustgis_data::query::parse_fields(e, &l.dataset) {
             let read = l.dataset.fields.iter().enumerate().filter(|(i, _)| rustgis_data::query::reads_field(&parsed, *i));
             names.extend(read.map(|(_, f)| f.name.as_str()));
@@ -265,12 +263,7 @@ fn refusal(l: &Layer, clip: &SymbologyClip) -> Option<String> {
             }
             // Expressions read their fields as they are drawn: one the target can't read draws as if
             // it weren't set, so the target is refused, as for a field.
-            let by = &look.symbol_by;
-            let expressions = look
-                .renderer
-                .expression()
-                .into_iter()
-                .chain([&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].into_iter().filter_map(|e| e.as_deref()));
+            let expressions = look.renderer.expression().into_iter().chain(look.symbol_by.texts());
             expressions.filter_map(|e| rustgis_data::query::parse_fields(e, &l.dataset).err().map(|why| (e, why))).next().map(|(e, why)| {
                 let e = crate::clip(e, 80);
                 format!("{name} can't read the expression '{e}' that the symbology copied from {source} draws by: {why}")

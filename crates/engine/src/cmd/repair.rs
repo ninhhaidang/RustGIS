@@ -644,7 +644,6 @@ fn compatible(
         }
         Ok(())
     };
-    let by = &l.symbol_by;
     // A heat map's weight (a field or an expression) must still read; a numeric field it reads
     // must stay numeric (#882 piece 8b).
     let weight = l.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref());
@@ -677,19 +676,7 @@ fn compatible(
             ));
         }
     }
-    for e in [
-        weight,
-        l.renderer.expression(),
-        l.definition_query.as_deref(),
-        by.size.as_deref(),
-        by.fill.as_deref(),
-        by.stroke.as_deref(),
-        by.stroke_width.as_deref(),
-        by.angle.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for e in [weight, l.renderer.expression(), l.definition_query.as_deref()].into_iter().flatten().chain(l.symbol_by.texts()) {
         check(e)?;
     }
     for filter in &l.display_filters {

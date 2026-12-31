@@ -236,7 +236,8 @@ layer.lineStrokes={"layer":"Signs","strokes":[{"color":"#FFFFFF","markers":{"mar
 **By Expression**, under the symbol in the Symbology pane, sets parts of the symbol per feature
 from an [expression](expressions.md): a point's **Size** (points), the **Fill** and **Outline**
 colours (a line's **Color**), the **Outline width** (a line's **Width**, in points) and a point's
-**Angle** (degrees clockwise, in place of the **Rotation** field; where it gives null, the field's). A colour is text: `'#d7301f'`,
+**Angle** (degrees clockwise, in place of the **Rotation** field; where it gives null, the field's),
+and the two colours of a line's gradient, **Gradient start** and **Gradient end**. A colour is text: `'#d7301f'`,
 a CSS colour name such as `'navy'`, or `'r,g,b[,a]'` as `color_rgb()` and `color_rgba()` give it.
 A point with **Marks** scales them all with its **Size**, their sizes and offsets in proportion to
 the symbol's own size (each mark keeps its colours); a size of 0 or less draws nothing. Where an
@@ -246,7 +247,7 @@ reader zooms freely, it is null). They apply on top of the
 renderer: a Unique Values class's colour, then the expression's. An expression applies when its
 box loses focus; one that doesn't read shows why and isn't applied. A layer styled by expression
 is drawn on the CPU; points drawn as counted bins (aggregation) keep the bins' own symbol, and
-a line's stacked strokes keep the colour and width each sets. A shared web map draws each
+a line's stacked strokes keep the colour and width each sets, but for the ends of a gradient. A shared web map draws each
 feature's colours, outline width and size as styled (points as circles, without their angle or
 marks); a layer's MapLibre style (a web layer's, or one exported alone) carries the renderer's
 symbol, without the expressions. By command:
@@ -606,6 +607,19 @@ layer.lineStrokes={"layer":"Rivers","strokes":[{"width":3,"gradient":{"from":"#B
 
 A project with a gradient requires the `line-gradients` capability: an older RustGIS refuses to
 open it rather than draw one colour and save it without the gradient.
+
+The two colours can come from expressions, so that each line fades in its own: **By Expression** has
+**Gradient start** and **Gradient end** on a line layer with a gradient. They change every stroke of
+the layer that has a gradient, a class's own too, and no other. An end without an expression, and one
+whose expression gives a feature no colour, keeps the gradient's own colour. The patches of the panes
+and of a legend show those two own colours, as a sample. Export QGIS Style writes them too, and says
+that the expressions aren't in it. By command:
+
+```text
+layer.symbolBy={"layer":"Rivers","gradientTo":"if(scalerank < 3, '#01579B', '#4FC3F7')"}
+```
+
+A project with one requires the `line-gradient-expressions` capability as well.
 
 A stroke can also draw an arrow along the line, as flows, routes and annotations are drawn, as
 QGIS's arrow line draws it: **Draw** › **Arrow**. Its body runs from a **Start width** at its tail

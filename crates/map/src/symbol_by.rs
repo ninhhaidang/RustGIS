@@ -5,7 +5,7 @@
 //! drawing ([`Layer::styler`]), so a project never holds a parsed tree.
 
 use crate::fills::{FillLayer, counted_if_read, kept_or_unread};
-use crate::symbology::{LineStroke, Symbol};
+use crate::symbology::{LineGradient, LineStroke, Symbol};
 use crate::{Layer, Rgba};
 use rustgis_data::query::{self, Env, Expr};
 use rustgis_data::{Dataset, Value};
@@ -36,11 +36,30 @@ pub struct SymbolBy {
     /// [`Layer::marker_rotation`]'s (where it gives none, that one's).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_text")]
     pub angle: Option<String>,
+    /// The colour a line starts in, in place of [`LineGradient::from`] on every stroke that fades
+    /// along it ([`LineStroke::fade`]); a stroke of one colour doesn't take it.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_text")]
+    pub gradient_from: Option<String>,
+    /// The colour a line ends in, as `gradient_from` has where it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_text")]
+    pub gradient_to: Option<String>,
 }
 
 impl SymbolBy {
     pub fn is_empty(&self) -> bool {
-        self.size.is_none() && self.fill.is_none() && self.stroke.is_none() && self.stroke_width.is_none() && self.angle.is_none()
+        self.texts().next().is_none()
+    }
+
+    /// Every expression set.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        [&self.size, &self.fill, &self.stroke, &self.stroke_width, &self.angle, &self.gradient_from, &self.gradient_to]
+            .into_iter()
+            .filter_map(|t| t.as_deref())
+    }
+
+    /// Whether an end of a line's gradient is set by an expression.
+    pub fn sets_gradient(&self) -> bool {
+        self.gradient_from.is_some() || self.gradient_to.is_some()
     }
 }
 
@@ -291,12 +310,14 @@ struct Compiled {
     stroke: Option<Expr>,
     stroke_width: Option<Expr>,
     angle: Option<Expr>,
+    gradient_from: Option<Expr>,
+    gradient_to: Option<Expr>,
     env: Env,
     /// A point layer's: a marker sized 0 or less draws nothing.
     points: bool,
     /// The last text each colour expression gave and the colour it read as: most layers colour
     /// many features alike, and the text needn't be read again for each.
-    seen: [std::cell::RefCell<Option<(String, Option<Rgba>)>>; 2],
+    seen: [std::cell::RefCell<Option<(String, Option<Rgba>)>>; 4],
 }
 
 impl SymbolBy {
@@ -333,11 +354,13 @@ impl Compiled {
             stroke: one(&by.stroke),
             stroke_width: one(&by.stroke_width),
             angle: one(&by.angle),
+            gradient_from: one(&by.gradient_from),
+            gradient_to: one(&by.gradient_to),
             env,
             points,
             seen: Default::default(),
         };
-        let any = c.size.is_some() || c.fill.is_some() || c.stroke.is_some() || c.stroke_width.is_some() || c.angle.is_some();
+        let any = [&c.size, &c.fill, &c.stroke, &c.stroke_width, &c.angle, &c.gradient_from, &c.gradient_to].iter().any(|e| e.is_some());
         any.then_some(c)
     }
 
@@ -380,6 +403,21 @@ impl Compiled {
             sym.stroke = c;
         }
         sym
+    }
+
+    /// `strokes` with the row's colours on the ends of those that fade along the line, none where no
+    /// stroke does or the expressions give no colour. An end without one keeps the stroke's own.
+    fn faded(&self, ds: &Dataset, row: usize, strokes: &[LineStroke]) -> Option<Vec<LineStroke>> {
+        let set = self.gradient_from.is_some() || self.gradient_to.is_some();
+        if self.points || !set || !strokes.iter().any(|st| st.fade().is_some()) {
+            return None;
+        }
+        let (from, to) = (self.color(&self.gradient_from, 2, ds, row), self.color(&self.gradient_to, 3, ds, row));
+        if from.is_none() && to.is_none() {
+            return None;
+        }
+        let ends = |g: LineGradient| LineGradient { from: from.unwrap_or(g.from), to: to.unwrap_or(g.to) };
+        Some(strokes.iter().map(|st| LineStroke { gradient: st.fade().map(ends).or(st.gradient), ..*st }).collect())
     }
 
     /// The row's angle in degrees clockwise, none where the expression gives no number.
@@ -534,14 +572,27 @@ impl<'a> Styler<'a> {
         (sym, self.strokes_for(row, &sym, strokes), fills)
     }
 
+    /// A line's stacked strokes (as [`Styler::style`] gives them) with the colours the expressions
+    /// give the ends of their gradients.
+    pub fn faded(&self, row: usize, strokes: &'a [LineStroke]) -> std::borrow::Cow<'a, [LineStroke]> {
+        match self.by.as_ref().and_then(|b| b.faded(&self.layer.dataset, row, strokes)) {
+            Some(own) => own.into(),
+            None => strokes.into(),
+        }
+    }
+
     /// A point's marks (`strokes`, as [`Styler::style`] gives them) scaled with the size its
     /// expression (else its size mapping, else its Proportional Symbols) gives, against the symbol's own, as QGIS scales a marker
     /// of several layers: their sizes and offsets. None at size 0. The marks as they are without
-    /// either, or when the symbol's own size is 0 and there is nothing to scale against.
+    /// either, or when the symbol's own size is 0 and there is nothing to scale against. A line's
+    /// strokes as [`Styler::faded`] gives them.
     pub fn marks(&self, row: usize, strokes: &'a [LineStroke]) -> std::borrow::Cow<'a, [LineStroke]> {
         use std::borrow::Cow;
         if strokes.is_empty() {
             return Cow::Borrowed(strokes);
+        }
+        if let faded @ Cow::Owned(_) = self.faded(row, strokes) {
+            return faded;
         }
         // The expression's size, else the size mapping's, else Proportional Symbols'.
         let by = self.by.as_ref().filter(|b| b.points).and_then(|b| b.number(&b.size, &self.layer.dataset, row));
@@ -654,6 +705,7 @@ mod tests {
             stroke: Some("'green'".into()),
             stroke_width: Some("@map_scale / 1000".into()),
             angle: Some("deg".into()),
+            ..SymbolBy::default()
         };
         let st = l.styler(Some(4000.0));
         assert!(!st.is_plain());
@@ -667,6 +719,39 @@ mod tests {
         assert_eq!(st.style(0).0, a);
         // Without a map, @map_scale is null: the width is the symbol's.
         assert_eq!(l.styler(None).symbol(0).stroke_width, base.stroke_width);
+    }
+
+    /// Each line fades between the colours its row's expressions give (#2524): only on strokes that
+    /// have a gradient and draw it, an end without a colour keeping the gradient's own.
+    #[test]
+    fn a_lines_gradient_takes_its_ends_by_expression() {
+        use std::borrow::Cow;
+        let (red, blue, green) = (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 255), Rgba::rgb(0, 128, 0));
+        let mut l = Layer::new(1, Dataset::new("l", GeometryType::Polyline, vec![Field::new("kind", FieldType::Text)]));
+        for kind in ["a", "b"] {
+            let line = Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 0.0)]]);
+            l.dataset.push(Some(line), vec![Value::Text(kind.into())]);
+        }
+        let fades = LineStroke { gradient: Some(LineGradient { from: red, to: red }), ..LineStroke::default() };
+        let marks = LineStroke { markers: Some(Default::default()), ..fades };
+        l.line_strokes = vec![LineStroke::default(), fades, marks];
+        assert!(matches!(l.styler(None).faded(0, &l.line_strokes), Cow::Borrowed(_)));
+        assert!(!l.fades_along_lines());
+        l.symbol_by.gradient_to = Some("if(kind = 'a', 'green', 'nocolour')".into());
+        // Two ends of one colour may now differ: drawn from its full shape.
+        assert!(l.fades_along_lines() && !l.symbol_by.is_empty());
+        assert_eq!(l.drawing_expressions(None, None, false), ["if(kind = 'a', 'green', 'nocolour')"]);
+        let st = l.styler(None);
+        let ends = |st: &Styler, row| st.faded(row, &l.line_strokes).iter().map(|s| s.gradient).collect::<Vec<_>>();
+        let own = Some(LineGradient { from: red, to: red });
+        assert_eq!(ends(&st, 0), [None, Some(LineGradient { from: red, to: green }), own]);
+        assert_eq!(ends(&st, 1), [None, own, own]);
+        // The highlight of a selected line draws the same.
+        assert_eq!(st.marks(0, &l.line_strokes), st.faded(0, &l.line_strokes));
+        let mut both = l.clone();
+        both.symbol_by.gradient_from = Some("'blue'".into());
+        assert_eq!(ends(&both.styler(None), 0)[1], Some(LineGradient { from: blue, to: green }));
+        assert_eq!(ends(&both.styler(None), 1)[1], Some(LineGradient { from: blue, to: red }));
     }
 
     #[test]

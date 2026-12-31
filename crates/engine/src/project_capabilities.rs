@@ -1045,6 +1045,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::FILL_LEVELS, command_sets_fill_levels),
     (super::LINE_ARROWS, command_draws_arrows),
     (super::LINE_GRADIENTS, command_fades_lines),
+    (super::LINE_GRADIENT_EXPRESSIONS, command_fades_by_expression),
     ("layer-glow", command_casts_glow),
     ("layer-joins", command_joins),
     (super::MAP_THEMES, command_uses_themes),
@@ -1537,6 +1538,18 @@ fn command_fades_lines(id: &str, params: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|l| l.iter().any(|st| st.get("gradient").is_some_and(|v| !v.is_null()))),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_fades_lines)),
+        _ => false,
+    }
+}
+
+/// A saved `layer.symbolBy` step giving a gradient's end an expression: an older reader would leave
+/// it out.
+fn command_fades_by_expression(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.symbolBy" => ["gradientFrom", "gradientTo"]
+            .iter()
+            .any(|key| params.get(*key).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()))),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_fades_by_expression)),
         _ => false,
     }
 }
@@ -4942,6 +4955,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.draws_arrows(), super::LINE_ARROWS),
         // A gradient along a line (#2524): an older reader would draw one colour.
         (layer.has_stroke_gradients(), super::LINE_GRADIENTS),
+        // A gradient's colours by expression (#2524): an older reader would draw the stroke's own.
+        (layer.symbol_by.sets_gradient(), super::LINE_GRADIENT_EXPRESSIONS),
         (label_guide(layer), "label-guide"),
         (label_weight(layer), "label-weight"),
         (label_obstacle(layer), "label-obstacles"),
@@ -5007,7 +5022,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut classes_off = false;
     let mut fill_levels = false;
     let mut arrows = false;
-    let mut gradients = false;
+    let (mut gradients, mut gradient_expressions) = (false, false);
     let mut centre_outline = false;
     let (mut shadow, mut glow, mut tone, mut tone_mask) = (false, false, false, false);
     let mut joins = false;
@@ -5181,6 +5196,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         fill_levels |= map.layers.iter().any(Layer::keeps_fill_levels);
         arrows |= map.layers.iter().any(Layer::draws_arrows);
         gradients |= map.layers.iter().any(Layer::has_stroke_gradients);
+        gradient_expressions |= map.layers.iter().any(|layer| layer.symbol_by.sets_gradient());
         shared |= shares_embedded_files(map);
         legends |= map.tiles.iter().any(|tile| {
             tile.legends.iter().any(|legend| rustgis_data::login_address::inner(&legend.url).len() > rustgis_map::tiles::MAX_LEGEND_URL)
@@ -5244,6 +5260,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (fill_levels, super::FILL_LEVELS),
         (arrows, super::LINE_ARROWS),
         (gradients, super::LINE_GRADIENTS),
+        (gradient_expressions, super::LINE_GRADIENT_EXPRESSIONS),
         (guided, "label-guide"),
         (weighed, "label-weight"),
         (obstructing, "label-obstacles"),
@@ -7812,6 +7829,9 @@ mod tests {
             // A gradient along a line stroke (#2524); a null one draws the line in one colour.
             (&["line-gradients"], "layer.lineStrokes", json!({"strokes": [{"gradient": {"from": "#FF0000", "to": "#0000FF"}}]})),
             (&[], "layer.lineStrokes", json!({"strokes": [{"gradient": null}]})),
+            // And its colours by expression; one removed asks for nothing.
+            (&["line-gradient-expressions"], "layer.symbolBy", json!({"gradientTo": "'red'"})),
+            (&[], "layer.symbolBy", json!({"stroke": "'red'", "gradientFrom": null, "gradientTo": " "})),
             // A Z factor adjusted to the scale (#4000): only "adjusted", on a Shaded Relief, in a
             // step or a recorded preset; none, null and another renderer are what an older reader runs.
             (&["shaded-relief-z-scaling"], "raster.symbology", json!({"type": "shadedRelief", "zScaling": "adjusted"})),

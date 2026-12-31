@@ -2725,6 +2725,8 @@ fn expression_keys_are_marked_by_their_type() {
         "layer.definitionQuery where",
         "layer.symbolBy angle",
         "layer.symbolBy fill",
+        "layer.symbolBy gradientFrom",
+        "layer.symbolBy gradientTo",
         "layer.symbolBy size",
         "layer.symbolBy stroke",
         "layer.symbolBy strokeWidth",

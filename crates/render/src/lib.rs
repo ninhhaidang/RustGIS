@@ -8662,11 +8662,12 @@ fn draw_frame_attempt(
                             continue;
                         }
                         // A point's marks (sized with an expression's size), or its marker turned by a
-                        // field or an expression.
+                        // field or an expression. A line's strokes, with the colours one gives.
                         let turn = styler.marker_turn(row);
                         let marks = match g {
                             Geometry::Point(_) | Geometry::MultiPoint(_) => styler.marks(row, strokes),
-                            _ => std::borrow::Cow::Borrowed(strokes),
+                            Geometry::Line(_) => styler.faded(row, strokes),
+                            Geometry::Polygon(_) => std::borrow::Cow::Borrowed(strokes),
                         };
                         let waits = match g {
                             Geometry::Point(_) | Geometry::MultiPoint(_) => levels || in_turn,
@@ -8706,7 +8707,7 @@ fn draw_frame_attempt(
                                 stacked.push((mesh_tiles::Shape::of(&shape, drawn, row), 0.0, row, false))
                             }
                             Geometry::Line(parts) if !strokes.is_empty() => {
-                                if stroke_paths.draw(ctx, dest, parts, &sym, strokes) && marks_show(row) {
+                                if stroke_paths.draw(ctx, dest, parts, &sym, &marks) && marks_show(row) {
                                     approximations::marks_capped();
                                 }
                             }
@@ -8723,7 +8724,8 @@ fn draw_frame_attempt(
                         let (sym, strokes) = styler.style(row);
                         let marks = match g {
                             Geometry::Point(_) | Geometry::MultiPoint(_) => styler.marks(row, strokes),
-                            _ => std::borrow::Cow::Borrowed(strokes),
+                            Geometry::Line(_) => styler.faded(row, strokes),
+                            Geometry::Polygon(_) => std::borrow::Cow::Borrowed(strokes),
                         };
                         (sym, marks)
                     };
@@ -9111,6 +9113,7 @@ fn draw_frame_attempt(
                             let (sym, strokes) = styler.style(row);
                             (sym, strokes, &[] as &[rustgis_map::fills::FillLayer])
                         };
+                        let strokes = &*styler.faded(row, strokes);
                         // (Stacked strokes are a line's: a polygon is outlined with its symbol's.)
                         // `painted`: whether it is a polygon whose inside shows.
                         let (strokes, lanes, painted) = match (shape, raised) {

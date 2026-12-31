@@ -9236,8 +9236,8 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
     });
 }
 
-/// The By Expression section: the symbol's size, colors, outline width and (on points) angle per
-/// feature, each from an expression (`layer.symbolBy`). An expression applies when its box loses
+/// The By Expression section: the symbol's size, colors, outline width, (on points) angle and (on
+/// lines that have a gradient) the colors of its ends per feature, each from an expression (`layer.symbolBy`). An expression applies when its box loses
 /// focus; one that doesn't read shows why as it is typed, and stays in its box unapplied until
 /// it is fixed or Escape drops it.
 fn symbol_by_editor(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Layer, t: &Tokens) {
@@ -9252,7 +9252,17 @@ fn symbol_by_editor(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::
             ("strokeWidth", tl!("Outline width"), &by.stroke_width),
             ("angle", tl!("Angle"), &by.angle),
         ]),
-        GeometryType::Polyline => rows.extend([("stroke", tl!("Color"), &by.stroke), ("strokeWidth", tl!("Width"), &by.stroke_width)]),
+        GeometryType::Polyline => {
+            rows.extend([("stroke", tl!("Color"), &by.stroke), ("strokeWidth", tl!("Width"), &by.stroke_width)]);
+            // Only a stroke drawn with a gradient takes them (one set and left without a gradient can be
+            // removed here).
+            if l.draws_stroke_gradients() || by.sets_gradient() {
+                rows.extend([
+                    ("gradientFrom", tl!("Gradient start"), &by.gradient_from),
+                    ("gradientTo", tl!("Gradient end"), &by.gradient_to),
+                ]);
+            }
+        }
         _ => rows.extend([
             ("fill", tl!("Fill"), &by.fill),
             ("stroke", tl!("Outline"), &by.stroke),
@@ -11789,6 +11799,51 @@ pub(crate) mod tests {
             let h = rivers_strokes_pane(json!([drawn]));
             assert!(h.query_by_label("Along the line").is_none(), "{drawn}");
         }
+    }
+
+    /// By Expression has a box for each end of a line's gradient while a stroke has one, or while an
+    /// expression left without a gradient can still be removed (#2524); each sets its own end.
+    #[test]
+    fn a_gradients_ends_have_expression_boxes() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let boxes = |strokes: serde_json::Value, by: serde_json::Value| {
+            let mut app = RustGisApp::with_sample();
+            app.run("layer.lineStrokes", json!({"layer": "Rivers", "strokes": strokes})).unwrap();
+            app.run("layer.symbolBy", by).unwrap();
+            app.session.active_layer = Some(layer(&app, "Rivers"));
+            app.ui.open_right(RightPane::Symbology);
+            // Tall enough for the whole pane, whose By Expression section is near its end.
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 2200.0)).with_max_steps(64).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(3);
+            h
+        };
+        let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            ["Gradient start", "Gradient end"].map(|label| h.query_by_role_and_label(Role::TextInput, label).is_some())
+        };
+        let none = json!({"layer": "Rivers"});
+        assert_eq!(shown(&boxes(json!([{"width": 3}]), none.clone())), [false, false]);
+        assert_eq!(shown(&boxes(json!([]), json!({"layer": "Rivers", "gradientTo": "'red'"}))), [true, true]);
+        let fades = json!([{"gradient": {"from": "#FF0000", "to": "#0000FF"}}]);
+        let mut h = boxes(fades, none);
+        assert_eq!(shown(&h), [true, true]);
+        for (label, text) in [("Gradient start", "'red'"), ("Gradient end", "'blue'")] {
+            h.get_by_role_and_label(Role::TextInput, label).focus();
+            h.run_steps(2);
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(2);
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        }
+        let by = &h.state().session.map().layer_by_name("Rivers").unwrap().symbol_by;
+        assert_eq!((by.gradient_from.as_deref(), by.gradient_to.as_deref()), (Some("'red'"), Some("'blue'")));
     }
 
     /// Each end of a gradient has its own colour button, named for it, and a drag in its picker

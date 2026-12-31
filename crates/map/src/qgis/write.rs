@@ -554,6 +554,9 @@ fn data_defined(
             joined(&undrawn)
         ));
     }
+    if g == GeometryType::Polyline && by.sets_gradient() {
+        said.dropped("the colours of its gradients from expressions, which a QGIS style written by RustGIS doesn't hold yet");
+    }
     // A field's angle: QGIS's clockwise, minus for one counterclockwise.
     let turn = layer.marker_rotation.as_ref().filter(|_| points).map(|r| {
         let field = quoted_field(&r.field, said);

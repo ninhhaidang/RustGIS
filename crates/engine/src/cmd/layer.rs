@@ -469,7 +469,7 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"layer"?, "field"?: numeric field name|null (point layers: each marker sized by its value, keeping its Unique Values or Graduated Colors class's colours; Proportional Symbols: their own field only, left out or as it is, to change their sizes and values; line layers: each line's width by its value, under a single symbol or those classes, as a stream network by its Strahler order; null: the classes' own sizes or widths; left out: the mapping's field, to change its other settings), "min"?: number (the value drawn smallest; default the field's smallest, or the mapping's), "max"?: number (the value drawn largest, above min; default the field's largest, or the mapping's), "minSize"?: points (1/96 inch; the smallest marker size or line width; default 4 for points, 0.5 for lines, or the mapping's; Proportional Symbols: their own), "maxSize"?: points (1/96 inch; the largest; default 24 for points, 6 for lines, or the mapping's; Proportional Symbols: their own; at most 400), "scaling"?: "area"|"radius" (area: the marker's area grows with the value, as Proportional Symbols; radius: its size or a line's width grows in a straight line, as MapLibre's; default area for points, radius for lines, or the mapping's)} (values past min or max take the end's size; a null or non-numeric value keeps its class's size or width)"#),
         C::new("layer.symbolBy", "Symbol by Expression", "Style › Drawing", symbol_by).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_feature_layer)
-            .params(r#"{"layer"?, "size"?: expression|null (a point's marker size in points of 1/96 inch), "fill"?: expression|null (the fill colour: '#RRGGBB', a CSS colour name or 'r,g,b[,a]' as color_rgb gives it), "stroke"?: expression|null (the outline colour, a line's colour), "strokeWidth"?: expression|null (the outline's width in points of 1/96 inch, a line's width), "angle"?: expression|null (point layers: each marker turned by it, in degrees clockwise, in place of layer.markerRotation's field)} (each expression in the language of queries, per feature, @map_scale the map's scale, @page_feature_id, @page_name and @page_number the map series page (null off a series page); a key left out keeps its expression, null or "" removes it; where an expression gives null the symbol's own value is drawn)"#),
+            .params(r#"{"layer"?, "size"?: expression|null (a point's marker size in points of 1/96 inch), "fill"?: expression|null (the fill colour: '#RRGGBB', a CSS colour name or 'r,g,b[,a]' as color_rgb gives it), "stroke"?: expression|null (the outline colour, a line's colour), "strokeWidth"?: expression|null (the outline's width in points of 1/96 inch, a line's width), "angle"?: expression|null (point layers: each marker turned by it, in degrees clockwise, in place of layer.markerRotation's field), "gradientFrom"?: expression|null (line layers: the colour the line starts in, on its strokes that have a gradient, layer.lineStrokes), "gradientTo"?: expression|null (the colour it ends in; an end without an expression keeps the gradient's own colour)} (each expression in the language of queries, per feature, @map_scale the map's scale, @page_feature_id, @page_name and @page_number the map series page (null off a series page); a key left out keeps its expression, null or "" removes it; where an expression gives null the symbol's own value is drawn)"#),
         C::new("layer.strokeLevels", "Stroke Levels", "Style › Drawing", |s, p| {
             let on = b(p, "on");
             // The outline level: a level, or null for none; left out keeps it.
@@ -1320,13 +1320,14 @@ pub(crate) fn size_by_ahead(s: &Session, p: &Value) -> Option<super::reads::Read
 /// `layer.symbolBy`: sets (or removes) the expressions a layer's symbol takes per feature, each
 /// checked against its fields first.
 fn symbol_by(s: &mut Session, p: &Value) -> CmdResult {
-    const KEYS: [&str; 5] = ["size", "fill", "stroke", "strokeWidth", "angle"];
+    const KEYS: [&str; 7] = ["size", "fill", "stroke", "strokeWidth", "angle", "gradientFrom", "gradientTo"];
     let id = s.layer_id(p)?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     if l.is_raster() || l.graphics {
         return Err("this works on feature layers".into());
     }
     let mut by = l.symbol_by.clone();
+    let mut unfaded = false;
     for key in KEYS {
         let text = match p.get(key) {
             None => continue,
@@ -1339,6 +1340,12 @@ fn symbol_by(s: &mut Session, p: &Value) -> CmdResult {
             if matches!(key, "size" | "angle") && l.geometry_type() != GeometryType::Point {
                 return Err(format!("{key} works on point layers"));
             }
+            if key.starts_with("gradient") {
+                if l.geometry_type() != GeometryType::Polyline {
+                    return Err(format!("{key} works on line layers"));
+                }
+                unfaded = !l.draws_stroke_gradients();
+            }
             rustgis_data::query::parse_with_diagnostics(t, &l.dataset)
                 .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, key))?;
         }
@@ -1347,13 +1354,25 @@ fn symbol_by(s: &mut Session, p: &Value) -> CmdResult {
             "fill" => &mut by.fill,
             "stroke" => &mut by.stroke,
             "strokeWidth" => &mut by.stroke_width,
-            _ => &mut by.angle,
+            "angle" => &mut by.angle,
+            "gradientFrom" => &mut by.gradient_from,
+            _ => &mut by.gradient_to,
         };
         *slot = text;
     }
     l.symbol_by = by;
-    let b = &l.symbol_by;
-    Ok(json!({"size": b.size, "fill": b.fill, "stroke": b.stroke, "strokeWidth": b.stroke_width, "angle": b.angle}))
+    let (b, name) = (l.symbol_by.clone(), l.name.clone());
+    if unfaded {
+        s.notify_text(
+            crate::notice_text::NoticeText::format(
+                "{layer}: the gradient colours are kept but not drawn: none of its strokes is drawn with a gradient",
+                [("layer", name.into())],
+            ),
+            false,
+        );
+    }
+    Ok(json!({"size": b.size, "fill": b.fill, "stroke": b.stroke, "strokeWidth": b.stroke_width, "angle": b.angle,
+        "gradientFrom": b.gradient_from, "gradientTo": b.gradient_to}))
 }
 
 /// What each stroke of `after` was `before`, one for one, as strokes are added, moved and removed: the

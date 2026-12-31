@@ -1892,6 +1892,14 @@ fn a_gradient_along_a_line_reads_back_as_written() {
     assert!(same_stroke(&back.line_strokes[0], &under) && same_stroke(&back.line_strokes[1], &line), "{:?}", back.line_strokes);
     assert_eq!((back.line_strokes[0].gradient, back.line_strokes[1].gradient), (None, gradient));
 
+    // A colour by expression (#2524) isn't written, and is said once.
+    l.symbol_by.gradient_to = Some("'red'".into());
+    let written = write_style(&l).unwrap();
+    let by = "the colours of its gradients from expressions, which a QGIS style written by RustGIS doesn't hold yet";
+    assert_eq!(codes(&written).iter().map(|(_, said)| *said).collect::<Vec<_>>(), [by]);
+    assert_eq!(round_trip(&l).0.line_strokes[1].gradient, gradient);
+    l.symbol_by.gradient_to = None;
+
     let halfway =
         "its colour gradients along dashed or offset lines, written in the colour halfway along (QGIS's interpolated line has neither)";
     let dash = Dash::new(&[4.0, 2.0]);
@@ -2105,6 +2113,7 @@ fn data_defined_settings_read_back_as_written() {
         stroke: Some("'#123456'".into()),
         stroke_width: Some("\"w\" * 2".into()),
         angle: Some("\"dir\" + 90".into()),
+        ..SymbolBy::default()
     };
     for g in [GeometryType::Point, GeometryType::Polyline, GeometryType::Polygon] {
         let mut l = layer(g);
