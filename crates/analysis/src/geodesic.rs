@@ -28,7 +28,7 @@
 //! ([`crate::convert::own_length`]), as distances are in a projected system.
 
 use geo::{
-    Buffer, Contains, Coord as GC, CoordsIter, LineString, MultiLineString, MultiPolygon, Orient, Point, Polygon,
+    BoundingRect, Buffer, Contains, Coord as GC, CoordsIter, LineString, MultiLineString, MultiPolygon, Orient, Point, Polygon,
     algorithm::buffer::{BufferStyle, LineCap, LineJoin},
     orient::Direction,
 };
@@ -560,33 +560,48 @@ fn lines(parts: &[Vec<Coord>], metres: f64) -> MultiPolygon<f64> {
 /// outline's buffer (in stretches) added or, inward, taken away.
 fn polygons(polys: &[Vec<Vec<Coord>>], metres: f64) -> MultiPolygon<f64> {
     let all: Vec<Coord> = polys.iter().flatten().flatten().copied().collect();
-    let shape = |ring: &dyn Fn(&[Coord]) -> LineString<f64>| {
+    // `d`, when the shape is about to be buffered: rings that buffer closes are left out.
+    let shape = |ring: &dyn Fn(&[Coord]) -> LineString<f64>, d: Option<f64>| {
+        let closed = |r: &LineString<f64>, by: fn(f64) -> f64| d.is_some_and(|d| closes(r, by(d)));
         MultiPolygon::new(
             polys
                 .iter()
                 .filter_map(|rings| {
                     let mut it = rings.iter();
                     let outer = ring(it.next()?);
-                    Some(Polygon::new(outer, it.map(|r| ring(r)).collect()).orient(Direction::Default))
+                    if closed(&outer, |d| -d) {
+                        return None;
+                    }
+                    let holes = it.map(|r| ring(r)).filter(|r| !closed(r, |d| d)).collect();
+                    Some(Polygon::new(outer, holes).orient(Direction::Default))
                 })
                 .collect(),
         )
     };
     if let Some(d) = crate::convert::own_length(metres) {
-        return shape(&|r| crate::convert::ring(r)).buffer_with_style(buffer_style(d));
+        return shape(&|r| crate::convert::ring(r), Some(d)).buffer_with_style(buffer_style(d));
     }
     let Some(centre) = spherical_centre(&all) else { return MultiPolygon::new(vec![]) };
     if fits(&all, centre) {
         let plane = Plane::new(centre, all.first().map_or(centre.x, |c| c.x));
-        return plane.back(&shape(&|r| plane.line(r)).buffer_with_style(buffer_style(metres)), metres);
+        return plane.back(&shape(&|r| plane.line(r), Some(metres)).buffer_with_style(buffer_style(metres)), metres);
     }
     // A buffer distributes over a union: the polygon's buffer is the polygon with its outline's
     // buffer added (or, inward, taken away). The polygon stays in lon/lat, along the same densified
     // edges as the outline's pieces.
-    let lonlat = shape(&|r| LineString::new(densify(r).iter().map(|c| GC { x: c.x, y: c.y }).collect()));
+    let lonlat = shape(&|r| LineString::new(densify(r).iter().map(|c| GC { x: c.x, y: c.y }).collect()), None);
     let rings: Vec<Vec<Coord>> = polys.iter().flatten().cloned().collect();
     let outline = union(stretched(&rings, metres.abs()));
     if metres >= 0.0 { lonlat.union(&outline) } else { lonlat.difference(&outline) }
+}
+
+/// Whether everything inside `ring` is within `d` of it, so that a hole of that outline is gone from
+/// a buffer at `d`, and a polygon of it from one at `-d`: no point inside is farther from the outline
+/// than half its narrower side. Moving such a ring by `d` takes every edge past its middle, where
+/// nearly all of them cross, and the overlay's time grows fast with their number: 29 s for a round
+/// hole of 500 vertices (#6388).
+fn closes(ring: &LineString<f64>, d: f64) -> bool {
+    ring.bounding_rect().is_some_and(|b| b.width().min(b.height()) / 2.0 < d)
 }
 
 /// Lines and rings without their non-finite coordinates.
@@ -701,6 +716,58 @@ mod tests {
                 assert!(probes > 0, "no corner samples at {degrees}°");
             }
         }
+    }
+
+    /// A ring of `n` vertices, `rx` by `ry` metres in half-width about (12, 41).
+    fn oval(n: usize, rx: f64, ry: f64) -> Vec<Coord> {
+        let (east, north) = (EARTH_R_M.to_radians() * 41f64.to_radians().cos(), EARTH_R_M.to_radians());
+        let at = |i: usize| (i % n) as f64 / n as f64 * std::f64::consts::TAU;
+        (0..=n).map(|i| Coord::new(12.0 + rx * at(i).cos() / east, 41.0 + ry * at(i).sin() / north)).collect()
+    }
+
+    #[test]
+    fn a_hole_the_buffer_closes_is_as_if_it_was_not_there() {
+        // Left to the overlay, this hole of 2,000 vertices takes minutes (#6388).
+        let outer = oval(4, 200.0, 200.0);
+        let holed = Geometry::Polygon(vec![vec![outer.clone(), oval(2_000, 50.0, 50.0)]]);
+        let whole = Geometry::Polygon(vec![vec![outer]]);
+        for d in [51.0, 60.0, 100.0] {
+            // The hole moves the plane's centre by a rounding error, so places agree to 1e-9 degrees.
+            let ring = |g: &Geometry| match geodesic_buffer(g, d) {
+                Some(Geometry::Polygon(p)) if p.len() == 1 && p[0].len() == 1 => p[0][0].clone(),
+                other => panic!("one outline and no hole at {d} m, not {other:?}"),
+            };
+            let (a, b) = (ring(&holed), ring(&whole));
+            assert_eq!(a.len(), b.len(), "{d} m");
+            assert!(a.iter().zip(&b).all(|(a, b)| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9), "{d} m");
+        }
+    }
+
+    #[test]
+    fn a_hole_stays_until_the_buffer_closes_it() {
+        // A flat hole and a round one of 50 vertices, small enough for the overlay to close.
+        let holes = |rx: f64, ry: f64, d: f64| {
+            let g = Geometry::Polygon(vec![vec![oval(4, 300.0, 300.0), oval(50, rx, ry)]]);
+            let Some(Geometry::Polygon(polys)) = geodesic_buffer(&g, d) else { panic!("no buffer at {d} m") };
+            polys.iter().map(|p| p.len() - 1).sum::<usize>()
+        };
+        assert_eq!(holes(50.0, 50.0, 48.0), 1);
+        assert_eq!(holes(50.0, 50.0, 51.0), 0);
+        assert_eq!(holes(80.0, 20.0, 18.0), 1);
+        assert_eq!(holes(80.0, 20.0, 21.0), 0);
+        assert_eq!(holes(50.0, 50.0, -10.0), 1, "shrinking the polygon opens the hole");
+    }
+
+    #[test]
+    fn a_polygon_shrunk_past_its_middle_is_gone() {
+        let round = Geometry::Polygon(vec![vec![oval(2_000, 50.0, 50.0)]]);
+        assert_eq!(geodesic_buffer(&round, -51.0), None);
+        assert!(geodesic_buffer(&round, -45.0).is_some());
+        // Only the polygon that closes goes.
+        let far: Vec<Coord> = oval(8, 200.0, 200.0).iter().map(|c| Coord::new(c.x + 0.01, c.y)).collect();
+        let both = Geometry::Polygon(vec![vec![oval(2_000, 50.0, 50.0)], vec![far.clone()]]);
+        let Some(Geometry::Polygon(left)) = geodesic_buffer(&both, -51.0) else { panic!("nothing left") };
+        assert_eq!(left.len(), 1);
     }
 
     #[test]
