@@ -27,9 +27,6 @@ mod additive_blend;
 mod drop_shadow;
 #[path = "tests/empty_group_order.rs"]
 mod empty_group_order;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "tests/export_selected.rs"]
-mod export_selected;
 #[path = "tests/parquet_columns.rs"]
 mod parquet_columns;
 #[path = "tests/parquet_crs.rs"]
@@ -42,8 +39,6 @@ mod shared_raster_files;
 mod style_apply_notices;
 #[path = "tests/style_file_label_losses.rs"]
 mod style_file_label_losses;
-#[path = "tests/symbology_copy.rs"]
-mod symbology_copy;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/add_sql_ahead.rs"]
@@ -86,23 +81,11 @@ mod layer_tone;
 mod plugin_fetch_post;
 #[path = "tests/plugin_fetch_ranges.rs"]
 mod plugin_fetch_ranges;
-#[path = "tests/raster_mask.rs"]
-mod raster_mask;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "tests/scene_losses.rs"]
-mod scene_losses;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/services_own.rs"]
 mod services_own;
-#[path = "tests/unplaced_gp.rs"]
-mod unplaced_gp;
 #[path = "tests/unplaced_read_coded.rs"]
 mod unplaced_read_coded;
-#[path = "tests/unread_settings.rs"]
-mod unread_settings;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "tests/wfs_cut_answers.rs"]
-mod wfs_cut_answers;
 
 mod model_script;
 #[cfg(not(target_arch = "wasm32"))]
@@ -116,8 +99,6 @@ mod missing_codes;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/cancellation.rs"]
 mod cancellation;
-#[path = "tests/change_notices.rs"]
-mod change_notices;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/refused_download.rs"]
@@ -142,8 +123,6 @@ mod cube_web;
 #[path = "tests/plugin_summaries.rs"]
 mod plugin_summaries;
 
-mod field_time_zone;
-mod frame_export_limits;
 #[path = "tests/heat_map.rs"]
 mod heat_map;
 mod inverted_polygons;
@@ -151,7 +130,6 @@ mod keyframe_turn;
 mod label_convert_callout;
 mod label_convert_sites;
 mod label_line_style;
-mod label_lock_pictures;
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
 mod label_priority;
@@ -219,23 +197,15 @@ mod feature_heights;
 mod held_layers;
 #[path = "tests/polygon_on_left.rs"]
 mod polygon_on_left;
-#[path = "tests/zm_exports.rs"]
-mod zm_exports;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/engineering_crs.rs"]
 mod engineering_crs;
 
-#[path = "tests/map_system_places.rs"]
-mod map_system_places;
-#[path = "tests/mercator_terrain.rs"]
-mod mercator_terrain;
 #[path = "tests/project_crs.rs"]
 mod project_crs;
 #[path = "tests/shown.rs"]
 mod shown;
-#[path = "tests/terrain_edges.rs"]
-mod terrain_edges;
 
 #[path = "tests/task_reentry.rs"]
 mod task_reentry;
@@ -261,7 +231,6 @@ mod deferred_rasters;
 #[path = "tests/engine_guards.rs"]
 mod engine_guards;
 mod scaled_in_place;
-mod scaled_tiles;
 #[path = "tests/tiled_files.rs"]
 mod tiled_files;
 
@@ -294,13 +263,13 @@ mod transparent_export;
 #[path = "tests/layout_preview.rs"]
 mod layout_preview;
 
-#[path = "tests/tile_json_zoom.rs"]
-mod tile_json_zoom;
-
-#[path = "tests/elevation_tiles.rs"]
-mod elevation_tiles;
-#[path = "tests/tile_fetch_error.rs"]
-mod tile_fetch_error;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../tests/common/process_fixture.rs"]
+mod process_fixture;
+#[cfg(unix)]
+use process_fixture::isolated_run_failure;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use process_fixture::{isolate_process_test, isolate_process_test_with};
 
 #[path = "tests/layout_legend_class_labels.rs"]
 mod layout_legend_class_labels;
@@ -329,8 +298,6 @@ mod layout_frame_shape_layer;
 
 #[path = "tests/layer_ids.rs"]
 mod layer_ids;
-#[path = "tests/zip_geotiff.rs"]
-mod zip_geotiff;
 
 /// A saved step that opens a project from its text (#3462, #3476).
 #[path = "tests/capabilities_inline_project.rs"]
@@ -421,53 +388,6 @@ fn map_layout(s: &mut Session) {
 /// project isn't saved (#3390).
 fn temp_path(name: &str) -> String {
     std::env::temp_dir().join(name).display().to_string()
-}
-
-/// Runs a test that owns process-wide state in a fresh instance of the test executable.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn isolate_process_test(name: &str) -> bool {
-    isolate_process_test_with(name, &[])
-}
-
-/// [`isolate_process_test`], the fresh instance started with `vars` set in its environment.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn isolate_process_test_with(name: &str, vars: &[(&str, &std::path::Path)]) -> bool {
-    if std::env::var("RUSTGIS_ISOLATED_SCENARIO").as_deref() == Ok(name) {
-        return false;
-    }
-    let started = std::time::Instant::now();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name])
-        .env("RUSTGIS_ISOLATED_SCENARIO", name)
-        .envs(vars.iter().copied())
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some(why) = isolated_run_failure(output.status, &stdout) {
-        panic!(
-            "isolated process scenario {why} ({:.1} s in all):\n{stdout}\n{}",
-            started.elapsed().as_secs_f64(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    true
-}
-
-/// Why a fresh instance's run of one test failed, or `None` when it ran that test and passed. Says
-/// how the instance ended (its exit code, or on Unix the signal that stopped it), as an instance can
-/// pass its test and still end badly: in #5186 one ended non-zero after `test result: ok`, with
-/// nothing on standard error, and the message didn't say how.
-#[cfg(not(target_arch = "wasm32"))]
-fn isolated_run_failure(status: std::process::ExitStatus, stdout: &str) -> Option<String> {
-    let mut summaries = stdout.lines().filter(|line| line.starts_with("test result:"));
-    let ran_one = summaries.next().is_some_and(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
-        && summaries.next().is_none();
-    match (status.success(), ran_one) {
-        (true, true) => None,
-        (true, false) => Some("ran no test, or not just the one".to_string()),
-        (false, true) => Some(format!("passed its test, then the instance ended with {status}")),
-        (false, false) => Some(format!("failed: the instance ended with {status}")),
-    }
 }
 
 /// #5186: a fresh instance that passes its test and still ends badly is reported with how it
@@ -27237,11 +27157,10 @@ fn geocoding_skips_addresses_too_long_for_the_server() {
     assert_eq!(asked.lock().unwrap().len(), 1);
 }
 
-/// Serves `body` with byte ranges (`Range: bytes=a-b` answered 206) until the test ends; returns
-/// the base address and the count of bytes sent.
-pub(crate) fn serve_ranges(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    serve_file(body, true)
-}
+#[path = "../tests/common/range_server_fixture.rs"]
+mod range_server_fixture;
+pub(crate) use range_server_fixture::serve_ranges;
+use range_server_fixture::{read_request_head, serve_file, serve_gated, serve_refusing_first, serve_refusing_from, serve_with_revision};
 
 /// A large, unselected western tile makes a whole-file read observable.
 fn extract_fixture() -> Vec<u8> {
@@ -27261,150 +27180,6 @@ fn extract_session(mut s: Session, url: &str) -> Session {
     // The requests counted here are only those made by the extract.
     s.run("map.addTiles", &json!({"id":"atlas","name":"Atlas","url":format!("{url}/world.pmtiles")})).unwrap();
     s
-}
-
-/// [`serve_ranges`], or (`ranges` false) a server that ignores `Range` and answers every request
-/// with the whole file.
-fn serve_file(body: Vec<u8>, ranges: bool) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    serve_gated(body, ranges, None)
-}
-
-/// [`serve_ranges`] refusing the first `n` requests with a 503 and `Retry-After: 1` (a server
-/// busy for a moment), answering the rest.
-fn serve_refusing_first(body: Vec<u8>, n: usize) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    serve_with(body, true, None, n, 0)
-}
-
-/// [`serve_ranges`], answering the first `n - 1` requests (a file's header) and refusing the rest
-/// with a 500: a file whose header reads but whose tiles can't be.
-fn serve_refusing_from(body: Vec<u8>, n: usize) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    serve_with(body, true, None, 0, n)
-}
-
-/// [`serve_file`] holding every answer until `gate` is set (a request still under way, for as long
-/// as a test needs).
-fn serve_gated(
-    body: Vec<u8>,
-    ranges: bool,
-    gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    serve_with(body, ranges, gate, 0, 0)
-}
-
-/// Reads a whole request head (up to the blank line) into `buf` and returns its length. One
-/// `read` can return only the first TCP segment, with the `Range` header still on its way, which
-/// answered a ranged request with the whole file. `after_read` is told how many bytes each `read`
-/// took, so a test can tell when a fragment has been consumed.
-fn read_request_head(s: &mut impl std::io::Read, buf: &mut [u8], mut after_read: impl FnMut(usize)) -> usize {
-    let mut read = 0;
-    while read < buf.len() && !buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
-        match s.read(&mut buf[read..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                read += n;
-                after_read(read);
-            }
-        }
-    }
-    read
-}
-
-/// [`serve_gated`], refusing the first `refuse` requests (see [`serve_refusing_first`]), and every
-/// request from the `refuse_from`th on (see [`serve_refusing_from`]; 0 for none).
-fn serve_with(
-    body: Vec<u8>,
-    ranges: bool,
-    gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    refuse: usize,
-    refuse_from: usize,
-) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    serve_with_revision(body, ranges, gate, refuse, refuse_from, None)
-}
-
-// A replacement keeps the same request/Range handling as the other HTTP fixtures.
-fn serve_with_revision(
-    body: Vec<u8>,
-    ranges: bool,
-    gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    refuse: usize,
-    refuse_from: usize,
-    revision: Option<std::sync::Arc<std::sync::Mutex<(Vec<u8>, String)>>>,
-) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::io::Write;
-    let refusals = std::sync::Arc::new(std::sync::Mutex::new(refuse));
-    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let count = sent.clone();
-    let body = std::sync::Arc::new(body);
-    std::thread::spawn(move || {
-        // Each connection on its own thread: a layer read in place asks for its tiles together,
-        // and answering them one by one would hold a fetch worker for each while the others wait
-        // (the fetch workers are shared by every test in the process).
-        for stream in listener.incoming() {
-            let Ok(mut s) = stream else { continue };
-            let (body, count, gate, refusals, seen, revision) =
-                (body.clone(), count.clone(), gate.clone(), refusals.clone(), seen.clone(), revision.clone());
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                let read = read_request_head(&mut s, &mut buf, |_| {});
-                // Refused from the `refuse_from`th request on: a file whose tiles can't be read.
-                let nth = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                if refuse_from > 0 && nth >= refuse_from {
-                    let _ = s.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    return;
-                }
-                // Refused while there are refusals left: busy, ask again in a second.
-                let refused = {
-                    let mut left = refusals.lock().unwrap();
-                    let refused = *left > 0;
-                    *left = left.saturating_sub(1);
-                    refused
-                };
-                if refused {
-                    let _ = s
-                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    return;
-                }
-                if let Some(g) = &gate {
-                    let start = std::time::Instant::now();
-                    while !g.load(std::sync::atomic::Ordering::Relaxed) && start.elapsed() < std::time::Duration::from_secs(60) {
-                        std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: hold fixture replies until the release flag is set
-                    }
-                }
-                let replacement = revision.as_ref().map(|r| r.lock().unwrap().clone());
-                let (body, validator) = match &replacement {
-                    Some((bytes, validator)) => (bytes.as_slice(), validator.as_str()),
-                    None => (body.as_slice(), ""),
-                };
-                let req = String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase();
-                // A HEAD request is answered with the length alone.
-                if req.starts_with("head ") {
-                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                    return;
-                }
-                let range = req.lines().filter(|_| ranges).find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| {
-                    let (a, b) = r.trim().split_once('-')?;
-                    // A suffix (`-n`): the last n bytes.
-                    if a.is_empty() {
-                        let n = b.parse::<usize>().ok()?.min(body.len());
-                        return Some((body.len() - n, body.len().saturating_sub(1)));
-                    }
-                    Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))
-                });
-                let (status, part) = match range {
-                    Some((a, b)) if a < body.len() => ("206 Partial Content", &body[a..=b.min(body.len() - 1)]),
-                    Some(_) => ("416 Range Not Satisfiable", &body[..0]),
-                    None => ("200 OK", body),
-                };
-                count.fetch_add(part.len(), std::sync::atomic::Ordering::Relaxed);
-                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{validator}Connection: close\r\n\r\n", part.len());
-                let _ = s.write_all(part);
-            });
-        }
-    });
-    (format!("http://{addr}"), sent)
 }
 
 /// One answer must never combine a cached header/tile with a replaced remote object.
@@ -30027,29 +29802,9 @@ fn a_palette_without_its_table_says_so_when_its_pixels_land() {
     }
 }
 
-/// Draws the map as the app does each frame (the view over the example files), until `landed`
-/// or 20 seconds, then a few frames more: what lands is said on the frame it lands, and never again.
-/// A cloud-optimised GeoTIFF tile layer shown asks for its header, as drawing its tiles does.
-fn draw_until(s: &mut Session, landed: impl Fn(&Session) -> bool) {
-    use std::time::Duration;
-    let view = rustgis_geom::Extent::new(10.0, 45.0, 11.0, 46.0);
-    let draw = |s: &mut Session| {
-        crate::render::rustgis_tiles::cache::wait(Duration::from_millis(50));
-        s.read_in_place_again();
-        s.map_mut().sync_sources(&view, 1000.0, false);
-        for t in s.map().tiles.iter().filter(|t| t.draws() && t.opacity > 0.0 && t.kind == rustgis_map::tiles::TileKind::Cog) {
-            let _ = crate::render::rustgis_tiles::cog::info(&t.url);
-        }
-        s.notice_landed_rasters();
-    };
-    let start = std::time::Instant::now();
-    while !landed(s) && start.elapsed() < Duration::from_secs(20) {
-        draw(s);
-    }
-    for _ in 0..3 {
-        draw(s);
-    }
-}
+#[path = "../tests/common/scaled_raster_fixture.rs"]
+mod scaled_raster_fixture;
+use scaled_raster_fixture::{draw_until, scaled_tiff};
 
 /// A cloud-optimised GeoTIFF with losses in its header, added without waiting before its header is
 /// in (the browser, where nothing may wait), says them once its pixels land as the map draws: once,
@@ -30133,22 +29888,6 @@ fn a_cog_tile_layer_added_before_its_header_is_in_says_its_losses_once_it_lands(
         draw_until(&mut t, landed);
         check(cube(&t, mark));
     }
-}
-
-/// A 2 × 2 GeoTIFF of `values` near 43° W, 21° S (no-data -9999) in `dir`, named `name`, with a
-/// `.aux.xml` sidecar giving band 1 a scale of 0.1, as WaPOR's files give theirs (#3882).
-fn scaled_tiff(dir: &std::path::Path, name: &str, values: [f32; 4]) -> std::path::PathBuf {
-    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
-    let gt = GeoTransform { origin_x: -43.0, origin_y: -20.7, pixel_width: 0.1, pixel_height: -0.1 };
-    let r = Raster::new(name, 2, 2, vec![values.to_vec()], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Int16").unwrap();
-    let path = dir.join(format!("{name}.tif"));
-    std::fs::write(&path, geotiff::write(&r, 0).unwrap()).unwrap();
-    std::fs::write(
-        dir.join(format!("{name}.tif.aux.xml")),
-        r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.1</Scale></PAMRasterBand></PAMDataset>"#,
-    )
-    .unwrap();
-    path
 }
 
 /// A folder of its own for one #3882 test's files, removed when it goes, whether the test passed.
@@ -37343,7 +37082,6 @@ mod ogc_dataset;
 
 mod qgis_import_ahead;
 mod qgis_layouts;
-mod qgis_services;
 
 #[path = "../../../tests/support/esripbf.rs"]
 mod esripbf_answers;
@@ -51179,8 +50917,6 @@ fn bundled_ca_roots_are_said_once_a_session() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod archive_render_revision;
-
-mod value_edit_copies;
 
 /// `gp.threads` sets the shared count every place that starts threads for CPU work takes (#1562),
 /// says it, the default's and the cores, refuses what it can't take, and `null` goes back to the

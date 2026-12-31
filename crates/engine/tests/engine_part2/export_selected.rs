@@ -1,15 +1,16 @@
 //! Exports of the selected features alone: `share.exportLayer`'s `selectedOnly` and the Export
 //! Features tool's (#5686).
 
+use super::common::new_session;
+use super::export_files_fixture::Files;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
 use serde_json::{Value, json};
 
-use super::write_notices::Files;
-use crate::{Project, Session};
+use rustgis_engine::{Project, Session};
 
 /// Five points numbered 0 to 4 by their `n`.
 fn five() -> (Session, u32) {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mut ds = Dataset::new("Five", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
     for n in 0..5 {
         ds.push(Some(Geometry::Point(rustgis_data::Coord::new(n as f64, 1.0))), vec![Cell::Int(n)]);
@@ -20,7 +21,7 @@ fn five() -> (Session, u32) {
 
 /// The `n` of each row of the file at `path`.
 fn numbers(path: &std::path::Path) -> Vec<i64> {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("layer.addData", &json!({"path": path})).unwrap()["layer"].as_u64().unwrap() as u32;
     layer_numbers(&s, id)
 }
@@ -128,7 +129,7 @@ fn the_export_features_tool_can_set_the_selection_aside() {
     for n in 0..4 {
         rows.push(None, vec![Cell::Int(n)]);
     }
-    let mut table = crate::project::Table::new(7, rows);
+    let mut table = rustgis_engine::project::Table::new(7, rows);
     table.selection = vec![1, 2];
     table.definition_query = Some("n >= 2".into());
     s.project.tables.push(table);
@@ -192,16 +193,16 @@ fn keyless_in_place_selected_export_is_refused() {
         }
     }
 
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let src = rustgis_map::source::SourceLayer::from_path(seed.display().to_string(), None, Box::new(Numbered(rows_matching(&|_| true))));
     let id = s.map_mut().add_streamed("Numbered", src);
-    let v = super::view_of(&mut s, rustgis_geom::Extent::new(-1.0, -1.0, 5.0, 2.0));
+    let v = view_of(&mut s, rustgis_geom::Extent::new(-1.0, -1.0, 5.0, 2.0));
 
     // Both with a definition query and without one (spatial view filtering can also renumber rows),
     // selected-only export refuses rather than matching renumbered ids against the full source.
     for (tag, query, expected_all) in [("query", Some("n >= 1"), vec![1, 2, 3]), ("plain", None, vec![0, 1, 2, 3])] {
         s.map_mut().layer_mut(id).unwrap().definition_query = query.map(String::from);
-        crate::render::render_png(s.map_mut(), &v).unwrap();
+        rustgis_engine::render::render_png(s.map_mut(), &v).unwrap();
         let row_two = layer_numbers(&s, id).iter().position(|n| *n == 2).unwrap();
         s.map_mut().layer_mut(id).unwrap().selection = vec![row_two];
 
@@ -216,4 +217,11 @@ fn keyless_in_place_selected_export_is_refused() {
         got.sort_unstable();
         assert_eq!(got, expected_all, "{tag}");
     }
+}
+
+/// A view of a lon/lat box, 800 × 600 points.
+fn view_of(s: &mut Session, e: rustgis_geom::Extent) -> rustgis_render::View {
+    s.view_size = (800.0, 600.0);
+    s.zoom_to(&e);
+    rustgis_render::View { width: 800.0, height: 600.0, pixels_per_point: 1.0, camera: s.map().camera, sky: false }
 }

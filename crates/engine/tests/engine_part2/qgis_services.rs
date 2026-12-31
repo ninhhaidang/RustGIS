@@ -1,8 +1,10 @@
 //! A QGIS project's web service layers (#882 piece 10b) come in through `service.add`, as Add Web
 //! Data adds them, served here by the local fixture server.
 
-use super::{Project, Session, ogc_server};
+use super::common::new_session;
+use super::ogc_server;
 use ogc_server::{Route, Server, arcgis_layer, arcgis_page};
+use rustgis_engine::{Project, Session};
 use serde_json::json;
 
 /// A project with a WFS layer (filtered by its `sql=`), an ArcGIS feature layer (with a login) and
@@ -77,7 +79,7 @@ fn a_qgis_projects_web_service_layers_come_in_from_their_services() {
         layer("Gone", "raster", "arcgismapserver", &format!("layer='1' url='{base}/arcgis/rest/services/Gone/MapServer'")),
         layer("Topo 3", "raster", "arcgismapserver", &format!("layer='5,6' url='{base}/arcgis/rest/services/T/MapServer'")),
     );
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let out = s.run("project.importQgis", &json!({"text": qgs})).unwrap();
     let notes = serde_json::to_string(&out["notes"]).unwrap();
     // The WFS layer: its features, hidden as in QGIS, its filter its definition query.
@@ -187,7 +189,7 @@ fn ogc_api_wmts_and_wcs_layers_come_in_from_their_services() {
             &format!("cache=PreferNetwork&amp;crs=EPSG:4326&amp;format=GTiff&amp;identifier=soc&amp;url={base}/wcs")
         ),
     );
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let out = s.run("project.importQgis", &json!({"text": qgs})).unwrap();
     let notes = serde_json::to_string(&out["notes"]).unwrap();
     // The collection's features.
@@ -260,7 +262,7 @@ fn a_wcs_coverage_reaches_the_pole_a_polar_view_holds() {
         <mapcanvas name="theMapCanvas"><extent><xmin>-1000000</xmin><ymin>-1000000</ymin><xmax>1000000</xmax><ymax>1000000</ymax></extent></mapcanvas>
         <projectlayers>{layer}</projectlayers></qgis>"#
     );
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let out = s.run("project.importQgis", &json!({"text": polar})).unwrap();
     let asked = server.requests();
     let subsets = |asked: &[ogc_server::Request]| -> Vec<String> {

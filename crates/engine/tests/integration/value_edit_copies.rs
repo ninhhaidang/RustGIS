@@ -1,15 +1,16 @@
 //! Undo and Redo of an edit that changed only values keep what drawing made of the layer's
 //! geometry (projected and simplified copies), and still draw the values as they are; an edit to
 //! a shape, to which rows there are or to the coordinate system makes it again.
-use crate::{Project, Session, render};
+use super::common::new_session;
 use data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
 use rustgis_data as data;
+use rustgis_engine::{Project, Session, render};
 use serde_json::json;
 
 /// Four squares in longitude/latitude, each with a kind and a name, classed and labelled by kind,
 /// drawn once on the default (Web Mercator) map.
 fn squares() -> Session {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().layers.clear();
     let fields = vec![Field::new("kind", FieldType::Text), Field::new("name", FieldType::Text)];
     let mut ds = Dataset::new("Squares", GeometryType::Polygon, fields);

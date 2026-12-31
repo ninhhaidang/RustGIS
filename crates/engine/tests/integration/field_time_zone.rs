@@ -1,13 +1,15 @@
 //! The time zone of a field's date-times without one (#1994): how `edit.fieldTimeZone` sets it, what
 //! reads it, and how a project keeps it.
 
-use super::*;
+use super::common::new_session;
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value, Zone};
+use rustgis_engine::{Project, Session};
+use serde_json::json;
 
 /// A point layer and a table, each with a date-time field of the same values.
 fn sightings() -> (Session, [serde_json::Value; 2]) {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let with = |geometry_type| {
         let mut ds =
             Dataset::new("Sightings", geometry_type, vec![Field::new("seen", FieldType::DateTime), Field::new("n", FieldType::Text)]);
@@ -155,7 +157,7 @@ fn a_layer_read_in_place_takes_a_zone() {
     let path = std::env::temp_dir().join(format!("rustgis-field-zone-{}.fgb", std::process::id()));
     let out = path.with_extension("geojson");
     std::fs::write(&path, rustgis_data::source::fgb::write(&ds).unwrap()).unwrap();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap()["layer"].as_u64().unwrap() as u32;
     assert!(s.map().layer(id).unwrap().is_streamed());
     s.run("layer.definitionQuery", &json!({"layer": id, "where": "seen = '2026-03-05T20:30:00Z'"})).unwrap();
@@ -195,7 +197,7 @@ fn a_layer_read_in_place_takes_a_zone() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_count_lands_only_on_the_rows_it_counted() {
-    use crate::cmd::reads;
+    use rustgis_engine::cmd::reads;
     let control = rustgis_analysis::control::Control::new();
     let (mut s, targets) = sightings();
     s.run("edit.enable", &json!({"on": true})).unwrap();
@@ -238,7 +240,7 @@ fn the_count_lands_only_on_the_rows_it_counted() {
 /// put 02:30, which clocks skip that day, after 03:00.
 #[test]
 fn a_hidden_row_does_not_change_how_the_others_compare() {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let field = Field { zone: Zone::find("America/Chicago"), ..Field::new("seen", FieldType::DateTime) };
     let mut ds = Dataset::new("T", GeometryType::Point, vec![field, Field::new("n", FieldType::Integer)]);
     for (n, t) in (0..).zip(["2026-03-08T02:30:00", "2026-03-08T03:00:00", "2026-03-09T00:00:00Z"]) {
@@ -308,7 +310,7 @@ fn a_publish_or_save_without_the_zone_says_so() {
     for (file, add, write) in [("t.parquet", "layer.addData", "source.publish"), ("t.gpkg", "gpkg.addLayer", "gpkg.saveEdits")] {
         let path = dir.join(file);
         rustgis_data::io::write_path(&ds, &path).unwrap();
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         s.run(add, &json!({"path": path, "table": "t", "name": "T"})).unwrap();
         s.map_mut().editing.settings.enabled = true;
         assert_eq!(s.map().layer_by_name("T").unwrap().dataset.fields.iter().find(|f| f.name == "seen").unwrap().ty, FieldType::DateTime);
@@ -339,7 +341,7 @@ fn a_publish_or_save_without_the_zone_says_so() {
 /// query hides has a value with an offset.
 #[test]
 fn a_hidden_polygon_does_not_merge_the_classes_of_the_others() {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let field = Field { zone: Zone::find("America/Chicago"), ..Field::new("seen", FieldType::DateTime) };
     let mut ds = Dataset::new("T", GeometryType::Polygon, vec![field, Field::new("n", FieldType::Integer)]);
     for (n, t) in (0i32..).zip(["2026-03-08T02:00:00", "2026-03-08T03:00:00", "2026-03-09T00:00:00Z"]) {

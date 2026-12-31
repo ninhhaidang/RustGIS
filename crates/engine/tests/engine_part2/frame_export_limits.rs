@@ -3,10 +3,12 @@
 //! map's farthest zoom says it shows only the middle of the view, once its file is written, and an
 //! animation frame whose centre the projection can't place is refused.
 
-use super::*;
-use crate::map::view::Keyframe;
+use super::common::{new_session, world};
 use rustgis_data::loss::LossCode;
+use rustgis_engine::map::view::Keyframe;
+use rustgis_engine::{Project, Session};
 use rustgis_geom::Coord;
+use serde_json::{Value, json};
 
 /// A folder of its own for `name`'s files.
 fn folder(name: &str) -> std::path::PathBuf {
@@ -23,7 +25,7 @@ fn said(s: &Session, mark: u64, code: LossCode) -> Vec<String> {
 /// The size of the first frame of a zip of PNG frames, and how many frames it has.
 fn first_frame(zip: &std::path::Path) -> ((u32, u32), usize) {
     let frames = rustgis_data::zip::read(&std::fs::read(zip).unwrap()).unwrap();
-    let png = crate::render::decode_png(&frames.first().unwrap().1).unwrap();
+    let png = rustgis_engine::render::decode_png(&frames.first().unwrap().1).unwrap();
     ((png.width(), png.height()), frames.len())
 }
 
@@ -176,8 +178,8 @@ fn a_turned_views_geotiff_is_measured_as_rounded_to_whole_pixels() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_animation_drawn_on_another_thread_counts_its_frames_and_stops_on_cancel() {
-    use crate::cmd::exports::{export_land, export_start};
     use rustgis_analysis::control::Control;
+    use rustgis_engine::cmd::exports::{export_land, export_start};
     let mut s = world();
     s.view_size = (640.0, 400.0);
     s.run("map.goToXY", &json!({"lon": 10.0, "lat": 45.0, "scale": 20_000_000})).unwrap();
@@ -343,8 +345,8 @@ fn an_animation_frame_the_projection_cant_place_is_refused() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_animation_says_what_its_frames_reads_lost() {
-    use crate::cmd::exports::{export_land, export_start};
     use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    use rustgis_engine::cmd::exports::{export_land, export_start};
     rustgis_data::source::shp::use_temporary_index_dir();
     let dir = folder("reads");
     for (name, bad) in [("permits", true), ("clean", false)] {
@@ -362,7 +364,7 @@ fn an_animation_says_what_its_frames_reads_lost() {
             std::fs::write(&dbf, table).unwrap();
         }
         for thread in [false, true] {
-            let mut s = Session::new(Project::default());
+            let mut s = new_session(Project::default());
             s.view_size = (640.0, 400.0);
             s.run("layer.addData", &json!({"path": shp, "stream": true})).unwrap();
             s.run("map.goToXY", &json!({"lon": 0.5, "lat": 1.0, "scale": 2_000_000})).unwrap();
@@ -401,7 +403,7 @@ fn a_view_says_unread_numbers_are_numbers() {
     ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![V::Float(1_234_560.0)]);
     rustgis_data::io::write_path(&ds, &shp).unwrap();
 
-    let mut clean = Session::new(Project::default());
+    let mut clean = new_session(Project::default());
     clean.run("layer.addData", &json!({"path": shp, "stream": true})).unwrap();
     let clean_mark = clean.notice_mark();
     clean.map_mut().sync_sources(&rustgis_geom::Extent::new(-1.0, -1.0, 1.0, 1.0), 1000.0, true);
@@ -415,7 +417,7 @@ fn a_view_says_unread_numbers_are_numbers() {
     table[at..at + 7].copy_from_slice(b"    12a");
     std::fs::write(&dbf, table).unwrap();
 
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("layer.addData", &json!({"path": shp, "stream": true})).unwrap();
     let mark = s.notice_mark();
     s.map_mut().sync_sources(&rustgis_geom::Extent::new(-1.0, -1.0, 1.0, 1.0), 1000.0, true);
@@ -457,7 +459,7 @@ fn a_view_says_rounded_numbers_are_numbers() {
         c.execute_batch(&format!("ALTER TABLE areas ADD COLUMN big NUMERIC DEFAULT {big}")).unwrap();
         drop(c);
 
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap();
         let mark = s.notice_mark();
         s.map_mut().sync_sources(&rustgis_geom::Extent::new(-1.0, -1.0, 1.0, 1.0), 1000.0, true);

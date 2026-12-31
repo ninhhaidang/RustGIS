@@ -1,18 +1,19 @@
 //! Settings of a saved layer, style or tile layer that don't read are left out and said (#2008).
 
-use crate::{Project, Session};
+use super::common::new_session;
 use rustgis_data::loss::LossCode;
+use rustgis_engine::Project;
 use serde_json::{Value, json};
 
 /// The losses said on opening `project`.
 fn said(project: &Value) -> Vec<(LossCode, String)> {
-    let s = Session::new(Project::from_json(&project.to_string()).unwrap());
+    let s = new_session(Project::from_json(&project.to_string()).unwrap());
     s.notices.iter().filter_map(|n| Some((n.loss()?, n.text.clone()))).collect()
 }
 
 /// A project with one layer of every kind of setting read leniently, whole.
 fn whole() -> Value {
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("map.addTiles", &json!({"url": "https://tiles.example/{z}/{x}/{y}.png", "name": "Tiles"})).unwrap();
     serde_json::from_str(&s.project.saved_text(None).unwrap().0).unwrap()
 }
@@ -76,7 +77,7 @@ fn a_tile_layers_settings_that_do_not_read_are_said() {
         let what = "1 tile coverage, legend, hidden layer or numeric setting(s) left out or brought into range";
         assert!(losses.iter().all(|(code, text)| *code == LossCode::ChangedRepaired && text.contains(what)), "{losses:?}");
         // So does a map file.
-        let mut s = super::world();
+        let mut s = super::common::world();
         let from = s.notices.len();
         s.run("map.import", &json!({"text": project["maps"][0].to_string()})).unwrap();
         let losses: Vec<_> = s.notices[from..].iter().filter(|n| n.text.contains(what)).filter_map(|n| n.loss()).collect();
@@ -100,7 +101,7 @@ fn a_tile_layers_unread_settings_are_said_wherever_it_ends_up() {
     let imported = |tiles: Vec<Value>| {
         let mut map = map.clone();
         map["tiles"] = json!(tiles);
-        let mut s = super::world();
+        let mut s = super::common::world();
         let from = s.notices.len();
         s.run("map.import", &json!({"text": map.to_string()})).unwrap();
         let said: Vec<_> = s.notices[from..].iter().filter(|n| n.text.contains("left out or brought into range")).collect();

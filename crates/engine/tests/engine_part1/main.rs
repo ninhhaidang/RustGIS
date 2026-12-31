@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 mod elevation_tiles;
 mod heights_edits;
+mod label_lock_pictures;
 mod message_runs;
 mod raster_palette;
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,6 +17,9 @@ mod refused_first_read;
 #[cfg(not(target_arch = "wasm32"))]
 mod remembered_database;
 mod sde_connections;
+mod symbology_copy;
+#[path = "../common/symbology_dem.rs"]
+mod symbology_dem;
 #[cfg(not(target_arch = "wasm32"))]
 mod tool_output_systems;
 mod unplaced_edits;

@@ -1,5 +1,9 @@
 //! Non-blocking per-layer tile fetch errors reported by `map.tiles` (#4086).
-use super::*;
+use super::common::new_session;
+#[cfg(not(target_arch = "wasm32"))]
+use super::process_fixture::isolate_process_test;
+use rustgis_engine::{Project, Session};
+use serde_json::{Value, json};
 
 fn red_tile_png() -> Vec<u8> {
     let mut pm = tiny_skia::Pixmap::new(256, 256).unwrap();
@@ -16,7 +20,7 @@ fn temp_png(tag: &str) -> std::path::PathBuf {
 /// Centred on the boundary between even and odd tile columns at zooms 6–8 so a 200×100 export
 /// always spans multiple columns (both even and odd).
 fn multi_column_session(url: &str) -> Session {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().basemap = rustgis_map::Basemap::Blank;
     s.map_mut().camera = rustgis_map::Camera {
         center: rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(11.25, 50.0)),
@@ -37,7 +41,7 @@ fn export_map(s: &mut Session, png: &std::path::Path) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn all_tiles_400_sets_non_blocking_fetch_error_and_clears_on_recovery() {
-    if isolate_process_test("tests::tile_fetch_error::all_tiles_400_sets_non_blocking_fetch_error_and_clears_on_recovery") {
+    if isolate_process_test("tile_fetch_error::all_tiles_400_sets_non_blocking_fetch_error_and_clears_on_recovery") {
         return;
     }
     use std::sync::Arc;
@@ -46,7 +50,7 @@ fn all_tiles_400_sets_non_blocking_fetch_error_and_clears_on_recovery() {
     let failing = Arc::new(AtomicBool::new(true));
     let flag = failing.clone();
     let png = red_tile_png();
-    crate::render::rustgis_tiles::cache::set_fetcher(move |_, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |_, done| {
         if flag.load(Ordering::SeqCst) {
             done(Err("http status: 400".into()));
         } else {
@@ -86,11 +90,11 @@ fn all_tiles_400_sets_non_blocking_fetch_error_and_clears_on_recovery() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn partial_tile_failure_sets_no_fetch_error() {
-    if isolate_process_test("tests::tile_fetch_error::partial_tile_failure_sets_no_fetch_error") {
+    if isolate_process_test("tile_fetch_error::partial_tile_failure_sets_no_fetch_error") {
         return;
     }
     let png = red_tile_png();
-    crate::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
         let col = url.strip_prefix("https://partial400.example/").and_then(|rest| rest.split('/').nth(1)?.parse::<u32>().ok());
         if col.is_some_and(|x| x % 2 == 0) {
             done(Ok(png.clone()));
@@ -113,10 +117,10 @@ fn partial_tile_failure_sets_no_fetch_error() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn fetch_error_redacts_query_secrets() {
-    if isolate_process_test("tests::tile_fetch_error::fetch_error_redacts_query_secrets") {
+    if isolate_process_test("tile_fetch_error::fetch_error_redacts_query_secrets") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|url, done| {
         done(Err(format!("upstream refused {url}")));
     });
 
@@ -138,10 +142,10 @@ fn fetch_error_redacts_query_secrets() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn routine_404_only_sets_no_fetch_error() {
-    if isolate_process_test("tests::tile_fetch_error::routine_404_only_sets_no_fetch_error") {
+    if isolate_process_test("tile_fetch_error::routine_404_only_sets_no_fetch_error") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| {
         done(Err("http status: 404".into()));
     });
 
@@ -161,11 +165,11 @@ fn routine_404_only_sets_no_fetch_error() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges() {
-    if isolate_process_test("tests::tile_fetch_error::tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges") {
+    if isolate_process_test("tile_fetch_error::tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges") {
         return;
     }
     let png = red_tile_png();
-    crate::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
         done(Ok(if url.ends_with("/fixed.json") {
             br#"{"tiles":["https://export-zoom.example/{z}/{x}/{y}"],"minzoom":-5,"maxzoom":9999}"#.to_vec()
         } else if url.ends_with("/reversed.json") {
@@ -175,7 +179,7 @@ fn tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges() {
         }));
     });
     let path = temp_png("zoom").with_extension("tif");
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let add = |s: &mut Session, name: &str| {
         let url = format!("https://export-zoom.example/{name}.json");
         s.run("map.addTiles", &json!({"url": url, "kind": "raster", "name": name, "replace": true})).unwrap();
@@ -191,7 +195,7 @@ fn tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges() {
     assert!(r.bands[3].data.iter().all(|v| *v == 255.0));
     let notices = s.notices_since(mark);
     assert!(!notices.iter().any(|n| n.text.contains("parts of it are empty")), "{notices:?}");
-    let changes: Vec<_> = notices.iter().filter_map(|n| n.loss.map(|code| (n.text.as_str(), code))).collect();
+    let changes: Vec<_> = notices.iter().filter_map(|n| n.loss().map(|code| (n.text.as_str(), code))).collect();
     assert_eq!(changes, [("fixed: took minzoom -5 as 0 and maxzoom 9999 as 30", rustgis_data::loss::LossCode::ChangedRepaired)]);
     assert_eq!(s.run("map.tiles", &json!({})).unwrap()[0]["error"], Value::Null);
     std::fs::remove_file(&path).unwrap();
@@ -201,7 +205,7 @@ fn tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges() {
     export_map(&mut s, &map);
     let notices = s.notices_since(mark);
     assert!(!notices.iter().any(|n| n.text.contains("parts of it may be empty or coarse")), "{notices:?}");
-    let changes: Vec<_> = notices.iter().filter(|n| n.loss == Some(rustgis_data::loss::LossCode::ChangedRepaired)).collect();
+    let changes: Vec<_> = notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedRepaired)).collect();
     assert_eq!(changes.len(), 1, "{notices:?}");
     assert!(changes[0].text.ends_with("fixed: source raster: took minzoom -5 as 0 and maxzoom 9999 as 30"), "{notices:?}");
     std::fs::remove_file(&map).unwrap();
@@ -219,11 +223,11 @@ fn tilejson_zoom_diagnostics_distinguish_repaired_and_undrawable_ranges() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn export_raster_and_resampling_edit_preserve_fetch_error() {
-    if isolate_process_test("tests::tile_fetch_error::export_raster_and_resampling_edit_preserve_fetch_error") {
+    if isolate_process_test("tile_fetch_error::export_raster_and_resampling_edit_preserve_fetch_error") {
         return;
     }
     let png = red_tile_png();
-    crate::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
         // Tiles in the western half (where the map view sits) fail with 400; tiles in the eastern
         // half (exported by `share.exportRaster`) succeed.
         let coords = url.strip_prefix("https://export-keep.example/").and_then(|rest| {
@@ -241,7 +245,7 @@ fn export_raster_and_resampling_edit_preserve_fetch_error() {
 
     let map_png = temp_png("export-keep-map");
     let export_tif = map_png.with_file_name("export.tif");
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().basemap = rustgis_map::Basemap::Blank;
     // View strictly in the western hemisphere (lon -90, lat 20) so all on-screen tiles fail.
     s.map_mut().camera = rustgis_map::Camera {

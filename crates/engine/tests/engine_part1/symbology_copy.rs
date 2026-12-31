@@ -2,12 +2,12 @@
 
 use serde_json::{Value, json};
 
-use crate::Session;
+use rustgis_engine::Session;
 
 /// The sample world with `Countries copy` and `Countries copy 2` beside Countries, each drawn as one
 /// plain symbol at 40 % transparency, while Countries is graduated on its population.
 fn with_copies() -> Session {
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("layer.copy", &json!({"layer": "Countries"})).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
@@ -103,7 +103,7 @@ fn paste_symbology_skips_a_layer_it_cannot_draw_and_says_so() {
 
 #[test]
 fn paste_symbology_needs_a_copy_and_a_layer_to_copy_it_from() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     let err = s.run("layer.pasteSymbology", &json!({"layer": "Cities"})).unwrap_err();
     assert!(err.contains("copy a layer's symbology first (Layers › Copy Symbology)"), "{err}");
     let err = s.run("layer.copySymbology", &json!({"layer": "Nowhere"})).unwrap_err();
@@ -127,7 +127,7 @@ fn paste_symbology_needs_a_copy_and_a_layer_to_copy_it_from() {
 
 #[test]
 fn a_graphics_layer_has_no_symbology_to_copy() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("graphics.newLayer", &json!({"name": "Notes"})).unwrap();
     let name = "Notes".to_string();
     assert!(s.map().layer_by_name(&name).unwrap().graphics);
@@ -136,9 +136,9 @@ fn a_graphics_layer_has_no_symbology_to_copy() {
 }
 
 fn with_dem(names: &[&str]) -> Session {
-    let mut s = super::world();
+    let mut s = super::common::world();
     for name in names {
-        s.run("layer.addDataBytes", &json!({"fileName": format!("{name}.tif"), "data": super::dem_b64()})).unwrap();
+        s.run("layer.addDataBytes", &json!({"fileName": format!("{name}.tif"), "data": super::symbology_dem::dem_b64()})).unwrap();
     }
     s
 }
@@ -227,7 +227,7 @@ fn values_in_the_copied_rasters_units_are_kept_and_said() {
 
 #[test]
 fn label_moves_the_symbology_cant_carry_are_said_once_with_their_count() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("layer.copy", &json!({"layer": "Cities"})).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
@@ -288,7 +288,7 @@ fn refused(s: &mut Session, layer: &str, target: &str) -> String {
 
 #[test]
 fn symbology_drawn_by_an_expression_or_an_angle_needs_what_it_reads() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     assert!(s.map().layer_by_name("Lakes").unwrap().dataset.field_index("pop_est").is_none());
     // Unique Values by an expression, which Renderer::field() doesn't name.
     s.run("layer.symbology", &json!({"layer": "Countries", "type": "unique", "expression": "pop_est > 10000000"})).unwrap();
@@ -340,7 +340,7 @@ fn the_source_is_the_layer_copied_not_the_name_it_had() {
 #[test]
 fn label_moves_dropped_with_a_class_are_a_coded_loss() {
     use rustgis_data::loss::LossCode;
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("layer.copy", &json!({"layer": "Cities"})).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
     let target = s.map().layer_by_name("Cities copy").unwrap().id;
@@ -378,7 +378,7 @@ fn hidden_fills_the_paste_replaces_are_said() {
 
 #[test]
 fn pasted_back_on_its_own_layer_its_moves_go_unsaid() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     let id = s.map().layer_by_name("Cities").unwrap().id;
     let feature = s.map().layer(id).unwrap().dataset.features.iter().next().unwrap().id;
     s.run("labels.move", &json!({"layer": id, "feature": feature, "to": [1, 1]})).unwrap();
@@ -416,7 +416,7 @@ fn a_layer_the_copied_labels_cant_read_is_refused() {
 
 #[test]
 fn a_text_field_for_a_copied_size_is_refused() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("layer.copy", &json!({"layer": "Cities"})).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
     s.run("edit.deleteField", &json!({"layer": "Cities copy", "field": "pop_max"})).unwrap();
@@ -432,7 +432,7 @@ fn a_text_field_for_a_copied_size_is_refused() {
 
 #[test]
 fn the_copied_label_fields_are_pasted_as_they_are() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("layer.copy", &json!({"layer": "Cities"})).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
     // Labels on with no field label nothing: pasted, they stay so, not on the target's own field.
@@ -448,7 +448,7 @@ fn the_copied_label_fields_are_pasted_as_they_are() {
 
 #[test]
 fn a_text_field_a_copied_expression_reads_as_a_number_is_refused() {
-    let mut s = super::world();
+    let mut s = super::common::world();
     s.run("layer.copy", &json!({"layer": "Cities"})).unwrap();
     s.run("layer.paste", &Value::Null).unwrap();
     s.run("edit.deleteField", &json!({"layer": "Cities copy", "field": "pop_max"})).unwrap();

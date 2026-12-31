@@ -3,12 +3,13 @@
 //! the second, and results past the range of 32-bit floats. Rasters on one grid, fully overlapping
 //! and with no zeros, say nothing.
 
+use super::common::new_session;
 use rustgis_analysis::rasterops::NODATA;
 use rustgis_data::loss::LossCode;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 use serde_json::json;
 
-use crate::{Project, Session};
+use rustgis_engine::{Project, Session};
 
 /// A raster of `w` × `h` cells of `cell` metres, its top-left corner at (`x`, `y`) in Web Mercator.
 fn raster(name: &str, w: u32, h: u32, cells: Vec<f32>, (x, y, cell): (f64, f64, f64)) -> Raster {
@@ -21,7 +22,7 @@ fn raster(name: &str, w: u32, h: u32, cells: Vec<f32>, (x, y, cell): (f64, f64, 
 /// `after_half` is the left 10 columns of its grid, all 12.
 fn session() -> Session {
     let before = (0..400).map(|i| if i % 20 < 10 && i / 20 < 10 { 0.0 } else { 10.0 }).collect();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     for r in [
         raster("before", 20, 20, before, (0.0, 2000.0, 100.0)),
         raster("after_same", 20, 20, vec![12.0; 400], (0.0, 2000.0, 100.0)),
@@ -41,7 +42,7 @@ fn change(s: &mut Session, after: &str, method: &str) -> (Vec<f32>, Vec<(LossCod
     let out = format!("{after} {method}");
     s.run("raster.change", &json!({"before": "before", "after": after, "method": method, "name": out})).unwrap();
     let r = s.map().layer_by_name(&out).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
-    let said = s.notices_since(mark).iter().filter_map(|n| Some((n.loss?, n.text.clone()))).collect();
+    let said = s.notices_since(mark).iter().filter_map(|n| Some((n.loss()?, n.text.clone()))).collect();
     (r.bands.first().unwrap().data.clone(), said)
 }
 
@@ -118,7 +119,7 @@ fn outside_and_zero_cells_are_counted_apart() {
 
 #[test]
 fn a_result_past_32_bit_floats_is_counted() {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let grid = (0.0, 200.0, 100.0);
     for r in [raster("before", 2, 2, vec![-3e38, 1.0, 1.0, 1.0], grid), raster("after", 2, 2, vec![3e38, 2.0, 2.0, 2.0], grid)] {
         let name = r.name.clone();
@@ -126,7 +127,7 @@ fn a_result_past_32_bit_floats_is_counted() {
     }
     let mark = s.notice_mark();
     s.run("raster.change", &json!({"before": "before", "after": "after", "name": "out"})).unwrap();
-    let said: Vec<_> = s.notices_since(mark).iter().filter_map(|n| Some((n.loss?, n.text.clone()))).collect();
+    let said: Vec<_> = s.notices_since(mark).iter().filter_map(|n| Some((n.loss()?, n.text.clone()))).collect();
     let text = "before difference after: 1 cell past the range of 32-bit floats (±3.4 × 10^38) has no value".to_string();
     assert_eq!(said, vec![(LossCode::DroppedValue, text)]);
     let r = s.map().layer_by_name("out").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
@@ -135,7 +136,7 @@ fn a_result_past_32_bit_floats_is_counted() {
 
 #[test]
 fn zero_and_past_32_bit_floats_are_one_notice() {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let grid = (0.0, 200.0, 100.0);
     for r in [raster("before", 2, 2, vec![0.0, 1e-38, 1.0, 1.0], grid), raster("after", 2, 2, vec![1.0, 1e38, 2.0, 2.0], grid)] {
         let name = r.name.clone();
@@ -143,7 +144,7 @@ fn zero_and_past_32_bit_floats_are_one_notice() {
     }
     let mark = s.notice_mark();
     s.run("raster.change", &json!({"before": "before", "after": "after", "method": "ratio", "name": "out"})).unwrap();
-    let said: Vec<_> = s.notices_since(mark).iter().filter_map(|n| Some((n.loss?, n.text.clone()))).collect();
+    let said: Vec<_> = s.notices_since(mark).iter().filter_map(|n| Some((n.loss()?, n.text.clone()))).collect();
     let text = "before ratio after: 1 cell left without a value where before is 0, as a ratio has no answer there; \
                 1 cell past the range of 32-bit floats (±3.4 × 10^38) has no value"
         .to_string();
@@ -179,7 +180,7 @@ fn band_math_counts_the_cells_outside_the_other_raster() {
         let params = json!({"layer": "before", "function": "bandMath", "expression": expr, "name": expr});
         s.run("raster.function", &params).unwrap();
         let said: Vec<String> =
-            s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
+            s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
         let expected = (outside > 0).then(|| format!("before: {outside} cells outside {after} left without a value"));
         assert_eq!(said, expected.into_iter().collect::<Vec<_>>(), "{expr}");
     }
@@ -192,7 +193,7 @@ fn a_band_math_step_of_a_chain_counts_the_cells_outside_the_other_raster() {
     let steps = json!([{"function": "bandMath", "expression": "b1 + 'after_half'"}, {"function": "bandMath", "expression": "b1 * 2"}]);
     s.run("raster.functionChain", &json!({"layer": "before", "steps": steps})).unwrap();
     let said: Vec<String> =
-        s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
     assert_eq!(said, vec!["before: 200 cells outside after_half left without a value".to_string()]);
 }
 
@@ -214,7 +215,7 @@ fn band_math_outside_cells_ask_a_value_only_of_the_bands_read() {
         let mark = s.notice_mark();
         s.run("raster.function", &json!({"layer": "two", "function": "bandMath", "expression": expr, "name": expr})).unwrap();
         let said: Vec<String> =
-            s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
+            s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedOutsideInput)).map(|n| n.text.clone()).collect();
         assert_eq!(said, expected.map(str::to_string).into_iter().collect::<Vec<_>>(), "{expr}");
     }
 }

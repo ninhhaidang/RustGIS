@@ -1,7 +1,10 @@
 //! A GeoTIFF member of a zip is a raster layer when `layer` names it (#3886).
 
-use super::*;
+use super::common::{new_session, world};
+use super::scaled_raster_fixture::scaled_tiff;
 use base64::Engine;
+use rustgis_engine::{Project, Session};
+use serde_json::{Value, json};
 
 fn tiff(fill: f32) -> Vec<u8> {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
@@ -105,7 +108,7 @@ fn a_sidecar_in_the_zip_applies_to_this_session_and_the_project_keeps_the_member
     // Saved and opened, the layer is the file the zip held: its pixels, system, place and type.
     let path = dir.0.join("p.rgis");
     s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
-    let mut t = Session::new(Project::default());
+    let mut t = new_session(Project::default());
     t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
     let reopened = t.map().layers.iter().find(|l| l.name == "m").unwrap().id;
     let r = t.map().layer(reopened).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
@@ -180,7 +183,7 @@ fn a_class_raster_in_a_projected_system_reopens_as_the_file_the_zip_held() {
     assert_eq!((held(&s, id).crs, held(&s, id).bands[0].classes.len()), (Crs::Epsg(32633), 3));
     let path = dir.0.join("p.rgis");
     s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
-    let mut t = Session::new(Project::default());
+    let mut t = new_session(Project::default());
     t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
     let reopened = t.map().layers.iter().find(|l| l.name == "c").unwrap().id;
     // The file the zip held: the same pixels, system, place, type and colours.

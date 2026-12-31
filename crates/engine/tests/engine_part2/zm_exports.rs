@@ -1,16 +1,17 @@
 //! Exports, copies and saves count the features whose heights (Z) or measures (M) are left out (#726).
 
+use super::common::new_session;
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm, ZmDrops};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
-use crate::{Project, Session};
+use rustgis_engine::{Project, Session};
 
 /// The project fixture: a borehole with heights and measures, a line in x and y, and a line with
 /// heights alone.
 fn session() -> Session {
-    Session::new(Project::from_json(include_str!("../../../../schema/fixtures/feature_heights.rgis")).unwrap())
+    new_session(Project::from_json(include_str!("../../../../schema/fixtures/feature_heights.rgis")).unwrap())
 }
 
 fn dir(name: &str) -> std::path::PathBuf {
@@ -24,7 +25,7 @@ fn dir(name: &str) -> std::path::PathBuf {
 fn run(s: &mut Session, id: &str, p: &Value) -> (Value, Vec<String>) {
     let mark = s.notice_mark();
     let answer = s.run(id, p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
-    let said = s.notices_since(mark).iter().filter(|n| n.loss == Some(LossCode::DroppedZm)).map(|n| n.text.clone()).collect();
+    let said = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedZm)).map(|n| n.text.clone()).collect();
     (answer, said)
 }
 
@@ -117,7 +118,7 @@ fn saving_edits_to_a_table_in_x_and_y_counts_the_heights_it_leaves_out() {
         ds.push(Some(Geometry::Point(Coord::new(f64::from(i), 1.0))), vec![rustgis_data::Value::Text("a".into())]);
     }
     rustgis_data::io::write_path(&ds, &path).unwrap();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     let p = json!({"layer": "T"});
@@ -173,7 +174,7 @@ fn a_geodata_service_counts_the_measures_of_its_tables() {
     assert_eq!(said, [format!("{path}: {HEIGHTS}")]);
     let mut table = dataset;
     table.name = "Shafts".into();
-    s.project.tables.push(crate::project::Table::new(9001, table));
+    s.project.tables.push(rustgis_engine::project::Table::new(9001, table));
     let (path, said) = share(&mut s, "table.zip");
     let expected =
         "2 feature(s) of 2 layers (Boreholes, Shafts) have M values (measures), which are left out: it holds x, y and heights only";
@@ -209,7 +210,7 @@ fn heights_are_never_put_on_vertices_a_trigger_changed() {
     ))
     .unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     for row in 0..2 {
@@ -254,7 +255,7 @@ fn a_trigger_removing_a_row_says_the_heights_it_takes_with_it() {
     ))
     .unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     // Save row 1's height first so row 1 (id 2) is an untouched resident row on the later save.
@@ -309,7 +310,7 @@ fn a_trigger_replacing_a_row_under_the_same_key_drops_its_heights() {
     ))
     .unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     // Rows 1 (id 2) and 2 (id 3) carry heights; save them first so they are untouched residents.
@@ -377,7 +378,7 @@ fn a_trigger_on_a_table_with_heights_loses_none() {
     ))
     .unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "name", "value": "go"})).unwrap();
@@ -418,7 +419,7 @@ fn a_trigger_stripping_one_vertex_of_its_height_is_said() {
     .unwrap();
     conn.execute("INSERT INTO aside VALUES (?1)", [&thinned]).unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     s.map_mut().layer_mut(id).unwrap().dataset.features.set_shape(0, tall([9.0, 6.0, f64::NAN]), &mut ZmDrops::default());
@@ -469,7 +470,7 @@ fn a_trigger_with_heights_of_its_own_for_a_saved_row_is_said_once() {
         .unwrap();
         conn.execute("INSERT INTO aside VALUES (?1)", [&blob(stored)]).unwrap();
         drop(conn);
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
         s.map_mut().editing.settings.enabled = true;
         let row = usize::from(event == "INSERT");
@@ -510,7 +511,7 @@ fn a_trigger_writing_an_infinite_height_is_said() {
     .unwrap();
     conn.execute("INSERT INTO aside VALUES (?1)", [&infinite]).unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
     s.map_mut().editing.settings.enabled = true;
     for (value, says) in [("go", 1), ("again", 0)] {
@@ -555,7 +556,7 @@ fn a_trigger_stripping_saved_heights_is_said_beside_measures_left_out() {
     flat.extend(rustgis_data::wkb::encode(&point(0)));
     conn.execute("INSERT INTO aside VALUES (?1)", [&flat]).unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
@@ -629,7 +630,7 @@ fn saved_past_triggers(
     aside.iter().for_each(|blob| assert_eq!(conn.execute("INSERT INTO aside (blob) VALUES (?1)", [blob]).unwrap(), 1));
     conn.execute_batch(&triggers.replace("{key}", &format!("\"{key}\"")).replace("{geom}", &format!("\"{geom}\""))).unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     edit(&mut s, id);
@@ -987,7 +988,8 @@ fn a_part_lost_from_the_saves_own_shape_is_said() {
             let shape = Shape::flat(Geometry::Line(vec![line.clone(), vec![Coord::new(5.0, 5.0)]]));
             features.set_shape(0, Some(shape), &mut ZmDrops::default());
         });
-    let lost = s.notices_since(0).iter().filter(|n| n.loss == Some(LossCode::DroppedGeometry)).map(|n| n.text.clone()).collect::<Vec<_>>();
+    let lost =
+        s.notices_since(0).iter().filter(|n| n.loss() == Some(LossCode::DroppedGeometry)).map(|n| n.text.clone()).collect::<Vec<_>>();
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert!(lost[0].contains("when read back after the save"), "{lost:?}");
     assert_eq!(s.map().layer(id).unwrap().dataset.features.geometry(0).as_deref(), Some(&Geometry::Line(vec![line])));
@@ -1037,7 +1039,7 @@ fn user_deleted_row_with_heights_is_not_counted_as_trigger_removed() {
     ))
     .unwrap();
     drop(conn);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     // Rows 1 (id 2, deleted by user) and 2 (id 3, removed by trigger) carry saved project heights.
@@ -1143,7 +1145,7 @@ fn a_layer_added_records_its_vertical_system_whole_or_in_place() {
     let at = Geometry::Point(Coord::new(155_000.0, 463_000.0));
     ds.push(Some(at.clone()), vec![]);
     ds.features.set_shape(0, Some(Shape::with_zm(at, Zm::new(Some(vec![5.0]), None).unwrap()).unwrap()), &mut ZmDrops::default());
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     for (name, code, definition, wanted) in [
         ("defined", 7415, None, nap.clone()),
         ("coded", 7415, Some("undefined"), nap.clone()),
@@ -1203,7 +1205,7 @@ fn heights_read_again_have_the_vertical_system_of_their_file() {
     assert!(nap.is_some());
     for (editable, command) in [(false, "layer.reloadData"), (true, "layer.reloadData"), (true, "gpkg.discardEdits")] {
         write(7415);
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         if editable {
             s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
         } else {
@@ -1234,7 +1236,7 @@ fn heights_edited_in_a_geopackage_table_are_saved_to_it() {
         ds.features.set_shape(i as usize, Some(raised(f64::from(i), 5.0)), &mut ZmDrops::default());
     }
     rustgis_data::io::write_path(&ds, &path).unwrap();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap()["layer"].as_u64().unwrap() as u32;
     s.map_mut().editing.settings.enabled = true;
     s.map_mut().layer_mut(id).unwrap().dataset.features.set_shape(0, Some(raised(0.0, 0.0)), &mut ZmDrops::default());

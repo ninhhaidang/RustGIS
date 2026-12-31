@@ -3,12 +3,12 @@
 use rustgis_map::effects::ValueMask;
 use serde_json::{Value, json};
 
-use crate::Session;
+use rustgis_engine::Session;
 
 /// The sample world with the hill DEM (values 200 to 300, and a column of 400): its name.
 fn with_dem() -> (Session, String) {
-    let mut s = super::world();
-    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let mut s = super::common::world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::symbology_dem::dem_b64()})).unwrap();
     let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
     (s, dem)
 }
@@ -130,7 +130,7 @@ fn a_raster_mask_that_cant_mask_is_refused_and_changes_nothing() {
 
 #[test]
 fn a_layer_shows_only_where_the_rasters_values_are_in_its_range() {
-    use crate::render::View;
+    use rustgis_engine::render::View;
     let (mut s, dem) = with_dem();
     // Over the DEM only, and only the countries drawn.
     s.run("map.goToXY", &json!({"lon": 10.02, "lat": 45.02, "scale": 20_000})).unwrap();
@@ -140,7 +140,7 @@ fn a_layer_shows_only_where_the_rasters_values_are_in_its_range() {
     }
     let frame = |s: &mut Session| {
         let v = View { width: 200.0, height: 150.0, pixels_per_point: 1.0, camera: s.map().camera, sky: false };
-        crate::render::render(s.map_mut(), &v).unwrap().pixmap.data().to_vec()
+        rustgis_engine::render::render(s.map_mut(), &v).unwrap().pixmap.data().to_vec()
     };
     let shown = frame(&mut s);
     s.run("layer.visibility", &json!({"layer": "Countries", "visible": false})).unwrap();

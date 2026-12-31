@@ -1,5 +1,9 @@
 //! Zoom To Tile Layer for a raster layer added by a TileJSON address (#3760).
-use super::*;
+use super::common::world;
+#[cfg(not(target_arch = "wasm32"))]
+use super::process_fixture::isolate_process_test;
+use rustgis_engine::Session;
+use serde_json::json;
 
 /// A raster TileJSON address's layer zooms to its document's `bounds` once the document arrives;
 /// one without bounds, or that can't be read, says so, and no secret in the address reaches the
@@ -7,10 +11,10 @@ use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_raster_tilejson_layer_zooms_to_its_documents_bounds() {
-    if isolate_process_test("tests::tile_json_zoom::a_raster_tilejson_layer_zooms_to_its_documents_bounds") {
+    if isolate_process_test("tile_json_zoom::a_raster_tilejson_layer_zooms_to_its_documents_bounds") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|url, done| {
         done(if url.contains("/bounded.json") {
             Ok(br#"{"tiles": ["https://tj.example/{z}/{x}/{y}.png"], "bounds": [-10, 40, 20, 60]}"#.to_vec())
         } else if url.contains("/plain.json") {
@@ -27,7 +31,7 @@ fn a_raster_tilejson_layer_zooms_to_its_documents_bounds() {
             if !last.as_ref().err().is_some_and(|e| e.contains("still being read")) {
                 break;
             }
-            crate::render::rustgis_tiles::cache::wait(std::time::Duration::from_secs(2));
+            rustgis_engine::render::rustgis_tiles::cache::wait(std::time::Duration::from_secs(2));
         }
         last
     };
@@ -53,10 +57,10 @@ fn a_raster_tilejson_layer_zooms_to_its_documents_bounds() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn zooming_to_an_anonymous_raster_tilejson_layer_reads_its_document_unsigned() {
-    if isolate_process_test("tests::tile_json_zoom::zooming_to_an_anonymous_raster_tilejson_layer_reads_its_document_unsigned") {
+    if isolate_process_test("tile_json_zoom::zooming_to_an_anonymous_raster_tilejson_layer_reads_its_document_unsigned") {
         return;
     }
-    use crate::render::rustgis_tiles::{cache, s3};
+    use rustgis_engine::render::rustgis_tiles::{cache, s3};
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let seen = asked.clone();
     cache::set_fetcher(move |url, done| {

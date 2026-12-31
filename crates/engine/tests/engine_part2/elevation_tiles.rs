@@ -1,5 +1,9 @@
 //! `raster.elevationFromTiles`: a DEM of heights in metres made from elevation tiles (#4460).
-use super::*;
+use super::common::new_session;
+#[cfg(not(target_arch = "wasm32"))]
+use super::process_fixture::isolate_process_test;
+use rustgis_engine::{Project, Session};
+use serde_json::{Value, json};
 
 const TILES: &str = "https://dem.example/{z}/{x}/{y}.png";
 const BOX: [f64; 4] = [10.0, 45.0, 10.04, 45.04];
@@ -50,14 +54,14 @@ fn params() -> Value {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn tiles_make_a_dem_on_the_utm_grid() {
-    if isolate_process_test("tests::elevation_tiles::tiles_make_a_dem_on_the_utm_grid") {
+    if isolate_process_test("elevation_tiles::tiles_make_a_dem_on_the_utm_grid") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|url, done| {
         let (x, y) = xy(&url);
         done(Ok(tile_png(height(x, y))));
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let layer = s.map().layer_by_name("dem").unwrap();
@@ -88,15 +92,15 @@ fn tiles_make_a_dem_on_the_utm_grid() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_failed_tile_leaves_no_value_and_says_so() {
-    if isolate_process_test("tests::elevation_tiles::a_failed_tile_leaves_no_value_and_says_so") {
+    if isolate_process_test("elevation_tiles::a_failed_tile_leaves_no_value_and_says_so") {
         return;
     }
     let ((x0, _), (y0, _)) = range();
-    crate::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
         let (x, y) = xy(&url);
         if (x, y) == (x0, y0) { done(Err("http status: 500".into())) } else { done(Ok(tile_png(height(x, y)))) }
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
@@ -117,11 +121,11 @@ fn a_failed_tile_leaves_no_value_and_says_so() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn no_tile_at_all_is_an_error() {
-    if isolate_process_test("tests::elevation_tiles::no_tile_at_all_is_an_error") {
+    if isolate_process_test("elevation_tiles::no_tile_at_all_is_an_error") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Err("http status: 404".into())));
-    let mut s = Session::new(Project::default());
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Err("http status: 404".into())));
+    let mut s = new_session(Project::default());
     let layers = s.map().layers.len();
     let e = s.run("raster.elevationFromTiles", &params()).unwrap_err().to_string();
     assert!(e.contains("no elevation tile could be read") && e.contains("tiles address"), "{e}");
@@ -131,7 +135,7 @@ fn no_tile_at_all_is_an_error() {
 /// What can't be made is refused before any tile is asked for, with a way out.
 #[test]
 fn bad_parameters_are_refused_with_a_way_out() {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let run = |s: &mut Session, p: Value| s.run("raster.elevationFromTiles", &p).unwrap_err().to_string();
     // A box with west past east, or south past north, is the shared box check's to refuse.
     assert!(run(&mut s, json!({"bbox": [10.1, 45.0, 10.0, 45.1], "tiles": TILES})).contains("bbox is [west, south, east, north]"));
@@ -156,12 +160,12 @@ fn bad_parameters_are_refused_with_a_way_out() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn pictures_of_the_wrong_size_are_not_heights() {
-    if isolate_process_test("tests::elevation_tiles::pictures_of_the_wrong_size_are_not_heights") {
+    if isolate_process_test("elevation_tiles::pictures_of_the_wrong_size_are_not_heights") {
         return;
     }
     let big = picture(2048);
-    crate::render::rustgis_tiles::cache::set_fetcher(move |_, done| done(Ok(big.clone())));
-    let mut s = Session::new(Project::default());
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |_, done| done(Ok(big.clone())));
+    let mut s = new_session(Project::default());
     let e = s.run("raster.elevationFromTiles", &params()).unwrap_err().to_string();
     assert!(e.contains("no elevation tile could be read") && e.contains("not square pictures of 16 to 1024"), "{e}");
     assert!(s.map().layer_by_name("dem").is_none());
@@ -172,15 +176,15 @@ fn pictures_of_the_wrong_size_are_not_heights() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn one_odd_tile_does_not_decide_the_size() {
-    if isolate_process_test("tests::elevation_tiles::one_odd_tile_does_not_decide_the_size") {
+    if isolate_process_test("elevation_tiles::one_odd_tile_does_not_decide_the_size") {
         return;
     }
     let ((x0, _), (y0, _)) = range();
-    crate::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
         let (x, y) = xy(&url);
         done(Ok(if (x, y) == (x0, y0) { picture(8) } else { tile_png(height(x, y)) }));
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
@@ -199,14 +203,14 @@ fn one_odd_tile_does_not_decide_the_size() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_typed_crs_with_a_caveat_is_said() {
-    if isolate_process_test("tests::elevation_tiles::a_typed_crs_with_a_caveat_is_said") {
+    if isolate_process_test("elevation_tiles::a_typed_crs_with_a_caveat_is_said") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|url, done| {
         let (x, y) = xy(&url);
         done(Ok(tile_png(height(x, y))));
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let plain = s.notices_since(mark);
@@ -225,11 +229,11 @@ fn a_typed_crs_with_a_caveat_is_said() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_box_past_the_tiles_is_cut_and_said_and_a_key_is_kept_out() {
-    if isolate_process_test("tests::elevation_tiles::a_box_past_the_tiles_is_cut_and_said_and_a_key_is_kept_out") {
+    if isolate_process_test("elevation_tiles::a_box_past_the_tiles_is_cut_and_said_and_a_key_is_kept_out") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Ok(tile_png(100.0))));
-    let mut s = Session::new(Project::default());
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Ok(tile_png(100.0))));
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     let out = s
         .run(
@@ -255,10 +259,10 @@ const WKT_WITH_A_GRID: &str = r#"BOUNDCRS[SOURCECRS[PROJCRS["unknown",BASEGEOGCR
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn transparent_pixels_are_not_heights_and_are_counted() {
-    if isolate_process_test("tests::elevation_tiles::transparent_pixels_are_not_heights_and_are_counted") {
+    if isolate_process_test("elevation_tiles::transparent_pixels_are_not_heights_and_are_counted") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| {
         let mut pm = tiny_skia::Pixmap::new(256, 256).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(131, 232, 0, 255));
         // Clear the southern half of each tile so transparent cells definitely fall inside BOX.
@@ -268,7 +272,7 @@ fn transparent_pixels_are_not_heights_and_are_counted() {
         }
         done(Ok(pm.encode_png().unwrap()));
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let said: Vec<_> =
@@ -288,11 +292,11 @@ fn transparent_pixels_are_not_heights_and_are_counted() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn failed_tile_and_transparent_pixels_emit_one_loss_notice() {
-    if isolate_process_test("tests::elevation_tiles::failed_tile_and_transparent_pixels_emit_one_loss_notice") {
+    if isolate_process_test("elevation_tiles::failed_tile_and_transparent_pixels_emit_one_loss_notice") {
         return;
     }
     let ((x0, _), (y0, _)) = range();
-    crate::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
         let (x, y) = xy(&url);
         if (x, y) == (x0, y0) {
             done(Err("http status: 500".into()));
@@ -305,7 +309,7 @@ fn failed_tile_and_transparent_pixels_emit_one_loss_notice() {
         }
         done(Ok(pm.encode_png().unwrap()));
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let said: Vec<_> =
@@ -320,10 +324,10 @@ fn failed_tile_and_transparent_pixels_emit_one_loss_notice() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn empty_projected_output_is_an_error() {
-    if isolate_process_test("tests::elevation_tiles::empty_projected_output_is_an_error") {
+    if isolate_process_test("elevation_tiles::empty_projected_output_is_an_error") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| {
         // Put one opaque pixel at the far north-west corner (outside the requested box inside tile 0/0/0)
         // and leave the rest of the tile transparent.
         let mut pm = tiny_skia::Pixmap::new(256, 256).unwrap();
@@ -332,7 +336,7 @@ fn empty_projected_output_is_an_error() {
         }
         done(Ok(pm.encode_png().unwrap()));
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let layers = s.map().layers.len();
     let e = s
         .run("raster.elevationFromTiles", &json!({"bbox": [10.0, 0.0, 12.0, 2.0], "zoom": 0, "tiles": TILES, "name": "empty"}))
@@ -346,11 +350,11 @@ fn empty_projected_output_is_an_error() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn default_source_preserves_provider_attribution() {
-    if isolate_process_test("tests::elevation_tiles::default_source_preserves_provider_attribution") {
+    if isolate_process_test("elevation_tiles::default_source_preserves_provider_attribution") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Ok(tile_png(100.0))));
-    let mut s = Session::new(Project::default());
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Ok(tile_png(100.0))));
+    let mut s = new_session(Project::default());
     s.run("raster.elevationFromTiles", &json!({"bbox": BOX, "zoom": ZOOM, "name": "credited"})).unwrap();
     let r = s.map().layer_by_name("credited").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert!(r.copyright.as_deref().is_some_and(|c| c.contains("Terrain Tiles")), "{:?}", r.copyright);
@@ -361,14 +365,14 @@ fn default_source_preserves_provider_attribution() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn all_transparent_tiles_are_an_error() {
-    if isolate_process_test("tests::elevation_tiles::all_transparent_tiles_are_an_error") {
+    if isolate_process_test("elevation_tiles::all_transparent_tiles_are_an_error") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| {
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| {
         let pm = tiny_skia::Pixmap::new(256, 256).unwrap();
         done(Ok(pm.encode_png().unwrap()));
     });
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let layers = s.map().layers.len();
     let e = s.run("raster.elevationFromTiles", &params()).unwrap_err().to_string();
     assert!(e.contains("no elevation tile held any opaque heights"), "{e}");
@@ -379,11 +383,11 @@ fn all_transparent_tiles_are_an_error() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn default_cell_size_uses_projected_crs_units() {
-    if isolate_process_test("tests::elevation_tiles::default_cell_size_uses_projected_crs_units") {
+    if isolate_process_test("elevation_tiles::default_cell_size_uses_projected_crs_units") {
         return;
     }
-    crate::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Ok(tile_png(50.0))));
-    let mut s = Session::new(Project::default());
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Ok(tile_png(50.0))));
+    let mut s = new_session(Project::default());
     // EPSG:2263 is NAD83 / New York Long Island (ftUS). At lat ~40.72 and zoom 12, 256-cell tiles
     // have ground cells around 28.9 m (~95 ftUS).
     s.run(
@@ -401,12 +405,12 @@ fn default_cell_size_uses_projected_crs_units() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn default_cell_size_follows_decoded_tile_side() {
-    if isolate_process_test("tests::elevation_tiles::default_cell_size_follows_decoded_tile_side") {
+    if isolate_process_test("elevation_tiles::default_cell_size_follows_decoded_tile_side") {
         return;
     }
     let tile_512 = picture(512);
-    crate::render::rustgis_tiles::cache::set_fetcher(move |_, done| done(Ok(tile_512.clone())));
-    let mut s = Session::new(Project::default());
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |_, done| done(Ok(tile_512.clone())));
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();

@@ -2,11 +2,12 @@
 //! beside no-data or the raster's edge empty, as `gdaldem` does by default (#5520). The default
 //! still computes them from clamped or centre-filled neighbours and says so.
 
+use super::common::new_session;
 use rustgis_data::loss::LossCode;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 use serde_json::{Value, json};
 
-use crate::{Project, Session};
+use rustgis_engine::{Project, Session};
 
 /// A 7 × 7 plane rising east and south, its centre cell no-data.
 fn dem() -> Raster {
@@ -19,12 +20,12 @@ fn dem() -> Raster {
 
 /// Runs `cmd` with `params` on `dem` and returns `(output pixels, notices)`.
 fn run_pixels_and_notes(dem: Raster, cmd: &str, params: Value, out_name: &str) -> (Vec<f32>, Vec<(String, Option<LossCode>)>) {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let name = dem.name.clone();
     s.map_mut().add_raster(&name, rustgis_map::raster::RasterLayer::from_path(dem, "dem.tif"));
     let mark = s.notice_mark();
     s.run(cmd, &params).unwrap();
-    let notes = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
+    let notes = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
     let pixels =
         s.map().layer_by_name(out_name).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data.clone();
     (pixels, notes)
@@ -150,9 +151,9 @@ fn unreadable_compute_edges_is_noticed_on_function_and_chain() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn background_terrain_function_says_unread_compute_edges() {
-    use crate::cmd::workflows::raster_start;
+    use rustgis_engine::cmd::workflows::raster_start;
 
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().add_raster("dem", rustgis_map::raster::RasterLayer::from_path(dem(), "dem.tif"));
     let said = |s: &Session| s.notices.iter().filter(|n| n.text.contains("computeEdges = \"auto\" (read as false)")).count();
 

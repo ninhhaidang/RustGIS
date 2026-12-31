@@ -3,11 +3,12 @@
 //! map's right-click menu copies them (`2600000 mE  1200000 mN  EPSG:2056`), in the search box
 //! too; Georeference's Fit To Map View places the raster in the map's own system.
 
+use super::map_system_scan::{out_raster, scan_layer};
 use rustgis_geom::Coord;
 use serde_json::{Value, json};
 
-use super::{out_raster, scan_layer, world};
-use crate::Session;
+use super::common::world;
+use rustgis_engine::Session;
 
 /// Bern's old observatory, the Swiss grid's origin: E 2600000, N 1200000 in LV95 (EPSG:2056).
 const BERN: Coord = Coord { x: 7.438_632, y: 46.951_082 };
@@ -373,7 +374,8 @@ fn a_raster_layers_system_is_its_pixels() {
     let gt = GeoTransform { origin_x: 2_599_000.0, origin_y: 1_201_000.0, pixel_width: 100.0, pixel_height: -100.0 };
     let r = Raster::new("relief", 20, 20, vec![vec![1.0; 400]], gt, Crs::Epsg(2056), None, ColorHint::Gray, "Float32").unwrap();
     let bytes = geotiff::write(&r, 0).unwrap();
-    crate::cmd::raster::add_raster(&mut s, "relief", rustgis_map::RasterLayer::from_bytes(r, "relief.tif".to_string(), bytes)).unwrap();
+    rustgis_engine::cmd::raster::add_raster(&mut s, "relief", rustgis_map::RasterLayer::from_bytes(r, "relief.tif".to_string(), bytes))
+        .unwrap();
     away(&mut s);
     s.run("map.goToXY", &json!({"x": 2_600_000, "y": 1_200_000, "crs": "relief"})).unwrap();
     assert!(near_bern(&s));
@@ -429,7 +431,8 @@ fn projecting_an_unreferenced_scan_reports_missing_georeferencing() {
     .into_scan()
     .unwrap();
     let added =
-        crate::cmd::raster::add_raster(&mut s, "unplaced", rustgis_map::RasterLayer::from_bytes(r, "unplaced.tif", Vec::new())).unwrap();
+        rustgis_engine::cmd::raster::add_raster(&mut s, "unplaced", rustgis_map::RasterLayer::from_bytes(r, "unplaced.tif", Vec::new()))
+            .unwrap();
     let e = s.run("raster.project", &json!({"layer": "unplaced", "crs": "EPSG:3857"})).unwrap_err();
     assert_eq!(ErrorCode::from_message(&e), Some(ErrorCode::MissingGeoreferencing));
     let (primary, detail) = e.split_once("\n\n").unwrap();

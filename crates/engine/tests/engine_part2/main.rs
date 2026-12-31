@@ -9,9 +9,16 @@ use serde_json::{Value, json};
 
 mod arc_grid;
 mod city_model_group;
+mod elevation_tiles;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../common/export_files_fixture.rs"]
+mod export_files_fixture;
 #[cfg(not(target_arch = "wasm32"))]
 mod export_own_source;
+#[cfg(not(target_arch = "wasm32"))]
+mod export_selected;
 mod formats_out;
+mod frame_export_limits;
 mod grads;
 mod graphics_delete;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,14 +26,41 @@ mod hdf4;
 #[cfg(not(target_arch = "wasm32"))]
 mod held_databases;
 mod label_keys;
+mod mercator_terrain;
 mod mosaic_operator;
+#[path = "../../../../tests/support/ogc_server.rs"]
+mod ogc_server;
 mod own_grid_edits;
 mod own_segments;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../common/process_fixture.rs"]
+mod process_fixture;
 mod qgis_atlas;
+mod qgis_services;
+#[path = "../common/range_server_fixture.rs"]
+mod range_server_fixture;
+mod raster_mask;
 #[cfg(not(target_arch = "wasm32"))]
 mod remembered_database_packets;
+#[path = "../common/scaled_raster_fixture.rs"]
+mod scaled_raster_fixture;
+mod scaled_tiles;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../common/scene_export_fixture.rs"]
+mod scene_export_fixture;
+#[cfg(not(target_arch = "wasm32"))]
+mod scene_losses;
 #[cfg(not(target_arch = "wasm32"))]
 mod sources_own;
+#[path = "../common/symbology_dem.rs"]
+mod symbology_dem;
+mod terrain_edges;
+mod tile_fetch_error;
+mod tile_json_zoom;
+#[cfg(not(target_arch = "wasm32"))]
+mod wfs_cut_answers;
+mod zip_geotiff;
+mod zm_exports;
 
 #[test]
 fn area_rules_refuse_ambiguous_geometry_during_edits() {

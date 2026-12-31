@@ -1,11 +1,12 @@
 //! Slope and hillshade on a Mercator elevation model say its cells are shorter on the ground than
 //! stored (#4255); aspect, geographic and other projected models say nothing.
 
+use super::common::new_session;
 use rustgis_data::loss::LossCode;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 use serde_json::json;
 
-use crate::{Project, Session};
+use rustgis_engine::Project;
 
 /// 21 × 21 cells of 30 m, tilted, centred at 38.49° N, 122.99° W in Web Mercator.
 fn dem(name: &str, crs: Crs, gt: GeoTransform) -> Raster {
@@ -16,12 +17,12 @@ fn dem(name: &str, crs: Crs, gt: GeoTransform) -> Raster {
 
 /// What running `params` on `dem` says: each notice's text and loss code.
 fn said(dem: Raster, params: serde_json::Value) -> Vec<(String, Option<LossCode>)> {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let name = dem.name.clone();
     s.map_mut().add_raster(&name, rustgis_map::raster::RasterLayer::from_path(dem, "dem.tif"));
     let mark = s.notice_mark();
     s.run("raster.function", &params).unwrap();
-    s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect()
+    s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect()
 }
 
 fn mercator() -> Raster {
@@ -65,11 +66,11 @@ fn cell_scale_notes(notes: &[(String, Option<LossCode>)]) -> Vec<&String> {
 #[test]
 fn a_chain_of_terrain_steps_gives_one_notice_naming_each() {
     let steps = json!([{"function": "slope"}, {"function": "hillshade"}]);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().add_raster("dem3857", rustgis_map::raster::RasterLayer::from_path(mercator(), "dem.tif"));
     let mark = s.notice_mark();
     s.run("raster.functionChain", &json!({"layer": "dem3857", "steps": steps, "name": "out"})).unwrap();
-    let all: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
+    let all: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
     let found = cell_scale_notes(&all);
     assert_eq!(found.len(), 1, "{all:?}");
     assert!(found[0].contains("2 terrain steps") && found[0].contains("(slope)") && found[0].contains("(hillshade)"), "{}", found[0]);
@@ -167,11 +168,11 @@ fn world_mercator_says_so_too() {
 fn repeated_identical_terrain_steps_are_each_counted() {
     for function in ["slope", "hillshade"] {
         let steps = json!([{"function": function}, {"function": function, "azimuth": 90.0}]);
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         s.map_mut().add_raster("dem3857", rustgis_map::raster::RasterLayer::from_path(mercator(), "dem.tif"));
         let mark = s.notice_mark();
         s.run("raster.functionChain", &json!({"layer": "dem3857", "steps": steps, "name": "out"})).unwrap();
-        let all: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
+        let all: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
         let found = cell_scale_notes(&all);
         assert_eq!(found.len(), 1, "{function}: {all:?}");
         assert!(found[0].contains("2 terrain steps"), "{function}: {}", found[0]);
@@ -216,12 +217,12 @@ fn a_fitting_zfactor_past_the_range_is_not_offered() {
 
 /// Runs `cmd` with `params` on `dem` and returns `(output pixels, notices)`.
 fn run_pixels_and_notes(dem: Raster, cmd: &str, params: serde_json::Value, out_name: &str) -> (Vec<f32>, Vec<(String, Option<LossCode>)>) {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let name = dem.name.clone();
     s.map_mut().add_raster(&name, rustgis_map::raster::RasterLayer::from_path(dem, "dem.tif"));
     let mark = s.notice_mark();
     s.run(cmd, &params).unwrap();
-    let notes = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
+    let notes = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
     let pixels =
         s.map().layer_by_name(out_name).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data.clone();
     (pixels, notes)
@@ -385,7 +386,7 @@ fn ground_method_on_non_mercator_matches_planar_with_notice() {
 
 #[test]
 fn invalid_terrain_method_is_refused() {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().add_raster("dem3857", rustgis_map::raster::RasterLayer::from_path(mercator(), "dem.tif"));
 
     for function in ["slope", "aspect", "hillshade"] {
@@ -527,7 +528,7 @@ fn ground_method_handles_world_mercator_north_first_axes_and_refuses_pole_rows()
     // rather than silently falling back to planar while claiming row-by-row ground scaling.
     let extreme_gt = GeoTransform { origin_x: 0.0, origin_y: 1.0e9, pixel_width: 1000.0, pixel_height: -2.0e8 };
     let extreme = Raster::new("pole", 5, 6, vec![vec![10.0; 30]], extreme_gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().add_raster("pole", rustgis_map::raster::RasterLayer::from_path(extreme, "pole.tif"));
     let err = s.run("raster.function", &json!({"layer": "pole", "function": "slope", "method": "ground", "name": "out"})).unwrap_err();
     assert!(err.contains("Mercator ground scale") && err.contains("planar"), "extreme northing error: {err}");

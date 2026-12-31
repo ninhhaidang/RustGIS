@@ -5,8 +5,9 @@
 //! The layers are held in Robinson, a world projection, so every run converts them to
 //! longitude/latitude.
 
-use crate::Session;
+use super::common::new_session;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value, raster::Crs};
+use rustgis_engine::Session;
 use rustgis_geom::Coord;
 use serde_json::json;
 use std::borrow::Cow;
@@ -36,8 +37,8 @@ fn held(name: &str, kind: GeometryType, lonlat: Vec<Geometry>, far: Option<Geome
 /// "areas" (one square on it), both held in Robinson; with `far`, each has one more feature with a
 /// place that can't be given in longitude/latitude.
 fn session(far: bool) -> Session {
-    let mut s = Session::new(crate::Project::default());
-    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::dem_b64()})).unwrap();
+    let mut s = new_session(rustgis_engine::Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": super::symbology_dem::dem_b64()})).unwrap();
     let line = Geometry::Line(vec![vec![Coord::new(10.002, 45.002), Coord::new(10.038, 45.038)]]);
     let far_line = Geometry::Line(vec![vec![Coord::new(1_000_000.0, 5_000_000.0), FAR]]);
     let square = Geometry::Polygon(vec![vec![vec![
@@ -58,8 +59,8 @@ fn session(far: bool) -> Session {
     // The far places truly have none in longitude/latitude.
     let to = lines.lonlat_conversion().unwrap();
     assert_eq!(to.point(FAR), None);
-    crate::cmd::layer::add_dataset(&mut s, lines);
-    crate::cmd::layer::add_dataset(&mut s, areas);
+    rustgis_engine::cmd::layer::add_dataset(&mut s, lines);
+    rustgis_engine::cmd::layer::add_dataset(&mut s, areas);
     s
 }
 
@@ -225,7 +226,7 @@ fn profiles_and_a_search_area_leave_out_what_they_cant_place() {
         let (out, said) = run(&mut s, "profile.alongSelected", json!({"layer": dem, "lines": "lines"}));
         assert_eq!(out.as_array().unwrap().len(), 1);
         assert_eq!(said.len(), usize::from(far), "{said:?}");
-        let (geometries, notes) = crate::cmd::stac_area::selected_geometries(&s, &json!({"layer": "lines"})).unwrap();
+        let (geometries, notes) = rustgis_engine::cmd::stac_area::selected_geometries(&s, &json!({"layer": "lines"})).unwrap();
         assert_eq!(geometries.len(), 1);
         let unplaced: Vec<_> = notes
             .iter()
@@ -251,7 +252,7 @@ fn a_profile_says_the_points_and_the_lines_without_elevation_in_one_notice() {
     // From west of the DEM, whose edge is at 10° E.
     let out = Geometry::Line(vec![vec![Coord::new(9.98, 45.02), Coord::new(10.02, 45.02)]]);
     let far = Geometry::Line(vec![vec![Coord::new(1_000_000.0, 5_000_000.0), FAR]]);
-    crate::cmd::layer::add_dataset(&mut s, held("out", GeometryType::Polyline, vec![out], Some(far)));
+    rustgis_engine::cmd::layer::add_dataset(&mut s, held("out", GeometryType::Polyline, vec![out], Some(far)));
     s.run("select.rows", &json!({"layer": "out", "rows": [0, 1]})).unwrap();
     let mark = s.notice_mark();
     let p = s.run("profile.alongSelected", &json!({"layer": dem, "lines": "out", "samples": 100})).unwrap();
@@ -298,7 +299,7 @@ fn a_search_area_file_leaves_out_what_it_cant_place() {
         let path = dir.join(format!("area-{far}.shp"));
         rustgis_data::io::write_path(&ds, &path).unwrap();
         std::fs::write(path.with_extension("prj"), rustgis_data::raster::wkt::to_wkt(robinson()).unwrap()).unwrap();
-        let loaded = crate::cmd::stac_area::load_file(path.to_str().unwrap()).unwrap();
+        let loaded = rustgis_engine::cmd::stac_area::load_file(path.to_str().unwrap()).unwrap();
         // The reader keeps the far square as the file holds it and says so (#2032 C2f-4b), and the
         // search area leaves it out; a clean file says nothing of it.
         let said = loaded.notices.iter().any(|n| n.contains("longitude/latitude"));

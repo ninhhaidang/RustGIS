@@ -3,9 +3,13 @@
 //! band's scale and offset applied, its stretch and range in those units, said as a raster read
 //! whole says it, and its project requires `raster-scaled`. A project saved before draws as it did.
 
-use super::*;
+use super::common::new_session;
+use super::range_server_fixture::serve_ranges;
+use super::scaled_raster_fixture::draw_until;
 use rustgis_data::loss::LossCode;
 use rustgis_data::raster::cog::{Example, example_with};
+use rustgis_engine::{Project, Session};
+use serde_json::json;
 
 /// Over 10°–11° E, 45°–46° N, pixel (x, y) storing (x + y) % 256; band 1 scaled by 0.1 (`scaled`).
 fn file(scaled: bool) -> Vec<u8> {
@@ -26,7 +30,7 @@ fn landed(s: &mut Session, name: &str) {
 /// A session on a blank basemap (set before tile layers are added: it replaces those that aren't
 /// overlays).
 fn blank() -> Session {
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("map.basemap", &json!({"name": "blank"})).unwrap();
     s
 }
@@ -34,8 +38,8 @@ fn blank() -> Session {
 /// The map over the file, drawn 128 pixels a side.
 fn drawn(s: &mut Session) -> tiny_skia::Pixmap {
     s.run("map.zoomToExtent", &json!({"extent": [10.0, 45.0, 11.0, 46.0]})).unwrap();
-    let png = crate::cmd::share::map_png(s, Some(128.0), Some(128.0), None).unwrap();
-    crate::render::decode_png(&png).unwrap()
+    let png = rustgis_engine::cmd::share::map_png(s, Some(128.0), Some(128.0), None).unwrap();
+    rustgis_engine::render::decode_png(&png).unwrap()
 }
 
 /// Two drawings alike but for rounding (the values and their range go through the scale apart).
@@ -58,7 +62,7 @@ fn said(s: &Session, mark: u64) -> (bool, bool) {
 #[test]
 fn a_dated_series_and_a_cube_are_drawn_in_physical_units_when_asked() {
     let (base, _) = serve_ranges(file(true));
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let adds = [
         ("series", json!({"url": format!("{base}/aeti_{{date:YYYY}}.tif"), "dates": ["2024-01-01", "2025-01-01"]})),
         ("cube", json!({"url": format!("{base}/aeti.tif"), "cube": true})),
@@ -73,12 +77,12 @@ fn a_dated_series_and_a_cube_are_drawn_in_physical_units_when_asked() {
             s.run("layer.addUrl", &p).unwrap();
             landed(&mut s, &name);
             assert_eq!(said(&s, mark), (!scaled, scaled), "{name}: {:?}", s.notices_since(mark));
-            assert_eq!(crate::render::rustgis_tiles::cog::split(&url(&s, &name)).1.scaled, scaled, "{name}");
+            assert_eq!(rustgis_engine::render::rustgis_tiles::cog::split(&url(&s, &name)).1.scaled, scaled, "{name}");
         }
     }
     let text = s.project.saved_text(None).unwrap().0;
     assert!(serde_json::to_value(&s.project).unwrap()["requires"].as_array().is_some_and(|r| r.contains(&json!("raster-scaled"))));
-    let mut again = Session::new(Project::default());
+    let mut again = new_session(Project::default());
     let mark = again.notice_mark();
     again.run("project.openText", &json!({"text": text})).unwrap();
     for (name, _) in &adds {
@@ -86,7 +90,7 @@ fn a_dated_series_and_a_cube_are_drawn_in_physical_units_when_asked() {
         // Saved as a file is (the look kept past the address's other fragments), every date too.
         let t = again.map().tiles.iter().find(|t| t.name == format!("{name} true")).unwrap();
         let mut addresses = std::iter::once(&t.url).chain(&t.time_url).chain(t.time_urls.iter().map(|(_, u)| u));
-        assert!(addresses.all(|u| crate::render::rustgis_tiles::cog::split(u).1.scaled), "{name}: {}", t.url);
+        assert!(addresses.all(|u| rustgis_engine::render::rustgis_tiles::cog::split(u).1.scaled), "{name}: {}", t.url);
     }
     assert!(said(&again, mark).1, "{:?}", again.notices_since(mark));
 }
@@ -117,7 +121,7 @@ fn switched_to_physical_units_a_cube_draws_as_it_did() {
     let mark = before.notice_mark();
     before.run("project.openText", &json!({"text": saved})).unwrap();
     landed(&mut before, "cube");
-    assert!(!crate::render::rustgis_tiles::cog::split(&url(&before, "cube")).1.scaled);
+    assert!(!rustgis_engine::render::rustgis_tiles::cog::split(&url(&before, "cube")).1.scaled);
     assert!(alike(&stored, &drawn(&mut before)), "a project saved before draws as it did");
     assert_eq!(said(&before, mark), (true, false), "{:?}", before.notices_since(mark));
     assert!(serde_json::to_value(&before.project).unwrap().get("requires").is_none());
@@ -130,7 +134,7 @@ fn switched_to_physical_units_a_cube_draws_as_it_did() {
 #[test]
 fn a_switch_that_cant_keep_the_range_is_refused() {
     let (base, _) = serve_ranges(example_with(&Example { size: 64, tile: 16, bands: 3, scaled: true, ..Example::default() }));
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.run("layer.addUrl", &json!({"url": format!("{base}/a.tif#bands=1,2,3&range=0,100"), "cube": true, "name": "rgb"})).unwrap();
     landed(&mut s, "rgb");
     let before = url(&s, "rgb");

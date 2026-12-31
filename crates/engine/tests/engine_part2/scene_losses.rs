@@ -1,7 +1,8 @@
-use super::{mesh_feature, mesh_session, square};
-use crate::{Project, Session};
+use super::common::new_session;
+use super::scene_export_fixture::{mesh_feature, mesh_session, square};
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
+use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
 
 /// Export through the command, removing the temporary file before checking its contents.
@@ -56,7 +57,7 @@ fn web_scene_reports_degenerate_parts_and_preserves_clean_geometry() {
     assert!(!clean.notices.iter().any(|n| n.text.contains("Skipped") || n.text.contains("Dropped")), "{:?}", clean.notices);
     // An unusable result is an error that also explains what made the scene empty.
     let mut empty = mesh_session(json!([mesh_feature(short, 30.0)]));
-    let error = crate::cmd::sharing::share_bytes(&mut empty, "webScene", &json!({})).unwrap_err();
+    let error = rustgis_engine::cmd::sharing::share_bytes(&mut empty, "webScene", &json!({})).unwrap_err();
     assert!(error.contains("Skipped 1 polygon(s) whose outer ring has fewer than 3 vertices"), "{error}");
 }
 
@@ -67,7 +68,7 @@ fn web_scene_reports_the_feature_limit_and_does_not_count_filtered_rows() {
     for i in 0..=200_000 {
         ds.push(Some(Geometry::Point(Coord::new(f64::from(i) * 1e-7, 0.0))), vec![Attr::Int(i64::from(i))]);
     }
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     s.map_mut().add_dataset(ds);
     assert_eq!(positions(&scene(&mut s, "limit")), 400_000, "two positions per exported point");
     let expected = "1 feature(s) left out of the scene: the 200000 feature limit was reached";

@@ -1,7 +1,9 @@
 //! Labeling > Lock and pictures of the live map at a size of their own (#5115): they draw with the
 //! lock the map has and take none.
 
-use super::*;
+use super::common::{new_session, world};
+use rustgis_engine::{Project, Session};
+use serde_json::json;
 
 /// [`world`] with labels on Cities and Lock on, no lock taken yet.
 fn locked() -> Session {
@@ -16,7 +18,7 @@ fn locked() -> Session {
 fn a_sized_picture_takes_no_lock() {
     for (width, height) in [(Some(200.0), Some(150.0)), (Some(200.0), None), (None, Some(150.0))] {
         let mut s = locked();
-        crate::cmd::share::map_png(&mut s, width, height, None).unwrap();
+        rustgis_engine::cmd::share::map_png(&mut s, width, height, None).unwrap();
         assert!(s.map().label_lock.is_none(), "{width:?} x {height:?} took the lock");
         assert!(s.map().label_lock_line_anchors.is_empty());
     }
@@ -30,7 +32,7 @@ fn a_sized_picture_keeps_the_lock_held() {
     s.map_mut().label_lock = Some(vec![(key, rustgis_map::LockedPlace::default())]);
     s.map_mut().label_lock_line_anchors.insert(key, rustgis_geom::Coord::new(1.0, 2.0));
     let (lock, anchors) = (s.map().label_lock.clone(), s.map().label_lock_line_anchors.clone());
-    crate::cmd::share::map_png(&mut s, Some(200.0), Some(150.0), None).unwrap();
+    rustgis_engine::cmd::share::map_png(&mut s, Some(200.0), Some(150.0), None).unwrap();
     assert_eq!((&s.map().label_lock, &s.map().label_lock_line_anchors), (&lock, &anchors));
 }
 
@@ -41,7 +43,7 @@ fn a_sized_picture_that_fails_takes_no_lock() {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let drawn = {
         let _cancelled = rustgis_data::progress::also_stop_when(stop);
-        crate::cmd::share::map_png(&mut s, Some(200.0), Some(150.0), None)
+        rustgis_engine::cmd::share::map_png(&mut s, Some(200.0), Some(150.0), None)
     };
     assert!(drawn.is_err(), "the cancelled picture was made");
     assert!(s.map().label_lock.is_none(), "a picture that failed took the lock");
@@ -51,12 +53,12 @@ fn a_sized_picture_that_fails_takes_no_lock() {
 #[test]
 fn a_picture_of_the_view_takes_the_lock() {
     let mut s = locked();
-    crate::cmd::share::map_png(&mut s, None, None, None).unwrap();
+    rustgis_engine::cmd::share::map_png(&mut s, None, None, None).unwrap();
     assert!(s.map().label_lock.is_some());
 
     let mut s = locked();
     s.live_view = true;
-    crate::cmd::share::map_png(&mut s, None, None, None).unwrap();
+    rustgis_engine::cmd::share::map_png(&mut s, None, None, None).unwrap();
     assert!(s.map().label_lock.is_none(), "in-app capture must leave the live map's lock alone");
     assert!(s.map().label_lock_line_anchors.is_empty());
 }
@@ -133,7 +135,7 @@ fn a_map_pdf_takes_the_first_lock_only_where_no_view_draws_the_map() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_export_the_map_changed_under_keeps_no_lock() {
-    use crate::cmd::exports::{export_land, export_start};
+    use rustgis_engine::cmd::exports::{export_land, export_start};
     let dir = scratch(line!());
     for changed in [false, true] {
         let mut s = locked();
@@ -285,7 +287,7 @@ fn headless_first_export_lock_names_incomplete_streamed_layers() {
     }
 
     let make_session = |source: SourceLayer| {
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         s.map_mut().basemap = rustgis_map::Basemap::Blank;
         s.map_mut().add_streamed("Sites", source);
         s.view_size = (300.0, 200.0);
@@ -455,7 +457,7 @@ fn headless_first_export_lock_names_incomplete_streamed_layers() {
         let mut s = make_session(mock_source(Mode::Failed));
         let pdf = map_pdf(&mut s);
         assert!(!pdf.is_empty());
-        let failed = |n: &crate::Notice| n.text.contains("Sites") && n.text.contains("the server went away");
+        let failed = |n: &rustgis_engine::Notice| n.text.contains("Sites") && n.text.contains("the server went away");
         assert!(s.notices.iter().any(failed), "the failed read is said: {:?}", s.notices);
     }
 

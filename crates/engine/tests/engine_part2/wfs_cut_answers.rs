@@ -1,9 +1,10 @@
 //! A service's answer that holds only part of the features says so, with its loss code, on every
 //! path that adds it.
 
+use super::common::new_session;
 use super::ogc_server::{Route, Server};
-use crate::{Project, Session};
 use rustgis_data::loss::LossCode;
+use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
 
 const QUERY: &str = "SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=x:p";
@@ -23,7 +24,7 @@ fn cuts(command: &str, path: &str, body: &str, params: Value) -> Vec<(String, Op
     let route = format!("/{path}?{QUERY}");
     let server = Server::new(vec![Route::new(&route, body)]);
     let url = format!("{}{route}", server.base);
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mut p = json!({"url": url, "name": "t"});
     for (k, v) in params.as_object().into_iter().flatten() {
         p[k] = v.clone();
@@ -77,7 +78,7 @@ fn a_service_group_says_its_cut_layers_in_one_notice() {
     let server = Server::group_fixture();
     server.set(ITEMS, &cut(fixture_features()));
     server.set(LINE_ITEMS, &cut(fixture_lines()));
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     let group = s.run("service.import", &json!({"url": server.root()})).unwrap()["group"].clone();
     let notices = said(&s, mark);
@@ -96,7 +97,7 @@ fn a_service_group_says_its_cut_layers_in_one_notice() {
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].0.contains(": the server sent ") && !notices[0].0.contains("service layers"), "{notices:?}");
     // A single collection added from the service.
-    let mut s = Session::new(Project::default());
+    let mut s = new_session(Project::default());
     let mark = s.notice_mark();
     s.run("service.add", &json!({"url": server.root(), "layer": "places"})).unwrap();
     let notices = said(&s, mark);
@@ -111,7 +112,7 @@ fn a_service_group_says_its_cut_layers_in_one_notice() {
 fn a_gml_service_download_is_judged_with_its_request() {
     let said = |query: &str, attributes: &str| -> Vec<(String, Option<LossCode>)> {
         let body = gml(attributes);
-        let mut s = Session::new(Project::default());
+        let mut s = new_session(Project::default());
         let id = s.download_started();
         assert!(s.download_landed(id, body.into_bytes()));
         let url = format!("https://x.org/a.gml?SERVICE=WFS&REQUEST=GetFeature&TYPENAME=x:p&{query}");
