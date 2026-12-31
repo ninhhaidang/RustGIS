@@ -220,6 +220,35 @@ fn gdal_reads_every_system_colour_and_tile_we_write() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A raster file copied a row of tiles at a time keeps its pixel type, colours and no-data value.
+#[test]
+fn gdal_reads_a_stream_in_the_source_pixel_type() {
+    if !super::gdal::test_runs().unwrap() {
+        return;
+    }
+    let utm = SYSTEMS[1];
+    let table: Vec<[u8; 4]> = (0..256u32).map(|i| [i as u8, 255 - i as u8, 7, 255]).collect();
+    let cells = |top: f32| (0..6).map(|i| top - i as f32).collect::<Vec<f32>>();
+    let cases = [
+        (vec![cells(65_534.0)], ColorHint::Gray, PixelType::UInt16, Some(65_535.0)),
+        (vec![cells(5.0)], ColorHint::Gray, PixelType::Int16, None),
+        (vec![cells(200.0), cells(100.0), cells(50.0)], ColorHint::Rgb { alpha: false }, PixelType::UInt8, None),
+        (vec![cells(9.0)], ColorHint::Palette(table), PixelType::UInt8, Some(255.0)),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (i, (bands, color, data_type, nodata)) in cases.into_iter().enumerate() {
+        let r = raster((3, 2), bands, utm, nodata, color, data_type);
+        let path = dir.path().join(format!("{i}.tif"));
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut stream = cogwrite::TileStream::new(&r, 3, 2, cogwrite::Samples::Source, &mut file).unwrap();
+        let rows: Vec<&[f32]> = r.bands.iter().map(|b| b.data.as_slice()).collect();
+        stream.put_bands(&rows).unwrap();
+        stream.finish().unwrap();
+        let written: Vec<usize> = (0..r.bands.len()).collect();
+        assert_eq!(differences(&path, &r, utm.1, &written, data_type, nodata), Vec::<String>::new(), "case {i}");
+    }
+}
+
 /// Compare every pixel with GDAL, then give the in-place decoder only the metadata and one chunk
 /// at a time, as a range reader does. The GDAL-dependent case runs on hosts with its CLI.
 #[test]

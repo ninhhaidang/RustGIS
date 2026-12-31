@@ -199,7 +199,7 @@ thread_local! {
 /// can't read whole at that size: its samples' bytes as read, 8 a sample (64-bit samples, which
 /// the overview held may not say it has), past the 4 a sample of what a run reads whole, as the
 /// GeoTIFF reader decides it.
-fn too_large(input: &Input) -> Option<(u32, u32)> {
+pub(crate) fn too_large(input: &Input) -> Option<(u32, u32)> {
     input.file()?;
     let held = input.held();
     let full = held.overview?;
@@ -347,6 +347,18 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
+    /// `input`'s file `path`, `full` columns and rows, read a block at a time whatever its size.
+    pub(crate) fn of(input: &Input, layer: &str, path: &str, full: (u32, u32)) -> Reading {
+        Reading {
+            input: input.clone(),
+            layer: layer.to_string(),
+            path: path.to_string(),
+            full,
+            nodata: Nodata::default(),
+            stored_wide: std::cell::OnceCell::new(),
+        }
+    }
+
     /// An error for a step of a script on the app's window thread, which reading the file a block
     /// at a time would hold, as [`plan`] refuses one.
     pub(crate) fn refused_in_script(&self, s: &Session) -> Result<(), String> {

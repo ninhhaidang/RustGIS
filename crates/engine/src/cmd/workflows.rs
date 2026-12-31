@@ -306,6 +306,18 @@ impl Input {
         Ok(Input { held, layer: l.id, layer_name: l.name.clone(), file, open_guard: rl.open_guard.clone() })
     }
 
+    /// A layer whose file is read again at full size, whether or not it is read in place.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn of_file(
+        layer: u32,
+        layer_name: &str,
+        held: std::sync::Arc<Raster>,
+        path: &str,
+        open_guard: rustgis_data::open_guard::Kept,
+    ) -> Input {
+        Input { held, layer, layer_name: layer_name.to_string(), file: Some(path.to_string()), open_guard }
+    }
+
     /// The raster layer named `name`.
     pub(crate) fn of(input: &impl super::InputSource, name: &str) -> Result<Input, String> {
         let context = input.input_context();
@@ -733,7 +745,7 @@ pub(crate) fn ground_prepared(s: &mut Session, input: &Input, along: &Along, com
 /// A raster a command's work reads ([`Input::read`]), counted in
 /// [`rustgis_data::memory::held`] while it is held when it was read from its file.
 pub(crate) struct Read {
-    raster: std::sync::Arc<Raster>,
+    pub(crate) raster: std::sync::Arc<Raster>,
     _count: Option<std::sync::Arc<rustgis_data::memory::Holding>>,
     /// For a part of a file ([`Input::read_part`]), where it lies in the grid it was read from.
     #[cfg(not(target_arch = "wasm32"))]
@@ -845,6 +857,19 @@ impl Drop for RunReads {
             self.end();
         }
     }
+}
+
+/// Runs `work` so the files it reads are read at full size ([`Input::read`]), and gives what to
+/// say of those reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn noting_reads<T>(work: impl FnOnce() -> T) -> (T, Vec<rustgis_data::loss::Note>) {
+    let mut run = RunReads::start();
+    let done = work();
+    let read: Vec<super::gp::ReadNote> = run.end().into_iter().map(|r| r.note).collect();
+    let (plain, losses) = super::gp::tiled_read_said(&read, "its");
+    let plain = plain.into_iter().map(rustgis_data::loss::Note::plain);
+    let losses = losses.into_iter().map(|lost| rustgis_data::loss::Note::loss(lost.code, lost.text));
+    (done, plain.chain(losses).collect())
 }
 
 /// Runs `work` (command `name`'s) so the raster layers read in place it reads are read from their

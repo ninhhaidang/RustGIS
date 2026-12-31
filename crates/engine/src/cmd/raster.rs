@@ -20,6 +20,9 @@ use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 use rustgis_data::raster::pam::Scaling;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod export_full;
+
 /// Largest file opened from its contents in the browser, in bytes.
 pub const MAX_BROWSER_UPLOAD_BYTES: usize = 256 << 20;
 
@@ -211,10 +214,27 @@ pub fn commands() -> Vec<C> {
             {
                 return Err(format!("{}: {OVERVIEW_PENDING}", l.name));
             }
+            // A file read again at full size isn't read on the window's thread.
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.on_window_thread
+                && super::tile_export::target(s, p)?.is_none()
+                && let Some(l) = s.layer_id(p).ok().and_then(|id| s.map().layer(id))
+                && let Some(rl) = l.raster.as_ref()
+                && export_full::file_of(rl).is_some()
+                // An overview still being read isn't waited for here either: it would be
+                // followed by the whole file.
+                && (rl.overview_reading()
+                    || rl.preview_ok("checking whether its export reads the file").is_some_and(|r| r.overview.is_some()))
+            {
+                return Err(format!(
+                    "{}: its full raster is read from its file, which would hold the window here: run Export Raster from the ribbon",
+                    l.name
+                ));
+            }
             super::exports::write_here(s, p, "share.exportRaster")
         })
         .export("Export Raster", export_work).view().when(need_exportable).inputs(export_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
-            r#"{"layer"?, "path": "*.tif", "band"?: a whole band number from 1 | "all" (rasters that aren't colour ones: one band, the first by default, or "all" for every band in one file, with their names and the layer's no-data value, not with "cog"; a colour raster writes its colour bands), "cog"?: bool (a cloud-optimised GeoTIFF: 512 px tiles, Deflate, overviews; default false, an untiled GeoTIFF), "dataType"?: "UInt8"|"Int16"|"UInt16"|"Int32"|"Float32"|"Float64" (pixel type of the exported GeoTIFF or COG; integer types round to the nearest whole number, clip to the type's range, report the counts and fit NoData to the type; left out, the writer keeps its default type), "noData"?: number (NoData value to write into the file; must fit the exported pixel type; left out, the layer's NoData is kept when it fits and no valid cell uses it, or an unused value is chosen), "tiles"?: "a tile layer's name, or its index (0 = top): its raster tiles (XYZ, WMTS, WMS, a raster archive) put together as an RGBA GeoTIFF in Web Mercator; by default the tile layer picked in the Layers pane, when no layer is given or active", "bbox"?: "[west, south, east, north] in degrees, for a tile layer (default: the view's)", "zoom"?: "0..30, the tiles' zoom (default: about the zoom the view shows at one pixel a point, as on a standard-density screen); at most 1024 tiles and 8192 pixels a side"}"#,
+            r#"{"layer"?, "path": "*.tif", "band"?: a whole band number from 1 | "all" (rasters that aren't colour ones: one band, the first by default, or "all" for every band in one file, with their names and the layer's no-data value, not with "cog"; a colour raster writes its colour bands), "cog"?: bool (a cloud-optimised GeoTIFF: 512 px tiles, Deflate, overviews; default false, an untiled GeoTIFF), "dataType"?: "UInt8"|"Int16"|"UInt16"|"Int32"|"Float32"|"Float64" (pixel type of the exported GeoTIFF or COG; integer types round to the nearest whole number, clip to the type's range, report the counts and fit NoData to the type; left out, the writer keeps its default type), "noData"?: number (NoData value to write into the file; must fit the exported pixel type; left out, the layer's NoData is kept when it fits and no valid cell uses it, or an unused value is chosen), "tiles"?: "a tile layer's name, or its index (0 = top): its raster tiles (XYZ, WMTS, WMS, a raster archive) put together as an RGBA GeoTIFF in Web Mercator; by default the tile layer picked in the Layers pane, when no layer is given or active", "bbox"?: "[west, south, east, north] in degrees, for a tile layer (default: the view's)", "zoom"?: "0..30, the tiles' zoom (default: about the zoom the view shows at one pixel a point, as on a standard-density screen); at most 1024 tiles and 8192 pixels a side"} — a GeoTIFF on this computer held only as an overview is written at full size from its file, except on the window's thread (a script step, the Assistant, an attached agent, the phone's Export), where it is refused"#,
         ),
     ]
 }
@@ -4979,7 +4999,9 @@ pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), St
             s.say(n);
         }
     } else {
-        if !note.is_empty() {
+        if r.overview.is_some() {
+            s.notify_loss(rustgis_data::loss::LossCode::ApproximatedOverview, format!("Exported {file_name}{note}").into());
+        } else if !note.is_empty() {
             s.notify(format!("Exported {file_name}{note}"), false);
         }
         if let Some(note) = (!cog).then(|| color_table_note(&r, bi, every)).flatten() {
@@ -5022,10 +5044,17 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
         let cog = b(p, "cog") == Some(true);
         let params = p.clone();
         let download = s.download_room()?;
+        let id = s.layer_id(p)?;
+        let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
         let mut layer = layer.clone();
         return Ok(Box::new(move || {
             let pixels = layer.wait_for_overview()?;
             let raster = pixels.preview_ok("the export reports the reduced resolution of the file it writes");
+            if download.is_none()
+                && let Some(full) = export_full::of(id, &name, &layer, raster)
+            {
+                return full.write(&params, cog, options, &path);
+            }
             let (bi, every) = export_band(&params, raster, cog)?;
             export_pixels(raster, bi, every, cog, options, &path, download)
         }));
@@ -5034,6 +5063,15 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     let cog = b(p, "cog") == Some(true);
     let (bi, every) = export_band(p, &r, cog)?;
     let download = s.download_room()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if download.is_none()
+        && let Some(l) = s.map().layer(id)
+        && let Some(rl) = l.raster.as_ref()
+        && let Some(full) = export_full::of(id, &l.name, rl, &r)
+    {
+        let params = p.clone();
+        return Ok(Box::new(move || full.write(&params, cog, options, &path)));
+    }
     if let Some(bytes) = written_export(s, id, &r, bi, cog).filter(|_| !every && options.is_none()) {
         return Ok(Box::new(move || {
             // One write of bytes the layer holds, with no look at Cancel inside it: looked at before.
@@ -5326,9 +5364,18 @@ fn export_notes(path: &str, r: &Raster, note: &str, summary: Option<&raster::Exp
         notes.push(loss.prefixed(path));
     }
     let Some(s) = summary else {
-        notes.push(format!("Exported {path}{note}"));
+        notes.push(match r.overview {
+            Some(_) => Note::loss(LossCode::ApproximatedOverview, format!("Exported {path}{note}")),
+            None => Note::plain(format!("Exported {path}{note}")),
+        });
         return notes;
     };
+    if let Some((fw, fh)) = r.overview {
+        notes.push(Note::loss(
+            LossCode::ApproximatedOverview,
+            format!("{path}: it holds the {} × {} overview, not the full {fw} × {fh} raster", r.width, r.height),
+        ));
+    }
     let dt = s.data_type.name();
     let rounding = if s.rounded_cells > 0 {
         Some(format!(
