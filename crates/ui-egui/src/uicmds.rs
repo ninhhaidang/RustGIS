@@ -159,6 +159,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::new("ui.learn"),
     UiCommand::new("ui.linkCursors"),
     UiCommand::new("ui.magnifier"),
+    UiCommand::new("ui.map.autoRefresh"),
     UiCommand::new("ui.menu"),
     UiCommand { alias_of: Some("ui.modelDesigner"), ..UiCommand::new("ui.modelBuilder") },
     UiCommand { label: Some("Model Designer"), shortcut: Shortcut::Portable, ..UiCommand::new("ui.modelDesigner") },

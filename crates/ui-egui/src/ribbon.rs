@@ -1194,6 +1194,7 @@ fn tile_layers(ui: &mut Ui, app: &mut RustGisApp, t: &Tokens) {
     if let Some((cmd, p)) = action {
         let _ = app.run(cmd, p);
     }
+    auto_refresh_row(app, ui);
     ui.horizontal(|ui| {
         if ui.button(tl!("Add Tile Layer…")).on_hover_text(tl!("Add raster tiles, vector tiles or a map style by address.")).clicked() {
             let _ = app.run("ui.dialog", json!({"name": "addTiles"}));
@@ -1209,6 +1210,42 @@ fn tile_layers(ui: &mut Ui, app: &mut RustGisApp, t: &Tokens) {
             ui.close();
         }
     });
+}
+
+/// The Basemap menu's Auto-refresh row, for a map with web overlays (or while it is on).
+fn auto_refresh_row(app: &mut RustGisApp, ui: &mut Ui) {
+    let on = crate::autorefresh::minutes(app);
+    if on.is_none() && !crate::autorefresh::offered(app) {
+        return;
+    }
+    let mut picked = None;
+    submenu_row(ui, "", tl!("Auto-refresh overlays"), |ui| {
+        let off = choice_row(ui, on.is_none(), tl!("Off"));
+        crate::widgets::picked(ui, &off);
+        if off.clicked() {
+            picked = Some(0);
+        }
+        // An interval set by the command that isn't one of the menu's is listed, so it shows.
+        let mut choices = crate::autorefresh::CHOICES.to_vec();
+        choices.extend(on.filter(|m| !crate::autorefresh::CHOICES.contains(m)));
+        choices.sort_unstable();
+        for m in choices {
+            let minutes = m.to_string();
+            let label = if m == 1 {
+                tl!("Every minute").to_string()
+            } else {
+                crate::i18n::fmt("Every {minutes} minutes", &[("minutes", &minutes)])
+            };
+            let row = choice_row(ui, on == Some(m), label);
+            crate::widgets::picked(ui, &row);
+            if row.clicked() {
+                picked = Some(m);
+            }
+        }
+    });
+    if let Some(minutes) = picked {
+        let _ = app.run("ui.map.autoRefresh", json!({"minutes": minutes}));
+    }
 }
 
 fn offline_group(app: &mut RustGisApp, ui: &mut Ui) {

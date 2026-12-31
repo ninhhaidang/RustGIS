@@ -1709,6 +1709,109 @@ fn forgotten_as(url: &str) -> &str {
     if pmtiles || crate::mbtiles::check(url).is_ok() { url } else { crate::cog::split(url).0 }
 }
 
+/// Forgets what was read of every address made from one of `templates`
+/// (`…/{z}/{x}/{y}.png`, `…&BBOX={bbox-epsg-3857}`), as [`forget`] does for one address, and the
+/// pictures drawn from tiles. Other addresses keep what was read of them, as does one a server
+/// said to wait for (`Retry-After`), until that time: a whole file, when it is one of its pieces.
+pub fn forget_matching(templates: &[&str]) {
+    // Templates and cached addresses are compared as one resource, without a login's wrapper, a
+    // COG's look or a warped layer's layout.
+    fn base(url: &str) -> &str {
+        let url = canonical_resource(url);
+        url.split_once(rustgis_data::ogc::warp::MARK).map_or(url, |(base, _)| base)
+    }
+    let templates: Vec<String> = templates.iter().flat_map(|t| switched(base(t))).collect();
+    let made = |key: &str| templates.iter().any(|t| made_from(t, base(key)));
+    let waiting = |entry: &Entry| matches!(entry, Entry::Failed(e, at) if retry_after(e).is_some_and(|wait| at.elapsed() < wait));
+    let c = lock();
+    // A file read in pieces (a COG, a PMTiles archive) is one address to its server: while any
+    // of it waits, none of it is read again.
+    let busy: std::collections::HashSet<&str> = c
+        .slots
+        .iter()
+        .filter(|(_, slot)| waiting(&slot.entry) || slot.other.as_ref().is_some_and(|(_, e)| waiting(e)))
+        .map(|(k, _)| resource_of(k))
+        .collect();
+    let resources = c.slots.keys().filter(|k| made(k) && !busy.contains(resource_of(k))).map(|k| resource_of(k).to_string()).collect();
+    drop(busy);
+    drop(c);
+    forget_resources(&resources, &std::collections::HashSet::new());
+    // Drawn again from the tiles kept, so a basemap's aren't asked for.
+    crate::picture::forget();
+    crate::draw::forget_boxes();
+}
+
+/// `template` once for each choice of a `{switch:…}` whose choices hold a `/`, which no other
+/// filling does; any other template as it is.
+fn switched(template: &str) -> Vec<String> {
+    /// The most addresses one template stands for here.
+    const MOST: usize = 256;
+    let mut out = vec![template.to_string()];
+    for part in template.split("{switch:").skip(1) {
+        let Some((choices, _)) = part.split_once('}') else { continue };
+        if !choices.contains('/') || out.len().saturating_mul(choices.split(',').count()) > MOST {
+            continue;
+        }
+        let token = format!("{{switch:{choices}}}");
+        out = out.iter().flat_map(|t| choices.split(',').map(|c| t.replacen(&token, c, 1))).collect();
+    }
+    out
+}
+
+/// Whether `url` asks what `template` does: its path is the template's with each `{…}` filled in,
+/// and so are its query's parameters (names and values), in their order and with no others. A renderer asks for a
+/// view's picture with a size, a box, a resolution and a system of its own, so those aren't
+/// compared, whether the template has them or not.
+fn made_from(template: &str, url: &str) -> bool {
+    const RENDERERS: [&str; 11] =
+        ["bbox", "width", "height", "size", "dpi", "format_options", "map_resolution", "crs", "srs", "bboxsr", "imagesr"];
+    fn compared(query: &str) -> impl Iterator<Item = (&str, &str)> {
+        query.split('&').filter(|part| !part.is_empty()).map(|part| part.split_once('=').unwrap_or((part, ""))).filter(|(name, _)| {
+            let name = rustgis_data::address::percent_decode(name);
+            !RENDERERS.iter().any(|r| name.eq_ignore_ascii_case(r))
+        })
+    }
+    match (template.split_once('?'), url.split_once('?')) {
+        (None, None) => filled(template, url),
+        (Some((path, fixed)), Some((asked_path, query))) => {
+            let mut asked = compared(query);
+            filled(path, asked_path)
+                && compared(fixed).all(|(name, value)| asked.next().is_some_and(|(n, v)| filled(name, n) && filled(value, v)))
+                && asked.next().is_none()
+        }
+        _ => false,
+    }
+}
+
+/// Whether `url` is `template` with each `{…}` filled in. A filling holds no `/`, so a template
+/// doesn't take in the addresses of a deeper path.
+fn filled(template: &str, url: &str) -> bool {
+    let (head, mut rest) = match template.split_once('{') {
+        Some((head, rest)) => (head, rest),
+        None => return template == url,
+    };
+    let Some(mut url) = url.strip_prefix(head) else { return false };
+    loop {
+        let Some((_, after)) = rest.split_once('}') else { return false };
+        let (literal, next) = match after.split_once('{') {
+            Some((literal, next)) => (literal, Some(next)),
+            None => (after, None),
+        };
+        let Some(next) = next else {
+            return url.strip_suffix(literal).is_some_and(|filling| !filling.contains('/'));
+        };
+        // Placeholders side by side are one filling.
+        if !literal.is_empty() {
+            let Some((filling, tail)) = url.split_once(literal) else { return false };
+            if filling.contains('/') {
+                return false;
+            }
+            url = tail;
+        }
+        rest = next;
+    }
+}
+
 /// Forgets every resource of `resources` ([`forgotten_as`]) as [`forget`] does, and every cached
 /// answer whose canonical resource is one of `bases`. The cached answers are gone through once for
 /// all of them, and so are the archives, COG tiles and remote files, each cache once. Reads under
@@ -3233,6 +3336,113 @@ fn finished() {
 #[cfg(test)]
 fn store(url: &str, entry: Entry) {
     store_from(url, entry, crate::address::Reach::Local);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod auto_refresh_tests {
+    use super::*;
+
+    fn ready() -> Entry {
+        Entry::Ready(Arc::new(Payload::Json(serde_json::Value::Null)), 1, None)
+    }
+
+    #[test]
+    fn auto_refresh_forgets_warped_and_bound_overlays_and_keeps_a_servers_wait() {
+        let _turn = turn();
+        clear();
+        let warped = "https://w.example/wms?BBOX=1,2,3,4#rustgis-warp=3/1/2;crs=2056";
+        let picture = "https://w.example/wms?BBOX=5,6,7,8";
+        let bound_tile = "https://b.example/3/1/2.png";
+        let busy = "https://r.example/3/1/2.png";
+        let broken = "https://r.example/3/1/3.png";
+        for url in [warped, picture, bound_tile] {
+            store(url, ready());
+        }
+        store(busy, Entry::Failed("http status: 429 (retry after 3600 s)".into(), Instant::now()));
+        store(broken, Entry::Failed("http status: 500".into(), Instant::now()));
+        let bound =
+            rustgis_data::login_address::bind("0123456789abcdef", "https://b.example", "https://b.example/{z}/{x}/{y}.png").unwrap();
+        forget_matching(&[
+            "https://w.example/wms?BBOX={bbox-epsg-2056}#rustgis-warp={z}/{x}/{y};crs=2056",
+            &bound,
+            "https://r.example/{z}/{x}/{y}.png",
+        ]);
+        let kept: Vec<&str> = [warped, picture, bound_tile, busy, broken].into_iter().filter(|u| lock().slots.contains_key(*u)).collect();
+        assert_eq!(kept, [busy], "only the address a server said to wait for is kept");
+        clear();
+    }
+
+    #[test]
+    fn auto_refresh_forgets_what_renderers_ask_for_and_keeps_other_addresses() {
+        let _turn = turn();
+        clear();
+        let wms = "https://m.example/wms?REQUEST=GetMap&LAYERS=a&CRS=EPSG:3857";
+        // The one picture of the view, with its own size, a HiDPI resolution and another system.
+        let single = format!("{wms}&BBOX=1,2,3,4&WIDTH=800&HEIGHT=600&DPI=192&FORMAT_OPTIONS=dpi:181");
+        let projected = "https://m.example/wms?REQUEST=GetMap&LAYERS=a&CRS=EPSG:2056&BBOX=1,2,3,4&WIDTH=800&HEIGHT=600";
+        let cog = "https://c.example/a.tif";
+        let switched = "https://s.example/a/b/0/0/0.png";
+        let other_layer = "https://m.example/wms?REQUEST=GetMap&LAYERS=base&CRS=EPSG:3857&BBOX=1,2,3,4&WIDTH=256&HEIGHT=256";
+        let deeper = "https://s.example/a/b/base/0/0/0.png";
+        let trailing = "https://e.example/wms?LAYERS=e&BBOX=1,2,3,4&DPI=192";
+        let radar = "https://q.example/tile?id=radar_3_1_2";
+        let base_id = "https://q.example/tile?id=base_3_1_2";
+        // The same service at a time of its own: another address, which a basemap may read.
+        let historical = format!("{wms}&BBOX=1,2,3,4&WIDTH=256&HEIGHT=256&TIME=2020-01-01");
+        let all = [single.as_str(), projected, cog, switched, trailing, radar, other_layer, deeper, base_id, historical.as_str()];
+        for url in all {
+            store(url, ready());
+        }
+        forget_matching(&[
+            &format!("{wms}&BBOX={{bbox-epsg-3857}}&WIDTH=256&HEIGHT=256"),
+            "https://c.example/a.tif#bands=1",
+            "https://q.example/tile?id=radar_{z}_{x}_{y}",
+            // A trailing `&`, which a request leaves out, asks for nothing.
+            "https://e.example/wms?LAYERS=e&BBOX={bbox-epsg-3857}&",
+            "https://s.example/{switch:a/b,c}/{z}/{x}/{y}.png",
+        ]);
+        let kept: Vec<&str> = all.into_iter().filter(|u| lock().slots.contains_key(*u)).collect();
+        assert_eq!(kept, [other_layer, deeper, base_id, historical.as_str()]);
+        clear();
+    }
+
+    #[test]
+    fn auto_refresh_leaves_a_file_alone_while_its_server_says_to_wait() {
+        let _turn = turn();
+        clear();
+        let tile = |z: u8| format!("{}{z}/0/0@https://c.example/w.tif", crate::cog::SCHEME);
+        let (read, busy) = (tile(1), tile(2));
+        let other = "https://c.example/other.tif";
+        store(&read, ready());
+        store(&busy, Entry::Failed("http status: 429 (retry after 3600 s)".into(), Instant::now()));
+        store(other, ready());
+        forget_matching(&["https://c.example/w.tif#bands=1", other]);
+        let slots = lock();
+        assert!(slots.slots.contains_key(&busy), "the wait is kept, so the tile isn't asked for before its time");
+        assert!(slots.slots.contains_key(&read), "nor is its file read again meanwhile");
+        assert!(!slots.slots.contains_key(other), "another file is refreshed");
+        drop(slots);
+        // Once the time is up, the file is read again.
+        assert!(expire_failure(&busy));
+        forget_matching(&["https://c.example/w.tif#bands=1"]);
+        assert!(![&read, &busy].iter().any(|k| lock().slots.contains_key(k.as_str())));
+        clear();
+    }
+
+    #[test]
+    fn auto_refresh_fills_placeholders_in_parameter_names() {
+        let _turn = turn();
+        clear();
+        let asked = "https://q.example/name?tile1=2&z=3";
+        let others = ["https://q.example/name?other1=2&z=3", "https://q.example/name?tile1=2&zoom=3"];
+        for url in [asked, others[0], others[1]] {
+            store(url, ready());
+        }
+        forget_matching(&["https://q.example/name?tile{x}={y}&z={z}"]);
+        let kept: Vec<&str> = [asked, others[0], others[1]].into_iter().filter(|u| lock().slots.contains_key(*u)).collect();
+        assert_eq!(kept, others);
+        clear();
+    }
 }
 
 /// Moves a cached failure past its original retry deadline without fetching or changing clocks.

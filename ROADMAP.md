@@ -213,7 +213,7 @@ And alongside it:
   ([#882](https://github.com/opengeos/RustGIS/issues/882)) (inverted polygons, merged features
   and arrow lines import, and styles export as QML, today); add SLD styles.
 - A histogram for raster stretches.
-- More than two synced maps side by side _(open)_; auto-refresh for web service layers _(open)_.
+- More than two synced maps side by side _(open)_; auto-refresh kept with the project, and for web feature layers _(open)_.
 - GPU map: vector tiles and labels on the GPU tile layer
   ([#635](https://github.com/opengeos/RustGIS/issues/635),
   [#596](https://github.com/opengeos/RustGIS/issues/596)).

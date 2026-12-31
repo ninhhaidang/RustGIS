@@ -21,6 +21,7 @@ mod assistantpane;
 mod assistantpictures;
 #[cfg(not(target_arch = "wasm32"))]
 mod assistantstart;
+mod autorefresh;
 mod autosave;
 mod backstage;
 mod bookmarkpane;
@@ -1889,6 +1890,8 @@ pub struct UiState {
     /// National Map, Fields of the World): their documents, searches and choices.
     pub web_services: webdataui::State,
     pub service_import: Option<serviceui::Import>,
+    /// `ui.map.autoRefresh` while it is on.
+    pub(crate) auto_refresh: Option<autorefresh::AutoRefresh>,
     pub service_group_name: String,
     /// Add From Service › Catalogue: the search and the records found.
     pub csw: cswui::State,
@@ -2179,6 +2182,7 @@ impl Default for UiState {
             service_steps: Vec::new(),
             web_services: Default::default(),
             service_import: None,
+            auto_refresh: None,
             service_group_name: "My OGC Layer".into(),
             csw: Default::default(),
             stac: Default::default(),
@@ -7845,6 +7849,7 @@ impl RustGisApp {
                 self.map.trace_edges = on;
                 return Ok(serde_json::json!({"on": on}));
             }
+            "ui.map.autoRefresh" => return autorefresh::command(self, p),
             "ui.map.gpu" => {
                 self.map.gpu_enabled = p.get("on").and_then(Value::as_bool).unwrap_or(!self.map.gpu_enabled);
                 self.map.gpu_turned_off = !self.map.gpu_enabled;
@@ -11694,6 +11699,7 @@ impl RustGisApp {
         serviceui::poll(self, ctx);
         serviceui::poll_pages(self, ctx);
         arcgisui::poll_revocation(self, ctx);
+        autorefresh::poll(self, ctx, web_time::Instant::now());
         // Sources the AI Assistant or a background add brought in (not through `run`) are kept
         // too: a generation compared each frame. So is a default raster style it set.
         sourcespane::save(self);
