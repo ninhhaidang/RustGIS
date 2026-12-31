@@ -5385,9 +5385,10 @@ fn a_text_cut_at_the_most_lines_it_draws_starts_at_the_top() {
 ",
         )
     };
-    assert_eq!(text_shift(TextVAlign::Bottom, 5000.0, 10.0, &text(201), 1.0), 0.0);
-    assert_eq!(text_shift(TextVAlign::Bottom, 5000.0, 10.0, &text(200), 1.0), block_shift(TextVAlign::Bottom, 5000.0, 10.0, 200, 1.0));
-    assert!(text_shift(TextVAlign::Bottom, 5000.0, 10.0, &text(200), 1.0) > 0.0);
+    let shift = |n| text_shift(TextVAlign::Bottom, 5000.0, 10.0, Words::plain(&text(n)), 1.0);
+    assert_eq!(shift(201), 0.0);
+    assert_eq!(shift(200), block_shift(TextVAlign::Bottom, 5000.0, 10.0, 200.0));
+    assert!(shift(200) > 0.0);
 }
 
 /// The cut-off check steps by the spaced pitch, as the page draws: a wider spacing leaves lines
@@ -5516,9 +5517,9 @@ fn hostile_text_block_settings_draw_clamped() {
         (TextVAlign::Bottom, f64::INFINITY, 10.0, 1.0),
         (TextVAlign::Invalid, 100.0, 10.0, 1.0),
     ] {
-        assert_eq!(block_shift(v, box_h, px, 3, ls), 0.0, "{v:?} {box_h} {px} {ls}");
+        assert_eq!(block_shift(v, box_h, px, 1.0 + 2.0 * ls), 0.0, "{v:?} {box_h} {px} {ls}");
     }
-    assert_eq!(block_shift(TextVAlign::Bottom, 100.0, 10.0, 0, 1.0), 0.0, "no line");
+    assert_eq!(block_shift(TextVAlign::Bottom, 100.0, 10.0, 0.0), 0.0, "no line");
     let info = PageInfo::default();
     let draw = |v, ls| render(&block_page("one\ntwo", 60.0, &|k| set_block(k, v, ls, TextCase::Invalid)), &mut [], 96.0, &info).unwrap();
     assert_eq!(draw(TextVAlign::Invalid, f64::NAN).data(), draw(TextVAlign::Top, 1.0).data());

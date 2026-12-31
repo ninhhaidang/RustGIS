@@ -299,7 +299,7 @@ pub fn show(
             let input_label = ui.label(tl!("Read marks"));
             // Named for assistive technology, as its label sits in the other column.
             let r = ui.checkbox(m, "").labelled_by(input_label.id).on_hover_text(tl!(
-                "Draw the parts marked **bold**, *italic* and {color=#A8431F}color{/color} in that look, without the marks"
+                "Draw the parts marked **bold**, *italic*, {color=#A8431F}color{/color} and {size=8}size in points{/size} in that look, without the marks"
             ));
             let on = *m;
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, tl!("Read marks")));

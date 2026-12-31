@@ -1,5 +1,5 @@
-//! Inline marks in a layout text (#5198): `**bold**`, `*italic*` and `{color=#A8431F}…{/color}`,
-//! read when the text's `markup` is on.
+//! Inline marks in a layout text (#5198): `**bold**`, `*italic*`, `{color=#A8431F}…{/color}` and
+//! `{size=8}…{/size}`, read when the text's `markup` is on.
 
 use super::*;
 
@@ -12,7 +12,12 @@ pub struct MarkLook {
     pub italic: bool,
     /// Its letters' colour; none, the text's.
     pub color: Option<Rgba>,
+    /// Its letters' size in points, within [`MARK_SIZE`]; none, the text's.
+    pub size: Option<f32>,
 }
+
+/// The sizes a `{size=…}` mark takes, in points: those a text is drawn at.
+pub const MARK_SIZE: std::ops::RangeInclusive<f32> = 2.0..=400.0;
 
 /// A part of a marked text in one look, its marks taken out.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +31,8 @@ pub struct MarkedPart {
 pub struct Marked {
     pub parts: Vec<MarkedPart>,
     /// The marks in braces that aren't read, as written, in order: a colour that isn't
-    /// `#RRGGBB` or `#RRGGBBAA`, one never closed or never opened, and any other word (`{size=…}`).
+    /// `#RRGGBB` or `#RRGGBBAA`, a size that isn't a number within [`MARK_SIZE`], one never closed
+    /// or never opened, and any other word (`{weight=…}`).
     /// They stay in `parts` as typed.
     pub unread: Vec<String>,
 }
@@ -47,7 +53,7 @@ impl Marked {
 }
 
 /// The most marks of a kind open at once, which bounds the search for the one a closing mark ends.
-/// A colour past it isn't read; past it, the star open the longest is text.
+/// A colour or size past it isn't read; past it, the star open the longest is text.
 const MAX_OPEN_MARKS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,50 +65,66 @@ enum Item<'a> {
         starts: bool,
         ends: bool,
     },
-    /// A `{color=…}` or, without a colour, a `{/color}`; `read` once it has its other end.
-    Color {
+    /// A mark in braces; `read` once it has its other end.
+    Braced {
         raw: &'a str,
-        color: Option<Rgba>,
+        brace: Brace,
         read: bool,
     },
     /// A mark in braces that isn't read.
     Unread(&'a str),
 }
 
+/// What a mark in braces sets: a value it starts, or none, where it ends the last one.
+#[derive(Clone, Copy, PartialEq)]
+enum Brace {
+    Color(Option<Rgba>),
+    Size(Option<f32>),
+}
+
+impl Brace {
+    fn starts(self) -> bool {
+        matches!(self, Brace::Color(Some(_)) | Brace::Size(Some(_)))
+    }
+}
+
 /// Reads the marks of `text`. `**` and `*` start a part where a character that isn't a space
 /// follows them and end it where one comes before, so `2 * 3` has none; the marks nest, may span
-/// lines, and a mark without its other end is text, as typed. Stars pair within a colour, not
-/// across its ends. A backslash before `*` or `\` makes it that character. A token in braces
+/// lines, and a mark without its other end is text, as typed. Stars pair within a colour or a size,
+/// not across its ends. A backslash before `*` or `\` makes it that character. A token in braces
 /// (`{scale}`, `{count:Layer}`) is kept whole, whatever it holds.
 pub fn read_markup(text: &str) -> Marked {
     let mut items = items_of(text);
-    pair_colors(&mut items);
+    pair_braces(&mut items);
     // The text and looks so far, each star that starts a part kept as text until it is ended.
     let mut out: Vec<Built> = Vec::new();
-    // The stars open: where each is in `out`, the run it was written in, and how many colours are
-    // open round it.
+    // The stars open: where each is in `out`, the run it was written in, and how many marks in
+    // braces are open round it.
     let mut open: Vec<(usize, usize, usize)> = Vec::new();
-    let mut colors = 0_usize;
+    // The marks in braces open: where each starts, and whether it is a colour.
+    let mut braces: Vec<(usize, bool)> = Vec::new();
     for (at, item) in items.iter().enumerate() {
         match *item {
             Item::Text(t) => out.push(Built::Text(t)),
-            Item::Unread(raw) | Item::Color { raw, read: false, .. } => out.push(Built::Unread(raw)),
-            Item::Color { color: Some(c), .. } => {
-                colors += 1;
-                out.push(Built::Color(Some(c)));
-            }
-            Item::Color { color: None, .. } => {
-                // The stars opened in it have no end outside it.
-                open.retain(|o| o.2 < colors);
-                colors = colors.saturating_sub(1);
-                out.push(Built::Color(None));
+            Item::Unread(raw) | Item::Braced { raw, read: false, .. } => out.push(Built::Unread(raw)),
+            Item::Braced { brace, .. } => {
+                let color = matches!(brace, Brace::Color(_));
+                if brace.starts() {
+                    braces.push((at, color));
+                } else if let Some(k) = braces.iter().rposition(|b| b.1 == color) {
+                    // The last of its kind, which one of the other can still be open in: the stars
+                    // opened since it started have no end outside it.
+                    let (started, _) = braces.remove(k);
+                    open.retain(|o| o.1 < started);
+                }
+                out.push(Built::Brace(brace));
             }
             Item::Stars { run, starts, ends } => {
                 let mut left = run.len();
                 while ends && left > 0 {
-                    // The nearest one these stars can end, within the innermost colour.
+                    // The nearest one these stars can end, within the innermost braces.
                     let bold_at = |&(i, ..): &(usize, usize, usize)| matches!(out.get(i), Some(Built::Star { bold: true, .. }));
-                    let found = open.iter().rposition(|o| o.2 == colors && (left == 3 || bold_at(o) == (left == 2)));
+                    let found = open.iter().rposition(|o| o.2 == braces.len() && (left == 3 || bold_at(o) == (left == 2)));
                     let Some(mut k) = found else { break };
                     let bold = bold_at(&open[k]);
                     // `***a** b*`: the stars of one run start in the order they are ended.
@@ -131,13 +153,24 @@ pub fn read_markup(text: &str) -> Marked {
                     if open.len() >= MAX_OPEN_MARKS {
                         open.remove(0);
                     }
-                    open.push((out.len(), at, colors));
+                    open.push((out.len(), at, braces.len()));
                     out.push(Built::Star { bold, on: None });
                 }
             }
         }
     }
     parts_of(&out)
+}
+
+/// Whether `text` has a size mark that is read when its marks are, even with nothing in it: a
+/// reader without the mark draws it as typed.
+pub fn marks_size(text: &str) -> bool {
+    if !text.contains('{') {
+        return false;
+    }
+    let mut items = items_of(text);
+    pair_braces(&mut items);
+    items.iter().any(|item| matches!(item, Item::Braced { brace: Brace::Size(_), read: true, .. }))
 }
 
 /// The text and the marks of `text`, in order.
@@ -181,10 +214,13 @@ fn items_of(text: &str) -> Vec<Item<'_>> {
 /// The mark `raw`, `inner` in braces; `None` for another token. Its name in any case, as spaced.
 fn mark_in_braces<'a>(raw: &'a str, inner: &str) -> Option<Item<'a>> {
     let (name, value) = inner.split_once('=').map_or((inner, None), |(n, v)| (n, Some(v.trim())));
+    let braced = |brace| Item::Braced { raw, brace, read: false };
     match (name.trim().to_ascii_lowercase().as_str(), value) {
-        ("color", Some(v)) => Some(mark_color(v).map_or(Item::Unread(raw), |c| Item::Color { raw, color: Some(c), read: false })),
-        ("/color", None) => Some(Item::Color { raw, color: None, read: false }),
-        // Written as a mark is (`{size=8}`, `{/size}`), which no token is: a token has a colon
+        ("color", Some(v)) => Some(mark_color(v).map_or(Item::Unread(raw), |c| braced(Brace::Color(Some(c))))),
+        ("/color", None) => Some(braced(Brace::Color(None))),
+        ("size", Some(v)) => Some(mark_size(v).map_or(Item::Unread(raw), |s| braced(Brace::Size(Some(s))))),
+        ("/size", None) => Some(braced(Brace::Size(None))),
+        // Written as a mark is (`{weight=8}`, `{/weight}`), which no token is: a token has a colon
         // before any `=` it holds.
         (name, value) => {
             let word = if value.is_some() { Some(name) } else { name.strip_prefix('/') };
@@ -193,35 +229,32 @@ fn mark_in_braces<'a>(raw: &'a str, inner: &str) -> Option<Item<'a>> {
     }
 }
 
-/// Marks as read each colour that is ended, and what ends it.
-fn pair_colors(items: &mut [Item]) {
+/// Marks as read each colour or size that is ended, and what ends it: the last one of its kind.
+fn pair_braces(items: &mut [Item]) {
     // One past the limit is kept as `None`: its end is its own, and neither is read.
-    let mut open: Vec<Option<usize>> = Vec::new();
+    let (mut colors, mut sizes): (Vec<Option<usize>>, Vec<Option<usize>>) = Default::default();
     for i in 0..items.len() {
-        let started = match items[i] {
-            Item::Color { color: Some(_), .. } => {
-                open.push((open.len() < MAX_OPEN_MARKS).then_some(i));
-                continue;
-            }
-            Item::Color { color: None, .. } => open.pop().flatten(),
-            _ => continue,
-        };
-        let Some(started) = started else { continue };
+        let Item::Braced { brace, .. } = items[i] else { continue };
+        let open = if matches!(brace, Brace::Color(_)) { &mut colors } else { &mut sizes };
+        if brace.starts() {
+            open.push((open.len() < MAX_OPEN_MARKS).then_some(i));
+            continue;
+        }
+        let Some(started) = open.pop().flatten() else { continue };
         for end in [started, i] {
-            if let Item::Color { read, .. } = &mut items[end] {
+            if let Item::Braced { read, .. } = &mut items[end] {
                 *read = true;
             }
         }
     }
 }
 
-/// What a marked text is made of, its colours paired.
+/// What a marked text is made of, its marks in braces paired.
 #[derive(Clone, Copy)]
 enum Built<'a> {
     Text(&'a str),
     Unread(&'a str),
-    /// A colour started, or the last one ended.
-    Color(Option<Rgba>),
+    Brace(Brace),
     /// `**` or `*`: whether it starts its part or ends it, once it has its other end.
     Star {
         bold: bool,
@@ -232,7 +265,7 @@ enum Built<'a> {
 /// The parts of the marks read, those without their other end as text.
 fn parts_of(built: &[Built]) -> Marked {
     let mut out = Marked::default();
-    let (mut bolds, mut italics, mut colors) = (0_usize, 0_usize, Vec::new());
+    let (mut bolds, mut italics, mut colors, mut sizes) = (0_usize, 0_usize, Vec::new(), Vec::new());
     for item in built {
         let text = match *item {
             Built::Text(t) => t,
@@ -252,16 +285,17 @@ fn parts_of(built: &[Built]) -> Marked {
                 *n = if on { *n + 1 } else { n.saturating_sub(1) };
                 continue;
             }
-            Built::Color(Some(c)) => {
-                colors.push(c);
-                continue;
-            }
-            Built::Color(None) => {
-                colors.pop();
+            Built::Brace(brace) => {
+                match brace {
+                    Brace::Color(Some(c)) => colors.push(c),
+                    Brace::Color(None) => _ = colors.pop(),
+                    Brace::Size(Some(s)) => sizes.push(s),
+                    Brace::Size(None) => _ = sizes.pop(),
+                }
                 continue;
             }
         };
-        let look = MarkLook { bold: bolds > 0, italic: italics > 0, color: colors.last().copied() };
+        let look = MarkLook { bold: bolds > 0, italic: italics > 0, color: colors.last().copied(), size: sizes.last().copied() };
         match out.parts.last_mut() {
             _ if text.is_empty() => {}
             Some(last) if last.look == look => last.text.push_str(text),
@@ -269,6 +303,11 @@ fn parts_of(built: &[Built]) -> Marked {
         }
     }
     out
+}
+
+/// A mark's size in points, a number within [`MARK_SIZE`].
+fn mark_size(s: &str) -> Option<f32> {
+    s.parse().ok().filter(|v| MARK_SIZE.contains(v))
 }
 
 /// A mark's colour: `#RRGGBB` or `#RRGGBBAA`, and nothing else.
@@ -281,11 +320,12 @@ fn mark_color(s: &str) -> Option<Rgba> {
 mod tests {
     use super::*;
 
-    /// The parts of `text`, each with its look: `b`, `i` and its colour.
+    /// The parts of `text`, each with its look: `b`, `i`, its colour and its size.
     fn read(text: &str) -> Vec<(String, String)> {
         let look = |l: MarkLook| {
             let color = l.color.map(|c| c.hex()).unwrap_or_default();
-            format!("{}{}{color}", if l.bold { "b" } else { "" }, if l.italic { "i" } else { "" })
+            let size = l.size.map(|s| s.to_string()).unwrap_or_default();
+            format!("{}{}{color}{size}", if l.bold { "b" } else { "" }, if l.italic { "i" } else { "" })
         };
         read_markup(text).parts.into_iter().map(|p| (p.text, look(p.look))).collect()
     }
@@ -307,6 +347,33 @@ mod tests {
         is("**two\nlines**", &[("two\nlines", "b")]);
         is("{color=#A8431F}a {color=#00ff0080}*b*{/color} c{/color}", &[("a ", "#A8431F"), ("b", "i#00FF0080"), (" c", "#A8431F")]);
         is("a**b**c", &[("a", ""), ("b", "b"), ("c", "")]);
+    }
+
+    #[test]
+    fn a_size_nests_with_the_other_marks() {
+        is("Pico\n{size=8}2.892 m{/size}", &[("Pico\n", ""), ("2.892 m", "8")]);
+        is("{size=8}a {Size = 10.5 }*b*{/SIZE} c{/size}", &[("a ", "8"), ("b", "i10.5"), (" c", "8")]);
+        is("{size=8}a{color=#000000}b{/color}{/size}", &[("a", "8"), ("b", "#0000008")]);
+        // Each ends the last of its kind, so the two may cross.
+        is("{size=8}a{color=#000000}b{/size}c{/color}", &[("a", "8"), ("b", "#0000008"), ("c", "#000000")]);
+        // Stars don't reach across its ends.
+        is("**a {size=8}b** c{/size}", &[("**a ", ""), ("b** c", "8")]);
+        // Nor those of one that has ended, with as many open round them once two have crossed.
+        is("{size=8}*a{color=#000000}b{/size}c*{/color}", &[("*a", "8"), ("b", "#0000008"), ("c*", "#000000")]);
+        is("{color=#000000}*a{size=8}b{/color}c*{/size}", &[("*a", "#000000"), ("b", "#0000008"), ("c*", "8")]);
+        is("*a{size=8}b{color=#000000}c{/size}d{/color}e*", &[("a", "i"), ("b", "i8"), ("c", "i#0000008"), ("d", "i#000000"), ("e", "i")]);
+        for (text, sized) in [
+            ("{size=2}a{/size}", true),
+            ("{size=400}a{/size}", true),
+            ("a{size=8}{/size}b", true),
+            ("{size=8}a", false),
+            ("{size=1}a{/size}", false),
+            ("a", false),
+        ] {
+            assert_eq!(marks_size(text), sized, "{text}");
+        }
+        let nested = format!("{}x{}", "{size=8}".repeat(MAX_OPEN_MARKS + 1), "{/size}".repeat(MAX_OPEN_MARKS + 1));
+        assert_eq!(read_markup(&nested).unread, ["{size=8}", "{/size}"]);
     }
 
     #[test]
@@ -338,6 +405,13 @@ mod tests {
             "{/color}",
             "{size=8}",
             "{/size}",
+            "{size=1.9}",
+            "{size=401}",
+            "{size=-8}",
+            "{size=8pt}",
+            "{size=NaN}",
+            "{size=inf}",
+            "{size=}",
             "{weight=bold}",
             "{/weight}",
         ] {
@@ -363,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_text_of_nothing_but_marks_is_read_whole() {
-        for mark in ["*a ", "**a ", "{color=#000000}", "*", "{", "\\", "***a", "é*"] {
+        for mark in ["*a ", "**a ", "{color=#000000}", "{size=8}", "*", "{", "\\", "***a", "é*"] {
             let text = mark.repeat(MAX_TEXT_CHARS);
             let kept: usize = read_markup(&text).parts.iter().map(|p| p.text.len()).sum();
             assert!(kept <= text.len(), "{mark}");

@@ -148,6 +148,178 @@ fn a_marked_text_wraps_by_the_widths_it_draws() {
     assert!(long.s.lines().count() > 1);
 }
 
+/// The rows of the page `l` with dark ink, as (first, last) of each run of them.
+fn inked_rows(l: &Layout) -> Vec<(u32, u32)> {
+    let p = drawn(l);
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for y in 0..p.height() {
+        if (0..p.width()).any(|x| p.pixel(x, y).is_some_and(|c| c.red() < 128)) {
+            match runs.last_mut() {
+                Some(last) if last.1 + 1 == y => last.1 = y,
+                _ => runs.push((y, y)),
+            }
+        }
+    }
+    runs
+}
+
+/// A part in a size of its own (#5198) is drawn as a text of that size is, on its line's one
+/// baseline, which is that of the line's largest part.
+#[test]
+fn a_part_in_its_own_size_shares_the_baseline() {
+    for (text, scale) in [("Pico {size=6}HH{/size}", 1.0), ("Pico {size=24}HH{/size}", 2.0)] {
+        let d = marked(text, false, TextCase::None, plain());
+        let (line, _) = d.words().lines().next().unwrap();
+        assert_eq!(line.scale(), scale, "{text}");
+        let (px, face) = (40.0, text::Face::default());
+        let pieces: Vec<_> = line.pieces(px, face, 0.0).collect();
+        assert_eq!((pieces[0].px, pieces[1].px), (px, px * if scale == 1.0 { 0.5 } else { 2.0 }));
+        assert_eq!(pieces[1].pen, text::styled_advance("Pico ", px, face, 0.0));
+        let base = text::styled_base(px * scale, face);
+        for p in &pieces {
+            assert!((p.down + text::styled_base(p.px, face) - base).abs() < 1e-3, "{text}: one baseline");
+        }
+        assert_eq!(line.advance(px, face, 0.0), pieces[1].pen + text::styled_advance("HH", pieces[1].px, face, 0.0));
+    }
+    // Letters with no foot under the baseline end on it, whatever their size.
+    let rows = inked_rows(&page("H{size=24}H{/size}{size=6}H{/size}", true, |_| {}));
+    let alone = inked_rows(&page("{size=24}H{/size}", true, |_| {}));
+    assert_eq!(rows, alone, "the smaller ones within the largest's rows");
+}
+
+/// Lines are as tall as their largest part, so a text all in one mark's size draws as a text of
+/// that size, and a block of a title and a smaller line is centred by its own height.
+#[test]
+fn a_lines_height_is_its_largest_parts() {
+    for v in [TextVAlign::Top, TextVAlign::Middle, TextVAlign::Bottom] {
+        let set = |size: f64| {
+            move |k: &mut ElementKind| {
+                if let ElementKind::Text { size: own, valign, line_spacing, .. } = k {
+                    (*own, *valign, *line_spacing) = (size, v, 1.4);
+                }
+            }
+        };
+        let (own, all) = (drawn(&page("HH\nHH\nHH", false, set(8.0))), drawn(&page("{size=8}HH\nHH\nHH{/size}", true, set(16.0))));
+        let differ = own.pixels().iter().zip(all.pixels()).filter(|(a, b)| a.red().abs_diff(b.red()) > 16).count();
+        assert!(differ == 0, "{v:?}: {differ} pixels");
+    }
+    let block = |text: &str, v| {
+        let rows = inked_rows(&page(text, true, |k| {
+            if let ElementKind::Text { valign, .. } = k {
+                *valign = v;
+            }
+        }));
+        (rows[0].0, rows[rows.len() - 1].1, rows)
+    };
+    let text = "H\n{size=6}H{/size}";
+    let (top, _, rows) = block(text, TextVAlign::Top);
+    let heights: Vec<u32> = rows.iter().map(|(a, b)| b - a + 1).collect();
+    assert!(heights.len() == 2 && (heights[0] / 2).abs_diff(heights[1]) <= 1, "{heights:?}");
+    // 12 and 6 points at 1.25: 22.5 points of block in a box of 60 mm, in pixels at 300 dpi.
+    let free = 60.0 / 25.4 * DPI - 22.5 * 1.33 * DPI / 96.0;
+    let (middle, _, _) = block(text, TextVAlign::Middle);
+    let (bottom, _, _) = block(text, TextVAlign::Bottom);
+    assert!((f64::from(middle - top) - free / 2.0).abs() <= 1.5, "{middle} {top} {free}");
+    assert!((f64::from(bottom - top) - free).abs() <= 1.5, "{bottom} {top} {free}");
+}
+
+/// A sized part wraps, takes a halo and is told as cut off by the size it draws at.
+#[test]
+fn a_sized_part_is_measured_as_it_is_drawn() {
+    let words = "Rivers carry water from the hills to the sea, and towns grew up along their banks.";
+    let small = marked(&format!("{{size=6}}{words}{{/size}}"), true, TextCase::None, plain());
+    assert_eq!(small.s, wrapped(words, 40.0, 6.0, plain()));
+    assert!(small.s.lines().count() < wrapped(words, 40.0, 12.0, plain()).lines().count());
+    // Its halo goes round it as round a text of its size.
+    let halo = |size: f64| {
+        move |k: &mut ElementKind| {
+            if let ElementKind::Text { size: own, halo, color, .. } = k {
+                (*own, halo.on, *color) = (size, true, Rgba::rgb(0, 0, 200));
+            }
+        }
+    };
+    let (own, all) = (drawn(&page("HH", false, halo(24.0))), drawn(&page("{size=24}HH{/size}", true, halo(12.0))));
+    let differ = own.pixels().iter().zip(all.pixels()).filter(|(a, b)| a.red().abs_diff(b.red()) > 16).count();
+    assert_eq!(differ, 0, "the halo");
+    // Eight lines of 24 points need 106 mm, of 12 points 53 mm: only the first are cut by the box.
+    let lines = ["H"; 8].join("\n");
+    let losses = |text: &str| text_losses(&page(text, true, |_| {}), &[], DPI, &PageInfo::default());
+    assert!(losses(&lines).is_empty());
+    assert!(!losses(&format!("{{size=24}}{lines}{{/size}}")).is_empty());
+    // The page stops at the first line past the box, so a larger one after it, which alone would
+    // reach into it, isn't drawn either, and is told.
+    let mut l = page("a\nb\nc\nd\n\n{size=24}TITLE{/size}", true, |_| {});
+    l.elements[0].h = 18.6;
+    let told = |l: &Layout| text_losses(l, &[], DPI, &PageInfo::default()).iter().map(|t| t.left_out).sum::<usize>();
+    assert_eq!((inked_rows(&l).len(), told(&l)), (4, 1));
+}
+
+/// Lines of several sizes are where the page has them in an SVG, as far apart: a letter's foot is
+/// on its line's baseline.
+#[test]
+fn an_svg_spaces_sized_lines_as_the_page_does() {
+    for text in ["{size=24}H{/size}\n{size=8}H{/size}", "{size=8}H{/size}\n{size=24}H{/size}", "H\nH"] {
+        let l = page(text, true, |_| {});
+        let rows = inked_rows(&l);
+        assert_eq!(rows.len(), 2, "{text}");
+        let page = f64::from(rows[1].1 - rows[0].1) * 25.4 / DPI;
+        let s = svg(&l);
+        let ys: Vec<f64> = s.split("<tspan x=").skip(1).map(|t| t.split('"').nth(3).unwrap().parse().unwrap()).collect();
+        assert_eq!(ys.len(), 2, "{s}");
+        assert!((ys[1] - ys[0] - page).abs() < 0.2, "{text}: {ys:?}, {page} on the page");
+        let foot = f64::from(rows[0].1 + 1) * 25.4 / DPI;
+        assert!(!text.contains("size") || (ys[0] - foot).abs() < 0.2, "{text}: {ys:?}, {foot} on the page");
+    }
+    // A line in another size places the others so when it is empty too; a mark of the text's own
+    // size changes nothing.
+    let last = |text: &str| svg(&page(text, true, |_| {})).rsplit(r#" y=""#).next().unwrap().split('"').next().unwrap().to_string();
+    assert_eq!(last("{size=24}\n{/size}H"), last("{size=24}H\n{/size}H"));
+    assert_eq!(last("{size=12}H{/size}"), last("H"));
+    assert_eq!(last("A{size=48}{pageName}{/size}B"), last("AB"));
+    // A line past those a page draws moves none of them.
+    let many = |end: &str| svg(&page(&format!("{}{end}", "H\n".repeat(200)), true, |_| {}));
+    assert_eq!(many("{size=24}H{/size}"), many("H"));
+    // Nor does one past the box's foot.
+    let short = |end: &str| {
+        let mut l = page(&format!("H\nH\nH\n{end}"), true, |_| {});
+        l.elements[0].h = 5.0;
+        svg(&l)
+    };
+    assert_eq!(short("{size=24}H{/size}"), short("H"));
+    // One line much smaller than its text isn't over its box, nor off the page.
+    let l = page("{size=8}H{/size}", true, |k| {
+        if let ElementKind::Text { size, .. } = k {
+            *size = 100.0;
+        }
+    });
+    let foot = f64::from(inked_rows(&l)[0].1 + 1) * 25.4 / DPI;
+    let s = svg(&l);
+    let y: f64 = s.split("<text ").nth(1).unwrap().split('"').nth(3).unwrap().parse().unwrap();
+    assert!((y - foot).abs() < 0.2, "{y}, {foot} on the page");
+}
+
+/// A letter past those a line draws doesn't make its line taller.
+#[test]
+fn a_letter_not_drawn_leaves_its_lines_height_alone() {
+    let scale = |n: usize| {
+        let d = marked(&format!("{}{{size=24}}H{{/size}}", "é".repeat(n)), false, TextCase::None, plain());
+        d.words().lines().next().unwrap().0.scale()
+    };
+    assert_eq!((scale(text::MAX_LINE_CHARS - 1), scale(text::MAX_LINE_CHARS)), (2.0, 1.0));
+}
+
+/// A part with nothing in it, as an empty value's, leaves its line's height alone; an empty line
+/// among sized ones is as tall as they are.
+#[test]
+fn an_empty_sized_part_does_not_raise_its_line() {
+    let scales = |text: &str| -> Vec<f32> {
+        let d = drawn_text(text, true, |t| t.replace("{none}", ""), TextCase::None, false, 40.0, 12.0, plain());
+        d.words().lines().map(|(line, _)| line.scale()).collect()
+    };
+    assert_eq!(scales("A{size=48}{none}{/size}B"), [1.0]);
+    assert_eq!(scales("{size=24}a\n\nb{/size}"), [2.0, 2.0, 2.0]);
+}
+
 /// A see-through halo is one coat round a line's parts: no darker where two meet.
 #[test]
 fn a_see_through_halo_is_one_coat_where_parts_meet() {
@@ -218,6 +390,13 @@ fn an_svg_writes_each_part_as_text() {
     let s = svg(&l);
     let line = r##">Pico <tspan font-weight="bold">2.892 m</tspan> &amp; <tspan font-style="italic">a</tspan><tspan fill="#ff0000" fill-opacity="0.502">b</tspan></text>"##;
     assert!(s.contains(line) || s.contains(&line.replace("0.502", "0.50196")), "{s}");
+    // A size is its part's, and its line is placed by the largest of them.
+    let s = svg(&page("a\n{size=24}b{/size}c", true, |_| {}));
+    let em = 12.0 * 1.33 / rustgis_map::layout::PT_PER_MM;
+    let under = em * f64::from(text::styled_base(1.0, text::Face::default()));
+    assert!(s.contains(&format!(r#"<tspan font-size="{}">b</tspan>c</tspan>"#, crate::svg::num(em * 2.0))), "{s}");
+    let second = 10.0 + em * (0.6 * 2.0 + 1.25) + 2.0 * under;
+    assert!(s.contains(&format!(r#" y="{}">"#, crate::svg::num(second))), "{second}: {s}");
     // An opaque part of a see-through text is opaque, and a halo keeps its one colour.
     let s = svg(&page("a{color=#ff0000}b{/color}", true, |k| {
         if let ElementKind::Text { color, halo, .. } = k {
@@ -396,6 +575,37 @@ fn polygon_ink_includes_outlines_and_skips_clear_marks() {
     assert!(losses(&l).iter().any(|loss| loss.off_page));
     l.elements[0].x = 0.;
     assert!(losses(&l).is_empty());
+}
+
+/// Parts in other sizes in a polygon (#5198): what doesn't fit is counted, letters are looked for
+/// where their own size puts them, and the SVG has the sizes, on one baseline along a row.
+#[test]
+fn polygon_text_is_measured_in_its_parts_sizes() {
+    let losses = |l: &Layout| text_losses(l, &[], 96., &PageInfo::default());
+    // At the page's top edge, which a large letter's middle, that of the text's size, would pass.
+    let mut l = polygon_page("{size=80}M{/size}");
+    l.elements[0].y = 0.;
+    assert!(losses(&l).is_empty());
+    l.elements[0].y = -10.;
+    assert!(losses(&l).iter().any(|loss| loss.off_page));
+    // The same words that fit at the text's size.
+    let words = "one two three four five six ";
+    assert!(losses(&polygon_page(words)).is_empty());
+    let large = losses(&polygon_page("one two three {size=60}four five six{/size}"));
+    assert!(large[0].flow.is_some_and(|flow| flow.words > 0 && !flow.limited));
+    // Two columns, side by side.
+    let mut l = polygon_page("one two {size=24}Big{/size}");
+    if let ElementKind::Text { flow_polygon, .. } = &mut l.elements[0].kind {
+        let ring = vec![(0., 0.), (0.48, 0.), (0.48, 0.9), (0.52, 0.9), (0.52, 0.), (1., 0.), (1., 1.), (0., 1.)];
+        *flow_polygon = Some(rustgis_map::layout::FlowPolygon::new(ring).unwrap());
+    }
+    let out = svg(&l);
+    let texts: Vec<&str> = out.split("<text ").skip(1).collect();
+    assert_eq!(texts.len(), 2, "{out}");
+    let y = |t: &str| t.split(" y=\"").nth(1).and_then(|t| t.split('"').next()).unwrap().to_string();
+    assert_eq!(y(texts[0]), y(texts[1]), "{out}");
+    let em = |t: &str| t.rsplit("font-size=\"").next().and_then(|t| t.split('"').next()).unwrap().parse::<f64>().unwrap();
+    assert!(texts[1].contains("Big") && (em(texts[1]) / em(texts[0]) - 2.).abs() < 0.01, "{out}");
 }
 
 #[test]

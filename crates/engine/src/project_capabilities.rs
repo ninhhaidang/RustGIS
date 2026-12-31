@@ -922,6 +922,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-text-justify", command_justifies_text),
     ("layout-text-polygon", command_flows_text),
     ("layout-text-markup", command_marks_text),
+    ("layout-text-markup-size", command_sizes_text_parts),
     ("layout-text-literal", command_keeps_text_literal),
     ("layout-curved-lines", command_curves_line),
     ("layout-chart-data", command_uses_chart_data),
@@ -2976,6 +2977,33 @@ fn command_marks_text(id: &str, params: &Value) -> bool {
                 .is_some_and(|l| l.elements.iter().any(marks))
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_marks_text)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a text with a size mark that is read (#5198): a reader of its other
+/// marks alone would draw `{size=…}` as typed.
+fn sizes_parts(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.text_sizes_parts()
+}
+
+/// A layout command that may leave a text with a size mark that is read (#5198), as
+/// [`command_marks_text`] is for `markup`. An update gives only a half of it at times: a text with
+/// the mark, whose element may have its marks read already, or `markup`, whose element may hold the
+/// mark already. Which element it is can be known only when it runs, so either counts.
+fn command_sizes_text_parts(id: &str, params: &Value) -> bool {
+    let text = || params.get("text").and_then(Value::as_str);
+    let sized = || text().is_some_and(rustgis_map::layout::marks_size);
+    let markup = || params.get("markup").and_then(crate::cmd::bool_value);
+    match id {
+        "layout.addElement" => markup() == Some(true) && sized(),
+        "layout.update" if text().is_none() => markup() == Some(true),
+        "layout.update" => markup() != Some(false) && sized(),
+        "layout.import" | "report.existingTemplate" => {
+            imported_layout_if(id, params, |text| text.contains("\"markup\"") || may_hold_listed_text(text))
+                .is_some_and(|l| l.elements.iter().any(sizes_parts))
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sizes_text_parts)),
         _ => false,
     }
 }
@@ -5340,6 +5368,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(justifies), "layout-text-justify"),
         (elements().any(|e| e.kind.flow_polygon().is_some()), "layout-text-polygon"),
         (elements().any(marks), "layout-text-markup"),
+        (elements().any(sizes_parts), "layout-text-markup-size"),
         (elements().any(literal), "layout-text-literal"),
         (elements().any(curves), "layout-curved-lines"),
         (elements().any(charts_data), "layout-chart-data"),
@@ -7134,7 +7163,9 @@ mod tests {
             (&["layout-text-block"], "layout.update", json!({"element": 1, "lineSpacing": 1.5})),
             (&["layout-text-polygon"], "layout.update", json!({"element":1,"flowPolygon":[[0,0],[1,0],[0,1]]})),
             (&["layout-text-justify"], "layout.update", json!({"element": 1, "align": "justify"})),
-            (&["layout-text-markup"], "layout.update", json!({"element": 1, "markup": true})),
+            (&["layout-text-markup"], "layout.update", json!({"element": 1, "markup": true, "text": "**a**"})),
+            (&["layout-text-markup", "layout-text-markup-size"], "layout.update", json!({"element": 1, "markup": true})),
+            (&["layout-text-markup-size"], "layout.update", json!({"element": 1, "text": "{size=8}a{/size}"})),
             (&["layout-text-literal"], "layout.update", json!({"element": 1, "literal": true})),
             (&["layout-curved-lines"], "layout.update", json!({"element": 1, "points": [[10, 10], [30, 20]]})),
             (&["layout-chart-data"], "layout.addElement", json!({"kind": "chart", "group": "Region"})),
@@ -9242,6 +9273,57 @@ mod tests {
                 let requires = saved.get("requires").and_then(Value::as_array).cloned().unwrap_or_default();
                 assert_eq!(requires.contains(&json!("layout-text-markup")), required, "{id} {params}");
             }
+        }
+    }
+
+    /// A part in a size of its own is required where it is saved (#5198), so a reader of the other
+    /// marks refuses the project instead of drawing `{size=…}` as typed; so is a saved command that
+    /// gives a text one, or turns on the marks of a text it doesn't hold. A size that isn't read, or
+    /// isn't for marks, needs nothing.
+    #[test]
+    fn a_sized_part_capability_follows_saved_layouts_and_commands() {
+        const SIZE: &str = "layout-text-markup-size";
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_text_markup_size.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["layout-text-markup", SIZE]));
+        // In a polygon too, which has a capability of its own.
+        let mut flowing = fixture;
+        let sizes = flowing.layouts[0].elements.iter_mut().find(|e| e.kind.text_sizes_parts()).unwrap();
+        if let rustgis_map::layout::ElementKind::Text { flow_polygon, .. } = &mut sizes.kind {
+            *flow_polygon = rustgis_map::layout::FlowPolygon::new(vec![(0., 0.), (1., 0.), (0., 1.)]).ok();
+        }
+        let requires = serde_json::to_value(&flowing).unwrap()["requires"].clone();
+        for needed in ["layout-text-markup", SIZE, "layout-text-polygon"] {
+            assert!(requires.as_array().unwrap().contains(&json!(needed)), "{requires}");
+        }
+        let sized = "{size=8}a{/size}";
+        let marks = include_str!("../../../schema/fixtures/layout_text_markup.rgis");
+        let marks = serde_json::to_value(Project::from_json(marks).unwrap()).unwrap()["layouts"][0].to_string();
+        for (id, params, required) in [
+            ("layout.addElement", json!({"kind": "text", "text": sized, "markup": true}), true),
+            ("layout.addElement", json!({"kind": "text", "text": sized}), false),
+            ("layout.addElement", json!({"kind": "text", "text": "{size=8}a", "markup": true}), false),
+            ("layout.addElement", json!({"kind": "text", "text": "**a**", "markup": true}), false),
+            ("layout.update", json!({"element": 2, "text": sized}), true),
+            ("layout.update", json!({"element": 2, "text": sized, "markup": false}), false),
+            ("layout.update", json!({"element": 2, "text": "a{size=8}{/size}b"}), true),
+            ("layout.addElement", json!({"kind": "text", "text": "a{size=8}{/size}b", "markup": true}), true),
+            // The text it turns the marks of on may hold one, whichever it is when it runs.
+            ("layout.update", json!({"element": 2, "markup": true}), true),
+            ("layout.update", json!({"markup": "true", "text": null}), true),
+            ("layout.update", json!({"markup": true, "text": "**a**"}), false),
+            ("layout.update", json!({"markup": false}), false),
+            ("script.run", json!({"script": "layout.update= {\"markup\": true}"}), true),
+            ("layout.import", json!({"text": saved["layouts"][0].to_string()}), true),
+            ("report.existingTemplate", json!({"text": saved["layouts"][0].to_string()}), true),
+            ("layout.import", json!({"text": marks}), false),
+            ("script.run", json!({"script": format!("layout.update= {}", json!({"element": 2, "text": sized}))}), true),
+        ] {
+            let mut document = serde_json::to_value(Project::default()).unwrap();
+            document["tasks"] = json!([{"name": "Task", "steps": [{"title": "Text", "command": id, "params": params}]}]);
+            let saved = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
+            let requires = saved.get("requires").and_then(Value::as_array).cloned().unwrap_or_default();
+            assert_eq!(requires.contains(&json!(SIZE)), required, "{id} {params}");
         }
     }
 

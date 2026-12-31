@@ -266,11 +266,12 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                             let px = size.clamp(2., 400.) as f32 * 1.33 * ppp;
                             let space = style.spacing * 1.33 * ppp;
                             let parts = spread.then(|| spread_line(line, mm(width), px, style.face, space)).flatten();
+                            let middle = 0.6 * px * line.scale();
                             let ink = match parts {
                                 Some(parts) => spread_bounds(&parts, px, style.face, space, shows),
                                 None => line.bounds_of(px, style.face, space, shows),
                             };
-                            let (x, y) = (r.x() + mm(x), r.y() + mm(y) + 0.6 * px);
+                            let (x, y) = (r.x() + mm(x), r.y() + mm(y) + middle);
                             ink.is_some_and(|i| {
                                 ink_off_page(
                                     e,
@@ -292,7 +293,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                             unit_label: None,
                         });
                     }
-                    DrawnText { s, spread, looks, rest } = drawn;
+                    DrawnText { s, spread, looks, rest, .. } = drawn;
                     (
                         s,
                         *size as f32,
@@ -373,27 +374,38 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             let px = size.clamp(2.0, 400.0) * 1.33 * ppp;
             // A legend's title sits in the middle of its first row, which grows with its size.
             // A text's first line, where its block alignment puts it ([`block_shift`]).
+            let mut tall = px;
             let mut cy = if title {
                 r.y() + title_row / 2.0
             } else {
-                let shift = text_shift(block.0, f64::from(r.height()), f64::from(px), &s, f64::from(block.1)) as f32;
+                let shift =
+                    text_shift(block.0, f64::from(r.height()), f64::from(px), Words::of(&s, &looks, size), f64::from(block.1)) as f32;
                 r.y() + shift + px * 0.6
             };
             let turn = Transform::from_rotate_at(e.rotation() as f32, r.x() + r.width() / 2.0, r.y() + r.height() / 2.0);
             let lines = s.lines();
+            let mut stopped = false;
             let (mut cut, mut left_out, mut below_box, mut past_limit, mut off_page) = (false, 0, false, false, false);
             for (i, line) in lines.enumerate() {
-                let drawn = match fits {
-                    Some(n) => i < n,
-                    None => i < 200 && (title || cy <= r.bottom() + px),
-                };
+                let line = Line::new(line, looks.get(i), size);
+                // A line's middle is 0.6 of its size under its top, as [`text_block`] has it.
+                let own = px * line.scale();
+                cy += (own - tall) * 0.6;
+                tall = own;
+                // The page stops at the first line past its box, whatever the size of those after it.
+                let drawn = !stopped
+                    && match fits {
+                        Some(n) => i < n,
+                        None => i < 200 && (title || cy <= r.bottom() + tall),
+                    };
+                stopped |= !drawn;
                 // A line not drawn is only looked at for a letter, as a wrapped text tells its
                 // ink ([`crate::report::wrap_lines`]): a long text isn't shaped past its box.
                 if !drawn {
                     let inked = |(part, look): (&str, rustgis_map::layout::MarkLook)| shows(look.color) && !part.trim().is_empty();
                     // The wrap stops at the line past the limit, so what shows after it counts there.
                     let goes_on = i + 1 == looks.len() && rest.iter().any(|look| shows(look.color));
-                    if Line::new(line, looks.get(i)).parts().any(inked) || goes_on {
+                    if line.parts().any(inked) || goes_on {
                         (cut, left_out) = (true, left_out + 1);
                         if i < 200 {
                             below_box = true;
@@ -403,7 +415,6 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     }
                     continue;
                 }
-                let line = Line::new(line, looks.get(i));
                 let spaced = spacing * 1.33 * ppp;
                 let ink = line.bounds(px, face, spaced);
                 let pieces = (spread.get(i) == Some(&true)).then(|| spread_line(line, r.width(), px, face, spaced)).flatten();
@@ -432,7 +443,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     turn.map_points(&mut corners);
                     corners.iter().any(|p| p.x < 0.0 || p.y < 0.0 || p.x > w as f32 || p.y > h as f32)
                 });
-                cy += px * 1.25 * block.1;
+                cy += tall * 1.25 * block.1;
             }
             // A legend's subtitle, one line under its title, can run off the page too (#3324).
             if let ElementKind::Legend { title, subtitle, text_size, color, font, font_name, styles, .. } = &e.kind

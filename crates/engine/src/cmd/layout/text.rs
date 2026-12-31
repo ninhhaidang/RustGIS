@@ -539,7 +539,10 @@ pub(in crate::cmd::layout) fn say_marks_unread(s: &mut Session, li: usize, id: u
     let (n, marks) = (unread.len(), names.join(", "));
     let what =
         if n == 1 { "1 mark isn't read, so it is drawn as typed" } else { &format!("{n} marks aren't read, so they are drawn as typed") };
-    s.notify(format!("{what}: {marks}{more} (a colour is {{color=#RRGGBB}}…{{/color}}; a size isn't read)"), false);
+    s.notify(
+        format!("{what}: {marks}{more} (a colour is {{color=#RRGGBB}}…{{/color}}; a size is {{size=8}}…{{/size}}, from 2 to 400 points)"),
+        false,
+    );
 }
 
 /// What a `valign`, `lineSpacing` or `case` given for an element that isn't a text is told.

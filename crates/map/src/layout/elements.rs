@@ -932,6 +932,12 @@ impl ElementKind {
         matches!(self, ElementKind::Text { markup: true, .. })
     }
 
+    /// Whether this is a text whose marks are read and that has a size one (#5198), which a reader
+    /// of its other marks draws as typed: what a layout file needs a newer reader for.
+    pub fn text_sizes_parts(&self) -> bool {
+        matches!(self, ElementKind::Text { markup: true, text, .. } if marks_size(text))
+    }
+
     /// Whether this is a text whose dynamic text is drawn as typed (#5303): what a layout file
     /// needs a newer reader for.
     pub fn text_is_literal(&self) -> bool {

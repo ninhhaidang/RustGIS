@@ -488,7 +488,11 @@ fn basis_text_mm(l: &Layout, m: &rustgis_map::Map, b: &BoxBasis) -> f64 {
             if i > 0 {
                 lines.push(0.0);
             }
-            let wide = crate::render::report::width_mm(line.trim_end_matches('\r'), b.size as f32, b.bold || part.look.bold);
+            let wide = crate::render::report::width_mm(
+                line.trim_end_matches('\r'),
+                part.look.size.unwrap_or(b.size as f32),
+                b.bold || part.look.bold,
+            );
             if let Some(last) = lines.last_mut() {
                 *last += wide;
             }
