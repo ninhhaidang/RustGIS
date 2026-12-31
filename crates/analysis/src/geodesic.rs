@@ -226,7 +226,28 @@ pub(crate) fn geodesic_buffers_with_limit(
     metres: f64,
     limit: usize,
 ) -> Result<(Vec<Option<Geometry>>, usize), &'static str> {
-    buffers_on(geoms, |g| Some(Cow::Borrowed(*g)), metres, crate::parallel::threads_for(geoms.len(), PARALLEL_FEATURES), limit)
+    let threads = buffer_workers(geoms.len(), geoms.iter().map(|g| (matches!(g, Geometry::MultiPoint(_)), g.coord_count())));
+    buffers_on(geoms, |g| Some(Cow::Borrowed(*g)), metres, threads, limit)
+}
+
+// A multipoint keeps a disc per point and their union paths. Input vertices alone
+// cannot size that work, so retain the count threshold for any batch containing one.
+fn buffer_workers(len: usize, features: impl Iterator<Item = (bool, usize)>) -> usize {
+    crate::parallel::threads_for_features_held(len, PARALLEL_FEATURES, || {
+        let mut vertices = crate::parallel::Vertices::default();
+        for (multipoint, count) in features {
+            if multipoint {
+                return crate::parallel::Vertices::default();
+            }
+            vertices.total = vertices.total.saturating_add(count);
+            vertices.largest = vertices.largest.max(count);
+        }
+        vertices
+    })
+}
+
+pub(crate) fn buffer_threads(rows: &[rustgis_data::RowRef<'_>]) -> usize {
+    buffer_workers(rows.len(), rows.iter().map(|r| (r.is_multi_point(), r.coord_count())))
 }
 
 /// [`geodesic_buffers_with_limit`] of rows, each built on the thread that buffers it rather than
@@ -236,7 +257,7 @@ pub(crate) fn geodesic_buffers_of_rows(
     metres: f64,
     limit: usize,
 ) -> Result<(Vec<Option<Geometry>>, usize), &'static str> {
-    buffers_on(rows, |r| r.geometry(), metres, crate::parallel::threads_for(rows.len(), PARALLEL_FEATURES), limit)
+    buffers_on(rows, |r| r.geometry(), metres, buffer_threads(rows), limit)
 }
 
 /// [`geodesic_buffers_with_limit`] of `items`, `shape` giving each one's geometry, on `threads`
@@ -251,7 +272,7 @@ fn buffers_on<T: Sync>(
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (remaining, coarse) = (AtomicUsize::new(limit), AtomicUsize::new(0));
     crate::control::begin(items.len());
-    let buffers = crate::parallel::try_map_on(
+    let buffers = crate::parallel::try_map_shared_on(
         items,
         threads,
         || (),

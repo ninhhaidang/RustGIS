@@ -54,7 +54,8 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     let mut total = Counts::default();
     crate::control::begin(rows.len());
-    let threads = crate::parallel::threads_for_scratch(rows.len(), PARALLEL_FEATURES, lookup_bytes(ds, &rows)?);
+    let vertices = || rows.iter().map(|&r| ds.features.row(r).map_or(0, |f| f.coord_count())).fold(0, usize::saturating_add);
+    let threads = crate::parallel::threads_for_features_scratch(rows.len(), PARALLEL_FEATURES, lookup_bytes(ds, &rows)?, vertices);
     crate::parallel::try_map_runs_on(
         &rows,
         threads,

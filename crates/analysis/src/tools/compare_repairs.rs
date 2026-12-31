@@ -128,7 +128,13 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     crate::control::begin(rows.len());
     for chunk in rows.chunks(CHUNK) {
         // Each feature on several cores for many (#1252), in their order, as on one thread.
-        let made = crate::parallel::try_map(chunk, PARALLEL_FEATURES, || (), |_, _, row| compare(ds, *row, to.as_ref(), &web_has_room))?;
+        let made = crate::parallel::try_map_features(
+            chunk,
+            PARALLEL_FEATURES,
+            |&row| ds.features.row(row).map_or(0, |f| f.coord_count()),
+            || (),
+            |_, _, row| compare(ds, *row, to.as_ref(), &web_has_room),
+        )?;
         for r in made.into_iter().flatten() {
             differ += usize::from(r.differ == Some(true));
             unknown += usize::from(r.differ.is_none() && !r.no_difference);
