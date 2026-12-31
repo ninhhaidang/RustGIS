@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use rustgis_engine::data::error::ErrorCode;
 use rustgis_engine::map::Basemap;
 use serde_json::{Value, json};
 
@@ -21,6 +22,103 @@ fn leaving_a_setup_goes_back_to_the_language_of_the_visit() {
     assert_eq!(app.ui.language, "pt");
     app.run("ui.setup", json!({"leave": true})).unwrap();
     assert_eq!(app.ui.language, "de");
+}
+
+/// A setup from a web address (`?setup=`) is there as the app starts, named after its file when
+/// it has no name; one that doesn't come, or isn't a setup, is said once and changes nothing.
+#[test]
+fn a_setup_from_a_web_address_is_what_the_app_starts_with() {
+    let url = "https://example.org/class/lesson1.rgissetup?key=s3cret#top";
+    let mut file = lesson();
+    file.as_object_mut().unwrap().remove("name");
+    let mut app = started(&prefs(&[]));
+    app.open_setup_link(url, Ok(file.to_string().into_bytes()), None);
+    app.start(&crate::Start::default()).unwrap();
+    assert_eq!(app.setup.name(), Some("lesson1"));
+    assert_eq!(app.session.map().basemap, Basemap::Blank);
+    assert!(app.session.map().layers.is_empty(), "the setup starts with a blank map");
+
+    let huge = vec![b' '; crate::SETUP_MAX_BYTES + 1];
+    for (fetched, why) in [
+        (Err("HTTP 404".to_string()), "HTTP 404"),
+        (Err(format!("{url}: no answer from {url}")), "no answer from"),
+        (Err(ErrorCode::NetworkUnreachable.message("no route")), "no route"),
+        (Ok(b"<html>".to_vec()), "can't be opened"),
+        (Ok(vec![0xff]), "can't be opened"),
+        (Ok(huge), "too large"),
+    ] {
+        let mut app = started(&prefs(&[]));
+        let before = set_now(&app);
+        app.open_setup_link(url, fetched, None);
+        let said: Vec<&str> = app.session.notices.iter().filter(|n| n.error).map(|n| n.text.as_str()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains(why) && said[0].contains("lesson1.rgissetup"), "{said:?}");
+        assert!(!said[0].contains("s3cret"), "{said:?}");
+        assert!(!said[0].contains("opened, so nothing changed: https"), "the address is said once: {said:?}");
+        assert!(said[0].find("[error.").is_none_or(|at| at == 0), "a code leads the notice: {said:?}");
+        assert_eq!((set_now(&app), app.setup.name()), (before, None));
+    }
+}
+
+/// The map a setup asks for is the first one, whatever Settings › Start-up holds: its basemap, view
+/// and project are the setup's until it is left. What the setup leaves out stays the user's own.
+#[test]
+fn the_first_map_is_the_setups_over_the_users_own_start_up() {
+    let own = [
+        ("start_basemap", "midnight"),
+        ("start_projection", "EPSG:3857"),
+        ("start_extent", "100,0,120,20"),
+        ("start_project", "file:/no/such/own.rgis"),
+    ];
+    let mut app = started(&prefs(&own));
+    assert_eq!(app.ui.start_basemap.map(|(b, _)| b), Some(Basemap::Midnight), "the user's own is read");
+    assert!(app.ui.start_with.opens_a_file());
+    open(&mut app, lesson()).unwrap();
+    app.start(&crate::Start::default()).unwrap();
+    let map = app.session.map();
+    assert_eq!((map.basemap, map.projection.code().as_str(), map.layers.len()), (Basemap::Blank, "EPSG:3035", 0));
+    assert!(!app.session.notices.iter().any(|n| n.error), "the user's own project isn't asked for");
+
+    let mut app = started(&prefs(&own[..1]));
+    open(&mut app, setup(json!({"map": {"projection": "EPSG:3035"}}))).unwrap();
+    app.start(&crate::Start::default()).unwrap();
+    let map = app.session.map();
+    assert_eq!((map.basemap, map.projection.code().as_str()), (Basemap::Midnight, "EPSG:3035"));
+}
+
+/// The language a link asks for itself is the visit's, whatever the setup says, and still is
+/// once the setup is left. A name taken from the address has its escapes read.
+#[test]
+fn the_links_own_language_comes_before_the_setups() {
+    let mut file = lesson();
+    file.as_object_mut().unwrap().remove("name");
+    assert_eq!(file["settings"]["language"], "pt");
+    let mut app = started(&prefs(&[]));
+    app.ui.language = "ja".into();
+    let url = "https://example.org/Aula%201%20%C3%A1rea.rgissetup";
+    app.open_setup_link(url, Ok(file.to_string().into_bytes()), crate::i18n::Lang::from_code("ja"));
+    assert_eq!((app.ui.language.as_str(), app.setup.name()), ("ja", Some("Aula 1 área")));
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert_eq!(app.ui.language, "ja");
+}
+
+/// A setup with no name of its own isn't named after the folder or the host it came from.
+#[test]
+fn an_address_without_a_setup_file_gives_no_name() {
+    let mut file = lesson();
+    file.as_object_mut().unwrap().remove("name");
+    let bytes = file.to_string().into_bytes();
+    for (url, name) in [
+        ("https://example.org/class/lesson1.rgissetup?key=1", "lesson1"),
+        ("https://example.org/", "Setup"),
+        ("https://example.org", "Setup"),
+        ("https://example.org/class/", "Setup"),
+        ("https://example.org/download?id=3", "Setup"),
+    ] {
+        let mut app = started(&prefs(&[]));
+        super::open_link(&mut app, url, Ok(bytes.clone())).unwrap();
+        assert_eq!(app.setup.name(), Some(name), "{url}");
+    }
 }
 
 /// The app as it starts with `prefs`.

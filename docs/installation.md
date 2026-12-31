@@ -65,8 +65,9 @@ On Windows, `setup.exe` installs for your account in `%LOCALAPPDATA%\Programs\Ru
 no admin rights; the `.msi` installs for every user in `Program Files` and suits managed
 deployment (`msiexec /i RustGIS-<version>-windows-<arch>.msi /qn`, where `<arch>` is `x86_64` or
 `aarch64`). Both add a Start menu
-entry, open `.rgis` projects and `.rgispkg` project packages, list RustGIS under **Open with** for
-`.geojson`, and uninstall from **Settings › Apps**.
+entry, open `.rgis` projects, `.rgispkg` project packages and `.rgissetup`
+[setups](user-guide/workspace.md), list RustGIS under **Open with** for `.geojson`, and uninstall
+from **Settings › Apps**.
 
 RustGIS installed with `setup.exe` (by hand or by winget, which runs it) updates itself: **Help ›
 Check for Updates** shows a newer release's version and notes, and **Download and Install**
@@ -181,6 +182,15 @@ WebGL2. Combine them with `&`, so a self-hosted build can link to
 
 `?registry=<address>` opens the Plugin Manager's Browse tab on another plugin registry for the
 visit; installing still asks first.
+
+`?setup=<address>` starts with a [setup](user-guide/workspace.md) (`.rgissetup`), so a class opens
+RustGIS alike from one link; on a self-hosted build, an address relative to the page's will do. Add
+`&project=<address>` to open the lesson's project in it. The setup is read first, for up to 15
+seconds, while the page says that RustGIS is loading: one that doesn't come, or can't be used, is
+said in a notice and the app starts without it. It can turn RustGIS's own
+[extensions](user-guide/index.md#extensions) on or off for the visit, as a setup file does, but
+installs nothing and leaves your own settings as they are. What the link says itself, such as `?blank` or `?lang=`, comes
+before the setup, and the setup's server must allow the browser to fetch it (CORS).
 
 Links can carry data too: `?data=<address>` adds a file by its web address (any format Add Data
 reads, downloaded in the background; repeat it for up to 16, and the map zooms to the first that

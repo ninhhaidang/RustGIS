@@ -1161,8 +1161,11 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   front; the basemap, projection and extent of new maps, and whether RustGIS starts with the sample
   or a blank map; the theme, interface scale, language, worldview, measurement units and
   [extensions](index.md#extensions). It never holds passwords, connections, plugins, recent files or
-  paths. **Open Setup…**, or dropping the file on the window, uses it until RustGIS closes: your own
-  settings aren't changed, and the open project is left as it is, but for the sample not yet edited,
+  paths. **Open Setup…**, or dropping the file on the window, uses it until RustGIS closes; a
+  double-click on the file, `rustgis lesson1.rgissetup`, or the web app's
+  [`?setup=<address>`](../installation.md) starts RustGIS with it, on the map it asks for (on macOS,
+  a double-click opens it once RustGIS has started, so the map already there stays). Your own settings
+  aren't changed either way, and the open project is left as it is, but for the sample not yet edited,
   whose borders follow the worldview. New Map and New Project take the setup's projection and extent
   too, and a project's own coordinate system comes before them. While it is in use, a setting it
   names that you change is changed in the setup only; any other is saved as yours. Its name at the

@@ -82,9 +82,27 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
-        // The language of what is said should the app not start; the app sets its own once it does.
-        let asked = param(&query(), "lang").and_then(|code| rustgis_ui_egui::i18n::Lang::from_code(&code));
+        // `?lang=de` picks the interface language for this visit, also of what is said should the app
+        // not start.
+        let asked = param(&query(), "lang").and_then(|code| {
+            let known = rustgis_ui_egui::i18n::Lang::from_code(&code);
+            if known.is_none() {
+                log::warn!("?lang={code}: no such interface language; following the browser's");
+            }
+            known
+        });
         rustgis_ui_egui::i18n::set_current(asked.unwrap_or_else(rustgis_ui_egui::i18n::system_lang));
+        let allow_links = crate::embed::startup_links_allowed(embedded);
+        // `?setup=<url>` is read before the app starts: the map it starts with is the setup's.
+        install_fetcher();
+        let setup = match params(&query(), "setup", 1).into_iter().next().filter(|_| allow_links) {
+            // Beside the app on a self-hosted page, its name is enough (`?setup=lesson1.rgissetup`).
+            Some(url) => {
+                let url = crate::host_js::resolve(&url);
+                Some((fetch_setup(&url).await, url))
+            }
+            None => None,
+        };
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -95,7 +113,6 @@ pub fn start() {
                     let notes = Notes::default();
                     let host_queue = crate::host_js::Queue::default();
                     let q = query();
-                    let allow_links = crate::embed::startup_links_allowed(embedded);
                     let project = if allow_links { params(&q, "project", 1).into_iter().next() } else { None };
                     let mut app = RustGisApp::with_sample().with_services(services(
                         inbox.clone(),
@@ -108,6 +125,12 @@ pub fn start() {
                     ));
                     app.embedded = embedded;
                     app.web_preview = preview;
+                    if let Some(l) = asked {
+                        app.ui.language = l.code().to_string();
+                    }
+                    if let Some((fetched, url)) = setup {
+                        app.open_setup_link(&url, fetched, asked);
+                    }
                     // Settings › Start-up, unless `?blank`, `?projection=EPSG:3010` (a preset id,
                     // `mercator`, `globe`) or `?extent=minLon,minLat,maxLon,maxLat` says otherwise
                     // for this visit.
@@ -125,13 +148,6 @@ pub fn start() {
                         let on = !matches!(v.as_str(), "0" | "false" | "off");
                         if let Err(e) = app.run("ui.map.gpu", serde_json::json!({"on": on, "remember": false})) {
                             log::warn!("?gpu: {e}");
-                        }
-                    }
-                    // `?lang=de` picks the interface language for this visit.
-                    if let Some(code) = param(&q, "lang") {
-                        match rustgis_ui_egui::i18n::Lang::from_code(&code) {
-                            Some(l) => app.ui.language = l.code().to_string(),
-                            None => log::warn!("?lang={code}: no such interface language; following the browser's"),
                         }
                     }
                     // `#zoom/lat/lon/bearing/pitch` (a MapLibre map link) places the map; without
@@ -270,6 +286,41 @@ pub fn start() {
             }
         }
     });
+}
+
+/// Map tiles and other downloads come through the browser's fetch (the app repaints when they
+/// arrive).
+fn install_fetcher() {
+    rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::set_fetcher_with_origin(|url, ceiling, done, omit| {
+        wasm_bindgen_futures::spawn_local(crate::request::handoff(
+            move |capture, still| async move { fetch_reached(&url, ceiling, capture, still, omit).await },
+            done,
+        ));
+    });
+}
+
+/// How long the app waits for the setup its address names before it starts without it, and how
+/// often it looks whether the setup has come.
+const SETUP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+const SETUP_LOOK_MS: i32 = 50;
+
+/// The setup at `url`, downloaded as any file is, or why it isn't here.
+async fn fetch_setup(url: &str) -> Result<Vec<u8>, String> {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let land = slot.clone();
+    rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::download_detailed_with_origin(
+        url,
+        rustgis_ui_egui::SETUP_MAX_BYTES,
+        Box::new(move |r| {
+            let r = r.map(|fetched| fetched.bytes).map_err(|failure| failure.coded_message());
+            *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        }),
+    );
+    let take = || slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let began = web_time::Instant::now();
+    let landed = crate::request::landed_within(take, || began.elapsed() < SETUP_WAIT, || delay(SETUP_LOOK_MS)).await?;
+    // Given up on, the download still ends by itself, and nothing reads it.
+    landed.unwrap_or_else(|| Err(rustgis_ui_egui::tl!("it took too long to arrive").into()))
 }
 
 /// Up to `max` values of a query parameter that may repeat (`?data=a&data=b`), percent-decoded.
@@ -1409,13 +1460,6 @@ fn services(
             let result = delay(0).await.map_err(|_| "the browser could not schedule the next part of the read".to_string());
             resume(result);
         });
-    });
-    // Map tiles come through the browser's fetch (the app repaints when they arrive).
-    rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::set_fetcher_with_origin(|url, ceiling, done, omit| {
-        wasm_bindgen_futures::spawn_local(crate::request::handoff(
-            move |capture, still| async move { fetch_reached(&url, ceiling, capture, still, omit).await },
-            done,
-        ));
     });
     // Their pictures are decoded by the browser, off the page's thread.
     rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::set_image_decoder(|bytes, done| {

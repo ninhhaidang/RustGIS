@@ -12,4 +12,9 @@
     <sub-class-of type="application/zip"/>
     <glob pattern="*.rgispkg"/>
   </mime-type>
+  <mime-type type="application/x-rustgis-setup">
+    <comment>RustGIS setup</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.rgissetup"/>
+  </mime-type>
 </mime-info>

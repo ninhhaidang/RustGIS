@@ -1,6 +1,6 @@
 //! RustGIS desktop app.
 //!
-//! `rustgis [project.rgis | data.geojson|csv|shp …] [--sample] [--backend dx12|vulkan|gl|metal]`
+//! `rustgis [project.rgis | data.geojson|csv|shp …] [setup.rgissetup] [--sample] [--backend dx12|vulkan|gl|metal]`
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -842,6 +842,20 @@ fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui
     Ok(Box::new(store))
 }
 
+/// The files that are setups, and the others.
+fn setups_apart(files: Vec<&String>) -> (Vec<&String>, Vec<&String>) {
+    files.into_iter().partition(|f| rustgis_ui_egui::is_setup_file(f))
+}
+
+/// Opens the setups named on the command line (or double-clicked), before the app starts: the
+/// map it starts with is the setup's. The last one stays in use. Returns what didn't open.
+fn open_setups(app: &mut RustGisApp, setups: &[&String]) -> Vec<String> {
+    // What is said of them is shown as written, before the first frame sets the language.
+    rustgis_ui_egui::i18n::set_current(app.chosen_lang());
+    let from_here = |f: &&String| rustgis_engine::cmd::given_paths::in_shell(f);
+    setups.iter().filter_map(|f| app.run("ui.setup", json!({"open": from_here(f)})).err()).collect()
+}
+
 /// Opens the files named on the command line: a project or a project package as the project, any
 /// other file as data. Returns what didn't open, one message per file.
 fn open_files(app: &mut RustGisApp, files: &[&String]) -> Vec<String> {
@@ -984,8 +998,9 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let (_documents, document_inbox) = macos_documents::Registration::install().map_err(|e| eframe::Error::AppCreation(e.into()))?;
     let backend = flag(&args, "--backend");
-    // Options and the value after `--backend` aren't files.
-    let files = file_arguments(&args);
+    // Options and the value after `--backend` aren't files. A setup isn't one to work on either:
+    // with nothing else named, the app starts as usual, with the setup.
+    let (setups, files) = setups_apart(file_arguments(&args));
     // Installed plugins, before the first session lists commands and tools.
     let plugin_errors = rustgis_engine::cmd::plugins::load_installed();
     // An unreadable argument was still an attempted file: start blank as for one that fails to open.
@@ -1042,6 +1057,9 @@ fn main() -> eframe::Result {
     app.watch_interface_thread();
     // Linked local files changed by another program are reported, with Reload Data (#1477).
     app.watch_files = true;
+    for e in open_setups(&mut app, &setups) {
+        eprintln!("rustgis: {e}");
+    }
     // Settings › Start-up; `--sample` still opens the sample.
     let blank = if args.iter().any(|a| a == "--sample") {
         Some(false)
@@ -1537,6 +1555,49 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(app.session.project.maps.len(), maps);
         assert!(app.session.path.is_none(), "a package opens unsaved, so Save asks where to write a project");
+    }
+
+    /// A setup named alone (or double-clicked) starts the app as usual, on the map the setup asks
+    /// for; one that can't be used says why, once, and the app starts without it.
+    #[test]
+    fn a_setup_on_the_command_line_is_what_the_app_starts_with() {
+        let dir = std::env::temp_dir().join(format!("rustgis-args-setup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let lesson = dir.join("lesson1.RGISSETUP").display().to_string();
+        let setup = serde_json::json!({
+            "format": "rustgis-setup", "version": 1, "name": "Lesson 1",
+            "map": {"basemap": "blank", "projection": "EPSG:3035", "start": "blank"},
+        });
+        std::fs::write(&lesson, setup.to_string()).unwrap();
+        let bad = dir.join("bad.rgissetup").display().to_string();
+        std::fs::write(&bad, "{}").unwrap();
+        let data = "sites.csv".to_string();
+        assert_eq!(super::setups_apart(vec![&data, &lesson]), (vec![&lesson], vec![&data]));
+
+        let start = |file: &String| {
+            let mut app = super::RustGisApp::with_sample().with_services(Default::default());
+            let errors = super::open_setups(&mut app, &[file]);
+            app.start(&Default::default()).unwrap();
+            (app, errors)
+        };
+        let (app, errors) = start(&lesson);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(app.setup.name(), Some("Lesson 1"));
+        assert!(app.session.map().layers.is_empty(), "the setup starts with a blank map");
+        assert_eq!(app.session.map().basemap, rustgis_engine::map::Basemap::Blank);
+        assert_eq!(app.session.map().projection.code(), "EPSG:3035");
+
+        let (app, errors) = start(&bad);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(app.setup.name(), None);
+        assert!(!app.session.map().layers.is_empty(), "the sample, as without a setup");
+        assert_eq!(app.session.notices.iter().filter(|n| n.error).count(), 1);
+
+        // Not every shell reads `~` itself (cmd.exe, a quoted path): it is the home folder, as for a project.
+        let (_, errors) = start(&"~/no-such-lesson.rgissetup".to_string());
+        assert!(errors.len() == 1 && errors[0].contains("no-such-lesson.rgissetup") && !errors[0].contains('~'), "{errors:?}");
     }
 
     /// Data named before a project on the command line goes into the project, as data named after it does.
