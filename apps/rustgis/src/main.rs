@@ -1416,8 +1416,34 @@ mod tests {
         assert_eq!(flag(&["--backend".to_string()], "--backend"), None);
     }
 
+    /// Runs a test in a fresh instance of the test executable so sibling tests that spawn child
+    /// processes cannot inherit an open file lock across fork/exec while this test drops and
+    /// retakes it.
+    fn isolate_process_test(name: &str) -> bool {
+        const CHILD: &str = "RUSTGIS_ISOLATED_TEST";
+        if std::env::var(CHILD).as_deref() == Ok(name) {
+            return false;
+        }
+        let output =
+            std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env(CHILD, name).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut summaries = stdout.lines().filter(|line| line.starts_with("test result:"));
+        let ran_one = summaries.next().is_some_and(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
+            && summaries.next().is_none();
+        assert!(
+            output.status.success() && ran_one,
+            "isolated test {name} failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
+    }
+
     #[test]
     fn a_run_that_did_not_close_says_the_command_it_was_running() {
+        if isolate_process_test("tests::a_run_that_did_not_close_says_the_command_it_was_running") {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("rustgis-running-crumb-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let _cleanup = TempDir(dir.clone());
@@ -1460,6 +1486,9 @@ mod tests {
 
     #[test]
     fn a_run_that_did_not_close_is_noticed_once() {
+        if isolate_process_test("tests::a_run_that_did_not_close_is_noticed_once") {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("rustgis-running-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // Removed however the test ends (declared first, so dropped after the markers).
