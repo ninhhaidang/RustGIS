@@ -7,6 +7,8 @@ use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod publication_and_legend;
+
 mod layout_bivariate;
 mod layout_chart_notices;
 mod layout_colorbar;

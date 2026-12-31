@@ -3,6 +3,10 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod command_limits;
+mod layer_references;
+mod workflow_commands;
+
 mod antimeridian_edit;
 mod change_notices;
 mod command_params;

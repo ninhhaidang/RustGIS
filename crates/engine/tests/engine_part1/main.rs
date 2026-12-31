@@ -7,6 +7,10 @@ use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod layer_ids;
+mod map_and_label_commands;
+mod vector_style_commands;
+
 mod area_selection;
 mod class_alpha;
 mod elevation_tiles;
@@ -17,6 +21,8 @@ mod layer_credit;
 mod layer_order;
 mod map_credits;
 mod message_runs;
+#[path = "../../../../tests/support/ogc_server.rs"]
+mod ogc_server;
 #[path = "../common/range_server_fixture.rs"]
 mod range_server_fixture;
 mod raster_palette;
