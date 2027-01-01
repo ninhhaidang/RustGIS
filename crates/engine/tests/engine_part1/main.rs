@@ -15,6 +15,7 @@ mod vector_style_commands;
 
 mod area_selection;
 mod class_alpha;
+mod clear_form_text;
 mod elevation_tiles;
 mod gradient_expressions;
 mod heights_edits;
