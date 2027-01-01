@@ -948,3 +948,19 @@ fn download_work_returns_only_to_its_own_project_on_rollback() {
     assert!(s.download_continues(ready).is_err());
     assert!(s.download_continues(pending).is_err());
 }
+
+#[test]
+fn arcgis_import_requires_the_user_for_referenced_files() {
+    let s = Session::new(Project::default());
+    let call = Call::command("project.importArcgisPro", json!({"path": temp_path("places.lyrx")}));
+    for scope in [assistant_scope(29009), agent_scope(AgentAccess::Allow, "import-agent")] {
+        let Outcome::Refused(why) = s.review(&scope, &call) else { panic!("generated file reads need the user") };
+        let same = Call::command("project.importQgis", json!({"path":temp_path("places.qgs")}));
+        let Outcome::Refused(qgis) = s.review(&scope, &same) else { panic!("QGIS must require user dispatch") };
+        if qgis.contains("import it yourself") {
+            assert!(why.contains("ArcGIS Pro") && why.contains("import it yourself"), "{why}");
+        } else {
+            assert_eq!(why, qgis.replace("project.importQgis", "project.importArcgisPro"));
+        }
+    }
+}

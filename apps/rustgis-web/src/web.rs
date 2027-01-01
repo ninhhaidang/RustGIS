@@ -580,6 +580,12 @@ async fn read_together(mut files: Vec<web_sys::File>, mark: &str, data_upload: b
             read.push((name, Vec::new()));
             continue;
         }
+        if mark.is_empty() && rustgis_engine::map::cim::is_file(&name) && size > rustgis_engine::map::cim::MAX_BYTES as f64 {
+            let mb = (rustgis_engine::map::cim::MAX_BYTES >> 20).to_string();
+            let text = rustgis_ui_egui::i18n::fmt("{name} is larger than {mb} MB", &[("name", &name), ("mb", &mb)]);
+            notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
+            continue;
+        }
         let shortcut = mark == rustgis_ui_egui::SHORTCUT_PICK || (mark.is_empty() && name.to_ascii_lowercase().ends_with(".rgisshortcuts"));
         if shortcut && size > rustgis_ui_egui::SHORTCUT_FILE_MAX_BYTES as f64 {
             notes
@@ -1713,6 +1719,8 @@ fn services(
                     rustgis_ui_egui::tl!("RustGIS items")
                 };
                 rfd::AsyncFileDialog::new().add_filter(label, exts)
+            } else if purpose == "arcgisProject" {
+                rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("ArcGIS Pro layers"), crate::picker::ARCGIS_PROJECT_EXTS)
             } else if purpose == "qgisProject" {
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("QGIS project"), crate::picker::QGIS_PROJECT_EXTS)
             } else if purpose == "ramp" {

@@ -905,6 +905,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "style.apply") => tl_raw!("Apply Style"),
         (true, "layer.pasteSymbology") => tl_raw!("Paste Symbology"),
         (true, "style.importQgis") => tl_raw!("Import QGIS Style"),
+        (true, "project.importArcgisPro") => tl_raw!("Import ArcGIS Pro Layers"),
         (true, "project.importQgis") => tl_raw!("Import QGIS Project"),
         (true, "service.add") => tl_raw!("Add Service Layer"),
         (true, "service.layers") => tl_raw!("List Service Layers"),
@@ -1012,7 +1013,14 @@ fn placed(app: &RustGisApp, asked: &Asked) -> Result<Value, Gone> {
     // project-wide, and sign-in and a plugin's environment own no map.
     if !matches!(
         asked.command,
-        "project.importQgis" | "project.open" | "offline.keepRows" | "ee.signIn" | "cache.fill" | "cache.auto" | "plugin.prepare"
+        "project.importArcgisPro"
+            | "project.importQgis"
+            | "project.open"
+            | "offline.keepRows"
+            | "ee.signIn"
+            | "cache.fill"
+            | "cache.auto"
+            | "plugin.prepare"
     ) && app.session.map().instance_id() != asked.map
     {
         return Err(Gone::Map);

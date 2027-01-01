@@ -318,6 +318,45 @@ or the first supported variable when those choices are absent. Imported Zarr sto
 one at a time with a 128 MiB download-buffer limit; larger slices must be reduced or opened
 through the desktop data workflow.
 
+### ArcGIS Pro layers and maps
+
+On the **Project › Start** page, choose **ArcGIS Pro Layers…** under **New Project**, or drop
+a `.lyrx` or `.mapx` file to make a new map. Undo removes the map. The command line, Python
+and scripts can run
+`project.importArcgisPro={"path":"places.mapx"}`. With inline JSON or XML (`text`) or
+base64 (`data`), pass `dir` for the folder that holds the data.
+
+The desktop reads local feature data referenced by the document, including shapefiles,
+GeoJSON and named layers in GeoPackages and file geodatabases. Feature classes in a
+feature dataset are opened by their name in the geodatabase. Only open documents
+you trust. The Assistant and MCP cannot approve hidden file reads.
+The browser receives the document through the file picker. It cannot read neighbouring
+files. Unavailable data leaves an empty layer and a notice. On desktop a missing
+file geodatabase is identified by `error.file-not-found` in that layer’s note.
+
+The importer reads feature layers, groups, visibility, transparency, simple symbols,
+unique values and manual breaks. It uses solid fills and strokes and round point markers. RGB, HSV, grey and
+unprofiled CMYK colours retain their opacity. CMYK uses the standard unprofiled
+fallback formula, so printed colours can differ. A layer with no renderer takes the default symbol. Hidden classes and
+the hidden default category use transparent symbols. A notice counts
+each symbol whose original opacity is lost. A class break with an omitted upper bound ends at zero.
+An explicit invalid bound drops that class with a notice. A unique value can come
+from a field or a simple concatenation such as `$feature.city + ", " + $feature.state`.
+A sum of two fields is reported as an unsupported expression.
+A single group's heading is kept over the classes; the headings of several groups are counted.
+Other expressions, marker artwork, labels, pop-ups, tables and raster layers are among
+the details reported in Messages. The returned `notes` give the layer, loss code and count.
+Editor and cache settings and inactive display filters do not generate warnings.
+Column aliases are applied when the field exists. Messages count hidden fields that
+become visible and custom number formats. Lab colours use the ICC D50 white point and colours outside
+sRGB are clipped with a notice. Check the result before saving. The original
+document is never changed.
+
+The reader accepts CIM 2 and 3 documents up to 8 MiB, less when memory is tight.
+It limits nesting to 48 levels, groups to eight levels, layer definitions to 512 and
+structural tokens to 200,000. Split a larger map into layer files. Project archives,
+layouts, style libraries and web maps are outside this command.
+
 ### QGIS projects and styles
 
 A QGIS project (`.qgs`, or a `.qgz` archive) opens as a new map of the current project: **Open**

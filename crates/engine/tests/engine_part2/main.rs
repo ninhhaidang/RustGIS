@@ -8,6 +8,7 @@ use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
 mod arc_grid;
+mod arcgis_pro;
 mod city_model_group;
 mod elevation_tiles;
 #[cfg(not(target_arch = "wasm32"))]

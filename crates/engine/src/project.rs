@@ -55,12 +55,14 @@ pub fn opens_as_project(name: &str) -> bool {
 }
 
 /// The command that opens a file given by its path, as the desktop app's command line and a file
-/// dropped on its window do: native projects replace it, GeoLibre projects import a map, a
+/// dropped on its window do: native projects replace it, GeoLibre and ArcGIS Pro files import a map, a
 /// Photoshop curves file (`.acv`, any case) is the selected raster's tone curve, as Tone Curve's
 /// Open… and the browser's item list read it, and other files are added as data.
 pub fn open_command(path: &str) -> &'static str {
     if rustgis_map::geolibre::is_project_file(path) {
         "project.importGeolibre"
+    } else if rustgis_map::cim::is_file(path) {
+        "project.importArcgisPro"
     } else if opens_as_project(path) {
         "project.open"
     } else if path.trim().to_ascii_lowercase().ends_with(".acv") {

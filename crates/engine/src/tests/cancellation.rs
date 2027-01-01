@@ -904,6 +904,11 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         <LayoutItem type="65641" labelText="Sheet" position="10,10,mm" size="100,10,mm"/></Layout></Layouts></qgis>"#;
     std::fs::write(out("import.qgs"), project).unwrap();
     read(&s, "project.importQgis", &json!({"path": out("import.qgs")}));
+    let arcgis = json!({"type":"CIMLayerDocument","layerDefinitions":[{"type":"CIMFeatureLayer","name":"Place",
+        "featureTable":{"type":"CIMFeatureTable","dataConnection":{"type":"CIMStandardDataConnection",
+        "workspaceFactory":"FileSystem","workspaceConnectionString":"DATABASE=.","dataset":"place.geojson"}}}]});
+    std::fs::write(out("places.lyrx"), arcgis.to_string()).unwrap();
+    read(&s, "project.importArcgisPro", &json!({"path":out("places.lyrx")}));
     // A project file: read and parsed on that queue, Cancel looked at between the file's chunks
     // and a layer's rows; the project it replaces stays until it lands.
     {
