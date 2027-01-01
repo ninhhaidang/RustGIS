@@ -1004,7 +1004,11 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
 - **Weight** (Labeling pane › Position): where labels compete for a place, the heavier class's
   label wins, whatever its layer's place in the list, as QGIS's label priority (0 to 10, 5 to
   start with). Between equal weights the layer above wins, then the class listed first, then the
-  class's **Priority field**, then the bigger polygon, then the name whose box, with its line
+  class's **Priority field**. With **Try other places inside and around the polygon**, names that fit
+  inside go next, those with the least room to move first. RustGIS estimates that room from the
+  spread of the places it found inside at the chosen size, on one line if possible, otherwise on
+  two if stacking is on. Among ties and names that don't fit, the bigger polygon comes first.
+  With the option off, the bigger polygon still comes first. Next comes the name whose box, with its line
   breaks, is smaller, as more names fit that way (so for points and lines, which have no area;
   names sized by an expression go as the rows do, or the biggest would all come last); labels moved
   by hand still come before all of them. So the rivers' names can win over the towns' without moving

@@ -3295,6 +3295,9 @@ struct Candidate {
     /// Its class's priority for its feature (#4826): compared only within its tier.
     /// [`Rank::NONE`] without one.
     rank: Rank,
+    /// Estimated area spanned by sampled inside positions, smallest first. Infinity when the name
+    /// has no such position or the class doesn't try alternatives (#4861).
+    room: f32,
     priority: f64,
     /// The area of its text's box, as its class breaks it into lines, or abbreviated or on one line
     /// where it is placed so along a line: among equal priorities, the
@@ -3578,6 +3581,7 @@ impl From<(PlacedLabel, f64, rustgis_map::LabelKey)> for Candidate {
             tier: 0.0,
             rank: Rank::NONE,
             priority,
+            room: f32::INFINITY,
             box_area: 0.0,
             key,
             alternatives: Vec::new(),
@@ -3618,8 +3622,9 @@ fn tile_candidate(label: PlacedLabel, priority: f64, i: usize) -> Candidate {
 }
 
 /// The order labels are placed in: the heavier first, then the layer above and the class listed
-/// first, then the higher rank among a class's own labels (#4826), then the higher priority; a
-/// priority of no number last, not first (`total_cmp` puts NaN above everything). Among those still
+/// first, then the higher rank among a class's own labels (#4826), then the least room to move inside
+/// a polygon (#4861), then the higher priority. A priority of no number comes last
+/// (`total_cmp` puts NaN above everything). Among those still
 /// equal, as points' labels are, the smaller box, which leaves more room for others (#4826).
 fn placed_first(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
     let rank = |p: f64| if p.is_nan() { f64::NEG_INFINITY } else { p };
@@ -3627,6 +3632,7 @@ fn placed_first(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
         .cmp(&a.weight)
         .then_with(|| b.tier.total_cmp(&a.tier))
         .then_with(|| b.rank.total_cmp(&a.rank))
+        .then_with(|| a.room.total_cmp(&b.room))
         .then_with(|| rank(b.priority).total_cmp(&rank(a.priority)))
         .then_with(|| a.box_area.total_cmp(&b.box_area))
 }
@@ -9624,7 +9630,7 @@ fn draw_frame_attempt(
                     // out once (its path each way too), for the first that asks.
                     let mut screen_line: Option<Option<std::sync::Arc<line_labels::Line>>> = None;
                     let marker = if is_point { styler.symbol(row).size } else { 0.0 };
-                    // Bigger polygons get priority.
+                    // Bigger polygons win ties in room to move.
                     let area = match g {
                         Geometry::Polygon(_) => {
                             // (From the extent table on every frame of the per-row path, so the first frame and the later ones rank alike.)
@@ -9775,6 +9781,7 @@ fn draw_frame_attempt(
                         let mut squared = false;
                         // The forms whole inside its polygon at its first place (`LabelPlace::inside`).
                         let mut inside = 0;
+                        let mut move_room = f32::INFINITY;
                         // Whether a lock of this label needs a saved map anchor ([`LockCandidate`]).
                         let mut needs_anchor = false;
                         // Moved along its line, beside its place on that.
@@ -10251,6 +10258,20 @@ fn draw_frame_attempt(
                             // shown, and none for a label turned by its expression, whose box this
                             // isn't. A place not tried, or with none on the map for a lock to keep
                             // (past the globe's edge), keeps its slot.
+                            // Rank competing names by the spread of the centres that fit,
+                            // first as built, then stacked (#4861). Each form's offset is constant
+                            // across these places. Shrinking and going outside are fallbacks.
+                            // Only a streamed layer can have competitors outside this dataset.
+                            let rank_by_room =
+                                tries && turned.is_none() && lock.is_none() && (complete_source || ds_ptr.features.len() > 1);
+                            let mut centres = [Extent::EMPTY; 2];
+                            let mut include = |(x, y): (f32, f32), mask: u8| {
+                                for (form, bounds) in centres.iter_mut().enumerate() {
+                                    if mask & (1 << form) != 0 {
+                                        bounds.expand(Coord::new(f64::from(x), f64::from(y)));
+                                    }
+                                }
+                            };
                             let mut later = Vec::new();
                             if let Some(place) = locked_at.filter(|_| tries && locked_later) {
                                 // Locked there: the map place it was locked at, as the first is,
@@ -10367,6 +10388,9 @@ fn draw_frame_attempt(
                                             // doesn't break goes through its places in their order.)
                                             let breaks = may_stack && shapes.get(1).is_some_and(Option::is_some);
                                             let inside = if breaks { fits & (AS_BUILT | ON_TWO) } else { 0 };
+                                            if rank_by_room && place.x.is_finite() && place.y.is_finite() {
+                                                include(there, if breaks { inside } else { fits & AS_BUILT });
+                                            }
                                             let way = (fits & !AS_BUILT != 0).then_some(class.placement);
                                             LabelPlace { way, fits, inside, ..place }
                                         }));
@@ -10393,7 +10417,8 @@ fn draw_frame_attempt(
                                 let across = |side: f64| (side / ctx.view.camera.res) as f32 + 1.0;
                                 w * label_factor <= across(e.width()) && h * label_factor <= across(e.height())
                             };
-                            if let Some(two) = two.filter(|two| room((bw, bh)) || room(*two))
+                            if (rank_by_room || two.is_some())
+                                && (room((bw, bh)) || two.is_some_and(room))
                                 && let Some(rings) = ringed(search_origin.is_some_and(|(_, clip)| clip))
                             {
                                 let off = |(w, h)| class.placement.offset(w, h, marker, is_point);
@@ -10404,10 +10429,23 @@ fn draw_frame_attempt(
                                         area_labels::box_inside(rings, there, (w * label_factor, h * label_factor))
                                     })
                                 };
-                                let of = |at| (u8::from(holds(at, (bw, bh))) * AS_BUILT) | (u8::from(holds(at, two)) * ON_TWO);
+                                let mut of = |at| {
+                                    let fits = (u8::from(holds(at, (bw, bh))) * AS_BUILT)
+                                        | (u8::from(two.is_some_and(|size| holds(at, size))) * ON_TWO);
+                                    if rank_by_room && let Some(there) = to_shown(at) {
+                                        include(there, fits);
+                                    }
+                                    // Only a name that breaks prefers inside places to its usual order.
+                                    if two.is_some() { fits } else { 0 }
+                                };
                                 inside = of((px, py));
                                 // (With one place, its label point is the first.)
                                 own_inside = if first.is_some() && own { of((lx, ly)) } else { 0 };
+                            }
+                            if let Some(bounds) = centres.iter().find(|b| !b.is_empty()) {
+                                // Count one point of width and height at a single centre, so a
+                                // row of choices has more room than a single choice.
+                                move_room = ((bounds.width() + 1.0) * (bounds.height() + 1.0)) as f32;
                             }
                             // Each place on the map, while the lock is taken (never from a tilted
                             // view): it keeps the one it took.
@@ -10452,7 +10490,7 @@ fn draw_frame_attempt(
                         // Heavier classes first (#2803; labels moved by hand before all of them,
                         // so the others keep off them), then, among equals, layers above, the
                         // classes listed first (#732), then the class's own priority (#4826), then
-                        // bigger polygons, then the smaller box (`box_area`): a class (ci ≤
+                        // less room to move, bigger polygons, then the smaller box (`box_area`): a class (ci ≤
                         // MAX_LABEL_CLASSES, 1e9 each) never outweighs a layer (1e12), nor an area
                         // (≤ 1e8) a class. A line's repeats come after its label at the middle,
                         // nearest first (lines have no area), and share its rank: a line that ranks
@@ -10615,6 +10653,7 @@ fn draw_frame_attempt(
                                 weight,
                                 tier,
                                 rank,
+                                room: move_room,
                                 priority: pri - i as f64,
                                 box_area: if moved.is_some() || class.by.size.is_some() { 0.0 } else { box_area },
                                 key,
@@ -16617,6 +16656,7 @@ mod tests {
             tier: 0.0,
             rank: Rank::NONE,
             priority: 1.0,
+            room: f32::INFINITY,
             box_area: 0.0,
             key: (1, 0, 0, 0),
             alternatives: alternatives.into_iter().map(LabelPlace::from).collect(),
@@ -16677,6 +16717,7 @@ mod tests {
             tier: 0.0,
             rank: Rank::NONE,
             priority: 1.0,
+            room: f32::INFINITY,
             box_area: 0.0,
             key: (1, 0, 0, 0),
             way: None,
@@ -16732,6 +16773,7 @@ mod tests {
             tier: 0.0,
             rank: Rank::NONE,
             priority: 1.0,
+            room: f32::INFINITY,
             box_area: 0.0,
             key: (1, 0, 0, 0),
             way: None,
@@ -16772,6 +16814,7 @@ mod tests {
             tier: 0.0,
             rank: Rank::NONE,
             priority: 1.0,
+            room: f32::INFINITY,
             box_area: 0.0,
             key: (1, 0, 0, 0),
             alternatives: alternatives.into_iter().map(LabelPlace::from).collect(),
@@ -16842,6 +16885,7 @@ mod tests {
                         tier: 0.0,
                         rank: Rank::NONE,
                         priority: -f64::from(i),
+                        room: f32::INFINITY,
                         box_area: 0.0,
                         key: (u32::MAX, i as u64, 0, 0),
                         alternatives,
