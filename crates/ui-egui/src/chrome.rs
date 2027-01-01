@@ -4423,6 +4423,90 @@ mod tests {
         }
     }
 
+    /// Escape closes the Layout Wizard like Cancel: it drops the draft without making a layout,
+    /// and that press does not also leave the map tool.
+    #[test]
+    fn escape_cancels_the_publication_wizard() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        app.run("tool.set", json!({"tool": "select"})).unwrap();
+        let tool = app.session.tool;
+        let layouts = app.session.project.layouts.len();
+        app.run("ui.dialog", json!({"name": "publicationWizard"})).unwrap();
+        let mut h = whole_app(app);
+        h.get_by_role_and_label(Role::ComboBox, "Size").click();
+        h.run_steps(3);
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(!egui::Popup::is_any_open(&h.ctx), "the list gets the first Escape");
+        assert_eq!(h.state().dialogs.open, Some("publicationWizard"));
+        assert_eq!(h.state().session.tool, tool);
+
+        h.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        h.run_steps(2);
+
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None, "Escape closes the wizard");
+        assert!(h.state().dialogs.publication.is_none(), "Escape drops its draft like Cancel");
+        assert_eq!(h.state().session.project.layouts.len(), layouts, "Escape does not create a layout");
+        assert_eq!(h.state().session.tool, tool, "the same Escape does not leave the map tool");
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().session.tool.code(), "explore", "the next Escape belongs to the map");
+    }
+
+    /// Escape closes the Conflicts window without dismissing its stored conflict or leaving the
+    /// map tool. The window's transient form is dropped as its close button drops it.
+    #[test]
+    fn escape_closes_offline_conflicts_without_dismissing_them() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::project::{AreaConflict, ConflictKind};
+        use std::sync::Arc;
+
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        app.run("tool.set", json!({"tool": "select"})).unwrap();
+        let tool = app.session.tool;
+        app.session.run("offline.download", &json!({"name": "Field", "extent": [1.0, 48.0, 4.0, 50.0]})).unwrap();
+        let conflict = Arc::new(AreaConflict {
+            at: 0.0,
+            package: String::new(),
+            layer: app.session.map().layer_by_name("Cities").unwrap().id,
+            layer_name: "Cities".into(),
+            feature: 1,
+            kind: ConflictKind::Replaced,
+            values: vec![("population".into(), rustgis_engine::data::Value::Int(1))],
+            shape: false,
+            geometry: None,
+            z: None,
+            m: None,
+        });
+        app.session.project.offline_areas[0].conflicts.push(conflict);
+        app.run("ui.dialog", json!({"name": "offlineConflicts", "area": "Field"})).unwrap();
+        let mut h = whole_app(app);
+        h.get_by_role_and_label(Role::Button, "Dismiss All").focus();
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(Role::Button, "Dismiss All").is_focused());
+
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None, "Escape closes the Conflicts window");
+        assert!(h.state().dialogs.conflicts.is_none(), "Escape drops the window form");
+        assert_eq!(h.state().session.project.offline_areas.len(), 1, "Escape keeps the offline area");
+        assert_eq!(h.state().session.project.offline_areas[0].conflicts.len(), 1, "Escape does not dismiss conflicts");
+        assert_eq!(h.state().session.tool, tool, "the same Escape does not leave the map tool");
+    }
+
     /// An expression box's suggestions and signature, and a frame being drawn on a layout, take
     /// Escape before the dialog does (#5376).
     #[test]
