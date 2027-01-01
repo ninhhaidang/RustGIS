@@ -5556,7 +5556,43 @@ impl RustGisApp {
             annotation::show_grid_result(self, Landed::Ran(result.clone()));
             return result;
         }
-        self.run(id, params)
+        // What is made in a pane is shown there, as the pane's own button does: asked for from
+        // Command Search or a key, a new task or notebook would otherwise be made out of sight.
+        let pane = match id {
+            "task.new" => Some(RightPane::Tasks),
+            "report.new" => Some(RightPane::Report),
+            "presentation.new" => Some(RightPane::Presentation),
+            "notebook.new" => Some(RightPane::Notebook),
+            _ => None,
+        };
+        match pane {
+            Some(pane) => self.run_in_pane(id, params, pane),
+            None => self.run(id, params),
+        }
+    }
+
+    /// Runs `id`, which makes an item, and opens `pane` on it. The task whose step is being edited
+    /// stays the one shown, so that what is typed isn't lost: the new one is in the pane's list.
+    fn run_in_pane(&mut self, id: &str, params: Value, pane: RightPane) -> rustgis_engine::CmdResult {
+        let made = self.run(id, params)?;
+        // The other panes show the project's active item, which the new one is.
+        if pane == RightPane::Tasks
+            && let Some(task) = made.get("task").and_then(Value::as_str)
+        {
+            if self.ws.task_edit.is_some() {
+                self.session.notify(
+                    crate::i18n::fmt(
+                        "Created {task}. The step you are editing stays open. Choose the new task in the list.",
+                        &[("task", task)],
+                    ),
+                    false,
+                );
+            } else {
+                workspacepanes::show_task(self, task);
+            }
+        }
+        self.ui.open_right(pane);
+        Ok(made)
     }
 
     /// Asks for plugin command `id`, which may wait for a server: the window says so first
@@ -5584,6 +5620,10 @@ impl RustGisApp {
     /// Reconciles UI handles (active edit drags, annotations, pending symbology pick, table views)
     /// with the current session after a command or peer project replacement.
     fn sync_after_session_change(&mut self) {
+        // Removing the last task must retire its draft before another can reuse its name.
+        if !self.ws.task.is_empty() && !self.session.project.tasks.iter().any(|t| t.name == self.ws.task) {
+            workspacepanes::show_task(self, "");
+        }
         // Nested commands (including scripts) can replace rows too; never retarget a chosen
         // vertex or held gesture to the replacement feature at the same row.
         crate::vertexedit::cancel_stale_drag(self);
@@ -8498,11 +8538,7 @@ impl RustGisApp {
                 }
             }
             "ui.newReport" => {
-                let r = self.run("report.new", Value::Null);
-                if r.is_ok() {
-                    self.ui.open_right(RightPane::Report);
-                }
-                return r;
+                return self.run_in_pane("report.new", Value::Null, RightPane::Report);
             }
             "ui.reportLayoutFile" => {
                 if let Some(open) = &self.services.open_async {
@@ -8898,9 +8934,7 @@ impl RustGisApp {
                             self.session.say(left_out);
                         }
                         if let Some(task) = r.get("task").and_then(Value::as_str) {
-                            self.ws.task = task.to_string();
-                            self.ws.task_step = 0;
-                            self.ws.task_edit = None;
+                            workspacepanes::show_task(self, task);
                             self.ws.task_editing = true;
                         }
                         self.ui.open_right(RightPane::Tasks);
@@ -9009,11 +9043,7 @@ impl RustGisApp {
                 } else {
                     ("notebook.new", RightPane::Notebook)
                 };
-                let r = self.run(cmd, Value::Null);
-                if r.is_ok() {
-                    self.ui.open_right(pane);
-                }
-                return r;
+                return self.run_in_pane(cmd, Value::Null, pane);
             }
             "ui.presentationPicture" => {
                 if let Some(open) = &self.services.open_async {

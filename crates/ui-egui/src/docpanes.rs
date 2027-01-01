@@ -193,7 +193,12 @@ pub fn presentation(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
         });
         if let Some(text) = &body_now {
-            let resp = ui.add(egui::TextEdit::multiline(&mut app.docs.body).desired_rows(3).desired_width(ui.available_width()));
+            let resp = ui.add(
+                egui::TextEdit::multiline(&mut app.docs.body)
+                    .hint_text(tl!("Page text"))
+                    .desired_rows(3)
+                    .desired_width(ui.available_width()),
+            );
             let v = app.docs.body.clone();
             if let Some(fresh) = field(app, resp, "text", v, text) {
                 app.docs.body = fresh;
