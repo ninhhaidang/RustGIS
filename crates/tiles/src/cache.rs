@@ -5476,6 +5476,7 @@ mod native {
                 // address. A server that gives no length goes on as one without ranges; the one-byte
                 // range redirected is asked for again where it leads, and refused fails as any refusal.
                 if let Some(n) = tail.filter(|_| status == 501 && range.is_none()) {
+                    rustgis_data::progress::check().map_err(|_| super::CANCELLED_READ)?;
                     (measuring, tail, range) = (Some(n), None, Some((0, 0)));
                     continue;
                 }
@@ -5492,6 +5493,17 @@ mod native {
                         }
                         None => return Err(rustgis_data::diagnostics::message_with_address(url, super::NO_RANGES).into()),
                     }
+                }
+                // Another such store ignores the last bytes' range and sends the whole file (Azure
+                // Blob storage, read without a sign-in): its length is in this answer, so the last
+                // bytes are asked for by their place, and this body, however large, is left unread.
+                // A server without ranges sends the whole file again, which is refused as such below.
+                if let Some(n) = tail.filter(|n| status == 200 && *n > 0)
+                    && let Some(len) = body_length(&resp).filter(|len| *len > n)
+                {
+                    rustgis_data::progress::check().map_err(|_| super::CANCELLED_READ)?;
+                    (tail, range) = (None, Some((len - n, len - 1)));
+                    continue;
                 }
                 if status >= 400 {
                     // A signed request or a hop carrying a token a server may echo (`status_only`)
@@ -8941,6 +8953,45 @@ Connection: close
         assert_eq!(*asked.lock().unwrap(), ["bytes=-4", "bytes=0-0", "bytes=6-9"]);
     }
 
+    /// The last bytes from a store that ignores `bytes=-n` and sends the whole file, but serves
+    /// other ranges (Azure Blob storage, read without a sign-in): asked for again by their place,
+    /// from the length that answer gives. Without a length, the store is one without ranges.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_last_bytes_come_from_a_store_that_ignores_suffix_ranges() {
+        use std::io::Write;
+        let _turn = turn();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let head = read_request(&mut stream).to_ascii_lowercase();
+                let range = head.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("").trim().to_string();
+                let answer = if range == "bytes=6-9" {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-9/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\n6789"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789"
+                };
+                let _ = stream.write_all(answer.as_bytes());
+                asked.push(range);
+            }
+            asked
+        });
+        let agent = native::agent();
+        assert_eq!(native::get_detailed(&agent, &format!("http://{addr}/f.parquet{TAIL}4")).unwrap(), b"6789");
+        assert_eq!(server.join().unwrap(), ["bytes=-4", "bytes=6-9"]);
+        // A file no longer than what was asked for is the answer, without another request.
+        for body in ["abc", "rust"] {
+            let base = serve(vec![format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())]);
+            assert_eq!(native::get_detailed(&agent, &format!("{base}/f.parquet{TAIL}4")).unwrap(), body.as_bytes());
+        }
+        let base = serve(vec!["HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789".into()]);
+        let f = native::get_detailed(&agent, &format!("{base}/f.parquet{TAIL}4")).unwrap_err();
+        assert!(f.message.contains(super::NO_RANGES), "{}", f.message);
+    }
+
     /// The one-byte range asked for a file's length: redirected, it is asked for again where it
     /// leads; refused, the refusal's status is kept; answered whole, the server has no ranges.
     #[cfg(not(target_arch = "wasm32"))]
@@ -9318,35 +9369,46 @@ Connection: close
         assert_eq!(native::get(&agent, &format!("{}/a.tif{RANGE}0-99", serve_bytes(vec![response])), &[]).unwrap(), data);
     }
 
-    /// The last bytes of a file answered whole (200) are read one byte past what was asked, no
-    /// further: a longer file is refused as a server without ranges before it all comes (#5216: a
-    /// zip's tail, asked for a window of one of its members).
+    /// The last bytes of a longer file answered whole (200), by their count and again by their
+    /// place, are refused as from a server without ranges, and neither answer is read whole
+    /// (#5216: a zip's tail, asked for a window of one of its members).
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_last_bytes_answered_whole_read_no_further_than_asked() {
         use std::io::Write;
+        let _turn = turn();
         // Larger than any socket buffers: Linux lets a loopback connection's grow to tens of MiB
         // (`tcp_rmem`, `tcp_wmem`), so a quarter of this is past what they can hold. The server
         // stops when the connection closes, so the size costs nothing when the fetch refuses.
         const BODY: usize = 256 << 20;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request(&mut stream);
-            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n");
-            let chunk = [0u8; 64 << 10];
-            let mut sent = 0;
-            while sent < BODY && stream.write_all(&chunk).is_ok() {
-                sent += chunk.len();
+        // Asked twice: for the last bytes by their count, then by their place.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let head = read_request(&mut stream).to_ascii_lowercase();
+                let range = head.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("").trim().to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n");
+                let chunk = [0u8; 64 << 10];
+                let mut sent = 0;
+                while sent < BODY && stream.write_all(&chunk).is_ok() {
+                    sent += chunk.len();
+                }
+                if tx.send((range, sent)).is_err() {
+                    return;
+                }
             }
-            sent
         });
         let e = native::get(&native::agent(), &format!("{DOWNLOAD}http://{addr}/a.zip{TAIL}65536"), &[]).unwrap_err();
         assert!(e.contains(super::NO_RANGES), "{e}");
         // What the socket buffers hold, at most: far less than the body the server offered.
-        let sent = server.join().unwrap();
-        assert!(sent < BODY / 4, "{sent} of {BODY} bytes sent");
+        for asked in ["bytes=-65536".to_string(), format!("bytes={}-{}", BODY - 65536, BODY - 1)] {
+            let (range, sent) = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("asked for by count, then by place");
+            assert_eq!(range, asked);
+            assert!(sent < BODY / 4, "{sent} of {BODY} bytes sent");
+        }
     }
 
     /// A refused request keeps who refused it (#509); the plain error reads as it always has.
