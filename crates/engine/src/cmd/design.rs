@@ -110,11 +110,7 @@ pub(crate) fn has_area_display_with(
         .chain(l.display_filters.iter().map(|filter| filter.where_.as_str()))
         .chain(renderer.expression())
         .chain(by.texts())
-        .chain(std::iter::once(&labels.default).chain(labels.classes.iter()).flat_map(|class| {
-            [&class.where_, &class.by.text, &class.by.size, &class.by.color, &class.by.angle, &class.priority]
-                .into_iter()
-                .filter_map(|text| text.as_deref())
-        }))
+        .chain(std::iter::once(&labels.default).chain(labels.classes.iter()).flat_map(|class| class.expressions()))
         .any(uses_area)
 }
 

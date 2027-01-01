@@ -3149,30 +3149,12 @@ fn draw_fields(layer: &rustgis_map::Layer) -> Option<Vec<usize>> {
     }
     let ds = &layer.dataset;
     let mut used = vec![false; ds.fields.len()];
-    let mut names = vec![layer.renderer.field()];
     let mut expressions = layer.drawing_expressions(None, None, true);
     expressions.extend(layer.definition_query.as_deref());
-    if let Some(r) = &layer.marker_rotation {
-        names.push(Some(&r.field));
-    }
-    if let Some(size) = &layer.size_by {
-        names.push(Some(&size.field));
-    }
-    if let Some(time) = &layer.time {
-        names.push(Some(&time.field));
-    }
-    if let Some(extrusion) = &layer.extrusion {
-        names.extend([extrusion.field.as_deref(), extrusion.base_field.as_deref()]);
-    }
-    if let Some(weight) = layer.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref()) {
-        names.push(Some(weight));
-    }
-    for class in layer.labels.in_order().filter(|_| layer.labels.enabled) {
-        names.extend([Some(class.field.as_str()), class.guide.as_ref().and_then(|guide| guide.field.as_deref())]);
-        // The fields a callout's line starts at (#4558).
-        names.extend(class.callout_from.iter().flatten().map(|name| Some(name.as_str())));
-    }
-    for name in names.into_iter().flatten() {
+    let labels = layer.labels.in_order().filter(|_| layer.labels.enabled).flat_map(|class| class.named_fields());
+    // Heat weights can also name a column literally.
+    let weight = layer.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref());
+    for name in layer.named_fields().chain(labels).map(|f| f.name()).chain(weight) {
         if let Some(slot) = ds.field_index(name).and_then(|i| used.get_mut(i)) {
             *slot = true;
         }

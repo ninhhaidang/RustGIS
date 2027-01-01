@@ -15486,6 +15486,9 @@ fn repair_source_refuses_a_filter_that_would_read_the_other_case_folded_field() 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod repair_guide;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn repair_source_checks_only_the_case_folded_field_a_name_reads() {
     use rustgis_data::FieldType;
