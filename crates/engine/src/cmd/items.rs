@@ -280,7 +280,7 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"path": "*.rgisgpk"}"#),
         // Empty feature layers.
         C::new("layer.new", "New Layer", "Data", layer_new).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r#"{"geometry": "point"|"line"|"polygon", "name"?: string (default: Points, Lines or Polygons), "crs"?: EPSG:…|ESRI:…|WKT|PROJ|ENGINEERING (default: the project's coordinate system; null or empty also uses it; when the project has none, WGS 84), "fields"?: [{"name": string, "type": "long"|"double"|"text"|"boolean"|"date"|"datetime"}] (none by default; no template fields; at most 4096). Project-only: path, layer, z, m, field length and precision aren't supported"#),
+            .params(r#"{"geometry": "point"|"line"|"polygon", "name"?: string (default: Points, Lines or Polygons; a repeated name gets a suffix such as (2)), "crs"?: EPSG:…|ESRI:…|WKT|PROJ|ENGINEERING (default: the project's coordinate system; null or empty also uses it; when the project has none, WGS 84), "fields"?: [{"name": string, "type": "long"|"double"|"text"|"boolean"|"date"|"datetime"}] (none by default; no template fields; at most 4096). Project-only: path, layer, z, m, field length and precision aren't supported"#),
         // Layer templates.
         C::new("layer.template", "Layer Template", "Data › Layer Templates", layer_template).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"template": "points"|"lines"|"polygons"|"places"|"routes"|"areas"|"observations"|"annotationPoints"|"annotationPolygons", "name"?: string}"#),

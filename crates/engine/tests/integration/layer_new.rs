@@ -80,6 +80,18 @@ fn layer_new_creates_empty_editable_geometry_with_typed_fields_and_crs() -> Resu
 }
 
 #[test]
+fn layer_new_returns_the_unique_name_of_each_layer() -> Result<(), String> {
+    let mut s = new_session(Project::new("New Layer"));
+    let params = json!({"geometry": "line", "name": "Roads"});
+    let first = s.run("layer.new", &params)?;
+    let second = s.run("layer.new", &params)?;
+    assert_eq!(first["name"], "Roads");
+    assert_eq!(second["name"], "Roads (2)");
+    assert_ne!(first["layer"], second["layer"]);
+    Ok(())
+}
+
+#[test]
 fn layer_new_refuses_invalid_and_unsupported_parameters_without_changing_the_project() -> Result<(), String> {
     let mut s = new_session(Project::new("New Layer"));
     let invalid = [
