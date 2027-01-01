@@ -239,7 +239,7 @@ attributes kept.
   come: closest facility, isochrones through the map's right-click menu, barriers and turns;
   location-allocation and vehicle routing as a guided workflow over the GeoLibre suite's network
   tools, once their results are checked against known answers. Follow the [ribbon
-  guidelines](docs/contributing.md#ribbon-guidelines) for where it goes.
+  guidelines](docs/ribbon-guidelines.md) for where it goes.
 - Emerging hot spots on the time slider (Hot Spot Analysis with Getis-Ord Gi\* is done).
 - Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields
   (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer

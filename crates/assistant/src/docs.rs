@@ -62,6 +62,8 @@ pub const PAGES: &[Page] = pages![
     "i18n.md",
     "architecture.md",
     "contributing.md",
+    "building-and-testing.md",
+    "ribbon-guidelines.md",
     "maintaining.md",
     "acknowledgements.md",
     "citation.md",
