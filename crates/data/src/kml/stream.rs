@@ -199,6 +199,7 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
                     tally.add(&row);
                 }
             }
+            Found::DeepPlacemark => reader.deep_placemark(&element),
             Found::NetworkLink if super::names_a_file(&element) => reader.network_links += 1,
             _ => {}
         }
@@ -693,13 +694,15 @@ enum Found {
     /// The name of the folder opened `n`th.
     FolderName(usize),
     Placemark,
+    /// An omitted placemark checked only for models during the tally.
+    DeepPlacemark,
     NetworkLink,
 }
 
 /// An open element, as [`super::Reader::walk`] would visit it.
 struct Frame {
     /// The depth the walk visits its children at, when it does: those of the document, of `kml`,
-    /// `Document` and `Folder` elements it visits, within [`MAX_DEPTH`].
+    /// `Document` and `Folder` elements. Past [`MAX_DEPTH`] only skipped models are counted.
     walk: Option<usize>,
     /// The namespace declarations it makes, and the bytes they hold.
     declared: usize,
@@ -805,9 +808,9 @@ fn walk(
         if capture.is_none() {
             if let Some(at) = visited {
                 if matches!(local, "Folder" | "Document" | "kml") {
-                    frame.walk = (at < MAX_DEPTH).then_some(at + 1);
+                    frame.walk = Some(at + 1);
                 }
-                if local == "Folder" {
+                if at <= MAX_DEPTH && local == "Folder" {
                     frame.folder = Some((opened, false));
                     if pass != Pass::Scan {
                         folders.push(folder_names.get(&opened).cloned().unwrap_or_default());
@@ -832,6 +835,9 @@ fn walk(
                     }
                 }
                 _ if visited.is_none() => None,
+                _ if visited.is_some_and(|at| at > MAX_DEPTH) => {
+                    (pass == Pass::Tally && local == "Placemark").then_some(Found::DeepPlacemark)
+                }
                 _ if local == "Placemark" => Some(Found::Placemark),
                 Pass::Tally if local == "NetworkLink" => Some(Found::NetworkLink),
                 _ => None,
@@ -1181,6 +1187,40 @@ mod tests {
                             } else {
                                 assert!(notes.is_empty(), "a Model in metadata is not a geometry");
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folders_past_the_limit_still_report_model_placemarks() {
+        let point = "<Placemark><Point><coordinates>1,2</coordinates></Point></Placemark>";
+        let model = "<Placemark><MultiGeometry><Model/><Model/></MultiGeometry></Placemark>";
+        let metadata = "<ExtendedData><Placemark><Model/></Placemark></ExtendedData>";
+        // The root kml itself uses one level.
+        for folders in [MAX_DEPTH - 1, MAX_DEPTH, MAX_DEPTH + 3] {
+            for (kept, nested) in [("", model), (point, model), (point, metadata)] {
+                let text = format!("<kml>{kept}{}{nested}{}</kml>", "<Folder>".repeat(folders), "</Folder>".repeat(folders));
+                let kmz = crate::zip::write(&[("doc.kml".into(), text.as_bytes().to_vec())]).unwrap();
+                for (name, bytes) in [("folders.kml", text.as_bytes()), ("folders.kmz", kmz.as_slice())] {
+                    for read in [super::super::read(name, bytes), layers_from_file(name, bytes)] {
+                        if kept.is_empty() {
+                            let error = read.err().unwrap().to_string();
+                            assert!(error.contains("1 placemark is a 3D model"), "{name}, {folders} folders: {error}");
+                            continue;
+                        }
+                        let layers = read.unwrap();
+                        assert_eq!(layers.len(), 1);
+                        assert_eq!(layers[0].dataset.features.len(), 1);
+                        let report = &layers[0].report;
+                        let count = usize::from(nested == model);
+                        assert_eq!(report.skipped, count);
+                        assert_eq!(report.messages.len(), count);
+                        if let Some(note) = report.messages.first() {
+                            assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature));
+                            assert!(note.text.contains("1 placemark is a 3D model"), "{}", note.text);
                         }
                     }
                 }

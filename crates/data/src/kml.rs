@@ -767,21 +767,31 @@ struct Parts {
     left_out: LeftOut,
 }
 
+/// A model at or below this geometry, following only geometry containers, never metadata.
+/// XML depth has already been checked. No recursive geometry decoding is needed here.
+fn has_model(n: &Node) -> bool {
+    if !matches!(local(n), "MultiGeometry" | "MultiTrack") {
+        return local(n) == "Model";
+    }
+    for (i, part) in n.descendants().enumerate() {
+        if i.is_multiple_of(4096) && crate::progress::check().is_err() {
+            break;
+        }
+        if part.is_element()
+            && local(&part) == "Model"
+            && part.ancestors().skip(1).take_while(|p| *p != *n).all(|p| matches!(local(&p), "MultiGeometry" | "MultiTrack"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Adds a geometry element's parts to `out` (MultiGeometry flattened, to `MAX_DEPTH`), marking
 /// altitudes and counting discarded coordinate tuples, holes and line parts.
 fn geometry(n: &Node, out: &mut Parts, depth: usize, inherited_mode: Option<&str>) {
     if depth > MAX_DEPTH {
-        // Stop decoding here. The XML iterator can still find a model without recursing.
-        // Only follow geometry containers, just as above the cutoff (not metadata).
-        out.has_model |= n.descendants().any(|part| {
-            part.is_element()
-                && local(&part) == "Model"
-                && part
-                    .ancestors()
-                    .skip(1)
-                    .take_while(|p| Some(*p) != n.parent())
-                    .all(|p| matches!(local(&p), "MultiGeometry" | "MultiTrack"))
-        });
+        out.has_model |= has_model(n);
         return;
     }
     let [points, lines, polygons] = &mut out.losses;
@@ -1034,9 +1044,31 @@ impl Reader {
         self.styles.contains_key(&id).then_some(id)
     }
 
+    /// Past the folder limit, count a skipped model once without building a folder path or decoding coordinates.
+    fn deep_placemark(&mut self, pm: &Node) {
+        if pm.children().filter(Node::is_element).any(|g| has_model(&g)) {
+            let lost = self.lost.of(0);
+            lost.skipped += 1;
+            lost.models += 1;
+            self.skipped_models += 1;
+        }
+    }
+
     /// Visits nested folders in source order, keeping the path used by each placemark.
     fn walk(&mut self, n: Node, strings: &HashSet<(&str, &str)>, folders: &mut Vec<String>, depth: usize) {
         if depth > MAX_DEPTH {
+            // Scan the omitted subtree iteratively, following the same containers as the walk.
+            for (i, pm) in n.descendants().enumerate() {
+                if i.is_multiple_of(4096) && crate::progress::check().is_err() {
+                    break;
+                }
+                if pm.is_element()
+                    && local(&pm) == "Placemark"
+                    && pm.ancestors().skip(1).take_while(|p| *p != n).all(|p| matches!(local(&p), "Folder" | "Document" | "kml"))
+                {
+                    self.deep_placemark(&pm);
+                }
+            }
             return;
         }
         for c in n.children().filter(|c| c.is_element()) {
