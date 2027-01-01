@@ -1960,13 +1960,13 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 s.geolens_map_published.insert(record.key.clone(), record.seq);
                 // An item Undo took out can come back, so its records stay.
                 let kept = |key: &str| {
-                    let mut items = s.project.shared.iter().chain(&s.project.removed_shared);
+                    let mut items = s.project.shared.iter().chain(s.project.removed_shared.iter().map(AsRef::as_ref));
                     items.any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == key))
                 };
                 s.geolens_map_published.retain(|k, _| kept(k));
                 // By the items, not the maps written: a map only stopped publishes reached has none.
                 s.geolens_map_sent.retain(|k, _| kept(k));
-                let items = s.project.shared.iter().chain(&s.project.removed_shared);
+                let items = s.project.shared.iter().chain(s.project.removed_shared.iter().map(AsRef::as_ref));
                 let used: std::collections::HashSet<(String, String)> = items
                     .filter_map(|i| i.remote.as_ref())
                     .flat_map(|r| {

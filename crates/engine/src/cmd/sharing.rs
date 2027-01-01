@@ -81,8 +81,7 @@ impl SharedItem {
 
     /// Whether `other` is this item, in another state of the project.
     pub(crate) fn is_same(&self, other: &SharedItem) -> bool {
-        let key = |i: &SharedItem| i.remote.as_ref().map(|r| r.dataset_key.clone());
-        self.id == other.id && key(self) == key(other)
+        self.id == other.id && self.remote.as_ref().map(|r| &r.dataset_key) == other.remote.as_ref().map(|r| &r.dataset_key)
     }
 
     /// Takes what the server has from `last`, a later state of this item, and keeps its name, map
@@ -1489,10 +1488,11 @@ fn remove_item(s: &mut Session, p: &Value) -> CmdResult {
     let n = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())).ok_or("item must be a shared item's id")?;
     let at = s.project.shared.iter().position(|i| u64::from(i.id) == n).ok_or_else(|| format!("no shared item {n}"))?;
     let item = s.project.shared.remove(at);
+    let result = json!({"removed": item.id, "name": item.name, "kind": item.kind, "server": item.remote.as_ref().map(|r| &r.server)});
     if item.remote.is_some() {
-        s.project.removed_shared.push(item.clone());
+        s.project.removed_shared.push(item.into());
     }
-    Ok(json!({"removed": item.id, "name": item.name, "kind": item.kind, "server": item.remote.as_ref().map(|r| r.server.clone())}))
+    Ok(result)
 }
 
 /// `share.dataStore`: registers or removes a folder shares are written to, or lists them.

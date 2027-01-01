@@ -6552,8 +6552,10 @@ impl Session {
     fn keep_shared_remote(&mut self, before: &Project) -> bool {
         // One this state took out may have been published since: a later Undo brings that back.
         for gone in &mut self.project.removed_shared {
-            if let Some(i) = before.shared.iter().chain(&before.removed_shared).find(|i| i.is_same(gone)) {
-                gone.clone_from(i);
+            if let Some(item) = before.shared.iter().find(|i| i.is_same(gone)) {
+                *gone = item.clone().into();
+            } else if let Some(last) = before.removed_shared.iter().find(|i| i.is_same(gone)) {
+                gone.clone_from(last);
             }
         }
         let removed = |p: &Project, i: &cmd::sharing::SharedItem| i.remote.is_some() && p.removed_shared.iter().any(|gone| gone.is_same(i));

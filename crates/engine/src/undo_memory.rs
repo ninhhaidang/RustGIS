@@ -179,6 +179,29 @@ fn renderer_buffers(renderer: &rustgis_map::Renderer) -> usize {
     bytes
 }
 
+fn shared_item_buffers(item: &crate::cmd::sharing::SharedItem) -> usize {
+    let mut bytes = 0usize;
+    let mut add = |cost| bytes = bytes.saturating_add(cost);
+    for text in [&item.kind, &item.name, &item.source, &item.path] {
+        add(block(text.capacity()));
+    }
+    if let Some(remote) = &item.remote {
+        for text in [&remote.server, &remote.connection, &remote.dataset_key, &remote.project, &remote.map, &remote.analyzed]
+            .into_iter()
+            .chain(&remote.dataset_id)
+        {
+            add(block(text.capacity()));
+        }
+        add(vec_bytes(&remote.datasets));
+        for d in &remote.datasets {
+            for text in [&d.key, &d.reads, &d.layer, &d.project].into_iter().chain(&d.id) {
+                add(block(text.capacity()));
+            }
+        }
+    }
+    bytes
+}
+
 fn shallow_buffer_bytes(project: &Project) -> usize {
     use rustgis_map::{layout::ElementKind, presentation::PageKind};
 
@@ -268,24 +291,8 @@ fn shallow_buffer_bytes(project: &Project) -> usize {
             }
         }
     }
-    for item in project.shared.iter().chain(&project.removed_shared) {
-        for text in [&item.kind, &item.name, &item.source, &item.path] {
-            add(block(text.capacity()));
-        }
-        if let Some(remote) = &item.remote {
-            for text in [&remote.server, &remote.connection, &remote.dataset_key, &remote.project, &remote.map, &remote.analyzed]
-                .into_iter()
-                .chain(&remote.dataset_id)
-            {
-                add(block(text.capacity()));
-            }
-            add(vec_bytes(&remote.datasets));
-            for d in &remote.datasets {
-                for text in [&d.key, &d.reads, &d.layer, &d.project].into_iter().chain(&d.id) {
-                    add(block(text.capacity()));
-                }
-            }
-        }
+    for item in &project.shared {
+        add(shared_item_buffers(item));
     }
     for store in &project.data_stores {
         add(block(store.name.capacity()));
@@ -595,9 +602,9 @@ impl Budget {
     pub(crate) fn trim(&mut self, live: &Project, undo: &mut Vec<Step>, redo: &mut Vec<Step>) -> Option<NoticeText> {
         let mut seen: HashSet<_> = rows(live).flat_map(Features::pieces).map(|piece| piece.id()).collect();
         seen.extend(self.readers.allocations().iter().map(Piece::id));
-        // Rasters the open project holds cost history nothing, as its rows don't (#2908).
-        let mut rasters_seen = HashSet::new();
-        raster_bytes(std::iter::once(live), &mut rasters_seen);
+        // Data the open project already holds costs history nothing (#2908).
+        let mut shared_seen = HashSet::new();
+        shared_bytes(std::iter::once(live), &mut shared_seen);
         let mut used = 0u64;
         let undo_protected = usize::from(!undo.is_empty());
         let mut account = |step: &Step| {
@@ -605,7 +612,7 @@ impl Budget {
             used = used
                 .saturating_add(step_bytes(step) as u64)
                 .saturating_add(rows)
-                .saturating_add(raster_bytes(std::iter::once(&step.0), &mut rasters_seen));
+                .saturating_add(shared_bytes(std::iter::once(&step.0), &mut shared_seen));
             used <= self.limit as u64
         };
 
@@ -665,7 +672,7 @@ impl Budget {
             bytes = bytes.saturating_add(self.checkpoint_bytes(checkpoint, &mut seen));
         }
         let projects = std::iter::once(live).chain(undo.iter().chain(redo).map(|step| &step.0)).chain(kept.iter().map(|c| &c.project));
-        let total = (bytes as u64).saturating_add(raster_bytes(projects, &mut HashSet::new()));
+        let total = (bytes as u64).saturating_add(shared_bytes(projects, &mut HashSet::new()));
         self.checkpoints = kept;
         total
     }
@@ -682,15 +689,15 @@ impl Budget {
     /// share is charged to the newer one.
     pub(crate) fn checkpoint_sizes(&mut self, live: &Project) -> Vec<u64> {
         let mut seen: HashSet<_> = rows(live).flat_map(Features::pieces).map(|piece| piece.id()).collect();
-        let mut rasters = HashSet::new();
-        raster_bytes(std::iter::once(live), &mut rasters);
+        let mut shared_seen = HashSet::new();
+        shared_bytes(std::iter::once(live), &mut shared_seen);
         let kept = std::mem::take(&mut self.checkpoints);
         let mut sizes: Vec<u64> = kept
             .iter()
             .rev()
             .map(|c| {
                 let bytes = self.checkpoint_bytes(c, &mut seen) as u64;
-                bytes.saturating_add(raster_bytes(std::iter::once(&c.project), &mut rasters))
+                bytes.saturating_add(shared_bytes(std::iter::once(&c.project), &mut shared_seen))
             })
             .collect();
         sizes.reverse();
@@ -992,13 +999,19 @@ impl Drop for Reservation {
     }
 }
 
-/// The pixels and embedded files of the rasters in `projects`, the SVG texts of their north arrows
-/// (one text an arrow and every copy of its project share) and their layers' exclusions from Needs
-/// attention (a table every copy shares until an Exclude or Include changes it, which then copies
-/// it), each shared allocation once, leaving out those already in `seen`.
-fn raster_bytes<'a>(projects: impl Iterator<Item = &'a Project>, seen: &mut HashSet<usize>) -> u64 {
+/// Count each shared allocation once across `projects`, leaving out those already in `seen`.
+/// This includes removed shares, raster pixels and embedded files, north arrow SVG text, and
+/// the layers' exclusion tables for Needs attention.
+fn shared_bytes<'a>(projects: impl Iterator<Item = &'a Project>, seen: &mut HashSet<usize>) -> u64 {
     let mut bytes = 0u64;
     let projects: Vec<&Project> = projects.collect();
+    for item in projects.iter().flat_map(|project| &project.removed_shared) {
+        if seen.insert(Arc::as_ptr(item) as usize) {
+            // The Arc's two reference counts and item share an allocation.
+            let record = block(2 * size_of::<usize>() + std::mem::size_of_val(item.as_ref()));
+            bytes = bytes.saturating_add(record.saturating_add(shared_item_buffers(item)) as u64);
+        }
+    }
     let arrows = projects.iter().flat_map(|project| &project.layouts).flat_map(|layout| &layout.elements).filter_map(|e| match &e.kind {
         rustgis_map::layout::ElementKind::NorthArrow { svg: Some(text), .. } => Some(text),
         _ => None,
@@ -1284,8 +1297,7 @@ mod tests {
                     (18, 0)
                 }
                 "shared" | "removed" => {
-                    let items = if family == "shared" { &mut project.shared } else { &mut project.removed_shared };
-                    items.push(SharedItem {
+                    let item = SharedItem {
                         id: 1,
                         kind: text(),
                         name: text(),
@@ -1319,7 +1331,12 @@ mod tests {
                                 datasets
                             },
                         }),
-                    });
+                    };
+                    if family == "shared" {
+                        project.shared.push(item);
+                    } else {
+                        project.removed_shared.push(item.into());
+                    }
                     (16, 1024 * size_of::<MapDataset>())
                 }
                 "stores" => {
@@ -1414,7 +1431,12 @@ mod tests {
                     (if family == "graduated" { 36 } else { 43 }, 256 * size_of::<(f64, Rgba)>())
                 }
             };
-            let added = super::owned_buffer_bytes(&project) - before;
+            let mut added = super::owned_buffer_bytes(&project) - before;
+            if family == "removed" {
+                let mut seen = std::collections::HashSet::new();
+                added += super::shared_bytes(std::iter::once(&project), &mut seen) as usize;
+                assert_eq!(super::shared_bytes(std::iter::once(&project.clone()), &mut seen), 0);
+            }
             if added < copies * len + extra {
                 missing.push((family, added, copies * len + extra));
             }

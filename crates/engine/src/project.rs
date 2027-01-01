@@ -744,9 +744,10 @@ pub struct Project {
     pub(crate) first_layer: FirstLayerSeen,
     /// The items on a server that `share.removeItem` took out: never saved, and kept with the
     /// project so that Undo past the removal brings the item back as it was last published and Redo
-    /// takes it again, though Undo otherwise keeps items on a server as they are.
+    /// takes it again, though Undo otherwise keeps items on a server as they are. Snapshots share
+    /// the removed records, including a published map's dataset list, until a later publish changes one.
     #[serde(skip)]
-    pub(crate) removed_shared: Vec<crate::cmd::sharing::SharedItem>,
+    pub(crate) removed_shared: Vec<std::sync::Arc<crate::cmd::sharing::SharedItem>>,
     /// Read-time adjustments (labels, diagrams, layouts), consumed by the session and never saved.
     #[serde(skip)]
     pub(crate) read_notices: Vec<(ReadPart, ReadNotice)>,

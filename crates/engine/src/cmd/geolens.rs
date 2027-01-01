@@ -1124,6 +1124,20 @@ mod desktop {
         None
     }
 
+    /// A publish can also update a removed item that Undo may bring back. Only unshare removed
+    /// items for this dataset, so publishing one layer doesn't copy every removed map's datasets.
+    fn items_for_dataset<'a>(project: &'a mut crate::Project, server: &'a str, key: &'a str) -> impl Iterator<Item = &'a mut SharedItem> {
+        let matches = move |i: &SharedItem| {
+            i.remote.as_ref().is_some_and(|r| {
+                same_server(&r.server, server)
+                    && ((i.kind == KIND && r.dataset_key == key)
+                        || (i.kind == super::MAP_KIND && r.datasets.iter().any(|d| d.sent && d.key == key)))
+            })
+        };
+        let removed = project.removed_shared.iter_mut().filter(move |i| matches(i)).map(std::sync::Arc::make_mut);
+        project.shared.iter_mut().filter(move |i| matches(i)).chain(removed)
+    }
+
     /// Keeps the newer publisher on items that still hold an older project (for instance after
     /// reopening a saved project), and fills a missing dataset id or link from an older confirmed
     /// publish without replacing existing metadata or timestamps.
@@ -1137,9 +1151,9 @@ mod desktop {
     ) {
         let newer_project = newer.project.as_str();
         let mut changed = false;
-        for i in s.project.shared.iter_mut().chain(&mut s.project.removed_shared) {
-            let Some(r) = i.remote.as_mut().filter(|r| same_server(&r.server, server)) else { continue };
-            if i.kind == KIND && r.dataset_key == key {
+        for i in items_for_dataset(&mut s.project, server, key) {
+            let Some(r) = i.remote.as_mut() else { continue };
+            if i.kind == KIND {
                 // Its connection goes with it, as `mark_dataset_sent` sets them.
                 if r.project != newer_project || r.connection != newer.connection {
                     (r.project, r.connection) = (newer.project.clone(), newer.connection.clone());
@@ -1189,9 +1203,9 @@ mod desktop {
         mut mark_layer: impl FnMut(&mut SharedItem),
     ) {
         let mut found = false;
-        for i in s.project.shared.iter_mut().chain(&mut s.project.removed_shared) {
-            let Some(r) = i.remote.as_mut().filter(|r| same_server(&r.server, server)) else { continue };
-            if i.kind == KIND && r.dataset_key == key {
+        for i in items_for_dataset(&mut s.project, server, key) {
+            let Some(r) = i.remote.as_mut() else { continue };
+            if i.kind == KIND {
                 (r.project, r.connection) = (project.to_string(), connection.to_string());
                 mark_layer(i);
                 found = true;
@@ -1919,6 +1933,30 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn publishing_only_copies_the_removed_maps_that_sent_the_dataset() {
+            let server = "https://example.test/api";
+            let mut s = Session::new(crate::Project::default());
+            for (id, key, sent) in [(1, "sites", true), (2, "roads", true), (3, "sites", false)] {
+                let item: SharedItem = serde_json::from_value(json!({
+                    "id": id, "kind": crate::cmd::geolens::MAP_KIND, "name": "Area", "source": "Area", "path": "",
+                    "created": 1.0, "updated": 1.0, "bytes": 0,
+                    "remote": {"server": server, "connection": "test", "dataset_key": format!("map-{id}"),
+                        "datasets": [{"key": key, "layer_id": id, "reads": "Point", "layer": "Sites", "sent": sent}]}
+                }))
+                .unwrap();
+                s.project.removed_shared.push(item.into());
+            }
+            let before = s.project.removed_shared.clone();
+            mark_dataset_sent(&mut s, server, "sites", "later", "test", |_| panic!("no layer item"));
+            let after = &s.project.removed_shared;
+            assert_eq!(after[0].remote.as_ref().unwrap().datasets[0].project, "later");
+            assert!(before[0].remote.as_ref().unwrap().datasets[0].project.is_empty());
+            for i in [1, 2] {
+                assert_eq!(before[i].remote.as_ref().unwrap().datasets.as_ptr(), after[i].remote.as_ref().unwrap().datasets.as_ptr());
+            }
+        }
 
         #[test]
         fn import_warnings_say_what_and_how_much() {
