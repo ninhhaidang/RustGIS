@@ -700,7 +700,7 @@ fn excel_date(stored: f64, date1904: bool, with_time: bool) -> (String, bool) {
 }
 
 /// A column's letter name: A, B, …, Z, AA, AB…
-fn column_letter(mut i: usize) -> String {
+pub(crate) fn column_letter(mut i: usize) -> String {
     let mut s = Vec::new();
     loop {
         s.push(b'A' + (i % 26) as u8);

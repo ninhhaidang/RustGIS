@@ -34,6 +34,7 @@ pub(crate) enum Losses {
     Dbf,
     Kml,
     Gpx,
+    Xlsx,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +97,8 @@ fn wkt(input: TextInput<'_>, mut out: &mut dyn std::io::Write) -> Result<usize> 
     crate::interop::write_wkt_csv_of(input.ds, input.walk.rows(Some(input.tally)), &mut out)?;
     Ok(0)
 }
+
+pub(crate) use super::xlsx_write::xlsx;
 
 pub(crate) fn flatgeobuf(
     ds: &Dataset,

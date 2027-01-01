@@ -7317,7 +7317,7 @@ mod tests {
             assert_eq!(offered("GeoPackage"), !web, "web {web}");
         }
         let web: Vec<&str> = export_formats(true).map(|(_, e)| e).collect();
-        assert_eq!(web, ["geojson", "parquet", "shp", "fgb", "csv", "kml", "kmz", "gpx"]);
+        assert_eq!(web, ["geojson", "parquet", "shp", "fgb", "csv", "kml", "kmz", "gpx", "xlsx"]);
     }
 
     /// Export Features writes a PostGIS table on the desktop (#4886): what the dialog asks for, and
