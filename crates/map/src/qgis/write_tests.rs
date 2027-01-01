@@ -51,7 +51,15 @@ fn codes(w: &Written) -> Vec<(Option<LossCode>, &str)> {
 
 #[test]
 fn normalized_graduated_style_writes_a_quoted_ratio_with_a_zero_guard() {
-    let mut l = layer(GeometryType::Point);
+    use rustgis_data::{Dataset, Field, FieldType};
+    let mut l = crate::Layer::new(
+        1,
+        Dataset::new(
+            "l",
+            GeometryType::Point,
+            vec![Field::new("cases & visits", FieldType::Integer), Field::new("pop\"count", FieldType::Integer)],
+        ),
+    );
     l.renderer = Renderer::Graduated {
         field: "cases & visits".into(),
         normalization: Some("pop\"count".into()),
@@ -71,6 +79,19 @@ fn normalized_graduated_style_writes_a_quoted_ratio_with_a_zero_guard() {
         written.text.contains(r#"attr="&quot;cases &amp; visits&quot; / nullif(&quot;pop&quot;&quot;count&quot;, 0)""#),
         "{}",
         written.text
+    );
+    assert!(written.notes.is_empty(), "{:?}", written.notes);
+
+    // Losing the joined divisor leaves the style usable on a layer with both fields.
+    l.dataset.fields.truncate(1);
+    let missing = write_style(&l).unwrap();
+    assert_eq!(missing.text, written.text);
+    assert_eq!(
+        codes(&missing),
+        [(
+            Some(LossCode::ApproximatedQgisExport),
+            "its graduated ratio cannot be evaluated on this layer because 1 field is missing (pop\"count)"
+        )]
     );
 }
 

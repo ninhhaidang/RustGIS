@@ -2637,7 +2637,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
 /// renderer classes by, or the expression, cut short.
 fn classed_by(r: &Renderer) -> String {
     if let Renderer::Graduated { field, normalization: Some(by), .. } = r {
-        return format!("{field} / {by}");
+        return crate::i18n::fmt("{field} / {by}", &[("field", field), ("by", by)]);
     }
     match r.expression() {
         Some(e) if e.chars().count() > 60 => format!("{}…", e.chars().take(60).collect::<String>()),

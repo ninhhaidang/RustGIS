@@ -311,6 +311,16 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
         Renderer::Graduated { field, breaks, symbols: syms, min, class_labels, class_strokes, class_fills, off, .. } => {
             let mut attr = quoted_field(field, said);
             if let Some(divisor) = layer.renderer.normalization() {
+                // A saved style can outlive its join. Keep the expression so it still works
+                // on a complete layer, but say which inputs are absent on this one.
+                let mut missing = [field.as_str(), divisor].into_iter().filter(|f| layer.dataset.field_index(f).is_none());
+                if let Some(first) = missing.next() {
+                    let fields = match missing.next() {
+                        Some(other) if !first.eq_ignore_ascii_case(other) => format!("2 fields are missing ({first}, {other})"),
+                        _ => format!("1 field is missing ({first})"),
+                    };
+                    said.approximated(format!("its graduated ratio cannot be evaluated on this layer because {fields}"));
+                }
                 // A QGIS expression uses floating-point division. NULLIF keeps zero out of the ranges.
                 let by = quoted_field(divisor, said);
                 attr = format!("{attr} / nullif({by}, 0)");

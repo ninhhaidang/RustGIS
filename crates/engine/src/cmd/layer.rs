@@ -16788,7 +16788,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                     let request = RatioRequest::new(p, &field, divisor, method, bounds, ramp, base)?;
                     let (r, n, view) = match prepared {
                         Some(a) if a.matches(l, &request) => a.result?,
-                        Some(_) => return Err("the layer changed while its normalized classes were calculated: try again".into()),
+                        Some(_) => return Err("the layer changed or the requested classes no longer match: try again".into()),
                         None => {
                             #[cfg(not(target_arch = "wasm32"))]
                             if s.statistics_window_thread == Some(std::thread::current().id()) {
