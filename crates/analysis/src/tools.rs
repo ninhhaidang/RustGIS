@@ -4,6 +4,7 @@ mod bend_lines;
 mod check_dem;
 pub use check_dem::PLAUSIBLE_ELEVATION;
 mod check_geometry;
+mod clear_of_zones;
 mod compare_repairs;
 pub(crate) use check_geometry::details as check_geometry_details;
 mod contour;
@@ -4596,11 +4597,12 @@ fn outside_each<'a>(
     threads: Option<usize>,
     mut each: impl FnMut(usize, Option<Option<(Outside<'a>, Option<Zm>)>>) -> Result<(), String>,
 ) -> Result<crate::source_values::Notices, String> {
+    let edges = clear_of_zones::ZoneEdges::new(zones)?;
     let threads = geometry_threads(
         input_rows.len(),
         || rows_vertices(ds, input_rows),
         threads,
-        || overlay_scratch(ds, input_rows, zones, near, false, written),
+        || Ok(edges.beside(overlay_scratch(ds, input_rows, zones, near, false, written)?)),
     )?;
     let mut heights = crate::source_values::Notices::default();
     let height_sources = crate::source_values::Sources::default();
@@ -4614,7 +4616,7 @@ fn outside_each<'a>(
             || (),
             |_, _, &r| {
                 let Some((f, g)) = ds.features.row(r).and_then(|f| Some((f, f.geometry()?))) else { return Ok::<_, String>(None) };
-                let Some(mut rest) = outside(&g, zones, near, written)? else { return Ok(Some(None)) };
+                let Some(mut rest) = outside(&g, zones, near, written, Some(&edges))? else { return Ok(Some(None)) };
                 let zm = restore_zone_values(
                     &restorer,
                     &rest.geometry,
@@ -5034,18 +5036,25 @@ struct Outside<'a> {
 /// meets the feature's are tested. A feature no zone cuts is kept as it is, coordinates untouched:
 /// a polygon that at most touches them, a line or point that doesn't meet them. A cut polygon or
 /// line gets its own vertices back, and a polygon the zones' when `written` writes them whole
-/// ([`rest_outside`]), and says whether it is instead as the overlay gave it.
+/// ([`rest_outside`]), and says whether it is instead as the overlay gave it. `edges` are the zones':
+/// with them, a feature clear of the edges is kept or dropped without a cut, to the same output.
 fn outside<'a>(
     g: &Geometry,
     zones: &'a [Zone],
     index: (&ExtentIndex, &AtPoles),
     written: Option<&Dataset>,
+    edges: Option<&clear_of_zones::ZoneEdges<'_>>,
 ) -> Result<Option<Outside<'a>>, crate::control::Cancelled> {
     if polygon_not_finite(g) {
         return Ok(Some(Outside { geometry: g.clone(), overlaid: false, hit: Vec::new() }));
     }
     let ext = g.extent();
-    let near: Vec<&Zone> = meeting(g, &ext, zones, index).into_iter().filter_map(|zi| zones.get(zi)).collect();
+    let mut near = meeting(g, &ext, zones, index);
+    if let Some(edges) = edges.filter(|_| !near.is_empty()) {
+        let Some(left) = edges.left_of(g, near) else { return Ok(None) };
+        near = left;
+    }
+    let near: Vec<&Zone> = near.into_iter().filter_map(|zi| zones.get(zi)).collect();
     if near.is_empty() {
         return Ok(Some(Outside { geometry: g.clone(), overlaid: false, hit: Vec::new() }));
     }
