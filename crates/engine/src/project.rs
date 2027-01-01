@@ -220,6 +220,10 @@ pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
 /// Line widths from a numeric field (`Layer::size_by` on a line layer, #3684): an older reader
 /// would keep the mapping unused and draw every line at its symbol's width.
 pub(crate) const LINE_WIDTH_BY_CAPABILITY: &str = "line-width-by-field";
+/// The values chosen for a legend of sizes (`legend_values` of Proportional Symbols or of
+/// `Layer::size_by`, #3388): an older reader would list the range's ends and middle and save the
+/// project without them.
+pub(crate) const SIZE_LEGEND_VALUES: &str = "size-legend-values";
 /// The most entries a document's `requires` may list: past it the document is refused without
 /// the rest being read.
 pub(crate) const MAX_REQUIRES: usize = 512;

@@ -25,6 +25,7 @@ mod label_lock_pictures;
 mod labels_convert;
 mod layer_credit;
 mod layer_order;
+mod legend_values;
 mod map_credits;
 mod message_runs;
 #[path = "../../../../tests/support/ogc_server.rs"]

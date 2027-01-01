@@ -2142,6 +2142,15 @@ recorded relief preset's settings: an older reader would draw the ramp over the 
 layer without the values.
 "#,
     ),
+    capability(
+        super::SIZE_LEGEND_VALUES,
+        r#"
+Values chosen for a legend of sizes (#3388), stored as `legend_values` on Proportional Symbols, a layer's or a
+saved style's, or on a size by field, or set by a saved `layer.symbology` or `layer.sizeBy` step's
+`"legendValues"`, where `null` and an empty list are none: an older reader would draw the legend's own three
+values and save the project without the ones chosen.
+"#,
+    ),
 ];
 
 #[cfg(test)]

@@ -1494,6 +1494,13 @@ older reader would save without.
 A shared item published to a server, such as a GeoLens dataset, whose `remote` holds the dataset key every
 publish of it sends, which an older reader would save without.
 
+## `size-legend-values`
+
+Values chosen for a legend of sizes (#3388), stored as `legend_values` on Proportional Symbols, a layer's or a
+saved style's, or on a size by field, or set by a saved `layer.symbology` or `layer.sizeBy` step's
+`"legendValues"`, where `null` and an empty list are none: an older reader would draw the legend's own three
+values and save the project without the ones chosen.
+
 ## `slope-percent`
 
 A saved percent-slope function, in a project, model file or web tool: an older reader must refuse them rather

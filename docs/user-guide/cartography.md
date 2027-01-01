@@ -94,9 +94,13 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   smallest and largest (at first the field's range; give two maps the same ones to share a scale),
   and **Sizes** the marker sizes they take, in points (at first 4 to 28). A marker's area grows
   with its value, and values past either end take that end's size. Applying Proportional Symbols
-  again on the same field keeps the values and sizes. By command:
-  `layer.symbology {"type": "proportional", "field": "pop_max", "minSize": 2, "maxSize": 40}`, or
-  later `layer.sizeBy {"maxSize": 30}`, which also takes `min` and `max`.
+  again on the same field keeps the values and sizes. The legend draws the smallest, middle and
+  largest value; **Legend values** chooses up to six others, such as round ones, each drawn at the
+  size the map gives it. One outside **Values** is kept and drawn at the nearest end's size, and a
+  notice says so; blank goes back to the three. By command:
+  `layer.symbology {"type": "proportional", "field": "pop_max", "minSize": 2, "maxSize": 40, "legendValues": [1000000, 5000000, 20000000]}`, or
+  later `layer.sizeBy {"maxSize": 30}`, which also takes `min`, `max` and `legendValues` (`null`
+  for the three). A project that chooses them requires the `size-legend-values` capability.
 
 A point layer of Unique Values or Graduated Colors can also be sized by a number field, its classes
 keeping their colours: **Size by**, under **Rotation**, picks the field. Choose **Use field range**
@@ -110,7 +114,8 @@ draws no marker. A web style or web layer shared from it draws the classes' size
 while its points are aggregated into bins or drawn as a heat map, those are drawn instead, and that
 is said too.
 The legend lists the
-classes, then the smallest, middle and largest size. Switching to another renderer keeps the
+classes, then the smallest, middle and largest size, or the **Legend values** chosen as for
+Proportional Symbols. Switching to another renderer keeps the
 setting unused, for when you switch back; a **Size** by expression, if set, wins over it. By
 command:
 

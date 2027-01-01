@@ -176,7 +176,15 @@ fn another_renderer_or_no_classes_is_refused_saying_what_a_colorbar_shows() {
         "'classes' is drawn by a single symbol: a colorbar shows a raster layer's colour scale or the classes of a vector layer drawn by Graduated Colors without stacked strokes or fills"
     );
     assert!(rustgis_map::layout::colorbar_layer(&map, Some("classes")).is_none());
-    *renderer(&mut map) = Renderer::Proportional { field: "v".into(), base: symbol, min_size: 2.0, max_size: 9.0, min: 0.0, max: 1.0 };
+    *renderer(&mut map) = Renderer::Proportional {
+        field: "v".into(),
+        base: symbol,
+        min_size: 2.0,
+        max_size: 9.0,
+        min: 0.0,
+        max: 1.0,
+        legend_values: Vec::new(),
+    };
     assert!(colorbar_refusal(&map.layers[0]).unwrap().starts_with("'classes' is drawn by Proportional Symbols: "));
     let mut empty = graduated(GeometryType::Polygon);
     if let Renderer::Graduated { breaks, .. } = renderer(&mut empty) {

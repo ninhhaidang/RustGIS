@@ -1331,6 +1331,10 @@ pub enum Renderer {
         max_size: f32,
         min: f64,
         max: f64,
+        /// The values its legend draws a marker for, smallest first (#3388); none: `min`, the middle
+        /// and `max`. At most [`crate::symbol_by::MAX_LEGEND_VALUES`] are drawn.
+        #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::symbol_by::de_legend_values")]
+        legend_values: Vec<f64>,
     },
 }
 
@@ -2044,6 +2048,7 @@ impl Renderer {
             max_size: 28.0,
             min,
             max,
+            legend_values: Vec::new(),
         })
     }
 
@@ -2380,7 +2385,7 @@ impl Renderer {
                 };
                 symbols.get(i).copied().unwrap_or(fallback)
             }
-            Renderer::Proportional { field, base, min_size, max_size, min, max } => {
+            Renderer::Proportional { field, base, min_size, max_size, min, max, legend_values: _ } => {
                 let Some(v) = ds.field_index(field).and_then(|fi| ds.value(row, fi).as_f64()) else { return *base };
                 // Area-proportional (Flannery-free square root scaling).
                 let size = crate::symbol_by::scaled_size(v, *min, *max, *min_size, *max_size, crate::symbol_by::SizeScaling::Area);
@@ -2691,7 +2696,7 @@ impl Renderer {
                     })
                     .collect()
             }
-            Renderer::Proportional { base, min_size, max_size, min, max, .. } => {
+            Renderer::Proportional { base, min_size, max_size, min, max, legend_values, field: _ } => {
                 // Each at the size its value is drawn at.
                 let row = |v: f64| {
                     let size = crate::symbol_by::scaled_size(v, *min, *max, *min_size, *max_size, crate::symbol_by::SizeScaling::Area);
@@ -2700,7 +2705,10 @@ impl Renderer {
                 let (low, high) = if max < min { (*max, *min) } else { (*min, *max) };
                 // Without a range `scaled_size` can use, every feature is drawn at one size: one row (#5809).
                 if max > min && (max - min).is_finite() {
-                    vec![row(*min), row(min + (max - min) / 2.0), row(*max)]
+                    match crate::symbol_by::chosen_values(legend_values) {
+                        Some(values) => values.iter().map(|v| row(*v)).collect(),
+                        None => vec![row(*min), row(min + (max - min) / 2.0), row(*max)],
+                    }
                 } else if low < high {
                     // Ends an imported style has the wrong way round, or too far apart: the size is all of theirs.
                     // Both are values: not `range_label`, which reads the largest numbers as open ends (#5827).
@@ -5194,7 +5202,7 @@ mod tests {
     fn proportional_rows_follow_the_range_the_map_can_use() {
         let sizes = |min: f64, max: f64| {
             let base = Symbol::default_for(GeometryType::Point, 0);
-            let r = Renderer::Proportional { field: "v".into(), base, min_size: 4.0, max_size: 28.0, min, max };
+            let r = Renderer::Proportional { field: "v".into(), base, min_size: 4.0, max_size: 28.0, min, max, legend_values: Vec::new() };
             r.legend().iter().map(|e| e.symbol.size).collect::<Vec<_>>()
         };
         let middle = 4.0 + 24.0 * 0.5_f32.sqrt();
@@ -5205,7 +5213,7 @@ mod tests {
         // Its label gives both ends when they differ: every value between them has that size too.
         let label = |min: f64, max: f64| {
             let base = Symbol::default_for(GeometryType::Point, 0);
-            let r = Renderer::Proportional { field: "v".into(), base, min_size: 4.0, max_size: 28.0, min, max };
+            let r = Renderer::Proportional { field: "v".into(), base, min_size: 4.0, max_size: 28.0, min, max, legend_values: Vec::new() };
             r.legend().first().map(|e| e.label.clone())
         };
         assert_eq!(label(5.0, 5.0), Some("5".into()));
@@ -5215,6 +5223,51 @@ mod tests {
             let (low, high) = if max < min { (max, min) } else { (min, max) };
             assert_eq!(label(min, max), Some(format!("{} – {}", fmt_num(low), fmt_num(high))), "{min} to {max}");
         }
+    }
+
+    /// The values chosen for a legend of sizes take its rows, each at the size the map draws it at:
+    /// one outside the range at the nearest end's. A file's are drawn up to the most a command takes,
+    /// and without a range there is still one size, so one row (#3388).
+    #[test]
+    fn a_legend_of_sizes_draws_the_values_chosen() {
+        let base = Symbol::default_for(GeometryType::Point, 0);
+        let of = |max: f64, legend_values: Vec<f64>| Renderer::Proportional {
+            field: "v".into(),
+            base,
+            min_size: 4.0,
+            max_size: 28.0,
+            min: 0.0,
+            max,
+            legend_values,
+        };
+        let rows = |r: &Renderer| r.legend().into_iter().map(|e| (e.label, e.symbol.size)).collect::<Vec<_>>();
+        let sized = |v: f64| 4.0 + 24.0 * (v / 20e6).sqrt() as f32;
+        let near = |got: &[(String, f32)], want: &[(&str, f32)]| {
+            assert_eq!(got.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), want.iter().map(|r| r.0).collect::<Vec<_>>());
+            assert!(got.iter().zip(want).all(|(g, w)| (g.1 - w.1).abs() < 1e-3), "{got:?} for {want:?}");
+        };
+        let chosen = rows(&of(20e6, vec![1e6, 5e6, 30e6]));
+        near(&chosen, &[("1.0M", sized(1e6)), ("5.0M", sized(5e6)), ("30.0M", 28.0)]);
+        assert_eq!(rows(&of(20e6, Vec::new())).len(), 3);
+        let many = (1..100).map(f64::from).collect();
+        assert_eq!(rows(&of(20e6, many)).len(), crate::symbol_by::MAX_LEGEND_VALUES);
+        assert_eq!(rows(&of(0.0, vec![1.0, 2.0])).len(), 1);
+        // A field that sizes a layer's classes, and a line layer's widths, list them too.
+        let by = |legend_values: Vec<f64>| crate::symbol_by::SizeBy {
+            field: "pop".into(),
+            min: 0.0,
+            max: 10.0,
+            min_size: 2.0,
+            max_size: 12.0,
+            scaling: crate::symbol_by::SizeScaling::Radius,
+            legend_values,
+        };
+        let sizes: Vec<_> = by(vec![1.0, 5.0]).legend(base, &[]).into_iter().map(|e| (e.label, e.symbol.size)).collect();
+        near(&sizes, &[("pop 1", 3.0), ("pop 5", 7.0)]);
+        let widths: Vec<_> =
+            by(vec![1.0, 20.0]).width_legend(base, &[], false).into_iter().map(|e| (e.label, e.symbol.stroke_width)).collect();
+        near(&widths, &[("pop 1", 3.0), ("pop 20", 12.0)]);
+        assert_eq!(by(Vec::new()).legend(base, &[]).len(), 3);
     }
 
     /// The redactor reads `<Null>` as a body's start and cuts the notice there (#4220), so the

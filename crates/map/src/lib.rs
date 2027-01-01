@@ -3403,8 +3403,18 @@ impl Layer {
         (entries, count.total)
     }
 
+    /// The values chosen for the layer's legend of sizes (#3388), of its Proportional Symbols or else
+    /// of [`Layer::size_by`] where it applies; empty when the legend draws its own.
+    pub fn legend_values(&self) -> &[f64] {
+        match (&self.renderer, &self.size_by) {
+            (Renderer::Proportional { legend_values, .. }, _) => legend_values,
+            (_, Some(by)) if symbol_by::SizeBy::applies_to(self) => &by.legend_values,
+            _ => &[],
+        }
+    }
+
     /// A legend's colour classes with the sizes of [`Layer::size_by`] after them, where it applies:
-    /// the smallest, middle and largest value, drawn as the first class is. No size rows for a field
+    /// the values chosen for it, else the smallest, middle and largest, drawn as the first class is. No size rows for a field
     /// the layer doesn't have, which the map can't size by either, under a Size expression, or while
     /// its points are aggregated (bins or a heat map), drawn instead of them. Proportional Symbols'
     /// own rows carry the layer's marks at each size. A line layer's rows show its widths (none

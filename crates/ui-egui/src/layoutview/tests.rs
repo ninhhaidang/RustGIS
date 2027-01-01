@@ -4032,6 +4032,7 @@ fn a_legends_class_has_a_patch_colour_and_a_reset() {
             min_size: 4.0,
             max_size: 16.0,
             scaling: Default::default(),
+            legend_values: Vec::new(),
         });
     }
     h.run_steps(2);

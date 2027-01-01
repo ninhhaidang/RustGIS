@@ -192,7 +192,7 @@ pub fn commands() -> Vec<C> {
         .when(need_layer),
         C::new("layer.symbology", "Symbology", "Style › Drawing", symbology).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_feature_layer)
-            .params(r#"{"layer"?, "type": "single"|"unique"|"graduated"|"proportional", "field"?, "expression"?: expression|null (unique: class by this expression's values instead of a field; blank or null: by a field; with neither key, Unique Values keep the layer's expression), "classes"?: 1..12 (graduated automatic methods, or manual with no bounds to keep: a whole number; outside, refused; default 5; manual bounds set their own count), "maxClasses"?: 1..1000 (unique: how many values become classes, the rest drawn as <all other values>; default 64, or when applied again by the layer's own expression as many as its classes, from 64 to 1000), "heading"?: string|null (unique: the text over the classes in the Layers pane, in place of the field's name or the expression, at most 200 characters; blank or null removes it; not given, it stays while the field or expression does; given with no other setting to a layer already of Unique Values, its classes stay as they are), "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (manual: the classes' upper bounds, closed by the field's largest value; on a layer read in place, closed by the whole file's smallest and largest values when it states them (GeoParquet column statistics; a definition query doesn't narrow them), else the first class takes every value up to its bound and one more class every value past the last; other methods and unique values on a layer read in place class the features of the view read so far, and say so), "ramp"?: string, "min"?: number (proportional: the value drawn smallest; default the layer's on the same field, else the field's smallest), "max"?: number (proportional: the value drawn largest, above min; default the layer's on the same field, else the field's largest), "minSize"?: points (1/96 inch; proportional: the smallest marker; default the layer's on the same field, else 4), "maxSize"?: points (1/96 inch; proportional: the largest marker, above minSize; default the layer's on the same field, else 28; at most 400)} (proportional: a marker's area grows with its value; values past min or max take the end's size; layer.sizeBy changes them later)"#),
+            .params(r#"{"layer"?, "type": "single"|"unique"|"graduated"|"proportional", "field"?, "expression"?: expression|null (unique: class by this expression's values instead of a field; blank or null: by a field; with neither key, Unique Values keep the layer's expression), "classes"?: 1..12 (graduated automatic methods, or manual with no bounds to keep: a whole number; outside, refused; default 5; manual bounds set their own count), "maxClasses"?: 1..1000 (unique: how many values become classes, the rest drawn as <all other values>; default 64, or when applied again by the layer's own expression as many as its classes, from 64 to 1000), "heading"?: string|null (unique: the text over the classes in the Layers pane, in place of the field's name or the expression, at most 200 characters; blank or null removes it; not given, it stays while the field or expression does; given with no other setting to a layer already of Unique Values, its classes stay as they are), "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (manual: the classes' upper bounds, closed by the field's largest value; on a layer read in place, closed by the whole file's smallest and largest values when it states them (GeoParquet column statistics; a definition query doesn't narrow them), else the first class takes every value up to its bound and one more class every value past the last; other methods and unique values on a layer read in place class the features of the view read so far, and say so), "ramp"?: string, "min"?: number (proportional: the value drawn smallest; default the layer's on the same field, else the field's smallest), "max"?: number (proportional: the value drawn largest, above min; default the layer's on the same field, else the field's largest), "minSize"?: points (1/96 inch; proportional: the smallest marker; default the layer's on the same field, else 4), "maxSize"?: points (1/96 inch; proportional: the largest marker, above minSize; default the layer's on the same field, else 28; at most 400), "legendValues"?: [1 to 6 numbers]|null (proportional: the values the legend draws a marker for, such as round ones, each at the size the map gives it; null: the smallest, middle and largest; default the layer's on the same field, else null)} (proportional: a marker's area grows with its value; values past min or max take the end's size; layer.sizeBy changes them later)"#),
         C::new("layer.ramp", "Color Scheme", "Style › Drawing", |s, p| {
             let r = s.ramp(s_req(p, "ramp")?)?;
             let mut dropped = None;
@@ -476,7 +476,7 @@ pub fn commands() -> Vec<C> {
             .scoped_read(crate::ScopedRead::Native)
             .read_ahead("Size by Field", true, |s, p, _| Ok(size_by_ahead(s, p).into()))
         .when(need_lines_or_points)
-        .params(r#"{"layer"?, "field"?: numeric field name|null (point layers: each marker sized by its value, keeping its Unique Values or Graduated Colors class's colours; Proportional Symbols: their own field only, left out or as it is, to change their sizes and values; line layers: each line's width by its value, under a single symbol or those classes, as a stream network by its Strahler order; null: the classes' own sizes or widths; left out: the mapping's field, to change its other settings), "min"?: number (the value drawn smallest; default the field's smallest, or the mapping's), "max"?: number (the value drawn largest, above min; default the field's largest, or the mapping's), "minSize"?: points (1/96 inch; the smallest marker size or line width; default 4 for points, 0.5 for lines, or the mapping's; Proportional Symbols: their own), "maxSize"?: points (1/96 inch; the largest; default 24 for points, 6 for lines, or the mapping's; Proportional Symbols: their own; at most 400), "scaling"?: "area"|"radius" (area: the marker's area grows with the value, as Proportional Symbols; radius: its size or a line's width grows in a straight line, as MapLibre's; default area for points, radius for lines, or the mapping's)} (values past min or max take the end's size; a null or non-numeric value keeps its class's size or width)"#),
+        .params(r#"{"layer"?, "field"?: numeric field name|null (point layers: each marker sized by its value, keeping its Unique Values or Graduated Colors class's colours; Proportional Symbols: their own field only, left out or as it is, to change their sizes and values; line layers: each line's width by its value, under a single symbol or those classes, as a stream network by its Strahler order; null: the classes' own sizes or widths; left out: the mapping's field, to change its other settings), "min"?: number (the value drawn smallest; default the field's smallest, or the mapping's), "max"?: number (the value drawn largest, above min; default the field's largest, or the mapping's), "minSize"?: points (1/96 inch; the smallest marker size or line width; default 4 for points, 0.5 for lines, or the mapping's; Proportional Symbols: their own), "maxSize"?: points (1/96 inch; the largest; default 24 for points, 6 for lines, or the mapping's; Proportional Symbols: their own; at most 400), "scaling"?: "area"|"radius" (area: the marker's area grows with the value, as Proportional Symbols; radius: its size or a line's width grows in a straight line, as MapLibre's; default area for points, radius for lines, or the mapping's), "legendValues"?: [1 to 6 numbers]|null (the values the legend draws a marker or line for, such as round ones, each at the size the map gives it; null: the smallest, middle and largest; default the mapping's on the same field; Proportional Symbols: their own)} (values past min or max take the end's size; a null or non-numeric value keeps its class's size or width)"#),
         C::new("layer.symbolBy", "Symbol by Expression", "Style › Drawing", symbol_by).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_feature_layer)
             .params(r#"{"layer"?, "size"?: expression|null (a point's marker size in points of 1/96 inch), "fill"?: expression|null (the fill colour: '#RRGGBB', a CSS colour name or 'r,g,b[,a]' as color_rgb gives it), "stroke"?: expression|null (the outline colour, a line's colour), "strokeWidth"?: expression|null (the outline's width in points of 1/96 inch, a line's width), "angle"?: expression|null (point layers: each marker turned by it, in degrees clockwise, in place of layer.markerRotation's field), "gradientFrom"?: expression|null (line layers: the colour the line starts in, on its strokes that have a gradient, layer.lineStrokes), "gradientTo"?: expression|null (the colour it ends in; an end without an expression keeps the gradient's own colour)} (each expression in the language of queries, per feature, @map_scale the map's scale, @page_feature_id, @page_name and @page_number the map series page (null off a series page); a key left out keeps its expression, null or "" removes it; where an expression gives null the symbol's own value is drawn)"#),
@@ -1054,6 +1054,7 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
         Some(_) => f(p, k).map(Some).ok_or_else(|| format!("{k} is a number")),
     };
     let (min, max, min_size, max_size) = (num("min")?, num("max")?, num("minSize")?, num("maxSize")?);
+    let legend_values = legend_values_param(p)?;
     let scaling = match p.get("scaling") {
         None | Some(Value::Null) => None,
         Some(Value::String(t)) => Some(SizeScaling::from_code(t).ok_or("scaling is \"area\" or \"radius\"")?),
@@ -1091,16 +1092,20 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
         if scaling.is_some_and(|sc| sc != SizeScaling::Area) {
             return Err("Proportional Symbols' areas grow with their values: their scaling is \"area\"".into());
         }
-        let sizes = ProportionalSizes { min, max, min_size, max_size };
+        let sizes = ProportionalSizes { min, max, min_size, max_size, legend_values };
         let mut r = l.renderer.clone();
         set_proportional(&mut r, &sizes, None)?;
         let out = match &r {
-            rustgis_map::Renderer::Proportional { field, min, max, min_size, max_size, .. } => json!({
-                "field": field, "min": min, "max": max, "minSize": min_size, "maxSize": max_size, "scaling": SizeScaling::Area.code()
-            }),
+            rustgis_map::Renderer::Proportional { field, min, max, min_size, max_size, legend_values, .. } => with_legend_values(
+                json!({
+                    "field": field, "min": min, "max": max, "minSize": min_size, "maxSize": max_size, "scaling": SizeScaling::Area.code()
+                }),
+                legend_values,
+            ),
             _ => Value::Null,
         };
         l.renderer = r;
+        say_outside(s, id, &sizes);
         return Ok(out);
     }
     // A field given other than the mapping's own name, spelled as it is stored (which the
@@ -1133,6 +1138,8 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
     let field = l.dataset.fields.get(fi).map(|fd| fd.name.clone()).unwrap_or(field);
     // The mapping's own where it is of the same field, else the field's range.
     let had = l.size_by.as_ref().filter(|h| l.dataset.field_index(&h.field) == Some(fi));
+    let sizes = ProportionalSizes { min, max, min_size, max_size, legend_values };
+    let legend_values = sizes.legend_values.clone().or_else(|| had.map(|h| h.legend_values.clone())).unwrap_or_default();
     let (min, max) = (min.or(had.map(|h| h.min)), max.or(had.map(|h| h.max)));
     // Both bounds from the field's own range: a field with one value has no spread to scale over.
     let both_from_range = min.is_none() && max.is_none();
@@ -1183,32 +1190,101 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
     let max_size = size(max_size, prev.map(|h| h.max_size), large, "maxSize")?;
     // A line's width grows in a straight line with its value unless asked otherwise.
     let scaling = scaling.or(prev.map(|h| h.scaling)).unwrap_or(if lines { SizeScaling::Radius } else { SizeScaling::Area });
-    let by = SizeBy { field, min, max, min_size, max_size, scaling };
+    let by = SizeBy { field, min, max, min_size, max_size, scaling, legend_values };
     let out = json!({"field": by.field, "min": by.min, "max": by.max, "minSize": by.min_size, "maxSize": by.max_size, "scaling": by.scaling.code()});
+    let out = with_legend_values(out, &by.legend_values);
     l.size_by = Some(by);
     size_hidden_notice(s, id);
+    say_outside(s, id, &sizes);
     Ok(out)
 }
 
 /// The keys that set Proportional Symbols' sizes, in `layer.symbology` and `layer.sizeBy` alike.
-const SIZE_KEYS: [&str; 4] = ["min", "max", "minSize", "maxSize"];
+const SIZE_KEYS: [&str; 5] = ["min", "max", "minSize", "maxSize", "legendValues"];
 
-/// The sizes of Proportional Symbols and the values they stand for, as given (#3387).
+/// The sizes of Proportional Symbols and the values they stand for, as given (#3387), and the values
+/// their legend draws (#3388).
 struct ProportionalSizes {
     min: Option<f64>,
     max: Option<f64>,
     min_size: Option<f64>,
     max_size: Option<f64>,
+    /// As [`legend_values_param`] gives them.
+    legend_values: Option<Vec<f64>>,
 }
 
 impl ProportionalSizes {
-    /// The four keys of `p`, each a number or left out (null counts as left out).
+    /// The keys of `p`, each a number or left out (null counts as left out), and the legend's values.
     fn read(p: &Value) -> Result<Self, String> {
         let num = |k: &str| match p.get(k) {
             None | Some(Value::Null) => Ok(None),
             Some(_) => f(p, k).map(Some).ok_or_else(|| format!("{k} is a number")),
         };
-        Ok(Self { min: num("min")?, max: num("max")?, min_size: num("minSize")?, max_size: num("maxSize")? })
+        Ok(Self {
+            min: num("min")?,
+            max: num("max")?,
+            min_size: num("minSize")?,
+            max_size: num("maxSize")?,
+            legend_values: legend_values_param(p)?,
+        })
+    }
+}
+
+/// The values a legend of sizes is told to draw (`legendValues`, #3388), smallest first: `None` when
+/// left out, empty for null or an empty list (the smallest, middle and largest value again).
+fn legend_values_param(p: &Value) -> Result<Option<Vec<f64>>, String> {
+    use rustgis_map::symbol_by::MAX_LEGEND_VALUES;
+    let values = match p.get("legendValues") {
+        None => return Ok(None),
+        Some(Value::Null) => return Ok(Some(Vec::new())),
+        Some(Value::Array(a)) => a.iter().map(|v| v.as_f64().filter(|v| v.is_finite())).collect::<Option<Vec<f64>>>(),
+        Some(_) => None,
+    };
+    let mut values = values.filter(|v| v.len() <= MAX_LEGEND_VALUES).ok_or_else(|| {
+        format!("legendValues is a list of 1 to {MAX_LEGEND_VALUES} numbers, or null or an empty list for the legend's own")
+    })?;
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    Ok(Some(values))
+}
+
+/// What `layer.sizeBy` answers, with the legend's values when they were chosen.
+fn with_legend_values(mut out: Value, values: &[f64]) -> Value {
+    if let (false, Some(o)) = (values.is_empty(), out.as_object_mut()) {
+        o.insert("legendValues".into(), json!(values));
+    }
+    out
+}
+
+/// Says which of the values chosen for a layer's legend of sizes lie outside the values its sizes
+/// stand for, when `given` sets either: they are drawn at the size of the nearest end, as the map
+/// draws such a value. Without a range (a field with one value, or ends a style file has the wrong
+/// way round) the legend draws none of them, which is said instead.
+fn say_outside(s: &mut Session, id: u32, given: &ProportionalSizes) {
+    if given.legend_values.is_none() && given.min.is_none() && given.max.is_none() {
+        return;
+    }
+    let text = s.map().layer(id).and_then(|l| {
+        let (values, min, max) = match (&l.renderer, &l.size_by) {
+            (Renderer::Proportional { legend_values, min, max, .. }, _) => (legend_values, *min, *max),
+            (_, Some(by)) => (&by.legend_values, by.min, by.max),
+            _ => return None,
+        };
+        let name = crate::project::short_name(&l.name);
+        if !(max > min && (max - min).is_finite()) {
+            return (!values.is_empty())
+                .then(|| format!("Layer '{name}': its sizes have no range of values, so its legend doesn't draw the ones chosen"));
+        }
+        let outside: Vec<String> = values.iter().filter(|v| **v < min || **v > max).map(f64::to_string).collect();
+        (!outside.is_empty()).then(|| {
+            format!(
+                "Layer '{name}': its sizes stand for values from {min} to {max}, so its legend draws {} at the size of the nearest end",
+                outside.join(", ")
+            )
+        })
+    });
+    if let Some(text) = text {
+        s.notify(text, false);
     }
 }
 
@@ -1222,7 +1298,7 @@ impl ProportionalSizes {
 /// [`MAX_SIZE`]: rustgis_map::symbol_by::MAX_SIZE
 fn set_proportional(r: &mut Renderer, given: &ProportionalSizes, kept: Option<(f32, f32)>) -> Result<(), String> {
     use rustgis_map::symbol_by::MAX_SIZE;
-    let Renderer::Proportional { min, max, min_size, max_size, .. } = r else { return Ok(()) };
+    let Renderer::Proportional { min, max, min_size, max_size, legend_values, .. } = r else { return Ok(()) };
     let size = |v: Option<f64>, had: f32, k: &str| -> Result<f32, String> {
         match v {
             Some(v) if (0.0..=f64::from(MAX_SIZE)).contains(&v) => Ok(v as f32),
@@ -1244,6 +1320,9 @@ fn set_proportional(r: &mut Renderer, given: &ProportionalSizes, kept: Option<(f
         return Err(format!("the range from {lo} to {hi} is too wide to scale sizes over"));
     }
     (*min, *max, *min_size, *max_size) = (lo, hi, small, large);
+    if let Some(values) = &given.legend_values {
+        legend_values.clone_from(values);
+    }
     Ok(())
 }
 
@@ -16793,22 +16872,25 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
             // Applied again on the same field, the values and marker sizes stay as they were set,
             // as Manual classes keep their bounds (#3387).
             let kept = match &l.renderer {
-                Renderer::Proportional { field: was, min, max, min_size, max_size, .. }
+                Renderer::Proportional { field: was, min, max, min_size, max_size, legend_values, .. }
                     if l.dataset.field_index(was).is_some() && l.dataset.field_index(was) == l.dataset.field_index(&field) =>
                 {
-                    Some((*min, *max, *min_size, *max_size))
+                    Some((*min, *max, *min_size, *max_size, legend_values.clone()))
                 }
                 _ => None,
             };
             // With both values known, the rows needn't hold one: those of a layer read in place may not.
-            let mut r = match (sizes.min.or(kept.map(|k| k.0)), sizes.max.or(kept.map(|k| k.1))) {
+            let mut r = match (sizes.min.or(kept.as_ref().map(|k| k.0)), sizes.max.or(kept.as_ref().map(|k| k.1))) {
                 (Some(lo), Some(hi)) => Renderer::proportional_over(&l.dataset, &field, base, (lo, hi))?,
                 _ => {
                     from_view = Some("the symbol sizes are scaled to their values");
                     Renderer::proportional(&l.dataset, &rows, &field, base)?
                 }
             };
-            set_proportional(&mut r, &sizes, kept.map(|k| (k.2, k.3)))?;
+            set_proportional(&mut r, &sizes, kept.as_ref().map(|k| (k.2, k.3)))?;
+            if let (None, Some(k), Renderer::Proportional { legend_values, .. }) = (&sizes.legend_values, kept, &mut r) {
+                *legend_values = k.4;
+            }
             r
         }
         other => return Err(format!("unknown symbology '{other}'")),
@@ -16852,7 +16934,9 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         take_no_fill(l);
     })?;
     notify_dropped(s, dropped);
-    if !unread.is_empty() {
+    if unread.is_empty() {
+        say_outside(s, id, &sizes);
+    } else {
         s.warn(format!(
             "layer.symbology ignores {}: they set Proportional Symbols' sizes and the values they stand for (layer.sizeBy sizes other symbologies' markers)",
             rustgis_analysis::quoted_keys(unread)

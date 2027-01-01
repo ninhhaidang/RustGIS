@@ -16,7 +16,8 @@ fn circles(min: f32, max: f32, edge: f32) -> Map {
     let mut map = Map::new("m");
     let id = map.add_dataset(ds);
     let l = map.layer_mut(id).unwrap();
-    l.renderer = Renderer::Proportional { field: "n".into(), base, min_size: min, max_size: max, min: 1.0, max: 9.0 };
+    l.renderer =
+        Renderer::Proportional { field: "n".into(), base, min_size: min, max_size: max, min: 1.0, max: 9.0, legend_values: Vec::new() };
     map
 }
 
@@ -181,6 +182,7 @@ fn classes_stay_rows_over_a_size_block() {
         min_size: 4.0,
         max_size: 20.0,
         scaling: Default::default(),
+        legend_values: Vec::new(),
     });
     let rows = legend_rows(&map, None, &options(LegendSizes::Nested));
     let classes = rows.iter().filter(|r| matches!(r, LegendRow::Class(..))).count();
@@ -232,6 +234,7 @@ fn a_size_of_zero_takes_no_ink_and_gets_no_edge() {
         min_size: 0.0,
         max_size: 20.0,
         scaling: Default::default(),
+        legend_values: Vec::new(),
     });
     let rows = legend_rows(&map, None, &options(LegendSizes::Nested));
     let Some(LegendRow::Sizes(_, block)) = rows.last() else { panic!("no block") };

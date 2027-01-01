@@ -213,6 +213,7 @@ fn a_width_and_colour_by_other_means_give_way_to_the_road_types() {
         min_size: 9.0,
         max_size: 12.0,
         scaling: rustgis_map::symbol_by::SizeScaling::Radius,
+        legend_values: Vec::new(),
     });
     s.run("layer.symbolBy", &json!({"layer": id, "stroke": "'#00FF00'", "strokeWidth": "7 + 1"})).unwrap();
     let before = (layer(&s).size_by.clone(), layer(&s).symbol_by.clone());

@@ -576,19 +576,24 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Result<S
             }
             None => single(&l.renderer.base_symbol(), &mut out, &mut builder),
         },
-        Renderer::Proportional { field, base, min_size, max_size, min, max } => match column(ds, field).filter(|_| kind == Geom::Point) {
-            Some((i, f)) => {
-                config = Some(proportional(f, base, (*min_size, *max_size), (*min, *max), &mut out, loss));
-                if lacks_number(ds, i)? {
-                    loss.add(
-                        "style",
-                        LossKind::SymbolStyle,
-                        "features without a value are hidden in GeoLens and drawn at the base size in RustGIS",
-                    );
+        Renderer::Proportional { field, base, min_size, max_size, min, max, legend_values: _ } => {
+            match column(ds, field).filter(|_| kind == Geom::Point) {
+                Some((i, f)) => {
+                    config = Some(proportional(f, base, (*min_size, *max_size), (*min, *max), &mut out, loss));
+                    if lacks_number(ds, i)? {
+                        loss.add(
+                            "style",
+                            LossKind::SymbolStyle,
+                            "features without a value are hidden in GeoLens and drawn at the base size in RustGIS",
+                        );
+                    }
                 }
+                None => single(base, &mut out, &mut builder),
             }
-            None => single(base, &mut out, &mut builder),
-        },
+        }
+    }
+    if !l.legend_values().is_empty() {
+        loss.add("style", LossKind::SymbolStyle, "the values chosen for its legend of sizes are left out");
     }
     if l.renderer.heading().is_some() {
         loss.add("style", LossKind::SymbolStyle, "the heading over its classes is left out");

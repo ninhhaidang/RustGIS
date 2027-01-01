@@ -197,6 +197,7 @@ fn a_counting_legend_keeps_its_size_rows_on_its_frame() {
         min_size: 4.0,
         max_size: 12.0,
         scaling: Default::default(),
+        legend_values: Vec::new(),
     });
     let mut layout = Layout::new("L", 297.0, 210.0);
     let frame =

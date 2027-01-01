@@ -122,7 +122,8 @@ pub fn apply(layer: &mut Layer, record: &Value, report: &mut Report) {
             report.approximated(&name, "proportional sizing is supported only for point markers; using a fixed width");
         } else if mode == "single" || mode.is_empty() {
             if layer.dataset.field_index(field).and_then(|fi| layer.dataset.fields.get(fi)).is_some_and(|f| f.ty.is_numeric()) {
-                layer.renderer = Renderer::Proportional { field: field.into(), base: symbol, min, max, min_size, max_size };
+                layer.renderer =
+                    Renderer::Proportional { field: field.into(), base: symbol, min, max, min_size, max_size, legend_values: Vec::new() };
                 sized = true;
                 if max <= min {
                     report.approximated(&name, "proportional size range is empty (its largest value isn't above its smallest); every point with a value is drawn at the size for the middle value, scaled by area (not MapLibre's linear radius), one without at the base symbol's");
@@ -154,6 +155,7 @@ pub fn apply(layer: &mut Layer, record: &Value, report: &mut Report) {
                     min_size,
                     max_size,
                     scaling: crate::symbol_by::SizeScaling::Radius,
+                    legend_values: Vec::new(),
                 });
                 sized = true;
             }

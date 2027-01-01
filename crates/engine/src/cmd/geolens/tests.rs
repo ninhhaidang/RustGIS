@@ -219,15 +219,17 @@ fn proportional_sizes_become_size_classes() {
         max_size: 24.0,
         min: 100.0,
         max: 600.0,
+        legend_values: Vec::new(),
     };
     l.renderer = match &l.renderer {
-        Renderer::Proportional { field, base, min_size, max_size, min, max } => Renderer::Proportional {
+        Renderer::Proportional { field, base, min_size, max_size, min, max, legend_values: _ } => Renderer::Proportional {
             field: field.clone(),
             base: Symbol { marker: Marker::Square, ..*base },
             min_size: *min_size,
             max_size: *max_size,
             min: *min,
             max: *max,
+            legend_values: Vec::new(),
         },
         r => r.clone(),
     };
@@ -256,6 +258,12 @@ fn proportional_sizes_become_size_classes() {
             ("symbol_style", "features without a value are hidden in GeoLens and drawn at the base size in RustGIS"),
         ]
     );
+    // The values chosen for its legend (#3388) have no place in GeoLens's style: said.
+    if let Renderer::Proportional { legend_values, .. } = &mut l.renderer {
+        *legend_values = vec![200.0, 500.0];
+    }
+    let (_, loss) = styled(l);
+    assert_eq!(kinds(&loss).last(), Some(&("symbol_style", "the values chosen for its legend of sizes are left out")));
 }
 
 #[test]

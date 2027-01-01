@@ -199,6 +199,9 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
         let attr = attr.map(|a| format!(" attr=\"{}\"", esc(a))).unwrap_or_default();
         renderer_open(out, &pad, layer, kind, &attr);
     };
+    if !layer.legend_values().is_empty() {
+        said.dropped("the values chosen for its legend of sizes, which QGIS picks itself");
+    }
     let mut symbols: Vec<String> = Vec::new();
     // The bytes of the symbols written so far.
     let mut held = 0usize;
@@ -744,6 +747,7 @@ fn ranged(layer: &Layer, g: GeometryType) -> Option<SizeBy> {
             min_size: *min_size,
             max_size: *max_size,
             scaling: SizeScaling::Area,
+            legend_values: Vec::new(),
         }),
         _ => layer.size_by.clone().filter(|_| SizeBy::applies_to(layer)),
     }
