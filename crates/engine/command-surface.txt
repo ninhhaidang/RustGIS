@@ -345,6 +345,7 @@ map.basemap name keepTiles? color?
 map.bodies
 map.body name? basemap?
 map.camera lon? lat? scale?
+map.checkColors layer? vision? limit?
 map.clipping mode distance?
 map.colorVision mode
 map.convertPosition lon x lat y crs? position? digits?

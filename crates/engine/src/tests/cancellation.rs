@@ -1089,6 +1089,12 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     s.run("layer.addData", &json!({"path": out("towns.shp"), "name": "towns in place", "stream": true})).unwrap();
     read(&s, "layer.loadAll", &json!({"layer": "towns in place"}));
     read(&s, "labels.convert", &json!({"layer": "towns in place"}));
+    // The colours of a layer's classes, and which of its polygons touch.
+    {
+        let mut land = Session::new(s.project.clone());
+        land.run("layer.symbology", &json!({"layer": "Countries", "type": "unique", "field": "continent", "ramp": "Ember"})).unwrap();
+        read(&land, "map.checkColors", &json!({"layer": "Countries"}));
+    }
     // The same on a layer held in memory: its labels are placed on the thread too.
     read(&s, "labels.convert", &json!({"layer": "Cities"}));
     // The report draws the same frame, and reads nothing it doesn't count.
