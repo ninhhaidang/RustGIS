@@ -488,6 +488,7 @@ project.checkpoints
 project.clearLog
 project.connections
 project.coordinateSystem crs? fromFirstLayer?
+project.deleteCheckpoint name
 project.exportLog path format?
 project.fromTemplate path? text? data? name?
 project.importArcgisPro path? text? data? dir?

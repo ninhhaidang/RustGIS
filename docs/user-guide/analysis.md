@@ -2816,7 +2816,9 @@ keeps the project as it is, in memory until it closes, `project.checkpoints` lis
 came since. It keeps the project's file and doesn't save. Files written and edits saved to a
 GeoPackage or PostGIS since then stay as they are, and an agent can't restore over changes you made.
 Up to 10 checkpoints are kept, within a budget of their own the size of `undoBytes`; the oldest are
-dropped, and a message names them.
+dropped, and a message names them. `project.deleteCheckpoint={"name": "before relief"}` deletes one
+you no longer need and frees the memory only it holds. That can't be undone, and an agent can't
+delete a checkpoint you took.
 
 Before an edit of a layer's or table's features or fields, RustGIS checks that this copy fits
 beside what it already holds: the open layers, tables and rasters, what only Undo and Redo keep,
