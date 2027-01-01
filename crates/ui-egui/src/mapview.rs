@@ -193,6 +193,18 @@ pub struct Popup {
     /// The project it was opened on (`Session::opened`): answers still on their way when another
     /// project opens are dropped.
     pub opened: u64,
+    /// While the Identify popup is pinned, the screen point the panel stays at: the map can pan or
+    /// zoom under it without moving or hiding it. `None` until the pinned pop-up is first drawn.
+    pin_pos: Option<Pos2>,
+    /// The live map's instance when a hidden candidate was asked, beside its index: a map
+    /// removed from under the index leaves another (a duplicate) in its place, and the
+    /// candidate must not answer there. The instance survives renaming; `None` on a pop-up that
+    /// never was a hidden candidate.
+    pub(crate) map_instance: Option<u64>,
+    /// Whether this pop-up's Identify owns the selection, as an Explore click's does; a popup
+    /// command's does not, so showing it never touches the selection — not even when a hidden
+    /// candidate of a command's blank click is promoted.
+    pub(crate) select_owned: bool,
     /// Weak identity stamps for vector layers shown in this popup when it opened, so reloads or
     /// edits refresh or close stale attributes without holding a strong `Arc` copy of the table (#2643).
     layer_stamps: Option<Vec<LayerStamp>>,
@@ -281,6 +293,9 @@ impl Popup {
             index: 0,
             map,
             opened,
+            pin_pos: None,
+            map_instance: None,
+            select_owned: true,
             layer_stamps: None,
             asks,
             since: web_time::Instant::now(),
@@ -348,6 +363,72 @@ pub(crate) fn start_pixel_read(app: &mut RustGisApp, ahead: rustgis_engine::cmd:
         *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
     }));
     popup.pixel_read = Some(slot);
+}
+
+/// Installs what an Identify at `c` found, as an Explore click and the `ui.identify` command
+/// both do: a real feature replaces the pop-up, a WMS-only answer (`featureInfo` without
+/// results — asks on their way, not a result) either waits in the background while a pinned
+/// pop-up with a result shows, or replaces a waiting pop-up and opens as before, and a blank
+/// place closes an unpinned pop-up while a pinned one stays. A newer Identify also invalidates
+/// an older blank click's hidden candidate. `select` says whether this Identify owns the
+/// selection, as a click does: it selects the feature it found and clears the selection when
+/// it found none — the popup commands pass `false` and leave the selection as it is, as they
+/// always have.
+pub(crate) fn install_identify(app: &mut RustGisApp, info: Value, c: Coord, ahead: rustgis_engine::cmd::reads::ReadAhead, select: bool) {
+    let found = (!info.is_null()).then_some(&info);
+    // A real feature, or only a WMS ask still on its way: an answer that is neither is a blank
+    // place.
+    let has_feature = found.is_some_and(has_results);
+    let wms_only = !has_feature && found.is_some_and(|v| v["featureInfo"].as_array().is_some_and(|a| !a.is_empty()));
+    // A new Identify invalidates whatever an earlier blank one was still waiting for.
+    app.map.clear_pending_identify();
+    let mut installed = false;
+    if let Some(v) = found.filter(|_| has_feature) {
+        if select {
+            select_first_found(app, v);
+        }
+        let mut popup = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+        popup.select_owned = select;
+        popup.capture_layers(app.session.map());
+        app.map.popup = Some(popup);
+        installed = true;
+    } else if let Some(v) = found.filter(|_| wms_only) {
+        // Behind a pinned pop-up **with a result**, the ask waits in the background as a hidden
+        // candidate that takes over only if it finds a feature ([`follow_asks`]); the candidate
+        // is bound to the map it was asked of by its live instance, so a map removed from under
+        // the index never answers there. A waiting pop-up (no result yet) is replaced by the
+        // newest ask instead — a stale one must not take the newer request's answer in.
+        let behind_a_result = app.map.popup_pinned && app.map.popup.as_ref().is_some_and(|p| has_results(&p.info));
+        if behind_a_result {
+            let mut probe = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+            probe.map_instance = Some(app.session.map().instance_id());
+            probe.select_owned = select;
+            app.map.pending_identify = Some(probe);
+        } else {
+            // A click owns the selection: finding no local row of its own clears it. The popup
+            // commands leave it as it is while the waiting pop-up opens.
+            if select {
+                select_first_found(app, v);
+            }
+            let mut popup = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+            popup.select_owned = select;
+            popup.capture_layers(app.session.map());
+            app.map.popup = Some(popup);
+            installed = true;
+        }
+    } else if !app.map.popup_pinned || app.map.popup.is_none() {
+        // An empty place closes the pop-up; while pinned it stays open with what it shows
+        // selected.
+        if select {
+            clear_selection_quietly(app);
+        }
+        app.map.popup = None;
+    }
+    // Only a call that installed the pop-up this read belongs to may start it: a blank click
+    // beside a pinned pop-up must not take over its pixel read.
+    if installed {
+        start_pixel_read(app, ahead);
+    }
 }
 
 /// Ends the pending pixel reads in `info` as `state`, `failed` (with `error`) or `cancelled`.
@@ -429,6 +510,12 @@ fn results_of(info: &Value) -> Vec<Value> {
         None if is_found(info) => vec![info.clone()],
         None => Vec::new(),
     }
+}
+
+/// Whether `info` holds any result at all: its list, or the one feature or pixel — false while
+/// it only waits for WMS layers' answers.
+fn has_results(info: &Value) -> bool {
+    info["results"].as_array().is_some_and(|r| !r.is_empty()) || is_found(info)
 }
 
 /// Where the result at `index` of `before` is in `after`, the pop-up's results once some were
@@ -640,6 +727,14 @@ pub struct MapView {
     /// The magnifying lens follows the pointer.
     pub magnifier: bool,
     pub popup: Option<Popup>,
+    /// Whether the Identify popup is pinned: it stays open (at a fixed screen position) while the
+    /// map moves or an empty place is clicked, until the Pin button is pressed again. Kept for the
+    /// session, like the popup's size.
+    pub popup_pinned: bool,
+    /// The WMS-only Identify a blank click started while a pinned pop-up was showing: asked but
+    /// not answered yet, it is advanced in the background ([`follow_asks`]) and never drawn; it
+    /// takes over as the pop-up only if its answers find a feature.
+    pending_identify: Option<Popup>,
     /// The session revision the popup was last checked against the map at ([`follow_popup`]).
     popup_rev: u64,
     /// A map or layout waiting for the user to confirm its deletion.
@@ -824,6 +919,8 @@ impl Default for MapView {
             sketch_full_said: false,
             magnifier: false,
             popup: None,
+            popup_pinned: false,
+            pending_identify: None,
             popup_rev: 0,
             deleting: None,
             pointer_lonlat: None,
@@ -886,6 +983,20 @@ impl Default for MapView {
 }
 
 impl MapView {
+    /// Closes the Identify popup from a map-view gesture (pan, wheel/double-click zoom, an empty
+    /// click, a navigation button). A pinned popup stays open; only the user's ×, another map or
+    /// project, or stale data closes it.
+    pub(crate) fn dismiss_popup(&mut self) {
+        if !self.popup_pinned {
+            self.popup = None;
+        }
+    }
+
+    /// Lets go of a blank click's hidden WMS candidate, as a newer Identify does.
+    pub(crate) fn clear_pending_identify(&mut self) {
+        self.pending_identify = None;
+    }
+
     pub(crate) fn cancel_rotated_box_drag(&mut self) {
         if matches!(self.drag, Some((_, DragKind::BoxEdit))) {
             self.drag = None;
@@ -4436,13 +4547,13 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     crate::circleedit::cancel_stale(app);
     if tool == Tool::RotatedBox {
         if resp.secondary_clicked() {
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         resp.context_menu(|ui| crate::boxedit::context_menu(app, ui));
     }
     if tool == Tool::Circle {
         if resp.secondary_clicked() {
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         resp.context_menu(|ui| crate::circleedit::context_menu(app, ui));
     }
@@ -4480,7 +4591,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             zoom(app, f, (p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64, w, h);
             app.map.last_interaction = time;
             app.map.camera_moved = true;
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
     }
     // First-person navigation: W A S D walk, Q and E fly up and down.
@@ -4799,7 +4910,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         if !label_pending {
             app.map.drag = Some((p, kind));
         }
-        app.map.popup = None;
+        app.map.dismiss_popup();
         if kind == DragKind::Sketch {
             app.map.cancel_sketch();
             if let Some(c) = screen_to_lonlat(app, rect, p) {
@@ -5235,14 +5346,14 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             if matches!(tool, Tool::Explore | Tool::Select)
                 && let Some((layer, row)) = text_graphic_at(app, ui.ctx(), rect, p)
             {
-                app.map.popup = None;
+                app.map.dismiss_popup();
                 let _ = crate::graphicformat::edit(app, layer, row);
                 return;
             }
             zoom(app, 2.0, (p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64, w, h);
             app.map.last_interaction = time;
             app.map.camera_moved = true;
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         return;
     }
@@ -5251,7 +5362,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     {
         let Some(c) = screen_to_lonlat(app, rect, p) else {
             // A click off the globe.
-            app.map.popup = None;
+            app.map.dismiss_popup();
             return;
         };
         // A plugin's pick waiting for the map takes the click.
@@ -5302,7 +5413,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             && !ui.input(|i| i.modifiers.shift || i.modifiers.command)
             && let Some((layer, row)) = text_graphic_at(app, ui.ctx(), rect, p)
         {
-            app.map.popup = None;
+            app.map.dismiss_popup();
             if crate::graphicformat::selected(app) == Some((layer, row)) {
                 crate::graphicformat::open_text(app);
             } else {
@@ -5334,23 +5445,22 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             }
             Tool::Explore => {
                 let params = json!({"lon": c.x, "lat": c.y, "tolerancePx": 5});
-                let ahead = rustgis_engine::cmd::reads::read_ahead(&mut app.session, "identify", &params);
-                let r = ahead.as_ref().map(|a| a.identify_candidates().cloned().unwrap_or(Value::Null));
-                app.map.popup = match r {
-                    Ok(v) if !v.is_null() => {
-                        select_first_found(app, &v);
-                        let mut popup = Popup::new(v, c, app.session.project.active_map, app.session.opened);
-                        popup.capture_layers(app.session.map());
-                        Some(popup)
+                match rustgis_engine::cmd::reads::read_ahead(&mut app.session, "identify", &params) {
+                    Ok(ahead) => {
+                        let info = ahead.identify_candidates().cloned().unwrap_or(Value::Null);
+                        // A click owns the selection: it selects what it found and clears what
+                        // it didn't.
+                        install_identify(app, info, c, ahead, true);
                     }
-                    _ => {
-                        clear_selection_quietly(app);
-                        None
+                    Err(error) => {
+                        // A failed click is a blank place, as it was before this change.
+                        if !app.map.popup_pinned || app.map.popup.is_none() {
+                            clear_selection_quietly(app);
+                            app.map.popup = None;
+                        }
+                        app.map.clear_pending_identify();
+                        app.session.notify(error, true);
                     }
-                };
-                match ahead {
-                    Ok(ahead) => start_pixel_read(app, ahead),
-                    Err(error) => app.session.notify(error, true),
                 }
             }
             Tool::Select => {
@@ -6075,7 +6185,7 @@ fn navigation(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, 
         icons::paint(p, r.shrink(7.0), icon, t.icon, t.accent);
         if resp.on_hover_text(tl!(tip)).clicked() {
             let _ = app.run(id, Value::Null);
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         y += NAVIGATION_STEP;
     }
@@ -6304,33 +6414,15 @@ fn follow_popup(app: &mut RustGisApp) {
     pp.capture_layers(map);
 }
 
-/// Adds what the WMS layers asked answer to the popup, asking a layer from a project once its
-/// service's capabilities say how; failures are told. The popup closes when nothing was found.
-fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
-    let (active, opened) = (app.session.project.active_map, app.session.opened);
-    let Some(pp) = &mut app.map.popup else { return };
-    if pp.asks.is_empty() {
-        return;
-    }
-    // Another map in view, or another project: the answers belong to layers no longer shown, and
-    // a layer of the same name there must not take them.
-    if pp.map != active || pp.opened != opened {
-        app.map.popup = None;
-        return;
-    }
-    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    let (lon, lat) = (pp.at.x, pp.at.y);
-    let mut landed = Vec::new();
-    pp.asks.retain_mut(|a| match a.slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        Some(r) => {
-            landed.push((a.layer.clone(), std::mem::take(&mut a.also), a.capabilities, a.request.take(), r));
-            false
-        }
-        None => true,
-    });
-    if landed.is_empty() {
-        return;
-    }
+/// Advances one pop-up's landed WMS answers: tells failures, runs the follow-up asks a
+/// capabilities answer names, and returns the features the answers found and the asks still to
+/// wait for. Shared by the shown pop-up and a pinned pop-up's hidden candidate.
+fn process_answers(
+    app: &mut RustGisApp,
+    lon: f64,
+    lat: f64,
+    landed: Vec<(String, Vec<String>, bool, Option<String>, Result<(Vec<u8>, Reach), String>)>,
+) -> (Vec<Value>, Vec<Ask>) {
     let mut found = Vec::new();
     let mut next = Vec::new();
     // Only answers from layers drawn are shown: one hidden while its answer came would otherwise
@@ -6405,32 +6497,162 @@ fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
             found.extend(v["results"].as_array().cloned().unwrap_or_default());
         }
     }
-    let Some(pp) = &mut app.map.popup else { return };
-    pp.asks.extend(next);
-    // Answers that land while the pop-up waits for them: it shows nothing yet, so it opens on the
-    // top result, and selects its feature.
-    let waited = pp.since.elapsed() < ASK_WAIT;
-    if !found.is_empty()
-        && let Some(info) = with_answers(app.session.map(), &pp.info, found)
-    {
-        if waited {
-            pp.index = 0;
-        } else {
-            // The result shown stays shown, wherever the answers went; the first when it was left
-            // out (a layer drawn higher answered, with topmost).
-            let before = results_of(&pp.info);
-            // As the pop-up shows it: an index past the end is the last result.
-            let index = pp.index.min(before.len().saturating_sub(1));
-            pp.index = index_after(&before, index, info["results"].as_array().map(Vec::as_slice).unwrap_or_default());
+    (found, next)
+}
+
+/// Takes the answers that landed out of `asks`: each ask whose slot holds one is removed and
+/// its answer returned, with the layer and request it needs to be told apart.
+fn take_landed(asks: &mut Vec<Ask>) -> Vec<(String, Vec<String>, bool, Option<String>, Result<(Vec<u8>, Reach), String>)> {
+    let mut landed = Vec::new();
+    asks.retain_mut(|a| match a.slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        Some(r) => {
+            landed.push((a.layer.clone(), std::mem::take(&mut a.also), a.capabilities, a.request.take(), r));
+            false
         }
-        pp.info = info;
-        if waited {
+        None => true,
+    });
+    landed
+}
+
+/// Advances the WMS asks that are still to answer: the shown pop-up's, and — behind a pinned
+/// pop-up — a blank click's hidden candidate ([`MapView::pending_identify`]). The candidate is
+/// advanced the same way but never disturbs the shown pop-up: a feature among its answers
+/// promotes it over the pop-up (the pin re-anchoring to the new feature), asks that come up
+/// empty are dropped and leave the pinned pop-up, its selection and its own pixel read as they
+/// were.
+fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
+    let (active, opened) = (app.session.project.active_map, app.session.opened);
+    let mut repaint = false;
+    let mut drop_candidate = false;
+    let mut promote = false;
+    'shown: {
+        let Some(pp) = &mut app.map.popup else { break 'shown };
+        if pp.asks.is_empty() {
+            break 'shown;
+        }
+        // Another map in view, or another project: the answers belong to layers no longer shown, and
+        // a layer of the same name there must not take them.
+        if pp.map != active || pp.opened != opened {
+            app.map.popup = None;
+            break 'shown;
+        }
+        repaint = true;
+        let (lon, lat) = (pp.at.x, pp.at.y);
+        let landed = take_landed(&mut pp.asks);
+        if landed.is_empty() {
+            break 'shown;
+        }
+        let (found, next) = process_answers(app, lon, lat, landed);
+        let Some(pp) = &mut app.map.popup else { break 'shown };
+        pp.asks.extend(next);
+        // Answers that land while the pop-up waits for them: it shows nothing yet, so it opens on the
+        // top result, and selects its feature.
+        let waited = pp.since.elapsed() < ASK_WAIT;
+        if !found.is_empty()
+            && let Some(info) = with_answers(app.session.map(), &pp.info, found)
+        {
+            if waited {
+                pp.index = 0;
+            } else {
+                // The result shown stays shown, wherever the answers went; the first when it was left
+                // out (a layer drawn higher answered, with topmost).
+                let before = results_of(&pp.info);
+                // As the pop-up shows it: an index past the end is the last result.
+                let index = pp.index.min(before.len().saturating_sub(1));
+                pp.index = index_after(&before, index, info["results"].as_array().map(Vec::as_slice).unwrap_or_default());
+            }
+            pp.info = info;
+            // A popup command's pop-up leaves the selection alone, whichever answer lands.
+            if waited && pp.select_owned {
+                select_shown(app);
+            }
+        }
+        let Some(pp) = &mut app.map.popup else { break 'shown };
+        if pp.asks.is_empty() && !is_found(&pp.info) {
+            if app.map.popup_pinned {
+                // The user pinned this pop-up while it asked: an empty answer doesn't close it —
+                // it says so, instead of asking forever.
+                pp.info = json!({"attributes": {tl!("No features found"): ""}});
+            } else {
+                app.map.popup = None;
+            }
+        }
+    }
+    'candidate: {
+        // The candidate only lives beside the pinned pop-up it was started beside: whatever
+        // closed that pop-up (stale data, a deleted map, the ×) takes the candidate with it.
+        if app.map.popup.is_none() {
+            drop_candidate = true;
+            break 'candidate;
+        }
+        let Some(probe) = app.map.pending_identify.as_mut() else { break 'candidate };
+        // The candidate dies with the map or project it was asked of, as the pop-up does.
+        if probe.map != active || probe.opened != opened {
+            drop_candidate = true;
+            break 'candidate;
+        }
+        // By its live instance as well: a map removed from under this index leaves another (a
+        // duplicate) in its place, and the candidate belongs to the map it was asked of, not to
+        // whoever sits at the index now. Renaming keeps the instance; a candidate built without
+        // one (a test's) passes as before.
+        let same_map = app
+            .session
+            .project
+            .maps
+            .get(active)
+            .is_some_and(|m| probe.map_instance.as_ref().is_none_or(|instance| m.instance_id() == *instance));
+        if !same_map {
+            drop_candidate = true;
+            break 'candidate;
+        }
+        let (lon, lat) = (probe.at.x, probe.at.y);
+        if !probe.asks.is_empty() {
+            repaint = true;
+            let landed = take_landed(&mut probe.asks);
+            if landed.is_empty() {
+                break 'candidate;
+            }
+            let (found, next) = process_answers(app, lon, lat, landed);
+            let Some(probe) = app.map.pending_identify.as_mut() else { break 'candidate };
+            probe.asks.extend(next);
+            if !found.is_empty()
+                && let Some(info) = with_answers(app.session.map(), &probe.info, found)
+            {
+                probe.info = info;
+            }
+            // A feature among its answers takes it over as the pop-up; asks that are done and
+            // found nothing leave the pinned pop-up exactly as it is.
+            if has_results(&probe.info) {
+                promote = true;
+            } else if probe.asks.is_empty() {
+                drop_candidate = true;
+            }
+            break 'candidate;
+        }
+        // Its asks are all answered: a feature among them takes it over, or it never will.
+        if has_results(&probe.info) {
+            promote = true;
+        } else {
+            drop_candidate = true;
+        }
+    }
+    if drop_candidate {
+        app.map.pending_identify = None;
+    }
+    if promote && let Some(mut probe) = app.map.pending_identify.take() {
+        // The pin re-anchors to the feature the candidate found, and stays on. Only an Identify
+        // that owns the selection selects what it found; a command's candidate leaves the
+        // selection as it is.
+        let select_owned = probe.select_owned;
+        probe.pin_pos = None;
+        probe.capture_layers(app.session.map());
+        app.map.popup = Some(probe);
+        if select_owned {
             select_shown(app);
         }
     }
-    let Some(pp) = &mut app.map.popup else { return };
-    if pp.asks.is_empty() && !is_found(&pp.info) {
-        app.map.popup = None;
+    if repaint {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
@@ -6440,10 +6662,14 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let Some(pp) = &app.map.popup else { return };
     let t = Tokens::get(ui.ctx());
     let at = pp.at;
-    let Some(anchor) = lonlat_to_screen(app, rect, pp.at) else { return };
-    if !rect.contains(anchor) {
+    let pinned = app.map.popup_pinned;
+    // A pinned pop-up stays on screen where it was pinned even when its feature leaves the view;
+    // unpinned, it is drawn only while its anchor is in view.
+    let anchor_visible = lonlat_to_screen(app, rect, pp.at).filter(|a| rect.contains(*a));
+    if !pinned && anchor_visible.is_none() {
         return;
     }
+    let mut pin_pos = pp.pin_pos;
     // Waiting for the WMS layers' answers, it shows none of the results yet.
     let asking = pp.asking();
     #[cfg(not(target_arch = "wasm32"))]
@@ -6526,8 +6752,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
     };
     let p = ui.painter();
-    p.circle_filled(anchor, 6.0, Color32::from_rgb(0x00, 0xE5, 0xFF).gamma_multiply(0.5));
-    p.circle_stroke(anchor, 6.0, Stroke::new(2.0, Color32::from_rgb(0x00, 0xA8, 0xC0)));
+    if let Some(anchor) = anchor_visible {
+        p.circle_filled(anchor, 6.0, Color32::from_rgb(0x00, 0xE5, 0xFF).gamma_multiply(0.5));
+        p.circle_stroke(anchor, 6.0, Stroke::new(2.0, Color32::from_rgb(0x00, 0xA8, 0xC0)));
+    }
     // The popup is as tall as its rows, up to a limit; the corner grip sets the width and that
     // limit, and both are remembered for the next popup.
     let limit_id = egui::Id::unique("identify_popup_limit");
@@ -6545,11 +6773,25 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let content_w = (longest_w + beside_w + value_min_w).max(limit.x).min(space.x);
     // On a map too narrow for the longest name, the names wrap and the values keep their room.
     let name_w = longest_w.min(content_w - beside_w - value_min_w).max(0.0);
-    let pos = pos2(
-        (anchor.x + 14.0).min(rect.max.x - content_w - 12.0).max(rect.min.x + 8.0),
-        (anchor.y - 40.0).clamp(rect.min.y + 8.0, (rect.max.y - last_h - 12.0).max(rect.min.y + 8.0)),
-    );
+    let clamp_pos = |p: Pos2| {
+        pos2(
+            p.x.clamp(rect.min.x + 8.0, (rect.max.x - content_w - 12.0).max(rect.min.x + 8.0)),
+            p.y.clamp(rect.min.y + 8.0, (rect.max.y - last_h - 12.0).max(rect.min.y + 8.0)),
+        )
+    };
+    let anchored_pos = || {
+        let a = anchor_visible.unwrap_or(rect.center());
+        clamp_pos(pos2(a.x + 14.0, a.y - 40.0))
+    };
+    let pos = if pinned {
+        let p = clamp_pos(pin_pos.unwrap_or_else(anchored_pos));
+        pin_pos = Some(p);
+        p
+    } else {
+        anchored_pos()
+    };
     let mut close = false;
+    let mut pin_toggle = false;
     let mut new_limit = None;
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
@@ -6616,6 +6858,30 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Zoom To")));
                                 if resp.on_hover_text(tl!("Zoom To")).clicked() {
                                     zoom = true;
+                                }
+                            }
+                            // Pin the pop-up: it then stays open at this screen position while
+                            // the map moves or an empty place is clicked, until pressed again
+                            // (or closed with ×). Left of Zoom To in the right-to-left row.
+                            {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                if pinned {
+                                    ui.painter().rect_filled(r, CornerRadius::same(4), t.accent.gamma_multiply(0.18));
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        CornerRadius::same(4),
+                                        Stroke::new(1.0, t.accent.gamma_multiply(0.55)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                // Monochrome ink like × and the other header glyphs; the tinted chip and
+                                // border (drawn above) show the pinned state instead of recolouring it.
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "pin", ink, ink);
+                                let tip = if pinned { tl!("Unpin Popup") } else { tl!("Pin Popup") };
+                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pinned, tip.to_string()));
+                                if resp.on_hover_text(tip).clicked() {
+                                    pin_toggle = true;
                                 }
                             }
                             // Several features identified: step through them.
@@ -6805,8 +7071,27 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     if let (true, Some(id)) = (profile, spectral) {
         crate::spectralui::from_identify(app, id, at);
     }
+    if pinned && let Some(pp) = &mut app.map.popup {
+        pp.pin_pos = pin_pos;
+    }
+    if pin_toggle {
+        let now = !app.map.popup_pinned;
+        app.map.popup_pinned = now;
+        if let Some(pp) = &mut app.map.popup {
+            // Pin where the panel is now (not at its anchor); unpinned it follows the anchor again.
+            pp.pin_pos = if now { Some(pos) } else { None };
+        }
+        // Unpinning also lets go of a blank click's hidden candidate: the next empty place closes
+        // the pop-up, as it did before the pin.
+        if !now {
+            app.map.pending_identify = None;
+        }
+    }
     if close {
         app.map.popup = None;
+        // × also lets go of the candidate a blank click was waiting on: the next pop-up starts
+        // clean.
+        app.map.pending_identify = None;
     } else if let (Some(i), Some(pp)) = (step, &mut app.map.popup) {
         pp.index = i;
         select_shown(app);
@@ -8841,6 +9126,240 @@ mod tests {
         assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
     }
 
+    /// Just the popup, in a bare harness: fonts are installed once, then `popup` draws each frame.
+    fn bare_popup_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let rect = ui.max_rect();
+                super::popup(app, ui, rect);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    /// A long feature title must yield to the header controls instead of painting underneath
+    /// them: the controls are laid out first, and the title gets only the width left beside them.
+    #[test]
+    fn popup_long_title_leaves_room_for_pin_and_other_controls() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = pixel_app();
+        let title = "DITO Batangas Super Core Data Center";
+        let info = json!({
+            "layer": "datacenters_enriched",
+            "layerId": 0,
+            "fid": 0,
+            "attributes": {
+                "name": title,
+                "address": "Amber Street, 4200 Batangas, Philippines",
+                "city": "Batangas",
+            },
+        });
+        let (map, opened) = (app.session.project.active_map, app.session.opened);
+        app.map.popup = Some(Popup::new(info, Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        let h = bare_popup_harness(app);
+        // The title also appears as the value in the attribute rows; the header one is top-most.
+        let title_rect =
+            h.query_all_by_label(title).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the header title");
+        assert!(title_rect.width() > 40.0, "the header title gets real leftover width, not a collapsed strip: {title_rect:?}");
+        let pin = h.get_by_label("Pin Popup").rect();
+        let zoom = h.get_by_label("Zoom To").rect();
+        let close = h.get_by_label("×").rect();
+        assert!(title_rect.right() <= pin.left() + 0.5, "the long title {title_rect:?} must end before the Pin button {pin:?}");
+        assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
+        assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
+    }
+
+    /// The Pin button sits immediately left of Zoom To in the popup header.
+    #[test]
+    fn pin_button_sits_left_of_zoom_to_in_the_popup_header() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the point opened a feature popup");
+        let pin = h.get_by_label("Pin Popup").rect();
+        // The selection ribbon also has a Zoom To button; take the one in the popup header,
+        // nearest the Pin button's row.
+        let zoom = h
+            .query_all_by_label("Zoom To")
+            .map(|n| n.rect())
+            .min_by(|a, b| (a.center().y - pin.center().y).abs().total_cmp(&(b.center().y - pin.center().y).abs()))
+            .expect("a Zoom To button");
+        let close = h
+            .query_all_by_label("×")
+            .map(|n| n.rect())
+            .filter(|r| r.left() > pin.right())
+            .min_by(|a, b| (a.center().y - pin.center().y).abs().total_cmp(&(b.center().y - pin.center().y).abs()))
+            .expect("the close button");
+        assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
+        assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
+    }
+
+    /// Unpinned, an empty click closes the popup as before. Pinned, empty clicks and panning leave
+    /// it open at the same screen position; clicking another feature replaces what it shows and
+    /// keeps it pinned; pressing Pin again restores the old behaviour.
+    #[test]
+    fn pinned_popup_stays_on_screen_through_blank_clicks_and_panning() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..3 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "clicking a point identifies it");
+        selection_click(&mut h, [3.5, 3.5]);
+        h.step();
+        assert!(h.state().map.popup.is_none(), "an empty click closes an unpinned popup");
+
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..3 {
+            h.step();
+        }
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        assert!(h.query_by_label("Unpin Popup").is_some(), "the active pin names its undo action");
+        let pinned_pos = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned popup remembers its screen place");
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "a pinned popup stays open on an empty click");
+
+        let camera = h.state().session.map().camera.center;
+        let blank = selection_screen(&h, [3.5, 3.5]);
+        let end = blank + vec2(60., -30.);
+        selection_pointer(&mut h, blank, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, end, None, egui::Modifiers::NONE);
+        selection_pointer(&mut h, end, Some(false), egui::Modifiers::NONE);
+        for _ in 0..3 {
+            h.step();
+        }
+        assert_ne!(h.state().session.map().camera.center, camera, "dragging panned the map");
+        assert!(h.state().map.popup.is_some(), "a pinned popup stays open while the map pans");
+        let after = h.state().map.popup.as_ref().unwrap().pin_pos.unwrap();
+        assert!(
+            (after.x - pinned_pos.x).abs() < 0.01 && (after.y - pinned_pos.y).abs() < 0.01,
+            "the pinned popup moved from {pinned_pos:?} to {after:?}"
+        );
+
+        selection_click(&mut h, [2.0, 2.0]);
+        for _ in 0..3 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("still open after clicking another feature");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "clicking another feature replaced the popup");
+        assert!(h.state().map.popup_pinned, "clicking another feature keeps the mode");
+
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(2);
+        assert!(!h.state().map.popup_pinned);
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_none(), "unpinned, an empty click closes it again");
+    }
+
+    /// × closes the popup but keeps the sticky pin mode, so the next popup opens pinned at its own
+    /// anchor; Unpin restores anchor-following. Pin sits in the header, left of ×.
+    #[test]
+    fn pin_toggle_is_remembered_across_popups_and_x_keeps_the_mode() {
+        use egui_kittest::kittest::Queryable;
+        let make = |app: &RustGisApp, name: &str| {
+            Popup::new(
+                json!({"layer": "layer", "attributes": {"name": name}}),
+                Coord::new(10.5, 45.5),
+                app.session.project.active_map,
+                app.session.opened,
+            )
+        };
+        let mut app = pixel_app();
+        app.map.popup = Some(make(&app, "First"));
+        app.map.popup_rev = app.session.revision;
+        let mut h = bare_popup_harness(app);
+        let pin = h.get_by_label("Pin Popup").rect();
+        let close = h.get_by_label("×").rect();
+        assert!(pin.right() <= close.left() + 1.0, "Pin {pin:?} sits left of × {close:?}");
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        assert!(h.query_by_label("Unpin Popup").is_some());
+        let fixed = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned popup keeps its screen position");
+        h.run_steps(3);
+        let again = h.state().map.popup.as_ref().unwrap().pin_pos.unwrap();
+        assert!((again.x - fixed.x).abs() < 0.01 && (again.y - fixed.y).abs() < 0.01, "position is stable");
+
+        h.get_by_label("×").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup.is_none(), "× closes the popup");
+        assert!(h.state().map.popup_pinned, "× keeps the pin mode for the next popup");
+
+        let (map, opened) = {
+            let a = h.state();
+            (a.session.project.active_map, a.session.opened)
+        };
+        let info = json!({"layer": "layer", "attributes": {"name": "Second"}});
+        let app = h.state_mut();
+        app.map.popup = Some(Popup::new(info, Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        h.run_steps(3);
+        assert!(h.state().map.popup_pinned);
+        assert!(h.state().map.popup.as_ref().unwrap().pin_pos.is_some(), "the new popup is pinned at its own anchor");
+        assert!(h.query_by_label("Unpin Popup").is_some());
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(2);
+        assert!(!h.state().map.popup_pinned);
+        assert!(h.state().map.popup.as_ref().unwrap().pin_pos.is_none(), "unpinned, the popup follows its anchor again");
+    }
+
+    /// Map-view gestures (pan, zoom, empty click, navigation) close an unpinned popup through
+    /// `dismiss_popup`; a pinned popup stays open, while another map still closes it.
+    #[test]
+    fn pinned_popup_ignores_map_view_dismissals_only() {
+        let mut app = pixel_app();
+        let fresh = |app: &RustGisApp| {
+            Popup::new(
+                json!({"layer": "layer", "attributes": {"name": "Pinned"}}),
+                Coord::new(10.5, 45.5),
+                app.session.project.active_map,
+                app.session.opened,
+            )
+        };
+        app.map.popup = Some(fresh(&app));
+        app.map.dismiss_popup();
+        assert!(app.map.popup.is_none(), "an unpinned popup closes on map gestures");
+        app.map.popup = Some(fresh(&app));
+        app.map.popup_pinned = true;
+        for _ in 0..3 {
+            app.map.dismiss_popup();
+        }
+        assert!(app.map.popup.is_some(), "a pinned popup survives view gestures");
+        app.map.popup.as_mut().unwrap().map = app.session.project.active_map + 1;
+        app.map.popup_rev = app.session.revision.wrapping_add(1);
+        follow_popup(&mut app);
+        assert!(app.map.popup.is_none(), "another map closes the popup even while pinned");
+    }
+
     /// The popup alone on a map of this size, showing one feature with these attributes.
     fn popup_harness(size: egui::Vec2, attrs: Value) -> egui_kittest::Harness<'static, RustGisApp> {
         let mut app = pixel_app();
@@ -9699,6 +10218,442 @@ mod tests {
             pp.info["results"].as_array().unwrap().iter().map(|r| r["tileLayer"].as_str().or(r["layer"].as_str()).unwrap()).collect();
         assert_eq!((shown, pp.index), (vec!["Over", "Countries"], 0));
         assert!(app.session.map().layer_by_name("Countries").unwrap().selection.is_empty());
+    }
+
+    /// A blank click's WMS ask behind a pinned pop-up that comes up empty is dropped without a
+    /// trace: the pinned pop-up keeps its feature and place, the selection stays, and the pin
+    /// stays on (#6412).
+    #[test]
+    fn pinned_popup_stands_while_its_background_wms_ask_comes_up_empty() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        s.run("map.popupMode", &json!({"mode": "visible"})).unwrap();
+        // The shown pop-up: a real feature at the click, its asks answered before it opens.
+        let mut info = s.run("identify", &json!({"lon": 8.6, "lat": 46.65, "tolerancePx": 0})).unwrap();
+        assert_eq!(info["layer"], "Countries");
+        let (layer_id, row) = (info["layerId"].as_u64().unwrap(), info["row"].as_u64().unwrap());
+        info.as_object_mut().unwrap().remove("featureInfo");
+        // A blank click on the open sea: nothing found, only the WMS layers asked.
+        let blank = s.run("identify", &json!({"lon": -30.0, "lat": 0.0, "tolerancePx": 0})).unwrap();
+        assert!(blank["featureInfo"].is_array(), "the blank click only asks the WMS layer: {blank}");
+        assert!(results_of(&blank).is_empty(), "the blank click found no feature");
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let mut pp = Popup::new(info, Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.session.run("select.rows", &json!({"layer": layer_id, "rows": [row]})).unwrap();
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let selected = |app: &RustGisApp| app.session.map().layer_by_name("Countries").unwrap().selection.clone();
+        assert_eq!(selected(&app).len(), 1, "the pop-up's feature is selected");
+        // The blank click's ask waits in the background; its answer finds nothing. The ask is
+        // pushed by hand (a real one would fetch), with its answer already in.
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        let empty = br#"{"type":"FeatureCollection","features":[]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((empty.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "an empty answer drops the candidate");
+        let pp = app.map.popup.as_ref().expect("the pinned pop-up survives the empty answer");
+        assert_eq!((pp.at.x, pp.at.y), (8.6, 46.65), "the pinned pop-up stays where it was");
+        assert_eq!(pp.info["layer"], "Countries", "the pinned pop-up keeps its feature");
+        assert!(app.map.popup_pinned, "the pin stays on");
+        assert_eq!(selected(&app).len(), 1, "the selection is untouched");
+    }
+
+    /// When the blank click's background WMS ask finds a feature, it takes the pinned pop-up's
+    /// place: the pin stays on and re-anchors to the new feature (#6412).
+    #[test]
+    fn pinned_popup_yields_to_the_feature_its_background_wms_ask_finds() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        s.run("map.popupMode", &json!({"mode": "visible"})).unwrap();
+        let mut info = s.run("identify", &json!({"lon": 8.6, "lat": 46.65, "tolerancePx": 0})).unwrap();
+        let (layer_id, row) = (info["layerId"].as_u64().unwrap(), info["row"].as_u64().unwrap());
+        info.as_object_mut().unwrap().remove("featureInfo");
+        let blank = s.run("identify", &json!({"lon": -30.0, "lat": 0.0, "tolerancePx": 0})).unwrap();
+        assert!(results_of(&blank).is_empty(), "the blank click found no feature: {blank}");
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let mut pp = Popup::new(info, Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        pp.pin_pos = Some(egui::pos2(100.0, 100.0));
+        app.map.popup = Some(pp);
+        app.session.run("select.rows", &json!({"layer": layer_id, "rows": [row]})).unwrap();
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "the promoted candidate is gone");
+        let pp = app.map.popup.as_ref().expect("the answer's feature takes the pop-up's place");
+        let shown: Vec<_> =
+            pp.info["results"].as_array().unwrap().iter().map(|r| r["tileLayer"].as_str().or(r["layer"].as_str()).unwrap()).collect();
+        assert_eq!(shown, vec!["Over"], "the found feature is what the pop-up shows");
+        assert_eq!(pp.info["results"][0]["attributes"]["name"], "Bern");
+        assert!(app.map.popup_pinned, "the pin stays on across the swap");
+        assert!(pp.pin_pos.is_none(), "the pin re-anchors to the new feature's own place");
+        assert!(
+            app.session.map().layer_by_name("Countries").unwrap().selection.is_empty(),
+            "browsing to a service result clears the vector selection"
+        );
+    }
+
+    /// A blank click beside a pinned pop-up must not start its own pixel read on the pop-up: the
+    /// pop-up keeps waiting on the read it already had (#6412).
+    #[test]
+    fn a_blank_click_beside_a_pinned_popup_leaves_its_pixel_read_alone() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "clicking a point identifies it");
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        // The pop-up is mid pixel read (as a raster's pixel pop-up is while it reads).
+        let slot: crate::Slot<Result<rustgis_engine::cmd::reads::Read, String>> = crate::Slot::default();
+        let kept = slot.clone();
+        let app = h.state_mut();
+        let pp = app.map.popup.as_mut().unwrap();
+        pp.pixel_read = Some(slot);
+        // The marker goes on the result entry the engine puts the hit in — `start_pixel_read`
+        // checks the results — or its call would return without ever replacing the slot.
+        pp.info["results"][0]["pixelState"] = json!("pending");
+        // A blank click: with the pin on, the pop-up stays and keeps its own read.
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        let app = h.state();
+        let pp = app.map.popup.as_ref().expect("the pinned pop-up survives the blank click");
+        assert!(
+            pp.pixel_read.as_ref().is_some_and(|r| std::sync::Arc::ptr_eq(r, &kept)),
+            "the blank click must not take over the pop-up's pixel read"
+        );
+        assert_eq!(pp.info["results"][0]["pixelState"], "pending", "the pop-up keeps waiting on its own read");
+    }
+
+    /// A selection harness with a queryable WMS layer ("Over", drawn over everything) in
+    /// visible pop-up mode and the Explore tool set. Its identify fetches are held in the
+    /// returned receiver until the test answers them; the caller holds a fetching turn.
+    fn wms_selection_harness()
+    -> (egui_kittest::Harness<'static, RustGisApp>, std::sync::mpsc::Receiver<(String, rustgis_engine::render::rustgis_tiles::cache::Done)>)
+    {
+        use rustgis_engine::render::rustgis_tiles::cache;
+        let (send, requests) = std::sync::mpsc::channel();
+        // Hold only identify requests; tile fetches fail fast and harmlessly.
+        cache::set_fetcher(move |url, done| {
+            let lower = url.to_ascii_lowercase();
+            if lower.contains("request=getcapabilities") || lower.contains("request=getfeatureinfo") {
+                send.send((url, done)).unwrap();
+            } else {
+                done(Err("tile fixture failure".into()));
+            }
+        });
+        let mut h = selection_harness();
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        h.state_mut().run("map.addTiles", json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        h.state_mut().run("map.popupMode", json!({"mode": "visible"})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        (h, requests)
+    }
+
+    /// A `ui.identify` on a real feature invalidates a blank click's still-pending WMS
+    /// candidate: the late answer cannot take the newer pop-up over afterwards. The command's
+    /// pinned blank behavior matches an Explore click's, too.
+    #[test]
+    fn ui_identify_invalidates_a_blank_clicks_pending_wms_candidate() {
+        use egui_kittest::kittest::Queryable;
+        let _turn = crate::fetching::turn();
+        let (mut h, requests) = wms_selection_harness();
+        // The pinned pop-up: the point at [0.5, 0.5].
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "clicking a point identifies it");
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        // A blank click the WMS layer covers: its ask waits as a hidden candidate.
+        selection_click(&mut h, [3.5, 1.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.pending_identify.is_some(), "the blank click's WMS ask waits in the background");
+        // A `ui.identify` on the real feature at [2.0, 2.0]: the newer Identify invalidates the
+        // candidate and takes the pop-up.
+        h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+        for _ in 0..3 {
+            h.step();
+        }
+        assert!(h.state().map.pending_identify.is_none(), "the newer Identify invalidates the candidate");
+        let pp = h.state().map.popup.as_ref().expect("the command opens the feature's pop-up");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the command's pop-up is at the identified point");
+        // Whatever WMS answers land late must not take the newer pop-up over.
+        while let Ok((_, done)) = requests.try_recv() {
+            done(Err("WMS fixture failure".into()));
+        }
+        for _ in 0..3 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("the newer pop-up survives");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the late answer does not take the pop-up over");
+    }
+
+    /// A `map.remove` command that deletes the active map leaves a duplicate in its place (the
+    /// same index, the same project, the same named WMS layer): a candidate asked on the
+    /// removed map must not answer there, even with its answer ready for the frame. Its live
+    /// instance, beside the index, is what tells the maps apart.
+    #[test]
+    fn removing_the_active_map_drops_a_candidates_ready_answer() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        let original = s.project.maps[s.project.active_map].name.clone();
+        // The duplicate holds the same named WMS layer; ask on the original.
+        s.run("map.duplicate", &json!({})).unwrap();
+        s.run("map.activate", &json!({"name": original})).unwrap();
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        // The pinned pop-up on the original map, and the blank click's candidate — whose
+        // answer is already in.
+        let mut pp = Popup::new(json!({"layer": "Notes", "attributes": {"name": "A"}}), Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        probe.map_instance = Some(app.session.map().instance_id());
+        probe.select_owned = true;
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        // The ordinary command deletes the active map: the duplicate takes index 0, and the
+        // candidate's index and project still match — its name does not.
+        app.session.run("map.remove", &json!({"name": original})).unwrap();
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "the candidate dies with its map, by instance");
+        let pp = app.map.popup.as_ref().expect("the shown pop-up stays as it was");
+        assert!((pp.at.x - 8.6).abs() < 0.001, "the pinned pop-up is untouched by the swap");
+        assert!(
+            results_of(&pp.info).iter().all(|v| v["attributes"]["name"] != "Bern"),
+            "the candidate's answer never took the pop-up over"
+        );
+    }
+
+    /// The `ui.identify` command keeps the selection as it always has: a local feature's pop-up
+    /// opens without selecting it, and a WMS-only waiting pop-up opens without clearing — only
+    /// an Explore click owns the selection (embedding pages run this command).
+    #[test]
+    fn ui_identify_leaves_the_selection_as_the_command_always_has() {
+        let _turn = crate::fetching::turn();
+        let (mut h, _requests) = wms_selection_harness();
+        h.state_mut().run("select.rows", json!({"layer": "Points", "rows": [0]})).unwrap();
+        // A local feature's pop-up: it opens, and the earlier selection stays.
+        h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+        for _ in 0..2 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("the command opens the feature's pop-up");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the command's pop-up is at the identified point");
+        assert_eq!(selection_rows(&h), vec![0], "a local feature's pop-up opens without touching the selection");
+        // A WMS-only spot: the waiting pop-up opens, and the selection still stays.
+        h.state_mut().run("ui.identify", json!({"lon": 3.5, "lat": 1.5})).unwrap();
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the WMS-only spot opens the waiting pop-up");
+        assert_eq!(selection_rows(&h), vec![0], "a WMS-only pop-up opens without clearing the selection");
+    }
+
+    /// Renaming the active map keeps a hidden candidate: the live instance identifies the map
+    /// across a rename, so its answer still takes the pop-up over (a name binding would have
+    /// dropped it).
+    #[test]
+    fn renaming_the_active_map_keeps_a_candidates_answer() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        let original = s.project.maps[s.project.active_map].name.clone();
+        s.run("map.duplicate", &json!({})).unwrap();
+        s.run("map.activate", &json!({"name": original})).unwrap();
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let instance = app.session.map().instance_id();
+        let mut pp = Popup::new(json!({"layer": "Notes", "attributes": {"name": "A"}}), Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        probe.map_instance = Some(instance);
+        probe.select_owned = true;
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        // Renaming the map the candidate was asked of keeps it: the instance still matches.
+        app.session.run("map.rename", &json!({"name": "Renamed"})).unwrap();
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "the promoted candidate is gone");
+        let pp = app.map.popup.as_ref().expect("the answer lands on the renamed map");
+        let shown: Vec<_> =
+            pp.info["results"].as_array().unwrap().iter().map(|r| r["tileLayer"].as_str().or(r["layer"].as_str()).unwrap()).collect();
+        assert_eq!(shown, vec!["Over"], "the found feature is what the pop-up shows");
+        assert_eq!(pp.info["results"][0]["attributes"]["name"], "Bern");
+        assert!(app.map.popup_pinned, "the pin stays on");
+    }
+
+    /// A command's hidden candidate is promoted without touching the selection: the command's
+    /// Identify doesn't own it. An Explore click's candidate still selects what it found.
+    #[test]
+    fn a_command_candidates_promotion_leaves_the_selection_alone() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        s.run("map.popupMode", &json!({"mode": "visible"})).unwrap();
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let countries = app.session.map().layer_by_name("Countries").unwrap().id;
+        app.session.run("select.rows", &json!({"layer": countries, "rows": [3]})).unwrap();
+        // The pinned pop-up: a real feature, as a click's would be.
+        let mut pp = Popup::new(
+            json!({"layer": "Countries", "layerId": countries, "row": 3, "fid": 3, "attributes": {"name": "Pinned"}}),
+            Coord::new(8.6, 46.65),
+            map,
+            opened,
+        );
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        // The command's blank click waits in the background: it does not own the selection.
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        probe.map_instance = Some(app.session.map().instance_id());
+        probe.select_owned = false;
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        // A second WMS layer, whose answer comes after the first one promoted the candidate.
+        let later: crate::Slot<Result<(Vec<u8>, Reach), String>> = crate::Slot::default();
+        probe.asks.push(Ask { layer: "Over".into(), also: Vec::new(), capabilities: false, request: None, slot: later.clone() });
+        app.map.pending_identify = Some(probe);
+        follow_asks(&mut app, &egui::Context::default());
+        let pp = app.map.popup.as_ref().expect("the answer's feature takes the pop-up's place");
+        assert_eq!(pp.info["results"][0]["attributes"]["name"], "Bern", "the candidate was promoted");
+        assert_eq!(
+            app.session.map().layer_by_name("Countries").unwrap().selection.len(),
+            1,
+            "a command's promotion leaves the selection as it is"
+        );
+        let basel = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Basel"},"geometry":null}]}"#;
+        *later.lock().unwrap() = Some(Ok((basel.to_vec(), Reach::Local)));
+        follow_asks(&mut app, &egui::Context::default());
+        let pp = app.map.popup.as_ref().expect("the promoted pop-up stays");
+        assert_eq!(pp.info["results"].as_array().map(Vec::len), Some(2), "the later answer landed: {}", pp.info);
+        assert_eq!(
+            app.session.map().layer_by_name("Countries").unwrap().selection.len(),
+            1,
+            "a later answer leaves the selection as it is"
+        );
+    }
+
+    /// With the sticky pin on but no result shown, a second WMS-only click replaces the waiting
+    /// pop-up: the first click's answer must not discard the newer request.
+    #[test]
+    fn the_newest_wms_only_click_replaces_a_pinned_waiting_popup() {
+        let _turn = crate::fetching::turn();
+        let (mut h, requests) = wms_selection_harness();
+        h.state_mut().map.popup_pinned = true;
+        selection_click(&mut h, [3.5, 1.5]);
+        h.run_steps(2);
+        let (_, first) = requests.try_recv().expect("the first click asks the WMS layer");
+        selection_click(&mut h, [1.5, 3.5]);
+        h.run_steps(2);
+        assert!(h.state().map.pending_identify.is_none(), "no candidate waits behind a pop-up without a result");
+        first(Err("WMS fixture failure".into()));
+        h.run_steps(3);
+        let pp = h.state().map.popup.as_ref().expect("the newer request's pop-up is still open");
+        assert!((pp.at.x - 1.5).abs() < 0.2 && (pp.at.y - 3.5).abs() < 0.2, "the pop-up is the newer click's: {:?}", pp.at);
+        assert!(!pp.asks.is_empty(), "the newer request still waits for its answer");
+    }
+
+    /// A waiting pop-up that the user pins keeps its place when its answer comes up empty: it
+    /// says so instead of closing — the pin outranks the empty answer.
+    #[test]
+    fn a_pinned_waiting_popup_survives_an_empty_answer() {
+        let _turn = crate::fetching::turn();
+        use egui_kittest::kittest::Queryable;
+        let (mut h, requests) = wms_selection_harness();
+        // A blank click the WMS layer covers: the waiting pop-up opens.
+        selection_click(&mut h, [3.5, 1.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the blank click asks the WMS layer");
+        // The user pins it while it waits.
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        // Its answer comes up empty: the pinned pop-up stays and says so.
+        let (_, done) = requests.try_recv().unwrap();
+        done(Err("WMS fixture failure".into()));
+        for _ in 0..3 {
+            h.step();
+        }
+        let app = h.state();
+        let pp = app.map.popup.as_ref().expect("the pinned waiting pop-up survives the empty answer");
+        assert!(pp.asks.is_empty(), "the ask is done");
+        assert!(
+            pp.info["attributes"].get("No features found").is_some(),
+            "the pop-up says the answer was empty: {:?}",
+            pp.info["attributes"]
+        );
+        assert!(app.map.popup_pinned, "the pin stays on");
     }
 
     /// Browsing to a service result clears vector selection without an Undo step. A Similar

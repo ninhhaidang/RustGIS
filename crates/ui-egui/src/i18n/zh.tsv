@@ -3858,6 +3858,7 @@ No cartographic reference	无制图参考资料
 No catalogs below this one: Find Items lists its items	此目录下没有子目录：“查找项目”会列出其项目
 No class default	无默认类
 No class field	无类字段
+No features found	未找到要素
 No COMID was returned for this point.	未返回此点的 COMID。
 no command	没有命令
 No command matches	没有匹配的命令
@@ -4466,6 +4467,7 @@ Pictures	图片
 Pictures, attachments and chart	图片、附件和图表
 Pie	饼形
 Pie Chart	饼图
+Pin Popup	固定弹窗
 Pipe	竖线
 Pitch	俯仰角
 Pivot Field	透视字段
@@ -7142,6 +7144,7 @@ Unknown shortcut command.	未知的快捷键命令。
 unknown tab: give general, source, display, query or time	未知选项卡：请使用 general、source、display、query 或 time
 UNKNOWN TOOL	未知工具
 Unload the GeoLibre tools and stop loading them when RustGIS starts.	卸载 GeoLibre 工具，并在 RustGIS 启动时不再加载。
+Unpin Popup	取消固定
 Unsaved changes	未保存的更改
 Unsplit Line	合并分割线
 Unsplit Lines	合并线
