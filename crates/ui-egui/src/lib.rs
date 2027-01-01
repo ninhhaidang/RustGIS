@@ -11997,7 +11997,8 @@ impl RustGisApp {
         }
         // Files dropped on the desktop window arrive as paths. (The web shell reads browser drops
         // asynchronously and passes them through the inbox instead.)
-        if !cfg!(target_arch = "wasm32") {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
             let mut dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             // A project first, so the data dropped with it goes into that project, not the one
             // it replaces. While the save prompt asks about replacing this one, the rest wait.

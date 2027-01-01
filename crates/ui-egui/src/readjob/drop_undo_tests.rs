@@ -19,7 +19,7 @@ impl egui::DroppedFile for Dropped {
 
 fn csv(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(format!("{name}.csv"));
-    std::fs::write(&path, "name,x,y\nA,8,47\nB,9,46\n").unwrap();
+    assert!(std::fs::write(&path, "name,x,y\nA,8,47\nB,9,46\n").is_ok());
     path
 }
 
@@ -34,9 +34,9 @@ fn drop_files(app: &mut RustGisApp, paths: &[&Path]) {
 }
 
 fn wait_until_read_ready(app: &RustGisApp) {
-    let slot = app.reads.job.as_ref().expect("a dropped file starts a read").slot.clone();
+    assert!(app.reads.job.is_some(), "a dropped file starts a read");
     let end = Instant::now() + Duration::from_secs(60);
-    while slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none() {
+    while app.reads.job.as_ref().is_some_and(|job| job.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none()) {
         assert!(Instant::now() < end, "the read did not finish");
         std::thread::sleep(Duration::from_millis(5)); // test-wait: wait for the background file read
     }
@@ -48,7 +48,8 @@ fn land_one(app: &mut RustGisApp) {
 }
 
 fn add_data(app: &mut RustGisApp, path: &Path) {
-    app.run("ui.addFile", json!({"path": path.display().to_string()})).unwrap();
+    let result = app.run("ui.addFile", json!({"path": path.display().to_string()}));
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[test]
@@ -140,6 +141,27 @@ fn a_failed_second_drop_read_does_not_group_a_later_add() {
 }
 
 #[test]
+fn a_drop_refused_before_dispatch_does_not_merge_a_later_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = csv(dir.path(), "first");
+    let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+    app.reads_off_frame = false;
+    let group = DropGroup::new();
+    run_dropped(&mut app, json!({"path": first}), group).unwrap();
+    let id = app.session.map().layer_by_name("first").unwrap().id;
+
+    // A refusal at the UI boundary never enters Session::run to consume the merge key.
+    let refused: Result<(), &str> = with_drop_group(&mut app, Some(group), |_| Err("refused"));
+    assert!(refused.is_err());
+    app.run("layer.rename", json!({"layer": id, "name": "renamed"})).unwrap();
+    assert!(app.session.map().layer_by_name("renamed").is_some());
+    app.run("edit.undo", Value::Null).unwrap();
+    assert!(app.session.map().layer_by_name("first").is_some());
+    app.run("edit.undo", Value::Null).unwrap();
+    assert!(app.session.map().layers.is_empty());
+}
+
+#[test]
 fn an_edit_between_dropped_reads_splits_the_undo_steps() {
     let dir = tempfile::tempdir().unwrap();
     let first = csv(dir.path(), "first");
@@ -193,7 +215,8 @@ fn write_two_table_gpkg(path: &Path) {
     dataset.push(Some(Geometry::Point(Coord::new(8.0, 47.0))), vec![DataValue::Text("A".into())]);
     for table in ["a", "b"] {
         let add = rustgis_engine::data::io::GpkgTable { mode: rustgis_engine::data::io::GpkgMode::AddTable, name: Some(table.into()) };
-        rustgis_engine::data::io::write_path_to(&dataset, path, rustgis_engine::data::raster::Crs::LonLat, &add).unwrap();
+        let result = rustgis_engine::data::io::write_path_to(&dataset, path, rustgis_engine::data::raster::Crs::LonLat, &add);
+        assert!(result.is_ok(), "{result:?}");
     }
 }
 

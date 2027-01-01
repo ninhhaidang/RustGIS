@@ -5,9 +5,14 @@
 //! added, as before. A file Add Data can link instead of copying asks which, at the foot of the
 //! same window, or in it alone for a file of one layer (#2350).
 use crate::RustGisApp;
-use crate::readjob::DropGroup;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use crate::readjob::DropGroup;
 use crate::theme::Tokens;
 use serde_json::{Value, json};
+
+// The browser sends data through the inbox and never starts a desktop file drop.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type DropGroup = std::convert::Infallible;
 
 /// A file whose layers are being listed, then chosen.
 pub struct Chooser {
@@ -456,10 +461,13 @@ pub(crate) fn add(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
 }
 
 pub(crate) fn add_grouped(app: &mut RustGisApp, p: Value, group: Option<DropGroup>) -> Result<Value, String> {
-    match group {
-        Some(group) => crate::readjob::run_dropped(app, p, group),
-        None => add(app, p),
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(group) = group {
+        return crate::readjob::run_dropped(app, p, group);
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = group;
+    add(app, p)
 }
 
 /// The request that adds the layers ticked of `path` (none ticked: the whole file); `linked` as the

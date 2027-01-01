@@ -6216,6 +6216,12 @@ impl Session {
         self.merge = Some(key.into());
     }
 
+    /// Withdraw a pending [`Self::merge_undo`] request if dispatch ended before the command ran.
+    /// This leaves the key of the last completed step alone.
+    pub fn cancel_undo_merge(&mut self) {
+        self.merge = None;
+    }
+
     /// Forgets undo/redo and extent history and marks the project clean (after new/open, or a
     /// front end setting up how the project starts): what [`PutAside`] holds, dropped, except the
     /// pending S3 choices and in-flight opens that stay with the current project.

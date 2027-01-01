@@ -30,10 +30,15 @@ impl DropGroup {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+}
 
-    fn merge(self, app: &mut RustGisApp) {
-        app.session.merge_undo(format!("file drop {}", self.0));
-    }
+/// A refusal before the command starts must not group the next edit with this drop.
+fn with_drop_group<T>(app: &mut RustGisApp, group: Option<DropGroup>, run: impl FnOnce(&mut RustGisApp) -> T) -> T {
+    let Some(group) = group else { return run(app) };
+    app.session.merge_undo(format!("file drop {}", group.0));
+    let result = run(app);
+    app.session.cancel_undo_merge();
+    result
 }
 
 struct AfterOpen {
@@ -540,10 +545,7 @@ fn queue(
             crate::diskwatch::reading(app, command, &p);
         }
         app.ui.quiet_failure = then.as_ref().is_some_and(Completion::is_georef_fit);
-        if let Some(group) = group {
-            group.merge(app);
-        }
-        let r = app.run(command, p);
+        let r = with_drop_group(app, group, |app| app.run(command, p));
         app.ui.quiet_failure = false;
         return answered(app, then, r);
     }
@@ -1324,12 +1326,8 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     let file = added(&asked);
     let outer = app.ui.landing_read_recording.replace(asked.recording);
     app.ui.quiet_failure = asked.supersedable();
-    // Only now has the read succeeded and its project and map been checked. The command
-    // consumes the key even on refusal. A cancelled or stale read never sets one.
-    if let Some(group) = asked.group {
-        group.merge(app);
-    }
-    let r = app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer);
+    // Only now has the read succeeded and its project and map been checked.
+    let r = with_drop_group(app, asked.group, |app| app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer));
     app.ui.quiet_failure = false;
     app.ui.landing_read_recording = outer;
     // What was asked for after the open (data dropped with it, data named after it on the command

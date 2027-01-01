@@ -277,7 +277,7 @@ pub(crate) fn csv_add_landed(app: &mut RustGisApp, retry: CsvRetry, result: crat
 
 /// A drawing picked for Import DXF.
 pub struct DxfFile {
-    group: Option<crate::readjob::DropGroup>,
+    group: Option<crate::layerchooser::DropGroup>,
     pub name: String,
     pub source: DxfSource,
 }
@@ -2044,7 +2044,7 @@ pub(crate) fn open_dxf_in_drop(
     app: &mut RustGisApp,
     name: &str,
     source: DxfSource,
-    group: Option<crate::readjob::DropGroup>,
+    group: Option<crate::layerchooser::DropGroup>,
 ) -> Result<Value, String> {
     let file = DxfFile { name: name.to_string(), source, group };
     if app.dialogs.open == Some("addDxf") && app.dialogs.dxf.is_some() {
