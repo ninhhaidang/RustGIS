@@ -1,6 +1,9 @@
 //! Home › Add (Add Data), Layers pane actions, and the Feature Layer / Labeling / Data tabs.
 
+mod ratios;
 mod references;
+pub use ratios::reads_ratios;
+use ratios::{PreparedRatios, RatioRequest, ratios_ahead};
 use references::Reference;
 
 use std::path::Path;
@@ -2650,6 +2653,9 @@ fn install_photos(
                     .map_err(|e| format!("{}: {e}", l.name))?;
                 photos.push((g, attrs));
             }
+            // After conversion succeeds, extend older layers in the same Undo step. At most
+            // MAX_PHOTOS rows need two nulls each, and existing thumbnail columns stay shared.
+            l.dataset.ensure_fields(photo::VIEW_FIELDS);
             for (g, attrs) in photos {
                 l.dataset.push(g, attrs);
             }
@@ -16641,10 +16647,6 @@ fn kept_bounds(l: &rustgis_map::Layer, field: &str, by: Option<&str>, range: Opt
         _ => None,
     }
 }
-
-mod ratios;
-pub use ratios::reads_ratios;
-use ratios::{PreparedRatios, RatioRequest, ratios_ahead};
 
 /// Normalized classes are calculated on the read queue. Other renderers still use the
 /// in-memory, synchronous path (#1562).

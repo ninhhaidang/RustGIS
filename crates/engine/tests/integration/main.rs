@@ -4,6 +4,7 @@
 mod common;
 
 mod automation_and_log;
+mod checkpoints;
 mod command_limits;
 mod connections_and_sources;
 mod layer_references;

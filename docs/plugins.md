@@ -667,6 +667,78 @@ Any command can answer the panel's new state, beside the rest of its answer:
   tab rows, dates and ranges refuse a panel that has one, so set `minRustgisVersion` to the first version
   with them.
 
+#### A place-search field
+
+To ask for a place or address, put a single text field in a form. This example shows how
+to pass a query to the plugin. The plugin chooses how to look up the place.
+
+Declare the form and its two commands in `plugin.json`.
+
+```json
+{
+  "id": "place-search-example",
+  "name": "Place Search Example",
+  "version": "0.1.0",
+  "description": "A place-search panel example.",
+  "author": "Example",
+  "runtime": "wasm",
+  "entry": "plugin.wasm",
+  "abi": 1,
+  "permissions": [],
+  "commands": [
+    { "id": "panel-state", "label": "Place Search State", "params": "{}" },
+    { "id": "find", "label": "Find Place", "params": "{}" }
+  ],
+  "panel": {
+    "title": "Place Search",
+    "state": "panel-state",
+    "items": [
+      { "kind": "form", "id": "search", "label": "Query", "command": "find" }
+    ]
+  }
+}
+```
+
+RustGIS runs `panel-state` when the panel opens or a script requests a refresh with
+`plugin.panel`. This example returns the field and an empty initial value. On refresh,
+omit `values` to keep the user's query.
+
+```json
+{
+  "panel": {
+    "values": { "search": { "place": "" } },
+    "items": {
+      "search": {
+        "fields": [
+          { "id": "place", "kind": "text", "label": "Place or address", "default": "" }
+        ]
+      }
+    }
+  }
+}
+```
+
+After the user types `Damrak 1, Amsterdam` and confirms it by pressing Enter or leaving the
+field, `find` receives this part of the request if the text changed.
+
+```json
+{
+  "panel": {
+    "values": { "search": { "place": "Damrak 1, Amsterdam" } },
+    "changed": ["search"]
+  }
+}
+```
+
+Read the query from `panel.values.search.place`. The `changed` list names the form
+(`search`). Pressing Escape discards the draft. Typing alone sends nothing.
+
+To clear the field, return `{"panel":{"values":{"search":{"place":""}}}}` from the command.
+A script can also use
+`plugin.panel={"id":"place-search-example","values":{"search":{"place":""}}}`
+once the state command has supplied the field. Use an empty string to clear text.
+RustGIS ignores `null` for a text field and reports it.
+
 #### Picking a place on the map
 
 A `pick` lets the user show the plugin a place: where to grow a training sample from, a

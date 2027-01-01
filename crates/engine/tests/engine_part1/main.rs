@@ -14,8 +14,11 @@ mod map_view_commands;
 mod vector_style_commands;
 
 mod area_selection;
+mod check_colors;
 mod class_alpha;
+mod clear_form_text;
 mod elevation_tiles;
+mod gpkg_not_whole;
 mod gradient_expressions;
 mod graduated_normalization;
 mod heights_edits;

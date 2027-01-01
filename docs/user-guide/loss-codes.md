@@ -18,6 +18,14 @@ run.
 
 Dropped means data was left out and is not in the result.
 
+### `dropped.catalog-link` { #dropped.catalog-link }
+
+A STAC catalog link was left out because its address was missing or unusable, or the catalog was not allowed to reach it.
+
+**Where you see it:** listing collections, searching a static STAC catalog or browsing a saved STAC connection.
+
+**What to do:** Check the catalog's links. Use short, valid HTTP or HTTPS addresses that the catalog is allowed to reach.
+
 ### `dropped.legend` { #dropped.legend }
 
 A map service offered legend pictures that RustGIS does not show, so they were left out. These are pictures with addresses that fail RustGIS's checks, are in another format, or past the limit on legends per layer.
@@ -1334,7 +1342,7 @@ Repair Geometry, Set Geometry and Merge Features use it when a new vertex is pla
 
 Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.
 
-**Where you see it:** reading GML or File Geodatabase data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.
+**Where you see it:** reading GML, File Geodatabase, GeoPackage or FlatGeobuf data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.
 
 **What to do:** Keep the source file where exact curves matter: RustGIS draws curves as straight segments.
 

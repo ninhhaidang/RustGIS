@@ -247,6 +247,8 @@ pub enum Counted {
     /// Features with Z or M values read in x and y only, as GDAL makes the curves of a collection among
     /// them straight only so.
     CollectionZm,
+    /// Features with curves, read as straight segments.
+    Curves,
     /// Rows that couldn't be read while checking a replacement.
     UnreadableRows,
     /// A layer with no declared coordinate system, left unprojected: its count is 1.
@@ -309,6 +311,10 @@ impl Tally {
                     "{n} {features} {lost} Z or M values (heights or measures), because a collection with curves in the layer is converted in x and y only"
                 )
             }
+            (Counted::Curves, _) => {
+                let features = if self.count == Some(1) { "feature" } else { "features" };
+                format!("{n} {features} had curves, which are read as straight segments, with any heights or measures interpolated")
+            }
             (Counted::UnreadableRows, _) => format!("{n} rows could not be read while checking the replacement"),
             // Said of each layer that has none, so with no count.
             (Counted::NoDeclaredCrs, _) => "no declared coordinate system; the coordinates were left unprojected".to_string(),
@@ -340,15 +346,24 @@ impl Notes {
     /// Says that `features` more had an infinite height or measure, read as missing: one note,
     /// whose count grows.
     pub(crate) fn count_infinite_zm(&mut self, features: u64) {
-        // Called for each feature read: only one that has such a value makes the note again.
+        self.count(LossCode::DroppedZm, Counted::InfiniteZm, features);
+    }
+
+    /// Says that `features` more had curves, read as straight segments.
+    pub(crate) fn count_curves(&mut self, features: u64) {
+        self.count(LossCode::ApproximatedCurve, Counted::Curves, features);
+    }
+
+    fn count(&mut self, code: LossCode, what: Counted, features: u64) {
+        // Called for each feature read: only one that lost something makes the note again.
         if features == 0 {
             return;
         }
-        let infinite = |note: &&mut Note| note.tally.as_ref().is_some_and(|t| t.counted == Counted::InfiniteZm);
-        let note = self.0.iter_mut().find(infinite);
+        let same = |note: &&mut Note| note.tally.as_ref().is_some_and(|t| t.counted == what);
+        let note = self.0.iter_mut().find(same);
         let before = note.as_ref().and_then(|n| n.tally.as_ref()?.count).unwrap_or(0);
         let Some(count) = before.checked_add(features).filter(|n| *n > 0) else { return };
-        let counted = Note::tallied(Some(LossCode::DroppedZm), Tally::new(Finder::Rustgis, Counted::InfiniteZm, Some(count)));
+        let counted = Note::tallied(Some(code), Tally::new(Finder::Rustgis, what, Some(count)));
         match note {
             Some(note) => *note = counted,
             None => self.0.push(counted),

@@ -362,7 +362,7 @@ impl Input {
 
     /// Whether [`Input::read`] can re-read a full-resolution raster from a local file on this
     /// computer instead of returning the held raster as-is.
-    fn reads_local_file(&self) -> bool {
+    pub(crate) fn reads_local_file(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.file.is_some()

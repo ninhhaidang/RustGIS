@@ -2,6 +2,13 @@
 // Optional guide-only fields mark inline code in the meaning, add a note before
 // the context or extend the action. Run cargo xtask loss-guide after editing.
 loss_codes! {
+    DroppedCatalogLink => (
+        "dropped.catalog-link",
+        Dropped,
+        "A STAC catalog link was left out because its address was missing or unusable, or the catalog was not allowed to reach it.",
+        "Check the catalog's links. Use short, valid HTTP or HTTPS addresses that the catalog is allowed to reach.",
+        "listing collections, searching a static STAC catalog or browsing a saved STAC connection.",
+    ),
     DroppedLegend => (
         "dropped.legend",
         Dropped,
@@ -945,7 +952,7 @@ loss_codes! {
         Approximated,
         "Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.",
         "Keep the source file where exact curves matter: RustGIS draws curves as straight segments.",
-        "reading GML or File Geodatabase data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.",
+        "reading GML, File Geodatabase, GeoPackage or FlatGeobuf data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.",
     ),
     ApproximatedMultipatch => (
         "approximated.multipatch",

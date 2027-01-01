@@ -885,7 +885,7 @@ impl FeatureSource for ShpSource {
                 }
                 vec![Value::Null; self.table.columns.len()]
             };
-            own.geometry(super::GeometryLost { part: false, infinite: has_infinite_zm });
+            own.geometry(super::GeometryLost { infinite: has_infinite_zm, ..Default::default() });
             let f = Feature::with_shape(u64::from(i) + 1, geometry, attrs);
             // A late read is one by area, which gives no feature without geometry.
             if late {

@@ -105,10 +105,43 @@ same files. New and changed code follows these rules; not every existing reader 
 - A program RustGIS installs from elsewhere, such as the native GeoLibre runner, is pinned to a
   known release and moved forward by a pull request.
 
+### Saved-file compatibility
+
+`crates/engine/src/project.rs::FORMAT` is the saved-document compatibility version that
+RustGIS writes, separate from the application release version; `READ_FORMAT` is the newest it
+reads. Project, map, layer and style imports check a top-level `format`, and a top-level
+`requires` (the capabilities a document needs, `CAPABILITIES` listing those this RustGIS knows),
+before interpreting their payloads. Missing metadata remains supported legacy content. Current companion writers keep their existing output.
+Every project serialization, including templates and packages, writes the current `FORMAT`,
+even when the project was loaded from an older supported file.
+These reader checks prepare for future writers; they do not protect already released readers
+or detect new information in files that omit the required version.
+
+When a future change would cause an older reader to misinterpret or lose meaningful saved
+information on resaving, name it in the document's `requires` and add the name to `CAPABILITIES`
+where it is read; a format beyond `READ_FORMAT` is for a change a capability can't describe. This
+includes additive fields that parse successfully but disappear when an older writer saves. Task,
+presentation and notebook (`.rgisnb`) documents follow the same rule; a notebook saved as `.ipynb` has no
+`requires`, and none is checked when it is read. A style file needing
+metadata is written as an object, never as the legacy array, which can't hold it.
+A payload or wrapper for such a new format belongs in that future change. Keep existing legacy
+readers and test that unsupported versions fail before typed deserialization, normalization or
+source reopening, including alternate import and package paths.
+
+Changes to saved or generated output must classify each new owning field: address, executable
+parameters, generated text or user data. Use the shared durable-output transaction and keep
+credential removal separate from execution and approval identity. Review every writer that
+consumes the owner, including packages and peer exchange. Reuse a focused regression that checks
+the written output, restoration of live fields on failure, counted notices and clean-input
+silence. Opaque data needs an explicit preservation policy; recursive removal by key name can
+destroy user data.
+
+### Release fixtures
+
 Keep historical projects and preferences in the
-[release fixtures](../crates/engine/testdata/releases/README.md). These are the original bytes
+[release fixtures](https://github.com/opengeos/RustGIS/blob/main/crates/engine/testdata/releases/README.md). These are the original bytes
 written by the release named in each filename: never regenerate, reformat or resave them.
-The [Release fixtures workflow](../.github/workflows/release-fixtures.yml) captures a small project
+The [Release fixtures workflow](https://github.com/opengeos/RustGIS/blob/main/.github/workflows/release-fixtures.yml) captures a small project
 and preferences file from each published release once its Linux archive is available, then opens
 a pull request. Actions must be allowed to create pull requests in the repository settings. If
 that setting is disabled, open a pull request from the `release-fixtures/<tag>` branch or use the
@@ -116,6 +149,8 @@ workflow's artifact to submit the fixtures. Approve the CI runs on the generated
 The `released_projects_and_preferences_still_open` test discovers
 the files by version and checks that the current reader still opens them correctly. Record a skip
 in the fixtures' README and in the test's `SKIPS` when a release has no such file format.
+
+### Capabilities
 
 New project saves, map/layer exports and layout files write format 2. Their `requires` header names only
 features present in the saved payload: `terrain-block`, `terrain-block-shape` (a block
@@ -374,6 +409,13 @@ requires nothing: it only says how a drag goes, so an older reader, whose drags 
 every label where it is, and would save the layer again without it. It isn't a setting of
 `labels.placement`, which an older reader refuses with none of the settings it knows, stopping a task at
 that step; `labels.class.update` it runs, says that it leaves `slide` out, and goes on.
+
+A layer loaded for editing from a GeoPackage that lists rows whose stored geometry holds more than the
+layer does (`gpkg.not_whole`: curves, or parts that weren't loaded, #6170) requires `gpkg-not-whole`, in
+a project, a map file, a layer file or a saved step whose inline text is one of them: an older reader
+would merge or cut those rows without the list, and its next save to the table would delete the only
+copy of their curves or other parts. An empty list, or none (a project saved before it), requires
+nothing.
 
 A label class that repels its crowded labels (`labels.placement` with `repel` on) requires
 `label-repel`, in a layer, a saved style or a saved `labels.placement` step: an older reader would
@@ -1179,9 +1221,69 @@ A proposal for a dependency answers:
 
 ## The release quality pass
 
-One maintainer takes the [release quality pass](contributing.md#releases) for each release and
+One maintainer takes the [release quality pass](#releases) for each release and
 says so in the version-bump pull request. Each point left for the pass is fixed, filed as an issue,
 or dropped with a reply on its comment; none carries into a second release unrecorded.
+
+## Releases
+
+1. Handle the review points left for the release quality pass since the last pass, in a few pull
+   requests.
+2. Bump `version` in the workspace `Cargo.toml` and merge it.
+3. Refresh third-party notices if dependencies changed (`cargo xtask notices`).
+4. Run the **Release dry run** workflow, which checks the version and builds the desktop/CLI
+   packages without publishing anything:
+   `gh workflow run release-dry-run.yml -R opengeos/RustGIS --ref main -f version=<version>`
+5. When it passes, publish a GitHub release tagged `v<version>` (the tag must match `Cargo.toml`).
+
+The **Release** workflow then builds and attaches the Windows installers, zip and MSIX, the
+macOS DMGs, the Linux tarballs, `.deb` and `.rpm` packages and AppImages, the MCP bundles
+(`.mcpb`) and `SHA256SUMS`.
+The **Docker images** workflow publishes the web app and command line images for the release, then
+lists its version in the MCP Registry (**MCP Registry** workflow, from `server.json` plus the
+release's MCP bundles, which it waits for; not for pre-releases). Nothing needs doing for that; if
+the listing fails, rerun the failed job, or run
+`gh workflow run mcp-registry.yml -R opengeos/RustGIS --ref main -f version=<version>`, which
+publishes the `server.json` of that release's tag. The listing records each bundle's checksum, so
+don't replace a `.mcpb` on a release once it's listed: clients would refuse the new file. Fix it in
+a new release instead. To try the packaging locally:
+
+```sh
+cargo build --release --locked -p rustgis -p rustgis-cli
+packaging/package.sh <version>  # writes dist/ for the host platform
+```
+
+## Labels and approvals
+
+A maintainer's `automerge` label approves a pull request and adds it to the merge queue once its
+required checks pass. The labeller needs write access, and can't use it on their own pull request
+(unless the workflow runs as them). Pushing again removes the label. Whenever it comes off,
+auto-merge is turned off and the approval it gave is dismissed.
+
+A maintainer's `claude-autofix` label has Claude bring a pull request up to date: it merges the base
+branch and resolves any conflicts, then fixes the open review comments it agrees with, replies to
+each and resolves the ones it fixed or found already fixed, and pushes the commits to the branch (a
+fork's too, when edits by maintainers are allowed). The label comes off when it's done; add it again
+for another round.
+
+The Claude review ends each inline comment with its category (`Category: bug`, security,
+performance, quality or agents-md). CI's **Preflight** job (`No defect left for the release quality pass`), which runs on pull requests and again in the
+merge queue, fails when a reply leaves a bug, security or AGENTS.md finding for the release quality
+pass, or any finding that someone else has edited. A maintainer can override it for one finding by ending a reply in its thread with
+`<!-- deferral-approved -->` and running the check again. The override isn't a reason: it records
+that a maintainer accepts the finding for the release quality pass, or judges it misclassified. A maintainer here is the repository's owner, a member of its organization or a
+collaborator, and the pull request's author may be that maintainer. Comments from
+other reviewers carry no category, so the check lets them through: those reviewers answer the
+reply themselves.
+
+The limits in `xtask/row-uses.txt` and `xtask/memory-limits.txt` only go down. CI's **Preflight**
+job (`No limit raised`), which runs on pull requests and again in the merge queue, fails when a pull request raises
+or removes one against the base commit; a new memory scenario is fine. A maintainer
+approves a deliberate raise (or a removed scenario) by commenting on the pull request, or reviewing
+it, with the line the failure prints for it on a line of its own, such as
+`<!-- ratchet-raise-approved: xtask/row-uses.txt count=790 -->` (a maintainer as for the deferral
+override above), and the check is run again. The line names the limit and its value, so a later
+push that raises it further needs a new approval.
 
 ## Review outcomes
 

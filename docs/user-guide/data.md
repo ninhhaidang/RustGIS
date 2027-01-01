@@ -833,7 +833,8 @@ can't. The browser doesn't connect to databases, so there is no export there.
 On the desktop, **Home › Add › Add Data › Edit GeoPackage Table…** (`gpkg.addLayer`) loads one
 feature table of an existing local `.gpkg` for editing. Choose its table with **List Tables**
 when the file has several. The table needs one `INTEGER PRIMARY KEY`. At most 100,000 rows
-are loaded; **Most rows** can lower that limit. Whole numbers may use comma-grouped thousands
+are loaded; **Most rows** can lower that limit, which helps when a table is refused because its
+curves take too much memory. Whole numbers may use comma-grouped thousands
 (for example, `1,000`); fractional values are rejected. The layer keeps the table's own
 coordinates (its `srs_id`), and edits are written back in them. RustGIS does not
 directly edit rows outside that load, including rows with unreadable geometry. File-owned
@@ -864,7 +865,8 @@ used to guess whether a new row was saved before.
 
 Spatial indexes use the final stored geometry after table triggers run. Bounds are refreshed
 from the whole table's readable native extents after inserts, geometry edits or deletes; they
-can shrink, and become NULL when no readable nonempty geometry remains. Attribute-only saves
+can shrink, and become NULL when no readable nonempty geometry remains. While a row's extent
+can't be read, they only grow, unknown ones stay NULL, and a notice says so. Attribute-only saves
 keep known bounds unless a trigger writes feature rows. Such trigger writes require a whole-table
 spatial rebuild in the transaction; unreadable nonempty geometry, including a body hidden behind
 a valid header envelope, makes that rebuild refuse the entire save rather than guess its index
@@ -891,7 +893,11 @@ Single-part columns reject multipart features; collection, curve and surface col
 receive geometry writes. Geometry writes that would lose existing Z/M dimensions, or insert
 geometry into a table requiring them, are refused, as are those to a row loaded with only some of
 its geometry's parts (a collection of a point and a polygon loads with the parts of its first type,
-with a notice); attribute-only edits can still be saved.
+with a notice) or stored as a curve type, even one that holds only straight lines, since it loads as
+straight segments; attribute-only edits and deletes can still be saved. Merge, Split, Explode, Cut
+Polygon and Cut refuse such a feature too, since a later save could delete the only copy of those
+parts or curves. In a project saved without the list of these features, they refuse every loaded row
+until **Discard Edits** loads the table again.
 Read-only files cannot be saved. These editing commands are desktop-only; normal GeoPackage
 reading remains available in the browser.
 
@@ -2022,8 +2028,9 @@ limit only their optional display caches.
 
 This is a budget for installed interaction caches, not a process-RSS or GPU-memory cap.
 Provider decoding scratch, in-flight reads, shared snapshots and explicit full reads are
-outside it. The generic provider adapter probes a small sample and trims the returned
-window; it does not bound the provider's transient decoding allocations. Blocking map
+outside it. GeoPackage, FlatGeobuf and ArcGIS layers count each feature they keep against the
+budget as they read, a curve by its segments. A window from another provider is trimmed after it
+is read, which does not bound the provider's transient decoding allocations. Blocking map
 exports retain their original row limits and reread instead of reusing a budget-reduced
 interaction window. Full-source loading, analysis, editing, data exports and project
 serialization continue to use the original source data and existing read limits.
@@ -2223,7 +2230,7 @@ overview to finish before drawing the layer again.
 Commands that make a raster from a GeoTIFF read in place require the layer's overview to be ready
 before they reread the file as they run: wait for a pending overview to finish, or after Cancel or
 an overview read failure reload a linked local raster (or add a remote COG address again) first.
-**Clip** by an extent reads only the part under the extent, at the file's full resolution
+**Clip** by an extent or by polygons reads only the part under them, at the file's full resolution
 when that part fits. **Indices**, **Raster Functions** (band math,
 NDVI, remap, threshold, slope, aspect and hillshade, those over a cell's neighbours reading each
 block with the cells around it), the **Function Editor** with those steps, and **Classification

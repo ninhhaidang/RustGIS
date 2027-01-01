@@ -1609,7 +1609,7 @@ impl ParquetSource {
                     }
                     let before = sample.items.len();
                     let mut own = Lost { unread_dates: unread, rounded_dates: rounded, ..Lost::default() };
-                    own.geometry(GeometryLost { part: drops(k, &feature), infinite });
+                    own.geometry(GeometryLost { part: drops(k, &feature), infinite, ..GeometryLost::default() });
                     sample.keep(feature);
                     let thins = sample.items.len() <= before;
                     note_lost(own, id, &sample.items, thins);
@@ -1710,7 +1710,7 @@ impl ParquetSource {
                     .collect();
                 let feature = Feature::with_shape(base.saturating_add(r as u64 + 1), geometry, values);
                 let (added, before) = (super::memory::feature_bytes(&feature) as u64, sample.items.len());
-                own.geometry(GeometryLost { part: drops(k, &feature), infinite });
+                own.geometry(GeometryLost { part: drops(k, &feature), infinite, ..GeometryLost::default() });
                 note_lost(own, feature.id, &[], false);
                 sample.keep(feature);
                 charge(&sample.items, added, sample.items.len() <= before, g)?;

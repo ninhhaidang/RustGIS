@@ -809,7 +809,7 @@ fn write_chunks_as(
 /// Counts attributes a GeoJSON or GeoPackage writer replaces with null. Other formats have
 /// their own loss reports or keep the number as text. Only fields the writer exports count.
 pub fn numbers_written_as_null<'a>(rows: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field], ext: &str) -> usize {
-    if !matches!(ext, "geojson" | "json" | "gpkg") {
+    if !matches!(ext, "geojson" | "json" | "gpkg" | "xlsx") {
         return 0;
     }
     rows.into_iter()

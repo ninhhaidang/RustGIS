@@ -41,6 +41,12 @@ fn from_ink(l: &PlacedLabel, [x, y]: [f32; 2]) -> f32 {
     inked.map(|(i, _)| at(i)).map(|(px, py)| (px / PPP - x).hypot(py / PPP - y)).fold(f32::INFINITY, f32::min)
 }
 
+/// How far a place is from the nearest box of a level label's letters.
+fn from_boxes(l: &PlacedLabel, [x, y]: [f32; 2]) -> f32 {
+    let off = |b: &[f32; 4]| (x - x.clamp(l.x + b[0], l.x + b[2])).hypot(y - y.clamp(l.y + b[1], l.y + b[3]));
+    text::letter_boxes(l).iter().map(off).fold(f32::INFINITY, f32::min)
+}
+
 /// How far the middle of a label's text is off the line, drawn on.
 fn off_middle(l: &PlacedLabel, [x0, y0, x1, y1]: [f32; 4]) -> f32 {
     let e = label_extent(l).unwrap();
@@ -55,8 +61,12 @@ fn a_line_aims_at_the_middle_of_the_name_and_ends_by_its_letters() {
         let line = line.expect("a line");
         assert!((line[0] - 400.0).abs() < 0.5 && (line[1] - 300.0).abs() < 0.5, "{to:?}: from the label point: {line:?}");
         assert!(off_middle(&l, line) < 1.0, "{to:?}: {} points off the middle", off_middle(&l, line));
+        // It ends by the letters' boxes. Their ink can be a little farther, by the corner that a round
+        // letter leaves free in its box, which differs from font to font.
+        let gap = from_boxes(&l, [line[2], line[3]]);
+        assert!((gap - HALF_MM).abs() < 0.05, "{to:?}: {gap} points from the letters' boxes");
         let gap = from_ink(&l, [line[2], line[3]]);
-        assert!((HALF_MM - 0.6..HALF_MM + 0.6).contains(&gap), "{to:?}: {gap} points from the letters");
+        assert!((HALF_MM - 0.6..HALF_MM + 1.0).contains(&gap), "{to:?}: {gap} points from the letters");
         assert_eq!(callout_to(&l), [l.collide.callout, l.collide.underline], "{to:?}: as a drag shows it");
         // The first in another name's way: to the nearest letter, all the way.
         let edge = callout_line(&text_edges(&l), [line[0], line[1]]).expect("past the text");
@@ -521,51 +531,69 @@ fn an_underline_is_drawn_only_clear_of_the_other_names_and_within_its_longest() 
 }
 
 /// The names moved off their places take the room of their underlines: none touches another name,
-/// nor does a line, and the names that fit are about as many.
+/// nor does a line, and the names that fit are about as many. How many fit one crowd turns on small
+/// differences in its spacing and in the font, so that is told over several crowds.
 #[test]
 fn an_underline_takes_room_among_the_names() {
     use rustgis_map::symbology::CalloutStyle;
+    const CROWDS: [f64; 6] = [0.011, 0.012, 0.013, 0.0135, 0.014, 0.0145];
     for repel in [true, false] {
+        // (Repel keeps two names whose rooms, with no padding, overlap by its tolerance on each side.)
+        let within = if repel { 2.0 * repel::TOLERANCE + 0.01 } else { 0.2 };
         let shown = [CalloutStyle::Simple, CalloutStyle::Underline].map(|style| {
-            let mut m = Map::new("Map");
-            let mut d = Dataset::new("areas", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
-            for i in 0..30u8 {
-                let (x, y) = (f64::from(i % 5) * 0.03, f64::from(i / 5) * 0.013);
-                d.push(Some(Geometry::Polygon(vec![vec![square(x, y, 0.004)]])), vec![Value::Text(format!("Lagoa {i}"))]);
-            }
-            let id = m.add_dataset(d);
-            let l = m.layer_mut(id).unwrap();
-            l.labels.enabled = true;
-            (l.labels.default.clearance, l.labels.default.line_style) = (0.0, style);
-            if repel {
-                l.labels.default.repel = Some(rustgis_map::LabelRepel { max_overlaps: None, box_padding: 0.0, ..Default::default() });
-            } else {
-                l.labels.default.callout = Some(60.0);
-            }
-            for locked in [false, true] {
-                m.label_display.locked = locked;
-                let labels = render(&mut m, &view()).unwrap().labels;
-                let lined: Vec<_> = labels.iter().filter_map(|l| Some((l, under(l)?))).collect();
-                assert_eq!(lined.len() > 1, style == CalloutStyle::Underline, "repel {repel}: {} underlined", lined.len());
-                for (l, line) in &lined {
-                    let own = boxes_extent(&label_boxes(l).0).unwrap();
-                    assert!(own[3] >= line[3] + text::CALLOUT_WIDTH / 2.0, "repel {repel}, locked {locked}: {}'s room", l.text);
-                    let [x0, y0, x1, y1] = l.collide.callout.expect("its line");
-                    let to = [l.x + x0, l.y + y0, l.x + x1, l.y + y1];
-                    for other in labels.iter().filter(|o| o.text != l.text) {
-                        let said = format!("repel {repel}, locked {locked}: {} and {}", other.text, l.text);
-                        let theirs = boxes_extent(&label_boxes(other).0).unwrap();
-                        assert!(!repel::overlaps(&repel::grown(&own, -0.2), &theirs), "{said}: their room");
-                        let letters = boxes_extent(&text::letter_boxes(other)).unwrap();
-                        let off = repel::grown(&repel::moved(&letters, [other.x, other.y]), text::CALLOUT_WIDTH / 2.0);
-                        assert!(!repel::crosses(line, &off), "{said}: its underline");
-                        assert!(!text_edges(other).iter().any(|b| repel::runs_through(&to, b)), "{said}: its line");
+            let (mut shown, mut underlined) = (0, [0; 2]);
+            for apart in CROWDS {
+                let mut m = Map::new("Map");
+                let mut d = Dataset::new("areas", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+                for i in 0..30u8 {
+                    let (x, y) = (f64::from(i % 5) * 0.03, f64::from(i / 5) * apart);
+                    d.push(Some(Geometry::Polygon(vec![vec![square(x, y, 0.004)]])), vec![Value::Text(format!("Lagoa {i}"))]);
+                }
+                let id = m.add_dataset(d);
+                let l = m.layer_mut(id).unwrap();
+                l.labels.enabled = true;
+                (l.labels.default.clearance, l.labels.default.line_style) = (0.0, style);
+                if repel {
+                    l.labels.default.repel = Some(rustgis_map::LabelRepel { max_overlaps: None, box_padding: 0.0, ..Default::default() });
+                } else {
+                    l.labels.default.callout = Some(60.0);
+                }
+                for locked in [false, true] {
+                    m.label_display.locked = locked;
+                    let labels = render(&mut m, &view()).unwrap().labels;
+                    let lined: Vec<_> = labels.iter().filter_map(|l| Some((l, under(l)?))).collect();
+                    assert!(
+                        style == CalloutStyle::Underline || lined.is_empty(),
+                        "repel {repel}, {apart} apart, locked {locked}: underlined"
+                    );
+                    underlined[usize::from(locked)] += lined.len();
+                    for (l, line) in &lined {
+                        let own = boxes_extent(&label_boxes(l).0).unwrap();
+                        assert!(
+                            own[3] >= line[3] + text::CALLOUT_WIDTH / 2.0,
+                            "repel {repel}, {apart} apart, locked {locked}: {}'s room",
+                            l.text
+                        );
+                        let [x0, y0, x1, y1] = l.collide.callout.expect("its line");
+                        let to = [l.x + x0, l.y + y0, l.x + x1, l.y + y1];
+                        for other in labels.iter().filter(|o| o.text != l.text) {
+                            let said = format!("repel {repel}, {apart} apart, locked {locked}: {} and {}", other.text, l.text);
+                            let theirs = boxes_extent(&label_boxes(other).0).unwrap();
+                            assert!(!repel::overlaps(&repel::grown(&own, -within), &theirs), "{said}: their room");
+                            let letters = boxes_extent(&text::letter_boxes(other)).unwrap();
+                            let off = repel::grown(&repel::moved(&letters, [other.x, other.y]), text::CALLOUT_WIDTH / 2.0);
+                            assert!(!repel::crosses(line, &off), "{said}: its underline");
+                            assert!(!text_edges(other).iter().any(|b| repel::runs_through(&to, b)), "{said}: its line");
+                        }
                     }
                 }
+                shown += render(&mut m, &view()).unwrap().labels.len();
             }
-            render(&mut m, &view()).unwrap().labels.len()
+            let enough = underlined.iter().all(|n| *n > CROWDS.len());
+            assert!(style == CalloutStyle::Simple || enough, "repel {repel}: {underlined:?} underlined, unlocked and locked");
+            shown
         });
-        assert!(shown[1] + 3 >= shown[0], "repel {repel}: {shown:?}");
+        assert!(shown[1] + 3 * CROWDS.len() >= shown[0], "repel {repel}: {shown:?}");
     }
 }
 

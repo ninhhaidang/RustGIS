@@ -1471,6 +1471,32 @@ mod tests {
     }
 
     #[test]
+    fn a_form_text_field_can_be_cleared_and_sends_the_form_id_as_changed() {
+        let d = form_decl();
+        let mut s = PanelState::new(&d);
+        s.apply(&d, &fields());
+
+        let report = s.apply(&d, &json!({"values": {"form": {"label": "Damrak 1, Amsterdam"}}}));
+        assert!(report.notice().is_none());
+        assert_eq!(s.form_value("form", "label"), Some(&json!("Damrak 1, Amsterdam")));
+        let report = s.apply(&d, &json!({"values": {"form": {"label": ""}}}));
+        assert!(report.notice().is_none(), "a plugin answer can clear text with an empty string");
+        assert_eq!(s.form_value("form", "label"), Some(&json!("")));
+
+        s.set_values(&d, &json!({"form": {"label": "Damrak 1, Amsterdam"}}));
+
+        let report = s.apply(&d, &json!({"values": {"form": {"label": null}}}));
+        assert!(report.notice().is_some(), "null is not a form text value");
+        assert_eq!(s.form_value("form", "label"), Some(&json!("Damrak 1, Amsterdam")));
+
+        let changed = s.set_values(&d, &json!({"form": {"label": ""}}));
+        assert_eq!(changed, ["form"]);
+        let request = s.request(&changed);
+        assert_eq!(request["values"]["form"]["label"], json!(""));
+        assert_eq!(request["changed"], json!(["form"]));
+    }
+
+    #[test]
     fn a_form_says_what_it_leaves_out_and_nothing_when_it_takes_all() {
         let d = form_decl();
         let mut s = PanelState::new(&d);

@@ -534,6 +534,9 @@ fn add(out: &mut Batch, from: Batch) {
             Some(crate::loss::Tally { counted: crate::loss::Counted::InfiniteZm, count, .. }) => {
                 out.notes.count_infinite_zm(count.unwrap_or(0));
             }
+            Some(crate::loss::Tally { counted: crate::loss::Counted::Curves, count, .. }) => {
+                out.notes.count_curves(count.unwrap_or(0));
+            }
             _ => out.notes.push(note),
         }
     }
@@ -548,7 +551,7 @@ mod tests {
     /// A point table of about 17,000 rows whose keys have gaps (every seventh, and a run of 4,000)
     /// and one far past the rest. With `bad`, it holds values a read counts and rows it leaves
     /// out: unreadable and rounded dates, text that isn't UTF-8, yes/no text that is neither,
-    /// geometry that can't be read, and none at all.
+    /// geometry that can't be read, curves, and none at all.
     fn fixture(dir: &std::path::Path, bad: bool) -> std::path::PathBuf {
         let path = dir.join("split.gpkg");
         let fields = ["name", "n", "v", "day", "at", "ok"]
@@ -580,6 +583,10 @@ mod tests {
             )
             .unwrap();
         if bad {
+            let arc = [0.0, 0.0, 5.0, 5.0, 10.0, 0.0_f64].map(f64::to_le_bytes).concat();
+            let arc = [&[1, 8, 0, 0, 0, 3, 0, 0, 0][..], &arc].concat();
+            let arc = super::super::header_blob(&arc, &rustgis_geom::Extent::new(0.0, 0.0, 10.0, 5.0), 4326);
+            writer.execute("UPDATE split SET geom = ?1 WHERE fid % 107 = 0", [arc]).unwrap();
             writer
                 .execute_batch(
                     "UPDATE split SET day = 'not a day' WHERE fid % 97 = 0;
@@ -648,6 +655,7 @@ mod tests {
         }
         let skipped: u64 = one.counts[0].rsplit(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
         assert!(skipped > 0);
+        assert!(one.counts[4].contains("features had curves"), "{:?}", one.counts);
         for n in [2, 3, 4] {
             let split = read(&path, threads(n), 1 << 40).unwrap();
             assert_eq!(split.joined, one.features.len() as u64 + skipped, "{n} threads: every row from the workers");

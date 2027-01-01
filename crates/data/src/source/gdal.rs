@@ -1192,9 +1192,8 @@ fn is_sequence(drivers: &[&str]) -> bool {
 /// the conversion's, with a Cancel check after each. A layer of one type that declares neither has neither. SQLite's spatial functions aren't in every
 /// GDAL build, so a count GDAL refuses is [`Dims::Own`], which needs none.
 ///
-/// GDAL leaves the curves in a collection unless it is given a type, and RustGIS reads none: features
-/// with such a collection among them are converted in x and y, and their heights and measures are
-/// said as lost.
+/// GDAL leaves the curves in a collection unless it is given a type: features with such a collection
+/// among them are converted in x and y, and their heights and measures are said as lost.
 fn dims(src: &Path, layer: &LayerInfo, family: Option<Family>) -> Result<(Dims, crate::loss::Notes)> {
     let none = crate::loss::Notes::new();
     // Before what the layer declares, which is by the first vertex of each shape.

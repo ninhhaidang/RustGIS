@@ -205,6 +205,35 @@ fn a_replaced_checkpoint_is_said_though_its_script_fails() {
     assert!(said.iter().any(|t| t == "Checkpoint \"a\" was replaced."), "{said:?}");
 }
 
+fn said_since(s: &Session, mark: u64) -> Vec<String> {
+    s.notices_since(mark).iter().map(|n| n.text.clone()).collect()
+}
+
+#[test]
+fn a_deleted_checkpoint_leaves_the_project_and_the_others() {
+    let mut s = world();
+    take(&mut s, "a");
+    take(&mut s, "b");
+    add_city(&mut s);
+    let (cities, undo) = (rows(&s, "Cities"), s.undo.len());
+    let mark = s.notice_mark();
+    assert_eq!(run(&mut s, "project.deleteCheckpoint", json!({"name": " a "})), json!({"name": "a", "deleted": true, "count": 1}));
+    assert_eq!(said_since(&s, mark), ["Checkpoint \"a\" was deleted."]);
+    assert_eq!(names(&mut s), ["b"]);
+    assert_eq!((rows(&s, "Cities"), s.undo.len()), (cities, undo));
+    let gone = "no checkpoint named \"a\" (project.checkpoints lists them; they last until the project closes)";
+    assert_eq!(s.run("project.restore", &json!({"name": "a"})).unwrap_err(), gone);
+    let mark = s.notice_mark();
+    assert_eq!(run(&mut s, "project.deleteCheckpoint", json!({"name": "a"})), json!({"name": "a", "deleted": false, "count": 1}));
+    assert_eq!(said_since(&s, mark), ["No checkpoint is named \"a\": nothing was deleted."]);
+    for params in [json!({}), json!({"name": null}), json!({"name": "  "})] {
+        assert_eq!(s.run("project.deleteCheckpoint", &params).unwrap_err(), "name is required", "{params}");
+    }
+    assert_eq!(names(&mut s), ["b"]);
+    restore(&mut s, "b");
+    assert_eq!(rows(&s, "Cities"), cities - 1);
+}
+
 #[test]
 fn a_checkpoint_taken_before_save_as_keeps_the_new_name() {
     let dir = std::env::temp_dir().join(format!("rustgis-checkpoint-{}", std::process::id()));

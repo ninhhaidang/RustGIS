@@ -277,7 +277,21 @@ pub const FORMATS: &[Format] = &[
     },
     Format {
         name: "Excel",
-        extensions: &["xlsx", "xlsm", "xlsb", "xls"],
+        extensions: &["xlsx"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::workbook, FirstLayer::GeneralOnly))),
+        // Attributes only: the layer's coordinates are not converted, as none are written.
+        write: Some(Write {
+            dialog_order: Some(9),
+            streamed: false,
+            crs: CrsSupport::Coordinates,
+            losses: Losses::Xlsx,
+            ..Write::binary(ByteWriter::Binary(vector_write::xlsx))
+        }),
+        ..READ
+    },
+    Format {
+        name: "Excel",
+        extensions: &["xlsm", "xlsb", "xls"],
         read: Some(ReadBackend::Native(Reader::new(vector_read::workbook, FirstLayer::GeneralOnly))),
         ..READ
     },

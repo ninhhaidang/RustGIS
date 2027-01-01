@@ -140,6 +140,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
         return Err("the line doesn't cut a selected polygon: draw it across the polygon, from outside to outside".into());
     }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+    super::refuse_losing_stored(l, cuts.iter().map(|cut| cut.0), "cutting")?;
     let (mut changes, mut selection) = (Vec::new(), Vec::new());
     // The first pieces written together (`set_shapes`), so the layer's vertices after each polygon
     // aren't moved along for every polygon cut.

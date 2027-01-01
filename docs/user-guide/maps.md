@@ -974,22 +974,27 @@ rustgis-cli run --cmd 'service.add={"url":"https://wms.geo.admin.ch/","layer":"c
 A map can be on the Moon, Mars or another body instead of the Earth. Pick the body from the
 planet button at the top of the Layers pane, or under **Celestial Bodies** in the Basemap
 gallery: Earth, Moon, Mars, Callisto, Charon, Europa, Ganymede, Io, Mercury, Pluto, Titan and
-Venus. Choosing one closes the gallery and puts one of its basemaps under the map (reopen the
-gallery for the others: Viking, MOLA elevation and hillshade mosaics for Mars, LOLA albedo for
-the Moon, and the USGS Astrogeology mosaics of the rest) and measures on that body: the Measure tools, the scale bar,
-the map scale and layout scale bars use its radius. Coordinates stay longitude and latitude, and
+Venus. Choosing one closes the gallery and puts that body's first basemap under the map. Reopen it
+to choose another. Mars offers Viking and MOLA mosaics. The Moon offers LOLA albedo and the
+LRO WAC Global Mosaic. Other bodies use USGS Astrogeology mosaics. Measurements then
+scale to that body's radius: the Measure tools, the scale bar, the map scale and layout scale bars.
+Coordinates stay longitude and latitude, and
 the map stays a Web Mercator sphere, the size of the body. Off the Earth there is no atmosphere:
 the globe has no glow around it, and a tilted view's sky is the black of space, with no haze
 toward the horizon. Choosing the Earth replaces all non-overlay web tile layers, including
 planetary and custom basemaps, with **USGS Imagery**, keeping overlay tile layers. The body is
 saved with the map.
 
-The basemaps come from [OpenPlanetaryMap](https://www.openplanetary.org/opm) and
-[USGS Astrogeology](https://astrogeology.usgs.gov/). OpenPlanetaryMap's mosaics sit in storage
+The basemaps come from [OpenPlanetaryMap](https://www.openplanetary.org/opm),
+[NASA Solar System Treks](https://trek.nasa.gov/) and [USGS Astrogeology](https://astrogeology.usgs.gov/).
+OpenPlanetaryMap's mosaics sit in storage
 that browsers can't read from another site, so they are read through the opengeos tile service
 (`tiles.geolibre.app`, shared with GeoLibre), which adds what browsers need and caches the tiles.
 USGS serves its mosaics in lon/lat only: RustGIS asks its WMS for each tile's area and reprojects
-the picture, as for any WMS layer in another coordinate system. From scripts:
+the picture, as for any WMS layer in another coordinate system.
+The optional **LRO WAC Global Mosaic** is read directly from NASA Solar System Treks' geographic
+WMTS and reprojected into the map. The [LROC image credit](https://www.lroc.im-ldi.com/about/terms) is **NASA/GSFC/Intuitive Machines**.
+From scripts:
 `map.body={"name": "mars"}` (`"basemap"` picks another of its basemaps, or `false` adds none, still
 taking other bodies' basemaps off) and `map.bodies`.
 
@@ -1304,8 +1309,40 @@ The View tab adds effects drawn over the map: **Illumination** (day and night sh
 with twilight), **Weather** (haze, fog, rain, snow), **Visual Effect** (vignette, edges, the stars around the globe), **Camera
 Effect** (tilt-shift blur, film grain) and **Postprocessing** (brightness, contrast, saturation,
 sepia). The **Color Vision** simulator shows the map as people with protanopia, deuteranopia,
-tritanopia or achromatopsia see it (on screen only; exports are untouched). **View › Display ›
-Graticule** (`map.graticule`) draws a graticule over the basemap; its arrow picks the type, and
+tritanopia or achromatopsia see it (on screen only; exports are untouched).
+
+`map.checkColors` (for scripts and agents; no button yet) lists the classes of a Unique Values layer
+whose colours are hard to tell apart, without changing the project. It compares the classes drawn at
+the map's scale with each other, in normal vision and as people with protanopia, deuteranopia and
+tritanopia see them, and judges each pair by the worst (`vision` picks others; achromatopsia, as in a
+black and white print, is checked only when it is asked for, as lightness alone tells few classes
+apart). Two classes look alike when they are less than 8 apart in OKLab, where black and white are 100
+apart. Classes whose polygons touch each other come first, then the most alike.
+
+Lines of which one is twice as wide or that are dashed differently, points with another marker or half
+as large again, and polygons with another pattern are told apart by that. Two classes with the same hatch
+are compared by its colours. Of classes with as many strokes or fills as each other, the two that
+differ most count. A polygon with a fill is judged by its fill alone: two classes with one fill and
+different outlines are listed. Its outline counts only when it has no fill.
+
+Each problem gives the two classes and colours, the value in each colour vision, and what can be
+done about it. `problemCount` counts all of them, also past `limit`. `notChecked` names what it can't
+judge, and why: a layer that isn't drawn by Unique Values, or is coloured by an expression, blended,
+extruded or drawn as a heat map; a class drawn with a gradient or an image; and a see-through layer
+over others, whose classes are compared on the map's background. In a layer of more than 2 million
+polygons (fewer when little memory is free), or with very many corners, `touching` is `null` where it could not be looked up. So
+it is in a layer read in place, where only the features read for the view are compared. It doesn't
+compare the layer with what is under it. It judges the symbols' colours, not the drawn pixels, and is
+no certificate of conformance. Example: `map.checkColors={"layer": "Land use"}` answers, say,
+`{"problems": [{"check": "alike", "layer": "Land use", "layerId": 3, "class": "Farm", "color":
+"#D6604D", "other": {"class": "Forest", "color": "#78963C"}, "value": 1.1, "needed": 8.0, "vision":
+"deuteranopia", "byVision": {"normal": 20.3, "protanopia": 9.5, "deuteranopia": 1.1, "tritanopia":
+21.8}, "touching": true, "advice": "make one of them clearly lighter or darker, or give it another
+pattern"}], "problemCount": 1, "truncated": false, "notChecked": []}`. In the app the work is on a
+thread of its own, with progress and **Cancel**, also as a line of a script; there it goes before the
+lines that change layers.
+
+**View › Display › Graticule** (`map.graticule`) draws a graticule over the basemap; its arrow picks the type, and
 picking one shows it:
 
 - **Latitude and Longitude** (the default): parallels and meridians, more of them as you zoom in.

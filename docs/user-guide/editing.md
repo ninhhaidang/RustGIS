@@ -119,7 +119,10 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   vertices gets the value between theirs in both pieces (or none where either adjacent vertex has
   none), with a notice when a value is interpolated or missing (matching endpoint values are copied
   without a notice), and merged lines or points keep them when every one has them. Merged polygons
-  lose theirs, with a notice. A single point turns and scales on itself, so Rotate and Scale leave
+  lose theirs, with a notice. A feature whose row in a
+  [GeoPackage table](data.md#editing-geopackage-tables) holds curves, or parts that weren't loaded,
+  can't be merged, exploded, split or cut with Cut Polygon.
+  A single point turns and scales on itself, so Rotate and Scale leave
   points (text graphics included) as they are: with only points selected they change nothing, say
   so, and add no undo step. Edit › Tools lists every editing tool. In a layer held in a projected
   system (UTM, a national grid; not Web Mercator, another world projection or a geographic system),
@@ -671,7 +674,9 @@ attribute edits, Calculate Field):
 ## Clipboard and pop-ups
 
 Copy (++ctrl+c++) and Cut (++ctrl+x++) take selected features from one layer: the active layer if it
-has a selection, otherwise the first layer with selected features. Paste (++ctrl+v++) adds them to
+has a selection, otherwise the first layer with selected features. Cut refuses a feature whose row
+in a [GeoPackage table](data.md#editing-geopackage-tables) holds curves, or parts that weren't
+loaded. Paste (++ctrl+v++) adds them to
 the layer selected in Layers, matching fields by name and converting values to the destination field
 types; unmatched fields stay empty. Geometry types must match. A feature with a place the
 destination layer's coordinate system can't hold is left out, and a notice counts them. **Paste

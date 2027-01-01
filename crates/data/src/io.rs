@@ -24,6 +24,7 @@ use vector_read::Mode;
 pub use vector_read::{ReadInput, ReadOptions, ReadSource, read};
 
 pub(crate) mod vector_write;
+mod xlsx_write;
 use vector_write::{ByteWriter, Losses, PathInput, PathWriter, TextInput, TextWriter};
 
 mod shapefile_encode;
@@ -482,6 +483,10 @@ pub fn default_export_crs(ds: &Dataset, ext: &str) -> Crs {
     // columns keep its metres too ([`csv_system_note`] says the file can't name them).
     if ds.coord_crs() == Crs::Engineering && export_loss_kind(&ext) == Losses::Csv {
         return Crs::Engineering;
+    }
+    // An Excel file holds no geometry, so nothing is converted for it.
+    if export_loss_kind(&ext) == Losses::Xlsx {
+        return ds.coord_crs();
     }
     ds.crs.filter(|&c| PROJECTED_FORMATS.contains(&ext.as_str()) && check_projected(&ext, c).is_ok()).unwrap_or(Crs::LonLat)
 }
@@ -12975,6 +12980,7 @@ pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>
             losses.kml_notes(&ds.fields, name_field, target)
         }
         Losses::Gpx => gpx_notes(ds, name_field, target)?,
+        Losses::Xlsx => xlsx_write::notes(ds, target)?,
         _ => Vec::new(),
     };
     notes.extend(text_losses_written(ds, ext, name_field)?.notes(&ds.fields, target));

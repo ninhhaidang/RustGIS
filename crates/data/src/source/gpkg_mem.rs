@@ -352,8 +352,8 @@ impl GpkgMemSource {
         let geom_type = geometry.map(|(_, declared)| declared).unwrap_or_default();
         let geometry_type = match geom_type.to_ascii_uppercase().as_str() {
             "POINT" | "MULTIPOINT" => GeometryType::Point,
-            "LINESTRING" | "MULTILINESTRING" | "CURVE" | "MULTICURVE" => GeometryType::Polyline,
-            "POLYGON" | "MULTIPOLYGON" | "SURFACE" | "MULTISURFACE" => GeometryType::Polygon,
+            "LINESTRING" | "MULTILINESTRING" | "CIRCULARSTRING" | "COMPOUNDCURVE" | "CURVE" | "MULTICURVE" => GeometryType::Polyline,
+            "POLYGON" | "MULTIPOLYGON" | "CURVEPOLYGON" | "SURFACE" | "MULTISURFACE" => GeometryType::Polygon,
             _ => GeometryType::None,
         };
         let mut info = SourceInfo {
@@ -398,7 +398,8 @@ impl GpkgMemSource {
             looked += 1;
             if let Some(Val::Blob(b)) = self.geom_col.and_then(|c| r.get(c))
                 && let Some((_, body)) = super::gpkg_blob::split_blob(b)
-                && let Some(g) = wkb::decode(body)
+                && let Ok(Some(plain)) = wkb::straight(body)
+                && let Some(g) = wkb::decode(&plain.bytes)
             {
                 kind = g.kind();
                 return ControlFlow::Break(());
@@ -428,6 +429,8 @@ impl GpkgMemSource {
                 ControlFlow::Continue(())
             })
             .map_err(err)?;
+        // A curve whose measuring Cancel stopped isn't in it.
+        crate::progress::check()?;
         Ok(e)
     }
 }
@@ -485,9 +488,13 @@ impl FeatureSource for GpkgMemSource {
         self.reproject.crs()
     }
 
+    fn read(&self, req: &Request) -> Result<Batch> {
+        self.read_to_fit(req, usize::MAX)
+    }
+
     /// Keeps rows without geometry in whole reads; they have no location to match an extent.
     /// Counts scanned records and checks Cancel between them.
-    fn read(&self, req: &Request) -> Result<Batch> {
+    fn read_to_fit(&self, req: &Request, bytes: usize) -> Result<Batch> {
         let limit = clamp_limit(req.limit);
         let native = self.reproject.request_box(req);
         // Preserve ordinary candidate counts; a refused view needs a geometry scan to count.
@@ -495,7 +502,8 @@ impl FeatureSource for GpkgMemSource {
             return Err(super::unbounded_count());
         }
         // A whole read knows its count; an extent, bounded natively or not, is matched as it goes.
-        let mut sample = if req.extent.is_none() { Sampler::with_total(limit, self.info.count.unwrap_or(0)) } else { Sampler::new(limit) };
+        let mut sample =
+            if req.extent.is_none() { Sampler::with_total(limit, self.info.count.unwrap_or(0)) } else { Sampler::new(limit) }.within(bytes);
         let mut skipped = 0;
         let mut failed = None;
         let mut seq = 0i64;
@@ -518,7 +526,10 @@ impl FeatureSource for GpkgMemSource {
                                 Ok(Some(id)) => {
                                     let mut lost = Lost::default();
                                     let attrs = self.attrs(r, &mut lost.unread_dates, &mut lost.rounded_dates, &mut lost.not_utf8);
-                                    sample.keep((Feature::new(id, None, attrs), lost.of_feature()));
+                                    if let Err(e) = sample.keep_feature(Feature::new(id, None, attrs), lost) {
+                                        failed = Some(e);
+                                        return ControlFlow::Break(());
+                                    }
                                 }
                                 Ok(None) => skipped += 1,
                                 Err(e) => {
@@ -546,9 +557,21 @@ impl FeatureSource for GpkgMemSource {
                     return ControlFlow::Continue(());
                 }
                 let known = req.extent.is_none() || (native.is_some() && envelope.is_some());
-                if known && !sample.wants() {
+                if known && !(sample.wants() && sample.has_room(body)) {
                     return ControlFlow::Continue(());
                 }
+                let plain = match wkb::straight(body) {
+                    Ok(Some(plain)) => plain,
+                    Ok(None) => {
+                        skipped += 1;
+                        return ControlFlow::Continue(());
+                    }
+                    Err(e) => {
+                        failed = Some(super::gpkg_blob::at_row(row_key, e));
+                        return ControlFlow::Break(());
+                    }
+                };
+                let body = &*plain.bytes;
                 let Some(placed) = wkb::decode(body).and_then(|g| self.reproject.place(g, req)) else {
                     skipped += 1;
                     return ControlFlow::Continue(());
@@ -565,7 +588,7 @@ impl FeatureSource for GpkgMemSource {
                     }
                 };
                 let mut lost = Lost::default();
-                lost.geometry(GeometryLost { part, infinite });
+                lost.geometry(GeometryLost { part, infinite, curved: plain.curved, curve_type: plain.curve_type });
                 // Integer keys, negative ones too, map to distinct ids.
                 let id = match self.row_id(row_key, r) {
                     Ok(Some(id)) => id,
@@ -579,7 +602,10 @@ impl FeatureSource for GpkgMemSource {
                     }
                 };
                 let attrs = self.attrs(r, &mut lost.unread_dates, &mut lost.rounded_dates, &mut lost.not_utf8);
-                sample.keep((Feature::with_shape(id, Some(shape), attrs), lost.of_feature()));
+                if let Err(e) = sample.keep_feature(Feature::with_shape(id, Some(shape), attrs), lost) {
+                    failed = Some(e);
+                    return ControlFlow::Break(());
+                }
                 ControlFlow::Continue(())
             })
             .map_err(err)?;
@@ -679,6 +705,18 @@ impl GpkgMemSource {
                         failed = Some(error);
                         return ControlFlow::Break(());
                     }
+                    let plain = match wkb::straight(body) {
+                        Ok(Some(plain)) => plain,
+                        Ok(None) => {
+                            out.skipped += 1;
+                            return ControlFlow::Continue(());
+                        }
+                        Err(e) => {
+                            failed = Some(super::gpkg_blob::at_row(row_key, e));
+                            return ControlFlow::Break(());
+                        }
+                    };
+                    let body = &*plain.bytes;
                     let Some(placed) = wkb::decode(body).and_then(|g| self.reproject.place(g, &req)) else {
                         out.skipped += 1;
                         return ControlFlow::Continue(());
@@ -686,7 +724,7 @@ impl GpkgMemSource {
                     if !placed.inside {
                         return ControlFlow::Continue(());
                     }
-                    lossy = wkb::drops_members(body, &placed.geometry).then_some(body);
+                    let part = wkb::drops_members(body, &placed.geometry);
                     let (shape, infinite) = match wkb::shape(placed.geometry, body) {
                         Ok(read) => read,
                         Err(e) => {
@@ -695,6 +733,8 @@ impl GpkgMemSource {
                         }
                     };
                     out.notes.count_infinite_zm(infinite.into());
+                    out.notes.count_curves(plain.curved.into());
+                    lossy = part.then_some(plain);
                     Some(shape)
                 }
                 // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
@@ -705,7 +745,7 @@ impl GpkgMemSource {
                     return ControlFlow::Continue(());
                 }
             };
-            let live = counts.saturating_add(decoder);
+            let live = counts.saturating_add(decoder).saturating_add(lossy.as_ref().map_or(0, wkb::Straight::held));
             if let Some(check) = workspace {
                 let text = self.info.fields.iter().zip(&self.field_cols).filter_map(|(field, &i)| match r.get(i) {
                     Some(Val::Text(s)) => Some((s.as_bytes(), field.ty == FieldType::Text)),
@@ -738,7 +778,8 @@ impl GpkgMemSource {
             self.fill_attrs(r, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8, &mut attrs);
             out.matched += 1;
             let feature = Feature::with_shape(id, geometry, attrs);
-            match super::split::push(&mut sink, feature, lossy.is_some(), lossy, live, true) {
+            let body = lossy.as_ref().map(|plain| &*plain.bytes);
+            match super::split::push(&mut sink, feature, body.is_some(), body, live, true) {
                 Ok(lost) => {
                     part_kept += usize::from(lost);
                     ControlFlow::Continue(())

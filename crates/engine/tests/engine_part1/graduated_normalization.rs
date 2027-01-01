@@ -132,6 +132,8 @@ fn graduated_normalization_uses_ratio_for_breaks_drawing_and_legend_and_tracks_j
     let ratios = [0.012345, 0.0033945, 2.469134, 0.0036, 0.00075];
     let (layer, breaks) = graduated(&session);
     assert_numbers(breaks, &equal_interval(&ratios, 5));
+    // Streamed drawing and source repair both need the divisor as a numeric field.
+    assert!(layer.named_fields().any(|field| matches!(field, rustgis_map::FieldRead::Number("population.pop"))));
     assert_eq!(class_keys(layer), [Some(0), Some(0), Some(4), Some(0), Some(0)]);
 
     // The published web style also classifies the ratio, guarding the division by zero.

@@ -4,6 +4,7 @@ mod bend_lines;
 mod check_dem;
 pub use check_dem::PLAUSIBLE_ELEVATION;
 mod check_geometry;
+mod clear_of_zones;
 mod compare_repairs;
 pub(crate) use check_geometry::details as check_geometry_details;
 mod contour;
@@ -4596,11 +4597,12 @@ fn outside_each<'a>(
     threads: Option<usize>,
     mut each: impl FnMut(usize, Option<Option<(Outside<'a>, Option<Zm>)>>) -> Result<(), String>,
 ) -> Result<crate::source_values::Notices, String> {
+    let edges = clear_of_zones::ZoneEdges::new(zones)?;
     let threads = geometry_threads(
         input_rows.len(),
         || rows_vertices(ds, input_rows),
         threads,
-        || overlay_scratch(ds, input_rows, zones, near, false, written),
+        || Ok(edges.beside(overlay_scratch(ds, input_rows, zones, near, false, written)?)),
     )?;
     let mut heights = crate::source_values::Notices::default();
     let height_sources = crate::source_values::Sources::default();
@@ -4614,7 +4616,7 @@ fn outside_each<'a>(
             || (),
             |_, _, &r| {
                 let Some((f, g)) = ds.features.row(r).and_then(|f| Some((f, f.geometry()?))) else { return Ok::<_, String>(None) };
-                let Some(mut rest) = outside(&g, zones, near, written)? else { return Ok(Some(None)) };
+                let Some(mut rest) = outside(&g, zones, near, written, Some(&edges))? else { return Ok(Some(None)) };
                 let zm = restore_zone_values(
                     &restorer,
                     &rest.geometry,
@@ -5034,18 +5036,25 @@ struct Outside<'a> {
 /// meets the feature's are tested. A feature no zone cuts is kept as it is, coordinates untouched:
 /// a polygon that at most touches them, a line or point that doesn't meet them. A cut polygon or
 /// line gets its own vertices back, and a polygon the zones' when `written` writes them whole
-/// ([`rest_outside`]), and says whether it is instead as the overlay gave it.
+/// ([`rest_outside`]), and says whether it is instead as the overlay gave it. `edges` are the zones':
+/// with them, a feature clear of the edges is kept or dropped without a cut, to the same output.
 fn outside<'a>(
     g: &Geometry,
     zones: &'a [Zone],
     index: (&ExtentIndex, &AtPoles),
     written: Option<&Dataset>,
+    edges: Option<&clear_of_zones::ZoneEdges<'_>>,
 ) -> Result<Option<Outside<'a>>, crate::control::Cancelled> {
     if polygon_not_finite(g) {
         return Ok(Some(Outside { geometry: g.clone(), overlaid: false, hit: Vec::new() }));
     }
     let ext = g.extent();
-    let near: Vec<&Zone> = meeting(g, &ext, zones, index).into_iter().filter_map(|zi| zones.get(zi)).collect();
+    let mut near = meeting(g, &ext, zones, index);
+    if let Some(edges) = edges.filter(|_| !near.is_empty()) {
+        let Some(left) = edges.left_of(g, near) else { return Ok(None) };
+        near = left;
+    }
+    let near: Vec<&Zone> = near.into_iter().filter_map(|zi| zones.get(zi)).collect();
     if near.is_empty() {
         return Ok(Some(Outside { geometry: g.clone(), overlaid: false, hit: Vec::new() }));
     }
@@ -8978,24 +8987,37 @@ fn select_by_location_on(
             AtPoles::default()
         };
         let nearby = Nearby { feats: &selectors, index: &index };
-        let edges = if rel == JoinMatch::Intersects {
-            let budget = BufferStorage::new(bytes);
-            EdgeIndexes::new(selectors.iter().map(|s| &s.geo), &budget)?
-        } else {
-            EdgeIndexes::default()
-        };
+        let budget = BufferStorage::new(bytes);
+        let edges = outline_edges(rel, ds, &selectors, &budget)?;
         let eval = |g: &Geometry| -> Result<bool, String> {
             match rel {
                 JoinMatch::Intersects | JoinMatch::Contains | JoinMatch::Within => {
                     let t_ext = g.extent();
                     let t_geo = to_geo(g);
                     let t_poles = poles(&t_ext);
-                    Ok((rel == JoinMatch::Intersects && at_poles.any(t_poles))
+                    let mut own = OwnEdges::new(rel, &budget);
+                    let (mut tested, mut failed) = (0usize, None);
+                    let mut test = |i: usize| -> Result<bool, String> {
+                        tested += 1;
+                        if tested.is_multiple_of(CANDIDATES_BETWEEN_CHECKS) {
+                            crate::control::check()?;
+                        }
+                        let Some(j) = selectors.get(i) else { return Ok(false) };
+                        let outline = own.index_for(&t_ext, &t_geo, j)?.or_else(|| edges.of(i));
+                        Ok(spatial_match(rel, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, outline, poles(&j.ext)))
+                    };
+                    let hit = (rel == JoinMatch::Intersects && at_poles.any(t_poles))
                         || index.any_candidate(&t_ext, |i| {
-                            selectors
-                                .get(i)
-                                .is_some_and(|j| spatial_match(rel, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, edges.of(i), poles(&j.ext)))
-                        }))
+                            // Stops at an error too, which is returned below and never taken as a match.
+                            test(i).unwrap_or_else(|e| {
+                                failed = Some(e);
+                                true
+                            })
+                        });
+                    if let Some(e) = failed {
+                        return Err(e);
+                    }
+                    Ok(hit)
                 }
                 JoinMatch::CentreIn => Ok(interior_point(g).is_some_and(|pt| {
                     let (p_ext, p_geo) = (pt.extent(), to_geo(&pt));
@@ -13444,14 +13466,21 @@ impl JoinMatch {
     }
 }
 
-/// Whether `a` contains `b`, by geo's `Contains` except for a multipoint in polygons
-/// ([`crate::multipoint::contains_points`]).
-fn geo_contains(a: &geo::Geometry<f64>, b: &geo::Geometry<f64>) -> bool {
+/// Whether `a`, with its index when it has one, contains `b`; without an answer from it, by geo's
+/// `Contains` except for a multipoint in polygons ([`crate::multipoint::contains_points`]).
+fn geo_contains(a: &geo::Geometry<f64>, a_edges: Option<&EdgeIndex<'_>>, b: &geo::Geometry<f64>) -> bool {
+    if let Some(known) = a_edges.and_then(|e| e.contains(b)) {
+        return known;
+    }
     match (a, b) {
         (geo::Geometry::MultiPolygon(polygons), geo::Geometry::MultiPoint(points)) => crate::multipoint::contains_points(polygons, points),
         _ => Contains::contains(a, b),
     }
 }
+
+/// How many of one feature's candidates are tested between looks at Cancel: each may take
+/// milliseconds against a detailed outline.
+const CANDIDATES_BETWEEN_CHECKS: usize = 64;
 
 /// The edge indexes of a tool's selecting or join features, each with its feature's place in the
 /// tool's list, in that order. Only the features indexed are held.
@@ -13465,6 +13494,10 @@ impl<'g> EdgeIndexes<'g> {
         let mut held: Vec<(usize, EdgeIndex<'g>)> = Vec::new();
         let entry_size = std::mem::size_of::<(usize, EdgeIndex<'_>)>();
         for (i, g) in features.enumerate() {
+            // Small outlines, each too short to look at Cancel on its own, may come by the million.
+            if i.is_multiple_of(CHECK_EVERY) {
+                crate::control::check()?;
+            }
             let Some(est) = EdgeIndex::estimate_bytes(g, crate::control::check)? else { continue };
             let old_cap = held.capacity();
             let grow_cap = if held.len() == old_cap { old_cap.saturating_mul(2).max(4) } else { old_cap };
@@ -13519,6 +13552,68 @@ impl<'g> EdgeIndexes<'g> {
         let at = self.0.binary_search_by_key(&i, |(i, _)| *i).ok()?;
         self.0.get(at).map(|(_, index)| index)
     }
+
+    /// Drops the indexes and gives what [`Self::new`] charged for them back to `storage`.
+    fn release(self, storage: &BufferStorage) {
+        let slots = self.0.capacity().saturating_mul(std::mem::size_of::<(usize, EdgeIndex<'_>)>());
+        let held = self.0.iter().fold(slots, |sum, (_, index)| sum.saturating_add(index.storage_bytes()));
+        drop(self);
+        storage.release(held);
+    }
+}
+
+/// The indexes of `outlines`, the selecting or join features, for the matches in which they are the
+/// outlines that `tested`'s features are compared with. None for Within when `tested` holds points,
+/// which geo places without comparing edges.
+fn outline_edges<'g>(
+    mode: JoinMatch,
+    tested: &Dataset,
+    outlines: &'g [Located<'_>],
+    storage: &BufferStorage,
+) -> Result<EdgeIndexes<'g>, String> {
+    match mode {
+        JoinMatch::Intersects => {}
+        JoinMatch::Within if tested.geometry_type != GeometryType::Point => {}
+        _ => return Ok(EdgeIndexes::default()),
+    }
+    EdgeIndexes::new(outlines.iter().map(|o| &o.geo), storage)
+}
+
+/// For Contains, the index of a target's own edges: there the target is the outline. Made when the
+/// first candidate comes up that it may help with, so a target matched before then, or near only
+/// points, has none. Dropping it gives what it was charged back to `storage`.
+struct OwnEdges<'g, 's> {
+    wanted: bool,
+    /// Once tried: empty for a target too small for an index, or one that doesn't fit.
+    made: Option<EdgeIndexes<'g>>,
+    storage: &'s BufferStorage,
+}
+
+impl<'g, 's> OwnEdges<'g, 's> {
+    fn new(mode: JoinMatch, storage: &'s BufferStorage) -> Self {
+        Self { wanted: mode == JoinMatch::Contains, made: None, storage }
+    }
+
+    /// The target's index to test candidate `j` with. `None` for the other matches, and for one
+    /// outside the target's extent or of points, which geo places without comparing edges.
+    fn index_for(&mut self, t_ext: &Extent, t_geo: &'g geo::Geometry<f64>, j: &Located<'_>) -> Result<Option<&EdgeIndex<'g>>, String> {
+        let points = matches!(j.geo, geo::Geometry::Point(_) | geo::Geometry::MultiPoint(_));
+        if !self.wanted || points || !extent_contains(t_ext, &j.ext) {
+            return Ok(None);
+        }
+        if self.made.is_none() {
+            self.made = Some(EdgeIndexes::new(std::iter::once(t_geo), self.storage)?);
+        }
+        Ok(self.made.as_ref().and_then(|made| made.of(0)))
+    }
+}
+
+impl Drop for OwnEdges<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(made) = self.made.take() {
+            made.release(self.storage);
+        }
+    }
 }
 
 /// Whether `a`, with its index when it has one, meets `b`; without an answer from it, geo's for `a`
@@ -13528,7 +13623,8 @@ fn geo_meets(a: &geo::Geometry<f64>, a_edges: Option<&EdgeIndex<'_>>, b: &geo::G
 }
 
 /// Whether two features satisfy a spatial predicate (`Intersects`, `Contains`, or `Within`),
-/// given their extents, plane geometries, the second's edges where indexed, and reached poles.
+/// given their extents, plane geometries, the outline's edges where indexed (the first's for
+/// `Contains`, otherwise the second's), and reached poles.
 /// Shared by Spatial Join and Select Layer By Location so both tools agree.
 fn spatial_match(
     mode: JoinMatch,
@@ -13537,16 +13633,16 @@ fn spatial_match(
     t_poles: (bool, bool),
     j_ext: &Extent,
     j_geo: &geo::Geometry<f64>,
-    j_edges: Option<&EdgeIndex<'_>>,
+    edges: Option<&EdgeIndex<'_>>,
     j_poles: (bool, bool),
 ) -> bool {
     match mode {
-        JoinMatch::Contains => extent_contains(t_ext, j_ext) && geo_contains(t_geo, j_geo),
-        JoinMatch::Within => extent_contains(j_ext, t_ext) && geo_contains(j_geo, t_geo),
+        JoinMatch::Contains => extent_contains(t_ext, j_ext) && geo_contains(t_geo, edges, j_geo),
+        JoinMatch::Within => extent_contains(j_ext, t_ext) && geo_contains(j_geo, edges, t_geo),
         _ => {
             // The target first where the index leaves it to geo, whose answer for a vertex that
             // isn't finite depends on the order.
-            let meet = || j_edges.and_then(|e| e.meets(t_geo)).unwrap_or_else(|| t_geo.intersects(j_geo));
+            let meet = || edges.and_then(|e| e.meets(t_geo)).unwrap_or_else(|| t_geo.intersects(j_geo));
             meet_at_a_pole(t_poles, j_poles) || (t_ext.intersects(j_ext) && meet())
         }
     }
@@ -14210,12 +14306,8 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
 
         let index = ExtentIndex::with_checks(join_geoms.iter().map(|j| j.ext), crate::control::check)?;
         let nearby = Nearby { feats: &join_geoms, index: &index };
-        let edges = if mode == JoinMatch::Intersects {
-            let budget = BufferStorage::new(max_buffer_bytes());
-            EdgeIndexes::new(join_geoms.iter().map(|j| &j.geo), &budget)?
-        } else {
-            EdgeIndexes::default()
-        };
+        let budget = BufferStorage::new(max_buffer_bytes());
+        let edges = outline_edges(mode, target, &join_geoms, &budget)?;
         // For Intersects and Center In, the join features reaching each pole.
         let joins_at_poles = if matches!(mode, JoinMatch::Intersects | JoinMatch::CentreIn) {
             AtPoles::new(join_geoms.iter().map(|j| poles(&j.ext)))
@@ -14271,8 +14363,13 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
                             joins_at_poles.add_to(t_poles, cand_buf);
                             if !cand_buf.is_empty() {
                                 let t_geo = t_geo();
-                                for (i, j) in cand_buf.iter().filter_map(|&i| Some((i, at(i)?))) {
-                                    if spatial_match(mode, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, edges.of(i), poles(&j.ext)) {
+                                let mut own = OwnEdges::new(mode, &budget);
+                                for (k, (i, j)) in cand_buf.iter().filter_map(|&i| Some((i, at(i)?))).enumerate() {
+                                    if (k + 1).is_multiple_of(CANDIDATES_BETWEEN_CHECKS) {
+                                        crate::control::check()?;
+                                    }
+                                    let outline = own.index_for(&t_ext, &t_geo, j)?.or_else(|| edges.of(i));
+                                    if spatial_match(mode, &t_ext, &t_geo, t_poles, &j.ext, &j.geo, outline, poles(&j.ext)) {
                                         matches.push((j.row, None));
                                     }
                                 }
@@ -28902,15 +28999,17 @@ mod tests {
             };
             (0..=n).map(at).collect()
         };
-        let mut outline = Dataset::new("outline", GeometryType::Polygon, vec![]);
-        outline.push(Some(Geometry::Polygon(vec![vec![ring(-43.0, -20.0, 1.0, 0.05, 3000), ring(-43.0, -20.0, 0.4, 0.05, 900)]])), vec![]);
+        let number = || vec![Field::new("n", FieldType::Integer)];
+        let mut outline = Dataset::new("outline", GeometryType::Polygon, number());
+        let holed = vec![ring(-43.0, -20.0, 1.0, 0.05, 3000), ring(-43.0, -20.0, 0.4, 0.05, 900)];
+        outline.push(Some(Geometry::Polygon(vec![holed])), vec![Value::Int(0)]);
         // A small one beside it, tested without an index.
-        outline.push(Some(sq(-41.8, -20.0, 0.1)), vec![]);
-        let mut feats = Dataset::new("feats", GeometryType::Polygon, vec![]);
+        outline.push(Some(sq(-41.8, -20.0, 0.1)), vec![Value::Int(1)]);
+        let mut feats = Dataset::new("feats", GeometryType::Polygon, number());
         for i in 0..24 {
             for j in 0..24 {
                 let (x, y) = (-44.3 + 0.12 * f64::from(i), -21.3 + 0.11 * f64::from(j));
-                feats.push(Some(Geometry::Polygon(vec![vec![ring(x, y, 0.05, 0.0, 30)]])), vec![]);
+                feats.push(Some(Geometry::Polygon(vec![vec![ring(x, y, 0.05, 0.0, 30)]])), vec![Value::Int(i64::from(i * 24 + j))]);
             }
         }
         let meets = |shapes: &[geo::Geometry<f64>]| -> Vec<usize> {
@@ -28955,6 +29054,114 @@ mod tests {
         assert_eq!(select(far, MAX_BUFFER_BYTES), nearer);
         let join = serde_json::json!({"target": "feats", "join": "outline", "keepAll": "Keep only matching"});
         assert_eq!(layer(crate::run("spatialJoin", &m, &join).unwrap()).features.len(), near.len());
+
+        // Within, and Contains the other way round, against geo's answer for every pair.
+        let held = |shape: &geo::Geometry<f64>| -> Vec<usize> {
+            let inside = |r: &usize| shape.contains(&to_geo(&feats.features.geometry(*r).unwrap()));
+            (0..feats.features.len()).filter(inside).collect()
+        };
+        let inside = held(&plain[0]);
+        assert!(inside.len() > 50 && inside.len() < near.len() && held(&plain[1]).is_empty(), "{}", inside.len());
+        let within = serde_json::json!({"input": "feats", "select": "outline", "relationship": "Within"});
+        let contains = serde_json::json!({"input": "outline", "select": "feats", "relationship": "Contains"});
+        for budget in [MAX_BUFFER_BYTES, 0] {
+            assert_eq!(select(within.clone(), budget), inside, "with {budget} bytes for the indexes");
+            assert_eq!(select(contains.clone(), budget), vec![0], "with {budget} bytes for the indexes");
+        }
+        let joined = |target: &str, join: &str, how: &str| -> Vec<Value> {
+            let p = serde_json::json!({"target": target, "join": join, "match": how, "operation": "Join one to many", "keepAll": "Keep only matching", "fields": "n"});
+            let out = layer(crate::run("spatialJoin", &m, &p).unwrap());
+            let n = out.fields.iter().rposition(|f| f.name.ends_with('n')).unwrap();
+            out.features.iter().map(|f| f.attrs[n].clone()).collect()
+        };
+        let rows: Vec<Value> = inside.iter().map(|&r| Value::Int(r as i64)).collect();
+        assert_eq!(joined("outline", "feats", "Contains"), rows, "the features it contains, in order");
+        assert_eq!(joined("feats", "outline", "Within"), vec![Value::Int(0); inside.len()], "each in the first outline");
+    }
+
+    /// What a target's own index was charged comes back, so a layer of any length fits the budget.
+    #[test]
+    fn a_containing_targets_index_gives_its_budget_back() {
+        let ring: Vec<Coord> =
+            (0..=400).map(|i| f64::from(i % 400) * std::f64::consts::TAU / 400.0).map(|a| Coord::new(a.cos(), a.sin())).collect();
+        let outline = Geometry::Polygon(vec![vec![ring]]);
+        let (t_ext, t_geo) = (outline.extent(), to_geo(&outline));
+        let mut others = Dataset::new("others", GeometryType::Polygon, vec![]);
+        others.push(Some(sq(0.0, 0.0, 0.1)), vec![]);
+        others.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+        let left = |s: &BufferStorage| s.0.load(std::sync::atomic::Ordering::Relaxed);
+        for (row, mode, indexed) in [(0, JoinMatch::Contains, true), (1, JoinMatch::Contains, false), (0, JoinMatch::Within, false)] {
+            let f = others.features.row(row).unwrap();
+            let g = f.geometry().unwrap();
+            let feats = [Located { row, ext: g.extent(), finite: true, geo: to_geo(&g), geom: f }];
+            let storage = BufferStorage::new(1 << 20);
+            let mut own = OwnEdges::new(mode, &storage);
+            let made = own.index_for(&t_ext, &t_geo, &feats[0]).unwrap().is_some();
+            assert_eq!((made, left(&storage) < 1 << 20), (indexed, indexed), "{mode:?} of feature {row}");
+            drop(own);
+            assert_eq!(left(&storage), 1 << 20);
+        }
+        // Within, the outline is the other feature: indexed unless the layer tested holds points.
+        let outlines = Dataset { features: rows_of([&outline]), ..Dataset::new("outlines", GeometryType::Polygon, vec![]) };
+        let f = outlines.features.row(0).unwrap();
+        let held = [Located { row: 0, ext: t_ext, finite: true, geo: t_geo, geom: f }];
+        let indexed = |mode, tested| {
+            let tested = Dataset::new("tested", tested, vec![]);
+            outline_edges(mode, &tested, &held, &BufferStorage::new(1 << 20)).unwrap().of(0).is_some()
+        };
+        assert!(indexed(JoinMatch::Within, GeometryType::Polygon) && indexed(JoinMatch::Within, GeometryType::Polyline));
+        assert!(!indexed(JoinMatch::Within, GeometryType::Point) && indexed(JoinMatch::Intersects, GeometryType::Point));
+    }
+
+    /// Cancel is looked at among many small outlines, and among the many candidates of one feature.
+    #[test]
+    fn matching_many_small_features_looks_at_cancel() {
+        let small = to_geo(&sq(0.0, 0.0, 0.1));
+        let cancelled = crate::control::Control::cancelled_at_look(3);
+        {
+            let _installed = crate::control::install(Some(cancelled.clone()));
+            assert!(EdgeIndexes::new(std::iter::repeat_n(&small, 10_000), &BufferStorage::new(1 << 20)).is_err());
+        }
+        assert_eq!(cancelled.looked(), 3);
+        // Every small square lies in a bow tie's box but in neither half, so each tie tries them all.
+        let tie = Geometry::Polygon(vec![vec![
+            [(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)].map(|(x, y)| Coord::new(x, y)).to_vec(),
+        ]]);
+        let layers = |ties: usize, many: usize| {
+            let layer = |name: &str, g: &Geometry, n: usize| {
+                let features = rows_of(&vec![g.clone(); n]);
+                (name.to_string(), Dataset { features, ..Dataset::new(name, GeometryType::Polygon, vec![]) })
+            };
+            Map(HashMap::from([layer("ties", &tie, ties), layer("many", &sq(0.45, 0.02, 0.01), many)]))
+        };
+        for (tool, p) in [
+            ("selectByLocation", serde_json::json!({"input": "ties", "select": "many", "relationship": "Contains"})),
+            ("spatialJoin", serde_json::json!({"target": "ties", "join": "many", "match": "Contains"})),
+        ] {
+            let looks = |ties: usize| {
+                let control = crate::control::Control::cancelled_at_look(u64::MAX);
+                let _installed = crate::control::install(Some(control.clone()));
+                crate::run(tool, &layers(ties, 2000), &p).unwrap();
+                control.looked()
+            };
+            let more = looks(2) - looks(1);
+            assert!(more as usize >= 2000 / CANDIDATES_BETWEEN_CHECKS, "{tool} looked {more} times for one more feature");
+            // A stop seen at one look only is an error, or changes nothing. It is never a match.
+            let few = layers(1, 200);
+            let stopped_at = |n: u64| {
+                let looks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let seen = looks.clone();
+                let still = std::sync::Arc::new(move || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 != n);
+                let said = rustgis_data::source::remote::with_still(still, || crate::run(tool, &few, &p)).map(|r| r.messages);
+                (said, looks.load(std::sync::atomic::Ordering::Relaxed))
+            };
+            let (plain, looks) = stopped_at(0);
+            assert!(plain.is_ok() && looks as usize > 200 / CANDIDATES_BETWEEN_CHECKS);
+            for n in 1..=looks {
+                let said = stopped_at(n).0;
+                assert!(said.is_err() || said == plain, "{tool} stopped at look {n}: {said:?}");
+            }
+        }
     }
 
     #[test]

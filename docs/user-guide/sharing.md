@@ -82,7 +82,8 @@ goes below 0). Neither has a CRS; STL stores them as unitless 32-bit floats, so 
 (metres) when you import it.
 
 **Data › Export** (or `share.exportLayer`, **Export Features**) writes a layer to GeoJSON, CSV,
-GeoPackage, GeoParquet, Shapefile (including a zip), FlatGeobuf, KML, KMZ or GPX (see
+GeoPackage, GeoParquet, Shapefile (including a zip), FlatGeobuf, KML, KMZ, GPX or Excel (`.xlsx`;
+see
 [Writing](data-formats.md#writing)). GeoPackage, Shapefile and FlatGeobuf use the layer's source
 coordinate system by default, and the project's (see
 [the project's coordinate system](maps.md#the-projects-coordinate-system)) for a layer with none of

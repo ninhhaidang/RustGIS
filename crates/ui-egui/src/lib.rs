@@ -1745,6 +1745,8 @@ pub struct UiState {
     pub hidden_groups: Vec<(String, String)>,
     /// The saved hidden groups couldn't be read, so they are kept and changes aren't saved over them.
     pub hidden_groups_unreadable: bool,
+    /// The groups hidden while that list can't be read: kept here alone, until the app closes.
+    pub(crate) hidden_groups_unsaved: Vec<(String, String)>,
     /// Extra Quick Access Toolbar commands.
     pub quick_access: Vec<String>,
     pub(crate) history_jump: Option<chrome::HistoryJump>,
@@ -2231,6 +2233,7 @@ impl Default for UiState {
             hidden_tabs: Vec::new(),
             hidden_groups: Vec::new(),
             hidden_groups_unreadable: false,
+            hidden_groups_unsaved: Vec::new(),
             quick_access: Vec::new(),
             history_jump: None,
             pdf_georeference: true,
@@ -2690,6 +2693,18 @@ fn label_report_said(app: &mut RustGisApp, landed: Landed) {
             &[("placed", &placed.to_string()), ("unplaced", &unplaced.to_string())],
         )
     };
+    app.session.notify(text, false);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn color_check_said(app: &mut RustGisApp, landed: Landed) {
+    let Landed::Ran(Ok(v)) = landed else { return };
+    let problems = v.get("problemCount").and_then(Value::as_u64).unwrap_or(0).to_string();
+    let not_checked = v.get("notChecked").and_then(Value::as_array).map_or(0, Vec::len).to_string();
+    let text = i18n::fmt(
+        "Check Map Colors: {problems} pairs of classes look alike, {notes} things not fully checked",
+        &[("problems", &problems), ("notes", &not_checked)],
+    );
     app.session.notify(text, false);
 }
 
@@ -3295,6 +3310,7 @@ impl RustGisApp {
                 Ok(groups) => self.ui.hidden_groups = ribbon::groups::current_hidden_groups(groups),
                 Err(_) => {
                     self.ui.hidden_groups_unreadable = true;
+                    self.ui.hidden_groups = self.ui.hidden_groups_unsaved.clone();
                     if !say {
                         return;
                     }
@@ -5556,7 +5572,43 @@ impl RustGisApp {
             annotation::show_grid_result(self, Landed::Ran(result.clone()));
             return result;
         }
-        self.run(id, params)
+        // What is made in a pane is shown there, as the pane's own button does: asked for from
+        // Command Search or a key, a new task or notebook would otherwise be made out of sight.
+        let pane = match id {
+            "task.new" => Some(RightPane::Tasks),
+            "report.new" => Some(RightPane::Report),
+            "presentation.new" => Some(RightPane::Presentation),
+            "notebook.new" => Some(RightPane::Notebook),
+            _ => None,
+        };
+        match pane {
+            Some(pane) => self.run_in_pane(id, params, pane),
+            None => self.run(id, params),
+        }
+    }
+
+    /// Runs `id`, which makes an item, and opens `pane` on it. The task whose step is being edited
+    /// stays the one shown, so that what is typed isn't lost: the new one is in the pane's list.
+    fn run_in_pane(&mut self, id: &str, params: Value, pane: RightPane) -> rustgis_engine::CmdResult {
+        let made = self.run(id, params)?;
+        // The other panes show the project's active item, which the new one is.
+        if pane == RightPane::Tasks
+            && let Some(task) = made.get("task").and_then(Value::as_str)
+        {
+            if self.ws.task_edit.is_some() {
+                self.session.notify(
+                    crate::i18n::fmt(
+                        "Created {task}. The step you are editing stays open. Choose the new task in the list.",
+                        &[("task", task)],
+                    ),
+                    false,
+                );
+            } else {
+                workspacepanes::show_task(self, task);
+            }
+        }
+        self.ui.open_right(pane);
+        Ok(made)
     }
 
     /// Asks for plugin command `id`, which may wait for a server: the window says so first
@@ -5584,6 +5636,10 @@ impl RustGisApp {
     /// Reconciles UI handles (active edit drags, annotations, pending symbology pick, table views)
     /// with the current session after a command or peer project replacement.
     fn sync_after_session_change(&mut self) {
+        // Removing the last task must retire its draft before another can reuse its name.
+        if !self.ws.task.is_empty() && !self.session.project.tasks.iter().any(|t| t.name == self.ws.task) {
+            workspacepanes::show_task(self, "");
+        }
         // Nested commands (including scripts) can replace rows too; never retarget a chosen
         // vertex or held gesture to the replacement feature at the same row.
         crate::vertexedit::cancel_stale_drag(self);
@@ -6129,6 +6185,11 @@ impl RustGisApp {
                 return self.dispatch_background_start(command, params, |app, command, params| {
                     analysispane::start_from_dispatch(app, command, name, params)
                 });
+            }
+            // It compares every pair of classes and looks for those that touch (#6286).
+            if id == "map.checkColors" {
+                let params = if params.is_null() { json!({}) } else { params };
+                return readjob::run_then(self, "map.checkColors", params, Some(color_check_said));
             }
             // Placing labels and building annotations can hold the window even when all
             // features are already in memory (#4601).
@@ -8501,11 +8562,7 @@ impl RustGisApp {
                 }
             }
             "ui.newReport" => {
-                let r = self.run("report.new", Value::Null);
-                if r.is_ok() {
-                    self.ui.open_right(RightPane::Report);
-                }
-                return r;
+                return self.run_in_pane("report.new", Value::Null, RightPane::Report);
             }
             "ui.reportLayoutFile" => {
                 if let Some(open) = &self.services.open_async {
@@ -8901,9 +8958,7 @@ impl RustGisApp {
                             self.session.say(left_out);
                         }
                         if let Some(task) = r.get("task").and_then(Value::as_str) {
-                            self.ws.task = task.to_string();
-                            self.ws.task_step = 0;
-                            self.ws.task_edit = None;
+                            workspacepanes::show_task(self, task);
                             self.ws.task_editing = true;
                         }
                         self.ui.open_right(RightPane::Tasks);
@@ -9012,11 +9067,7 @@ impl RustGisApp {
                 } else {
                     ("notebook.new", RightPane::Notebook)
                 };
-                let r = self.run(cmd, Value::Null);
-                if r.is_ok() {
-                    self.ui.open_right(pane);
-                }
-                return r;
+                return self.run_in_pane(cmd, Value::Null, pane);
             }
             "ui.presentationPicture" => {
                 if let Some(open) = &self.services.open_async {
@@ -9163,6 +9214,7 @@ impl RustGisApp {
                         self.ui.hidden_groups.push(entry);
                     }
                     if self.ui.hidden_groups_unreadable {
+                        self.ui.hidden_groups_unsaved = self.ui.hidden_groups.clone();
                         self.session.notify(
                             tl!("The saved list of hidden ribbon groups couldn't be read when the app started, so this change isn't kept with the preferences: it lasts until the app closes.").to_string(),
                             false,

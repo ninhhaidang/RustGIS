@@ -1630,6 +1630,8 @@ fn sync_area_counting(
     // deletion) replaced, and features changed offline whose edits a deletion in the source
     // dropped, as "layer #id".
     let (mut conflicts, mut dropped) = (Vec::new(), Vec::new());
+    // Features deleted whose GeoPackage may hold more of them ([`warn_deleted_stored`]).
+    let mut deleted_stored = Vec::new();
     let tag = |layer: &str, id: u64| format!("{layer} #{id}");
     if let Some(src) = s.project.maps.get_mut(si) {
         for ol in &edited.layers {
@@ -1781,6 +1783,9 @@ fn sync_area_counting(
                     let values =
                         home_fields.iter().zip(x.values()).filter(|(_, v)| !v.is_null()).map(|(f, v)| (f.name.clone(), v.to_value()));
                     lost.push(conflict(package, sl_id, &lname, x.id(), ConflictKind::Deleted, values.collect(), Some(x.shape())));
+                }
+                if !keep && sl.gpkg.as_ref().is_some_and(|edit| edit.may_hold_more(x.id())) {
+                    deleted_stored.push(tag(&lname, x.id()));
                 }
                 keep
             });
@@ -1959,9 +1964,23 @@ fn sync_area_counting(
             false,
         );
     }
+    warn_deleted_stored(s, &area.name, &area.map, &deleted_stored, listed);
     Ok(
         json!({"updated": updated, "added": added, "deleted": deleted, "skipped": skipped, "conflicts": conflicts.len(), "renumbered": renumbered}),
     )
+}
+
+/// Warns of `features`, which a sync or a Bring Back deleted from `map` while their GeoPackage may hold more
+/// of them than the layer did. A merge or cut in the area comes back as a deletion like any other, so it
+/// can't be refused as it is in the map.
+pub(crate) fn warn_deleted_stored(s: &mut Session, area: &str, map: &str, features: &[String], listed: impl Fn(&[String]) -> String) {
+    if !features.is_empty() {
+        s.warn(format!(
+            "Offline area '{area}': the GeoPackage may hold curves, or parts that weren't loaded, of {} feature(s) deleted from the map '{map}': {}. Saving the table deletes the only copy of them; Undo puts the features back",
+            features.len(),
+            listed(features)
+        ));
+    }
 }
 
 /// The offline area `p` names (`name`).

@@ -4,6 +4,7 @@ pub mod arcgis;
 pub(crate) mod arcgis_pro;
 pub(crate) mod block_model;
 pub mod catalogs;
+mod check_colors;
 pub mod clipboard;
 pub(crate) mod clipboard_source;
 pub mod connections;
@@ -158,6 +159,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(imagery::commands());
     v.extend(deeplearning::commands());
     v.extend(view::commands());
+    v.push(check_colors::command());
     v.extend(scale_ranges::commands());
     v.extend(workspace::commands());
     v.extend(gp::commands());
