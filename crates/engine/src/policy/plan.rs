@@ -503,6 +503,10 @@ struct Builder<'a> {
     /// PostGIS connection in effect for subsequent planned steps, updated by `pg.connect` and
     /// `pg.disconnect` in strict multi-step scripts so `pg.connect` -> `pg.exportLayer` verifies.
     planned_postgis: Option<String>,
+    /// Whether an empty layer inheriting the project system would be a local drawing.
+    project_is_drawing: bool,
+    /// A map takes the kind of its first layer. Remember it for later additions to the same map.
+    drawing_by_map: std::collections::BTreeMap<u64, bool>,
 }
 impl Session {
     /// Expands a bounded ordered plan and binds project/defaults, namespaces and private identities.
@@ -524,6 +528,8 @@ impl Session {
             dataset_outputs: Default::default(),
             agent: scope.kind.is_agent(),
             planned_postgis: self.postgis.clone(),
+            project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
+            drawing_by_map: Default::default(),
         };
         b.charge(&self.connections)?;
         let accounts = self.policy_accounts();
@@ -582,6 +588,8 @@ impl Session {
             dataset_outputs: Default::default(),
             agent: self.policy_agent(),
             planned_postgis: self.postgis.clone(),
+            project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
+            drawing_by_map: Default::default(),
         }
         .call(scope, call)
         .map_err(String::from)
@@ -605,6 +613,8 @@ impl Session {
             dataset_outputs: Default::default(),
             agent: self.policy_agent(),
             planned_postgis: self.postgis.clone(),
+            project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
+            drawing_by_map: Default::default(),
         }
         .command(id, params, 0)
         .map_err(String::from)
@@ -639,6 +649,8 @@ impl Session {
             dataset_outputs: Default::default(),
             agent: self.policy_agent(),
             planned_postgis: self.postgis.clone(),
+            project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
+            drawing_by_map: Default::default(),
         }
         .tool(name, params)
         .map_err(String::from)
@@ -853,20 +865,31 @@ impl<'a> Builder<'a> {
                 self.symbols.insert((self.context().map().instance_id(), spelling.to_ascii_lowercase()), target);
             }
         }
+        if self.strict
+            && id == "project.coordinateSystem"
+            && let Some(crs) = params.get("crs")
+        {
+            // Omitted keeps the prior system. Null or blank clears it. Review must not register a CRS.
+            self.project_is_drawing = crs.as_str().is_some_and(rustgis_data::raster::Crs::names_engineering);
+        }
         if self.strict && id == "layer.new" {
             let (_, base) = crate::cmd::items::new_layer_spec(params)?;
             let map = self.context().map();
-            let drawing = params.get("crs").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map_or_else(
-                || self.s.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
-                rustgis_data::raster::Crs::names_engineering,
-            );
-            // A drawing and a georeferenced layer need separate maps. The new map's
-            // identity cannot be frozen before the command runs.
-            if drawing != (map.projection == rustgis_map::Projection::Engineering)
-                && (!map.layers.is_empty() || crate::cmd::holds_tile_data(map))
-            {
+            let drawing = params
+                .get("crs")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map_or(self.project_is_drawing, rustgis_data::raster::Crs::names_engineering);
+            // An empty map can take either kind, but only on the first add. Switching kinds
+            // afterwards would create a map whose identity we cannot freeze for the next step.
+            let occupied = self.drawing_by_map.get(&map.instance_id()).copied().or_else(|| {
+                (!map.layers.is_empty() || crate::cmd::holds_tile_data(map))
+                    .then_some(map.projection == rustgis_map::Projection::Engineering)
+            });
+            if occupied.is_some_and(|kind| kind != drawing) {
                 self.unresolved_transition = true;
             } else {
+                self.drawing_by_map.insert(map.instance_id(), drawing);
                 let name = crate::cmd::items::new_layer_name(&base, |candidate| {
                     let key = (map.instance_id(), candidate.to_ascii_lowercase());
                     self.outputs.contains(&key) || self.symbols.contains_key(&key) || map.layer_by_name(candidate).is_some()

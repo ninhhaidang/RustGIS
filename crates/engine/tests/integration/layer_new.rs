@@ -1,6 +1,6 @@
-use super::common::new_session;
+use super::common::{credit_fixture::Dir, new_session};
 use rustgis_engine::{
-    Project,
+    Project, Session,
     data::{FieldType, GeometryType, raster::Crs},
     policy::{Call, Effects, Outcome, Revocation, Scope},
 };
@@ -255,5 +255,111 @@ layer.color {"layer":"Lines","color":"#A01020FF"}"##;
     assert!(reason.contains("a map change whose targets cannot be frozen"), "{reason}");
     assert_eq!(s.project.maps.len(), 1);
     assert!(s.map().layer_by_name("Lines").is_none());
+    Ok(())
+}
+
+/// A direct script with only project edits can run without review. A save before the
+/// edits requires approval and makes a late refusal observable on disk.
+fn reviewed_calls(script: &str, path: &std::path::Path) -> [(&'static str, Call); 2] {
+    let save = json!({"path": path});
+    [
+        ("script.run", Call::command("script.run", json!({"script": script}))),
+        ("Call::script", Call::script(&format!("project.saveAs {save}\n{script}"))),
+    ]
+}
+
+fn run_reviewed(s: &mut Session, scope: Scope, vehicle: &str, call: &Call) -> Result<(), String> {
+    let pending = match s.review(&scope, call) {
+        Outcome::NeedsApproval(pending) => pending,
+        Outcome::Allowed => return Err(format!("{vehicle} should ask before running")),
+        Outcome::Refused(reason) => return Err(format!("{vehicle} was refused: {reason}")),
+    };
+    s.run_permitted(scope, pending.allow(), call)?;
+    Ok(())
+}
+
+#[test]
+fn a_project_coordinate_system_change_cannot_hide_a_new_map_transition() -> Result<(), String> {
+    let mut s = new_session(Project::new("Project CRS transition"));
+    s.run("layer.new", &json!({"geometry": "point", "name": "Existing", "crs": "EPSG:3857"}))?;
+    assert_eq!(s.project.coordinate_system, None);
+
+    let script = r##"project.coordinateSystem {"crs":"ENGINEERING"}
+layer.new {"geometry":"line","name":"B"}
+layer.color {"layer":"B","color":"#A01020FF"}"##;
+    let scope = Scope::assistant(654605, Arc::new(Live));
+    refuse_unresolved_map_transition(&s, &scope, script)
+}
+
+#[test]
+fn a_later_new_map_transition_is_refused_before_script_approval() -> Result<(), String> {
+    let s = new_session(Project::new("Script map transition"));
+    assert!(s.map().layers.is_empty());
+
+    let script = r##"layer.new {"geometry":"point","name":"A","crs":"EPSG:3857"}
+layer.new {"geometry":"line","name":"B","crs":"ENGINEERING"}
+layer.color {"layer":"B","color":"#A01020FF"}"##;
+    let scope = Scope::assistant(654606, Arc::new(Live));
+    refuse_unresolved_map_transition(&s, &scope, script)
+}
+
+#[test]
+fn reviewed_scripts_keep_same_kind_engineering_layers_on_the_known_map() -> Result<(), String> {
+    let script = r##"layer.new {"geometry":"line","name":"A","crs":"ENGINEERING"}
+layer.new {"geometry":"line","name":"B","crs":"ENGINEERING"}
+layer.color {"layer":"B","color":"#A01020FF"}"##;
+
+    let dir = Dir::new("layer-new-engineering");
+    let path = dir.0.join("before.rgis");
+    for (vehicle, call) in reviewed_calls(script, &path) {
+        let mut s = new_session(Project::new("Engineering layers"));
+        let scope = Scope::assistant(654607, Arc::new(Live));
+        run_reviewed(&mut s, scope, vehicle, &call)?;
+        assert_eq!(path.exists(), vehicle == "Call::script");
+
+        assert_eq!(s.project.maps.len(), 1, "{vehicle} created an unnecessary second map");
+        assert_eq!(s.map().projection, rustgis_map::Projection::Engineering);
+        assert!(s.map().layer_by_name("A").is_some(), "{vehicle} did not add A");
+        let layer = s.map().layer_by_name("B").ok_or_else(|| format!("{vehicle} did not add B"))?;
+        assert_eq!(layer.dataset.coord_crs(), Crs::Engineering);
+        assert_eq!(layer.renderer.base_symbol().fill, Rgba::from_hex("#A01020FF").ok_or("invalid test color")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_layer_crs_can_override_the_project_system_in_a_reviewed_script() -> Result<(), String> {
+    let script = r##"project.coordinateSystem {"crs":"ENGINEERING"}
+layer.new {"geometry":"line","name":"B","crs":"EPSG:3857"}
+layer.color {"layer":"B","color":"#A01020FF"}"##;
+
+    let dir = Dir::new("layer-new-override");
+    let path = dir.0.join("before.rgis");
+    for (vehicle, call) in reviewed_calls(script, &path) {
+        let mut s = new_session(Project::new("Layer CRS override"));
+        let scope = Scope::assistant(654608, Arc::new(Live));
+        run_reviewed(&mut s, scope, vehicle, &call)?;
+        assert_eq!(path.exists(), vehicle == "Call::script");
+
+        let layer = s.map().layer_by_name("B").ok_or_else(|| format!("{vehicle} did not add B"))?;
+        assert_eq!(layer.dataset.coord_crs().epsg(), 3857);
+        assert_eq!(s.map().projection, rustgis_map::Projection::WebMercator);
+    }
+    Ok(())
+}
+
+fn refuse_unresolved_map_transition(s: &Session, scope: &Scope, script: &str) -> Result<(), String> {
+    let dir = Dir::new("layer-new-refused");
+    let path = dir.0.join("before.rgis");
+    for (vehicle, call) in reviewed_calls(script, &path) {
+        match s.review(scope, &call) {
+            Outcome::Refused(reason) => {
+                assert!(reason.contains("map change whose targets cannot be frozen"), "{vehicle}: {reason}");
+            }
+            Outcome::Allowed => return Err(format!("{vehicle} allowed an unresolved map transition")),
+            Outcome::NeedsApproval(_) => return Err(format!("{vehicle} asked before resolving the map transition")),
+        }
+    }
+    assert!(!path.exists(), "review must stop the script before the save");
     Ok(())
 }
