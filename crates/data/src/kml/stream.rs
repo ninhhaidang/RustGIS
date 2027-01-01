@@ -104,6 +104,8 @@ pub struct FileRead {
     /// What to say of the links to other KML files left unread, when there is no layer to say it
     /// with: a loss beside drawn overlays, else why nothing is drawn.
     pub unread_links: Option<String>,
+    /// Model placemarks left unread when there is no layer to carry their loss notice.
+    pub unread_models: Option<String>,
     /// The file's version as it was read.
     pub stamp: Stamp,
     /// The bytes the whole-read budget leaves beside the layers and a KMZ's pictures, for the
@@ -289,15 +291,17 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
     // With no layer to say them with: refused here for layers only, else left to the caller, which
     // knows once the overlays are drawn whether anything is.
     let mut unread_links = None;
-    if layers.is_empty() && reader.network_links > 0 {
-        let said = super::links_said(reader.network_links);
+    let mut unread_models = None;
+    if layers.is_empty() && (reader.network_links > 0 || reader.skipped_models > 0) {
         if !pictures {
+            let said = super::nothing_to_draw_said(reader.skipped_models, reader.network_links);
             return Err(DataError::Format(format!("{file_name}: nothing to draw: {said}")));
         }
-        unread_links = Some(said);
+        unread_links = (reader.network_links > 0).then(|| super::links_said(reader.network_links));
+        unread_models = (reader.skipped_models > 0).then(|| super::models_said(reader.skipped_models));
     }
     doc.version.check(&doc.file, &file_name)?;
-    Ok(FileRead { layers, overlays, unread_links, room, _reserved: reserved, stamp: Stamp(doc.version) })
+    Ok(FileRead { layers, overlays, unread_links, unread_models, room, _reserved: reserved, stamp: Stamp(doc.version) })
 }
 
 /// Moves what the passes share (styles, style maps, extended data keys, inline styles, and the
@@ -1077,11 +1081,19 @@ mod tests {
 
     /// `text` written to a file of its own, read from it.
     fn from_file(file_name: &str, text: &[u8]) -> Result<FileRead> {
+        read_fixture(file_name, text, true)
+    }
+
+    fn layers_from_file(file_name: &str, text: &[u8]) -> Result<Vec<Layer>> {
+        read_fixture(file_name, text, false).map(|file| file.layers)
+    }
+
+    fn read_fixture(file_name: &str, text: &[u8], pictures: bool) -> Result<FileRead> {
         let dir = std::env::temp_dir().join(format!("rustgis-kml-stream-{}-{}", std::process::id(), file_name.replace('.', "-")));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(file_name);
         std::fs::write(&path, text).unwrap();
-        let read = read_file(&path);
+        let read = read_file_with(&path, pictures);
         let _ = std::fs::remove_dir_all(&dir);
         read
     }
@@ -1114,6 +1126,36 @@ mod tests {
     }
 
     const NS: &str = r#"xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema""#;
+
+    #[test]
+    fn model_only_streamed_documents_explain_why_nothing_can_be_drawn() {
+        let one = b"<kml><Placemark><Model/></Placemark></kml>";
+        let two = b"<kml><Placemark><Model/></Placemark><Placemark><Model/></Placemark></kml>";
+        let kmz = crate::zip::write(&[("doc.kml".into(), two.to_vec())]).unwrap();
+        let one_error = layers_from_file("model-only.kml", one).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(one_error.ends_with("nothing to draw: 1 placemark is a 3D model (<Model>), which RustGIS doesn't read"), "{one_error}");
+        let two_error = layers_from_file("models-only.kmz", &kmz).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(two_error.ends_with("nothing to draw: 2 placemarks are 3D models (<Model>), which RustGIS doesn't read"), "{two_error}");
+        let full = from_file("models-only-full.kml", one).unwrap();
+        assert_eq!(full.unread_models.as_deref(), Some("1 placemark is a 3D model (<Model>), which RustGIS doesn't read"));
+
+        let mixed =
+            b"<kml><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark><Placemark><Model/></Placemark><Placemark/></kml>";
+        let mixed_kmz = crate::zip::write(&[("doc.kml".into(), mixed.to_vec())]).unwrap();
+        for (file_name, bytes) in [("mixed-stream.kml", mixed.as_slice()), ("mixed-stream.kmz", mixed_kmz.as_slice())] {
+            let file = from_file(file_name, bytes).unwrap();
+            assert_eq!(file.layers.len(), 1, "{file_name}");
+            assert_eq!(file.layers[0].report.skipped, 2, "{file_name}");
+            assert_eq!(
+                file.layers[0].report.messages.iter().map(|m| (m.as_str(), m.loss)).collect::<Vec<_>>(),
+                [(
+                    "mixed-stream: 2 placemarks without a geometry RustGIS draws were skipped; 1 of them is a 3D model (<Model>), which RustGIS doesn't read",
+                    Some(crate::loss::LossCode::DroppedFeature)
+                )],
+                "{file_name}"
+            );
+        }
+    }
 
     /// A document read a placemark at a time gives the layers it gives read whole: folders named
     /// after their placemarks, styles and maps defined after the placemarks naming them, schemas

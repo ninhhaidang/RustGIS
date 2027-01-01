@@ -4236,7 +4236,7 @@ type KmlFile = (
     Vec<rustgis_data::kml::Layer>,
     Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>,
     rustgis_data::kml::Stamp,
-    Option<String>,
+    Vec<rustgis_data::loss::Note>,
 );
 
 /// The key Add Data's read of the KML or KMZ at `path` from its file is taken by.
@@ -4267,14 +4267,21 @@ fn read_kml_file(p: &Value, path: &str) -> KmlRead {
         Ok(found) if !picked => Ok(draw_overlays(&full, found, true, Some(room)).map_err(|e| e.to_string())?),
         found => Err(found),
     };
-    Ok((full, read.layers, overlays, read.stamp, read.unread_links))
+    let mut losses = Vec::new();
+    if let Some(models) = read.unread_models {
+        losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedFeature, models));
+    }
+    if let Some(links) = read.unread_links {
+        losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedElement, links));
+    }
+    Ok((full, read.layers, overlays, read.stamp, losses))
 }
 
 /// Adds the layers and ground overlays of a KML or KMZ read from its file, as [`add_layers`]
 /// adds those of one read whole.
 #[cfg(not(target_arch = "wasm32"))]
-fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _, unread_links): KmlFile) -> CmdResult {
-    if let Some(said) = unread_links {
+fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _, losses): KmlFile) -> CmdResult {
+    if !losses.is_empty() {
         if layers.is_empty() && !matches!(&overlays, Ok((drawn, _)) if !drawn.is_empty()) {
             // Refused with why, as a failed add's notices are withdrawn.
             let why = match &overlays {
@@ -4282,9 +4289,13 @@ fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _, unread_l
                 Err(Err(e)) => format!("; its ground overlays (pictures) couldn't be read either: {e}"),
                 _ => String::new(),
             };
+            let said = losses.iter().map(|note| note.text.as_str()).collect::<Vec<_>>().join("; ");
             return Err(format!("{full}: nothing to draw: {said}{why}"));
         }
-        s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, format!("{full}: {said}").into());
+        for mut note in losses {
+            note.text = format!("{full}: {}", note.text);
+            s.say(note);
+        }
     }
     let overlays = match overlays {
         Ok(drawn) => say_overlays(s, drawn),
@@ -5693,8 +5704,10 @@ pub(crate) fn add_layers(
             Ok(r) => r,
             // A document of overlays only.
             Err(_) if !overlays.is_empty() => {
-                if let Some(note) = kml.then(|| rustgis_data::kml::network_links_note(file_name, bytes)).flatten() {
-                    s.notify_loss(rustgis_data::loss::LossCode::DroppedElement, note.text.into());
+                if kml {
+                    for note in rustgis_data::kml::overlay_notes(file_name, bytes) {
+                        s.say(note);
+                    }
                 }
                 Vec::new()
             }
@@ -17955,6 +17968,16 @@ mod tests {
                         .collect();
                     (ran, losses)
                 };
+                let model = "<Placemark><Model/></Placemark>";
+                let (ran, _) = add(model.to_string());
+                assert!(ran.unwrap_err().contains("1 placemark is a 3D model"), "{above}");
+                std::fs::write(&path, format!("<kml><Document>{model}{link}{overlay}</Document></kml>")).unwrap();
+                let mut session = Session::new(crate::Project::default());
+                session.run("layer.addData", &p).unwrap();
+                let losses: Vec<_> = session.notices.iter().filter_map(|n| n.loss()).collect();
+                use rustgis_data::loss::LossCode;
+                assert_eq!(losses.len(), 2, "{above}: {losses:?}");
+                assert!(losses.contains(&LossCode::DroppedFeature) && losses.contains(&LossCode::DroppedElement));
                 let (ran, _) = add(link.to_string());
                 let e = ran.unwrap_err();
                 assert!(e.ends_with(&format!("nothing to draw: {said}")), "{above}: {e}");
