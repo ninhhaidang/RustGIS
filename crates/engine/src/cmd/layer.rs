@@ -2649,6 +2649,9 @@ fn install_photos(
                     .map_err(|e| format!("{}: {e}", l.name))?;
                 photos.push((g, attrs));
             }
+            // After conversion succeeds, extend older layers in the same Undo step. At most
+            // MAX_PHOTOS rows need two nulls each, and existing thumbnail columns stay shared.
+            l.dataset.ensure_fields(photo::VIEW_FIELDS);
             for (g, attrs) in photos {
                 l.dataset.push(g, attrs);
             }
