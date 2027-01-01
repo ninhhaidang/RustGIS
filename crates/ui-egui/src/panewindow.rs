@@ -124,13 +124,7 @@ impl<const I: usize> Part for PaneWindow<I> {
         let t = Tokens::get(ui.ctx());
         egui::Frame::NONE.fill(t.pane).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tl!("Attach")).on_hover_text(tl!("Put the pane back in the side pane")).clicked() {
-                        detach::attach::<Self>(app);
-                    }
-                });
-            });
+            window_header::<Self>(app, ui);
             // As wide as the window: wider content is clipped, never reported to the window, which
             // would widen to fit it, as in the right pane (#307).
             let rect = ui.available_rect_before_wrap();
@@ -147,6 +141,45 @@ impl<const I: usize> Part for PaneWindow<I> {
     fn moved(app: &mut RustGisApp, out: bool) {
         detach::move_tab(app, PANES[I].0, out, |app| &mut app.ui.pane_windows[I]);
     }
+}
+
+/// egui counts clicks across widgets. Closing a tab can put another tab or the free
+/// strip under the pointer. Require both clicks to land on the same target (#5085).
+pub(crate) fn header_clicks(ui: &Ui) -> impl Fn(&egui::Response) -> bool + use<> {
+    let key = ui.scope_id().with("pane_header_click");
+    let previous = if ui.input(|i| i.pointer.primary_clicked()) {
+        ui.ctx().data_mut(|data| {
+            let previous = data.get_temp::<egui::Id>(key);
+            data.remove::<egui::Id>(key);
+            previous
+        })
+    } else {
+        None
+    };
+    move |response| {
+        if response.double_clicked() {
+            return previous == Some(response.id);
+        }
+        if response.clicked_by(egui::PointerButton::Primary) {
+            response.ctx.data_mut(|data| data.insert_temp(key, response.id));
+        }
+        false
+    }
+}
+
+/// Only the free space beside Attach belongs to this gesture. The system title bar
+/// retains the platform's own double-click action.
+fn window_header<P: Part>(app: &mut RustGisApp, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let twice = header_clicks(ui);
+            let attach = ui.button(tl!("Attach")).on_hover_text(tl!("Put the pane back in the side pane"));
+            let free = egui::Rect::from_x_y_ranges(ui.available_rect_before_wrap().x_range(), attach.rect.y_range());
+            if attach.clicked() || (free.is_positive() && twice(&ui.interact(free, ui.scope_id().with(P::KEY), egui::Sense::click()))) {
+                detach::attach::<P>(app);
+            }
+        });
+    });
 }
 
 /// Runs `$f::<PaneWindow<I>>($args)` for pane `$i` of [`PANES`].

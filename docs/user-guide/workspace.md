@@ -854,14 +854,16 @@ the other panes or all panes; an overflow menu lists tabs that do not fit.
 
 ### A pane in a window of its own
 
-**Detach**, in a tab's right-click menu, moves that pane to a window of its own, for a second
-monitor: a system window on the desktop, a window inside the app in the browser. Its tab closes in
-the right pane, and with no other tab open the map takes the room. Several panes can be out at
-once, each in its own window. It is the same pane, not a copy: a symbology change made in its
-window shows on the map at once. **Attach**, at the top of the window, or closing the window, puts
-the pane back as a tab, at the place its tab had when it left (last, after a restart). With
-several panes out, the place is counted among the tabs open when each left, so panes put back
-one by one can come back in another order. Closing the pane (its command, or `ui.pane.window`,
+Right-click a tab and choose **Detach**, or double-click a tab that offers **Detach**. You
+can also double-click the empty space beside the tabs to detach the pane in view. The pane
+moves to a system window on the desktop or a window inside the app in the browser. Its tab
+closes, and if it was the last tab, the map takes the room. You can detach several panes.
+Changes in a detached pane appear on the map immediately.
+
+To put the tab back, click **Attach**, double-click the empty space beside **Attach**, or close
+the window. Double-clicking the system title bar keeps its usual effect. The tab returns to its
+previous position, or to the end after a restart. Positions count the tabs open when each pane
+left, so returning several panes can change their order. Closing the pane (its command, or `ui.pane.window`,
 with `{"close": true}`) closes its window, with no tab. The tab strip's **Close**, **Close
 Others**, **Close All** and the × at its end close tabs: a pane in its window stays out, and
 closes with its window. `ui.pane.window` does either:
