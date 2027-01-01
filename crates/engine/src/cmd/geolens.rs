@@ -1126,7 +1126,12 @@ mod desktop {
 
     /// A publish can also update a removed item that Undo may bring back. Only unshare removed
     /// items for this dataset, so publishing one layer doesn't copy every removed map's datasets.
-    fn items_for_dataset<'a>(project: &'a mut crate::Project, server: &'a str, key: &'a str) -> impl Iterator<Item = &'a mut SharedItem> {
+    fn items_for_dataset<'a>(
+        project: &'a mut crate::Project,
+        server: &'a str,
+        key: &'a str,
+        needs_update: impl Fn(&SharedItem) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a mut SharedItem> {
         let matches = move |i: &SharedItem| {
             i.remote.as_ref().is_some_and(|r| {
                 same_server(&r.server, server)
@@ -1134,7 +1139,7 @@ mod desktop {
                         || (i.kind == super::MAP_KIND && r.datasets.iter().any(|d| d.sent && d.key == key)))
             })
         };
-        let removed = project.removed_shared.iter_mut().filter(move |i| matches(i)).map(std::sync::Arc::make_mut);
+        let removed = project.removed_shared.iter_mut().filter(move |i| matches(i) && needs_update(i)).map(std::sync::Arc::make_mut);
         project.shared.iter_mut().filter(move |i| matches(i)).chain(removed)
     }
 
@@ -1150,8 +1155,21 @@ mod desktop {
         link: Option<&str>,
     ) {
         let newer_project = newer.project.as_str();
+        // An already current removed item may share its entire dataset list with Undo.
+        let needs_update = |i: &SharedItem| {
+            let Some(r) = &i.remote else { return false };
+            if i.kind == KIND {
+                r.project != newer_project
+                    || r.connection != newer.connection
+                    || (r.dataset_id.is_none() && dataset.is_some())
+                    || (i.path.is_empty() && link.is_some())
+            } else {
+                let want = if r.project == newer_project { "" } else { newer_project };
+                r.datasets.iter().any(|d| d.sent && d.key == key && (d.project != want || (d.id.is_none() && dataset.is_some())))
+            }
+        };
         let mut changed = false;
-        for i in items_for_dataset(&mut s.project, server, key) {
+        for i in items_for_dataset(&mut s.project, server, key, needs_update) {
             let Some(r) = i.remote.as_mut() else { continue };
             if i.kind == KIND {
                 // Its connection goes with it, as `mark_dataset_sent` sets them.
@@ -1203,7 +1221,7 @@ mod desktop {
         mut mark_layer: impl FnMut(&mut SharedItem),
     ) {
         let mut found = false;
-        for i in items_for_dataset(&mut s.project, server, key) {
+        for i in items_for_dataset(&mut s.project, server, key, |_| true) {
             let Some(r) = i.remote.as_mut() else { continue };
             if i.kind == KIND {
                 (r.project, r.connection) = (project.to_string(), connection.to_string());
@@ -1956,6 +1974,13 @@ mod desktop {
             for i in [1, 2] {
                 assert_eq!(before[i].remote.as_ref().unwrap().datasets.as_ptr(), after[i].remote.as_ref().unwrap().datasets.as_ptr());
             }
+            let current = after[0].clone();
+            let newer = DatasetPublished { seq: 2, project: "later".into(), connection: "test".into() };
+            reconcile_newer_dataset(&mut s, server, "sites", &newer, None, None);
+            assert!(std::sync::Arc::ptr_eq(&current, &s.project.removed_shared[0]));
+            reconcile_newer_dataset(&mut s, server, "sites", &newer, Some("sites-id"), None);
+            assert_eq!(s.project.removed_shared[0].remote.as_ref().unwrap().datasets[0].id.as_deref(), Some("sites-id"));
+            assert!(current.remote.as_ref().unwrap().datasets[0].id.is_none());
         }
 
         #[test]
