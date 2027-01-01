@@ -2,7 +2,7 @@
 
 use super::{CHUNK, GpkgSource, err, header_blob, is_empty_blob, quote, split_blob, sql_value, value};
 use crate::raster::Crs;
-use crate::raster::heights::{HeightFault, TableHeights};
+use crate::raster::heights::{HEIGHTS_UNTOLD, HeightFault, TableHeights};
 use crate::source::SourceInfo;
 use crate::source::edits::{Conflict, Edits, HeldIn, Saved};
 use crate::{DataError, Feature, Field, Geometry, Result, Shape, Value, Zm, wkb};
@@ -439,6 +439,9 @@ impl EditTable {
             args.push(Sql::Integer(f.id.cast_signed()));
             let wrote =
                 tx.execute(&format!("UPDATE {table} SET {} WHERE {pk} = ?", sets.join(", ")), params_from_iter(args)).map_err(err)?;
+            if let Some(heights) = &how.heights {
+                heights.settle(wrote > 0);
+            }
             if wrote == 0 {
                 // The submitted geometry was never written. Use the observer to tell whether a
                 // trigger changed the stored one, so layer-only Z/M can stay at unchanged vertices.
@@ -548,6 +551,9 @@ impl EditTable {
             let inserted = tx.execute(&sql, params_from_iter(args)).map_err(err)?;
             if inserted == 0 {
                 feature_writes.insert_ignored(new_key)?;
+            }
+            if let Some(heights) = &how.heights {
+                heights.settle(inserted > 0);
             }
             direct_changes += inserted as u64;
             let key = new_key;
@@ -702,6 +708,9 @@ impl EditTable {
         .map_err(err)?;
         let revision = self.revision(&tx)?;
         tx.commit().map_err(err)?;
+        if let Some(heights) = &how.heights {
+            heights.note(self.table());
+        }
         let rows_added = feature_writes.added.load(Ordering::Relaxed);
         // A conflict-REPLACE delete fires no delete trigger: those are the evicted.
         let rows_removed = feature_writes.deleted.load(Ordering::Relaxed).saturating_add(evicted.len() as u64);
@@ -814,7 +823,7 @@ impl EditTable {
                 if let Some(both) = how.heights.as_ref().filter(|_| at_heights).and_then(|heights| heights.to_held(&g, zm.as_ref())) {
                     let (g, zm) = both.map_err(|fault| match fault {
                         HeightFault::Place => Unread::Unconverted,
-                        HeightFault::Height => Unread::Height,
+                        HeightFault::Height | HeightFault::Untold => Unread::Height,
                     })?;
                     return Shape::with_zm(g, zm).map(|shape| (Some(shape), part, infinite)).map_err(|_| Unread::Unconverted);
                 }
@@ -892,8 +901,9 @@ impl EditTable {
         }
         // By what the table keeps: a place without a height is read back, and converted, without one, so
         // one the table has no place for isn't used, or each save would move the place by its shift.
-        let at_heights = how.heights.as_ref().and_then(|heights| heights.to_table(g, zm)).transpose().map_err(|fault| match fault {
+        let at_heights = how.heights.as_ref().and_then(|heights| heights.wrote(g, zm)).transpose().map_err(|fault| match fault {
             HeightFault::Place => unconverted(),
+            HeightFault::Untold => DataError::Format(format!("{}: {HEIGHTS_UNTOLD}", subject())),
             HeightFault::Height => DataError::Format(format!(
                 "{}: it has a height that can't be converted to those of {}: no transformation or geoid model RustGIS has applies there",
                 subject(),

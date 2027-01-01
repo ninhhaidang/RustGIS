@@ -139,6 +139,7 @@ mod plugin_summaries;
 
 #[path = "tests/heat_map.rs"]
 mod heat_map;
+mod heights_grid_notices;
 mod inverted_polygons;
 mod keyframe_turn;
 mod label_convert_callout;
