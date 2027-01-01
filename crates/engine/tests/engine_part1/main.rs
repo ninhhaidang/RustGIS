@@ -29,6 +29,7 @@ mod ogc_server;
 #[path = "../common/range_server_fixture.rs"]
 mod range_server_fixture;
 mod raster_palette;
+mod raster_stops;
 #[cfg(not(target_arch = "wasm32"))]
 mod refused_first_read;
 #[cfg(not(target_arch = "wasm32"))]

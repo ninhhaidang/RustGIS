@@ -351,6 +351,9 @@ pub(super) fn raster(l: &Layer, loss: &mut Losses<'_>) -> Styled {
     }
     match &st.renderer {
         _ if one_band_of.is_some() => {}
+        RasterRenderer::Stretch { stops: Some(_), .. } => {
+            loss.add("style", LossKind::RasterStyle, "its colours at fixed values aren't published, so it is drawn in grey");
+        }
         RasterRenderer::Stretch { ramp, invert, .. } => {
             // GeoLens's gray runs black to white, as RustGIS's own gray does; Greys runs white to
             // black, so it is GeoLens's gray reversed.

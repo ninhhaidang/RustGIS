@@ -707,7 +707,7 @@ fn relief_presets_keep_the_layer_and_say_what_they_leave_out() {
     .unwrap();
     let ramp = rustgis_map::Ramp::Custom(Box::new(custom));
     if let RasterRenderer::ShadedRelief { band, .. } = renderer(&s) {
-        set_renderer(&mut s, RasterRenderer::Stretch { band, ramp: ramp.clone(), invert: false });
+        set_renderer(&mut s, RasterRenderer::Stretch { band, ramp: ramp.clone(), invert: false, stops: None });
     }
     s.run("raster.reliefPreset", &json!({"preset": "alpine"})).unwrap();
     assert!(matches!(renderer(&s), RasterRenderer::ShadedRelief { ramp: Some(ref r), .. } if *r == ramp), "{:?}", renderer(&s));

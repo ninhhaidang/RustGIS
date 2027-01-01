@@ -277,7 +277,7 @@ mod desktop {
             record["bands"] = json!(wanted);
             record["bbox"] = json!(bbox);
             made_noted(raster, notes, record, |layer| {
-                layer.style.renderer = RasterRenderer::Stretch { band: 0, ramp, invert: false };
+                layer.style.renderer = RasterRenderer::Stretch { band: 0, ramp, invert: false, stops: None };
                 layer.style.stretch = Stretch::Custom { min, max, bands: None };
             })
         }))

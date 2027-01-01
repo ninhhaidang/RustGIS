@@ -425,6 +425,13 @@ loss_codes! {
         "Set the one that was left out again, keeping only tones or a color ramp and colored light on the layer (Undo brings back what the layer held before the command); for a preset's tones, make the relief grey (`\"grey\": true` on `raster.symbology`) and apply the preset again.",
         "giving a toned relief a color ramp or a light color (`raster.symbology`, or a color scheme with `layer.ramp`), giving tones to a relief that has a ramp or colored light (`raster.symbology`), choosing another Symbology type for a toned relief (`raster.symbology`), or applying a relief preset that holds tones to a layer with a color ramp (`raster.reliefPreset`), which leaves the tones out.",
     ),
+    DroppedColorStops => (
+        "dropped.color-stops",
+        Dropped,
+        "A raster layer's colors at fixed values (its stops) were removed because another way of coloring it replaced them: another band, whose values they weren't set for, a color ramp, a grey or toned relief, another Symbology type, a band combination or the stops a relief preset holds.",
+        "Set the stops again on the band they are for (`\"stops\"` on `raster.symbology`), or Undo.",
+        "choosing a color scheme (`layer.ramp`), another band, ramp, tones or Symbology type (`raster.symbology`), a band combination (`raster.bands`) or a relief preset saved with stops of its own (`raster.reliefPreset`) for a layer drawn with `\"stops\"`.",
+    ),
     DroppedLegendSetting => (
         "dropped.legend-setting",
         Dropped,

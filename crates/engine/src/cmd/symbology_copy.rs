@@ -415,6 +415,9 @@ fn units_of(style: &RasterStyle) -> Vec<&'static str> {
     if matches!(style.stretch, Stretch::Custom { .. }) {
         named.push("stretch limits");
     }
+    if style.renderer.stops().is_some() {
+        named.push("color stops");
+    }
     match style.renderer {
         RasterRenderer::Classify { .. } => named.push("class breaks"),
         RasterRenderer::UniqueValues { .. } => named.push("class values"),

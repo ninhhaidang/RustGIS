@@ -3748,7 +3748,7 @@ fn made_hillshade(raster: Raster, defaults: &rustgis_map::RasterDefaults) -> Res
 /// A hillshade made, drawn as one: stretched in grey, as the raster defaults have it.
 fn hillshade_look(mut m: Made, defaults: &rustgis_map::RasterDefaults) -> Made {
     let style = &mut m.layer.style;
-    style.renderer = rustgis_map::RasterRenderer::Stretch { band: 0, ramp: defaults.ramp.clone(), invert: defaults.invert };
+    style.renderer = rustgis_map::RasterRenderer::Stretch { band: 0, ramp: defaults.ramp.clone(), invert: defaults.invert, stops: None };
     style.stretch = defaults.stretch;
     style.resampling = defaults.resampling;
     m

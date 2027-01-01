@@ -545,7 +545,7 @@ raster.scaled layer? scaled?
 raster.setDefaultStyle fromLayer? layer? ramp? invert? stretch? low? high? n? resampling? reset?
 raster.spectral layer lon? lat? points? zone?
 raster.stretch layer? type low? high? n? min? max? like?
-raster.symbology layer? type band? ramp? invert? classes? method? breaks? azimuth? altitude? zFactor? shadow? sky? texture? fill? ambient? balanced? shadowSoftness? aerial? terrain? flats? generalize? rockHachures? rock? adapt? sunColor? shadowColor? zScaling? zPower? zPixelFactor? tones? grey?
+raster.symbology layer? type band? ramp? invert? stops? stepped? classes? method? breaks? azimuth? altitude? zFactor? shadow? sky? texture? fill? ambient? balanced? shadowSoftness? aerial? terrain? flats? generalize? rockHachures? rock? adapt? sunColor? shadowColor? zScaling? zPower? zPixelFactor? tones? grey?
 raster.zarrInfo path url bbox? variable? anonymous?
 report.activate report
 report.attachments report? field

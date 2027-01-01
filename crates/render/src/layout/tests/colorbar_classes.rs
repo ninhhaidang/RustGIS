@@ -320,7 +320,7 @@ fn a_raster_colorbar_shows_its_colour_scale_as_before() {
         class_labels: Default::default(),
         class_colors: Default::default(),
     };
-    for renderer in [RasterRenderer::Stretch { band: 0, ramp: ramp.clone(), invert: false }, classify] {
+    for renderer in [RasterRenderer::Stretch { band: 0, ramp: ramp.clone(), invert: false, stops: None }, classify] {
         let map = ramp_map(renderer, Stretch::MinMax);
         let l = map.layers.iter().find(|l| l.is_raster()).unwrap();
         let scale = colorbar_scale(l).unwrap();

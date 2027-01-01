@@ -1084,6 +1084,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("shaded-relief-rock-hachures", command_sets_rock_hachures),
+    (super::RASTER_COLOR_STOPS, command_sets_color_stops),
     ("layout-publication-crs", command_gives_publication_crs),
     ("layout-element-anchor", command_anchors_element),
     ("raster-classify-manual", command_classes_raster_by_hand),
@@ -1416,6 +1417,23 @@ fn command_sets_texture(id: &str, params: &Value) -> bool {
             crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "texture").is_some_and(|v| v > 0.0 && v <= 1.0)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_texture)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.symbology` that colours a raster at fixed values (#4002), or steps such colours:
+/// an older reader runs it without the keys, saying nothing, so the raster would be drawn in a ramp
+/// spread over its stretch. Read with the command's own parser, as a recorded `raster.reliefPreset`
+/// step's settings are; `null` and refused values are the ramp an older reader draws.
+fn command_sets_color_stops(id: &str, params: &Value) -> bool {
+    let sets = |p: &Value| matches!(crate::cmd::raster::color_stops(p, None), Ok(Some(_)));
+    match id {
+        "raster.symbology" => {
+            let takes = crate::cmd::raster::symbology_is_relief(params) || crate::cmd::raster::symbology_kind(params) == "stretch";
+            takes && (sets(params) || (params.get("stops").is_none() && params.get("stepped") == Some(&Value::Bool(true))))
+        }
+        "raster.reliefPreset" => params.get("settings").is_some_and(sets),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_color_stops)),
         _ => false,
     }
 }
@@ -4457,6 +4475,12 @@ fn sets_texture(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { texture, .. } if *texture != 0.0))
 }
 
+/// Whether a raster layer is coloured at fixed values (#4002): an older reader would draw its ramp
+/// over the stretch instead, and save the values away.
+fn sets_color_stops(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| r.style.renderer.stops().is_some())
+}
+
 /// Whether a layer gives its Shaded Relief rock hachures (#5195): an older reader would draw it
 /// without and save it away.
 fn sets_rock_hachures(layer: &Layer) -> bool {
@@ -4905,6 +4929,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_tones(layer), "shaded-relief-tones"),
         (sets_texture(layer), "shaded-relief-texture"),
         (sets_rock_hachures(layer), "shaded-relief-rock-hachures"),
+        (sets_color_stops(layer), super::RASTER_COLOR_STOPS),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
         (heat_map(layer), super::HEAT_MAP),
@@ -5065,6 +5090,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut displacing = false;
     let mut texture = false;
     let mut hachured = false;
+    let mut color_stops = false;
     let mut raster_class_style = false;
     let mut keyframe_turn = false;
     let mut undef_kept = false;
@@ -5160,6 +5186,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         tones |= map.layers.iter().any(sets_tones);
         texture |= map.layers.iter().any(sets_texture);
         hachured |= map.layers.iter().any(sets_rock_hachures);
+        color_stops |= map.layers.iter().any(sets_color_stops);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         widths |= map.layers.iter().any(sizes_lines);
         heat |= map.layers.iter().any(heat_map);
@@ -5227,6 +5254,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (tones, "shaded-relief-tones"),
         (texture, "shaded-relief-texture"),
         (hachured, "shaded-relief-rock-hachures"),
+        (color_stops, super::RASTER_COLOR_STOPS),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
         (widths, super::LINE_WIDTH_BY_CAPABILITY),
@@ -6210,6 +6238,9 @@ mod tests {
             "shaded-relief-rock-hachures" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_rock_hachures.rgis")).unwrap()
             }
+            crate::project::RASTER_COLOR_STOPS if wanted => {
+                Project::from_json(include_str!("../../../schema/fixtures/raster_color_stops.rgis")).unwrap()
+            }
             "shaded-relief-texture" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_texture.rgis")).unwrap()
             }
@@ -6337,6 +6368,7 @@ mod tests {
             "shaded-relief-generalize",
             "shaded-relief-texture",
             "shaded-relief-rock-hachures",
+            "raster-color-stops",
             "raster-tone-curve",
             "raster-class-style",
             "shaded-relief-adapt",
@@ -7633,6 +7665,18 @@ mod tests {
             (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0.5"})),
             // The texture (#3146): null, 0 and a refused value are the none an older reader draws.
             (&["shaded-relief-rock-hachures"], "raster.symbology", json!({"type": "shadedRelief", "rockHachures": {}})),
+            // Colours at fixed values (#4002), read as the command reads them.
+            (&["raster-color-stops"], "raster.symbology", json!({"type": "shadedRelief", "stops": [[0, "#000000"], [9, "#FFFFFF"]]})),
+            (&["raster-color-stops"], "raster.symbology", json!({"stops": [[0, "#000000"], [9, "#FFFFFF"]]})),
+            (&["raster-color-stops"], "raster.symbology", json!({"type": "stretch", "stepped": true})),
+            (&[], "raster.symbology", json!({"type": "stretch", "stops": null})),
+            (&[], "raster.symbology", json!({"type": "stretch", "stops": [[9, "#000000"], [0, "#FFFFFF"]]})),
+            (&[], "raster.symbology", json!({"type": "classify", "stops": [[0, "#000000"], [9, "#FFFFFF"]]})),
+            (
+                &["raster-relief-preset", "raster-color-stops"],
+                "raster.reliefPreset",
+                json!({"preset": "Mine", "settings": {"stops": [[0, "#000000"], [9, "#FFFFFF"]]}}),
+            ),
             (&["shaded-relief-texture"], "raster.symbology", json!({"type": "shadedRelief", "texture": 0.65})),
             (&["shaded-relief-texture"], "raster.symbology", json!({"type": "hillshade", "texture": "1"})),
             (&[], "raster.symbology", json!({"type": "shadedRelief", "texture": null})),
@@ -11308,6 +11352,7 @@ mod tests {
             "tones",
             "texture",
             "rock_hachures",
+            "stops",
             "sun_color",
             "shadow_color",
         ] {
@@ -11315,6 +11360,7 @@ mod tests {
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
                 "rock_hachures" => serde_json::to_value(rustgis_map::raster::RockHachures::DEFAULT).unwrap(),
+                "stops" => json!({"at": [[0.0, [0, 0, 0, 255]], [9.0, [255, 255, 255, 255]]]}),
                 "flats" => json!({"amount": 0.0, "size": 6}),
                 "z_adjust" => json!({"power": 0.664, "factor": 0.024}),
                 "tones" => json!({"flat": [1, 2, 3, 255]}),
@@ -11342,6 +11388,7 @@ mod tests {
                     "tones" => "shaded-relief-tones",
                     "texture" => "shaded-relief-texture",
                     "rock_hachures" => "shaded-relief-rock-hachures",
+                    "stops" => "raster-color-stops",
                     "sun_color" | "shadow_color" => "shaded-relief-light-color",
                     _ => "shaded-relief-effects",
                 };

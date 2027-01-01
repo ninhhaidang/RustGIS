@@ -2281,6 +2281,21 @@ Classify keeps its explicit class breaks and swatch assignments.
 The output colour channels are still 8-bit; brightness, contrast, gamma and the tone curve apply
 after the ramp.
 
+**Colours at fixed values** (`raster.symbology` `"stops": [[0, "#4E7A52"], [756, "#C9C7A0"], [2700, "#FAF8F2"]]`),
+on a Stretch or a Shaded Relief, colour each cell by its own value, in the band's units, so 756 m
+is the same colour on every elevation model and at every stretch. Give 2 to 64 stops as
+`[value, "#RRGGBB"]`, the values ascending. Between two stops the colours mix; `"stepped": true`
+holds each stop's colour up to the next one instead, as in a layer-tinted map. Below the first stop
+and above the last, their own colours are drawn. The colour ramp, its inversion and the stretch stay
+under the stops without colouring anything, and `"stops": null` goes back to them. Left out, the
+layer's stops are kept, also from a Stretch to a Shaded Relief of the same band. A `"ramp"` given
+without `"stops"`, `layer.ramp`, another band, tones, a grey relief and any other Symbology type
+take them off, and that is said (`dropped.color-stops`). The Layers pane lists the stops' values,
+and a layout's colorbar draws their colours over the stretch's range, with its regular ticks. The
+Symbology pane keeps a layer's stops and says it has them; they are set by the command only. A
+relief preset saved with stops replaces the layer's, and that is said too. A project with stops
+needs `raster-color-stops`: an older RustGIS refuses it rather than draw the ramp.
+
 **Curve** (`raster.curve`) gives a raster layer a tone curve: points that map the tones it draws
 (0 to 255) to new ones, so you can lift the darkest shadows without greying the lit slopes, or
 steepen only the mid-tones. It acts on the layer's final colours, after its symbology (Shaded
@@ -2554,6 +2569,8 @@ terrain type, flat-area detail, generalisation, texture shading, light adapted t
 coloured light (the sun and shadow colours), rock and rock hachures. A setting a preset
 leaves out goes to its default, as does one set to `null` (an object's keys too). The colour ramp, band, stretch and
 resampling of a Shaded Relief stay: they belong to the data and the map, the light to the terrain.
+Colours at fixed values (`stops`) are saved with a preset when its relief has them, and applied with
+it; a preset without them leaves the layer's own.
 A layer drawn otherwise becomes a Shaded Relief with its colour ramp, or grey when it has none (an
 RGB image, a colour table) or a qualitative one (Unique Values), and takes the stretch a new Shaded
 Relief has (a stretch of none on more than bytes becomes the default one). **Apply…** offers the built-in presets and those you saved:

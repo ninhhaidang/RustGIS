@@ -158,6 +158,9 @@ classes as they are, where an older reader ignores it and makes them anew),
 `shaded-relief-rock-hachures` (a Shaded Relief's rock hachures, stored as `rock_hachures`, left out
 when none, or set by a saved step's `"rockHachures"` object on a Shaded Relief or in a recorded
 relief preset's settings, where `false` and `null` are none),
+`raster-color-stops` (a Stretch's or a Shaded Relief's colours at fixed values, stored as `stops`,
+left out when none, or set by a saved step's `"stops"` or `"stepped": true`, or in a recorded relief
+preset's settings),
 `shaded-relief-light` (a Shaded Relief's ambient or balanced light),
 `shaded-relief-shadow-softness` (a softness stored for a Shaded Relief's cast shadows, or set by a saved step;
 `raster.symbology` stores the default as none),

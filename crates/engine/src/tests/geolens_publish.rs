@@ -2531,7 +2531,7 @@ fn geolens_map_publish_sends_a_raster_layer_as_a_cloud_optimised_geotiff() {
     let id = add_raster(&mut s);
     // The layer draws its second band: that is the band published.
     s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().style.renderer =
-        rustgis_map::RasterRenderer::Stretch { band: 1, ramp: rustgis_map::Ramp::Viridis, invert: false };
+        rustgis_map::RasterRenderer::Stretch { band: 1, ramp: rustgis_map::Ramp::Viridis, invert: false, stops: None };
     s.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap();
     s.run("project.save", &json!({"path": d.0.join("r.rgis")})).unwrap();
     // A server that takes no GeoTIFF can't have the raster: Analyze says so, and Publish refuses.

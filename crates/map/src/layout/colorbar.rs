@@ -69,7 +69,10 @@ pub fn colorbar_layer<'a>(map: &'a Map, layer: Option<&str>) -> Option<&'a Layer
         Some(n) => map.layer_by_name(n).filter(|l| colorbar_shows(l)),
         None => map.layers.iter().filter(|l| map.shows(l)).find(|l| {
             l.raster.as_ref().is_some_and(|r| match r.data {
-                None => matches!(r.style.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { ramp: Some(_), .. }),
+                None => {
+                    r.style.renderer.stops().is_some()
+                        || matches!(r.style.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { ramp: Some(_), .. })
+                }
                 Some(_) => !r.style.renderer.draws_classes() && color_scale(r).is_some(),
             })
         }),
@@ -99,12 +102,29 @@ pub fn color_scale(rl: &RasterLayer) -> Option<ColorScale> {
     };
     let at = |v: f64| colorizer.key_color(&[v as f32], shade).map(Rgba);
     match &style.renderer {
-        RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { ramp: Some(_), .. } => {
+        // A grey relief coloured at fixed values (#4002) has a scale too.
+        RasterRenderer::Stretch { .. }
+        | RasterRenderer::ShadedRelief { ramp: Some(_), .. }
+        | RasterRenderer::ShadedRelief { stops: Some(_), .. } => {
             let n = Normalizer::drawn(&style, r, 0, stats);
             let (lo, hi) = (n.lo, n.hi);
-            let colors = (0..RAMP_SAMPLES)
+            let mut colors: Vec<Rgba> = (0..RAMP_SAMPLES)
                 .map(|i| at(lo + (hi - lo) * i as f64 / (RAMP_SAMPLES - 1) as f64).unwrap_or(Rgba::new(0, 0, 0, 0)))
                 .collect();
+            // Stops may stand closer together than the samples, which would step over their colours:
+            // each takes the sample nearest it, or the next one where the stop below has that.
+            let mut free = 0;
+            let own = style.renderer.stops().map_or(&[][..], |s| s.at());
+            for (v, _) in own.iter().filter(|(v, _)| lo < hi && (lo..=hi).contains(v)) {
+                let near = ((v - lo) / (hi - lo) * (RAMP_SAMPLES - 1) as f64).round() as usize;
+                let i = near.max(free);
+                if i <= near + 1
+                    && let (Some(sample), Some(c)) = (colors.get_mut(i), at(*v))
+                {
+                    *sample = c;
+                    free = i + 1;
+                }
+            }
             Some(ColorScale::Ramp { lo, hi, colors })
         }
         RasterRenderer::Classify { breaks, ramp, .. } => {

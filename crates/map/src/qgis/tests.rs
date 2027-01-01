@@ -1320,7 +1320,7 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
            <provider><resampling enabled="true" zoomedInResamplingMethod="bilinear" zoomedOutResamplingMethod="nearestNeighbour"/></provider>"#,
     );
     let r = s.raster.unwrap();
-    let RasterRenderer::Stretch { band: 0, ramp, invert: false } = &r.renderer else { panic!("{:?}", r.renderer) };
+    let RasterRenderer::Stretch { band: 0, ramp, invert: false, .. } = &r.renderer else { panic!("{:?}", r.renderer) };
     assert_eq!((ramp.at(0.0).a(), ramp.at(1.0)), (0, Rgba::rgb(0x3f, 0x3f, 0x3f)));
     assert_eq!(r.stretch, Stretch::custom(0.0, 1.0));
     assert_eq!((r.brightness, r.contrast, r.gamma, r.resampling), (20.0, -10.0, 2.0, Resampling::Bilinear));
@@ -1482,6 +1482,7 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         }
     );
     assert!(report.notes.iter().any(|n| n.text.contains("saturation")));

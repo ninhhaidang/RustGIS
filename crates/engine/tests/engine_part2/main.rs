@@ -15533,7 +15533,7 @@ fn multiband_rasters_choose_an_rgb_default_when_added() {
         [expected.clone(), expected.clone(), expected],
         "clip, projection and resample must preserve RGB interpretations"
     );
-    let grey = |band| RasterRenderer::Stretch { band, ramp: rustgis_map::Ramp::gray(), invert: false };
+    let grey = |band| RasterRenderer::Stretch { band, ramp: rustgis_map::Ramp::gray(), invert: false, stops: None };
     s.run("layer.addDataBytes", &json!({"fileName": "Single.tif", "data": tiff(1, ColorHint::Gray, &[], &[], &[])})).unwrap();
     assert_eq!(s.map().layer_by_name("Single").unwrap().raster.as_ref().unwrap().style.renderer, grey(0));
     let palette = rustgis_data::raster::cog::example_with(&rustgis_data::raster::cog::Example {

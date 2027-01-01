@@ -3366,7 +3366,7 @@ fn raster_info_reports_the_stretch_the_extent_in_its_system_and_the_file() {
     let rl = s.map_mut().layer_mut(grey_id).unwrap().raster.as_mut().unwrap();
     let was = std::mem::replace(
         &mut rl.style.renderer,
-        rustgis_map::RasterRenderer::Stretch { band: 5, ramp: Default::default(), invert: false },
+        rustgis_map::RasterRenderer::Stretch { band: 5, ramp: Default::default(), invert: false, stops: None },
     );
     let info = s.run("raster.info", &json!({"layer": "grey"})).unwrap();
     let past = &info["drawnBounds"]["bands"];
@@ -23826,7 +23826,7 @@ fn default_raster_style_applies_to_new_rasters() {
     assert!(!s.dirty() && s.undo_label() == undo, "an app setting, not a project change");
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
     let st = style(&s);
-    assert_eq!(st.renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Viridis, invert: false });
+    assert_eq!(st.renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Viridis, invert: false, stops: None });
     assert_eq!(st.stretch, Stretch::StandardDeviation { n: 2.5 });
     assert_eq!(st.resampling, Resampling::Bilinear);
     // RGB keeps its channels and takes the default stretch and resampling.
@@ -23857,7 +23857,7 @@ fn default_raster_style_applies_to_new_rasters() {
     s.run("raster.setDefaultStyle", &json!({"reset": true})).unwrap();
     assert_eq!(s.raster_defaults, rustgis_map::RasterDefaults::default());
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64(), "name": "dem3"})).unwrap();
-    assert_eq!(style(&s).renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::gray(), invert: false });
+    assert_eq!(style(&s).renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::gray(), invert: false, stops: None });
     // An inverted stretch stays inverted when only its band changes (the pane sends no invert).
     let scene = |s: &Session| s.map().layer_by_name("scene").unwrap().raster.as_ref().unwrap().style.renderer.clone();
     s.run("raster.symbology", &json!({"layer": "scene", "type": "stretch", "band": 1, "invert": true})).unwrap();

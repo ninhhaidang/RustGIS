@@ -308,10 +308,13 @@ pub const CAPABILITIES: &[&str] = &[
     FEATURE_BLEND,
     BLEND_TONES,
     SELECT_TABLE,
+    RASTER_COLOR_STOPS,
 ];
 /// A layer or tile layer blended with Soft Light, Hard Light, Color or Luminosity
 /// (`Blend::is_tones`, #3998): an older reader doesn't know the mode, so it can't read the layer.
 pub(crate) const BLEND_TONES: &str = "blend-tones";
+/// A raster coloured at fixed values (#4002).
+pub(crate) const RASTER_COLOR_STOPS: &str = "raster-color-stops";
 /// A layer whose features blend with each other (`Layer::feature_blend`, #2521): an older reader
 /// would draw them over one another and save the project again without it.
 pub(crate) const FEATURE_BLEND: &str = "feature-blend";

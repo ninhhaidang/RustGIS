@@ -9,8 +9,8 @@ use rustgis_data::raster::{self, Raster};
 use rustgis_geom::Extent;
 use rustgis_map::curve::{self, Channel, ToneCurve};
 use rustgis_map::raster::{
-    BroughtIn, Flats, GENERALIZE_MAX, Normalizer, Ranged, RasterLayer, RasterMask, RasterRenderer, RasterStyle, ReliefTones, Resampling,
-    Rock, RockHachures, Stretch, ZAdjust, classify_manual, classify_masked, short_num, unique_values,
+    BroughtIn, Flats, GENERALIZE_MAX, Normalizer, Ranged, RasterLayer, RasterMask, RasterRenderer, RasterStops, RasterStyle, ReliefTones,
+    Resampling, Rock, RockHachures, Stretch, ZAdjust, classify_manual, classify_masked, short_num, unique_values,
 };
 use rustgis_map::{ClassMethod, Ramp, RasterDefaults};
 use serde_json::{Value, json};
@@ -128,7 +128,7 @@ pub fn commands() -> Vec<C> {
             })
             .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hdf (HDF4, such as MODIS)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.las|.laz|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, one of an HDF4 file's rasters by name, or a PDF's page number (the first when left out or blank); a GeoParquet's geometry column (as layer.addData)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "columns"? (as layer.addData), "credit"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)", "scaled"?: bool (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?: 0..90, "zFactor"?: 0.001..1000 (shadedRelief: altitude, zFactor, shadow, sky, fill and ambient outside their range are brought into it, and said), "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rockHachures"?: {"from"?: 0..89|null, "spacing"?: 0.5..50, "length"?: 0.2..50, "width"?: 0.05..10, "color"?: #RRGGBB} | false (shadedRelief: rock hachures, short strokes run downhill on ground steeper than from degrees (without the Z factor; null, the default: the rock's to, else 40), seeded spacing mm apart on the page (default 1.2) at any scale, each length mm long (default 3) or until the slope falls below from, width points wide (default 0.25), color (default #4A4440); drawn over the relief and under the layers above, vector in PDF and SVG unless the layer is masked or toned; a generalised relief's hachures follow the smoothed heights; not drawn on a raster read in place, and web tiles refuse a layer with them; left out, kept; an object's missing keys keep the current ones or the defaults; false or null, none, the default), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light (after it on a toned relief, so a slope that is fully rock is the rock colour), from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "zScaling"?: "none"|"adjusted"|null (shadedRelief: "adjusted" lights with a Z factor that grows as the map zooms out, zFactor + p^zPower × zPixelFactor, p being the ground size of a drawn pixel in metres at the view's centre (never below the DEM's cell), so the relief doesn't flatten; applies to the sun's and the fill light, while cast shadows and the sky keep zFactor; left out, kept; null or "none", the default: zFactor at every scale), "zPower"?: 0..2|null (shadedRelief, adjusted: the power of p, default 0.664; refused without "adjusted"), "zPixelFactor"?: 0..1000|null (shadedRelief, adjusted: the term's factor, default 0.024; refused without "adjusted"), "tones"?: {"shadow"?: #RRGGBB, "flat"?: #RRGGBB, "highlight"?: #RRGGBB} | null (shadedRelief, grey: the relief drawn from flat ground to its shadow and its highlight, each mixed in linear light: flat ground draws the flat color (default white) at any sun altitude, a slope turned from the sun goes toward the shadow color (default the flat color at a quarter of its light) and the sun's brightest light toward the highlight color (default white); rock, haze and the layer's enhancements still apply; makes the relief grey, and is refused beside an explicit "ramp", "sunColor" or "shadowColor", which color it too; left out, kept; a new object replaces the whole, a color left out or null is its default; null or false, the default: none), "grey"?: bool (shadedRelief without its colour ramp)}"#,
+            r##"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "stops"?: [[value, "#RRGGBB"], …] | null (stretch, shadedRelief: colours at fixed values of the band, in its units, 2 to 64 in ascending order, drawn instead of the ramp whatever the stretch, so one height has one colour on every raster: mixed linearly between two stops, the first's below them and the last's above; left out, kept on the same band until a "ramp" or "grey": true is given; the ramp, its "invert" and the stretch wait for null, which draws them again), "stepped"?: bool (with stops: each colour held up to the next stop, unmixed; left out, kept), "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?: 0..90, "zFactor"?: 0.001..1000 (shadedRelief: altitude, zFactor, shadow, sky, fill and ambient outside their range are brought into it, and said), "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rockHachures"?: {"from"?: 0..89|null, "spacing"?: 0.5..50, "length"?: 0.2..50, "width"?: 0.05..10, "color"?: #RRGGBB} | false (shadedRelief: rock hachures, short strokes run downhill on ground steeper than from degrees (without the Z factor; null, the default: the rock's to, else 40), seeded spacing mm apart on the page (default 1.2) at any scale, each length mm long (default 3) or until the slope falls below from, width points wide (default 0.25), color (default #4A4440); drawn over the relief and under the layers above, vector in PDF and SVG unless the layer is masked or toned; a generalised relief's hachures follow the smoothed heights; not drawn on a raster read in place, and web tiles refuse a layer with them; left out, kept; an object's missing keys keep the current ones or the defaults; false or null, none, the default), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light (after it on a toned relief, so a slope that is fully rock is the rock colour), from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "zScaling"?: "none"|"adjusted"|null (shadedRelief: "adjusted" lights with a Z factor that grows as the map zooms out, zFactor + p^zPower × zPixelFactor, p being the ground size of a drawn pixel in metres at the view's centre (never below the DEM's cell), so the relief doesn't flatten; applies to the sun's and the fill light, while cast shadows and the sky keep zFactor; left out, kept; null or "none", the default: zFactor at every scale), "zPower"?: 0..2|null (shadedRelief, adjusted: the power of p, default 0.664; refused without "adjusted"), "zPixelFactor"?: 0..1000|null (shadedRelief, adjusted: the term's factor, default 0.024; refused without "adjusted"), "tones"?: {"shadow"?: #RRGGBB, "flat"?: #RRGGBB, "highlight"?: #RRGGBB} | null (shadedRelief, grey: the relief drawn from flat ground to its shadow and its highlight, each mixed in linear light: flat ground draws the flat color (default white) at any sun altitude, a slope turned from the sun goes toward the shadow color (default the flat color at a quarter of its light) and the sun's brightest light toward the highlight color (default white); rock, haze and the layer's enhancements still apply; makes the relief grey, and is refused beside an explicit "ramp", "sunColor" or "shadowColor", which color it too; left out, kept; a new object replaces the whole, a color left out or null is its default; null or false, the default: none), "grey"?: bool (shadedRelief without its colour ramp)}"##,
         ),
         C::new("raster.stretch", "Stretch Type", "Style › Rendering", stretch).inputs(stretch_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
@@ -871,9 +871,12 @@ fn set_default_style(s: &mut Session, p: &Value) -> CmdResult {
         let (id, _) = get(s, p, "reading the current display style")?;
         let l = s.map().layer(id).ok_or("no such layer")?;
         let style = &l.raster.as_ref().ok_or_else(|| format!("{} isn't a raster layer", l.name))?.style;
-        let RasterRenderer::Stretch { ramp, invert, .. } = &style.renderer else {
+        let RasterRenderer::Stretch { ramp, invert, stops, .. } = &style.renderer else {
             return Err(format!("{}: only a Stretch symbology can be the default (it has {})", l.name, style.renderer.label()));
         };
+        if stops.is_some() {
+            return Err(format!("{}: colors at fixed values are in this raster's own units; pick a color ramp first", l.name));
+        }
         if matches!(style.stretch, Stretch::Custom { .. }) {
             return Err(format!("{}: a custom stretch is in this raster's own units; pick another stretch type first", l.name));
         }
@@ -3381,6 +3384,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
     let mut ramp_replaced = false;
     let mut light_replaced = false;
     let mut tones_removed = false;
+    let mut stops_dropped = false;
     with(s, p, |rl, r| {
         let cur_band = rl.style.renderer.bands().first().copied().unwrap_or(0);
         let bi = bnd.unwrap_or(cur_band).min(r.band_count().saturating_sub(1));
@@ -3391,17 +3395,36 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
             dropped = class_labels.len() + class_colors.len();
         }
         let cur_ramp = rl.style.renderer.ramp();
+        // Colours at fixed values (#4002) stay on their own band, whose units they are in, until
+        // another way of colouring it is asked for.
+        let cur_stops = rl.style.renderer.stops().cloned();
+        let had_stops = cur_stops.is_some();
+        let takes_stops = kind == "stretch" || symbology_is_relief(p);
+        let replaced = ramp.is_some() || (symbology_is_relief(p) && (b(p, "grey") == Some(true) || relief_tones(p, None)?.is_some()));
+        // A ramp given with stops only waits under them, so what is left out ("stepped") is kept.
+        let keeps = takes_stops && bi == cur_band && (!replaced || p.get("stops").is_some());
+        let stops = color_stops(p, cur_stops.filter(|_| keeps))?;
+        if stops.is_some() && !takes_stops {
+            return Err("\"stops\" color a Stretch or a Shaded Relief: give one of them as \"type\"".into());
+        }
+        let stops_off = p.get("stops").is_some_and(Value::is_null);
+        stops_dropped = had_stops && !keeps && !stops_off;
+        // The layer's stretch waits under stops as its ramp does, "none" too, and is there again after them.
+        let stretch_waits = (stops.is_some() || (had_stops && stops_off))
+            && matches!(rl.style.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { .. });
         // Another Symbology type takes the relief's tones with it: said (#3997).
         if !symbology_is_relief(p) && matches!(rl.style.renderer, RasterRenderer::ShadedRelief { tones: Some(_), .. }) {
             tones_removed = true;
         }
         rl.style.renderer = match kind.as_str() {
             "stretch" => {
-                let ramp = ramp.or(cur_ramp.filter(|r| !r.is_qualitative())).unwrap_or_else(Ramp::gray);
+                // Under stops (#4002) the Stretch's own ramp waits as it is, a qualitative one too.
+                let waits = (stops.is_some() || had_stops) && matches!(rl.style.renderer, RasterRenderer::Stretch { .. });
+                let ramp = ramp.or(cur_ramp.filter(|r| waits || !r.is_qualitative())).unwrap_or_else(Ramp::gray);
                 // Left out, a stretch keeps its own inversion (a band change); a new one isn't inverted.
                 let cur_invert = matches!(rl.style.renderer, RasterRenderer::Stretch { invert: true, .. });
                 let invert = b(p, "invert").unwrap_or(cur_invert);
-                RasterRenderer::Stretch { band: bi, ramp, invert }
+                RasterRenderer::Stretch { band: bi, ramp, invert, stops }
             }
             "rgb" => {
                 if r.band_count() < 3 {
@@ -3573,10 +3596,20 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 // A ramp or a light color given with `"tones": null` takes the layer's tones: said.
                 // (`"grey": true` discards a ramp given beside it, so it takes nothing.)
-                let ramp_applies = ramp.is_some() && !b(p, "grey").unwrap_or(false);
+                let ramp_applies = (ramp.is_some() && !b(p, "grey").unwrap_or(false)) || stops.is_some();
                 if tones.is_none() && cur_tones.is_some() && (ramp_applies || sun.is_some() || shade.is_some()) {
                     tones_removed = true;
                 }
+                if stops.is_some() && (tones.is_some() || b(p, "grey") == Some(true)) {
+                    return Err("\"stops\" color a Shaded Relief: give \"tones\": null and leave \"grey\" out".into());
+                }
+                // Left out, the ramp under stops is the layer's own, or none for a grey relief, so
+                // taking them off draws what they were set over.
+                let under = match (stops.is_some() || had_stops, &rl.style.renderer) {
+                    (true, RasterRenderer::ShadedRelief { ramp, .. }) => ramp.clone(),
+                    (true, _) => cur_ramp.filter(|r| !r.is_qualitative()).or(Some(Ramp::Terrain)),
+                    (false, _) => Some(Ramp::Terrain),
+                };
                 if tones.is_some() {
                     if p.get("ramp").is_some_and(|v| !v.is_null()) {
                         return Err(
@@ -3594,7 +3627,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 RasterRenderer::ShadedRelief {
                     band: bi,
-                    ramp: if tones.is_some() { None } else { ramp.or(Some(Ramp::Terrain)).filter(|_| !b(p, "grey").unwrap_or(false)) },
+                    ramp: if tones.is_some() { None } else { ramp.or(under).filter(|_| !b(p, "grey").unwrap_or(false)) },
                     azimuth: f(p, "azimuth").unwrap_or(315.0).rem_euclid(360.0),
                     altitude: f(p, "altitude").unwrap_or(45.0).clamp(0.0, 90.0),
                     z_factor: f(p, "zFactor").unwrap_or(1.0).clamp(0.001, 1000.0),
@@ -3654,6 +3687,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                         None => cur_hachures,
                         Some(v) => relief_hachures(v, cur_hachures)?,
                     },
+                    stops,
                 }
             }
             other => return Err(format!("unknown raster symbology '{other}'")),
@@ -3663,13 +3697,16 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
             RasterRenderer::Colormap { .. } | RasterRenderer::UniqueValues { .. } | RasterRenderer::Classify { .. }
         ) {
             rl.style.stretch = Stretch::None;
-        } else if rl.style.stretch == Stretch::None && r.data_type != "UInt8" {
+        } else if rl.style.stretch == Stretch::None && r.data_type != "UInt8" && !stretch_waits {
             rl.style.stretch = Stretch::default();
         }
         Ok(())
     })?;
     let layer = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
     say_dropped_class_style(s, &layer, dropped);
+    if stops_dropped {
+        say_dropped_color_stops(s, &layer);
+    }
     match (ramp_replaced, light_replaced) {
         (true, true) => s.notify_loss(
             rustgis_data::loss::LossCode::DroppedReliefColor,
@@ -3911,6 +3948,56 @@ pub(crate) fn say_dropped_class_style(s: &mut Session, layer: &str, n: usize) {
         rustgis_data::loss::LossCode::DroppedClassStyle,
         crate::notice_text::NoticeText::format(template, [("layer", layer.to_string().into()), ("n", n.to_string().into())]),
     );
+}
+
+/// Says that a raster's colours at fixed values (#4002) were taken off by another way of colouring
+/// it: a loss, `dropped.color-stops`.
+pub(crate) fn say_dropped_color_stops(s: &mut Session, layer: &str) {
+    s.notify_loss(
+        rustgis_data::loss::LossCode::DroppedColorStops,
+        NoticeText::format(
+            "{layer}: its colors at fixed values were removed, as another band, color ramp or symbology replaced them",
+            [("layer", layer.to_string().into())],
+        ),
+    );
+}
+
+/// `raster.symbology`'s `"stops"` and `"stepped"` (#4002): `[value, "#RRGGBB"]` pairs, or `null`
+/// for none. Left out, each keeps the layer's (`current`).
+pub(crate) fn color_stops(p: &Value, current: Option<RasterStops>) -> Result<Option<RasterStops>, String> {
+    let stepped = match p.get("stepped") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(v)) => Some(*v),
+        Some(_) => return Err("\"stepped\" must be true or false".into()),
+    };
+    let kept = current.as_ref().is_some_and(RasterStops::stepped);
+    let at = match p.get("stops") {
+        None => current.map(|c| c.at().to_vec()),
+        Some(Value::Null) => None,
+        Some(Value::Array(given)) => {
+            let pair = |v: &Value| match v.as_array().map(Vec::as_slice) {
+                Some([value, Value::String(color)]) => Some((value.as_f64()?, rustgis_map::Rgba::from_opaque_hex(color)?)),
+                _ => None,
+            };
+            // Counted before they are read, so a huge list is refused as cheaply as a short one.
+            RasterStops::check_count(given.len())?;
+            let read = given
+                .iter()
+                .map(|v| pair(v).ok_or_else(|| "each of \"stops\" must be [value, \"#RRGGBB\"]: a number and an opaque color".to_string()));
+            Some(read.collect::<Result<Vec<_>, _>>()?)
+        }
+        Some(_) => return Err("\"stops\" must be a list of [value, \"#RRGGBB\"], or null for none".into()),
+    };
+    match at {
+        Some(at) => RasterStops::new(at, stepped.unwrap_or(kept)).map(Some),
+        None if stepped == Some(true) => Err("\"stepped\" goes with \"stops\", the colors it holds".into()),
+        None => Ok(None),
+    }
+}
+
+/// A raster's stops as `raster.symbology` takes them.
+pub(crate) fn stops_json(stops: &RasterStops) -> Value {
+    json!(stops.at().iter().map(|(v, c)| json!([v, c.hex()])).collect::<Vec<_>>())
 }
 
 /// `raster.symbology`'s `"type"` as the command matches it: lower case, without spaces, `_` or `-`;
@@ -4227,10 +4314,10 @@ fn repair_relief_tones(s: &mut Session, range: std::ops::Range<usize>, which: &i
         let map = m.name.clone();
         for l in m.layers.iter_mut().filter(|l| which(l)) {
             let name = l.name.clone();
-            if let Some(RasterRenderer::ShadedRelief { ramp, sun_color, shadow_color, tones, .. }) =
+            if let Some(RasterRenderer::ShadedRelief { ramp, stops, sun_color, shadow_color, tones, .. }) =
                 l.raster.as_mut().map(|r| &mut r.style.renderer)
                 && tones.is_some()
-                && (ramp.is_some() || sun_color.is_some() || shadow_color.is_some())
+                && (ramp.is_some() || stops.is_some() || sun_color.is_some() || shadow_color.is_some())
             {
                 *tones = None;
                 set.push(NoticeText::format("{layer} in {map}", [("layer", name.into()), ("map", map.clone().into())]));
@@ -4240,11 +4327,11 @@ fn repair_relief_tones(s: &mut Session, range: std::ops::Range<usize>, which: &i
     let text = match set.len() {
         0 => return,
         1 => NoticeText::format(
-            "{layer}: its Shaded Relief's tones were set with a color ramp or a light color, which color it too, so the tones are removed",
+            "{layer}: its Shaded Relief's tones were set with a color ramp, color stops or a light color, which color it too, so the tones are removed",
             [("layer", NoticeText::list_capped(set))],
         ),
         n => NoticeText::format(
-            "{count} Shaded Reliefs had tones set with a color ramp or a light color, which color them too, so the tones are removed: {layers}",
+            "{count} Shaded Reliefs had tones set with a color ramp, color stops or a light color, which color them too, so the tones are removed: {layers}",
             [("count", n.to_string().into()), ("layers", NoticeText::list_capped(set))],
         ),
     };
@@ -4632,12 +4719,15 @@ fn bands(s: &mut Session, p: &Value) -> CmdResult {
             (band(p, "red", &r)?.unwrap_or(cur.0), band(p, "green", &r)?.unwrap_or(cur.1), band(p, "blue", &r)?.unwrap_or(cur.2))
         }
     };
-    // A Classify's labels and colours set by hand, which the band combination replaces.
+    // A Classify's labels and colours set by hand, or colours at fixed values, which the band
+    // combination replaces.
     let mut dropped = 0usize;
+    let mut stops_dropped = false;
     let out = with(s, p, |rl, r| {
         if let RasterRenderer::Classify { class_labels, class_colors, .. } = &rl.style.renderer {
             dropped = class_labels.len() + class_colors.len();
         }
+        stops_dropped = rl.style.renderer.stops().is_some();
         let before = match rl.style.renderer {
             RasterRenderer::Rgb { red, green, blue } => Some([red, green, blue]),
             _ => None,
@@ -4670,6 +4760,9 @@ fn bands(s: &mut Session, p: &Value) -> CmdResult {
     })?;
     let layer = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).map(|l| l.name.clone()).unwrap_or_default();
     say_dropped_class_style(s, &layer, dropped);
+    if stops_dropped {
+        say_dropped_color_stops(s, &layer);
+    }
     Ok(out)
 }
 
@@ -4716,10 +4809,10 @@ fn stretch_settings(style: &RasterStyle) -> Value {
 /// The bounds each drawn channel is stretched between, as the map draws them (the mask's pixels
 /// left out). With DRA on they come from the pixels in view, which only drawing reads: said, with
 /// no numbers, unless the stretch's bounds are fixed. A layer drawn by classes, a colour table or
-/// relief has no stretch: no bands.
+/// relief, or by colours at fixed values, has no stretch: no bands.
 fn drawn_bounds(rl: &RasterLayer, r: &Raster) -> Value {
     let channels: &[&str] = match &rl.style.renderer {
-        RasterRenderer::Stretch { .. } => &["gray"],
+        RasterRenderer::Stretch { stops: None, .. } => &["gray"],
         RasterRenderer::Rgb { .. } => &["red", "green", "blue"],
         _ => &[],
     };
@@ -4916,6 +5009,8 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         "renderer": rl.style.renderer.label(),
         "stretch": rl.style.stretch.label(),
         "mask": (!rl.style.mask.is_empty()).then(|| rl.style.mask.label()),
+        "stops": rl.style.renderer.stops().map(stops_json),
+        "stepped": rl.style.renderer.stops().map(RasterStops::stepped),
         "stretchSettings": stretch_settings(&rl.style),
         "drawnBounds": drawn_bounds(rl, &r),
         "extentInCrs": placed.then(|| json!({"xmin": x.0.min(x.1), "ymin": y.0.min(y.1), "xmax": x.0.max(x.1), "ymax": y.0.max(y.1), "unit": unit})),

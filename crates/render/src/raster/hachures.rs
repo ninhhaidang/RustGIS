@@ -556,6 +556,7 @@ mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: hachures,
+            stops: None,
         };
         style
     }
