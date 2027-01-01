@@ -281,6 +281,7 @@ layer.mergeFeatures layer? on
 layer.move layer? to
 layer.moveDown layer?
 layer.moveUp layer?
+layer.new geometry name? crs? fields?
 layer.noFill layer?
 layer.orderClasses layer? values? by?
 layer.outdent layer?

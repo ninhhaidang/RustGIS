@@ -1,5 +1,5 @@
 //! Project items: folder connections, map and layer files, styles, project templates, packages,
-//! layer templates, tasks, and 3D export (Home › Add; Data › Layer Templates and Styles; Publish ›
+//! empty and template layers, tasks, and 3D export (Home › Add; Data › Layer Templates and Styles; Publish ›
 //! Package, Save As and Output; Command Search for map/template imports).
 
 use std::borrow::Cow;
@@ -278,6 +278,9 @@ pub fn commands() -> Vec<C> {
             .export("Package Results", |s, p| item_work(s, "gpPackage", p)).inputs(gp_package_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .view()
         .params(r#"{"path": "*.rgisgpk"}"#),
+        // Empty feature layers.
+        C::new("layer.new", "New Layer", "Data", layer_new).roles(&[]).effects(crate::policy::Effects::NONE)
+            .params(r#"{"geometry": "point"|"line"|"polygon", "name"?: string (default: Points, Lines or Polygons), "crs"?: EPSG:…|ESRI:…|WKT|PROJ|ENGINEERING (default: the project's coordinate system; null or empty also uses it; when the project has none, WGS 84), "fields"?: [{"name": string, "type": "long"|"double"|"text"|"boolean"|"date"|"datetime"}] (none by default; no template fields; at most 4096). Project-only: path, layer, z, m, field length and precision aren't supported"#),
         // Layer templates.
         C::new("layer.template", "Layer Template", "Data › Layer Templates", layer_template).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"template": "points"|"lines"|"polygons"|"places"|"routes"|"areas"|"observations"|"annotationPoints"|"annotationPolygons", "name"?: string}"#),
@@ -1577,6 +1580,95 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
         s.say(said);
     }
     Ok(archive)
+}
+
+const MAX_NEW_LAYER_FIELDS: usize = 4096;
+
+/// Creates an editable project layer. Only bounded schema metadata is built on the
+/// command thread, with no feature rows to read or write.
+fn layer_new(s: &mut Session, p: &Value) -> CmdResult {
+    let params = p.as_object().ok_or("parameters must be an object")?;
+    const KEYS: &[&str] = &["geometry", "name", "crs", "fields"];
+    if let Some(key) = params.iter().find_map(|(key, value)| (!KEYS.contains(&key.as_str()) && !value.is_null()).then_some(key)) {
+        let shown: String = key.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
+        return Err(format!("layer.new: unsupported option '{shown}'; it creates a project-only point, line or polygon layer"));
+    }
+
+    let (geometry, default_name) = match p.get("geometry") {
+        Some(Value::String(text)) if text.trim().len() <= 7 => match text.trim().to_ascii_lowercase().as_str() {
+            "point" => (GeometryType::Point, "Points"),
+            "line" => (GeometryType::Polyline, "Lines"),
+            "polygon" => (GeometryType::Polygon, "Polygons"),
+            _ => return Err("geometry must be point, line or polygon".into()),
+        },
+        Some(Value::String(_)) => return Err("geometry must be point, line or polygon".into()),
+        None | Some(Value::Null) => return Err("geometry is required: point, line or polygon".into()),
+        Some(_) => return Err("geometry is text: point, line or polygon".into()),
+    };
+    let name = match p.get("name") {
+        None | Some(Value::Null) => default_name.to_string(),
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            if text.is_empty() {
+                default_name.to_string()
+            } else {
+                super::within("name", "a layer's name", text, super::layer::MAX_LAYER_NAME)?
+            }
+        }
+        Some(_) => return Err("name is text".into()),
+    };
+    let fields = match p.get("fields") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(fields)) => {
+            super::at_most("fields", "a new layer", fields, MAX_NEW_LAYER_FIELDS)?;
+            let mut definitions = Vec::with_capacity(fields.len());
+            let mut names = std::collections::HashSet::with_capacity(fields.len());
+            for (index, value) in fields.iter().enumerate() {
+                let object = value.as_object().ok_or_else(|| format!("fields[{index}] is an object with name and type"))?;
+                if let Some(key) =
+                    object.iter().find_map(|(key, value)| (!matches!(key.as_str(), "name" | "type") && !value.is_null()).then_some(key))
+                {
+                    let shown: String = key.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
+                    return Err(format!("fields[{index}]: unsupported option '{shown}'; only name and type are supported"));
+                }
+                let field_name = match object.get("name") {
+                    None | Some(Value::Null) => return Err(format!("fields[{index}].name is required")),
+                    Some(Value::String(name)) => name,
+                    Some(_) => return Err(format!("fields[{index}].name is text")),
+                };
+                let field_type = match object.get("type") {
+                    None | Some(Value::Null) => return Err(format!("fields[{index}].type is required")),
+                    Some(Value::String(ty)) => ty,
+                    Some(_) => return Err(format!("fields[{index}].type is text")),
+                };
+                let field_type = super::within(&format!("fields[{index}].type"), "a field type", field_type, 64)?;
+                let field = super::edit::field_definition(field_name, &field_type).map_err(|error| format!("fields[{index}]: {error}"))?;
+                if !names.insert(field.name.to_ascii_lowercase()) {
+                    return Err(ErrorCode::InvalidParameter.message(format!("a field named '{}' already exists", field.name)));
+                }
+                definitions.push(field);
+            }
+            definitions
+        }
+        Some(_) => return Err("fields is a list of {name, type} definitions".into()),
+    };
+    let crs = match p.get("crs") {
+        None | Some(Value::Null) => s.project.coordinate_system,
+        Some(Value::String(text)) if text.trim().is_empty() => s.project.coordinate_system,
+        Some(Value::String(text)) => {
+            let text = super::within("crs", "a coordinate system", text, 64 * 1024)?;
+            Some(super::parse_crs(s, &text)?)
+        }
+        Some(_) => return Err("crs is a coordinate system's code, WKT or PROJ string, or null".into()),
+    };
+
+    let mut dataset = Dataset::new(name, geometry, fields);
+    if let Some(crs) = crs {
+        dataset.hold_as(crs, (crs != rustgis_data::raster::Crs::LonLat).then_some(crs))?;
+    }
+    let id = super::layer::add_dataset(s, dataset);
+    let name = s.map().layer(id).map(|layer| layer.name.clone()).ok_or("new layer wasn't added")?;
+    Ok(json!({"layer": id, "name": name}))
 }
 
 pub(super) fn layer_template(s: &mut Session, p: &Value) -> CmdResult {

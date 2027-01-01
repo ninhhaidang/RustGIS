@@ -1,0 +1,126 @@
+use super::common::new_session;
+use rustgis_engine::{
+    Project,
+    data::{FieldType, GeometryType, raster::Crs},
+};
+use serde_json::{Value, json};
+
+#[test]
+fn layer_new_creates_empty_editable_geometry_with_typed_fields_and_crs() -> Result<(), String> {
+    let mut s = new_session(Project::new("New Layer"));
+    s.run("project.coordinateSystem", &json!({"crs": "EPSG:3857"}))?;
+
+    for (geometry, name, expected) in [("point", "Points", GeometryType::Point), ("polygon", "Polygons", GeometryType::Polygon)] {
+        let result = s.run("layer.new", &json!({"geometry": geometry}))?;
+        let id = result["layer"].as_u64().ok_or("layer.new didn't return a layer id")? as u32;
+        let layer = s.map().layer(id).ok_or("new layer is missing")?;
+        assert_eq!(layer.name, name);
+        assert_eq!(layer.geometry_type(), expected);
+        assert_eq!(layer.dataset.features.len(), 0);
+        assert!(layer.dataset.source.is_none());
+        assert_eq!(layer.dataset.coord_crs().epsg(), 3857);
+        assert!(layer.dataset.fields.is_empty());
+    }
+
+    let result = s.run(
+        "layer.new",
+        &json!({
+            "geometry": "line",
+            "name": "Roads",
+            "crs": "EPSG:32632",
+            "fields": [
+                {"name": "road_name", "type": "text"},
+                {"name": "lanes", "type": "long"},
+                {"name": "surveyed", "type": "date"},
+                {"name": "open", "type": "boolean"},
+                {"name": "speed", "type": "double"},
+                {"name": "seen_at", "type": "datetime"}
+            ]
+        }),
+    )?;
+    let id = result["layer"].as_u64().ok_or("layer.new didn't return a layer id")? as u32;
+    let layer = s.map().layer(id).ok_or("new layer is missing")?;
+    assert_eq!(result["name"], "Roads");
+    assert_eq!(layer.geometry_type(), GeometryType::Polyline);
+    assert_eq!(layer.dataset.features.len(), 0);
+    assert_eq!(layer.dataset.coord_crs().epsg(), 32632);
+    assert_eq!(layer.dataset.crs.map(Crs::epsg), Some(32632));
+    assert_eq!(
+        layer.dataset.fields.iter().map(|field| (field.name.as_str(), field.ty)).collect::<Vec<_>>(),
+        [
+            ("road_name", FieldType::Text),
+            ("lanes", FieldType::Integer),
+            ("surveyed", FieldType::Date),
+            ("open", FieldType::Boolean),
+            ("speed", FieldType::Double),
+            ("seen_at", FieldType::DateTime),
+        ]
+    );
+
+    s.run("edit.undo", &Value::Null)?;
+    assert!(s.map().layer(id).is_none(), "Undo removes the new layer");
+    s.run("edit.redo", &Value::Null)?;
+    let layer = s.map().layer(id).ok_or("Redo didn't restore the new layer")?;
+    assert_eq!(layer.dataset.coord_crs().epsg(), 32632);
+    assert_eq!(layer.dataset.fields.len(), 6);
+
+    let text = serde_json::to_string(&s.project).map_err(|e| e.to_string())?;
+    let mut loaded = new_session(Project::default());
+    loaded.run("project.openText", &json!({"text":text}))?;
+    let reopened = loaded.map().layer_by_name("Roads").ok_or("saved layer is missing")?;
+    assert_eq!(reopened.geometry_type(), GeometryType::Polyline);
+    assert_eq!(reopened.dataset.coord_crs().epsg(), 32632);
+    assert_eq!(reopened.dataset.fields, layer.dataset.fields);
+    let add = json!({"layer":"Roads", "geometry":{"type":"LineString", "coordinates":[[9,45],[9.01,45]]}, "attributes":{"lanes":2}});
+    loaded.run("edit.addFeature", &add)?;
+    let edited = loaded.map().layer_by_name("Roads").ok_or("edited layer is missing")?;
+    assert_eq!(edited.dataset.features.len(), 1);
+    assert_eq!(edited.dataset.value(0, 1).as_f64(), Some(2.0));
+    Ok(())
+}
+
+#[test]
+fn layer_new_refuses_invalid_and_unsupported_parameters_without_changing_the_project() -> Result<(), String> {
+    let mut s = new_session(Project::new("New Layer"));
+    let invalid = [
+        (json!({"geometry": "multipoint"}), Some("point, line or polygon")),
+        (json!({"geometry": "triangle"}), Some("point, line or polygon")),
+        (json!({"geometry": "point", "fields": vec![Value::Null; 4097]}), Some("4096")),
+        (json!({"geometry": "point", "crs": "not a coordinate system"}), None),
+        (json!({"geometry": "point", "fields": [{"name": "bad name", "type": "text"}]}), Some("field names use letters")),
+        (json!({"geometry": "point", "fields": [{"name": "", "type": "text"}]}), Some("field names use letters")),
+        (json!({"geometry": "point", "fields": [{"name": "bad", "type": "blob"}]}), Some("unknown field type")),
+        (
+            json!({"geometry": "point", "fields": [{"name": "same", "type": "text"}, {"name": "SAME", "type": "long"}]}),
+            Some("already exists"),
+        ),
+        (json!({"geometry": "point", "path": "new.gpkg"}), Some("unsupported option 'path'")),
+        (json!({"geometry": "point", "z": true}), Some("unsupported option 'z'")),
+        (
+            json!({"geometry": "point", "fields": [{"name": "label", "type": "text", "length": 20}]}),
+            Some("only name and type are supported"),
+        ),
+    ];
+    for (params, message) in invalid {
+        let before = serde_json::to_value(&s.project).map_err(|error| error.to_string())?;
+        let depth = s.undo_depth();
+        let error = s.run("layer.new", &params).unwrap_err();
+        if let Some(message) = message {
+            assert!(error.contains(message), "unexpected error for {params}: {error}");
+        }
+        assert_eq!(serde_json::to_value(&s.project).map_err(|error| error.to_string())?, before, "changed the project for {params}");
+        assert_eq!(s.undo_depth(), depth, "added an Undo step for {params}");
+    }
+    Ok(())
+}
+
+#[test]
+fn layer_new_without_a_project_coordinate_system_uses_wgs84() -> Result<(), String> {
+    let mut s = new_session(Project::new("No CRS"));
+    let result = s.run("layer.new", &json!({"geometry": "point", "crs": null}))?;
+    let id = result["layer"].as_u64().ok_or("layer.new didn't return a layer id")? as u32;
+    let layer = s.map().layer(id).ok_or("new layer is missing")?;
+    assert_eq!(layer.dataset.coord_crs(), Crs::LonLat);
+    assert_eq!(layer.dataset.crs, None);
+    Ok(())
+}

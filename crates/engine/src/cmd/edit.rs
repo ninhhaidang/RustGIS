@@ -1445,10 +1445,25 @@ fn add_field(s: &mut Session, p: &Json) -> CmdResult {
     }
     let t = write_target(s, p)?;
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or("name is required")?;
-    if !name.chars().all(|c| c.is_alphanumeric() || c == '_') || name.chars().count() > 64 {
+    let field = field_definition(name, ps(p, "type").unwrap_or("double"))?;
+    let ds = data_mut(s, t)?;
+    if ds.field_index(&field.name).is_some() {
+        return Err(rustgis_data::error::ErrorCode::InvalidParameter.message(format!("a field named '{}' already exists", field.name)));
+    }
+    ds.fields.push(field);
+    rustgis_data::progress::begin(ds.features.len());
+    // The new column is made with Cancel checked before each row; no shared row is copied.
+    ds.features.try_add_columns(1, Value::Null, || rustgis_data::progress::step(1).map_err(|e| e.to_string()))?;
+    Ok(Json::Null)
+}
+
+/// Validates a field definition using the same names and types as `edit.addField`.
+pub(super) fn field_definition(name: &str, type_name: &str) -> Result<Field, String> {
+    let name = name.trim();
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') || name.chars().count() > 64 {
         return Err("field names use letters, digits and _ (at most 64)".into());
     }
-    let ty = match ps(p, "type").unwrap_or("double").to_ascii_lowercase().as_str() {
+    let ty = match type_name.to_ascii_lowercase().as_str() {
         "long" | "integer" | "int" | "short" => FieldType::Integer,
         "double" | "float" | "number" => FieldType::Double,
         "text" | "string" => FieldType::Text,
@@ -1457,15 +1472,7 @@ fn add_field(s: &mut Session, p: &Json) -> CmdResult {
         "datetime" | "date-time" | "timestamp" => FieldType::DateTime,
         other => return Err(rustgis_data::error::ErrorCode::InvalidParameter.message(format!("unknown field type '{other}'"))),
     };
-    let ds = data_mut(s, t)?;
-    if ds.field_index(name).is_some() {
-        return Err(rustgis_data::error::ErrorCode::InvalidParameter.message(format!("a field named '{name}' already exists")));
-    }
-    ds.fields.push(Field::new(name, ty));
-    rustgis_data::progress::begin(ds.features.len());
-    // The new column is made with Cancel checked before each row; no shared row is copied.
-    ds.features.try_add_columns(1, Value::Null, || rustgis_data::progress::step(1).map_err(|e| e.to_string()))?;
-    Ok(Json::Null)
+    Ok(Field::new(name, ty))
 }
 
 /// `edit.convertField`: makes a text field a date or date-time field, reading each value as ISO

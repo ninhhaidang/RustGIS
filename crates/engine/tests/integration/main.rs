@@ -13,6 +13,7 @@ mod field_time_zone;
 mod geojson_crs;
 mod geometry_calculator;
 mod kml_duplicate_data;
+mod layer_new;
 mod link_choice;
 mod map_system_places;
 #[path = "../common/map_system_scan.rs"]
