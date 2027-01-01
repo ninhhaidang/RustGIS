@@ -1051,17 +1051,20 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
     // Turned on: which layer gives the heights (any raster can be the active layer, an RGB image
     // too), and what to do to see the relief.
     if was_off {
+        use crate::notice_text::NoticeText;
         let mut said = Vec::new();
         if let Some(n) = heights_from {
-            said.push(format!("heights from '{n}' (its first band, in metres)"));
+            said.push(NoticeText::format("heights from '{name}' (its first band, in metres)", [("name", n.into())]));
         }
         if !mercator {
-            said.push("relief shows on a tilted Web Mercator map, not on this projection".to_string());
+            said.push(NoticeText::term("relief shows on a tilted Web Mercator map, not on this projection"));
         } else if flat {
-            said.push("tilt the map (drag with the right button, or Shift+Up) to see the relief".to_string());
+            said.push(NoticeText::term("tilt the map (drag with the right button, or Shift+Up) to see the relief"));
         }
-        if !said.is_empty() {
-            s.notify(format!("Terrain is on: {}", said.join("; ")), false);
+        if let Some(hints) =
+            said.into_iter().reduce(|first, next| NoticeText::format("{first}; {next}", [("first", first), ("next", next)]))
+        {
+            s.notify_text(NoticeText::format("Terrain is on: {hints}", [("hints", hints)]), false);
         }
     }
     Ok(out)

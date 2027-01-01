@@ -57,6 +57,7 @@ mod sources_own;
 #[path = "../common/symbology_dem.rs"]
 mod symbology_dem;
 mod terrain_edges;
+mod terrain_notice;
 mod tile_fetch_error;
 mod tile_json_zoom;
 mod transparent_export;

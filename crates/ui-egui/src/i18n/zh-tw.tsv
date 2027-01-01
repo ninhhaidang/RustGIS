@@ -2710,6 +2710,7 @@ Height (m)	高度（公尺）
 Height (mm)	高度（mm）
 Height (points)	高度（點）
 Heights (Z)	高度（Z）
+heights from '{name}' (its first band, in metres)	高程來源為「{name}」（第一波段，單位為公尺）
 Held in	存放於
 Help	說明
 Help › Help	說明 › 說明
@@ -4843,6 +4844,7 @@ Relationship name	關係名稱
 Relationships	關係
 Release	發行版本
 Relief Preset	地貌預設
+relief shows on a tilted Web Mercator map, not on this projection	此投影無法顯示地形起伏；請改用傾斜的 Web Mercator 地圖
 Reload	重新載入
 Reload\nData	重新載入\n資料
 Reload Data	重新載入資料
@@ -6078,6 +6080,7 @@ Tennessee GIS	Tennessee GIS
 Tennessee GIS…	Tennessee GIS…
 Tennessee's public GIS data (Tennessee GeoData, geodata.tn.gov): property boundaries, transportation, health, hydrology and more.	田納西州的公開 GIS 資料（Tennessee GeoData，geodata.tn.gov）：地籍邊界、交通、醫療衛生、水文等。
 Terrain	地形
+Terrain is on: {hints}	地形已啟用：{hints}
 Terrain options	地形選項
 Terrain type	地形類型
 Test	測試
@@ -6900,6 +6903,7 @@ tile zoom range	圖磚縮放範圍
 Tiles	圖磚
 Tiles of {size} px	{size} px 圖磚
 Tilt Map	傾斜地圖
+tilt the map (drag with the right button, or Shift+Up) to see the relief	傾斜地圖（按住右鍵拖曳或按 Shift+Up）以檢視地形起伏
 Tilt-shift	移軸
 Tilt-shift blur and film grain.	移軸模糊和底片顆粒。
 Time	時間
@@ -7711,6 +7715,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {file} wasn't loaded: the request for it is no longer there	未載入 {file}：對它的請求已不存在
 {file} wasn't opened. Choose it on its own.	{file} 未開啟。請單獨選擇它。
 {file} with {n} points was sent to be downloaded: check it was kept	已將包含 {n} 個點的 {file} 送出下載：請確認檔案已儲存
+{first}; {next}	{first}；{next}
 {from}–{to} of {count}	第 {from}–{to} 個，共 {count} 個
 {id} wasn't loaded: {error}	未載入 {id}：{error}
 {id} wasn't removed: {error}	未移除 {id}：{error}
