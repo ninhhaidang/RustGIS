@@ -3945,8 +3945,10 @@ Zonal Statistics uses the selected polygon features when the layer has a selecti
 original geometries and fields, and reports features with missing or rejected polygon parts.
 If any polygon part fails validation, the feature receives count 0 and null
 statistics. If a part subsequently fails projection onto the raster grid, it is omitted and reported;
-statistics cover the remaining valid parts. Large
-overlapping zones each require a separate pass over their raster window.
+statistics cover the remaining valid parts. On the desktop, Zonal Statistics reads a local tiled
+GeoTIFF held at an overview in bounded blocks at full resolution. Each zone reads its own raster
+window, so overlapping zones may read the same pixels. A striped TIFF uses the held overview and
+the result reports its resolution.
 
 **Process** (`raster.process`, Analyze › Raster) clips a raster to the view, to a box, or to a
 polygon layer's selected or all polygons, with the cells outside them no-data, or resamples it.
@@ -3968,7 +3970,12 @@ only when the chosen layer has a selection, and sends the choice explicitly. Cli
 Statistics share polygon transformation rules so a failed hole cannot silently enlarge the sampled
 area. A malformed ring or a failed projection rejects its complete polygon part in all raster masking
 operations. Clipping skips invalid features and reports their count in the command result;
-its output bounds cover the valid polygons only.
+its output bounds cover the valid polygons only. A clip of a local tiled GeoTIFF held at an
+overview reads the clipped window at full resolution. If it exceeds the memory budget for a
+single read, the clip streams to a tiled GeoTIFF in the project's results folder. A striped TIFF
+uses the held overview and the result reports its resolution. If a desktop script reaches
+these full-resolution reads on the window thread, run the clip or statistics on its own so it
+can run in the background.
 
 An empty band field or `bands: ""` selects band 1. The pane disables calculation when raster
 data is unavailable, shows the available band range for invalid band input, and indicates when

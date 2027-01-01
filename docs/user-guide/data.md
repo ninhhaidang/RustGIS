@@ -2234,7 +2234,10 @@ Commands that make a raster from a GeoTIFF read in place require the layer's ove
 before they reread the file as they run: wait for a pending overview to finish, or after Cancel or
 an overview read failure reload a linked local raster (or add a remote COG address again) first.
 **Clip** by an extent or by polygons reads only the part under them, at the file's full resolution
-when that part fits. **Indices**, **Raster Functions** (band math,
+when that part fits, or writes it in full-resolution blocks to a tiled GeoTIFF in the results
+folder when it doesn't. **Zonal Statistics** reads the full-resolution blocks under each zone.
+For either command, a striped TIFF held at an overview uses that overview and reports its
+resolution. **Indices**, **Raster Functions** (band math,
 NDVI, remap, threshold, slope, aspect and hillshade, those over a cell's neighbours reading each
 block with the cells around it), the **Function Editor** with those steps, and **Classification
 Tools** (each class's mean summed from the rows of the file under the training polygons, as

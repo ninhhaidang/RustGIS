@@ -377,6 +377,33 @@ impl Input {
         &self.open_guard
     }
 
+    /// The local TIFF is already held at reduced resolution, outside the in-place reader.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn holds_local_tiff_overview(&self) -> bool {
+        self.file.is_none()
+            && self.held.overview.is_some()
+            && self
+                .held
+                .source
+                .as_deref()
+                .is_some_and(|source| std::path::Path::new(source).is_absolute() && rustgis_data::raster::is_tiff_name(source))
+    }
+
+    /// Uses the held overview when a file is striped and cannot use the tiled block path.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn use_held_overview(mut self) -> Result<Self, String> {
+        if let Some(path) = self.file.take() {
+            self.held.check_original_file(std::path::Path::new(&path)).map_err(|e| format!("{}: {e}", self.layer_name))?;
+        }
+        let note = super::gp::ReadNote::of(&self.layer_name, &self.held);
+        RUN_READS.with(|reads| {
+            if let Some(reads) = reads.borrow_mut().as_mut() {
+                reads.push(RunRead { path: None, kept: None, note });
+            }
+        });
+        Ok(self)
+    }
+
     /// The raster the work reads: within a run ([`reading_files`]), a layer read in place from a
     /// file on this computer is read again from it, at the finest level the run can hold (the
     /// full image when it fits), once for the run however many inputs name it; otherwise, and for

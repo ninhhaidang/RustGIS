@@ -1800,6 +1800,13 @@ impl Session {
             s.resume(c, |s| s.run_plugin(op))?
         })
     }
+    /// Whether the executing command was admitted with a file effect. A raster job captures
+    /// this before leaving the command so a later memory decision cannot add that effect.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn admitted_file_effect(&self, command: &str) -> bool {
+        self.policy.nodes.last().is_some_and(|node| node.id() == command && node.effects.contains(super::Effect::Files))
+    }
+
     /// Applies the engine decision to non-command plugin host capabilities.
     pub(crate) fn host_effect(&self, effects: super::Effects, what: &'static str) -> Result<(), String> {
         let node = Node {

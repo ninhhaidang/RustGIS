@@ -567,12 +567,11 @@ fn a_suite_tool_stages_a_tiled_file_by_its_path_and_refuses_one_no_longer_there(
     );
 }
 
-/// A batch reads a raster file read in place once for its items (kept only while it runs), and
-/// each item reads the file, not the overview the layer holds: Zonal Statistics batched over two
-/// zone layers counts every pixel of the file in each.
+/// A batch of zonal statistics reads full-resolution blocks for each item without caching
+/// a whole raster for the batch.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_batch_over_a_tiled_file_reads_the_file_for_each_item() {
+fn a_batch_over_a_tiled_file_reads_blocks_not_the_whole_file() {
     let d = dir("batch");
     let path = checkerboard(&d);
     let _held = HeldWhole::at(1_000_000);
@@ -590,14 +589,14 @@ fn a_batch_over_a_tiled_file_reads_the_file_for_each_item() {
     let before = reads();
     let p = json!({"tool": "zonalStats", "inputs": ["one", "two"], "param": "polygons", "params": {"raster": "checks"}, "outputPattern": "{input}_stats"});
     let r = s.run("gp.batch", &p).unwrap();
-    assert_eq!(reads() - before, 1, "the file read once for both items");
+    assert_eq!(reads(), before, "no whole-file read for the batch");
     assert!(!crate::cmd::gp::batch_reads_kept(), "nothing kept once the batch ends");
-    // Outside a batch, each run reads the file again: nothing is kept between runs.
+    // Standalone runs likewise read blocks.
     let before = reads();
     for out in ["again_1", "again_2"] {
         s.run("gp.run", &json!({"tool": "zonalStats", "params": {"raster": "checks", "polygons": "one", "output": out}})).unwrap();
     }
-    assert_eq!(reads() - before, 2);
+    assert_eq!(reads(), before);
     for name in ["one_stats", "two_stats"] {
         let out = &s.map().layer_by_name(name).unwrap_or_else(|| panic!("no {name}: {r}")).dataset;
         let count = out.fields.iter().position(|f| f.name.ends_with("_count")).unwrap();
@@ -743,17 +742,22 @@ fn a_clip_by_extent_reads_only_its_part_of_a_tiled_file() {
         let notes = said(&s, mark);
         assert!(!notes.iter().any(|n| n.contains("finest level")), "{notes:?}");
     }
-    // A part too large for what the run holds is read from an overview, and said, with its size.
+    // A window too large for one read is streamed at the same resolution.
+    s.path = Some(d.join("Survey.rgis"));
+    let extent = [10.3, 45.55, 10.42, 45.9];
     crate::cmd::gp::PART_SAMPLES.with(|c| c.set(Some(40_000)));
     let mark = s.notice_mark();
     s.run("layer.remove", &json!({"layer": "clip"})).ok();
-    s.run("raster.process", &clip([10.3, 45.55, 10.42, 45.9])).unwrap();
+    let result = s.run("raster.process", &clip(extent));
     crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
-    let got = raster(&s, "clip").preview_ok("test fixture").cloned().unwrap();
-    assert_eq!((got.width, got.height), (60, 176), "the part at the 500 overview");
+    let result = result.unwrap();
+    let got = rustgis_data::raster::read_path(std::path::Path::new(result["path"].as_str().unwrap())).unwrap();
+    let want = whole(extent);
+    assert_eq!((got.width, got.height, got.transform), (want.width, want.height, want.transform));
+    assert!(got.bands.iter().zip(&want.bands).all(|(g, w)| g.data == w.data));
     let notes = said(&s, mark);
-    let note = "Process: read at the finest level each can hold: checks at its 500 × 500 overview of the 1000 × 1000 raster, a 62 × 177 part of it";
-    assert!(notes.iter().any(|n| n == note), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("clipped in blocks at full resolution")), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("finest level")), "{notes:?}");
     // An externally replaced source requires reload before clipping the new file.
     const N: u32 = 1000;
     let band = (0..N * N).map(|i| (i % 251) as f32).collect::<Vec<_>>();
@@ -891,14 +895,6 @@ fn a_clip_by_polygons_reads_only_its_part_of_a_tiled_file() {
         });
         assert_eq!(ran.err().as_deref(), Some("done"));
     }
-    // Polygons over more than the run holds are read from an overview, and said, with the part's size.
-    let (_, path, polygons) = &cases[0];
-    crate::cmd::gp::PART_SAMPLES.with(|c| c.set(Some(200_000)));
-    let (got, notes) = clip("coarse", path, polygons, Some(1_000_000));
-    crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
-    assert_eq!((got.width, got.height), (200, 199), "the part at the 500 overview");
-    let note = "Process: read at the finest level each can hold: checks at its 500 × 500 overview of the 1000 × 1000 raster, a ";
-    assert!(notes.iter().any(|n| n.starts_with(note)), "{notes:?}");
 }
 
 /// Holds files whole for a cell-by-cell command up to `max` samples on this thread while it
@@ -3991,4 +3987,365 @@ fn gdal_reads_project_raster_blocks_output() {
             assert_eq!(pixels, vec![expected; if level == "NONE" { 4 } else { 1 }]);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn block_zones(s: &mut Session) {
+    s.run("layer.template", &json!({"template": "polygons", "name": "Zones"})).unwrap();
+    let geometry = json!({"type": "MultiPolygon", "coordinates": [
+        [[[10.05,45.25],[10.60,45.25],[10.60,45.95],[10.05,45.95],[10.05,45.25]],
+         [[10.20,45.49],[10.20,45.56],[10.30,45.56],[10.30,45.49],[10.20,45.49]]],
+        [[[10.70,45.05],[10.98,45.10],[10.87,45.70],[10.70,45.05]]]
+    ]});
+    s.run("edit.addFeature", &json!({"layer":"Zones","geometry":geometry})).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clip_raster_blocks_match_whole_and_reopen() {
+    let d = dir("clip-blocks");
+    let path = checkerboard(&d);
+    let mut whole = Session::new(Project::default());
+    let mut tiled = Session::new(Project::default());
+    let project = d.join("Survey.rgis");
+    tiled.path = Some(project.clone());
+    block_zones(&mut whole);
+    block_zones(&mut tiled);
+    whole.run("layer.addData", &json!({"path":path})).unwrap();
+    {
+        let _held = HeldWhole::at(1_000_000);
+        tiled.run("layer.addData", &json!({"path":path})).unwrap();
+    }
+    for (name, area) in [("extent", json!([10.05, 45.05, 10.98, 45.95])), ("polygon", Value::Null)] {
+        let mut p = json!({"layer":"checks","name":name,"operation":"clip"});
+        if area.is_null() {
+            p["polygon"] = json!("Zones");
+        } else {
+            p["extent"] = area;
+        }
+        whole.run("raster.process", &p).unwrap();
+        crate::cmd::gp::PART_SAMPLES.with(|c| c.set(Some(230_000)));
+        let ran = tiled.run("raster.process", &p);
+        crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
+        let ran = ran.unwrap();
+        let file = std::path::Path::new(ran["path"].as_str().unwrap());
+        let got = rustgis_data::raster::read_path(file).unwrap();
+        let expected = raster(&whole, name).preview_ok("clip reference").unwrap();
+        assert_eq!(
+            (got.width, got.height, got.transform, got.nodata),
+            (expected.width, expected.height, expected.transform, expected.nodata)
+        );
+        assert_eq!(got.band_count(), expected.band_count());
+        assert_eq!(got.data_type, "UInt8");
+        for (a, b) in got.bands.iter().zip(&expected.bands) {
+            assert_eq!(a.data, b.data, "{name}: {}", b.name);
+        }
+        tiled.run("project.save", &json!({"path":project})).unwrap();
+        let mut reopened = Session::new(Project::default());
+        reopened.run("project.open", &json!({"path":project})).unwrap();
+        assert_eq!(raster(&reopened, name).path.as_deref().map(std::path::Path::new), Some(file));
+        tiled.run("edit.undo", &Value::Null).unwrap();
+        assert!(tiled.map().layer_by_name(name).is_none());
+        assert!(file.is_file());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn streamed_rgb_nir_clip_preserves_byte_display_range() {
+    use rustgis_data::raster::cogwrite;
+    use rustgis_map::Stretch;
+
+    let d = dir("clip-rgb-nir");
+    let path = d.join("rgb.tif");
+    let side = 1024;
+    let cell = 1.0 / f64::from(side);
+    let grid = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: cell, pixel_height: -cell };
+    let bands = [64.0, 96.0, 128.0, 192.0].map(|value| vec![value; (side * side) as usize]).to_vec();
+    let input = Raster::new("rgb", side, side, bands, grid, Crs::LonLat, None, ColorHint::Rgb { alpha: false }, "UInt8").unwrap();
+    cogwrite::write_file(&input, 0, &path).unwrap();
+    let run = |streamed: bool| {
+        let mut s = Session::new(Project::default());
+        s.path = Some(d.join("Survey.rgis"));
+        block_zones(&mut s);
+        {
+            let _held = if streamed { Some(HeldWhole::at(100_000)) } else { None };
+            s.run("layer.addData", &json!({"path":path})).unwrap();
+        }
+        let cap = crate::cmd::gp::PART_SAMPLES.with(|c| c.replace(streamed.then_some(1_100_000)));
+        let result = s.run("raster.process", &json!({"layer":"rgb","operation":"clip","polygon":"Zones","name":"clipped"}));
+        crate::cmd::gp::PART_SAMPLES.with(|c| c.set(cap));
+        assert_eq!(result.unwrap()["path"].is_string(), streamed);
+        let layer = raster(&s, "clipped");
+        let output = layer.preview_ok("clipped RGB+NIR").unwrap();
+        assert_eq!(output.band_count(), 4);
+        assert_eq!(output.color, ColorHint::Rgb { alpha: false });
+        (output.data_type.clone(), layer.style.stretch)
+    };
+    let (whole_type, whole_stretch) = run(false);
+    assert_eq!((whole_type.as_str(), whole_stretch), ("UInt8", Stretch::None));
+    let (streamed_type, streamed_stretch) = run(true);
+    assert_eq!((streamed_type.as_str(), streamed_stretch), ("Float32", Stretch::Custom { min: 0.0, max: 255.0, bands: None }));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn window_thread_script_refuses_oversized_clip_before_scanning() {
+    let d = dir("clip-script");
+    let path = checkerboard(&d);
+    let mut s = Session::new(Project::default());
+    block_zones(&mut s);
+    s.run("layer.template", &json!({"template":"polygons","name":"Thin"})).unwrap();
+    // The wide envelope crosses hundreds of columns, but the polygon misses every cell centre.
+    let geometry = json!({"type":"Polygon","coordinates":[
+        [[10.1,45.99997],[10.9,45.99997],[10.9,45.99999],[10.1,45.99999],[10.1,45.99997]]
+    ]});
+    s.run("edit.addFeature", &json!({"layer":"Thin","geometry":geometry})).unwrap();
+    {
+        let _held = HeldWhole::at(100_000);
+        s.run("layer.addData", &json!({"path":path})).unwrap();
+    }
+    let script = |polygon| {
+        let params = json!({"layer":"checks","operation":"clip","polygon":polygon,"name":"result"});
+        json!({"script":format!("raster.process {params}")})
+    };
+    s.on_window_thread = true;
+    let cap = crate::cmd::gp::PART_SAMPLES.with(|c| c.replace(Some(64)));
+    let refused = s.run("script.run", &script("Thin"));
+    crate::cmd::gp::PART_SAMPLES.with(|c| c.set(cap));
+    let error = refused.unwrap_err();
+    assert!(error.contains("a script step can't do without holding the window"), "{error}");
+    assert!(s.map().layer_by_name("result").is_none());
+    let error = s.run("script.run", &script("Thin")).unwrap_err();
+    assert!(error.contains("no cell"), "{error}");
+    s.run("script.run", &script("Zones")).unwrap();
+    assert!(raster(&s, "result").path.is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zonal_raster_blocks_match_whole_in_every_band() {
+    let d = dir("zonal-blocks");
+    let path = d.join("values.tif");
+    const SIDE: u32 = 1536;
+    let crs = Crs::from_epsg(3857).unwrap();
+    let transformer = crs.transformer().unwrap();
+    let nw = transformer.from_lonlat(rustgis_geom::Coord::new(10.0, 46.0)).unwrap();
+    let se = transformer.from_lonlat(rustgis_geom::Coord::new(11.0, 45.0)).unwrap();
+    let gt = GeoTransform {
+        origin_x: nw.x,
+        origin_y: nw.y,
+        pixel_width: (se.x - nw.x) / f64::from(SIDE),
+        pixel_height: (se.y - nw.y) / f64::from(SIDE),
+    };
+    let values = (0..SIDE * SIDE).map(|i| if i % 7 == 0 { -1000.0 } else { (i % 191) as f32 / 17.0 - 5.0 }).collect::<Vec<_>>();
+    let input = Raster::new(
+        "values",
+        SIDE,
+        SIDE,
+        vec![values.clone(), values.into_iter().rev().collect()],
+        gt,
+        crs,
+        Some(-1000.0),
+        ColorHint::Gray,
+        "Float32",
+    )
+    .unwrap();
+    use rustgis_data::raster::cogwrite::{Samples, TileStream};
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let mut writer = TileStream::new(&input, SIDE, SIDE, Samples::Source, &mut file).unwrap();
+    writer.put_bands(&input.bands.iter().map(|band| band.data.as_slice()).collect::<Vec<_>>()).unwrap();
+    writer.finish().unwrap();
+    drop(file);
+    let run = |held: bool, threads, budget| {
+        let mut s = Session::new(Project::default());
+        block_zones(&mut s);
+        // A hole outside its exterior fails validation, but its row and fields still land.
+        let id = s.map().layer_by_name("Zones").unwrap().id;
+        let c = rustgis_geom::Coord::new;
+        let invalid = rustgis_data::Geometry::Polygon(vec![vec![
+            vec![c(10.0, 45.0), c(10.1, 45.0), c(10.0, 45.1)],
+            vec![c(10.8, 45.8), c(10.85, 45.8), c(10.8, 45.85)],
+        ]]);
+        s.map_mut().layer_mut(id).unwrap().dataset.push(Some(invalid), vec![]);
+        s.map_mut().layer_mut(id).unwrap().clear_selection();
+        {
+            let _held = held.then(|| HeldWhole::at(100_000));
+            s.run("layer.addData", &json!({"path":path})).unwrap();
+        }
+        let overview = raster(&s, "values").preview_ok("zonal test input").unwrap().overview;
+        assert_eq!(overview, held.then_some((SIDE, SIDE)));
+        let p = json!({"raster":"values","polygons":"Zones","output":"Stats","bands":"1,2","stats":"count,mean,min,max,sum,stddev"});
+        let mark = s.notice_mark();
+        let old = crate::cmd::in_blocks::AFFORDS.with(|limit| limit.replace(budget));
+        let result = rustgis_data::threads::within_share(threads, usize::MAX, || s.run("gp.zonalStats", &p));
+        crate::cmd::in_blocks::AFFORDS.with(|limit| limit.set(old));
+        result.unwrap();
+        let losses: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).collect();
+        assert!(losses.contains(&rustgis_data::loss::LossCode::DroppedGeometry), "{:?}", said(&s, mark));
+        let ds = &s.map().layer_by_name("Stats").unwrap().dataset;
+        assert_eq!(ds.features.len(), 2);
+        assert!(ds.fields.iter().any(|f| f.name.ends_with("_stddev")));
+        (
+            ds.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+            (0..ds.features.len())
+                .map(|i| ds.features.row(i).unwrap().values().map(|v| v.to_value()).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (fields, whole) = run(false, 1, None);
+    assert_eq!((fields.clone(), whole.clone()), run(true, 1, None));
+    // Three columns of 512x512 two-band tiles cost over 24 MiB. Force a split
+    // while allowing two tile columns and a whole tile row per read.
+    let budget = Some(18 << 20);
+    let (split_fields, split) = run(true, 1, budget);
+    assert_eq!(split_fields, fields);
+    assert_eq!((split_fields, split.clone()), run(true, 4, budget));
+    for (whole_row, split_row) in whole.iter().zip(&split) {
+        for ((field, expected), actual) in fields.iter().zip(whole_row).zip(split_row) {
+            if let (rustgis_data::Value::Float(expected), rustgis_data::Value::Float(actual)) = (expected, actual) {
+                let tolerance = if ["_sum", "_mean", "_stddev"].iter().any(|suffix| field.ends_with(*suffix)) {
+                    1e-10 * expected.abs().max(1.0)
+                } else {
+                    0.0
+                };
+                assert!((expected - actual).abs() <= tolerance, "{field}: expected {expected}, got {actual}");
+            } else {
+                assert_eq!(expected, actual, "{field}");
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clip_and_zonal_blocks_use_the_held_overview_for_strips() {
+    let d = dir("clip-zonal-striped");
+    let path = d.join("striped.tif");
+    let grid = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.01, pixel_height: -0.01 };
+    let source = Raster::new("striped", 100, 100, vec![vec![7.0; 10_000]], grid, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    std::fs::write(&path, rustgis_data::raster::geotiff::write(&source, 0).unwrap()).unwrap();
+    let grid = GeoTransform { pixel_width: 0.02, pixel_height: -0.02, ..grid };
+    let mut overview = Raster::new("striped", 50, 50, vec![vec![7.0; 2500]], grid, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    overview.overview = Some((100, 100));
+    overview.set_embedded_source_revision(rustgis_data::raster::FileRevision::capture(&std::fs::metadata(&path).unwrap()).unwrap());
+    overview.source = Some(path.display().to_string());
+    for in_place in [false, true] {
+        let mut s = Session::new(Project::default());
+        let layer = if in_place {
+            rustgis_map::RasterLayer::tiled_file(overview.clone(), path.to_string_lossy())
+        } else {
+            rustgis_map::RasterLayer::from_path(overview.clone(), path.to_string_lossy())
+        };
+        s.map_mut().add_raster("striped", layer);
+        block_zones(&mut s);
+        let clip = json!({"layer":"striped","operation":"clip","extent":[10.0,45.0,11.0,46.0],"name":"result"});
+        let mark = s.notice_mark();
+        let got = s.run("raster.process", &clip).unwrap();
+        assert!(got.get("path").is_none());
+        let got = raster(&s, "result").preview_ok("striped clip").unwrap();
+        assert_eq!((got.width, got.height, got.transform), (50, 50, grid));
+        assert!(said(&s, mark).iter().any(|note| note.contains("50 × 50 overview")));
+
+        let mark = s.notice_mark();
+        s.run("gp.zonalStats", &json!({"raster":"striped","polygons":"Zones","output":"stats"})).unwrap();
+        assert!(said(&s, mark).iter().any(|note| note.contains("50 × 50 overview")));
+        let ds = &s.map().layer_by_name("stats").unwrap().dataset;
+        let count = ds.fields.iter().position(|f| f.name.ends_with("_count")).unwrap();
+        assert!(matches!(ds.value(0, count), rustgis_data::ValueRef::Int(n) if (1..2500).contains(&n)));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clip_raster_blocks_palette_and_integer_nodata() {
+    use rustgis_data::raster::{ExportOptions, PixelType, cogwrite};
+    let d = dir("clip-blocks-nodata");
+    const SIDE: u32 = 1536;
+    let cell = 1.0 / f64::from(SIDE);
+    let grid = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: cell, pixel_height: -cell };
+    for palette in [false, true] {
+        let name = if palette { "palette" } else { "integer" };
+        let path = d.join(format!("{name}.tif"));
+        let color = if palette { ColorHint::Palette(vec![[0, 0, 0, 255]; 256]) } else { ColorHint::Gray };
+        let data = vec![2.0; (SIDE * SIDE) as usize];
+        let input = Raster::new(name, SIDE, SIDE, vec![data], grid, Crs::LonLat, None, color, "UInt8").unwrap();
+        if palette {
+            cogwrite::write_file(&input, 0, &path).unwrap();
+        } else {
+            let options = ExportOptions { data_type: Some(PixelType::UInt8), nodata: None };
+            cogwrite::write_file_as(&input, 0, options, &path).unwrap();
+        }
+        let mut s = Session::new(Project::default());
+        s.path = Some(d.join("Survey.rgis"));
+        block_zones(&mut s);
+        {
+            let _held = HeldWhole::at(100_000);
+            s.run("layer.addData", &json!({"path":path})).unwrap();
+        }
+        assert!(raster(&s, name).tiled, "{name}: {:?}", said(&s, 0));
+        assert_eq!(raster(&s, name).preview_ok("clip test input").unwrap().overview, Some((SIDE, SIDE)));
+        let p = json!({"layer":name,"operation":"clip","polygon":"Zones","name":format!("{name} clip")});
+        crate::cmd::gp::PART_SAMPLES.with(|cap| cap.set(Some(42_000)));
+        let result = s.run("raster.process", &p);
+        crate::cmd::gp::PART_SAMPLES.with(|cap| cap.set(None));
+        let result = result.unwrap();
+        let path = std::path::Path::new(result["path"].as_str().unwrap());
+        let output = rustgis_data::raster::read_path(path).unwrap();
+        assert_eq!(output.data_type, if palette { "UInt8" } else { "Float32" });
+        assert_eq!(matches!(output.color, ColorHint::Palette(_)), palette);
+        assert_eq!(output.value(0, 0, 0), Some(2.0));
+        assert_eq!(output.value(0, i64::from(output.width) - 1, 0), None);
+        if palette {
+            assert_eq!(output.nodata, Some(0.0));
+        }
+
+        use rustgis_data::raster::gdal;
+        if !gdal::test_runs().unwrap() {
+            continue;
+        }
+        let read =
+            std::process::Command::new(rustgis_data::source::gdal::program("gdalinfo").unwrap()).arg("-json").arg(path).output().unwrap();
+        assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
+        let info: Value = serde_json::from_slice(&read.stdout).unwrap();
+        assert_eq!(info["size"], json!([output.width, output.height]));
+        assert_eq!(info["bands"][0]["type"], if palette { "Byte" } else { "Float32" });
+        assert_eq!(info["bands"][0]["noDataValue"].as_f64().map(|v| v as f32), output.nodata.map(|v| v as f32));
+        let xyz = std::process::Command::new(rustgis_data::source::gdal::program("gdal_translate").unwrap())
+            .args(["-q", "-of", "XYZ", "-srcwin", "0", "0", "1", "1"])
+            .arg(path)
+            .arg("/vsistdout/")
+            .output()
+            .unwrap();
+        assert!(xyz.status.success(), "{}", String::from_utf8_lossy(&xyz.stderr));
+        assert_eq!(String::from_utf8_lossy(&xyz.stdout).split_whitespace().last(), Some("2"));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clip_and_zonal_raster_blocks_cancel_before_applying() {
+    let d = dir("clip-zonal-cancel");
+    let path = checkerboard(&d);
+    let mut s = Session::new(Project::default());
+    s.path = Some(d.join("Survey.rgis"));
+    block_zones(&mut s);
+    {
+        let _held = HeldWhole::at(1_000_000);
+        s.run("layer.addData", &json!({"path":path})).unwrap();
+    }
+    let p = json!({"layer":"checks","operation":"clip","extent":[10.0,45.0,11.0,46.0],"name":"Cancelled clip"});
+    crate::cmd::gp::PART_SAMPLES.with(|cap| cap.set(Some(220_000)));
+    let control = rustgis_analysis::control::Control::cancelled_at_look(250);
+    let run = crate::cmd::workflows::raster_start(&mut s, "raster.process", &p).unwrap();
+    let ran = run.run(&control).map(|_| ());
+    crate::cmd::gp::PART_SAMPLES.with(|cap| cap.set(None));
+    assert!(ran.unwrap_err().contains("cancelled"));
+    assert!(!d.join("Survey.rgis.data").exists());
+
+    let control = rustgis_analysis::control::Control::cancelled_at_look(300);
+    let p = json!({"raster":"checks","polygons":"Zones","output":"Cancelled zones"});
+    let ran = crate::cmd::gp::run_tool_with(&mut s, "zonalStats", &p, &control);
+    assert!(ran.unwrap_err().contains("cancelled"));
+    assert!(s.map().layer_by_name("Cancelled zones").is_none());
 }
