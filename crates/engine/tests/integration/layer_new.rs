@@ -92,6 +92,29 @@ fn layer_new_returns_the_unique_name_of_each_layer() -> Result<(), String> {
 }
 
 #[test]
+fn layer_new_checks_the_final_name_before_adding_a_duplicate() -> Result<(), String> {
+    let mut s = new_session(Project::new("New Layer"));
+    let base = "界".repeat(196);
+    let params = json!({"geometry": "point", "name": base});
+    s.run("layer.new", &params)?;
+    assert_eq!(s.run("layer.new", &params)?["name"], format!("{base} (2)"));
+
+    let full = "界".repeat(200);
+    let params = json!({"geometry": "point", "name": full});
+    assert_eq!(s.run("layer.new", &params)?["name"], full);
+    let before = serde_json::to_value(&s.project).map_err(|e| e.to_string())?;
+    let depth = s.undo_depth();
+    let error = s.run("layer.new", &params).unwrap_err();
+    assert!(error.contains("suffix") && error.contains("200"), "{error}");
+    assert_eq!(serde_json::to_value(&s.project).map_err(|e| e.to_string())?, before);
+    assert_eq!(s.undo_depth(), depth);
+
+    // An engineering drawing gets its own map, so the original name still fits.
+    assert_eq!(s.run("layer.new", &json!({"geometry":"point", "name":full, "crs":"ENGINEERING"}))?["name"], full);
+    Ok(())
+}
+
+#[test]
 fn layer_new_refuses_invalid_and_unsupported_parameters_without_changing_the_project() -> Result<(), String> {
     let mut s = new_session(Project::new("New Layer"));
     let invalid = [

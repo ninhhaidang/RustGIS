@@ -10275,7 +10275,8 @@ fn cut_name(name: &str) -> (String, bool) {
     (format!("{}\u{2026}", name.chars().take(MAX_LAYER_NAME - 1).collect::<String>()), true)
 }
 
-fn unique_name(s: &Session, base: &str) -> String {
+/// The first available name on the current map, including any numeric suffix.
+pub(super) fn unique_name(s: &Session, base: &str) -> String {
     let mut name = base.to_string();
     let mut i = 1;
     while s.map().layer_by_name(&name).is_some() {

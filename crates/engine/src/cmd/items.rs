@@ -280,7 +280,7 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"path": "*.rgisgpk"}"#),
         // Empty feature layers.
         C::new("layer.new", "New Layer", "Data", layer_new).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r#"{"geometry": "point"|"line"|"polygon", "name"?: string (default: Points, Lines or Polygons; a repeated name gets a suffix such as (2)), "crs"?: EPSG:…|ESRI:…|WKT|PROJ|ENGINEERING (default: the project's coordinate system; null or empty also uses it; when the project has none, WGS 84), "fields"?: [{"name": string, "type": "long"|"double"|"text"|"boolean"|"date"|"datetime"}] (none by default; no template fields; at most 4096). Project-only: path, layer, z, m, field length and precision aren't supported"#),
+            .params(r#"{"geometry": "point"|"line"|"polygon", "name"?: string (default: Points, Lines or Polygons; a repeated name gets a suffix such as (2); at most 200 characters including the suffix), "crs"?: EPSG:…|ESRI:…|WKT|PROJ|ENGINEERING (default: the project's coordinate system; null or empty also uses it; when the project has none, WGS 84), "fields"?: [{"name": string, "type": "long"|"double"|"text"|"boolean"|"date"|"datetime"}] (none by default; no template fields; at most 4096). Project-only: path, layer, z, m, field length and precision aren't supported"#),
         // Layer templates.
         C::new("layer.template", "Layer Template", "Data › Layer Templates", layer_template).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"template": "points"|"lines"|"polygons"|"places"|"routes"|"areas"|"observations"|"annotationPoints"|"annotationPolygons", "name"?: string}"#),
@@ -1665,6 +1665,13 @@ fn layer_new(s: &mut Session, p: &Value) -> CmdResult {
     let mut dataset = Dataset::new(name, geometry, fields);
     if let Some(crs) = crs {
         dataset.hold_as(crs, (crs != rustgis_data::raster::Crs::LonLat).then_some(crs))?;
+    }
+    // A drawing and a georeferenced layer go on separate maps. Only a name on
+    // the destination map can force a suffix. Check it before adding the layer.
+    let drawing = dataset.coord_crs() == rustgis_data::raster::Crs::Engineering;
+    if drawing == (s.map().projection == rustgis_map::Projection::Engineering) {
+        let unique = super::layer::unique_name(s, &dataset.name);
+        dataset.name = super::within("name", "a layer's name including its suffix", &unique, super::layer::MAX_LAYER_NAME)?;
     }
     let id = super::layer::add_dataset(s, dataset);
     let name = s.map().layer(id).map(|layer| layer.name.clone()).ok_or("new layer wasn't added")?;

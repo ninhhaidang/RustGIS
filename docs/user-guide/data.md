@@ -251,12 +251,13 @@ with the reason. Normal cached formula values are read. A formula's direct cell 
 row 65,536 is currently refused because the XLS reader cannot handle that reference safely.
 
 **Home › Add › Add Data › Graphics Layer** adds a layer for [drawn graphics](cartography.md#graphics),
-and **Data › Layer Templates** adds empty layers with ready-made schemas to draw into. **New Layer**
-(`layer.new`) creates a project-only editable point, line or polygon layer with no template fields.
+and **Data › Layer Templates** adds empty layers with ready-made schemas to draw into.
+The `layer.new` command creates a project-only editable point, line or polygon layer with no template fields.
 Give `geometry`, optional `name`, `crs` (the project's by default) and `fields` as
 `[{"name":"…","type":"text"}]`. It doesn't write a file or support Z/M geometry or
 storage-specific field widths and precision. If the map already has a layer named Roads,
-asking for Roads again returns the name `Roads (2)`. Use the returned name or layer ID in later commands.
+asking for Roads again returns the name `Roads (2)`. The name must fit within 200 characters
+including the suffix. Use the returned name or layer ID in later commands.
 
 Dates and date-times remain typed when reading Shapefile, GeoPackage, GeoParquet, local
 FlatGeobuf, FileGDB, workbook date cells and GPX timestamps. Ordinary spreadsheet text that

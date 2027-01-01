@@ -39,9 +39,10 @@ A layer is held in WGS 84 longitude/latitude when:
 - it comes from a project saved by a release before layers kept their own systems.
 
 A project can have a coordinate system of its own. New empty layers from **Layer Templates**, and
-**New Layer** (`layer.new`) when no `crs` is given, and the results of tools that work in
-longitude/latitude, are then held in it instead. New Layer can also choose a coordinate system for
-that layer alone. Exports of a layer with no system of its own use the project system for x and y,
+the results of tools that work in longitude/latitude, are then held in it instead.
+The `layer.new` command uses the project system unless you give a `crs` for that layer alone.
+If the layer cannot use that system, the command stops before adding it.
+Exports of a layer with no system of its own use the project system for x and y,
 not to assign a vertical system to the layer's heights
 ([Maps](maps.md#the-projects-coordinate-system)).
 
