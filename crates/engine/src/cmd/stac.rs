@@ -1,6 +1,7 @@
 //! STAC: an API's collections, a search for items (with their footprints as a layer), and adding
 //! an item's asset by its web address.
 
+use rustgis_data::loss::LossCode;
 use serde_json::{Value, json};
 
 use super::{b, f, ps};
@@ -147,23 +148,46 @@ pub(super) fn collections_json(s: &mut Session, api: &str, bytes: &[u8]) -> CmdR
     collections_json_from_origin(s, api, bytes, &crate::render::rustgis_tiles::address::Origin::named(api))
 }
 
-/// The notices for the catalog links a listing left out: `refused` by the document's network
-/// reach, `skipped` for their addresses, and `omitted` past the listing limit, in that order and
-/// only those that happened. Callers give them the severity they need.
-pub(crate) fn catalog_link_notes(refused: usize, skipped: usize, omitted: usize) -> Vec<String> {
-    [
-        (refused, "was refused by the document's network reach", "were refused by the document's network reach"),
-        (
-            skipped,
-            "was left out because its address is missing, invalid or not HTTP(S)",
-            "were left out because their addresses are missing, invalid or not HTTP(S)",
-        ),
-        (omitted, "was left out because the listing limit was reached", "were left out because the listing limit was reached"),
-    ]
-    .into_iter()
-    .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| if n == 1 { format!("1 catalog link {one}") } else { format!("{n} catalog links {many}") })
-    .collect()
+/// Links a static catalog left out. Keep the counts until the command lands, separate
+/// from the search API's warnings about sorting and pagination.
+#[derive(Default)]
+pub(super) struct CatalogLosses {
+    pub refused: usize,
+    pub skipped: usize,
+    pub omitted: usize,
+    pub unusable_nodes: usize,
+}
+
+impl CatalogLosses {
+    pub(super) fn say(self, s: &mut Session) {
+        let mut say = |code, n: usize, one, many| {
+            s.notify_counted(Some(code), if n == 1 { one } else { many }, u32::try_from(n).unwrap_or(u32::MAX));
+        };
+        say(
+            LossCode::DroppedCatalogLink,
+            self.refused,
+            "{n} catalog link was refused by the document's network reach",
+            "{n} catalog links were refused by the document's network reach",
+        );
+        say(
+            LossCode::DroppedCatalogLink,
+            self.skipped,
+            "{n} catalog link was left out because its address is missing, invalid or not HTTP(S)",
+            "{n} catalog links were left out because their addresses are missing, invalid or not HTTP(S)",
+        );
+        say(
+            LossCode::DroppedOverLimit,
+            self.omitted,
+            "{n} catalog link was left out because the listing limit was reached",
+            "{n} catalog links were left out because the listing limit was reached",
+        );
+        say(
+            LossCode::DroppedCatalogLink,
+            self.unusable_nodes,
+            "{n} catalog link was left out because its node address is too long or contains control characters",
+            "{n} catalog links were left out because their node addresses are too long or contain control characters",
+        );
+    }
 }
 
 fn collections_json_from_origin(
@@ -174,9 +198,7 @@ fn collections_json_from_origin(
 ) -> CmdResult {
     if stac::catalog::is_static(api) {
         let listing = stac::catalog::parse_children_noted(bytes, origin)?;
-        for note in catalog_link_notes(listing.refused, listing.skipped, listing.omitted) {
-            s.warn(note);
-        }
+        CatalogLosses { refused: listing.refused, skipped: listing.skipped, omitted: listing.omitted, ..Default::default() }.say(s);
         let c = listing.links;
         let mut out = json!({"count": c.len(), "static": true, "collections": c.iter().map(|c| json!({"id": c.url, "title": c.title})).collect::<Vec<_>>()});
         if listing.refused > 0 || listing.omitted > 0 || listing.skipped > 0 {
@@ -345,6 +367,7 @@ struct Found {
     items: Vec<Item>,
     out: Value,
     said: Vec<String>,
+    links: CatalogLosses,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -406,10 +429,11 @@ impl SearchRead {
         if by_api {
             say_cuts(s, p, &search);
         }
-        let Found { items, mut out, said } = found.ok_or("the search area could not be made")??;
+        let Found { items, mut out, said, links } = found.ok_or("the search area could not be made")??;
         for note in said {
             s.warn(note);
         }
+        links.say(s);
         if let Some(a) = &area {
             out["intersects"] = area::to_geojson(&a.geometry);
         }
@@ -477,7 +501,7 @@ fn ask_api(api: &str, search: &Search, anonymous: bool, properties: bool) -> Res
     // An API without the sort extension may ignore a sort instead of refusing it.
     said.extend(sort_ignored(&items, search.sortby.as_deref()).or_else(|| sort_unchecked(&items, search.sortby.as_deref())));
     let out = json!({"count": items.len(), "items": items_json(&items, properties), "next": next});
-    Ok(Found { items, out, said })
+    Ok(Found { items, out, said, links: CatalogLosses::default() })
 }
 
 /// The items as the command answers them, with every property when `all`.
@@ -532,7 +556,6 @@ fn walk_catalog(root: &str, search: &Search, phase: Option<&str>, anonymous: boo
     let complete = walk.complete();
     let (read, failed) = (walk.reads, walk.failed);
     let (refused, skipped) = (walk.refused(), walk.skipped());
-    let said = catalog_link_notes(refused, skipped, 0);
     let items = walk.into_items();
     let mut out = json!({"count": items.len(), "items": items_json(&items, properties),
         "complete": complete, "read": read, "failed": failed, "refused": refused, "skipped": skipped});
@@ -542,7 +565,7 @@ fn walk_catalog(root: &str, search: &Search, phase: Option<&str>, anonymous: boo
             ignored.join(" and ")
         ));
     }
-    Ok(Found { items, out, said })
+    Ok(Found { items, out, said: Vec::new(), links: CatalogLosses { refused, skipped, ..Default::default() } })
 }
 
 /// The item a command names: given whole, or by its address.
@@ -4329,6 +4352,33 @@ mod deferred_asset_tests {
             if refused {
                 assert!(notices.iter().any(|n| n.text.contains("1 catalog link was refused")));
                 assert!(notices.iter().any(|n| n.text.contains("1 catalog link was left out because its address")));
+                assert_eq!(notices.iter().filter(|n| n.loss() == Some(LossCode::DroppedCatalogLink)).count(), 2);
+                assert_eq!(notices.iter().filter(|n| n.loss() == Some(LossCode::DroppedOverLimit)).count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_static_search_lands_catalog_link_losses_with_their_counts() {
+        for (refused, skipped) in [(0, 0), (2, 3)] {
+            let mut session = Session::new(crate::Project::default());
+            let found = Found {
+                items: Vec::new(),
+                out: json!({"count": 0, "items": []}),
+                said: Vec::new(),
+                links: CatalogLosses { refused, skipped, ..Default::default() },
+            };
+            let read =
+                SearchRead { search: Search::default(), by_api: false, session_anonymous: false, area: None, found: Some(Ok(found)) };
+            read.land(&mut session, &json!({"footprints": false})).unwrap();
+            let notices = session.notices_since(0);
+            if refused == 0 {
+                assert!(notices.is_empty());
+            } else {
+                assert_eq!(notices.len(), 2);
+                assert!(notices[0].text.contains("2 catalog links were refused"));
+                assert!(notices[1].text.contains("3 catalog links were left out"));
+                assert!(notices.iter().all(|n| n.loss() == Some(LossCode::DroppedCatalogLink)));
             }
         }
     }
