@@ -212,6 +212,23 @@ fn a_long_kicker_wraps_within_the_page() {
     assert!(kicker.x + kicker.w <= l.width && kicker.y + kicker.h <= title.y + 1e-6);
 }
 
+#[test]
+fn a_publication_kicker_measures_the_slider_labels_and_keeps_the_tokens() {
+    let mut s = world();
+    s.run("time.set", &json!({"dates": ["2008-07-01", "2008-07-02"], "date": "2008-07-01", "format": "MMMM DD, YYYY"})).unwrap();
+    let kicker = |s: &mut Session, text: &str| {
+        edge(s, json!({"profile": "a5-portrait", "kicker": text})).unwrap();
+        named(last(s), "Kicker").clone()
+    };
+    let tokens = "{timeStart} {timeEnd} {timeExtent} ".repeat(3);
+    let labels = "July 01, 2008 July 02, 2008 July 01, 2008 – July 02, 2008 ".repeat(3);
+    let token = kicker(&mut s, tokens.trim_end());
+    let typed = kicker(&mut s, labels.trim_end());
+    let ElementKind::Text { text, wrap, .. } = &token.kind else { panic!() };
+    assert_eq!((text.as_str(), *wrap), (tokens.trim_end(), true));
+    assert!((token.h - typed.h).abs() < 1e-6, "{} {}", token.h, typed.h);
+}
+
 /// A kicker naming the map is kept as typed and wraps as it is drawn, so it follows a rename.
 #[test]
 fn a_kicker_with_the_map_token_keeps_it_and_wraps_as_drawn() {

@@ -1800,14 +1800,13 @@ fn the_layout_time_tokens_use_the_first_maps_slider_and_stay_written_without_one
         expand("{timeStart} | {timeEnd} | {timeExtent}", &layout, &info, Some((&map, camera))),
         "{timeStart} | {timeEnd} | {timeExtent}"
     );
-    let notices = crate::take_approximations(&[]);
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].1.text.contains("time slider is off"), "{}", notices[0].1.text);
-
     assert_eq!(expand("{timeExtent}", &layout, &info, None), "{timeExtent}");
+    assert_eq!(expand("{timeStart}", &layout, &info, None), "{timeStart}");
     let notices = crate::take_approximations(&[]);
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].1.text.contains("no map frame"));
+    assert_eq!(notices.len(), 2, "one notice per reason");
+    assert!(notices.iter().any(|(_, n)| n.text.contains("time slider is off")));
+    assert!(notices.iter().any(|(_, n)| n.text.contains("no map frame")));
+    assert!(notices.iter().all(|(_, n)| n.loss.is_none()), "no date was substituted");
 }
 
 /// A layout prints the date and time on the computer's clock, in its time zone, year first or day

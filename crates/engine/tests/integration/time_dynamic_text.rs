@@ -2,12 +2,9 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use super::common::new_session;
+use super::common::{new_session, temp_dir};
 use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
-
-#[path = "../common/temp_dir.rs"]
-mod temp_dir;
 
 fn map_png(s: &mut Session, path: &std::path::Path) -> Vec<u8> {
     s.run("share.exportMap", &json!({"path": path, "width": 320, "height": 200, "dpi": 96})).unwrap();

@@ -451,12 +451,22 @@ fn publication_inner(
     };
     // A day-first sheet draws {date} as dd/mm/yyyy (#3740).
     let date_like = if language.day_first { "00/00/0000" } else { "0000-00-00" };
+    // The slider's date format can make a time range much wider than its token.
+    let window = rustgis_map::graphics::TokenValues::window_labels(s.map()).map(|(start, end)| {
+        let extent = format!("{start} – {end}");
+        (start, end, extent)
+    });
     let drawn = move |t: &str| {
         // Most text has no token: measured as it is.
         if !t.contains('{') {
             return t.to_string();
         }
         let t = stats.iter().fold(t.to_string(), |t, (token, figure)| t.replace(token.as_str(), figure));
+        let t = if let Some((start, end, extent)) = &window {
+            t.replace("{timeStart}", start).replace("{timeEnd}", end).replace("{timeExtent}", extent)
+        } else {
+            t
+        };
         [
             ("{date}", date_like),
             ("{time}", "00:00"),
@@ -492,7 +502,9 @@ fn publication_inner(
         // the page, so it still follows a rename of the map. So is any line with a layer statistic
         // (#2853): its figure is as wide as its data makes it, which is only known when the page is
         // drawn, and a token whose layer has a space in its name must not be broken at it.
-        if t.lines().any(|l| (l.contains("{map}") && width(l) > w) || !rustgis_map::layout::stat_tokens(l).is_empty()) {
+        if rustgis_map::graphics::has_time_tokens(&t)
+            || t.lines().any(|l| (l.contains("{map}") && width(l) > w) || !rustgis_map::layout::stat_tokens(l).is_empty())
+        {
             let lines = crate::render::layout::wrapped_lines(&drawn(&t), w, pt, bold, font, align);
             Broken { text: t, lines, wrap: true }
         } else {
@@ -945,7 +957,9 @@ fn publication_inner(
                             };
                             // As `broken`: a text with the map's name or a layer statistic is kept
                             // whole and wraps as it is drawn.
-                            let live = t.contains("{map}") || !rustgis_map::layout::stat_tokens(&t).is_empty();
+                            let live = t.contains("{map}")
+                                || rustgis_map::graphics::has_time_tokens(&t)
+                                || !rustgis_map::layout::stat_tokens(&t).is_empty();
                             let lines = if live {
                                 let lines = crate::render::report::wrap_with(&drawn(&t), iw, width);
                                 Broken { text: t, lines, wrap: true }
