@@ -1122,7 +1122,7 @@ pub(in crate::cmd::layout) const CLASS_LABELS_SHAPE: &str =
     r#"classLabels is an object of layer names and their classes' labels: {"<layer>": {"<class label>": "<text>" | null} | null}"#;
 
 /// The most class names a refusal lists.
-const CLASSES_SAID: usize = 10;
+pub(in crate::cmd::layout) const CLASSES_SAID: usize = 10;
 
 /// What a legend is given for its layers' classes: each layer, as the map spells it, with each class
 /// and what it gets (`None`: what the legend holds for it goes), or `None` for all of the layer's.
@@ -1147,9 +1147,9 @@ pub(in crate::cmd::layout) struct GivenDetail {
 }
 
 /// How a key that gives something to a legend's classes by name is refused.
-struct ByClass {
+pub(in crate::cmd::layout) struct ByClass {
     key: &'static str,
-    shape: &'static str,
+    pub(in crate::cmd::layout) shape: &'static str,
     /// Of more classes than a legend holds.
     too_many: &'static str,
     /// Of a layer without classes, after its name.
@@ -1163,9 +1163,9 @@ const CLASS_LABELS: ByClass = ByClass {
     no_classes: "has no classes to rename; give its name in labels",
 };
 
-const CLASS_DETAILS: ByClass = ByClass {
+pub(in crate::cmd::layout) const CLASS_DETAILS: ByClass = ByClass {
     key: "classDetails",
-    shape: r#"classDetails is an object of layer names and their classes' details: {"<layer>": {"<class label>": {"code"?: "<text>", "title"?: "<text>", "text"?: "<text>"} | null} | null}"#,
+    shape: r#"classDetails is an object of layer names and their classes' details: {"<layer>": {"<class label>": {"code"?: "<text>", "title"?: "<text>", "text"?: "<text>"} | null} | null}, or of the fields to read them from: {"<layer>": {"code"?: "<field>", "title"?: "<field>", "text"?: "<field>"}}"#,
     too_many: "a legend can give details to at most",
     no_classes: "has no classes to give details",
 };
@@ -1197,7 +1197,8 @@ pub(in crate::cmd::layout) fn legend_class_labels(
 
 /// A legend's `classDetails` from `p` (#5196), as [`given_by_class`] reads them: a class's code,
 /// title and text, each within its limit; a blank or `null` one clears that one alone, while `{}` or
-/// `null` takes off all the class holds; another key is an error.
+/// `null` takes off all the class holds; another key is an error. Those a command reads from fields
+/// are put in `p` first ([`read_class_details`]).
 pub(in crate::cmd::layout) fn legend_class_details(
     input: &impl crate::cmd::InputSource,
     (l, frame): (&Layout, u32),
@@ -1297,7 +1298,7 @@ fn given_by_class<T>(
 }
 
 /// The labels of the class rows the layers named `name` (any case) give a legend.
-fn class_rows(map: &Map, name: &str) -> Vec<String> {
+pub(in crate::cmd::layout) fn class_rows(map: &Map, name: &str) -> Vec<String> {
     map.layers.iter().filter(|l| l.name.eq_ignore_ascii_case(name)).flat_map(crate::render::layout::class_row_labels).collect()
 }
 

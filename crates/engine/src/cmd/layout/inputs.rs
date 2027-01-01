@@ -175,7 +175,7 @@ fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) ->
         && legend_class_labels(input, layout, frame, p)?.is_none()
         && legend_hidden_classes(input, (layout, frame), &HiddenClasses::NONE, p)?.is_none()
         && legend_headings(input, (layout, frame), &[], p)?.is_none_or(|h| h.is_empty())
-        && legend_class_details(input, (layout, frame), p)?.is_none()
+        && named_class_details(input, (layout, frame), p)?.is_none()
         && legend_patches(input, (layout, frame), &LegendPatches::NONE, p)?.is_none()
     {
         let mut inputs = object_inputs(input, p)?;
@@ -205,7 +205,7 @@ fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) ->
             legend_hidden_classes(input, (layout, frame), &HiddenClasses::NONE, p)?,
             legend_headings(input, (layout, frame), &[], p)?,
             legend_patches(input, (layout, frame), &LegendPatches::NONE, p)?,
-            legend_class_details(input, (layout, frame), p)?,
+            named_class_details(input, (layout, frame), p)?,
         );
         legend_inputs(&mut inputs, map, names, [order, breaks], labels, classes);
     }
@@ -422,7 +422,7 @@ fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate
                 legend_hidden_classes(input, (l, *frame), hidden_classes, p)?,
                 legend_headings(input, (l, *frame), &headings.list, p)?,
                 legend_patches(input, (l, *frame), patches, p)?,
-                legend_class_details(input, (l, *frame), p)?,
+                named_class_details(input, (l, *frame), p)?,
             );
             let lists = [legend_layer_order(input, l, *frame, p)?, legend_column_breaks(input, l, *frame, p)?];
             let others = names.is_some()

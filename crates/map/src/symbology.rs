@@ -2484,7 +2484,7 @@ impl Renderer {
         let mut other_used = false;
         // Distinct classes still unseen: once every class and "other" are in, the rest can't add any.
         let mut unseen = classes.iter().map(|(k, _)| k.as_str()).collect::<std::collections::HashSet<_>>().len() + 1;
-        self.visit_unique(ds, rows, env, |class| {
+        self.visit_classes(ds, rows, env, |_, class| {
             let seen = match class.and_then(|i| used.get_mut(i)) {
                 Some(u) => std::mem::replace(u, true),
                 None => std::mem::replace(&mut other_used, true),
@@ -2497,11 +2497,31 @@ impl Renderer {
         UsedClasses { classes: used, other: other_used }
     }
 
-    /// Gives `visit` the class of each kept row of Unique Values, as an index into `classes`
-    /// (`None` for `<all other values>`), until it returns false. A value matches its first class,
-    /// as in `symbol_for`; by expression, each feature is classed as it is drawn. Nothing for the
-    /// other renderers.
-    fn visit_unique(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env, mut visit: impl FnMut(Option<usize>) -> bool) {
+    /// Gives `visit` each kept row with its class, until it returns false: of Unique Values, as an
+    /// index into `classes` (`None` for `<all other values>`), a value matching its first class, as
+    /// in `symbol_for`, and by expression as it is drawn; of Graduated Colors, as an index into its
+    /// breaks (`None` without a number). Nothing for the other renderers.
+    pub(crate) fn visit_classes(
+        &self,
+        ds: &Dataset,
+        rows: &[bool],
+        env: rustgis_data::query::Env,
+        mut visit: impl FnMut(usize, Option<usize>) -> bool,
+    ) {
+        let kept = (0..ds.features.len()).filter(|r| rows.get(*r).copied().unwrap_or(true));
+        if let Renderer::Graduated { .. } = self {
+            let classer = self.classer_with(ds, env);
+            for r in kept {
+                let class = match self.class_in(ds, r, &classer) {
+                    Some(Slot::Class(i)) => Some(i),
+                    _ => None,
+                };
+                if !visit(r, class) {
+                    break;
+                }
+            }
+            return;
+        }
         let Renderer::Unique { field, classes, expression, .. } = self else { return };
         let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (i, (k, _)) in classes.iter().enumerate() {
@@ -2511,7 +2531,7 @@ impl Renderer {
         let classer = expression.as_ref().map(|_| self.classer_with(ds, env));
         // One buffer for every value's text, rather than a string per feature.
         let mut text = String::new();
-        for r in (0..ds.features.len()).filter(|r| rows.get(*r).copied().unwrap_or(true)) {
+        for r in kept {
             let class = if let Some(c) = &classer {
                 match self.class_in(ds, r, c) {
                     Some(Slot::Class(i)) => classes.get(i).and_then(|(k, _)| index.get(k.as_str()).copied()),
@@ -2525,7 +2545,7 @@ impl Renderer {
                     index.get(text.as_str()).copied()
                 })
             };
-            if !visit(class) {
+            if !visit(r, class) {
                 break;
             }
         }
@@ -2544,7 +2564,7 @@ impl Renderer {
         match self {
             Renderer::Unique { classes, .. } => {
                 counts.resize(classes.len().saturating_add(1), 0);
-                self.visit_unique(ds, rows, env, |class| {
+                self.visit_classes(ds, rows, env, |_, class| {
                     let slot = class.unwrap_or(classes.len()).min(classes.len());
                     if let Some(n) = counts.get_mut(slot) {
                         *n += 1;
@@ -2554,14 +2574,12 @@ impl Renderer {
             }
             Renderer::Graduated { breaks, .. } => {
                 counts.resize(breaks.len(), 0);
-                let classer = self.classer_with(ds, env);
-                for r in (0..ds.features.len()).filter(|r| rows.get(*r).copied().unwrap_or(true)) {
-                    if let Some(Slot::Class(i)) = self.class_in(ds, r, &classer)
-                        && let Some(n) = counts.get_mut(i)
-                    {
+                self.visit_classes(ds, rows, env, |_, class| {
+                    if let Some(n) = class.and_then(|i| counts.get_mut(i)) {
                         *n += 1;
                     }
-                }
+                    true
+                });
             }
             Renderer::Single(_) | Renderer::Proportional { .. } => {}
         }

@@ -993,6 +993,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-headings", command_uses_legend_headings),
     ("layout-legend-class-titles", command_uses_legend_class_titles),
     ("layout-legend-class-texts", command_uses_legend_class_texts),
+    ("layout-legend-class-fields", command_uses_legend_class_fields),
     ("layout-legend-patches", command_uses_legend_patches),
     ("layout-legend-counts", command_uses_legend_counts),
     ("layout-legend-subtitle", command_uses_legend_subtitle),
@@ -2234,6 +2235,17 @@ fn command_uses_legend_class_texts(id: &str, params: &Value) -> bool {
     match id {
         "layout.addElement" | "layout.update" => has_class_detail(params, |d| d.get("text").is_some()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_class_texts)),
+        _ => false,
+    }
+}
+
+/// A layout command that reads the details of a layer's classes from its fields (#5196), each named by
+/// a text: a reader that knows only the details given class by class refuses it. The legend it makes
+/// holds what it read as those, and asks for no more than them.
+fn command_uses_legend_class_fields(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => has_class_detail(params, Value::is_string),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_class_fields)),
         _ => false,
     }
 }
@@ -7610,6 +7622,7 @@ mod tests {
                 "layout.update",
                 json!({"element": 1, "classDetails": {"a": {"x": {"text": "T"}}}}),
             ),
+            (&["layout-legend-class-fields"], "layout.update", json!({"element": 1, "classDetails": {"a": {"title": "NAME"}}})),
             (&["layout-legend-patches"], "layout.update", json!({"element": 1, "patches": {"a": {"fill": "#8C8C8C"}}})),
             (&["layout-legend-patches"], "layout.update", json!({"element": 1, "patches": {"a": {"x": {"outline": "#FFFFFF"}}}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),
@@ -8493,8 +8506,9 @@ mod tests {
         // The fixtures reach each layout capability this RustGIS reads (#3253 follow-up), not
         // a list kept by hand: one added to `CAPABILITIES` with no fixture fails here. A capability
         // only a command asks for, never a saved layout, is named in `ONLY_FOR_COMMANDS`.
-        const ONLY_FOR_COMMANDS: [&str; 8] = [
+        const ONLY_FOR_COMMANDS: [&str; 9] = [
             "layout-legend-class-texts",
+            "layout-legend-class-fields",
             "layout-publication-language",
             "layout-publication-scale",
             "layout-publication-locator-map",

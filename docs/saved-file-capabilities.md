@@ -701,6 +701,14 @@ grid again without it (#4019). A saved `layout.addElement` for a grid, and a sav
 `layout.import` or `report.existingTemplate` requires it when the layout text it carries inline holds
 `"step_y"`.
 
+## `layout-legend-class-fields`
+
+A saved `layout.addElement` or `layout.update` whose `classDetails` read a layer's details from fields
+(`{"<layer>": {"title": "<field>"}}`, #5196), as readers of the class by class form refuse it. It requires
+this one instead of `layout-legend-class-titles` and `layout-legend-class-texts`, unless another layer's
+details are given by class. The legend it makes holds the values it read in that form, and doesn't require
+this one.
+
 ## `layout-legend-class-labels`
 
 Projects with a legend that gives a class its own text (`class_labels` on a legend element) require

@@ -36,6 +36,8 @@ mod layout_grid_type_steps;
 mod layout_halo_damage;
 mod layout_import_reads;
 mod layout_legend_class_details;
+/// Class details read from the fields of the layer (#5196).
+mod layout_legend_class_fields;
 mod layout_legend_counts;
 mod layout_legend_font;
 mod layout_legend_frame;
