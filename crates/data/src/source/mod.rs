@@ -1131,13 +1131,20 @@ pub trait FeatureSource: Send + Sync {
     /// [`remote::NEED`] until the bytes the read needs are fetched: run it with
     /// [`remote::drive`] (see [`FeatureSource::remote`]).
     fn read(&self, req: &Request) -> Result<Batch>;
+    /// [`FeatureSource::read`] for a view, with its features kept within `bytes` as each is decoded,
+    /// thinned evenly where they don't fit. A source that can't bound itself reads as `read` does,
+    /// so the caller still measures what it gets.
+    fn read_to_fit(&self, req: &Request, _bytes: usize) -> Result<Batch> {
+        self.read(req)
+    }
     /// A disposable view window bounded by allocated row/geometry/attribute bytes. Providers
     /// can enforce this during decoding; the fallback probes a small uniform sample before
     /// sizing the actual read. Full materialization deliberately continues to use `read`.
     fn read_budgeted(&self, req: &Request, bytes: usize) -> Result<Batch> {
         let mut request = *req;
         request.limit = clamp_limit(req.limit).min(128);
-        let mut batch = self.read(&request)?;
+        // A count keeps no feature, so none is too large for it.
+        let mut batch = self.read_to_fit(&request, if req.limit == 0 { usize::MAX } else { bytes })?;
         if req.limit == 0 {
             batch.features.clear();
             batch.features.shrink_to_fit();
@@ -1157,13 +1164,13 @@ pub trait FeatureSource: Send + Sync {
             if next > request.limit {
                 request.limit = next;
                 drop(batch);
-                batch = self.read(&request)?;
+                batch = self.read_to_fit(&request, bytes)?;
             }
         }
         batch.features.shrink_to_fit();
         while memory::features_bytes(&batch.features) > bytes {
             if batch.features.len() <= 1 {
-                return Err(DataError::Format("one feature exceeds the view memory budget; load it explicitly for full processing".into()));
+                return Err(over_view_budget());
             }
             memory::halve(&mut batch.features);
             batch.complete = false;
@@ -3145,6 +3152,10 @@ pub(crate) fn stride(matched: u64, limit: usize) -> u64 {
 /// overflows.
 pub(crate) struct Sampler<T> {
     limit: usize,
+    /// The most memory the features of a [`FeatureSampler`] may take, and what they take, without
+    /// the few counts of what each lost.
+    bytes: usize,
+    held: usize,
     step: u64,
     seen: u64,
     pub(crate) items: Vec<T>,
@@ -3158,12 +3169,17 @@ impl<T> Sampler<T> {
     /// A sampler for a stream of about `total` items: it starts at the step that fits them.
     pub(crate) fn with_total(limit: usize, total: u64) -> Self {
         let limit = limit.max(1);
-        Sampler { limit, step: stride(total, limit), seen: 0, items: Vec::new() }
+        Sampler { limit, bytes: usize::MAX, held: 0, step: stride(total, limit), seen: 0, items: Vec::new() }
     }
 
     /// Counts a match; whether it would be kept (so the caller decodes only those).
     pub(crate) fn wants(&mut self) -> bool {
         self.seen += 1;
+        self.wanted()
+    }
+
+    /// Whether the match counted last is one the step keeps.
+    fn wanted(&self) -> bool {
         (self.seen - 1).is_multiple_of(self.step)
     }
 
@@ -3171,13 +3187,17 @@ impl<T> Sampler<T> {
     pub(crate) fn keep(&mut self, item: T) {
         self.items.push(item);
         if self.items.len() > self.limit {
-            let mut i = 0;
-            self.items.retain(|_| {
-                i += 1;
-                (i - 1) % 2 == 0
-            });
-            self.step = self.step.saturating_mul(2);
+            self.halve();
         }
+    }
+
+    fn halve(&mut self) {
+        let mut i = 0;
+        self.items.retain(|_| {
+            i += 1;
+            (i - 1) % 2 == 0
+        });
+        self.step = self.step.saturating_mul(2);
     }
 
     /// Matches counted so far.
@@ -3192,12 +3212,16 @@ impl<T> Sampler<T> {
 }
 
 /// What reading a feature's geometry lost.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GeometryLost {
     /// Whether it kept only some of its parts ([`crate::wkb::drops_members`]).
     pub(crate) part: bool,
     /// Whether it had an infinite height or measure, read as missing.
     pub(crate) infinite: bool,
+    /// Whether it had an arc, read as straight segments ([`crate::wkb::straight`]).
+    pub(crate) curved: bool,
+    /// Whether it is a curve type or holds one, with an arc or without: writing the segments replaces it.
+    pub(crate) curve_type: bool,
 }
 
 /// What reading one feature lost, or several: how many of each, those of a field counted as
@@ -3206,6 +3230,7 @@ pub(crate) struct GeometryLost {
 pub(crate) struct Lost {
     part_kept: usize,
     infinite_zm: u64,
+    curves: u64,
     pub(crate) unread_dates: Vec<usize>,
     pub(crate) rounded_dates: Vec<usize>,
     pub(crate) null_text: Vec<usize>,
@@ -3220,6 +3245,7 @@ pub(crate) struct Lost {
 pub(crate) enum OneLoss {
     PartKept,
     InfiniteZm,
+    Curves,
     /// A value of the field at `field`, counted in one of [`Lost`]'s lists, by its place there.
     Value {
         list: u8,
@@ -3231,6 +3257,7 @@ impl Lost {
     pub(crate) fn geometry(&mut self, lost: GeometryLost) {
         self.part_kept += usize::from(lost.part);
         self.infinite_zm += u64::from(lost.infinite);
+        self.curves += u64::from(lost.curved);
     }
 
     /// For a [`Sampler`] to keep with the feature: nothing, and no memory, when it lost nothing.
@@ -3241,6 +3268,7 @@ impl Lost {
     pub(crate) fn add(&mut self, more: &Lost) {
         self.part_kept = self.part_kept.saturating_add(more.part_kept);
         self.infinite_zm = self.infinite_zm.saturating_add(more.infinite_zm);
+        self.curves = self.curves.saturating_add(more.curves);
         for (counts, more) in [
             (&mut self.unread_dates, &more.unread_dates),
             (&mut self.rounded_dates, &more.rounded_dates),
@@ -3256,11 +3284,12 @@ impl Lost {
     pub(crate) fn each(&self) -> impl Iterator<Item = OneLoss> + '_ {
         let parts = std::iter::repeat_n(OneLoss::PartKept, self.part_kept);
         let infinite = (0..self.infinite_zm).map(|_| OneLoss::InfiniteZm);
+        let curves = (0..self.curves).map(|_| OneLoss::Curves);
         let by_field = [&self.unread_dates, &self.rounded_dates, &self.null_text, &self.not_utf8, &self.nonfinite];
         let fields = (0u8..).zip(by_field).flat_map(|(list, counts)| {
             counts.iter().enumerate().flat_map(move |(field, &n)| std::iter::repeat_n(OneLoss::Value { list, field }, n))
         });
-        parts.chain(infinite).chain(fields)
+        parts.chain(infinite).chain(curves).chain(fields)
     }
 
     /// Adds back a loss [`Lost::each`] gave.
@@ -3268,6 +3297,7 @@ impl Lost {
         let (list, field) = match loss {
             OneLoss::PartKept => return self.part_kept += 1,
             OneLoss::InfiniteZm => return self.infinite_zm += 1,
+            OneLoss::Curves => return self.curves += 1,
             OneLoss::Value { list, field } => (list, field),
         };
         let by_field = [&mut self.unread_dates, &mut self.rounded_dates, &mut self.null_text, &mut self.not_utf8, &mut self.nonfinite];
@@ -3280,6 +3310,7 @@ impl Lost {
     pub(crate) fn say(&self, out: &mut Batch) {
         out.notes.extend(part_kept_note(self.part_kept));
         out.notes.count_infinite_zm(self.infinite_zm);
+        out.notes.count_curves(self.curves);
         add_unread_dates(&mut out.unread_dates, &self.unread_dates);
         add_unread_dates(&mut out.rounded_dates, &self.rounded_dates);
         add_unread_dates(&mut out.null_text, &self.null_text);
@@ -3287,11 +3318,61 @@ impl Lost {
     }
 }
 
-impl Sampler<(Feature, Option<Box<Lost>>)> {
+/// A sample of features, each with what it lost.
+pub(crate) type FeatureSampler = Sampler<(Feature, Option<Box<Lost>>)>;
+
+impl FeatureSampler {
+    /// The sampler, holding its features to `bytes` as well.
+    pub(crate) fn within(self, bytes: usize) -> Self {
+        Sampler { bytes, ..self }
+    }
+
+    /// Thins the sample until the feature [`Sampler::wants`] asked for fits beside it, before the
+    /// geometry in `body` (WKB) is converted: whether the thinner sample still wants the feature.
+    pub(crate) fn has_room(&mut self, body: &[u8]) -> bool {
+        // Without a budget, the geometry isn't measured.
+        if self.bytes == usize::MAX {
+            return true;
+        }
+        // Converting an arc takes about four times the memory of the segments it leaves. For other
+        // shapes a quarter is rougher, and `keep_feature` counts what they really take. A guess past
+        // the whole budget thins nothing, as that call refuses a feature that large.
+        let Some(room) = self.bytes.checked_sub(crate::wkb::decode_workspace(body) / 4) else { return true };
+        while self.held > room && self.wanted() {
+            self.thin();
+        }
+        self.wanted()
+    }
+
+    /// Keeps a feature `wants` asked for, thinning the sample until it fits. A feature larger than
+    /// the whole budget is an error, so it doesn't silently disappear from the view.
+    pub(crate) fn keep_feature(&mut self, feature: Feature, lost: Lost) -> Result<()> {
+        let size = Self::size(&feature);
+        if size > self.bytes {
+            return Err(over_view_budget());
+        }
+        self.held = self.held.saturating_add(size);
+        self.items.push((feature, lost.of_feature()));
+        while self.items.len() > self.limit || self.held > self.bytes {
+            self.thin();
+        }
+        Ok(())
+    }
+
+    fn thin(&mut self) {
+        self.halve();
+        self.held = self.items.iter().fold(0, |n, (f, _)| n.saturating_add(Self::size(f)));
+    }
+
+    /// A feature's memory, its place in a list that fits its length included.
+    fn size(feature: &Feature) -> usize {
+        std::mem::size_of::<Feature>().saturating_add(memory::feature_bytes(feature))
+    }
+
     /// The features kept, and what those lost: nothing of one a full sample left out again.
     pub(crate) fn features(self) -> (Vec<Feature>, Lost) {
         let mut lost = Lost::default();
-        let features = self
+        let mut features: Vec<Feature> = self
             .items
             .into_iter()
             .map(|(feature, own)| {
@@ -3301,8 +3382,13 @@ impl Sampler<(Feature, Option<Box<Lost>>)> {
                 feature
             })
             .collect();
+        features.shrink_to_fit();
         (features, lost)
     }
+}
+
+fn over_view_budget() -> DataError {
+    DataError::Format("one feature exceeds the view memory budget; load it explicitly for full processing".into())
 }
 
 /// The limit a request may use.

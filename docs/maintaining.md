@@ -407,6 +407,13 @@ every label where it is, and would save the layer again without it. It isn't a s
 `labels.placement`, which an older reader refuses with none of the settings it knows, stopping a task at
 that step; `labels.class.update` it runs, says that it leaves `slide` out, and goes on.
 
+A layer loaded for editing from a GeoPackage that lists rows whose stored geometry holds more than the
+layer does (`gpkg.not_whole`: curves, or parts that weren't loaded, #6170) requires `gpkg-not-whole`, in
+a project, a map file, a layer file or a saved step whose inline text is one of them: an older reader
+would merge or cut those rows without the list, and its next save to the table would delete the only
+copy of their curves or other parts. An empty list, or none (a project saved before it), requires
+nothing.
+
 A label class that repels its crowded labels (`labels.placement` with `repel` on) requires
 `label-repel`, in a layer, a saved style or a saved `labels.placement` step: an older reader would
 place the labels one at a time and save the layer again without the setting, or run the step

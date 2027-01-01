@@ -519,8 +519,8 @@ impl GpkgSource {
             .and_then(|n| u64::try_from(n).ok());
         let geometry_type = match geom_type.to_ascii_uppercase().as_str() {
             "POINT" | "MULTIPOINT" => GeometryType::Point,
-            "LINESTRING" | "MULTILINESTRING" | "CURVE" | "MULTICURVE" => GeometryType::Polyline,
-            "POLYGON" | "MULTIPOLYGON" | "SURFACE" | "MULTISURFACE" => GeometryType::Polygon,
+            "LINESTRING" | "MULTILINESTRING" | "CIRCULARSTRING" | "COMPOUNDCURVE" | "CURVE" | "MULTICURVE" => GeometryType::Polyline,
+            "POLYGON" | "MULTIPOLYGON" | "CURVEPOLYGON" | "SURFACE" | "MULTISURFACE" => GeometryType::Polygon,
             _ => GeometryType::None,
         };
         let mut info = SourceInfo {
@@ -638,7 +638,8 @@ impl GpkgSource {
         while let Ok(Some(r)) = rows.next() {
             if let Ok(ValueRef::Blob(b)) = r.get_ref(0)
                 && let Some((_, body)) = split_blob(b)
-                && let Some(g) = wkb::decode(body)
+                && let Ok(Some(plain)) = wkb::straight(body)
+                && let Some(g) = wkb::decode(&plain.bytes)
             {
                 return g.kind();
             }
@@ -887,7 +888,7 @@ impl GpkgSource {
                     return Err(area_too_large());
                 }
                 match self.feature(r, fields, true, true, Some(&e), req, &mut out)? {
-                    Row::Feature(f, GeometryLost { part, infinite }) => {
+                    Row::Feature(f, GeometryLost { part, infinite, curved, .. }) => {
                         if out.features.len() == limit {
                             return Err(too_many(limit));
                         }
@@ -904,6 +905,7 @@ impl GpkgSource {
                         kept += 1;
                         part_kept += usize::from(part);
                         out.notes.count_infinite_zm(infinite.into());
+                        out.notes.count_curves(curved.into());
                     }
                     Row::Skip => {}
                     Row::Bad => out.skipped += 1,
@@ -1088,6 +1090,8 @@ impl GpkgSource {
         {
             return Ok(Row::Skip);
         }
+        let Some(plain) = wkb::straight(body).map_err(|e| super::gpkg_blob::at_row(id.cast_signed(), e))? else { return Ok(Row::Bad) };
+        let body = &*plain.bytes;
         let Some(placed) = wkb::decode(body).and_then(|g| self.reproject.place(g, req)) else { return Ok(Row::Bad) };
         if !(placed.inside || keep_unlocated && placed.geometry.coord_count() == 0) {
             return Ok(Row::Skip);
@@ -1100,8 +1104,25 @@ impl GpkgSource {
         } else {
             (None, false)
         };
-        Ok(Row::Feature(Feature::with_shape(id, shape, attrs()?), GeometryLost { part, infinite }))
+        let (curved, curve_type) = (keep_geometry && plain.curved, keep_geometry && plain.curve_type);
+        Ok(Row::Feature(Feature::with_shape(id, shape, attrs()?), GeometryLost { part, infinite, curved, curve_type }))
     }
+}
+
+/// The envelope and WKB of a row's geometry, which is its second column: neither for a row without one.
+fn stored_geometry<'a>(r: &'a rusqlite::Row<'_>) -> (Option<Extent>, &'a [u8]) {
+    match r.get_ref(1) {
+        Ok(ValueRef::Blob(b)) => split_blob(b).unwrap_or_default(),
+        _ => Default::default(),
+    }
+}
+
+/// What a feature lost: its geometry, and the values counted in `own` as it was read.
+fn lost(own: Batch, geometry: GeometryLost) -> Lost {
+    let Batch { unread_dates, rounded_dates, not_utf8, .. } = own;
+    let mut lost = Lost { unread_dates, rounded_dates, not_utf8, ..Lost::default() };
+    lost.geometry(geometry);
+    lost
 }
 
 enum Row {
@@ -1178,9 +1199,13 @@ impl FeatureSource for GpkgSource {
         Some(self.read_clip_area(req, usize::try_from(budget.bytes()).unwrap_or(usize::MAX), Some((bytes, visit))))
     }
 
+    fn read(&self, req: &Request) -> Result<Batch> {
+        self.read_to_fit(req, usize::MAX)
+    }
+
     /// Samples native-envelope matches, or decoded view matches when the native box is refused.
     /// Scans count records and check Cancel between them.
-    fn read(&self, req: &Request) -> Result<Batch> {
+    fn read_to_fit(&self, req: &Request, bytes: usize) -> Result<Batch> {
         if self.temp.is_none()
             && let Some((path, id)) = &self.file
             && file_identity(path) == *id
@@ -1201,8 +1226,7 @@ impl FeatureSource for GpkgSource {
         // A read rolls nothing back.
         let _read = req.extent.filter(|_| conn.is_autocommit()).map(|_| conn.unchecked_transaction().map_err(err)).transpose()?;
         let mut out = Batch::default();
-        let mut part_kept = 0usize;
-        match (native, &self.rtree, &self.pk) {
+        let sample = match (native, &self.rtree, &self.pk) {
             // A count alone (`limit` 0) fetches no rows, so it needs no order: the index counts it.
             (Some(e), Some(rt), Some(pk)) if limit == 0 || !matches!(self.row_order, RowOrder::Scan) => {
                 // The index gives the matching ids; an evenly spread sample of them is fetched.
@@ -1234,6 +1258,8 @@ impl FeatureSource for GpkgSource {
                     _ => quote(pk),
                 };
                 picked.sort_unstable();
+                let mut sample = Sampler::new(limit).within(bytes);
+                let mut read = 0;
                 for chunk in picked.chunks(CHUNK) {
                     let marks = vec!["?"; chunk.len()].join(",");
                     let sql = format!("SELECT {} FROM {table} WHERE {by} IN ({marks}) ORDER BY {by}", self.select_list());
@@ -1241,24 +1267,31 @@ impl FeatureSource for GpkgSource {
                     let mut rows = st.query(params_from_iter(chunk.iter())).map_err(err)?;
                     // Rows that share a key can be more than the limit. The rest aren't read, so what
                     // they lose isn't counted.
-                    while out.features.len() < limit
+                    while read < limit
                         && let Some(r) = rows.next().map_err(err)?
                     {
-                        match self.feature(r, &self.info.fields, true, false, native.as_ref(), req, &mut out)? {
-                            Row::Feature(f, GeometryLost { part, infinite }) => {
-                                part_kept += usize::from(part);
-                                out.notes.count_infinite_zm(infinite.into());
-                                out.features.push(f);
+                        crate::progress::check()?;
+                        if !(sample.wants() && sample.has_room(stored_geometry(r).1)) {
+                            read += 1;
+                            continue;
+                        }
+                        let mut own = Batch::default();
+                        match self.feature(r, &self.info.fields, true, false, native.as_ref(), req, &mut own)? {
+                            Row::Feature(f, geometry) => {
+                                read += 1;
+                                sample.keep_feature(f, lost(own, geometry))?;
                             }
                             Row::Skip => {}
                             Row::Bad => out.skipped += 1,
                         }
                     }
-                    if out.features.len() >= limit {
+                    if read >= limit {
                         out.complete = false;
                         break;
                     }
                 }
+                out.complete &= sample.complete();
+                sample
             }
             _ => {
                 // A scan: the envelope in each geometry's header tests the extent before decoding.
@@ -1271,47 +1304,40 @@ impl FeatureSource for GpkgSource {
                     Sampler::with_total(limit, self.info.count.unwrap_or(0))
                 } else {
                     Sampler::new(limit)
-                };
+                }
+                .within(bytes);
                 crate::progress::begin(self.progress_total());
                 while let Some(r) = rows.next().map_err(err)? {
                     crate::progress::step(1)?;
                     // With an extent, the envelope in the geometry's header says whether the row
                     // matches before anything is decoded; without an envelope, only the decoded
                     // geometry can, so the match is counted after it.
-                    let envelope = match (&native, r.get_ref(1)) {
-                        (Some(_), Ok(ValueRef::Blob(b))) => split_blob(b).and_then(|(e, _)| e),
-                        _ => None,
-                    };
+                    let (envelope, body) = stored_geometry(r);
                     if let (Some(q), Some(e)) = (&native, envelope)
                         && !e.intersects(q)
                     {
                         continue;
                     }
                     let known = req.extent.is_none() || (native.is_some() && envelope.is_some());
-                    if known && !sample.wants() {
+                    if known && !(sample.wants() && sample.has_room(body)) {
                         continue;
                     }
                     // Counted apart, as the sample may leave the feature out again.
                     let mut own = Batch::default();
                     match self.feature(r, &self.info.fields, true, false, native.as_ref(), req, &mut own)? {
-                        Row::Feature(f, geometry) if known || sample.wants() => {
-                            let Batch { unread_dates, rounded_dates, not_utf8, .. } = own;
-                            let mut lost = Lost { unread_dates, rounded_dates, not_utf8, ..Lost::default() };
-                            lost.geometry(geometry);
-                            sample.keep((f, lost.of_feature()));
-                        }
+                        Row::Feature(f, geometry) if known || sample.wants() => sample.keep_feature(f, lost(own, geometry))?,
                         Row::Feature(..) | Row::Skip => {}
                         Row::Bad => out.skipped += 1,
                     }
                 }
                 out.matched = sample.seen();
                 out.complete = sample.complete();
-                let (features, lost) = sample.features();
-                out.features = features;
-                lost.say(&mut out);
+                sample
             }
-        }
-        out.notes.extend(super::part_kept_note(part_kept));
+        };
+        let (features, lost) = sample.features();
+        out.features = features;
+        lost.say(&mut out);
         if req.extent.is_some() && out.complete {
             out.every_row = Some(!self.has_rows_past(conn, out.features.len() as u64));
         }
@@ -1674,14 +1700,19 @@ impl GpkgSource {
                 0
             };
             match self.feature(r, fields, keep_geometry, false, native.as_ref(), &req, &mut out)? {
-                Row::Feature(f, GeometryLost { part, infinite }) => {
+                Row::Feature(f, GeometryLost { part, infinite, curved, .. }) => {
                     out.matched += 1;
                     out.notes.count_infinite_zm(infinite.into());
-                    let body = match r.get_ref(1) {
-                        Ok(ValueRef::Blob(blob)) if part => split_blob(blob).map(|(_, body)| body),
+                    out.notes.count_curves(curved.into());
+                    let plain = match r.get_ref(1) {
+                        Ok(ValueRef::Blob(blob)) if part && sink.split().is_some() => {
+                            split_blob(blob).map(|(_, body)| wkb::straight(body)).transpose()?.flatten()
+                        }
                         _ => None,
                     };
-                    part_kept += usize::from(super::split::push(sink, f, part, body, decoder, true)?);
+                    let held = decoder.saturating_add(plain.as_ref().map_or(0, wkb::Straight::held));
+                    let body = plain.as_ref().map(|plain| &*plain.bytes);
+                    part_kept += usize::from(super::split::push(sink, f, part, body, held, true)?);
                 }
                 Row::Skip => {}
                 Row::Bad => out.skipped += 1,
@@ -3599,6 +3630,9 @@ mod tests {
              UPDATE points SET geom = x'475000' WHERE fid = 6;",
         )
         .unwrap();
+        let points = [0.5, 0.5, 0.6, 0.6, 0.7, 0.5_f64].map(f64::to_le_bytes).concat();
+        let arc = header_blob(&[&[1, 8, 0, 0, 0, 3, 0, 0, 0][..], &points].concat(), &Extent::new(0.5, 0.5, 0.7, 0.6), 4326);
+        db.execute("UPDATE points SET geom = ?1 WHERE fid = 5", [arc]).unwrap();
 
         let src = GpkgSource::open(&path, None).unwrap();
         assert_eq!(src.complete_extent_bounds(), Some(Extent::new(0.0, 0.0, 10.0, 10.0)));
@@ -3610,6 +3644,7 @@ mod tests {
         assert_eq!(area.features.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2, 4, 5]);
         assert_eq!(area.features, whole.features.into_iter().filter(|f| f.id != 3).collect::<Vec<_>>());
         assert_eq!((area.skipped, area.unread_dates, area.rounded_dates, area.not_utf8), (1, vec![1], vec![0, 1], vec![0, 0, 1]));
+        assert!(area.notes.iter().any(|n| n.contains("1 feature had curves")), "{:?}", area.notes);
 
         {
             let cancel = crate::progress::tests::Counted::cancelling_after(1);

@@ -390,7 +390,8 @@ fn read_with_fields(
     let crs = source.coord_crs();
     let count_for = |cost| count_for(req.limit, bytes, cost);
     let mut request = Request { limit: if estimate == 0 { req.limit.min(64) } else { count_for(estimate) }, ..*req };
-    let mut batch = if estimate == 0 || req.limit == 0 { source.read_budgeted(&request, bytes)? } else { source.read(&request)? };
+    let mut batch =
+        if estimate == 0 || req.limit == 0 { source.read_budgeted(&request, bytes)? } else { source.read_to_fit(&request, bytes)? };
     // Trusted row sizes avoid a second probe, but never exempt a newly oversized row.
     refuse_oversized(&batch, bytes)?;
     pad(&mut batch, bytes, fields)?;
@@ -1103,23 +1104,27 @@ mod tests {
     /// itself still measures its rows within the budget, as the new query's may be far larger.
     #[test]
     fn reading_again_keeps_how_many_features_a_frame_samples_and_reads_within_the_budget() {
-        /// Counts the reads made without a budget.
-        struct Unbudgeted(Box<dyn FeatureSource>, Arc<std::sync::atomic::AtomicUsize>);
-        impl FeatureSource for Unbudgeted {
+        /// Counts the reads made without a probe, which are given the budget too.
+        struct Unprobed(Box<dyn FeatureSource>, Arc<std::sync::atomic::AtomicUsize>);
+        impl FeatureSource for Unprobed {
             fn info(&self) -> &rustgis_data::source::SourceInfo {
                 self.0.info()
             }
-            fn read(&self, req: &Request) -> Result<Batch> {
+            fn read(&self, _: &Request) -> Result<Batch> {
+                panic!("read without a budget")
+            }
+            fn read_to_fit(&self, req: &Request, bytes: usize) -> Result<Batch> {
+                assert_eq!(bytes, 64 * 1024);
                 self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                self.0.read(req)
+                self.0.read_to_fit(req, bytes)
             }
             fn read_budgeted(&self, req: &Request, bytes: usize) -> Result<Batch> {
                 self.0.read_budgeted(req, bytes)
             }
         }
-        let unbudgeted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let reads = || unbudgeted.load(std::sync::atomic::Ordering::SeqCst);
-        let mut src = super::super::SourceLayer::from_path("memory.fgb", None, Box::new(Unbudgeted(source(), unbudgeted.clone())));
+        let unprobed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reads = || unprobed.load(std::sync::atomic::Ordering::SeqCst);
+        let mut src = super::super::SourceLayer::from_path("memory.fgb", None, Box::new(Unprobed(source(), unprobed.clone())));
         src.byte_budget = 64 * 1024;
         let unmeasured = src.draw_limit();
         src.projection = Some(crate::Projection::WebMercator);
@@ -1244,11 +1249,14 @@ mod tests {
             fn info(&self) -> &rustgis_data::source::SourceInfo {
                 self.0.info()
             }
-            fn read(&self, req: &Request) -> Result<Batch> {
+            fn read(&self, _: &Request) -> Result<Batch> {
+                panic!("read without a budget")
+            }
+            fn read_to_fit(&self, req: &Request, bytes: usize) -> Result<Batch> {
                 if req.limit <= 128 {
                     return Ok(Batch { features: Vec::with_capacity(128), matched: 600, complete: false, ..Batch::default() });
                 }
-                self.0.read(req)
+                self.0.read_to_fit(req, bytes)
             }
         }
         let source = Sparse(source());
@@ -1260,7 +1268,7 @@ mod tests {
         assert!(!batch.features.is_empty());
         assert_eq!(batch.features.len(), cache.projected.len());
         assert!(base_bytes(&batch, &(!cache.own).then(|| cache.projected.to_vec())) <= 96 * 1024);
-        assert_eq!(source.read(&Request::all()).unwrap().features.len(), 600);
+        assert_eq!(source.0.read(&Request::all()).unwrap().features.len(), 600);
 
         // A capped probe that stays empty must refuse a row-number query too.
         let mut reader = super::super::SourceLayer::from_path("sparse.fgb", None, Box::new(source));

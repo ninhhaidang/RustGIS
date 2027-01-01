@@ -4964,6 +4964,12 @@ fn has_parquet_geometry_column(layer: &Layer) -> bool {
     })
 }
 
+/// Whether a layer lists rows whose GeoPackage holds curves, or parts that weren't loaded. Without the
+/// list, an older reader lets a merge or a cut delete them on the next save.
+fn gpkg_not_whole(layer: &Layer) -> bool {
+    layer.gpkg.as_ref().and_then(|edit| edit.not_whole.as_ref()).is_some_and(|keys| !keys.is_empty())
+}
+
 /// The capabilities a layer needs, in [`map_capabilities`]'s order.
 fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
     [
@@ -5003,6 +5009,9 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.glow.is_some(), "layer-glow"),
         // Joins (#4161): an older reader would drop them and save the project without.
         (!layer.joins.is_empty(), "layer-joins"),
+        // Rows whose GeoPackage holds more than the layer does (#6170): an older reader would merge or
+        // cut their segments and save over the only copy of their curves.
+        (gpkg_not_whole(layer), super::GPKG_NOT_WHOLE),
         // Its own tone (#5200): an older reader would draw it in its own colours and save it so.
         (layer.tone.is_some(), "layer-tone"),
         // Only inside or outside a polygon layer's shapes: an older reader would tone it whole.
@@ -5105,6 +5114,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut centre_outline = false;
     let (mut shadow, mut glow, mut tone, mut tone_mask) = (false, false, false, false);
     let mut joins = false;
+    let mut not_whole = false;
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
         (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
@@ -5263,6 +5273,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         shadow |= map.layers.iter().any(|layer| layer.shadow.is_some());
         glow |= map.layers.iter().any(|layer| layer.glow.is_some());
         joins |= map.layers.iter().any(|layer| !layer.joins.is_empty());
+        not_whole |= map.layers.iter().any(gpkg_not_whole);
         tone |= map.layers.iter().any(|layer| layer.tone.is_some()) || map.tiles.iter().any(|t| t.tone.is_some());
         tone_mask |= map.layers.iter().map(|l| &l.tone).chain(map.tiles.iter().map(|t| &t.tone)).flatten().any(|t| t.mask.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
@@ -5328,6 +5339,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (shadow, "layer-shadow"),
         (glow, "layer-glow"),
         (joins, "layer-joins"),
+        (not_whole, super::GPKG_NOT_WHOLE),
         (tone, "layer-tone"),
         (tone_mask, "layer-tone-mask"),
         (credit, "layer-credit"),

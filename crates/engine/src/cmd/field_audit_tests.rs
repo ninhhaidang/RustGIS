@@ -439,6 +439,40 @@ fn audit_delete_vs_edit_both_ways() {
     assert!(said.iter().any(|t| t.contains("edits were dropped") && t.contains(&format!("Cities #{f1}"))), "{said:?}");
 }
 
+/// Bring Back and Sync warn of each feature they delete whose GeoPackage row holds more than the layer
+/// does, since saving the table then deletes the only copy.
+#[test]
+fn a_deletion_that_loses_a_stored_curve_is_warned_of() {
+    let temp = Temp::new("stored-curves");
+    let mut home = home(&temp);
+    let (_, out) = package(&mut home, &json!({"name": "Day", "extent": AREA})).unwrap();
+    let mut a = phone(&temp, &out, "a");
+    let cities = layer(&a, "Cities");
+    let ids: Vec<u64> = a.map().layer(cities).unwrap().dataset.features.iter().map(|f| f.id).take(4).collect();
+    let edit = json!({"path": "c.gpkg", "table": "c", "key": "fid", "geometry": "geom", "srs_id": 4326, "revision": "",
+        "writable": true, "versions": [], "not_whole": [ids[0], ids[2]]});
+    home.map_mut().layer_mut(cities).unwrap().gpkg = Some(serde_json::from_value(edit).unwrap());
+    let delete = |s: &mut Session, ids: &[u64]| {
+        let features = &s.map().layer(cities).unwrap().dataset.features;
+        let rows: Vec<_> = features.iter().enumerate().filter(|(_, f)| ids.contains(&f.id)).map(|(r, _)| r).collect();
+        s.run("select.rows", &json!({"layer": cities, "rows": rows})).unwrap();
+        s.run("edit.delete", &Value::Null).unwrap();
+    };
+    let warned = |said: &[String], id: u64| {
+        let said: Vec<_> = said.iter().filter(|text| text.contains("deletes the only copy")).collect();
+        assert!(said.len() == 1 && said[0].contains(&format!("of 1 feature(s) deleted from the map 'World': Cities #{id}. ")), "{said:?}");
+    };
+    delete(&mut a, &ids[..2]);
+    let (done, said) = bring_back(&temp, &mut a, &mut home, "a");
+    assert_eq!(done["deleted"], 2);
+    warned(&said, ids[0]);
+    home.run("offline.open", &json!({"name": "Day"})).unwrap();
+    delete(&mut home, &ids[2..]);
+    let mark = home.notice_mark();
+    assert_eq!(home.run("offline.sync", &json!({"name": "Day"})).unwrap()["deleted"], 2);
+    warned(&home.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>(), ids[2]);
+}
+
 /// Moves feature `feature` of layer `id` to `at`, as a vertex edit does.
 fn move_point(s: &mut Session, id: u32, feature: u64, at: [f64; 2]) {
     let ds = &mut s.map_mut().layers.iter_mut().find(|l| l.id == id).unwrap().dataset;

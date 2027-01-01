@@ -241,6 +241,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layer-tone",
     "layer-tone-mask",
     "layer-joins",
+    GPKG_NOT_WHOLE,
     "layer-credit",
     "layer-credit-sources",
     "add-data-credit",
@@ -424,6 +425,10 @@ pub(crate) const SHARED_ITEM_REMOTE: &str = "shared-item-remote";
 /// (`RemoteItem::datasets`). An older reader would save the project without them, and a layer that
 /// later takes an earlier one's id would replace its dataset.
 pub(crate) const SHARED_ITEM_MAP: &str = "shared-item-map";
+/// A layer listing rows its GeoPackage holds more of than it does, curves or parts that weren't loaded
+/// (`GpkgEdit::not_whole`, #6170): an older reader would merge or cut them without the list, and its next
+/// save to the table would delete the only copy of the curves.
+pub(crate) const GPKG_NOT_WHOLE: &str = "gpkg-not-whole";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// A date-time field with a time zone set (`Field::zone`, #1994): an older reader would compare its

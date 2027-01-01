@@ -3,8 +3,8 @@
 use super::{CHUNK, GpkgSource, err, header_blob, is_empty_blob, quote, split_blob, sql_value, value};
 use crate::raster::Crs;
 use crate::raster::heights::{HEIGHTS_UNTOLD, HeightFault, TableHeights};
-use crate::source::SourceInfo;
 use crate::source::edits::{Conflict, Edits, HeldIn, Saved};
+use crate::source::{GeometryLost, SourceInfo};
 use crate::{DataError, Feature, Field, Geometry, Result, Shape, Value, Zm, wkb};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
@@ -12,7 +12,7 @@ use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use rustgis_geom::Extent;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -27,6 +27,8 @@ pub const MAX_EDITABLE: usize = 100_000;
 pub struct Editable {
     pub features: Vec<Feature>,
     pub versions: Vec<(u64, i64)>,
+    /// The keys of the rows that hold more than their features do ([`Saved::not_whole`]).
+    pub not_whole: BTreeSet<u64>,
     /// The durable table marker from the same read transaction as the rows.
     pub revision: String,
     pub matched: u64,
@@ -98,6 +100,8 @@ pub struct SavedRows {
     /// Rows a trigger gave heights or measures while the save wrote another row, which the save
     /// then wrote its own geometry over.
     pub zm_written_over: usize,
+    /// False when a row that can't be read kept the save from working out the table's bounds.
+    pub bounds_exact: bool,
 }
 
 /// An existing feature table; its read connection is never reused for writes.
@@ -194,6 +198,7 @@ impl EditTable {
         let mut out = Editable {
             features: Vec::new(),
             versions: Vec::new(),
+            not_whole: BTreeSet::new(),
             revision: self.revision(&tx)?,
             matched,
             skipped: 0,
@@ -204,6 +209,9 @@ impl EditTable {
             notes: crate::loss::Notes::new(),
             writable: std::fs::metadata(&self.path).is_ok_and(|m| !m.permissions().readonly()),
         };
+        // Curves grow up to 64 times as segments, which the limit on rows doesn't bound.
+        let budget = super::super::read_budget::reserve();
+        let mut segments = 0u64;
         {
             let mut st = tx
                 .prepare(&format!(
@@ -215,19 +223,20 @@ impl EditTable {
                 .map_err(err)?;
             let mut rows = st.query([limit.clamp(1, MAX_EDITABLE) as i64]).map_err(err)?;
             while let Some(row) = rows.next().map_err(err)? {
+                crate::progress::check()?;
                 let id = row.get::<_, i64>(key).map_err(err)?.cast_unsigned();
                 let stored = row.get_ref(geom).map_err(err)?;
-                let (geometry, part, infinite) = match self.geometry(stored, &Held { crs: self.coord_crs(), way: Way::Own, heights: None })
-                {
+                let (geometry, lost) = match self.geometry(stored, &Held { crs: self.coord_crs(), way: Way::Own, heights: None }) {
                     Ok(read) => read,
-                    Err(Unread::NoMemory) => return Err(wkb::no_memory_for_zm()),
+                    Err(Unread::NoMemory(e)) => return Err(super::super::gpkg_blob::at_row(id.cast_signed(), e)),
                     Err(Unread::Unreadable | Unread::Unconverted | Unread::Height) => {
                         out.skipped += 1;
                         continue;
                     }
                 };
-                out.part_kept += usize::from(part);
-                out.notes.count_infinite_zm(infinite.into());
+                out.part_kept += usize::from(lost.part);
+                out.notes.count_infinite_zm(lost.infinite.into());
+                out.notes.count_curves(lost.curved.into());
                 let mut hash = FNV_OFFSET;
                 for i in 0..self.columns.len() {
                     hash_value(&mut hash, row.get_ref(i).map_err(err)?);
@@ -243,9 +252,21 @@ impl EditTable {
                         k,
                     ));
                 }
-                let attrs = values;
+                let feature = Feature::with_shape(id, geometry, values);
+                if lost.curved {
+                    segments = segments.saturating_add(super::super::chunk_memory::feature_bytes(&feature) as u64);
+                    if segments > budget.bytes() {
+                        let why = super::super::whole_read_refusal_of(self.table(), budget.bytes(), budget.cap());
+                        return Err(DataError::Format(format!(
+                            "{why} Its curves take more than that as straight segments. Lower Most rows (\"limit\" in a command) to load fewer."
+                        )));
+                    }
+                }
+                if lost.part || lost.curve_type {
+                    out.not_whole.insert(id);
+                }
                 out.versions.push((id, hash.cast_signed()));
-                out.features.push(Feature::with_shape(id, geometry, attrs));
+                out.features.push(feature);
             }
         }
         tx.commit().map_err(err)?;
@@ -370,6 +391,7 @@ impl EditTable {
         // The heights a trigger gave a row that the save's own write replaced.
         let mut written_over: HashMap<i64, Zm> = HashMap::new();
         let mut zm_left_out = HashMap::new();
+        let mut curved = Vec::new();
         for (f, _) in &edits.updates {
             let row = current.get(&f.id.cast_signed()).ok_or_else(|| self.shape_error())?;
             let mut sets = Vec::new();
@@ -390,21 +412,25 @@ impl EditTable {
                 }
             }
             let old = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
-            let (stored, part, infinite) = self.geometry(old, how).map_err(|why| self.unread(f.id, how, why))?;
+            let (stored, lost) = self.geometry(old, how).map_err(|why| self.unread(f.id, how, why))?;
             let (stored, held) = stored.map(Shape::into_parts).unzip();
             let held = held.flatten();
             let given = f.zm();
             let zm = self.storable(given, held.as_ref())?;
+            // Another computer can work out a curve's segments with other last digits, which isn't an edit.
+            let as_stored = |stored: Option<&Geometry>| {
+                stored == f.geometry.as_ref() || lost.curved && stored.zip(f.geometry.as_ref()).is_some_and(|(a, b)| wkb::alike(a, b))
+            };
             // Without any, as a layer saved by a RustGIS that read none has them, the row's own stay
             // as they are while its places do.
-            let mut geometry_changed = stored != f.geometry || zm.is_some() && zm.as_deref() != held.as_ref();
+            let mut geometry_changed = !as_stored(stored.as_ref()) || zm.is_some() && zm.as_deref() != held.as_ref();
             // Placed by a RustGIS that converted x and y without the height, centimetres off: not an edit.
             // Only where a height has one number in both, or one edited to the table's would pass for it.
             if geometry_changed
                 && how.heights.as_ref().is_some_and(|heights| !heights.moves_heights())
                 && let Ok((Some(flat), ..)) = self.geometry_by(old, how, false)
             {
-                geometry_changed = Some(flat.geometry()) != f.geometry.as_ref() || zm.is_some() && flat.zm() != zm.as_deref();
+                geometry_changed = !as_stored(Some(flat.geometry())) || zm.is_some() && flat.zm() != zm.as_deref();
             }
             spatial_changed |= geometry_changed;
             if let Some(kinds) = crate::source::edits::left_out(given, zm.as_deref()) {
@@ -412,8 +438,13 @@ impl EditTable {
             }
             let mut over = None;
             if geometry_changed {
+                // Refused after the loop, so that one error covers all such rows.
+                if lost.curve_type {
+                    curved.push(f.id);
+                    continue;
+                }
                 // Both checks are of the row as it was before the save: a trigger lifts neither.
-                let blob = self.geometry_blob(f.geometry.as_ref(), zm.as_deref(), Some((f.id, held.as_ref(), part)), how)?;
+                let blob = self.geometry_blob(f.geometry.as_ref(), zm.as_deref(), Some((f.id, held.as_ref(), lost.part)), how)?;
                 // The write of an earlier row can have set off a trigger that gave this one heights,
                 // which this write goes over.
                 if feature_writes.geometry_before(f.id.cast_signed())?.is_some()
@@ -426,7 +457,7 @@ impl EditTable {
                 }
                 own_geometry.insert(f.id.cast_signed(), fingerprint(std::iter::once(ValueRef::from(&blob))));
                 // Of one the load said a loss of, whether a trigger puts it back matters.
-                if !part && !infinite {
+                if lost == GeometryLost::default() {
                     feature_writes.writes_geometry(f.id.cast_signed())?;
                 }
                 sets.push(format!("{} = ?", quote(self.geometry_column())));
@@ -460,6 +491,9 @@ impl EditTable {
                 count_utc(&mut utc_dates, &mut fine_dates, i, attr, field.ty);
                 count_unzoned(&mut zone_left_out, i, attr, field);
             }
+        }
+        if !curved.is_empty() {
+            return Err(DataError::Format(crate::source::edits::curves_refused(&curved)));
         }
         // What the updated rows held before the save, to tell a value the save changed from one the
         // load already said. Only a value a read can say something of is kept (see `said`); the
@@ -612,13 +646,13 @@ impl EditTable {
         for (original, k) in originals {
             let row = rows.get(&k).ok_or_else(|| DataError::Format(format!("row {k}: it was removed while saving")))?;
             let read_back = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
-            let (geometry, part, infinite) = self.geometry(read_back, how).map_err(|why| match (&how.way, why) {
+            let (geometry, lost) = self.geometry(read_back, how).map_err(|why| match (&how.way, why) {
                 (_, Unread::Height) => DataError::Format(format!("row {k}: {}, so nothing was saved", how.height_unread())),
                 (Way::Other { .. }, Unread::Unconverted) => DataError::Format(format!(
                     "row {k}: its stored geometry can't be converted to {}, so nothing was saved",
                     how.crs.label()
                 )),
-                (_, Unread::NoMemory) => wkb::no_memory_for_zm(),
+                (_, Unread::NoMemory(e)) => super::super::gpkg_blob::at_row(k, e),
                 _ => DataError::Format(format!("row {k}: its stored geometry can't be read, so nothing was saved")),
             })?;
             // Unless a trigger put them back after the save's write.
@@ -632,9 +666,10 @@ impl EditTable {
             }
             // Said at the load, for an updated row whose geometry is still the one read then.
             let as_loaded = original.is_some() && first;
-            if (part || infinite) && !as_loaded {
-                part_kept += usize::from(part);
-                notes.count_infinite_zm(infinite.into());
+            if lost != GeometryLost::default() && !as_loaded {
+                part_kept += usize::from(lost.part);
+                notes.count_infinite_zm(lost.infinite.into());
+                notes.count_curves(lost.curved.into());
             }
             let mut feature = Feature::with_shape(k.cast_unsigned(), geometry, vec![Value::Null; fields.len()]);
             if let Some(original) = original {
@@ -661,6 +696,7 @@ impl EditTable {
                 }
                 *attr = read;
             }
+            saved.not_whole.push((k.cast_unsigned(), lost.part || lost.curve_type));
             saved.versions.push((k.cast_unsigned(), fingerprint(row.iter().map(ValueRef::from))));
             features.push(feature);
         }
@@ -688,13 +724,26 @@ impl EditTable {
                 |r| r.get(0),
             )
             .map_err(err)?;
+        let mut bounds_exact = true;
         if rebuild || spatial_changed || unknown_bounds {
             // Ordinary saves keep unreadable rows and index entries untouched, while bounds
-            // fold every readable native extent once (including untouched rows).
-            let extent = if rebuild { written_extent } else { readable_bounds(&tx, self.table(), self.geometry_column())? };
+            // fold every readable native extent once (including untouched rows). A row that can't be
+            // read lies somewhere in the stored bounds, so beside one they only grow, and unknown ones
+            // stay unknown.
+            let (extent, all) = if rebuild { (written_extent, true) } else { readable_bounds(&tx, self.table(), self.geometry_column())? };
+            bounds_exact = all;
             let extent = (!extent.is_empty()).then_some(extent);
+            let set = |column: &str, new: &str, outer: &str| {
+                if all { format!("{column} = {new}") } else { format!("{column} = {outer}({column}, coalesce({new}, {column}))") }
+            };
             tx.execute(
-                "UPDATE gpkg_contents SET min_x = ?2, min_y = ?3, max_x = ?4, max_y = ?5 WHERE lower(table_name) = lower(?1)",
+                &format!(
+                    "UPDATE gpkg_contents SET {}, {}, {}, {} WHERE lower(table_name) = lower(?1)",
+                    set("min_x", "?2", "min"),
+                    set("min_y", "?3", "min"),
+                    set("max_x", "?4", "max"),
+                    set("max_y", "?5", "max"),
+                ),
                 params![self.table(), extent.map(|e| e.min_x), extent.map(|e| e.min_y), extent.map(|e| e.max_x), extent.map(|e| e.max_y)],
             )
             .map_err(err)?;
@@ -707,6 +756,8 @@ impl EditTable {
         )
         .map_err(err)?;
         let revision = self.revision(&tx)?;
+        // Cancel can have stopped the measuring of a curve, also within a trigger, which leaves it out.
+        crate::progress::check()?;
         tx.commit().map_err(err)?;
         if let Some(heights) = &how.heights {
             heights.note(self.table());
@@ -733,6 +784,7 @@ impl EditTable {
             notes,
             zm_left_out,
             zm_written_over,
+            bounds_exact,
             geometry_by_trigger,
         }))
     }
@@ -795,7 +847,7 @@ impl EditTable {
             (Way::Other { .. }, Unread::Unconverted) => {
                 DataError::Format(format!("row {}: its stored geometry can't be converted to {}", id.cast_signed(), how.crs.label()))
             }
-            (_, Unread::NoMemory) => wkb::no_memory_for_zm(),
+            (_, Unread::NoMemory(e)) => super::super::gpkg_blob::at_row(id.cast_signed(), e),
             _ => self.shape_error(),
         }
     }
@@ -803,29 +855,27 @@ impl EditTable {
     // `Err` says why a geometry isn't there: unreadable, or (in another system) not converted;
     // `Ok(None)` is a valid NULL or empty geometry. As the table holds it, in longitude/latitude
     // (for a layer a project saved before RustGIS kept a table's own coordinates), or in another
-    // system. With whether it kept only some of its parts ([`wkb::drops_members`]), and whether it
-    // had an infinite height or measure, read as missing.
-    fn geometry(&self, v: ValueRef<'_>, how: &Held) -> std::result::Result<(Option<Shape>, bool, bool), Unread> {
+    // system. It comes with what reading it lost.
+    fn geometry(&self, v: ValueRef<'_>, how: &Held) -> std::result::Result<(Option<Shape>, GeometryLost), Unread> {
         self.geometry_by(v, how, true)
     }
 
     /// [`Self::geometry`], its places taken at their heights or (not `at_heights`) by x and y alone,
     /// the heights then the table's.
-    fn geometry_by(&self, v: ValueRef<'_>, how: &Held, at_heights: bool) -> std::result::Result<(Option<Shape>, bool, bool), Unread> {
+    fn geometry_by(&self, v: ValueRef<'_>, how: &Held, at_heights: bool) -> std::result::Result<(Option<Shape>, GeometryLost), Unread> {
         match v {
-            ValueRef::Null => Ok((None, false, false)),
-            ValueRef::Blob(b) if is_empty_blob(b) => Ok((None, false, false)),
+            ValueRef::Null => Ok((None, GeometryLost::default())),
+            ValueRef::Blob(b) if is_empty_blob(b) => Ok((None, GeometryLost::default())),
             ValueRef::Blob(b) => {
                 let (_, body) = split_blob(b).ok_or(Unread::Unreadable)?;
-                let (g, part) = wkb::decode_parts(body).ok_or(Unread::Unreadable)?;
-                let (shape, infinite) = wkb::shape(g, body).map_err(|_| Unread::NoMemory)?;
+                let (shape, lost) = wkb::read(body).map_err(Unread::NoMemory)?.ok_or(Unread::Unreadable)?;
                 let (g, zm) = shape.into_parts();
                 if let Some(both) = how.heights.as_ref().filter(|_| at_heights).and_then(|heights| heights.to_held(&g, zm.as_ref())) {
                     let (g, zm) = both.map_err(|fault| match fault {
                         HeightFault::Place => Unread::Unconverted,
                         HeightFault::Height | HeightFault::Untold => Unread::Height,
                     })?;
-                    return Shape::with_zm(g, zm).map(|shape| (Some(shape), part, infinite)).map_err(|_| Unread::Unconverted);
+                    return Shape::with_zm(g, zm).map(|shape| (Some(shape), lost)).map_err(|_| Unread::Unconverted);
                 }
                 let placed = match &how.way {
                     Way::Own => Some(g),
@@ -837,7 +887,7 @@ impl EditTable {
                     Some(zm) => Shape::with_zm(g, zm).ok(),
                     None => Some(Shape::flat(g)),
                 });
-                shape.map(|shape| (Some(shape), part, infinite)).ok_or(Unread::Unconverted)
+                shape.map(|shape| (Some(shape), lost)).ok_or(Unread::Unconverted)
             }
             _ => Err(Unread::Unreadable),
         }
@@ -1190,21 +1240,30 @@ fn stored_extent(value: ValueRef<'_>, key: i64, strict: bool) -> Result<Extent> 
             } else {
                 native_extent(value)
             };
+            crate::progress::check()?;
             extent.ok_or_else(|| DataError::Format(format!("row {key}: its stored geometry can't be read, so nothing was saved")))
         }
     }
 }
 
-fn readable_bounds(conn: &Connection, table: &str, geometry: &str) -> Result<Extent> {
+/// The box around the geometries of `table` whose place can be read, and whether every one's can.
+fn readable_bounds(conn: &Connection, table: &str, geometry: &str) -> Result<(Extent, bool)> {
     let mut statement = conn.prepare(&format!("SELECT {} FROM {}", quote(geometry), quote(table))).map_err(err)?;
     let mut rows = statement.query([]).map_err(err)?;
-    let mut bounds = Extent::EMPTY;
+    let (mut bounds, mut all) = (Extent::EMPTY, true);
     while let Some(row) = rows.next().map_err(err)? {
-        if let Some(extent) = native_extent(row.get_ref(0).map_err(err)?) {
-            bounds = bounds.union(&extent);
+        crate::progress::check()?;
+        match row.get_ref(0).map_err(err)? {
+            ValueRef::Null => {}
+            ValueRef::Blob(b) if is_empty_blob(b) => {}
+            value => match native_extent(value) {
+                Some(extent) => bounds = bounds.union(&extent),
+                // An empty shape has no place, also where its header doesn't say it is empty.
+                None => all &= matches!(value, ValueRef::Blob(b) if split_blob(b).is_some_and(|(_, body)| wkb::is_empty(body))),
+            },
         }
     }
-    Ok(bounds)
+    Ok((bounds, all))
 }
 
 fn rebuild_spatial(conn: &Connection, table: &str, key: &str, geometry: &str, rtree: Option<&str>) -> Result<Extent> {
@@ -1339,7 +1398,7 @@ fn maintain_rtree(conn: &Connection, rtree: Option<&str>, key: i64, extent: &Ext
 }
 
 /// Why a stored geometry isn't there to compare or keep.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug)]
 enum Unread {
     /// Its blob can't be read as a geometry.
     Unreadable,
@@ -1347,8 +1406,9 @@ enum Unread {
     Unconverted,
     /// It has a height that can't be given in the vertical system the layer holds.
     Height,
-    /// There is no memory for its heights and measures.
-    NoMemory,
+    /// There is no memory for its heights and measures, or for the segments of its curves, or the run
+    /// is cancelled.
+    NoMemory(DataError),
 }
 
 /// The system the edits are in, and how they meet the table's ([`EditTable::save`]).
@@ -1768,6 +1828,38 @@ mod tests {
             assert_eq!(bounds(), expected);
         }
         assert_eq!(conn.query_row("SELECT count(*) FROM roads", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// Beside a row that can't be read, the bounds only grow, since it lies somewhere in them, and
+    /// unknown ones stay unknown. An empty row has no place, so they are exact.
+    #[test]
+    fn gpkg_bounds_keep_the_place_of_an_unreadable_row() {
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("INSERT INTO roads (fid, geom) VALUES (2, x'00')", []).unwrap();
+        conn.execute("UPDATE gpkg_contents SET min_x=-100, min_y=-100, max_x=100, max_y=100", []).unwrap();
+        let table = EditTable::open(&path, "roads").unwrap();
+        let move_to = |x: f64| {
+            let edits = update(&table, Some(line(x)));
+            let revision = table.read_editable(1).unwrap().revision;
+            let saved = table.save(&edits, &table.info().fields, [1].into_iter(), &revision, table.coord_crs()).unwrap().unwrap();
+            saved.bounds_exact
+        };
+        for (x, max_x) in [(-10.0, 100.0), (200.0, 201.0)] {
+            assert!(!move_to(x));
+            assert_eq!(contents_bounds(&conn), Extent::new(-100.0, -100.0, max_x, 100.0));
+        }
+        conn.execute("UPDATE gpkg_contents SET min_x=NULL, min_y=NULL, max_x=NULL, max_y=NULL", []).unwrap();
+        assert!(!move_to(-10.0));
+        let known = "SELECT count(coalesce(min_x, min_y, max_x, max_y)) FROM gpkg_contents";
+        assert_eq!(conn.query_row(known, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        // An empty polygon and an empty curve polygon, neither flagged as empty.
+        for (ty, x) in [(3, 5.0), (10, 7.0)] {
+            let empty = [&b"GP\0\x01"[..], &4326i32.to_le_bytes(), &[1, ty, 0, 0, 0, 0, 0, 0, 0]].concat();
+            conn.execute("UPDATE roads SET geom = ?1 WHERE fid = 2", [empty]).unwrap();
+            assert!(move_to(x));
+            assert_eq!(contents_bounds(&conn), line(x).extent());
+        }
     }
 
     #[test]
@@ -2248,7 +2340,7 @@ mod tests {
 
             let table = EditTable::open(&path, "c").unwrap();
             let read = table.read_editable(MAX_EDITABLE).unwrap();
-            assert_eq!(read.part_kept, want);
+            assert_eq!((read.part_kept, read.not_whole.len()), (want, want));
             let save = |edits: &Edits| {
                 let revision = table.read_editable(1).unwrap().revision;
                 table.save(edits, &table.info().fields, std::iter::empty(), &revision, table.coord_crs())
@@ -2425,6 +2517,7 @@ mod tests {
         let edits = Edits { inserts: vec![Feature::new(9, None, vec![Value::Null])], ..Default::default() };
         let saved = table.save(&edits, &table.info().fields, [1, 2].into_iter(), &saved.revision, table.coord_crs()).unwrap().unwrap();
         assert_eq!((saved.features[0].geometry.as_ref(), saved.part_kept), (Some(&point), 1));
+        assert_eq!(saved.changes.not_whole, [(3, true)]);
 
         // An edited attribute whose trigger replaces a collection read in part with another: new.
         let replaced = "CREATE TRIGGER moved AFTER UPDATE OF name ON c BEGIN
@@ -2442,6 +2535,297 @@ mod tests {
         let edits = Edits { updates: vec![(edited, read.versions[0].1)], ..Default::default() };
         let saved = table.save(&edits, &table.info().fields, [1, 2, 3].into_iter(), &read.revision, table.coord_crs()).unwrap().unwrap();
         assert_eq!((saved.changes.updated, saved.part_kept), (1, 1));
+    }
+
+    /// The blob of a half circle from (0, 0) to (10, 0), given by three points, with or without heights.
+    fn arc(heights: bool) -> Vec<u8> {
+        let (ty, numbers) = if heights { (1008u32, 3) } else { (8, 2) };
+        let points = [[0.0, 0.0, 1.0], [5.0, 5.0, 2.0], [10.0, 0.0, 3.0_f64]];
+        let points: Vec<u8> = points.iter().flat_map(|p| &p[..numbers]).flat_map(|v| v.to_le_bytes()).collect();
+        let body = [&[1][..], &ty.to_le_bytes(), &3u32.to_le_bytes(), &points].concat();
+        header_blob(&body, &Extent::new(0.0, 0.0, 10.0, 5.0), 4326)
+    }
+
+    /// The blob of `n` circles of diameter 1 from (`x`, 0), one after the other in one curve.
+    fn circles(x: f64, n: usize) -> Vec<u8> {
+        let [start, opposite] = [x, x + 1.0].map(|x| [x, 0.0].map(f64::to_le_bytes).concat());
+        let points = [[&start[..], &opposite].concat().repeat(n), start].concat();
+        let body = [&[1, 8, 0, 0, 0][..], &(2 * n as u32 + 1).to_le_bytes(), &points].concat();
+        header_blob(&body, &Extent::new(x, -0.5, x + 1.0, 0.5), 4326)
+    }
+
+    /// Cancel stops the measuring of a curve without an envelope, also within it: a save beside one then
+    /// saves nothing, and the browser's reader doesn't open the table with a smaller extent.
+    #[test]
+    fn cancel_stops_the_measuring_of_a_curve() {
+        use crate::progress::{install, tests::Counted};
+        let stopping = |stop| install(Some(Arc::new(Counted { after_checks: Some(stop), ..Default::default() })));
+        // How often a save beside `n` circles, and an opening, look at Cancel. A trigger that writes
+        // rows makes the save measure every one again.
+        let looks = |n: usize, trigger: &str| {
+            let (_dir, path) = fixture();
+            let conn = Connection::open(&path).unwrap();
+            let blob = [&b"GP\0\x01"[..], &4326i32.to_le_bytes(), &circles(0.0, n)[40..]].concat();
+            conn.execute("INSERT INTO roads (fid, geom) VALUES (2, ?1)", [blob]).unwrap();
+            conn.execute_batch(trigger).unwrap();
+            let table = EditTable::open(&path, "roads").unwrap();
+            let (edits, before) = (update(&table, Some(line(5.0))), table.read_editable(MAX_EDITABLE).unwrap());
+            let mut saving = 0;
+            loop {
+                let run = stopping(saving);
+                let saved = table.save(&edits, &table.info().fields, [1, 2].into_iter(), &before.revision, table.coord_crs());
+                drop(run);
+                let Err(e) = saved else { break };
+                assert!(matches!(e, DataError::Cancelled), "look {saving}: {e}");
+                assert_eq!(table.read_editable(MAX_EDITABLE).unwrap().features, before.features);
+                saving += 1;
+            }
+            let whole = contents_bounds(&conn);
+            assert!(whole.min_y < -0.49, "{whole:?}");
+            conn.execute("UPDATE gpkg_contents SET min_x = NULL", []).unwrap();
+            let bytes = Arc::new(std::fs::read(&path).unwrap());
+            let mut opening = 0;
+            loop {
+                let _run = stopping(opening);
+                match crate::source::gpkg_mem::GpkgMemSource::open_shared(crate::source::Shared(bytes.clone()), None) {
+                    Ok(source) => break assert_eq!(crate::source::FeatureSource::info(&source).extent, whole),
+                    Err(e) => assert!(matches!(e, DataError::Cancelled), "look {opening}: {e}"),
+                }
+                opening += 1;
+            }
+            (saving, opening)
+        };
+        for trigger in ["", "CREATE TRIGGER t AFTER UPDATE ON roads WHEN NEW.fid = 1 BEGIN UPDATE roads SET lanes = 7 WHERE fid = 2; END"] {
+            let (long, short) = (looks(3_000, trigger), looks(1, trigger));
+            assert!(long.0 > short.0 && long.1 > short.1, "{long:?} {short:?}");
+            // Each of the two rows, and before the save commits.
+            assert!(short.0 >= 3, "{short:?}");
+        }
+    }
+
+    /// The bounds the file gives the table.
+    fn contents_bounds(conn: &Connection) -> Extent {
+        conn.query_row("SELECT min_x, min_y, max_x, max_y FROM gpkg_contents", [], |r| {
+            Ok(Extent::new(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap()
+    }
+
+    /// The table read by the desktop's reader and by the browser's.
+    fn both_readers(path: &Path) -> [Box<dyn crate::source::FeatureSource>; 2] {
+        let bytes = crate::source::Shared(Arc::new(std::fs::read(path).unwrap()));
+        let upload = crate::source::gpkg_mem::GpkgMemSource::open_shared(bytes, None).unwrap();
+        [Box::new(GpkgSource::open(path, None).unwrap()), Box::new(upload)]
+    }
+
+    /// Every read gives curves as segments and says how many features it gives had them. A malformed
+    /// curve is left out and counted.
+    #[test]
+    fn a_curve_is_read_as_segments_and_said() {
+        use crate::source::{Request, materialize};
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("UPDATE roads SET geom = ?1", [arc(true)]).unwrap();
+        let mut even = arc(true);
+        let count = even.len() - 3 * 24 - 4;
+        even[count] = 2;
+        conn.execute("INSERT INTO roads (geom) VALUES (?1), (?2)", [arc(true), even]).unwrap();
+        for declared in ["COMPOUNDCURVE", "GEOMETRY"] {
+            conn.execute("UPDATE gpkg_geometry_columns SET geometry_type_name = ?1", [declared]).unwrap();
+            assert!(both_readers(&path).iter().all(|s| s.info().geometry_type == crate::GeometryType::Polyline), "{declared}");
+        }
+        let said = |notes: &crate::loss::Notes, count: &str| {
+            let said: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::ApproximatedCurve)).collect();
+            assert!(matches!(said[..], [one] if one.contains(count)), "{notes:?}");
+        };
+        let whole = Some(Extent::new(0.0, 0.0, 10.0, 5.0));
+        for source in both_readers(&path) {
+            let read = |extent, limit| source.read(&Request { extent, limit, own: None }).unwrap();
+            let (all, near, (ds, report)) = (read(None, 10), read(whole, 10), materialize(source.as_ref()).unwrap());
+            for (features, skipped, notes) in [
+                (all.features, all.skipped, &all.notes),
+                (near.features, near.skipped, &near.notes),
+                (ds.features.to_vec(), report.skipped, &report.messages),
+            ] {
+                assert_eq!((features.len(), skipped), (2, 1));
+                assert!(matches!(&features[0].geometry, Some(Geometry::Line(l)) if l[0].len() == 65));
+                assert_eq!(features[0].zm().and_then(Zm::z).map(|z| z[16]), Some(1.5));
+                said(notes, "2 features had curves");
+            }
+            said(&read(whole, 1).notes, "1 feature had curves");
+        }
+    }
+
+    /// A view of curves is kept within its budget through the index, by a scan and in the browser.
+    #[test]
+    fn a_view_keeps_curves_within_its_budget() {
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("DELETE FROM roads", []).unwrap();
+        for i in 0..20 {
+            let mut blob = circles(0.0, 20);
+            if i == 1 {
+                // The point count, after the header, the envelope, the byte order and the type: an arc cut short.
+                blob[8 + 32 + 5] -= 1;
+            }
+            conn.execute("INSERT INTO roads (geom) VALUES (?1)", [blob]).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE rtree_roads_geom USING rtree(id, minx, maxx, miny, maxy);
+             INSERT INTO rtree_roads_geom SELECT fid, 0, 1, -0.5, 0.5 FROM roads;",
+        )
+        .unwrap();
+        for source in both_readers(&path).map(Arc::from) {
+            for extent in [None, Some(Extent::new(0.0, -1.0, 1.0, 1.0))] {
+                crate::source::memory::assert_curves_kept_within_budget(&source, extent);
+            }
+        }
+    }
+
+    /// An edited or removed shape stops the whole save when the stored one is a curve, even one whose
+    /// points lie in a line, which no notice counts. Other edits and deletions are saved, and leave stored
+    /// curves as they are.
+    #[test]
+    fn a_save_keeps_a_stored_curve() {
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("UPDATE gpkg_geometry_columns SET geometry_type_name = 'GEOMETRY'", []).unwrap();
+        let mut in_line = arc(false);
+        // The middle point's y, after the 40-byte header, the curve's 9, a point's 16 and the x.
+        in_line[73..81].fill(0);
+        conn.execute("INSERT INTO roads (fid, geom) VALUES (2, ?1), (3, ?1), (4, ?2)", [arc(false), in_line]).unwrap();
+        let table = EditTable::open(&path, "roads").unwrap();
+        let read = table.read_editable(MAX_EDITABLE).unwrap();
+        assert!(read.notes.iter().any(|n| n.contains("2 features had curves")), "{:?}", read.notes);
+        assert_eq!(read.not_whole, [2, 3, 4].into());
+        let edited = |row: usize, shape: Option<Geometry>, name: &str| {
+            let mut feature = read.features[row].clone();
+            feature.geometry = shape;
+            feature.attrs[0] = Value::Text(name.into());
+            (feature, read.versions[row].1)
+        };
+        let save = |updates, deletes| {
+            let edits = Edits { updates, deletes, ..Default::default() };
+            table.save(&edits, &table.info().fields, [1, 2, 3, 4].into_iter(), &read.revision, table.coord_crs())
+        };
+        // The curve's segments with one vertex moved in x.
+        let moved = |to: fn(f64) -> f64| {
+            let Some(Geometry::Line(mut lines)) = read.features[1].geometry.clone() else { panic!() };
+            lines[0][20].x = to(lines[0][20].x);
+            Some(Geometry::Line(lines))
+        };
+        let first = blob_at(&path, 1);
+        for shape in [moved(|x| x + 0.001), None] {
+            let curves = (1..4).map(|row| edited(row, shape.clone(), "curve"));
+            let edits = [edited(0, Some(line(4.0)), "road")].into_iter().chain(curves).collect();
+            let error = save(edits, vec![]).unwrap_err().to_string();
+            assert!(error.contains("3 edited shapes are stored with curves") && error.contains("rows 2, 3, 4 to save"), "{error}");
+        }
+        assert_eq!(blob_at(&path, 1), first);
+        let one = crate::source::edits::curves_refused(&[1]);
+        assert!(one.starts_with("1 edited shape is stored") && one.contains("of row 1 to save"), "{one}");
+        let many = crate::source::edits::curves_refused(&(1..=22).collect::<Vec<_>>());
+        assert!(many.starts_with("22 edited shapes") && many.contains(", 20 and 2 more to save"), "{many}");
+        // Another last digit, as another computer can give, isn't an edit.
+        let edits = vec![edited(0, Some(line(4.0)), "road"), edited(1, moved(f64::next_up), "curve")];
+        assert_eq!(save(edits, vec![read.versions[2]]).unwrap().unwrap().changes.not_whole, [(1, false), (2, true)]);
+        assert_ne!(blob_at(&path, 1), first);
+        assert_eq!(blob_at(&path, 2), arc(false));
+        let names: String = conn.query_row("SELECT group_concat(name) FROM roads", [], |r| r.get(0)).unwrap();
+        assert_eq!(names, "road,curve,default");
+    }
+
+    /// A collection of a point and a curve polygon, split, gives the polygon a layer of its own.
+    #[test]
+    fn a_curve_beside_a_point_is_split_from_it() {
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("UPDATE gpkg_geometry_columns SET geometry_type_name = 'GEOMETRY'", []).unwrap();
+        let head = |ty: u8, n: u8| [1, ty, 0, 0, 0, n, 0, 0, 0];
+        let circle = [5.0, 0.0, -5.0, 0.0, 5.0, 0.0_f64].map(f64::to_le_bytes).concat();
+        let point = wkb::encode(&Geometry::Point(Coord::new(1.0, 2.0)));
+        let collection = [&head(7, 2)[..], &point, &head(10, 1), &head(8, 3), &circle].concat();
+        conn.execute("UPDATE roads SET geom = ?1", [header_blob(&collection, &Extent::new(-5.0, -5.0, 5.0, 5.0), 4326)]).unwrap();
+        for source in both_readers(&path) {
+            let (ds, report) = crate::source::split::materialize(source.as_ref()).unwrap();
+            // Which of the two is the layer and which the split one differs with the reader.
+            let mut layers = report.split.iter().chain([&ds]).filter_map(|layer| layer.features[0].geometry.clone());
+            assert!(layers.any(|g| matches!(g, Geometry::Polygon(p) if p[0][0].len() == 129)), "{:?}", report.messages);
+        }
+    }
+
+    /// One feature's curves past the limit are an error that names the row, and so are the curves of
+    /// all rows loaded for editing past what a whole read may hold.
+    #[test]
+    fn curves_too_large_to_hold_are_an_error() {
+        use crate::source::{Request, read_budget};
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        for _ in 0..20 {
+            conn.execute("INSERT INTO roads (geom) VALUES (?1)", [arc(false)]).unwrap();
+        }
+        let table = EditTable::open(&path, "roads").unwrap();
+        let read = |bytes| read_budget::with_bytes_for_test(bytes, || table.read_editable(MAX_EDITABLE).map(|read| read.features.len()));
+        assert_eq!(read(40_000).unwrap(), 21);
+        let error = read(20_000).unwrap_err().to_string();
+        assert!(error.contains("the whole-read budget is 20000 bytes") && error.contains("Its curves take more"), "{error}");
+        // Whole circles of 32 bytes each, whose segments take 2,048: 513 MiB in all.
+        let blob = circles(100.0, 513 << 9);
+        conn.execute("UPDATE roads SET geom = ?1 WHERE fid = 7", [&blob]).unwrap();
+        let reads = both_readers(&path).map(|source| source.read(&Request { extent: None, limit: 100, own: None }).map(|_| ()));
+        for read in reads.into_iter().chain([table.read_editable(MAX_EDITABLE).map(|_| ())]) {
+            let error = read.unwrap_err().to_string();
+            assert!(error.starts_with("row 7: a feature with curves takes more than"), "{error}");
+        }
+        // The table's bounds hold it all the same, when neither they nor its blob say where it is.
+        let bare = [b"GP\0\x01", &blob[4..8], &blob[40..]].concat();
+        conn.execute("UPDATE roads SET geom = ?1 WHERE fid = 7", [bare]).unwrap();
+        conn.execute("UPDATE gpkg_contents SET (min_x, min_y, max_x, max_y) = (NULL, NULL, NULL, NULL)", []).unwrap();
+        let holds = |e: Extent| (e.min_x, e.max_y) == (0.0, 5.0) && (e.min_y + 0.5).abs() < 1e-9 && (e.max_x - 101.0).abs() < 1e-9;
+        let bytes = crate::source::Shared(Arc::new(std::fs::read(&path).unwrap()));
+        let upload = crate::source::gpkg_mem::GpkgMemSource::open_shared(bytes, None).unwrap();
+        assert!(holds(crate::source::FeatureSource::info(&upload).extent), "{:?}", crate::source::FeatureSource::info(&upload).extent);
+        let first = table.read_editable(1).unwrap();
+        let mut moved = first.features[0].clone();
+        moved.geometry = Some(line(4.0));
+        let edits = Edits { updates: vec![(moved, first.versions[0].1)], ..Default::default() };
+        table.save(&edits, &table.info().fields, [1].into_iter(), &first.revision, table.coord_crs()).unwrap().unwrap();
+        assert!(holds(contents_bounds(&conn)), "{:?}", contents_bounds(&conn));
+    }
+
+    /// Cancel stops a read within one feature's curve, while its segments are counted and while they are
+    /// written, and in a whole read while its memory is estimated too.
+    #[test]
+    fn cancel_stops_a_read_within_a_curve() {
+        use crate::progress::{install, tests::Counted};
+        use crate::source::Request;
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        // Each read, with how often it looked at Cancel.
+        let reads = |stop: Option<u64>| {
+            let ([desktop, browser], table) = (both_readers(&path), EditTable::open(&path, "roads").unwrap());
+            let request = Request { extent: None, limit: 10, own: None };
+            let counted = |read: &dyn Fn() -> Result<()>| {
+                let probe = Arc::new(Counted { after_checks: stop, ..Default::default() });
+                let _run = install(Some(probe.clone()));
+                (read(), probe.checks.load(Ordering::Relaxed))
+            };
+            [
+                counted(&|| desktop.read(&request).map(|_| ())),
+                counted(&|| browser.read(&request).map(|_| ())),
+                counted(&|| table.read_editable(MAX_EDITABLE).map(|_| ())),
+                counted(&|| desktop.visit_whole_rows(&|_| Ok(()), &mut |_, _| Ok(())).unwrap().map(|_| ())),
+            ]
+        };
+        let short = reads(None);
+        conn.execute("UPDATE roads SET geom = ?1", [circles(0.0, 3_000)]).unwrap();
+        for (i, ((_, before), (whole, checks))) in short.into_iter().zip(reads(None)).enumerate() {
+            whole.unwrap();
+            assert!(checks >= before + if i == 3 { 3 } else { 2 }, "read {i}: {checks} looks, {before} for a line");
+            for stop in 0..checks {
+                assert!(matches!(reads(Some(stop))[i].0, Err(DataError::Cancelled)), "read {i}, look {stop}");
+            }
+        }
     }
 
     #[test]

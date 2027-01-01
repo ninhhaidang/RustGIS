@@ -18,6 +18,7 @@ mod check_colors;
 mod class_alpha;
 mod clear_form_text;
 mod elevation_tiles;
+mod gpkg_not_whole;
 mod gradient_expressions;
 mod heights_edits;
 mod label_lock_pictures;
