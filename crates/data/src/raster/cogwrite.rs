@@ -2457,14 +2457,7 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
                     for (b, band) in rows.iter().enumerate() {
                         let full = i == 0 || classes.get(b).copied().unwrap_or(false);
                         let v = if col < w { band.get(y * w + col).copied().unwrap_or(given) } else { given };
-                        let held = holding.of(b, v, full);
-                        let mut out = sample.convert_valid(held);
-                        // An overview's mean that comes to the no-data value of a whole-number
-                        // file moves off it, so it doesn't read as empty.
-                        if !full && !sample.is_float() && !bytes && v != given && holding.nodata == out as f32 {
-                            out += if Some(out + 1.0) <= sample.int_range().map(|r| r.1) { 1.0 } else { -1.0 };
-                        }
-                        sample.write_sample(out, raw);
+                        sample.write_sample(holding.sample(b, v, full, bytes, sample), raw);
                     }
                 }
             }
@@ -2553,28 +2546,27 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
         // on a float's scale, no-data as the file says it.
         let mut data = data;
         for (b, band) in data.iter_mut().enumerate() {
-            let band_classes = self.classes.get(b).copied().unwrap_or(false);
-            band.iter_mut().for_each(|v| *v = holding.of(b, *v, level == 0 || band_classes));
+            let full = level == 0 || self.classes.get(b).copied().unwrap_or(false);
+            band.iter_mut().for_each(|v| *v = holding.sample(b, *v, full, self.bytes, self.plan.sample) as f32);
         }
-        let (data, kind): (Vec<Vec<f32>>, _) = match self.bytes {
-            true => (data.into_iter().map(|b| b.into_iter().map(|v| v.round().clamp(0.0, 255.0)).collect()).collect(), "UInt8"),
-            false => (data, "Float32"),
-        };
+        let kind = self.plan.sample.name();
         let nodata = (self.alpha_scale.is_none() && !self.nodata.is_nan()).then_some(f64::from(self.nodata)).and(t.nodata);
-        // Its colour as the file says it: red, green and blue, grey and alpha, else grey.
-        let color = match (&t.color, self.plan.rgb) {
-            (ColorHint::Rgb { .. }, true) => ColorHint::Rgb { alpha: self.plan.alpha.is_some() },
-            (ColorHint::GrayAlpha, false) if self.plan.alpha.is_some() => ColorHint::GrayAlpha,
+        let color = match (&t.color, self.plan.rgb, &self.plan.palette) {
+            (_, _, Some(colors)) => ColorHint::Palette(colors.clone()),
+            (ColorHint::Rgb { .. }, true, _) => ColorHint::Rgb { alpha: self.plan.alpha.is_some() },
+            (ColorHint::GrayAlpha, false, _) if self.plan.alpha.is_some() => ColorHint::GrayAlpha,
             _ => ColorHint::Gray,
         };
         let mut r = Raster::new(t.name.clone(), lv.w, lv.h, data, gt, t.crs, nodata, color, kind)?;
         if level > 0 {
             r.overview = Some((full.w, full.h));
         }
+        r.copyright.clone_from(&t.copyright);
         r.white_is_zero = self.plan.white_is_zero;
         r.sample_bits = t.sample_bits;
         for (b, tb) in r.bands.iter_mut().zip(&t.bands) {
             b.copy_identity_from(tb);
+            b.classes.clone_from(&tb.classes);
         }
         Ok((info, Some(r)))
     }
@@ -2622,6 +2614,22 @@ struct Holding {
 }
 
 impl Holding {
+    /// The numeric sample shared by the file writer and the retained raster.
+    fn sample(&self, b: usize, v: f32, full: bool, bytes: bool, sample: Sample) -> f64 {
+        let mut out = sample.convert_valid(self.of(b, v, full));
+        // Move a valid overview mean off the reserved whole-number NoData code.
+        if !full
+            && !bytes
+            && !v.is_nan()
+            && v != self.given
+            && self.nodata == out as f32
+            && let Some((_, hi)) = sample.int_range()
+        {
+            out += if out < hi { 1.0 } else { -1.0 };
+        }
+        out
+    }
+
     /// Band `b`'s value `v` as the file holds it, of the full image when `full`: an overview's
     /// alpha is a mean of alphas, a pixel with none already 0, whatever value it comes to.
     fn of(&self, b: usize, v: f32, full: bool) -> f32 {
@@ -2996,6 +3004,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn retained_integer_overview_avoids_nodata_collision() {
+        let w = TILE + 2;
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let template = Raster::new("t", 1, 1, vec![vec![0.0]], gt, Crs::LonLat, Some(0.0), ColorHint::Gray, "Int16").unwrap();
+        let mut cells = vec![0.0; 2 * w as usize];
+        for row in cells.chunks_exact_mut(w as usize) {
+            row[..2].copy_from_slice(&[-1.0, 1.0]);
+        }
+        let mut out = Cursor::new(Vec::new());
+        let mut stream = TileStream::new(&template, w, 2, Samples::Source, &mut out).unwrap().keeping(TILE as usize * TILE as usize);
+        stream.put(&cells).unwrap();
+        let (_, kept) = stream.finish().unwrap();
+        let kept = kept.unwrap();
+        let reader = geotiff::reader(Cursor::new(out.into_inner())).unwrap();
+        let written = geotiff::read_limited(reader, "t", w.div_ceil(2) as usize, None).unwrap();
+        assert_eq!(kept.overview, Some((w, 2)));
+        assert_eq!(kept.bands[0].data, written.bands[0].data);
+        assert_eq!(kept.value(0, 0, 0), Some(1.0));
+        assert_eq!(kept.value(0, 1, 0), None);
     }
 
     /// A [`Samples::Source`] stream writes the template's own type, and refuses a pixel with no

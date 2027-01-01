@@ -3388,8 +3388,8 @@ commands described here aren't on the tab or part of the extension, and run whet
   Trend Analysis, or the inputs of a model): `{"layer": "ndvi", "crs": 31983, "cellSize": 100,
   "extent": "Study area", "resampling": "average", "path": "ndvi_100m.tif"}`. It has no pane yet:
   run it from the Script pane, the AI Assistant, the command line or Python. The result is a new
-  layer (`name`, by default the layer's name with "projected"), and with `path` a cloud-optimised
-  GeoTIFF too.
+  layer (`name`, by default the layer's name with "projected"). With `path` it also writes a
+  GeoTIFF, using the cloud-optimised layout when the result is made in memory.
   - **Exactness:** `nearest`, `bilinear` and `cubic` transform some cells of each row exactly and
     interpolate the others, checking along the way that the two agree to about 0.0005 of a pixel of
     the raster (gdalwarp allows 0.125 by default). A cell whose centre lies that near the edge of a
@@ -3432,9 +3432,13 @@ commands described here aren't on the tab or part of the extension, and run whet
     or Córrego Alegre, a few metres from the IBGE's grid shifts), not the transformation for the
     pair that drawing and tools in a projected system use ([Coordinate Systems and
     Accuracy](coordinates.md#transformations-between-systems)).
-  - The result has to fit in memory (120 million values, cells times bands, or more on a computer
-    with more memory; 32 million in the web app): a grid past that is refused, naming the limit. A raster read from its overview is
-    projected at that resolution, and the result says so.
+  - A local tiled GeoTIFF read in place is projected from its full-resolution pixels in blocks.
+    The result is a tiled GeoTIFF with overviews, at `path` if supplied or in the project's results
+    folder. In the desktop app, run Project Raster as a standalone command outside a script or
+    model so you can see its progress and cancel it. If the output's tile rows exceed the memory
+    budget, choose a coarser cell size or a smaller extent. If a source window exceeds the budget,
+    choose a finer cell size or clip the source first. Other inputs still require the result to
+    fit in memory. If one is projected from an overview, the result says which resolution it used.
 - **Polygons to Raster** (`raster.rasterize`) burns a polygon layer onto a grid, so soil,
   geology or land-use units line up cell for cell with rasters put on that grid by Project Raster:
   `{"layer": "Soils", "field": "unit", "grid": "ndvi_100m", "path": "soils_100m.tif"}`. It has no

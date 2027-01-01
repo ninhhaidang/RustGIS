@@ -1719,17 +1719,16 @@ impl Span {
     }
 }
 
-/// The columns and rows of a chunk (a tile, or a strip of the image's width) of the full image of
-/// the GeoTIFF at `path`, as its tags give them; `None` when it can't be read.
+/// The full image's chunk size and whether it is tiled. Strips are the width of the image.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn chunk_size(path: &std::path::Path) -> Option<(u32, u32)> {
+pub(crate) fn chunk_layout(path: &std::path::Path) -> Option<((u32, u32), bool)> {
     // Opened by path: checked under the thread's open guard first (#4005).
     crate::open_guard::check(path).ok()?;
     let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut dec = Decoder::new(reader(file).ok()?).ok()?.with_limits(Limits::default());
     let (w, h) = dec.dimensions().ok()?;
     let c = Chunks::new(&mut dec, w, h, 1, false);
-    Some((c.cw, c.ch))
+    Some(((c.cw, c.ch), dec.get_chunk_type() == tiff::decoder::ChunkType::Tile))
 }
 
 /// How an image is cut into chunks (strips or tiles), and how they're laid out.
@@ -3245,7 +3244,11 @@ fn read_image(
         }
         None => (w, h, overview),
     };
-    let mut r = Raster::new(name, w, h, bands, transform, crs, nodata, color, data_type)?;
+    let mut r = if span.is_some() {
+        Raster::new_window(name, w, h, bands, transform, crs, nodata, color, data_type, grid)?
+    } else {
+        Raster::new(name, w, h, bands, transform, crs, nodata, color, data_type)?
+    };
     r.white_is_zero = white_is_zero;
     r.sample_bits = sample_bits;
     r.overview = overview;
