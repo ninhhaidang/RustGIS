@@ -402,7 +402,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   a basin or an island is drawn alone with its outline as the map's edge (#3457): pick
   **Polygons of** the layer in the frame's **Shape** box in the Format pane, and type a **Filter**
   to keep some of them (empty: all), or run `layout.addFrame` or `layout.update` with `"shape": {"layer": "Massif", "where": "name =
-  'Caparaó'"}` (the `where` is optional; the layer's definition query applies too). The outline
+  'Caparaó'"}` (the `where` is optional; the layer's definition query applies too). Check
+  **Selected only** (`"selectedOnly": true` in the shape) to take only the layer's selected
+  features, of those the filter keeps: the frame then follows the selection, and while nothing is
+  selected it is drawn as its rectangle, which is said. Such a frame doesn't highlight that
+  layer's selection. The outline
   is worked out each time the frame is drawn, so it follows a pan, a zoom, a new scale or bearing
   and edits to the layer; holes are kept, and polygons that overlap are joined into one map,
   though the border runs along each polygon's own edge. Polygons that reach past the frame are

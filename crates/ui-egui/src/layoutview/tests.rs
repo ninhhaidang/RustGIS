@@ -285,7 +285,7 @@ fn ink_reads_no_map_or_picture() {
     let reversed = FrameShape::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]);
     assert_eq!(boxed(Box::new(map(full, reversed))), INK, "inside a polygon wound the other way");
     // A shape from a layer's polygons (#3457) is only placed as the frame is drawn: its box counts.
-    let shaped = FrameShape::Layer { layer: "Area".into(), filter: None, buffer: 0.0 };
+    let shaped = FrameShape::Layer { layer: "Area".into(), filter: None, buffer: 0.0, selected_only: false };
     assert_eq!(boxed(Box::new(map(corner, shaped))), INK, "a frame shaped by a layer, by its box");
     let hidden = |l: &mut Layout| {
         map(full, FrameShape::Rectangle)(l);
@@ -5739,6 +5739,39 @@ fn the_layout_view_says_a_picture_drawn_as_a_grey_box_once() {
     }
     assert_eq!(said(&mut app), Vec::<String>::new());
     assert_eq!(app.layout.picture_warning, None);
+}
+
+/// A frame shaped by the selected features is drawn again as the selection changes, and says that it
+/// is drawn as its rectangle each time nothing is selected, once however often it is then drawn (#5083).
+#[test]
+fn a_frame_says_it_lost_its_shape_each_time_nothing_is_selected() {
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Shaped"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = |e: &&rustgis_engine::map::layout::Element| matches!(e.kind, ElementKind::MapFrame { .. });
+    let id = app.session.project.layouts[li].elements.iter().find(frame).unwrap().id;
+    app.run("layout.update", json!({"element": id, "shape": {"layer": "Countries", "selectedOnly": true}})).unwrap();
+    let mark = app.session.notice_mark();
+    let said = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let notices = h.state().session.notices_since(mark);
+        notices.iter().filter(|n| n.text.ends_with("no feature of 'Countries' is selected")).count()
+    };
+    let mut h = format_harness(app);
+    h.run_steps(3);
+    assert_eq!(said(&h), 1);
+    for times in [2, 3] {
+        h.state_mut().layout.zoom += 0.5;
+        h.run_steps(3);
+        assert_eq!(said(&h), times - 1, "not said again for the same page");
+        let before = h.state().layout.key;
+        h.state_mut().run("select.byAttributes", json!({"layer": "Countries", "where": "NAME = 'Brazil'"})).unwrap();
+        h.run_steps(3);
+        assert_ne!(h.state().layout.key, before, "drawn again");
+        assert_eq!(said(&h), times - 1);
+        h.state_mut().run("select.clear", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(said(&h), times);
+    }
 }
 
 /// The layout view checks its pictures once a layout and revision: a zoom draws the page again

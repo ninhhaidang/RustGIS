@@ -1008,6 +1008,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-extent-fill", command_fills_extents),
     ("layout-frame-layer-shape", command_shapes_frames_by_layer),
     ("layout-frame-shape-buffer", command_buffers_frame_shapes),
+    ("layout-frame-shape-selected", command_shapes_frames_by_selection),
     ("layout-legend-order", command_uses_legend_order),
     ("layout-legend-column-breaks", command_uses_legend_column_breaks),
     ("layout-legend-one-row", command_uses_legend_one_row),
@@ -2550,6 +2551,28 @@ fn frame_shape_buffer_features(e: &rustgis_map::layout::Element) -> bool {
 
 fn buffered_shape(shape: &rustgis_map::layout::FrameShape) -> bool {
     matches!(shape, rustgis_map::layout::FrameShape::Layer { buffer, .. } if *buffer != 0.0)
+}
+
+/// A layout command that shapes a map frame by a layer's selected polygons alone (#5083): a reader
+/// that takes the shape but not `selectedOnly` ignores it, in the command and in a frame saved with
+/// it, showing every polygon. Off, or one the command refuses, leaves nothing to ignore. A layout is
+/// read through as [`command_buffers_frame_shapes`] reads one.
+fn command_shapes_frames_by_selection(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addFrame" | "layout.update" => crate::cmd::layout::frame_shape(params).is_ok_and(|shape| selected_shape(&shape)),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"Layer\""], frame_shape_selected_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_shapes_frames_by_selection)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a map frame shaped by a layer's selected polygons alone.
+fn frame_shape_selected_features(e: &rustgis_map::layout::Element) -> bool {
+    matches!(&e.kind, rustgis_map::layout::ElementKind::MapFrame { shape, .. } if selected_shape(shape))
+}
+
+fn selected_shape(shape: &rustgis_map::layout::FrameShape) -> bool {
+    matches!(shape, rustgis_map::layout::FrameShape::Layer { selected_only: true, .. })
 }
 
 /// A layout command that nests a legend's sizes (#3347): an older reader ignores `sizes`, and a
@@ -5590,6 +5613,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(extent_fill_features), "layout-extent-fill"),
         (elements().any(frame_layer_shape_features), "layout-frame-layer-shape"),
         (elements().any(frame_shape_buffer_features), "layout-frame-shape-buffer"),
+        (elements().any(frame_shape_selected_features), "layout-frame-shape-selected"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(legend_breaks_columns), "layout-legend-column-breaks"),
         (elements().any(legend_in_one_row), "layout-legend-one-row"),
@@ -7516,6 +7540,17 @@ mod tests {
             (&["layout-frame-layer-shape"], "layout.addFrame", json!({"shape": {"layer": "Area", "buffer": 0}})),
             (&["layout-frame-layer-shape"], "layout.update", json!({"element": 1, "shape": {"layer": "Area", "buffer": null}})),
             (&["layout-frame-layer-shape"], "layout.addFrame", json!({"shape": {"layer": "Area", "buffer": "2"}})),
+            (
+                &["layout-frame-layer-shape", "layout-frame-shape-selected"],
+                "layout.addFrame",
+                json!({"shape": {"layer": "Area", "selectedOnly": true}}),
+            ),
+            (
+                &["layout-frame-layer-shape", "layout-frame-shape-selected"],
+                "layout.update",
+                json!({"element": 1, "shape": {"layer": "Area", "selectedOnly": true}}),
+            ),
+            (&["layout-frame-layer-shape"], "layout.addFrame", json!({"shape": {"layer": "Area", "selectedOnly": false}})),
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-patch-size"], "layout.update", json!({"element": 1, "patchWidth": 20})),
             (&["layout-legend-patch-shape"], "layout.update", json!({"element": 1, "patchShape": "rounded"})),

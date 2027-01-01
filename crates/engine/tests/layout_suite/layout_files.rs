@@ -138,6 +138,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("frame-picture-text-shadow", include_str!("../../../../schema/fixtures/layout_frame_picture_text_shadow.rgis")),
         ("layer-shape", include_str!("../../../../schema/fixtures/layout_frame_layer_shape.rgis")),
         ("shape-buffer", include_str!("../../../../schema/fixtures/layout_frame_shape_buffer.rgis")),
+        ("shape-selected", include_str!("../../../../schema/fixtures/layout_frame_shape_selected.rgis")),
         ("section", include_str!("../../../../schema/fixtures/layout_section.rgis")),
         ("profile", include_str!("../../../../schema/fixtures/layout_profile.rgis")),
         ("section-line", include_str!("../../../../schema/fixtures/layout_section_line.rgis")),

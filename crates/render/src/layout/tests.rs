@@ -7748,8 +7748,15 @@ fn a_text_graphic_in_a_tilted_frame_is_drawn_over_a_grid_label() {
                 );
             }
         }
-        let over =
-            FrameOver { grids: std::slice::from_ref(&grid), comma: false, sections: &[], fills: &[], shape: None, hide_graticule: false };
+        let over = FrameOver {
+            grids: std::slice::from_ref(&grid),
+            comma: false,
+            sections: &[],
+            fills: &[],
+            shape: None,
+            hide_graticule: false,
+            shaped_by_selection: None,
+        };
         let canvas =
             frame_canvas(&mut m, &view, false, (&mut false, &mut false), over, &mut None, &mut false, &Env::default()).unwrap().unwrap();
         canvas.pixmap().clone()

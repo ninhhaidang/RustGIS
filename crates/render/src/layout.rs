@@ -988,6 +988,7 @@ fn draw_page(
                     fills: &fills,
                     shape: Some(outline),
                     hide_graticule: e.kind.hides_graticule(),
+                    shaped_by_selection: frame::shaped_by_selection(shape),
                 };
                 let mut failed_source = None;
                 let mut allocation_failed = false;

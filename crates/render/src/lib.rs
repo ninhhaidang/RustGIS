@@ -14936,7 +14936,7 @@ pub fn take_approximations(relays: &[&ApproximationRelay]) -> Vec<(String, rustg
     approximations::take_keyed(relays)
 }
 
-pub use approximations::{Relay as ApproximationRelay, missing_glyphs_note};
+pub use approximations::{Relay as ApproximationRelay, is_frame_shape_unmet, missing_glyphs_note};
 
 /// What to say of the elevation tiles that drew nothing of live tile layer `index`, named `layer`
 /// ([`Live::elevation`]), as (kind, notice) like [`take_approximations`]; the kinds are those a

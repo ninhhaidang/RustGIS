@@ -988,6 +988,12 @@ buffer refuses them instead of drawing the polygons' own outline and saving the 
 other than 0, and a saved `layout.import` or `report.existingTemplate` when the layout text it
 carries inline holds such a frame; a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a map frame shaped by a layer's selected features alone (`selected_only` beside the
+shape's `layer`) also require `layout-frame-shape-selected`, so a reader that knows the shape but not
+this refuses them instead of showing every polygon and saving the frame without it (#5083). A saved
+`layout.addFrame` or `layout.update` requires it when its `shape` gives `"selectedOnly": true`, and a
+saved `layout.import` or `report.existingTemplate` when the layout text it carries has such a frame.
+
 Projects with a legend that shows feature counts (`show_counts` on a legend element) require
 `layout-legend-counts`, so an older reader refuses them instead of drawing no numbers and saving
 the legend again without the setting (#3237). Saved `layout.addElement` and `layout.update`

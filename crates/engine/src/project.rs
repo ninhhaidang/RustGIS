@@ -203,6 +203,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-extent-fill",
     "layout-frame-layer-shape",
     "layout-frame-shape-buffer",
+    "layout-frame-shape-selected",
     "layout-legend-order",
     "layout-legend-column-breaks",
     "layout-legend-one-row",
