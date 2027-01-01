@@ -773,6 +773,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     the layer and `exclude` leaves it out; it has no classes for `classLabels` or `hiddenClasses`,
     and takes no patch (`null` or `{}` still takes away one kept from before). `patchWidth` sizes the
     bar's width; `patchHeight` doesn't change it.
+  - **Bins**: a point layer drawn as hexagon or square bins is listed in the same way, with a bar of
+    the colours the map fills the bins with, High for the most points a bin on the map holds and Low
+    for a single point. When no bin holds more than one point, all are in the High colour.
   - **Rasters drawn by classes** (Colormap, Unique Values, Classify) are listed under their name
     with the rows the Layers pane shows for them: a swatch of each class's colour and its label,
     the class name in the file when it has one, else the value or the range. The legend lists the
@@ -883,7 +886,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     stop where their texts or the ink of their symbols would touch. With the usual symbols and Segoe
     UI, a layer's row stops at about 95 percent of its height and a class's at about 90, so lower
     values change nothing more; a name broken into lines stays as far from the next as its lines are
-    from each other. A block of nested sizes or a heat map's bar takes
+    from each other. A block of nested sizes, or the bar of a heat map or bins, takes
     the space round it, not inside, and never less than now. The title, headings, names over
     classes, web layers' legend pictures and the gap between columns don't change. The columns, the
     fit and the cut-off notice count the new heights. `null` gives the usual back.
@@ -932,8 +935,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     **Fit** don't change. Turned off, the colour and width are kept. PDF and SVG keep it as vector.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
-    beside its swatch, since that is what labels it, and a heat map keeps its name over its colour
-    bar; classes that carry no label of their own
+    beside its swatch, since that is what labels it, and a heat map or bins keep the name over their
+    colour bar; classes that carry no label of their own
     (some raster classes) are then drawn as bare swatches.
     With the names off, a layer's classes start at their column's left edge, in line with those
     layers: each class row takes one indent (about 1.6 mm at the default text size) less room across, so

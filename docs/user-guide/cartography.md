@@ -1592,7 +1592,7 @@ query, time window and display filters hide (a tile layer, such as a WMS map, ta
 masked with `"mask"` in `map.addTiles`, or in `service.add` for a layer added as map tiles, such
 as a WMS or WMTS layer);
 **Display Filters** show different features at different scales (a SQL condition per scale
-range); **Aggregation** draws points as hexagon or square bins coloured by count (the darkest for the most points a bin on the map holds),
+range); **Aggregation** draws points as hexagon or square bins coloured by count (the darkest for the most points a bin on the map holds; the Layers pane and layout legends show a bar of these colours),
 as a heat map, or near points as clusters.
 **Extrusion** raises polygons by a constant height or numeric field (in metres), multiplied by
 **Factor**, with **Face Culling**, **Lighting** and **Cast Shadow** controls. It draws in an

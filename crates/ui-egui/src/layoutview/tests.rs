@@ -4045,21 +4045,26 @@ fn a_legends_class_has_a_patch_colour_and_a_reset() {
     }
 }
 
-/// A heat map's colour bar takes no patch (#5082), but a layer of the same name not drawn as one
-/// keeps its patch buttons, though the heat map comes first.
+/// The colour bar of a heat map (#5082) or bins takes no patch, but a layer of the same name not
+/// drawn as one keeps its patch buttons, though the other comes first.
 #[test]
-fn a_heat_map_leaves_its_namesake_its_patch_buttons() {
-    use egui_kittest::kittest::Queryable;
+fn a_heat_map_or_bins_leave_their_namesake_its_patch_buttons() {
     use rustgis_engine::map::effects::{Aggregation, HeatMap};
+    let bins = Aggregation::bins(true, 24.0);
+    leaves_its_namesake_its_patch_buttons(Aggregation { heat: Some(HeatMap::default()), ..bins.clone() });
+    leaves_its_namesake_its_patch_buttons(bins);
+}
+
+fn leaves_its_namesake_its_patch_buttons(aggregation: rustgis_engine::map::effects::Aggregation) {
+    use egui_kittest::kittest::Queryable;
     let (mut h, _, _) = legend_tree(0, json!({}));
     let layers = &mut h.state_mut().session.map_mut().layers;
-    let heat = Aggregation { heat: Some(HeatMap::default()), ..Aggregation::bins(true, 24.0) };
     assert_eq!(layers[0].name, "Cities");
-    layers[0].aggregation = Some(heat);
+    layers[0].aggregation = Some(aggregation);
     h.run_steps(2);
     h.get_by_label("Show the labels of Cities").click();
     h.run_steps(5);
-    assert!(h.query_by_label("Patch colour of Cities").is_none(), "a heat map alone has none");
+    assert!(h.query_by_label("Patch colour of Cities").is_none(), "a colour bar alone has none");
     let countries = h.state_mut().session.map_mut().layers.iter_mut().find(|l| l.name == "Countries").unwrap();
     countries.name = "Cities".into();
     let classes = rustgis_engine::render::layout::class_row_labels(countries);
