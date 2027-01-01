@@ -268,7 +268,7 @@ fn an_svg_spaces_sized_lines_as_the_page_does() {
         assert_eq!(ys.len(), 2, "{s}");
         assert!((ys[1] - ys[0] - page).abs() < 0.2, "{text}: {ys:?}, {page} on the page");
         let foot = f64::from(rows[0].1 + 1) * 25.4 / DPI;
-        assert!(!text.contains("size") || (ys[0] - foot).abs() < 0.2, "{text}: {ys:?}, {foot} on the page");
+        assert!((ys[0] - foot).abs() < 0.2, "{text}: {ys:?}, {foot} on the page");
     }
     // A line in another size places the others so when it is empty too; a mark of the text's own
     // size changes nothing.

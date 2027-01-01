@@ -170,10 +170,6 @@ fn elements(
                 let plan = crate::layout::polygon_flow::compose(drawn, e, *size, style);
                 let style = plan.style;
                 let centre = (x + w / 2., y + h / 2.);
-                // With a line in another size in any of its pieces, each piece's baseline is the page's.
-                // (Text in one piece, not wrapped in a polygon, says so by the lines it draws, below:
-                // a larger one past the box's foot moves none of them.)
-                let resized = plan.pieces.len() > 1 && plan.pieces.iter().any(|p| p.drawn.words().lines().any(|(l, _)| l.resized()));
                 // Apply opacity once to the combined halo. Hold the foreground
                 // until all the fragments behind it have been written.
                 let mut foreground = String::new();
@@ -184,7 +180,7 @@ fn elements(
                     let words = piece.drawn.words();
                     // As the page draws it: the size in points, the block at the top, middle or bottom
                     // of the box (from the top when taller than it), lines 1.25 em times the line
-                    // spacing apart, the first baseline 0.6 of the size below the block's top, lines
+                    // spacing apart, the first line centred 0.6 of the size below the block's top, lines
                     // past the frame left out. A line's size is its largest part's, and its baseline is
                     // as far from the others' as on the page, where it is further under a larger line's
                     // middle. With a part in another size, each is where the page has it, so a line
@@ -200,22 +196,18 @@ fn elements(
                     };
                     // A spread line (#5198) a word at a time, each where the page draws it, so it stays
                     // text with its spaces: `None` for a line drawn whole.
-                    let kept: Vec<_> = words
+                    let lines: Vec<(f64, Line, Option<Vec<(Line, f64)>>)> = words
                         .lines()
                         .take(200)
                         .scan(0.0, |above, l| {
                             let tall = f64::from(l.0.scale());
                             let ly = top + em * (0.6 * tall + 1.25 * ls * *above);
                             *above += tall;
+                            // Fit by the line's centre, as the page does; SVG's `y` is its
+                            // baseline, so add the face's baseline offset once after that check.
                             (ly <= y + piece_height + em * tall).then_some((ly + under * tall, l))
                         })
-                        .collect();
-                    // Told from the lines drawn alone: one past the frame moves none of them.
-                    let up = if resized || kept.iter().any(|(_, (l, _))| l.resized()) { 0.0 } else { under };
-                    let lines: Vec<(f64, Line, Option<Vec<(Line, f64)>>)> = kept
-                        .into_iter()
                         .map(|(ly, (l, spread))| {
-                            let ly = ly - up;
                             let pieces = spread.then(|| crate::layout::spread_pieces_mm(l, piece_width, *size, style)).flatten();
                             (ly, l, pieces)
                         })
@@ -1330,7 +1322,7 @@ mod tests {
     /// on the page; and a setting that is not a value writes the plain text, nothing not a number.
     #[test]
     fn a_text_block_is_written_where_the_page_draws_it() {
-        use rustgis_map::layout::{TextCase, TextVAlign};
+        use rustgis_map::layout::{TextAlign, TextCase, TextVAlign};
         let turned = |text: &str, h: f64, v: TextVAlign, ls: f64, c: TextCase, turn: f64| {
             let mut l = Layout::new("SVG", 100.0, 80.0);
             let mut kind = ElementKind::text(text, 10.0, rustgis_map::Rgba::rgb(0, 0, 0), false);
@@ -1353,16 +1345,38 @@ mod tests {
         let got = spans(&page("one\ntwo\nthree", 60.0, TextVAlign::Bottom, 1.5, TextCase::Upper));
         assert_eq!(got.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["ONE", "TWO", "THREE"]);
         let em = 10.0 * 1.33 / PT_PER_MM;
+        let under = em * f64::from(crate::text::styled_base(1.0, crate::text::Face::default()));
         assert!(((got[1].0 - got[0].0) - em * 1.25 * 1.5).abs() < 0.01, "{got:?}");
-        assert!((got[2].0 - (70.0 - em * 1.25 + em * 0.6)).abs() < 0.01, "the last on the bottom: {got:?}");
+        assert!((got[2].0 - (70.0 - em * 1.25 + em * 0.6 + under)).abs() < 0.01, "the last on the bottom: {got:?}");
         let tall = "one\ntwo\nthree\nfour\nfive";
-        let from_top = spans(&page(tall, 9.0, TextVAlign::Top, 1.0, TextCase::None));
-        assert!(!from_top.is_empty(), "two lines fit");
-        assert_eq!(spans(&page(tall, 9.0, TextVAlign::Bottom, 1.0, TextCase::None)), from_top, "taller than its box: from the top");
+        // The second centre (1.85 em) fits the two-em cutoff, even though its baseline
+        // falls below it. The third centre (3.1 em) is past the cutoff.
+        let from_top = spans(&page(tall, em, TextVAlign::Top, 1.0, TextCase::None));
+        assert_eq!(from_top.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["one", "two"], "only the lines whose centres fit");
+        assert!((from_top[1].0 - (10.0 + em * (0.6 + 1.25) + under)).abs() < 0.01, "the last line that fits: {from_top:?}");
+        assert_eq!(spans(&page(tall, em, TextVAlign::Bottom, 1.0, TextCase::None)), from_top, "taller than its box: from the top");
         // Middle: half the free height above the block, the first line 0.6 em below its top.
         let middle = spans(&page("one\ntwo\nthree", 60.0, TextVAlign::Middle, 1.5, TextCase::None));
         let block = em * 1.25 * (1.0 + 2.0 * 1.5);
-        assert!((middle[0].0 - (10.0 + (60.0 - block) / 2.0 + em * 0.6)).abs() < 0.01, "{middle:?}");
+        assert!((middle[0].0 - (10.0 + (60.0 - block) / 2.0 + em * 0.6 + under)).abs() < 0.01, "{middle:?}");
+        // Horizontal alignment keeps each line on its box anchor while using the same page baseline.
+        let aligned = |align: TextAlign| {
+            let mut l = Layout::new("SVG", 100.0, 80.0);
+            let mut kind = ElementKind::text("one\ntwo\nthree", 10.0, rustgis_map::Rgba::rgb(0, 0, 0), false);
+            if let ElementKind::Text { align: a, .. } = &mut kind {
+                *a = align;
+            }
+            l.add("Text", (30.0, 10.0, 30.0, 60.0), kind);
+            layout_svg(&l, &mut [], 72.0, &PageInfo::default()).unwrap().0
+        };
+        for (align, anchor, x) in [(TextAlign::Left, "start", 30.0), (TextAlign::Center, "middle", 45.0), (TextAlign::Right, "end", 60.0)] {
+            let svg = aligned(align);
+            let lines = spans(&svg);
+            assert_eq!(lines.len(), 3, "{align:?}: {svg}");
+            assert!(svg.contains(&format!(r#"text-anchor="{anchor}""#)) && svg.contains(&format!(r#"x="{}""#, num(x))), "{align:?}: {svg}");
+            assert!((lines[0].0 - (10.0 + em * 0.6 + under)).abs() < 0.01, "{align:?}: {lines:?}");
+            assert!((lines[2].0 - (10.0 + em * (0.6 + 2.5) + under)).abs() < 0.01, "{align:?}: {lines:?}");
+        }
         // Turned, the block moves down its box as upright, the turn about the box's centre.
         let bottom = page("one\ntwo\nthree", 60.0, TextVAlign::Bottom, 1.5, TextCase::None);
         let turned_top = turned("one\ntwo\nthree", 60.0, TextVAlign::Top, 1.5, TextCase::None, 90.0);
@@ -1456,15 +1470,15 @@ mod tests {
         b.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
     }
 
-    /// How [`plain_texts_export_as_before`]'s pages were written as SVG and as a vector PDF before
-    /// texts had a block alignment, line spacing or case; in the built-in face.
+    /// Plain text in the built-in face. The SVG uses the page's baseline (#6435).
+    /// The PDF still matches the output from before block alignment, line spacing and case.
     #[cfg(not(target_arch = "wasm32"))]
-    const PINNED_TEXT_SVG: u64 = 0xf2dd_eccc_ab7b_44bc;
+    const PINNED_TEXT_SVG: u64 = 0x4db2_416b_cfbd_1a94;
     #[cfg(not(target_arch = "wasm32"))]
     const PINNED_TEXT_PDF: u64 = 0xf770_433e_0662_5b2e;
 
-    /// The SVG and the vector PDF of a text with none of the block settings are byte for byte main's:
-    /// in a process of its own, told to use the built-in face before any text.
+    /// Compare plain SVG and vector PDF against their pinned outputs in a separate process
+    /// that selects the built-in face before drawing any text.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn plain_texts_export_as_before() {

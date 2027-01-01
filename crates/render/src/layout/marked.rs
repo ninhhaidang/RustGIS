@@ -133,11 +133,6 @@ impl<'a> Line<'a> {
         counted.map(move |&(_, look)| self.scale_of(look))
     }
 
-    /// Whether a part of the whole line ([`Line::scales`]) is in another size than the text's.
-    pub(crate) fn resized(self) -> bool {
-        self.scales().any(|scale| scale != 1.0)
-    }
-
     /// How many times as tall as a line in the text's size the whole line is: by its largest part
     /// with a letter it draws, or, in an empty line, by its largest.
     pub(crate) fn scale(self) -> f32 {
