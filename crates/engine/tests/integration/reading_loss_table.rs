@@ -68,6 +68,8 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
     ("Shapefile", "field names that aren't valid in that code page", Loses(ChangedEncoding), Gdal(&["Shapefile: a field name that isn't valid in its code page"])),
     ("Shapefile", "a .cpg or code page RustGIS doesn't read", Loses(AssumedEncoding), Gdal(&["Shapefile: a .cpg RustGIS doesn't read"])),
     ("Shapefile", "dates that aren't dates", Loses(DroppedValue), Gdal(&["Shapefile: a date that isn't one"])),
+    ("Shapefile", "short declared DBF row lengths", Loses(ChangedRepaired), Cases(&["Shapefile: a short declared row length"])),
+    ("Shapefile", "wide numbers that lose digits", Loses(ChangedRounded), Cases(&["Shapefile: a rounded ID"])),
     ("Shapefile", "numbers that aren't finite", Loses(DroppedValue), Gdal(&["Shapefile: a number that isn't finite"])),
     ("Shapefile", "text in a number field that isn't a number", Loses(DroppedValue), Gdal(&["Shapefile: text in a number field that isn't a number"])),
     ("Shapefile", "text written as Null", Loses(AssumedNullMarker), Gdal(&["Shapefile: text written as Null"])),
@@ -176,10 +178,11 @@ macro_rules! data_src {
 #[rustfmt::skip]
 const SOURCES: &[(&str, (&str, &str), &[&str])] = &[
     ("Shapefile", data_src!("source/shp.rs"), &[]),
+    ("Shapefile", data_src!("source/shp_decode.rs"), &[]),
     ("Shapefile", data_src!("source/shp/index.rs"), &[]),
     ("Shapefile", data_src!("dbf.rs"), &[]),
     ("Shapefile", data_src!("io.rs"), &["read_shapefile_readers_with_encoding", "read_zip_source_with", "shapefile_crs", "kept_unplaced_note", "nonfinite_note"]),
-    ("Shapefile", data_src!("source/mod.rs"), &["columns_note", "unread_dates_note", "null_text_note", "not_utf8_note"]),
+    ("Shapefile", data_src!("source/mod.rs"), &["rounded_note", "columns_note", "unread_dates_note", "null_text_note", "not_utf8_note"]),
     ("Shapefile", data_src!("sidecar.rs"), &["duplicates_read_note", "record_order_note"]),
     ("Shapefile", data_src!("loss.rs"), &["count_infinite_zm"]),
     ("FileGDB", data_src!("filegdb.rs"), &[]),

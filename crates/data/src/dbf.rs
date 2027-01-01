@@ -29,7 +29,6 @@ impl DbfEncoding {
     }
 
     /// Decode a streamed character field and detect replacements in the same pass.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn decode_reported<'a>(
         &self,
         bytes: &'a [u8],
@@ -337,16 +336,6 @@ impl NotUtf8 {
             }
             at += len;
         }
-    }
-
-    /// The columns (from 1) whose field names aren't valid in the encoding.
-    pub(crate) fn names(&self) -> &[usize] {
-        &self.names
-    }
-
-    /// Takes each column's count of invalid text values, leaving the counter empty.
-    pub(crate) fn take_values(&mut self) -> Vec<usize> {
-        std::mem::take(&mut self.values)
     }
 
     /// The field names, by column, and each column's count of values.

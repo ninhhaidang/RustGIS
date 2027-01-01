@@ -904,6 +904,25 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             Imported("text value isn't valid UTF-8"),
         ),
         case(
+            "Shapefile: a short declared row length",
+            "a.zip",
+            shapefile_zip(b"abc"),
+            {
+                let mut entries = rustgis_engine::data::zip::read(&shapefile_zip(b"abc")).unwrap();
+                let dbf = &mut entries.iter_mut().find(|(name, _)| name.ends_with(".dbf")).unwrap().1;
+                dbf[10..12].copy_from_slice(&3u16.to_le_bytes());
+                rustgis_engine::data::zip::write(&entries).unwrap()
+            },
+            Expect::Classified(LossCode::ChangedRepaired, "deletion flag"),
+        ),
+        case(
+            "Shapefile: a rounded ID",
+            "a.zip",
+            shapefile_zip_of(b"9223372036854775808", b'N'),
+            shapefile_zip_of(b"9223372036854775809", b'N'),
+            Expect::Classified(LossCode::ChangedRounded, "1 number was rounded"),
+        ),
+        case(
             "Shapefile: a zip member that can't be read",
             "a.zip",
             shapefile_zip(b"kept"),

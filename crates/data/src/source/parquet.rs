@@ -4614,7 +4614,7 @@ pub(crate) fn projjson_refusal(crs: Crs) -> String {
 
 /// An Integer column's value, `None` for one it can't hold: a whole float fits; a fraction, a
 /// float out of range or text that isn't a whole number would lose its value.
-fn int_cell(value: ValueRef<'_>) -> Option<i64> {
+pub(super) fn int_cell(value: ValueRef<'_>) -> Option<i64> {
     match value {
         ValueRef::Int(x) => Some(x),
         ValueRef::Bool(b) => Some(i64::from(b)),
@@ -4625,7 +4625,7 @@ fn int_cell(value: ValueRef<'_>) -> Option<i64> {
 }
 
 /// A Boolean column's value, `None` for one it can't hold (text, a float).
-fn bool_cell(value: ValueRef<'_>) -> Option<bool> {
+pub(super) fn bool_cell(value: ValueRef<'_>) -> Option<bool> {
     match value {
         ValueRef::Bool(b) => Some(b),
         ValueRef::Int(x) => Some(x != 0),

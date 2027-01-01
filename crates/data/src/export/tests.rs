@@ -303,6 +303,11 @@ fn a_streamed_export_writes_what_a_whole_export_writes() {
                     text_in_dates: if ext == "gpkg" { crate::io::text_in_dates(whole.features.rows(), &whole.fields) } else { Vec::new() },
                     unheld_yes_no: if ext == "gpkg" { crate::io::unheld_yes_no(&whole) } else { Vec::new() },
                     written_values: if ext == "fgb" { crate::io::written_values(whole.features.rows(), &whole.fields) } else { Vec::new() },
+                    rounded_numbers: if ext == "fgb" {
+                        vec![0; whole.fields.len()]
+                    } else {
+                        crate::io::rounded_whole_numbers(whole.features.rows(), &whole.fields, ext).unwrap()
+                    },
                     date_messages: Vec::new(),
                     written_geometry: Some(whole.geometry_type),
                     ..Default::default()

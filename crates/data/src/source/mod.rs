@@ -47,6 +47,7 @@ pub mod sdefile;
 mod server_table;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shp;
+pub(crate) mod shp_decode;
 #[cfg(not(target_arch = "wasm32"))]
 mod spatial_window;
 #[cfg(not(target_arch = "wasm32"))]
@@ -522,6 +523,11 @@ pub(crate) fn null_text_at(counts: &mut Vec<usize>, k: usize) {
 
 /// Counts one more text value that isn't valid in its encoding in the field at `k` ([`Batch::not_utf8`]).
 pub(crate) fn not_utf8_at(counts: &mut Vec<usize>, k: usize) {
+    unread_dates_by(counts, k, 1);
+}
+
+/// Counts one more number whose whole digits changed as it was read, in the field at `k`.
+pub(crate) fn rounded_at(counts: &mut Vec<usize>, k: usize) {
     unread_dates_by(counts, k, 1);
 }
 

@@ -1282,6 +1282,21 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
         .collect()
 }
 
+/// Count numeric losses before committing the file. FlatGeobuf counts in its writer,
+/// since a feature that loses its geometry in reprojection writes no attributes.
+pub fn export_numbers_notes(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Result<Vec<rustgis_data::loss::Note>, String> {
+    use rustgis_data::io::{rounded_whole_numbers, rounded_whole_numbers_note};
+    let rounded = rounded_whole_numbers(ds.features.rows(), &ds.fields, ext).map_err(|e| e.to_string())?;
+    let unfit = if matches!(ext, "parquet" | "geoparquet") {
+        let note = rustgis_data::source::parquet::values_note(ds, path);
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        note
+    } else {
+        None
+    };
+    Ok(unfit.into_iter().chain(rounded_whole_numbers_note(&ds.fields, &rounded, path)).collect())
+}
+
 /// Writes layer `l` to `path` in `asked`, or in the format's default system (using `project` for a
 /// layer with no system of its own). When `ids` is `Some`, only features with those ids that pass
 /// the definition query are written (`None` writes every feature the query keeps; see
@@ -1412,6 +1427,7 @@ pub(crate) fn write_layer(
         dates.extend(rustgis_data::io::fine_dates_note(&layer.fields, &e.fine_dates, path));
         dates.extend(rustgis_data::io::text_in_dates_note(&layer.fields, &e.text_in_dates, path));
         dates.extend(rustgis_data::io::unheld_yes_no_note(&layer.fields, &e.unheld_yes_no, path));
+        dates.extend(rustgis_data::io::rounded_whole_numbers_note(&layer.fields, &e.rounded_numbers, path));
         if ext == "fgb" {
             dates.extend(rustgis_data::io::fgb_empty_dates_note(&layer.fields, &e.written_values, path));
         }
@@ -1439,6 +1455,7 @@ pub(crate) fn write_layer(
     } else {
         let mut format_notes =
             rustgis_data::io::export_losses_notes_in(ds, &ext, rustgis_data::io::name_field(ds), path, crs).map_err(|e| e.to_string())?;
+        let numbers = export_numbers_notes(ds, &ext, path)?;
         // The layer's box in longitude/latitude comes back with the write, taken from the places
         // converted for the file when it is written there, so each is converted once.
         let (written, lonlat) = if let Some(room) = download {
@@ -1455,11 +1472,11 @@ pub(crate) fn write_layer(
         declaration_changes = changes;
         // What the writer says of the file: features left out, values changed, old parts kept.
         format_notes.extend(notes);
-        let unfit = if parquet { rustgis_data::source::parquet::values_note(ds, path) } else { None };
         let null_numbers = rustgis_data::export::numbers_written_as_null(&ds.features, &ds.fields, &ext);
         let mut dates = read_notes(path, &ds.name, &unreadable);
         dates.extend(gpkg_dates_note(ds, &ext, path));
-        (ds.features.len().saturating_sub(left_out), left_out, unread, table, unfit, null_numbers, None, format_notes, dates)
+        dates.extend(numbers);
+        (ds.features.len().saturating_sub(left_out), left_out, unread, table, None, null_numbers, None, format_notes, dates)
     };
     // Use the extent of the rows kept by the export when available. Streamed writers count
     // vertices moved in Web Mercator separately, so pass metadata-only (empty-rows) datasets to
