@@ -593,6 +593,12 @@ rustgis-cli run --cmd 'service.add={"url":"https://geoservicos.ibge.gov.br/geose
 That includes a WFS whose request for its total, which checks that no server cap cut its
 features, is the one the minute cuts short.
 
+A page, or a layer's description, that a busy server refuses (429 or 503) with a `Retry-After` of
+30 seconds or less is asked for once more after that wait, which counts toward the minute (an
+ArcGIS description, read before the features, has a minute of its own). A page refused again, or
+with a longer wait, leaves the layer with the features read before it, and a notice says so. So
+does a minute that runs out after such a wait.
+
 The layer holds the features of the area it was added for: moving the map doesn't ask for more.
 
 For callers that fetch documents themselves (including the web app), `service.layers` accepts

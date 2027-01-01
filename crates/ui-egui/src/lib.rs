@@ -10807,6 +10807,7 @@ impl RustGisApp {
                 .map(|t| UnderWay { rows: t.rows.as_ref().and_then(|rows| rows.progress()), ..shown(t.id, &t.url, None) }),
         );
         let downloads = downloads.chain(self.ui.window_reads.iter().map(|(id, url, _, _, _, progress)| shown(*id, url, progress.as_ref())));
+        let downloads = downloads.chain(self.ui.service_pages.iter().map(|read| shown(read.landed.id, &read.landed.url, None)));
         #[cfg(not(target_arch = "wasm32"))]
         let downloads = downloads
             .chain(self.ui.page_reads.iter().map(|(l, ..)| shown(l.id, &l.url, None)))
@@ -10840,6 +10841,13 @@ impl RustGisApp {
             left.store(true, std::sync::atomic::Ordering::Relaxed);
             self.ui.windows_ending.push(std::sync::Arc::downgrade(&slot) as std::sync::Weak<dyn std::any::Any + Send + Sync>);
             Some((url, p))
+        });
+        // A service's features read page by page, or waiting to ask a busy server again: the pages
+        // read so far go too, and one being fetched is dropped.
+        let cancelled = cancelled.or_else(|| {
+            let i = self.ui.service_pages.iter().position(|read| read.landed.id == id)?;
+            let landed = self.ui.service_pages.remove(i).landed;
+            Some((landed.url, landed.params))
         });
         // A PDF page or GRIB file waiting for its turn gives it up; a GRIB file being read stops
         // once the message or band under way is done ([`read_download`]), and a page being drawn
