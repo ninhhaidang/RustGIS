@@ -237,6 +237,9 @@ mod desktop {
         impl Pending {
             const OWNER: &[u8] = b"RustGIS stac.download v1\n";
 
+            /// Bound the directory work during both recovery and retirement.
+            const MAX_ENTRIES: usize = 1024;
+
             /// Bound the lookups per asset, independent of the number of files in the folder.
             fn paths(asset: &Path) -> impl Iterator<Item = PathBuf> + '_ {
                 (0..8).map(|slot| {
@@ -275,12 +278,13 @@ mod desktop {
                     }
                     return Ok(Self { dir: path, lease: Some(file) });
                 }
-                // Only recover an idle RustGIS reservation without an asset or any claims.
+                // A crashed maker can leave claims behind. Recover its idle slot only
+                // while the asset is absent. Keep the claims in force for cancellation.
                 for path in Self::paths(asset) {
                     if Self::owner(&path).is_ok_and(|owner| owner.is_some())
                         && let Some(file) = Self::publication_lock(&path)
                         && matches!(asset.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
-                        && Self::unused(&path)
+                        && Self::recoverable(&path).unwrap_or(false)
                     {
                         return Ok(Self { dir: path, lease: Some(file) });
                     }
@@ -301,6 +305,24 @@ mod desktop {
                 file.try_lock().ok()?;
                 // Cancellation may have retired this lease between open and lock.
                 lease.symlink_metadata().ok()?.is_file().then_some(file)
+            }
+
+            /// With the publication lock held, accept only our two files and empty claims.
+            /// A live maker, unfamiliar contents or an unreadable entry rules out recovery.
+            fn recoverable(dir: &Path) -> std::io::Result<bool> {
+                for (i, entry) in fs::read_dir(dir)?.enumerate() {
+                    if i >= Self::MAX_ENTRIES {
+                        return Ok(false);
+                    }
+                    let entry = entry?;
+                    match entry.file_name().to_str() {
+                        Some("owner" | "publishing") => continue,
+                        Some(name)
+                            if Reuses::is_claim(name) && entry.file_type()?.is_dir() && fs::read_dir(entry.path())?.next().is_none() => {}
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
             }
 
             fn unused(dir: &Path) -> bool {
@@ -379,7 +401,7 @@ mod desktop {
                     let _ = fs::remove_file(done.join("owner"));
                     // Only take back the empty claim directories this protocol names.
                     if let Ok(entries) = fs::read_dir(&done) {
-                        for entry in entries.take(1024).flatten() {
+                        for entry in entries.take(Self::MAX_ENTRIES).flatten() {
                             if entry.file_name().to_str().is_some_and(Reuses::is_claim) {
                                 let _ = fs::remove_dir(entry.path());
                             }
@@ -2462,6 +2484,39 @@ mod desktop {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "download");
             claims::finish(&path, true);
             assert!(!path.exists());
+        }
+
+        #[test]
+        fn an_idle_marker_with_reuse_claims_can_publish_again_without_discarding_them() {
+            let dir = Folder::new("idle-claims");
+            let path = dir.0.join("tile.tif");
+            let staged = dir.0.join("asset.part");
+            let mut locks = Vec::new();
+            for slot in 0..8 {
+                let marker = dir.0.join(format!(".tile.tif.rustgis-download-{slot}"));
+                std::fs::create_dir(&marker).unwrap();
+                std::fs::write(marker.join("owner"), b"RustGIS stac.download v1\n").unwrap();
+                let lease = std::fs::File::create_new(marker.join("publishing")).unwrap();
+                lease.try_lock().unwrap();
+                std::fs::create_dir(marker.join(format!("keep-{slot:032x}"))).unwrap();
+                locks.push(lease);
+            }
+            std::fs::write(&staged, "busy").unwrap();
+            assert!(claims::publish(&staged, &path).is_err());
+            // One maker exits. An unfamiliar entry still prevents taking over its slot.
+            drop(locks.pop());
+            let marker = dir.0.join(".tile.tif.rustgis-download-7");
+            let unknown = marker.join("keep-unrelated");
+            std::fs::create_dir(&unknown).unwrap();
+            std::fs::write(&staged, "unknown").unwrap();
+            assert!(claims::publish(&staged, &path).is_err());
+            std::fs::remove_dir(unknown).unwrap();
+
+            std::fs::write(&staged, "replacement").unwrap();
+            assert!(matches!(claims::publish(&staged, &path), Ok(claims::Published::Made)));
+            claims::finish(&path, true);
+            assert_eq!(std::fs::read(&path).unwrap(), b"replacement", "a finished list may still name this asset");
+            assert!(!marker.exists());
         }
 
         /// Only a live removal can prevent reuse. A file left by an interrupted cancellation
