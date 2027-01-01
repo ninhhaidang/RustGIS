@@ -610,7 +610,20 @@ mod colour_drags {
         // A colour button opens its picker, whose numbers are spin buttons.
         let spins: Vec<_> = widgets_in(window, role(egui::accesskit::Role::SpinButton)).into_iter().map(|(at, _)| at).collect();
         let wells = widgets_in(window, role(egui::accesskit::Role::ColorWell));
-        let Some(&(_, well)) = wells.first() else { panic!("a colour button in the window") };
+        let Some(&(well_id, mut well)) = wells.first() else { panic!("a colour button in the window") };
+        // The Normalization row can put the first class below the bottom of the pane.
+        let height = PaneWindow::<I>::SIZE[1];
+        if well.y >= height {
+            let mut wheel = crate::inuse::wheel_for_tests();
+            if let egui::Event::MouseWheel { delta, .. } = &mut wheel {
+                delta.y = -4.0;
+            }
+            step_with(&mut h, window, vec![egui::Event::PointerMoved(egui::pos2(well.x, height / 2.0)), wheel]);
+            h.run_steps(8);
+            let wells = widgets_in(window, role(egui::accesskit::Role::ColorWell));
+            well = wells.iter().find(|(id, _)| *id == well_id).expect("the same colour button after scrolling").1;
+            assert!(well.y < height, "the colour button scrolled into view at {well:?}");
+        }
         click(&mut h, window, well);
         let opened: Vec<_> =
             widgets_in(window, role(egui::accesskit::Role::SpinButton)).into_iter().filter(|(at, _)| !spins.contains(at)).collect();

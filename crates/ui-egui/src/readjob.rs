@@ -4234,6 +4234,7 @@ mod tests {
                 "layer.addDataBytes" => json!({"fileName": "grid.asc"}),
                 "layer.addDataText" => json!({"fileName": "grid.asc", "text": "ncols 2"}),
                 "layer.pasteSymbology" => json!({"layer": polygon_id}),
+                "layer.symbology" => json!({"layer": 1, "type": "graduated", "field": "site", "normalization": "site"}),
                 "layer.zoomTo" | "layer.loadAll" => json!({"layer": 1}),
                 "layout.frameZoom" => json!({"to": "layer", "layer": 1}),
                 "profile.alongLine" | "profile.alongSelected" => json!({"layer": dem_id, "lines": "Transect"}),
