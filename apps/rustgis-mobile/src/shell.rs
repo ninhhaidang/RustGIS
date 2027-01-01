@@ -946,7 +946,7 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
         // Read once and kept, as the desktop keeps its snapshot: the Assistant's settings ask for
         // one every frame they are up. A save, which may have merged with, set aside or (failing)
         // still replaced the file, has it read again at the next ask.
-        let kept: Arc<Mutex<Option<serde_json::Map<String, serde_json::Value>>>> = Arc::default();
+        let kept: Arc<Mutex<KeptSettings>> = Arc::default();
         let read = kept.clone();
         services.load_pref = Some(Box::new(move |key: &str| {
             // A value left to save is newer than the file's: it is what the setting is.
@@ -954,13 +954,18 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
                 return Some(value);
             }
             let mut kept = read.lock().unwrap_or_else(|e| e.into_inner());
-            kept.get_or_insert_with(read_settings).get(key).and_then(serde_json::Value::as_str).map(str::to_string)
+            // A read that failed isn't kept for the session: an ask a little later reads again.
+            if kept.read.is_none() && kept.failed.is_none_or(|at| at.elapsed() >= READ_AGAIN) {
+                kept.read = read_settings();
+                kept.failed = kept.read.is_none().then(std::time::Instant::now);
+            }
+            kept.read.as_ref()?.get(key).and_then(serde_json::Value::as_str).map(str::to_string)
         }));
         let reread = kept.clone();
         services.save_pref = Some(Box::new(move |key: &str, value: &str| {
             use rustgis_engine::prefs::Updated;
             let result = rustgis_engine::prefs::write(key, value);
-            *kept.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *kept.lock().unwrap_or_else(|e| e.into_inner()) = KeptSettings::default();
             match result {
                 Ok(Updated::Saved(set_aside)) => settings_saved(Ok(set_aside)),
                 Ok(Updated::Unchanged) => settings_saved(Ok(None)),
@@ -985,7 +990,7 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
             use rustgis_engine::prefs::Updated;
             use rustgis_ui_egui::PrefUpdate;
             let result = rustgis_engine::prefs::update(key, value);
-            *updated.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *updated.lock().unwrap_or_else(|e| e.into_inner()) = KeptSettings::default();
             match result {
                 Ok(Updated::Saved(set_aside)) => {
                     settings_saved(Ok(set_aside));
@@ -1010,7 +1015,7 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
                 use rustgis_engine::prefs::Updated;
                 use rustgis_ui_egui::PrefUpdate;
                 let result = rustgis_engine::prefs::update_checked(key, |held| value(held).map_err(|()| Updated::Newer));
-                *updated_checked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *updated_checked.lock().unwrap_or_else(|e| e.into_inner()) = KeptSettings::default();
                 match result {
                     Ok(Updated::Saved(set_aside)) => {
                         settings_saved(Ok(set_aside));
@@ -1030,15 +1035,27 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
                     }
                 }
             }));
-        let ready = Arc::new(Mutex::new(Vec::new()));
-        let reload = ready.clone();
-        services.overtaken_prefs = Some(Box::new(move || std::mem::take(&mut *reload.lock().unwrap_or_else(|e| e.into_inner()))));
-        let pending_reload = Mutex::new(Vec::new());
+        services.read_pref = Some(Box::new(rustgis_engine::prefs::read_one));
+        services.pref_waits = Some(Box::new(rustgis_engine::prefs::waits_to_be_read_again));
+        let overtaken = reread.clone();
+        services.overtaken_prefs = Some(Box::new(move || {
+            let read = rustgis_engine::prefs::read_overtaken().map_err(|unread| {
+                if unread.changed {
+                    log::warn!("settings another copy saved can't be read yet: {}", unread.error);
+                    settings_problem(rustgis_ui_egui::settings_not_read_yet(&unread.error));
+                }
+                rustgis_ui_egui::PrefsLeft::Failed
+            })?;
+            if let Some(read) = &read {
+                *overtaken.lock().unwrap_or_else(|e| e.into_inner()) = KeptSettings { read: Some(read.stored.clone()), failed: None };
+            }
+            Ok(read.map(Into::into))
+        }));
         services.retry_prefs = Some(Box::new(move |wait: std::time::Duration| {
             use rustgis_engine::prefs::Retried;
             let (results, left) = rustgis_engine::prefs::retry_pending(wait);
             if !results.is_empty() {
-                *reread.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *reread.lock().unwrap_or_else(|e| e.into_inner()) = KeptSettings::default();
             }
             let mut overtaken = 0;
             for result in results {
@@ -1060,20 +1077,6 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
                     "{count} settings changed here weren't saved: another copy of RustGIS saved them since, so that copy's values are kept.",
                     &[("count", &count.to_string())],
                 )),
-            }
-            let mut pending = pending_reload.lock().unwrap_or_else(|e| e.into_inner());
-            pending.extend(rustgis_engine::prefs::take_overtaken());
-            if !pending.is_empty() {
-                match rustgis_engine::prefs::read() {
-                    Ok(prefs) => {
-                        *reread.lock().unwrap_or_else(|e| e.into_inner()) = Some(prefs);
-                        ready.lock().unwrap_or_else(|e| e.into_inner()).append(&mut pending);
-                    }
-                    Err(error) => {
-                        settings_saved(Err(error));
-                        return Some(rustgis_ui_egui::PrefsLeft::Failed);
-                    }
-                }
             }
             left.map(|why| match why {
                 rustgis_engine::prefs::Left::Busy => rustgis_ui_egui::PrefsLeft::Busy,
@@ -1101,10 +1104,22 @@ fn settings_problem(text: String) {
     settings_notices().push(SettingsNotice::Problem(text));
 }
 
+/// The settings as last read, until a save has them read again.
+#[derive(Default)]
+struct KeptSettings {
+    read: Option<serde_json::Map<String, serde_json::Value>>,
+    /// When a read failed: not tried again on every frame that asks for a setting.
+    failed: Option<std::time::Instant>,
+}
+
+/// How long after the settings couldn't be read they are read again, when one is asked for.
+const READ_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The saved settings, or none when the file can't be read: said once a run.
-fn read_settings() -> serde_json::Map<String, serde_json::Value> {
+fn read_settings() -> Option<serde_json::Map<String, serde_json::Value>> {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    rustgis_engine::prefs::read().unwrap_or_else(|error| {
+    let read = rustgis_engine::prefs::read();
+    read.map_err(|error| {
         if !SAID.swap(true, Ordering::Relaxed) {
             log::warn!("{error}");
             settings_problem(i18n::fmt(
@@ -1112,8 +1127,8 @@ fn read_settings() -> serde_json::Map<String, serde_json::Value> {
                 &[("error", &error)],
             ));
         }
-        serde_json::Map::new()
     })
+    .ok()
 }
 
 /// Says what a save of the settings came to: an unreadable file set aside, or a failure, said
@@ -1432,6 +1447,65 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "shell::tests::a_busy_read_budget_save_is_shown_on_the_phone"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env(CHILD, "1")
+            .output();
+        std::fs::remove_dir_all(dir).unwrap();
+        let result = result.unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
+    /// As on the desktop, a setting another copy saved meanwhile waits while the settings can't be
+    /// read; the read that works is also what the phone's own reads of them then give.
+    #[test]
+    fn a_failed_read_keeps_the_settings_another_copy_saved_waiting_on_the_phone() {
+        // A child owns the settings directory and the process-wide settings notices.
+        const CHILD: &str = "RUSTGIS_TEST_PHONE_OVERTAKEN_READ";
+        if std::env::var_os(CHILD).is_some() {
+            use rustgis_engine::{data::dirs, prefs};
+            let path = dirs::config_dir().unwrap().join(prefs::FILE);
+            std::fs::write(&path, r#"{"language":"en"}"#).unwrap();
+            let lock = std::fs::File::create(path.with_extension("json.lock")).unwrap();
+            lock.try_lock().unwrap();
+            let hooks = services(true, None);
+            hooks.save_pref.as_ref().unwrap()("language", "de");
+            std::fs::write(&path, r#"{"language":"fr"}"#).unwrap();
+            drop(lock);
+            assert_eq!(hooks.retry_prefs.as_ref().unwrap()(std::time::Duration::ZERO), None);
+            let overtaken = hooks.overtaken_prefs.as_ref().unwrap();
+            // A folder in the file's place can't be read as one.
+            std::fs::rename(&path, path.with_extension("away")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let load = hooks.load_pref.as_ref().unwrap();
+            assert_eq!(load("language"), None);
+            std::mem::take(&mut *settings_notices());
+            assert!(matches!(overtaken(), Err(rustgis_ui_egui::PrefsLeft::Failed)));
+            assert!(matches!(overtaken(), Err(rustgis_ui_egui::PrefsLeft::Failed)));
+            let why = prefs::read().unwrap_err();
+            let said = std::mem::take(&mut *settings_notices());
+            assert_eq!(said, [SettingsNotice::Problem(rustgis_ui_egui::settings_not_read_yet(&why))], "said once");
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(path.with_extension("away"), &path).unwrap();
+            // A save has them read again at once.
+            hooks.save_pref.as_ref().unwrap()("sharp_tiles", "on");
+            assert_eq!(load("sharp_tiles").as_deref(), Some("on"), "read again after a save");
+            assert_eq!(load("language").as_deref(), Some("fr"), "the read that failed isn't kept");
+            assert_eq!((overtaken().unwrap().unwrap().load)("language").as_deref(), Some("fr"));
+            assert_eq!(load("language").as_deref(), Some("fr"));
+            assert!(matches!(overtaken(), Ok(None)));
+            assert!(settings_notices().is_empty(), "nothing more to say");
+            // A save that then fails with the same words is said: the failed read wasn't a save's.
+            settings_saved(Err(why));
+            assert_eq!(settings_notices().len(), 1);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-phone-overtaken-read-{}", std::process::id()));
+        // One a run that stopped partway left.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "shell::tests::a_failed_read_keeps_the_settings_another_copy_saved_waiting_on_the_phone"])
             .env("RUSTGIS_CONFIG_DIR", &dir)
             .env(CHILD, "1")
             .output();

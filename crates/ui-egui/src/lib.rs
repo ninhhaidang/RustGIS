@@ -123,7 +123,7 @@ mod roadtypes;
 mod scalelistui;
 mod setup;
 #[cfg(not(target_arch = "wasm32"))]
-pub use readbudgetui::read_budget_save_pending;
+pub use readbudgetui::{read_budget_save_pending, settings_not_read_yet};
 pub use setup::{MAX_BYTES as SETUP_MAX_BYTES, file_too_large as setup_file_too_large, is_setup as is_setup_file};
 #[cfg(not(target_arch = "wasm32"))]
 mod readjob;
@@ -1087,6 +1087,21 @@ pub enum PrefsLeft {
     Failed,
 }
 
+/// Settings whose change here was dropped, as another copy of the app saved them meanwhile
+/// ([`Services::overtaken_prefs`]), with what they are now, from one read of the preferences.
+pub struct OvertakenPrefs {
+    pub keys: Vec<String>,
+    /// What a setting is now, as [`Services::load_pref`] gives it; this one can't fail.
+    pub load: Box<dyn Fn(&str) -> Option<String>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<rustgis_engine::prefs::Overtaken> for OvertakenPrefs {
+    fn from(overtaken: rustgis_engine::prefs::Overtaken) -> Self {
+        Self { keys: overtaken.keys.clone(), load: Box::new(move |key| overtaken.load(key)) }
+    }
+}
+
 /// What a [`Services::update_pref`] came to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PrefUpdate {
@@ -1146,6 +1161,9 @@ pub struct Services {
     /// waits for another copy: [`PrefUpdate::Busy`] instead. `None` where one copy of the app
     /// keeps its preferences (the browser): `save_pref` is used.
     pub update_pref: Option<Box<dyn Fn(&str, &mut dyn FnMut(Option<&str>) -> Option<String>) -> PrefUpdate>>,
+    /// Like `load_pref`, telling preferences that can't be read now (why) from a setting that isn't
+    /// saved. `None` where a read never fails (the browser).
+    pub read_pref: Option<Box<dyn Fn(&str) -> Result<Option<String>, String>>>,
     /// Like [`Services::update_pref`], letting the callback refuse to overwrite an unreadable or
     /// newer-build value (`Err(())` -> [`PrefUpdate::Refused`]). On native desktop and mobile,
     /// validates and writes under the cross-process settings lock (falling back to unlocked writes
@@ -1158,10 +1176,16 @@ pub struct Services {
     /// a little as the app closes); whether any is still left. `None` where nothing is ever
     /// left (the browser).
     pub retry_prefs: Option<Box<dyn Fn(std::time::Duration) -> Option<PrefsLeft>>>,
-    /// The keys whose change `retry_prefs` dropped since the last call, as another copy of the
-    /// app saved them meanwhile: what the window keeps of them is read again
-    /// ([`RustGisApp::reload_prefs`]). `None` where none is ever dropped (the browser).
-    pub overtaken_prefs: Option<Box<dyn Fn() -> Vec<String>>>,
+    /// The settings whose change `retry_prefs` dropped, as another copy of the app saved them
+    /// meanwhile, with what is stored: what the window keeps of them is set from it
+    /// ([`RustGisApp::reload_overtaken`]). An error when the preferences can't be read (the hook
+    /// said why): the settings wait for the next call. `None` where none is ever dropped (the
+    /// browser).
+    pub overtaken_prefs: Option<Box<dyn Fn() -> Result<Option<OvertakenPrefs>, PrefsLeft>>>,
+    /// Whether a setting waits to be read again from what another copy of the app saved
+    /// (`overtaken_prefs`): the window doesn't save its own correction of one meanwhile, as a save
+    /// that fails then is kept as a choice. `None` where none ever waits (the browser).
+    pub pref_waits: Option<Box<dyn Fn(&str) -> bool>>,
     /// Reads an assistant access preference. Returns `None` only for a known absent key.
     /// If omitted, assistant access uses `load_pref`.
     pub load_access_pref: Option<Box<dyn Fn(&str) -> Option<String>>>,
@@ -4941,7 +4965,11 @@ impl RustGisApp {
         if let Some(dark) = self.themes.iter().find(|t| t.name == self.ui.theme_name).map(|t| t.dark) {
             if self.ui.dark != dark {
                 self.ui.dark = dark;
-                self.save_pref("dark", if dark { "true" } else { "false" });
+                // The window's own correction, not a choice: not saved while another copy's look
+                // waits to be read again, which then sets it.
+                if !self.services.pref_waits.as_ref().is_some_and(|waits| waits("dark")) {
+                    self.save_pref("dark", if dark { "true" } else { "false" });
+                }
             }
             // The loaded theme owns its brightness; following the platform would overwrite it.
             self.ui.dark_follows_system = false;
@@ -4986,6 +5014,15 @@ impl RustGisApp {
         })
     }
 
+    /// [`Self::reload_prefs`] of the settings `overtaken`, all from the one read of the
+    /// preferences it holds: a later read could fail, which looks like a setting never saved.
+    /// What a setup in use names still comes from it, as in any read of the preferences.
+    pub(crate) fn reload_overtaken(&mut self, overtaken: OvertakenPrefs) {
+        let load_pref = self.services.load_pref.replace(self.setup.over(overtaken.load));
+        self.reload_prefs(&overtaken.keys);
+        self.services.load_pref = load_pref;
+    }
+
     /// Reads again the settings `keys` the window keeps in memory from the preferences, after a
     /// change made here was dropped because another copy of the app saved them meanwhile
     /// (`Services::overtaken_prefs`), so what the window shows and saves next is that copy's:
@@ -4996,7 +5033,9 @@ impl RustGisApp {
         let (mut look, mut worldview) = (false, false);
         for key in keys {
             match key.as_str() {
-                // Once for both, and without saying again an interface scale held at start.
+                // Once for both, and without saying again an interface scale held at start. The
+                // engine keeps a choice made here while one of these waits for all of them
+                // (`rustgis_engine::prefs::READ_AGAIN_TOGETHER`).
                 "theme" | "dark" | "dark_fallback" | "ui_scale" => look = true,
                 "language" => {
                     let lang = load(self, key).unwrap_or_else(|| i18n::AUTO.into());
@@ -11875,6 +11914,9 @@ impl RustGisApp {
         if let Some(retry) = sourcespane::retry_in(self) {
             ctx.request_repaint_after(retry);
         }
+        if let Some(retry) = sourcespane::retry_connections(self) {
+            ctx.request_repaint_after(retry);
+        }
         sourcespane::save_connections(self);
         self.save_raster_defaults();
         self.save_layout_favourite();
@@ -18515,6 +18557,29 @@ mod look_tests {
         app.themes = vec![file];
         app.sync_named_brightness();
         assert!(!app.ui.dark, "the interface takes the brightness of the theme it names");
+    }
+
+    /// The brightness the window corrects to match a theme file isn't saved while another copy's
+    /// look waits to be read again (a save failing then would be kept as a choice); a theme the
+    /// user picks still is.
+    #[test]
+    fn a_corrected_brightness_waits_while_another_copys_look_is_read_again() {
+        use std::sync::{Arc, Mutex};
+        let saved: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = saved.clone();
+        let mut app = app_with(&[]);
+        app.services.save_pref = Some(Box::new(move |key: &str, _: &str| log.lock().unwrap().push(key.to_string())));
+        app.services.pref_waits = Some(Box::new(|key: &str| key == "dark"));
+        let mut file = builtin(true);
+        file.name = "Mine".to_string();
+        file.dark = false;
+        app.themes = vec![file];
+        app.ui.theme_name = "Mine".to_string();
+        app.ui.dark = true;
+        app.sync_named_brightness();
+        assert!(!app.ui.dark && saved.lock().unwrap().is_empty(), "corrected, not saved");
+        app.use_theme("Mine").unwrap();
+        assert_eq!(saved.lock().unwrap().as_slice(), ["theme", "dark"], "the user's pick is saved");
     }
 
     #[test]

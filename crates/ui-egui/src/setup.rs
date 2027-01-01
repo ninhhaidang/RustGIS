@@ -115,6 +115,15 @@ impl SetupState {
         self.active.as_ref().map(|a| a.name.as_str())
     }
 
+    /// Reads of the preferences `own` with those the setup in use names, if one is, read before them.
+    pub(crate) fn over(&self, own: impl Fn(&str) -> Option<String> + 'static) -> Box<dyn Fn(&str) -> Option<String>> {
+        let over = self.overlay.clone();
+        Box::new(move |key| {
+            let named = over.borrow().get(key).cloned();
+            named.or_else(|| own(key))
+        })
+    }
+
     fn everything(&self) -> bool {
         self.active.as_ref().is_some_and(|a| a.everything.is_some())
     }
@@ -434,11 +443,8 @@ fn lay_over(app: &mut RustGisApp) {
     }
     let load: Option<Load> = app.services.load_pref.take().map(Rc::from);
     let save: Option<Save> = app.services.save_pref.take().map(Rc::from);
-    let (over, own) = (app.setup.overlay.clone(), load.clone());
-    app.services.load_pref = Some(Box::new(move |key| {
-        let named = over.borrow().get(key).cloned();
-        named.or_else(|| own.as_ref().and_then(|load| load(key)))
-    }));
+    let own = load.clone();
+    app.services.load_pref = Some(app.setup.over(move |key| own.as_ref().and_then(|load| load(key))));
     let (over, own, own_load, extensions) = (app.setup.overlay.clone(), save.clone(), load.clone(), app.setup.extensions.clone());
     app.services.save_pref = Some(Box::new(move |key, value| {
         if let Some(named) = over.borrow_mut().get_mut(key) {
