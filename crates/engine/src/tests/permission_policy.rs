@@ -4149,7 +4149,12 @@ fn permission_policy_full_access_relative_and_home_paths_into_protected_folders_
 /// An approval of a call that names an element is of the element the name had then (#4352).
 #[test]
 fn an_approved_element_name_is_bound_to_its_element() {
-    for command in [r#"layout.removeElement {"element":"A"}"#, r#"layout.update {"element":"A","x":50}"#] {
+    for command in [
+        r#"layout.removeElement {"element":"A"}"#,
+        r#"layout.update {"element":"A","x":50}"#,
+        // A list of elements too: "A" is the element the approval saw, not whichever has the name later.
+        r#"layout.align {"elements":["A"],"to":"left","relativeTo":"page"}"#,
+    ] {
         let mut s = world();
         s.run("layout.new", &json!({"name":"Named","template":"blank"})).unwrap();
         let ids: Vec<Value> = ["A", "B"]

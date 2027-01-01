@@ -18,7 +18,9 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"url"?: "a STAC API (default: Earth Search, https://earth-search.aws.element84.com/v1; Planetary Computer: https://planetarycomputer.microsoft.com/api/stac/v1), or a static catalog's catalog.json or collection.json (its child catalogs and collections are listed)", "connection"?: "as service.add: the saved web-service connection whose login the request uses", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#),
         C::new("stac.search", "STAC Search", "Home › Add › Web Data › STAC Search", search).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             // Refused when no thread can be had: run here, its requests would hold the window (60 s each).
-            .scoped_read(crate::ScopedRead::SearchArea).read_ahead(SEARCHING, true, search_ahead).opens(open_login).params(
+            .scoped_read(crate::ScopedRead::SearchArea).read_ahead(SEARCHING, true, search_ahead).opens(open_login)
+            // A script's line is asked by the script's worker ([`Ahead`]), unless it would send a login.
+            .on_a_copy(crate::OnACopy::Yes).params(
             r#"{"url"?: "a STAC API (default: Earth Search), or a static catalog's catalog.json or collection.json (walked from there, at most 400 documents)", "collections"?: id | [ids] (APIs), "bbox"?: [west, south, east, north] | "view" (the map's extent), "intersects"?: GeoJSON (a geometry, a feature or a collection of features, as stac.area returns) | "selection" (the selected features of "layer"): the search area, which replaces bbox; only the highest dimension present is kept (polygons, then lines, then points) and what is left out is reported, "layer"?: the layer (name or id) whose selection "selection" uses (default the active layer), "buffer"?: the distance to widen an intersects point or line into a polygon (default 0), "unit"?: "Meters" | "Feet" | "Kilometers" | "Miles" (the buffer's unit, default Meters), "datetime"?: "2024-06-01" | "2024-06-01/2024-06-30", "limit"?: 1–200 (default 10), "maxCloud"?: percent, "sortby"?: "eo:cloud_cover" | "-datetime" (APIs that sort), "phase"?: "pre" | "post" (static catalogs of events), "properties"?: bool (every property of each item, not only its date and cloud cover; default false), "footprints"?: bool (adds the items' footprints as a layer, default true), "connection"?: "as service.add: the saved web-service connection whose login the request uses", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#,
         ),
         C::new("stac.addFootprints", "Add STAC Footprints", "Home › Add › Web Data › STAC Search", add_footprints_cmd).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -88,11 +90,6 @@ pub fn view(s: &Session) -> Result<[f64; 4], String> {
     Ok([e.min_x.max(-180.0), e.min_y.max(-90.0), e.max_x.min(180.0), e.max_y.min(90.0)])
 }
 
-/// Adds items' footprints as a polygon layer; its id.
-pub fn add_footprints(s: &mut Session, items: &[Item], name: &str) -> Result<Option<u32>, String> {
-    add_collection(s, &stac::footprints_geojson(items), name)
-}
-
 /// `stac.addFootprints`: the footprints the app found (a GeoJSON FeatureCollection) as a layer,
 /// through the command so the change is undoable like any other.
 fn add_footprints_cmd(s: &mut Session, p: &Value) -> CmdResult {
@@ -105,6 +102,11 @@ fn add_footprints_cmd(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 pub(crate) fn add_collection(s: &mut Session, fc: &Value, name: &str) -> Result<Option<u32>, String> {
+    Ok(collection_dataset(fc, name)?.map(|ds| add_outlines(s, ds)))
+}
+
+/// A GeoJSON FeatureCollection's rows, for a layer called `name`; `None` when it has no features.
+fn collection_dataset(fc: &Value, name: &str) -> Result<Option<rustgis_data::Dataset>, String> {
     if fc["features"].as_array().is_none_or(Vec::is_empty) {
         return Ok(None);
     }
@@ -112,7 +114,10 @@ pub(crate) fn add_collection(s: &mut Session, fc: &Value, name: &str) -> Result<
     if text.len() > 64 << 20 {
         return Err("the footprints are too large".into());
     }
-    let (ds, _) = rustgis_data::io::read_geojson(&text, name).map_err(|e| e.to_string())?;
+    rustgis_data::io::read_geojson(&text, name).map(|(ds, _)| Some(ds)).map_err(|e| e.to_string())
+}
+
+fn add_outlines(s: &mut Session, ds: rustgis_data::Dataset) -> u32 {
     let id = super::layer::add_dataset(s, ds);
     // Outlines over a faint fill, so the map (and the scenes added later) show through.
     if let Some(l) = s.map_mut().layer_mut(id)
@@ -123,7 +128,7 @@ pub(crate) fn add_collection(s: &mut Session, fc: &Value, name: &str) -> Result<
         sym.stroke = rustgis_map::Rgba::new(r, g, b, 255);
         sym.stroke_width = 1.5;
     }
-    Ok(Some(id))
+    id
 }
 
 pub(super) fn collections(s: &mut Session, p: &Value) -> CmdResult {
@@ -234,7 +239,7 @@ pub(super) fn collections_json(s: &mut Session, api: &str, bytes: &[u8]) -> CmdR
 
 /// Links a static catalog left out. Keep the counts until the command lands, separate
 /// from the search API's warnings about sorting and pagination.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CatalogLosses {
     pub refused: usize,
     pub skipped: usize,
@@ -350,10 +355,86 @@ fn search(s: &mut Session, p: &Value) -> CmdResult {
     {
         let read = match super::reads::take::<Result<SearchRead, String>>(s, SEARCHING) {
             Some(read) => read?,
-            None => SearchAsk::of(s, p)?.read()?,
+            None => read_for_line(s, p)?,
         };
         read.land(s, p)
     }
+}
+
+/// The searches a script's worker made for its lines, in order, for the run that lands to take
+/// instead of asking again on the window's thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum Ahead {
+    Recording {
+        answers: Vec<Answered>,
+        /// The servers the run's session has a saved login for ([`login_origins`]), which the worker's
+        /// copy is given no other word of: a search of one is left to the run.
+        ///
+        /// [`login_origins`]: crate::service_logins::login_origins
+        logins: Vec<String>,
+    },
+    Taking(std::collections::VecDeque<Answered>),
+}
+
+/// A search as it was asked and what it read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Answered = (SearchKey, Result<SearchRead, String>);
+
+/// What makes one search's answer another's: everything read of the session as it is asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq)]
+pub(crate) struct SearchKey {
+    api: String,
+    search: Search,
+    area: Option<super::stac_area::Asked>,
+    phase: Option<String>,
+    session_anonymous: bool,
+    flags: Flags,
+}
+
+/// The read of a search run as a command: the worker's when it asked this same one, else made here.
+/// From the first that differs, the rest are made here too.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_for_line(s: &mut Session, p: &Value) -> Result<SearchRead, String> {
+    let asked = SearchAsk::of(s, p)?;
+    if s.searches_ahead.is_none() {
+        return asked.read();
+    }
+    let key = asked.key();
+    if let Some(Ahead::Taking(answers)) = &mut s.searches_ahead {
+        match answers.pop_front() {
+            Some((made, read)) if made == key => return read,
+            _ => s.searches_ahead = None,
+        }
+    }
+    let read = asked.read();
+    if let Some(Ahead::Recording { answers, .. }) = &mut s.searches_ahead {
+        answers.push((key, read.clone()));
+    }
+    read
+}
+
+/// Whether a script's `stac.search` line would send a login, or read with credentials kept here.
+/// A script's worker is given neither, so such a line is asked where the script runs, on the window's
+/// thread and without Cancel (#6442).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn sends_login(s: &Session, p: &Value) -> bool {
+    if ps(p, "connection").is_some_and(|c| !c.trim().is_empty()) {
+        return true;
+    }
+    // An address the command refuses asks nothing.
+    let Ok(api) = stac::api(ps(p, "url")) else { return false };
+    if !api.starts_with("http://") && !api.starts_with("https://") {
+        return true;
+    }
+    if s.web_logins.is_anonymous() || super::asks_anonymous(p) {
+        return false;
+    }
+    let left_to_the_run = match &s.searches_ahead {
+        Some(Ahead::Recording { logins, .. }) => crate::service_logins::address_origin(&api).is_some_and(|o| logins.contains(&o)),
+        _ => false,
+    };
+    left_to_the_run || crate::service_logins::may_carry_login(s, &api)
 }
 
 /// Opens the login a search or a data cube sends, as its request would, before the accounts it is bound to are recorded.
@@ -399,7 +480,7 @@ struct SearchAsk {
 
 /// The true/false values a search reads as it is asked.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Flags {
     anonymous: bool,
     /// Every property of each item is given.
@@ -415,7 +496,8 @@ impl Flags {
 
 /// A search's answer, to be said and added to the map.
 #[cfg(not(target_arch = "wasm32"))]
-struct SearchRead {
+#[derive(Clone)]
+pub(crate) struct SearchRead {
     search: Search,
     /// The API was asked, not a static catalog walked.
     by_api: bool,
@@ -427,8 +509,11 @@ struct SearchRead {
 
 /// What a search found: its items, the command's answer, and what to warn of.
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
 struct Found {
-    items: Vec<Item>,
+    /// The items' footprints, made once: a script's worker and the run that lands add the same rows,
+    /// so the tools the worker ran after the search are taken too.
+    footprints: Result<Option<rustgis_data::Dataset>, String>,
     out: Value,
     said: Vec<String>,
     links: CatalogLosses,
@@ -450,6 +535,17 @@ impl SearchAsk {
             session_anonymous,
             flags: Flags::of(p, session_anonymous),
         })
+    }
+
+    fn key(&self) -> SearchKey {
+        SearchKey {
+            api: self.api.clone(),
+            search: self.search.clone(),
+            area: self.area.clone(),
+            phase: self.phase.clone(),
+            session_anonymous: self.session_anonymous,
+            flags: self.flags,
+        }
     }
 
     /// Makes the area and searches with it, waiting for each request; Cancel is looked at between them.
@@ -493,7 +589,7 @@ impl SearchRead {
         if by_api {
             say_cuts(s, p, &search);
         }
-        let Found { items, mut out, said, links } = found.ok_or("the search area could not be made")??;
+        let Found { footprints, mut out, said, links } = found.ok_or("the search area could not be made")??;
         for note in said {
             s.warn(note);
         }
@@ -502,8 +598,9 @@ impl SearchRead {
             out["intersects"] = area::to_geojson(&a.geometry);
         }
         if b(p, "footprints").unwrap_or(true)
-            && let Some(id) = add_footprints(s, &items, "STAC footprints")?
+            && let Some(rows) = footprints?
         {
+            let id = add_outlines(s, rows);
             out["layer"] = json!(id);
             if let Some(e) = s.map().layer(id).map(|l| l.extent()) {
                 s.zoom_to(&e);
@@ -565,7 +662,12 @@ fn ask_api(api: &str, search: &Search, anonymous: bool, properties: bool) -> Res
     // An API without the sort extension may ignore a sort instead of refusing it.
     said.extend(sort_ignored(&items, search.sortby.as_deref()).or_else(|| sort_unchecked(&items, search.sortby.as_deref())));
     let out = json!({"count": items.len(), "items": items_json(&items, properties), "next": next});
-    Ok(Found { items, out, said, links: CatalogLosses::default() })
+    Ok(Found { footprints: footprints_of(&items), out, said, links: CatalogLosses::default() })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn footprints_of(items: &[Item]) -> Result<Option<rustgis_data::Dataset>, String> {
+    collection_dataset(&stac::footprints_geojson(items), "STAC footprints")
 }
 
 /// The items as the command answers them, with every property when `all`.
@@ -629,7 +731,7 @@ fn walk_catalog(root: &str, search: &Search, phase: Option<&str>, anonymous: boo
             ignored.join(" and ")
         ));
     }
-    Ok(Found { items, out, said: Vec::new(), links: CatalogLosses { refused, skipped, ..Default::default() } })
+    Ok(Found { footprints: footprints_of(&items), out, said: Vec::new(), links: CatalogLosses { refused, skipped, ..Default::default() } })
 }
 
 /// The item a command names: given whole, or by its address.
@@ -4478,7 +4580,7 @@ mod deferred_asset_tests {
         for (refused, skipped) in [(0, 0), (2, 3)] {
             let mut session = Session::new(crate::Project::default());
             let found = Found {
-                items: Vec::new(),
+                footprints: Ok(None),
                 out: json!({"count": 0, "items": []}),
                 said: Vec::new(),
                 links: CatalogLosses { refused, skipped, ..Default::default() },

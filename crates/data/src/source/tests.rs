@@ -3736,6 +3736,10 @@ fn shapefile_in_place_keeps_large_whole_numbers_exact() {
             Value::Float(12.5)
         ]
     );
+    let (whole, _) = crate::io::read_path(&p).unwrap();
+    assert_eq!(whole.fields[0].ty, FieldType::Double, "12.5 must survive a later save");
+    let ids: Vec<_> = whole.features.iter().map(|f| f.attrs[0].clone()).collect();
+    assert_eq!(ids, got);
 }
 
 #[test]

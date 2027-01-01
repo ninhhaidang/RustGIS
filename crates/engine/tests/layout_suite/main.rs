@@ -11,6 +11,7 @@ mod layout_documents;
 mod layout_export;
 mod publication_and_legend;
 
+mod layout_align;
 mod layout_bivariate;
 mod layout_chart_notices;
 mod layout_colorbar;

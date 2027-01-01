@@ -1625,7 +1625,8 @@
           "blend-tones",
           "select-table",
           "delete-table-rows",
-          "raster-color-stops"
+          "raster-color-stops",
+          "size-legend-values"
         ],
         "type": "string"
       },
@@ -1921,7 +1922,8 @@
     "blend-tones",
     "select-table",
     "delete-table-rows",
-    "raster-color-stops"
+    "raster-color-stops",
+    "size-legend-values"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

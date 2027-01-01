@@ -773,6 +773,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     the layer and `exclude` leaves it out; it has no classes for `classLabels` or `hiddenClasses`,
     and takes no patch (`null` or `{}` still takes away one kept from before). `patchWidth` sizes the
     bar's width; `patchHeight` doesn't change it.
+  - **Bins**: a point layer drawn as hexagon or square bins is listed in the same way, with a bar of
+    the colours the map fills the bins with, High for the most points a bin on the map holds and Low
+    for a single point. When no bin holds more than one point, all are in the High colour.
   - **Rasters drawn by classes** (Colormap, Unique Values, Classify) are listed under their name
     with the rows the Layers pane shows for them: a swatch of each class's colour and its label,
     the class name in the file when it has one, else the value or the range. The legend lists the
@@ -883,7 +886,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     stop where their texts or the ink of their symbols would touch. With the usual symbols and Segoe
     UI, a layer's row stops at about 95 percent of its height and a class's at about 90, so lower
     values change nothing more; a name broken into lines stays as far from the next as its lines are
-    from each other. A block of nested sizes or a heat map's bar takes
+    from each other. A block of nested sizes, or the bar of a heat map or bins, takes
     the space round it, not inside, and never less than now. The title, headings, names over
     classes, web layers' legend pictures and the gap between columns don't change. The columns, the
     fit and the cut-off notice count the new heights. `null` gives the usual back.
@@ -932,8 +935,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     **Fit** don't change. Turned off, the colour and width are kept. PDF and SVG keep it as vector.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
-    beside its swatch, since that is what labels it, and a heat map keeps its name over its colour
-    bar; classes that carry no label of their own
+    beside its swatch, since that is what labels it, and a heat map or bins keep the name over their
+    colour bar; classes that carry no label of their own
     (some raster classes) are then drawn as bare swatches.
     With the names off, a layer's classes start at their column's left edge, in line with those
     layers: each class row takes one indent (about 1.6 mm at the default text size) less room across, so
@@ -1553,6 +1556,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   element over or under every other, and **Bring Forward** and **Send Backward** move it one
   place, to put a legend over a map frame, say. A locked element keeps its place. From a command:
   `layout.arrange={"element":4,"to":"front"}` (`front`, `forward`, `backward` or `back`).
+- **Align and distribute** (from a command for now; the layout view selects one element at a
+  time): `layout.align={"elements":[4,5,6],"to":"left"}` lines the elements up with the left edge
+  of the box they take up together (`left`, `centerH`, `right`, `top`, `middle` or `bottom`), or
+  with the page's edge with `"relativeTo":"page"`, which also takes a single element.
+  `layout.distribute={"elements":[4,5,6],"axis":"horizontal"}` keeps the first along the axis where
+  it is and spaces the others after it, up to the furthest edge of the row, with equal gaps or,
+  with `"by":"centers"`, equal distances between centres; it needs three elements that can move,
+  and, by gaps, refuses boxes wider together than the row they span (by centres they may overlap).
+  A move that would take an element the command moves itself past ±5000 mm is refused, and
+  nothing moves. A turned element lines up by the box its turn takes up, and a hidden one counts
+  like any other. An element that is locked is left where it is, with a notice; it still marks the
+  edge the others line up with in `layout.align`, and is left out of the row in
+  `layout.distribute`. One drawn where its frame's map shows a place, or a profile beside its
+  frame, is not moved on its own either, and a notice names it: it goes where its frame goes, so
+  it moves when the frame does. The answer's `moved` lists the stored x and y that changed, so a
+  profile is listed and an anchored element is not, and a profile may end past ±5000 mm beside a
+  frame at the page's edge. A notice also says which elements the move takes
+  past the page's edge. A command that moves nothing is no step to undo.
 - **Locked**, at the top of the Format pane, keeps a finished element from being changed by
   mistake: it can still be selected (a lock marks its corner, and it has no handles), but not
   moved, resized, deleted or edited, and a locked map frame's map isn't panned or zoomed. A map

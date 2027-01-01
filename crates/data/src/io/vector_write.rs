@@ -3,15 +3,24 @@
 use super::*;
 use crate::source::parquet::ParquetLayout;
 
+type FedWriter = fn(
+    &Dataset,
+    Crs,
+    ParquetLayout,
+    &mut Placing<'_>,
+    &mut (dyn std::io::Write + Send),
+    Option<&str>,
+) -> Result<(usize, Vec<crate::loss::Note>)>;
+
 #[derive(Clone, Copy)]
 pub(crate) enum ByteWriter {
     Text(TextWriter),
     Binary(fn(&Dataset, Crs, &Limit) -> Result<(Vec<u8>, usize)>),
     /// Writes the layer's rows to the file as they are fed, a run at a time, each run put in the
     /// file's system as it is reached ([`Placing`]): neither the file nor a converted copy of the
-    /// layer is held whole. Gives how many features the file couldn't hold.
+    /// layer is held whole. Returns the omitted row count and, given a target name, loss notices.
     /// A GeoParquet takes the layout it is written in ([`ParquetLayout`]); others pass it over.
-    Fed(fn(&Dataset, Crs, ParquetLayout, &mut Placing<'_>, &mut (dyn std::io::Write + Send)) -> Result<usize>),
+    Fed(FedWriter),
     PathOnly,
 }
 
@@ -106,10 +115,22 @@ pub(crate) fn flatgeobuf(
     _: ParquetLayout,
     placing: &mut Placing<'_>,
     out: &mut (dyn std::io::Write + Send),
-) -> Result<usize> {
-    crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crate::file_crs::FileCrs::of(ds, crs), out, &mut |add| {
-        placing.visit(ds, add)
-    })
+    target: Option<&str>,
+) -> Result<(usize, Vec<crate::loss::Note>)> {
+    let written = crate::source::fgb::write_features(
+        &ds.name,
+        ds.geometry_type,
+        &ds.fields,
+        crate::file_crs::FileCrs::of(ds, crs),
+        out,
+        &mut |add| placing.visit(ds, add),
+    )?;
+    let mut notes = Vec::new();
+    if let Some(path) = target {
+        notes.extend(crate::source::parquet::unfit_note(&ds.fields, &written.unfit, path));
+        notes.extend(rounded_whole_numbers_note(&ds.fields, &written.rounded, path));
+    }
+    Ok((written.left_out, notes))
 }
 
 pub(crate) fn parquet(
@@ -118,9 +139,10 @@ pub(crate) fn parquet(
     layout: ParquetLayout,
     placing: &mut Placing<'_>,
     out: &mut (dyn std::io::Write + Send),
-) -> Result<usize> {
+    _: Option<&str>,
+) -> Result<(usize, Vec<crate::loss::Note>)> {
     crate::source::parquet::write_layer(ds, crs, layout, placing, out)?;
-    Ok(0)
+    Ok((0, Vec::new()))
 }
 
 pub(crate) fn zipped_shapefile(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {

@@ -1640,6 +1640,8 @@ fn services(
         retry_prefs: None,
         // Nothing is left to save, so nothing is dropped.
         overtaken_prefs: None,
+        pref_waits: None,
+        read_pref: None,
         load_access_pref: None,
         // No keychain in the browser: script on the page could read anything stored (#754).
         secrets: None,

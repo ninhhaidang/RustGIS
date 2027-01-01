@@ -3143,10 +3143,10 @@ mod tests {
         assert_eq!(crate::io::read_path(&path).unwrap().0.value(0, 2).as_f64(), Some(7.0));
     }
 
-    /// A number past what an `f64` holds exactly, in a column that wasn't edited, is refused
-    /// rather than written back rounded.
+    /// Publishing an edit elsewhere keeps an exact integer's source bytes.
+    /// A decimal the reader rounded still prevents publication.
     #[test]
-    fn a_number_an_f64_rounds_is_refused() {
+    fn publishing_keeps_an_exact_integer_but_refuses_a_rounded_decimal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("parcels.shp");
         crate::io::write_path(&parcels(), &path).unwrap();
@@ -3155,14 +3155,26 @@ mod tests {
         let table = crate::dbf::raw_table(&dbf).unwrap();
         let header = usize::from(u16::from_le_bytes([dbf[8], dbf[9]]));
         let at = header + 1 + usize::from(table.columns[0].len) + usize::from(table.columns[1].len);
-        dbf[at..at + 18].copy_from_slice(b"  9007199254740993");
-        std::fs::write(path.with_extension("dbf"), &dbf).unwrap();
-        let (mut ds, sync) = read(&path);
-        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
-        rows[1].attrs[0] = Value::Text("Jonas".into());
-        ds.features = rows.into();
-        let e = shapefile(&ds, &path, &sync).err().unwrap().to_string();
-        assert!(e.contains("table wouldn't be the same") && e.contains("9007199254740993"), "{e}");
+        for digits in [b"  9007199254740993", b"9007199254740993.0"] {
+            dbf[at..at + 18].copy_from_slice(digits);
+            std::fs::write(path.with_extension("dbf"), &dbf).unwrap();
+            let (mut ds, sync) = read(&path);
+            let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+            rows[1].attrs[0] = Value::Text("Jonas".into());
+            ds.features = rows.into();
+            if digits.contains(&b'.') {
+                assert_eq!(ds.value(0, 2), &Value::Float(9_007_199_254_740_992.0));
+                let e = shapefile(&ds, &path, &sync).err().unwrap().to_string();
+                assert!(e.contains("table wouldn't be the same") && e.contains("9007199254740993"), "{e}");
+            } else {
+                assert_eq!(ds.value(0, 2), &Value::Int(9_007_199_254_740_993));
+                shapefile(&ds, &path, &sync).unwrap();
+                let (back, _) = read(&path);
+                assert_eq!(back.value(0, 2), ds.value(0, 2));
+                assert_eq!(back.value(1, 0), &Value::Text("Jonas".into()));
+            }
+            assert_eq!(&std::fs::read(path.with_extension("dbf")).unwrap()[at..at + 18], digits);
+        }
         // Written the same in other forms, a number is the same.
         assert!(cell(b'N', b"  003.50") == cell(b'N', b"3.5"));
         assert!(cell(b'N', b"-0.00") == cell(b'N', b"0"));

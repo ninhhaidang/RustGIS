@@ -2426,7 +2426,7 @@ fn size_range(property: Node, text: Option<&str>, k: f64) -> Option<(SizeBy, f64
         _ => return None,
     };
     let size = |v: f64| Some((v * k) as f32).filter(|v| (0.0..=MAX_SIZE).contains(v));
-    let by = SizeBy { field, min: a.min, max: a.max, min_size: size(a.from)?, max_size: size(a.to)?, scaling };
+    let by = SizeBy { field, min: a.min, max: a.max, min_size: size(a.from)?, max_size: size(a.to)?, scaling, legend_values: Vec::new() };
     Some((by, a.null * k))
 }
 

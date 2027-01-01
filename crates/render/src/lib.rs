@@ -24865,8 +24865,15 @@ mod tests {
         let base = Symbol { size: 10.0, ..Symbol::default_for(GeometryType::Point, 0) };
         let circle = LineMarkers { mark: LineMark::Marker(Marker::Circle), size: 10.0, ..LineMarkers::default() };
         if let Some(l) = m.layer_mut(id) {
-            l.renderer =
-                rustgis_map::Renderer::Proportional { field: "a".into(), base, min_size: 5.0, max_size: 40.0, min: 0.0, max: 100.0 };
+            l.renderer = rustgis_map::Renderer::Proportional {
+                field: "a".into(),
+                base,
+                min_size: 5.0,
+                max_size: 40.0,
+                min: 0.0,
+                max: 100.0,
+                legend_values: Vec::new(),
+            };
             l.line_strokes =
                 vec![LineStroke { color: Some(Rgba::rgb(255, 0, 0)), width: Some(0.0), markers: Some(circle), ..LineStroke::default() }];
         }

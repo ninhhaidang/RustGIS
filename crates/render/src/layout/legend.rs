@@ -1,7 +1,7 @@
 //! The legend: its rows, columns, sizes and the wait for service legend pictures.
 
 use super::*;
-use rustgis_map::effects::{HeatMap, heat_colour};
+use rustgis_map::effects::{HeatMap, bin_colour, heat_colour};
 use rustgis_map::ground::Ground;
 use rustgis_map::layout::{
     ClassDetails, ClassLabels, HiddenClasses, LayerPatches, LegendHeading, LegendLevel, LegendPatch, LegendPatches, LegendScaling,
@@ -397,8 +397,9 @@ pub(super) enum LegendRow<'a> {
     /// A point layer's sizes drawn nested (#3347): the tallest first, each with what its marker
     /// takes.
     Sizes(&'a rustgis_map::Layer, Vec<(LegendEntry, nested::Ink)>),
-    /// A heat-mapped layer's colour bar (#5082), its high end at the top, a label at each end.
-    Heat(&'a rustgis_map::Layer, &'a HeatMap),
+    /// The colour bar of a layer drawn as a heat map (#5082) or as bins, its high end at the top, a
+    /// label at each end.
+    Bar(&'a rustgis_map::Layer, ColourBar<'a>),
     /// A WMS or WMTS layer's legend picture, and the layer's own name.
     Picture(std::sync::Arc<rustgis_tiles::cache::Payload>, &'a str),
     /// Where a column starts at a layer the legend names (#3445): no height, width or ink. With
@@ -483,7 +484,7 @@ impl LegendRow<'_> {
                 let line = nested::LINE * size * look.styles.label.row_factor();
                 nested::places(&nested::heights(block, points), line).2
             }
-            LegendRow::Heat(..) => HEAT_ROWS * text,
+            LegendRow::Bar(..) => BAR_ROWS * text,
             LegendRow::Plain(l, _, _) | LegendRow::Class(l, _, _) if l.geometry_type() != GeometryType::Point => {
                 look.patch.row(size).max(text)
             }
@@ -494,7 +495,7 @@ impl LegendRow<'_> {
     /// The height its text alone gives it.
     fn text_height(&self, size: f32, look: Look) -> f32 {
         let level = match self {
-            LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..) => look.styles.label,
+            LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Bar(..) => look.styles.label,
             _ => look.styles.layer,
         };
         LEGEND_ROW * size * level.row_factor()
@@ -506,7 +507,7 @@ impl LegendRow<'_> {
     /// their lines are; those that touch already come no closer.
     fn height_spaced(&self, side: f32, size: f32, look: Look, broken: bool) -> f32 {
         let own = self.height_beside(side, size, look);
-        if !matches!(self, LegendRow::Plain(..) | LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..)) {
+        if !matches!(self, LegendRow::Plain(..) | LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Bar(..)) {
             return own;
         }
         let spaced = own + (look.patch.scaling.row_gap as f32 - 1.0) * self.text_height(size, look);
@@ -537,7 +538,7 @@ impl LegendRow<'_> {
             }
             LegendRow::Class(_, en, own) => (en.label.as_str(), label_pt, level_face(styles.label, face, own.titled())),
             LegendRow::Sizes(..)
-            | LegendRow::Heat(..)
+            | LegendRow::Bar(..)
             | LegendRow::Picture(..)
             | LegendRow::Break
             | LegendRow::OneRow
@@ -636,12 +637,12 @@ impl LegendRow<'_> {
             let pt = LEGEND_LABEL_PT * size * look.styles.label.factor();
             return block.iter().map(|(en, _)| text::measure_in(&en.label, pt, face)).fold(0.0, f32::max);
         }
-        if let LegendRow::Heat(_, heat) = self {
+        if let LegendRow::Bar(_, bar) = self {
             #[cfg(test)]
             tests::TEXT_MEASURES.with(|n| n.set(n.get() + 1));
             let face = level_face(look.styles.label, look.face, false);
             let pt = LEGEND_LABEL_PT * size * look.styles.label.factor();
-            let (high, low) = heat_ends(heat);
+            let (high, low) = bar.ends();
             return text::measure_in(&high, pt, face).max(text::measure_in(low, pt, face));
         }
         let Some((shown, pt, face)) = self.label(size, look) else { return 0.0 };
@@ -670,35 +671,59 @@ impl LegendRow<'_> {
         match self {
             LegendRow::Plain(..) => column + LEGEND_INDENT * size + text,
             LegendRow::Head(..) | LegendRow::Heading(_) => text,
-            LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..) => column + class_indents(flush).1 * size + text,
+            LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Bar(..) => column + class_indents(flush).1 * size + text,
             LegendRow::Picture(..) | LegendRow::Break | LegendRow::OneRow | LegendRow::Under => text,
         }
     }
 }
 
-/// The rows of labels a heat map's colour bar is tall.
-const HEAT_ROWS: f32 = 3.0;
+/// The rows of labels a colour bar is tall.
+const BAR_ROWS: f32 = 3.0;
 
-/// The labels at the ends of a heat map's colour bar in a layout's legend, the high end's first:
-/// High and Low, or its fixed maximum and 0.
-fn heat_ends(heat: &HeatMap) -> (std::borrow::Cow<'static, str>, &'static str) {
-    match heat.max_label() {
-        Some(max) => (max.into(), "0"),
-        None => ("High".into(), "Low"),
+/// What a layer's colour bar in a layout's legend shows: the colours the map draws in place of its
+/// points.
+#[derive(Clone, Copy)]
+pub(super) enum ColourBar<'a> {
+    Heat(&'a HeatMap),
+    /// Hexagon or square bins, by how many points each holds.
+    Bins,
+}
+
+impl<'a> ColourBar<'a> {
+    /// The colour bar that stands for a layer in a legend; none for one whose points are drawn.
+    fn of(l: &'a rustgis_map::Layer) -> Option<Self> {
+        l.heat_map().map(ColourBar::Heat).or_else(|| l.bins_points().then_some(ColourBar::Bins))
+    }
+
+    /// The labels at its ends, the high end's first: High and Low, or a heat map's fixed maximum
+    /// and 0.
+    fn ends(self) -> (std::borrow::Cow<'static, str>, &'static str) {
+        match self {
+            ColourBar::Heat(heat) if let Some(max) = heat.max_label() => (max.into(), "0"),
+            _ => ("High".into(), "Low"),
+        }
+    }
+
+    /// Its colour `t` of the way up (0 to 1), as the map draws it.
+    fn colour(self, t: f64) -> Rgba {
+        match self {
+            ColourBar::Heat(heat) => heat_colour(&heat.ramp, t),
+            ColourBar::Bins => bin_colour(t),
+        }
     }
 }
 
-/// A heat map's colour bar in the box `(x, y, w, h)`, as the map colours its densities, the high
-/// end at the top, edged as a raster class's swatch is. A picture one pixel across, so the colours
+/// The colour bar `bar` in the box `(x, y, w, h)`, as the map draws its colours, the high end at the
+/// top, edged as a raster class's swatch is. A picture one pixel across, so the colours
 /// that fade to clear are blended once.
-fn heat_bar(pm: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), ramp: &rustgis_map::Ramp, opacity: f32, ppp: f32) {
+fn colour_bar(pm: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), bar: ColourBar, opacity: f32, ppp: f32) {
     const STEPS: u32 = 256;
     if !(opacity > 0.0 && w > 0.0 && h > 0.0) {
         return;
     }
     let (Some(mut cells), Some(edge)) = (Pixmap::new(1, STEPS), Rect::from_xywh(x, y, w, h)) else { return };
     for (i, px) in cells.pixels_mut().iter_mut().enumerate() {
-        let c = heat_colour(ramp, 1.0 - i as f64 / f64::from(STEPS - 1));
+        let c = bar.colour(1.0 - i as f64 / f64::from(STEPS - 1));
         *px = tiny_skia::ColorU8::from_rgba(c.r(), c.g(), c.b(), c.a()).premultiply();
     }
     let look = PixmapPaint { opacity: opacity.min(1.0), quality: tiny_skia::FilterQuality::Nearest, ..PixmapPaint::default() };
@@ -1694,9 +1719,7 @@ pub(super) fn left_out_rows<'a>(rows: &[LegendRow<'a>], dropped: &[usize]) -> Ve
         // A head counts under the layer's own name, not the label or count it shows.
         let (heading, name) = match row {
             LegendRow::Break | LegendRow::OneRow | LegendRow::Under | LegendRow::Head(_, None) => continue,
-            LegendRow::Plain(l, ..) | LegendRow::Class(l, ..) | LegendRow::Sizes(l, ..) | LegendRow::Heat(l, ..) => {
-                (false, l.name.as_str())
-            }
+            LegendRow::Plain(l, ..) | LegendRow::Class(l, ..) | LegendRow::Sizes(l, ..) | LegendRow::Bar(l, ..) => (false, l.name.as_str()),
             LegendRow::Head(_, Some(owner)) | LegendRow::Picture(_, owner) => (false, *owner),
             LegendRow::Heading(text) => (true, text.as_ref()),
         };
@@ -1795,8 +1818,8 @@ fn every_class(l: &rustgis_map::Layer) -> Vec<LegendEntry> {
 /// text to (#3187): its classes, its missing-value row (drawn only under `show_no_data`) and its
 /// diagram's categories. Empty for a layer with none of these, whose row bears its name.
 pub fn class_row_labels(l: &rustgis_map::Layer) -> Vec<String> {
-    // A heat map is listed by its colour bar, which has no classes.
-    if !legend_lists(l) || l.heat_map().is_some() {
+    // A heat map or bins are listed by their colour bar, which has no classes.
+    if !legend_lists(l) || ColourBar::of(l).is_some() {
         return Vec::new();
     }
     let mut entries = every_class(l);
@@ -1812,8 +1835,8 @@ pub fn class_row_labels(l: &rustgis_map::Layer) -> Vec<String> {
 /// for the Format pane's patch colour buttons (#3735): a line's in the colour and width its
 /// strokes show ([`swatch::line_symbol`]).
 pub fn class_row_symbols(l: &rustgis_map::Layer) -> Vec<(String, rustgis_map::Symbol)> {
-    // A heat map is listed by its colour bar, which has no classes.
-    if !legend_lists(l) || l.heat_map().is_some() {
+    // A heat map or bins are listed by their colour bar, which has no classes.
+    if !legend_lists(l) || ColourBar::of(l).is_some() {
         return Vec::new();
     }
     let mut entries = every_class(l);
@@ -1855,8 +1878,8 @@ pub(super) fn legend_rows_missing<'a>(
 /// frame draws: only the layers listed there, with their classes. Without, every class of every
 /// visible layer. `opts` leaves out `<all other values>`, the classes it hides and the layers it
 /// names, either way, and without `names` the name over a layer's classes or its legend picture: a
-/// layer drawn in one symbol keeps its row, whose name labels its swatch, and a heat map the name over
-/// its colour bar. With whether a WMS or
+/// layer drawn in one symbol keeps its row, whose name labels its swatch, and a heat map or bins the
+/// name over their colour bar. With whether a WMS or
 /// WMTS legend picture was still on its way when the lookup that makes its rows was made (the row
 /// is then left out).
 ///
@@ -1958,11 +1981,11 @@ pub(super) fn legend_rows_headed<'a>(
                 }
             }
         };
-        // A heat map's colour bar stands for the layer: its symbols, classes, sizes and diagram
+        // The colour bar of a heat map or bins stands for the layer: its symbols, classes, sizes and diagram
         // aren't drawn (#5082). Its name stays without `names`, as the bar doesn't say what it is.
-        if let Some(heat) = l.heat_map() {
+        if let Some(bar) = ColourBar::of(l) {
             rows.push(LegendRow::Head(counted_name(opts.shown(&l.name), total), Some(l.name.as_str())));
-            rows.push(LegendRow::Heat(l, heat));
+            rows.push(LegendRow::Bar(l, bar));
             continue;
         }
         // Counted rows number the features wherever the frame looks, but only the Unique Values
@@ -2517,7 +2540,7 @@ pub(super) fn legend_column(
             return at - 1;
         }
         if let (true, LegendRow::Head(..), Some(&(((next, &next_height), _), _))) = (name_with_class, &row, rows.peek())
-            && matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..))
+            && matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Bar(..))
             && y + height + next_height * ppp > r.bottom() + line * 1e-3
         {
             return at - 1;
@@ -2540,7 +2563,7 @@ pub(super) fn legend_column(
             let first = match ahead.next() {
                 Some((LegendRow::Head(..), h)) => {
                     let under = ahead.next().filter(|(next, _)| {
-                        matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..) | LegendRow::Picture(..))
+                        matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Bar(..) | LegendRow::Picture(..))
                     });
                     h * ppp + under.map_or(0.0, |(next, h)| start(next, h))
                 }
@@ -2640,18 +2663,18 @@ pub(super) fn legend_column(
                     }
                 }
             }
-            LegendRow::Heat(l, heat) => {
+            LegendRow::Bar(l, bar) => {
                 // Its labels in the first and last of the rows the bar is tall.
-                let end = own / HEAT_ROWS / 2.0;
+                let end = own / BAR_ROWS / 2.0;
                 if pass == Pass::Ink {
                     // The patch's room above and below, and its width, where a class's swatch is.
                     // As far in as a patch of the usual height: `patchHeight` doesn't size the bar.
                     let inset = (2.0 * end - Patch::default().across(size, ppp).height).max(0.0) / 2.0;
                     let left = r.x() + swatch_in + (sw - across.width) / 2.0;
                     let cell = (left, top + inset, across.width, own - 2.0 * inset);
-                    heat_bar(pm, cell, &heat.ramp, map.layer_opacity(l), ppp);
+                    colour_bar(pm, cell, *bar, map.layer_opacity(l), ppp);
                 }
-                let (high, low) = heat_ends(heat);
+                let (high, low) = bar.ends();
                 let pt = LEGEND_LABEL_PT * size * label.factor() * 1.33 * ppp;
                 for (said, y) in [(high.as_ref(), top + end), (low, top + own - end)] {
                     write(pm, said, (r.x() + sw + label_in, y), pt, label_ink, level_face(label, opts.face, false));

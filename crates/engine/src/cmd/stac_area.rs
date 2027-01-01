@@ -30,6 +30,7 @@ fn area_cmd(s: &mut Session, p: &Value) -> CmdResult {
 const MAKING: &str = "Make Search Area";
 
 /// What an area is made of, taken where the command is asked.
+#[derive(Clone, PartialEq)]
 enum Shapes {
     Given(Vec<Geometry>),
     /// The features of the file at this path, read where the area is made.
@@ -37,6 +38,7 @@ enum Shapes {
 }
 
 /// An area asked for: its shapes, what was left out in taking them, and how far to widen it.
+#[derive(Clone, PartialEq)]
 pub(super) struct Asked {
     shapes: Shapes,
     notes: Vec<Note>,
@@ -45,6 +47,7 @@ pub(super) struct Asked {
 
 /// An area made: what is said of it, in order, and the area (`None` when the shapes have no part to
 /// search with) or why there is none.
+#[derive(Clone)]
 pub(super) struct Made {
     notes: Vec<Note>,
     area: Result<Option<Area>, String>,

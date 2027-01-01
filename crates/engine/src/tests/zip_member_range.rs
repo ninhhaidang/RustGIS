@@ -706,10 +706,11 @@ fn a_window_of_a_zip_stops_on_cancel() {
 }
 
 /// A server that doesn't answer ranges can't give a window of a member: refused, saying so, after
-/// asking for the archive's last octets alone.
+/// asking for the archive's last octets alone: by their count, then by their place.
 #[test]
 fn a_window_of_a_zip_needs_ranges() {
     let (archive, _) = zipped_cog(false);
+    let (len, tail) = (archive.len() as u64, rustgis_data::zip_range::TAIL);
     let zipped = serve(archive, false);
     let mut s = world();
     let url = format!("{}/scenes.zip", zipped.base);
@@ -722,7 +723,7 @@ fn a_window_of_a_zip_needs_ranges() {
     // machine, #5216). That a whole answer is read no further than asked is checked in
     // `rustgis_tiles::cache` (`the_last_bytes_answered_whole_read_no_further_than_asked`).
     let asked = zipped.ranges.lock().unwrap().clone();
-    assert_eq!(asked, [format!("-{}", rustgis_data::zip_range::TAIL)]);
+    assert_eq!(asked, [format!("-{tail}"), format!("{}-{}", len - tail, len - 1)]);
 }
 
 /// A member's GeoTIFF whose tiles lie past its own octets (cut short in the zip) is refused, not

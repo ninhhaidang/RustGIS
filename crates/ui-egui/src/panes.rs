@@ -824,10 +824,12 @@ pub fn follow_layer_filter(app: &mut RustGisApp) {
     }
     // The active layer follows the filter: one it hides stops being active (the Style and Data
     // tabs never act on a layer out of sight), and is selected again once the filter shows it,
-    // unless another layer was picked meanwhile.
-    let q = filter_query(&app.ui.layer_filter);
+    // unless another layer was picked meanwhile. The phone interface lists every layer and has no
+    // filter box, so a filter typed in the desktop interface before the switch waits there.
+    let q = if app.chrome.is_some() { String::new() } else { filter_query(&app.ui.layer_filter) };
+    let view = app.ui.layers_view;
     // Whether the filter shows layer `id` (None: the map has no such layer).
-    let shown = |s: &Session, id: u32| s.map().layer(id).map(|l| filter_shows(&q, &l.name));
+    let shown = |s: &Session, id: u32| s.map().layer(id).map(|l| layer_shows(s.map(), view, &q, l));
     // Layers picked together are the ones in sight too: a removal must not take one the filter hides.
     let picked = app.session.selected_layers();
     if picked.len() > 1 {
@@ -876,7 +878,8 @@ pub fn follow_layer_filter(app: &mut RustGisApp) {
 /// layer on the next frame (Show Me makes a step's layer active to open its symbology).
 pub fn reveal_in_filter(app: &mut RustGisApp, id: u32) {
     let q = filter_query(&app.ui.layer_filter);
-    if app.session.map().layer(id).is_some_and(|l| !filter_shows(&q, &l.name)) {
+    let (map, view) = (app.session.map(), app.ui.layers_view);
+    if map.layer(id).is_some_and(|l| !layer_shows(map, view, &q, l)) {
         app.ui.layer_filter.clear();
         app.ui.layer_filter_hid = None;
     }
@@ -896,6 +899,18 @@ fn filter_shows(q: &str, name: &str) -> bool {
     let fold = rustgis_engine::plugins::TreeNode::fold;
     // As typed only for a filter of accents alone, which the fold leaves nothing of.
     q.is_empty() || if fold(q).is_empty() { name.to_lowercase().contains(q) } else { fold(name).contains(q) }
+}
+
+/// Whether the filter `q` matches the name of a layer group or of one holding it: the drawing
+/// order view then lists all that is inside.
+fn group_shows(m: &Map, group: u32, q: &str) -> bool {
+    m.group_chain(group).iter().any(|g| filter_shows(q, &g.name))
+}
+
+/// Whether the Layers pane's `view` lists `layer` under the filter `q`: by its own name, or, in
+/// the drawing order view, by that of a group holding it ([`group_shows`]).
+fn layer_shows(m: &Map, view: LayersView, q: &str, layer: &Layer) -> bool {
+    filter_shows(q, &layer.name) || (view == LayersView::DrawingOrder && m.group_of(layer.id).is_some_and(|g| group_shows(m, g.id, q)))
 }
 
 /// The Layers pane: the name filter and the view buttons, then the map's entry (right-click for
@@ -1031,7 +1046,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                             }
                             let above = tile_rows.get(tiles_before..).and_then(|r| r.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)));
                             let rows_before = rows.len();
-                            if group_listed(app.session.map(), group.id, &shows) && shown.insert(group.id) {
+                            if group_listed(app.session.map(), group.id, &q) && shown.insert(group.id) {
                                 layer_group_row(app, ui, group, &layers, scale, reorder, &mut rows, 1, t);
                             }
                             if let Some(above) = above.filter(|_| rows.len() > rows_before) {
@@ -1692,21 +1707,20 @@ fn layer_group_row(
         if group.expanded || filtering {
             let items = app.session.map().outline(Some(group.id));
             // A name matching here or above lists all that is inside.
-            let all = app.session.map().group_chain(group.id).iter().any(|g| filter_shows(&q, &g.name));
-            let shows = |name: &str| filter_shows(&q, name);
+            let all = group_shows(app.session.map(), group.id, &q);
             ui.indent("children", |ui| {
                 for item in items {
                     match item {
                         Outline::Layer(id) => {
                             let Some(layer) = layers.iter().find(|l| l.id == id) else { continue };
-                            if all || shows(&layer.name) {
+                            if all || filter_shows(&q, &layer.name) {
                                 let rect = layer_row(app, ui, layer, scale, reorder, t);
                                 rows.push(DropRow { id, rect, group: Some(group.id), header: false });
                             }
                         }
                         Outline::Group(sub) => {
                             let Some(sub) = app.session.map().group(sub).cloned() else { continue };
-                            if depth < MAX_GROUP_DEPTH && (all || group_listed(app.session.map(), sub.id, &shows)) {
+                            if depth < MAX_GROUP_DEPTH && (all || group_listed(app.session.map(), sub.id, &q)) {
                                 layer_group_row(app, ui, &sub, layers, scale, reorder, rows, depth + 1, t);
                             }
                         }
@@ -1717,13 +1731,12 @@ fn layer_group_row(
     });
 }
 
-/// Whether the drawing order view lists a layer group under a filter (`shows` tells the names
-/// it matches; unfiltered, all): its name, a group's holding it, or one of its layers' or
-/// subgroups' names.
-fn group_listed(m: &Map, group: u32, shows: &dyn Fn(&str) -> bool) -> bool {
-    m.group_chain(group).iter().any(|g| shows(&g.name))
-        || m.group_layers(group).iter().filter_map(|id| m.layer(*id)).any(|l| shows(&l.name))
-        || m.subgroups(group).iter().filter_map(|g| m.group(*g)).any(|g| shows(&g.name))
+/// Whether the drawing order view lists a layer group under the filter `q` (empty: all): its
+/// name, a group's holding it ([`group_shows`]), or one of its layers' or subgroups' names.
+fn group_listed(m: &Map, group: u32, q: &str) -> bool {
+    group_shows(m, group, q)
+        || m.group_layers(group).iter().filter_map(|id| m.layer(*id)).any(|l| filter_shows(q, &l.name))
+        || m.subgroups(group).iter().filter_map(|g| m.group(*g)).any(|g| filter_shows(q, &g.name))
 }
 
 /// A group's name with the names of the groups holding it, outermost first: "Base map ›
@@ -6254,9 +6267,10 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             ui.add_space(6.0);
             legend_list(app, ui, &l, t);
         }
-        Renderer::Proportional { field, base, min, max, min_size, max_size } => {
+        Renderer::Proportional { field, base, min, max, min_size, max_size, legend_values } => {
             field_combo(app, ui, "Field", field, &numeric, "proportional");
             proportional_size_rows(app, ui, l.id, [*min, *max], [*min_size, *max_size]);
+            legend_values_row(app, ui, l.id, field, legend_values, t);
             if symbol_editor(app, ui, *base, hidden_fill_opacity(&l, None), Stack::of(&l, &[], &[]), g, t) {
                 crate::markerpick::pick(app, crate::MarkerImage::symbol(l.id));
             }
@@ -6267,7 +6281,7 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.add_space(8.0);
         marker_rotation_row(app, ui, &l);
         if matches!(l.renderer, Renderer::Unique { .. } | Renderer::Graduated { .. }) {
-            size_by_rows(app, ui, &l);
+            size_by_rows(app, ui, &l, t);
         }
     }
     if matches!(g, GeometryType::Polyline | GeometryType::Point) && !l.graphics {
@@ -6278,7 +6292,7 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     // strokes, whose widths that follow the symbol follow it.
     if g == GeometryType::Polyline && rustgis_engine::map::symbol_by::SizeBy::applies_to(&l) {
         ui.add_space(8.0);
-        size_by_rows(app, ui, &l);
+        size_by_rows(app, ui, &l, t);
         width_samples(ui, &l, t);
     }
     if l.has_geometry(GeometryType::Polygon) && !l.graphics {
@@ -8881,6 +8895,55 @@ fn proportional_size_rows(app: &mut RustGisApp, ui: &mut Ui, id: u32, values: [f
     });
 }
 
+/// The values a legend of sizes draws (#3388), typed as a list and set by `layer.sizeBy`; blank, the
+/// legend draws the smallest, middle and largest. What is typed is kept until it is applied, with
+/// the values it started from: it goes stale when those change, and belongs to one field of one
+/// layer, in the map and the project it was typed in.
+fn legend_values_row(app: &mut RustGisApp, ui: &mut Ui, id: u32, field: &str, values: &[f64], t: &Tokens) {
+    let text = values.iter().map(f64::to_string).collect::<Vec<_>>().join(", ");
+    let key = ui.scope_id().with(("legend_values", app.session.opened, app.session.project.active_map, id, field));
+    let pending = ui.data(|d| d.get_temp::<(String, String, bool)>(key)).filter(|(base, _, _)| *base == text);
+    let (mut edit, bad) = pending.map_or((text.clone(), false), |(_, edit, bad)| (edit, bad));
+    let r = ui
+        .horizontal(|ui| {
+            let input_label = ui.label(tl!("Legend values"));
+            ui.add(
+                egui::TextEdit::singleline(&mut edit)
+                    .hint_text(tl!("Smallest, middle, largest"))
+                    .desired_width((ui.available_width() - 4.0).max(40.0)),
+            )
+            .labelled_by(input_label.id)
+            .on_hover_text(tl!(
+                "The values the legend draws, up to six: round ones are easier to compare. Blank: the smallest, middle and largest."
+            ))
+        })
+        .inner;
+    if r.lost_focus() && edit != text {
+        let typed = parse_numbers(&edit);
+        let ok = typed.is_some_and(|v| app.run("layer.sizeBy", json!({"layer": id, "field": field, "legendValues": v})).is_ok());
+        ui.data_mut(|d| {
+            if ok {
+                d.remove::<(String, String, bool)>(key);
+            } else {
+                d.insert_temp(key, (text, edit, true));
+            }
+        });
+    } else if r.changed() {
+        ui.data_mut(|d| d.insert_temp(key, (text, edit, false)));
+    }
+    if bad {
+        ui.label(egui::RichText::new(tl!("Type up to six numbers, like 1000, 5000, 10000")).size(11.5).color(t.red));
+    }
+}
+
+/// Numbers typed with a semicolon, or a comma and a space, between them; `None` when one doesn't
+/// read. A comma or a space alone may group a number's digits (1,250,500) or be its decimal mark
+/// (0,5), so neither parts two numbers.
+fn parse_numbers(text: &str) -> Option<Vec<f64>> {
+    let number = |p: &str| p.parse().ok().filter(|v: &f64| v.is_finite());
+    text.split(';').flat_map(|t| t.trim_end_matches(',').split(", ")).map(str::trim).filter(|p| !p.is_empty()).map(number).collect()
+}
+
 /// A marker size in points, from 0 to `most`.
 fn pt_size(v: &mut f32, most: f32) -> egui::DragValue<'_> {
     egui::DragValue::new(v).update_while_editing(false).range(0.0..=most).speed(0.5).suffix(Unit::SymbolPt.suffix())
@@ -9055,7 +9118,7 @@ fn start_size_by_scan(l: &rustgis_engine::map::Layer, field: &str, ctx: &egui::C
 /// The field a classified point layer's markers are sized by (`layer.sizeBy`), beside its classes'
 /// colours, or a line layer's lines are widened by: none, or one of its number fields, with the
 /// values and sizes (widths) at the two ends and how the size grows between them.
-fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Layer) {
+fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Layer, t: &Tokens) {
     use rustgis_engine::map::symbol_by::{MAX_SIZE, SizeBy, SizeScaling};
     let lines = SizeBy::sets_widths(l);
     let (most, small, large) = if lines { (MAX_SIZE, 0.5, 6.0) } else { (MAX_SIZE, 4.0, 24.0) };
@@ -9147,6 +9210,7 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
                                     min_size: cur.map_or(small, |by| by.min_size),
                                     max_size: cur.map_or(large, |by| by.max_size),
                                     scaling: cur.map_or(if lines { SizeScaling::Radius } else { SizeScaling::Area }, |by| by.scaling),
+                                    legend_values: Vec::new(),
                                 },
                                 rows: current_rows.clone(),
                                 touched: false,
@@ -9250,6 +9314,9 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
             })
             .labelled_by(input_label.id);
     });
+    if !is_pending {
+        legend_values_row(app, ui, l.id, &by.field, &by.legend_values, t);
+    }
     let mut keep_pending = is_pending;
     if is_pending {
         ui.horizontal(|ui| {
@@ -13848,6 +13915,62 @@ pub(crate) mod tests {
         }
     }
 
+    /// **Legend values** sets the values a legend of sizes draws (#3388), one undo step; text that
+    /// isn't up to six numbers is kept, said and changes nothing, and blank goes back to the three.
+    #[test]
+    fn legend_values_are_typed_in_the_symbology_pane() {
+        use egui::{Key, Modifiers, accesskit::Role};
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.symbology", json!({"layer": "Cities", "type": "proportional", "field": "pop_max"})).unwrap();
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        app.run("ui.pane.symbology", json!({})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 2000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        type Harness = egui_kittest::Harness<'static, RustGisApp>;
+        let values = |h: &Harness| h.state().session.map().layer_by_name("Cities").unwrap().legend_values().to_vec();
+        let write = |h: &mut Harness, text: &str| {
+            h.get_by_role_and_label(Role::TextInput, "Legend values").focus();
+            h.run_steps(2);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.key_press(Key::Delete);
+            h.run_steps(1);
+            if !text.is_empty() {
+                h.get_by_role_and_label(Role::TextInput, "Legend values").type_text(text);
+            }
+            h.run_steps(1);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+        };
+        let wrong = "Type up to six numbers, like 1000, 5000, 10000";
+        let steps = h.state().session.undo_depth();
+        write(&mut h, "5000000; 1000000, 10000000");
+        assert_eq!((values(&h), h.state().session.undo_depth()), (vec![1e6, 5e6, 1e7], steps + 1));
+        assert!(h.query_by_label(wrong).is_none());
+        for bad in ["1, many", "1, 2, 3, 4, 5, 6, 7", "1,000,000", "1,250,500", "1 250 500", "0,5"] {
+            write(&mut h, bad);
+            assert_eq!((values(&h), h.state().session.undo_depth()), (vec![1e6, 5e6, 1e7], steps + 1), "{bad}");
+            h.get_by_label(wrong);
+        }
+        write(&mut h, "");
+        assert_eq!((values(&h), h.state().session.undo_depth()), (Vec::new(), steps + 2));
+        assert!(h.query_by_label(wrong).is_none());
+        // What was typed for one field isn't shown for another, whose values are blank too.
+        write(&mut h, "1, many");
+        h.get_by_label(wrong);
+        h.state_mut().run("layer.symbology", json!({"layer": "Cities", "type": "proportional", "field": "worldcity"})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(wrong).is_none());
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Legend values").value().as_deref().unwrap_or_default(), "");
+    }
+
     fn layer(app: &RustGisApp, name: &str) -> u32 {
         app.session.map().layer_by_name(name).map(|l| l.id).unwrap_or_default()
     }
@@ -15141,6 +15264,121 @@ pub(crate) mod tests {
         assert_eq!((app.ui.layer_filter.as_str(), app.ui.layer_filter_hid), ("", None));
     }
 
+    /// A layer listed because a group's name matches the filter stays active (#6402).
+    #[test]
+    fn a_layer_listed_by_its_groups_name_stays_active() {
+        let mut app = RustGisApp::with_sample();
+        let (countries, cities) = (layer(&app, "Countries"), layer(&app, "Cities"));
+        app.run("group.add", json!({"name": "Basemap", "layers": [countries]})).unwrap();
+        app.run("group.add", json!({"name": "Inner", "layers": [cities]})).unwrap();
+        app.run("group.setParent", json!({"group": "Inner", "parent": "Basemap"})).unwrap();
+        follow_layer_filter(&mut app);
+        app.ui.layer_filter = "basemap".into();
+        // In its group, or one further in.
+        for id in [countries, cities] {
+            app.run("layer.select", json!({"layer": id})).unwrap();
+            follow_layer_filter(&mut app);
+            assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (Some(id), None));
+            reveal_in_filter(&mut app, id);
+            assert_eq!(app.ui.layer_filter, "basemap", "it is in sight already");
+        }
+        // Picked together: those in the group stay picked, one outside it is let go.
+        let rivers = layer(&app, "Rivers");
+        app.run("layer.select", json!({"layer": [rivers, countries, cities]})).unwrap();
+        follow_layer_filter(&mut app);
+        let mut picked = app.session.selected_layers();
+        picked.sort_unstable();
+        let mut listed = vec![countries, cities];
+        listed.sort_unstable();
+        assert_eq!(picked, listed);
+        app.run("layer.select", json!({"layer": cities})).unwrap();
+        // The other views list layers by their own names only, so there it is out of sight.
+        app.ui.layers_view = LayersView::DataSource;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (None, Some(cities)));
+        app.ui.layers_view = LayersView::DrawingOrder;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (Some(cities), None));
+    }
+
+    /// The rows the pane draws are the layers `layer_shows` counts as listed, in every view, with
+    /// groups nested, folded or renamed; a click on one under its group's name keeps it active (#6402).
+    #[test]
+    fn the_rows_drawn_are_the_layers_the_filter_counts_as_listed() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_four_layer_sample();
+        app.run("group.add", json!({"name": "Outer", "layers": ["Countries", "Rivers", "Lakes"]})).unwrap();
+        app.run("group.add", json!({"name": "Water", "parent": "Outer", "layers": ["Rivers", "Lakes"]})).unwrap();
+        app.run("group.expand", json!({"group": "Water"})).unwrap();
+        app.run("group.expand", json!({"group": "Outer"})).unwrap();
+        assert!(app.session.map().groups.iter().all(|g| !g.expanded), "both folded");
+        let (rivers, countries) = (layer(&app, "Rivers"), layer(&app, "Countries"));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        let sorted = |mut ids: Vec<u32>| {
+            ids.sort_unstable();
+            ids
+        };
+        for view in [LayersView::DrawingOrder, LayersView::DataSource, LayersView::Selection] {
+            for (typed, in_order) in [("outer", 3), ("WATER", 2), ("riv", 1), ("t", 4), ("nothing", 0)] {
+                h.state_mut().ui.layers_view = view;
+                h.state_mut().ui.layer_filter = typed.into();
+                h.run_steps(2);
+                let app = h.state();
+                let (m, q) = (app.session.map(), filter_query(typed));
+                let counted = m.layers.iter().filter(|l| layer_shows(m, view, &q, l)).map(|l| l.id).collect();
+                assert_eq!(sorted(app.ui.layer_rows.clone()), sorted(counted), "{view:?} {typed}");
+                if view == LayersView::DrawingOrder {
+                    assert_eq!(app.ui.layer_rows.len(), in_order, "{typed}");
+                }
+            }
+        }
+        h.state_mut().ui.layers_view = LayersView::DrawingOrder;
+        h.state_mut().ui.layer_filter = "outer".into();
+        h.run_steps(2);
+        for (name, id) in [("Countries", countries), ("Rivers", rivers)] {
+            h.get_by_label(name).click();
+            h.run_steps(3);
+            assert_eq!(h.state().session.active_layer, Some(id), "{name} stays active");
+        }
+        // The group renamed while the filter is on hides the layer; named back, it is active again.
+        h.state_mut().run("group.set", json!({"group": "Outer", "name": "Else"})).unwrap();
+        h.run_steps(2);
+        assert_eq!((h.state().session.active_layer, h.state().ui.layer_rows.len()), (None, 0));
+        h.state_mut().run("group.set", json!({"group": "Else", "name": "Outer"})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().session.active_layer, Some(rivers));
+    }
+
+    /// The phone interface lists every layer and has no filter box: a filter typed in the desktop
+    /// interface before the switch hides nothing there, and applies again on the way back.
+    #[test]
+    fn a_layer_filter_waits_while_the_phone_interface_is_on() {
+        let mut app = RustGisApp::with_sample();
+        let (countries, cities) = (layer(&app, "Countries"), layer(&app, "Cities"));
+        app.run("layer.select", json!({"layer": countries})).unwrap();
+        follow_layer_filter(&mut app);
+        app.ui.layer_filter = "riv".into();
+        follow_layer_filter(&mut app);
+        assert_eq!(app.session.active_layer, None, "hidden");
+        app.chrome = Some(|_, _| {});
+        follow_layer_filter(&mut app);
+        assert_eq!(app.session.active_layer, Some(countries), "its list shows it");
+        app.run("layer.select", json!({"layer": cities})).unwrap();
+        follow_layer_filter(&mut app);
+        assert_eq!(app.session.active_layer, Some(cities), "a row tapped stays active");
+        app.chrome = None;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter.as_str()), (None, "riv"));
+    }
+
     #[test]
     fn mixed_geojson_exposes_polygon_fill_controls() {
         use egui_kittest::kittest::Queryable;
@@ -15192,8 +15430,15 @@ pub(crate) mod tests {
             let mut app = RustGisApp::with_sample();
             let id = layer(&app, "Rivers");
             if mapped {
-                let by =
-                    SizeBy { field: "scalerank".into(), min: 1.0, max: 5.0, min_size: 0.5, max_size: 6.0, scaling: SizeScaling::Radius };
+                let by = SizeBy {
+                    field: "scalerank".into(),
+                    min: 1.0,
+                    max: 5.0,
+                    min_size: 0.5,
+                    max_size: 6.0,
+                    scaling: SizeScaling::Radius,
+                    legend_values: Vec::new(),
+                };
                 app.session.map_mut().layer_mut(id).unwrap().size_by = Some(by);
             }
             let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 300.0)).with_max_steps(8).build_ui_state(
@@ -15228,8 +15473,15 @@ pub(crate) mod tests {
         let stack = vec![LineStroke { width: Some(2.0), offset: 1.5, ..Default::default() }, LineStroke::default()];
         let rustgis_engine::map::Renderer::Graduated { class_strokes, .. } = &mut l.renderer else { panic!("graduated") };
         class_strokes.insert(0, stack.clone());
-        l.size_by =
-            Some(SizeBy { field: "scalerank".into(), min: 1.0, max: 5.0, min_size: 0.5, max_size: 6.0, scaling: SizeScaling::Radius });
+        l.size_by = Some(SizeBy {
+            field: "scalerank".into(),
+            min: 1.0,
+            max: 5.0,
+            min_size: 0.5,
+            max_size: 6.0,
+            scaling: SizeScaling::Radius,
+            legend_values: Vec::new(),
+        });
         let l = l.clone();
         let rows = width_sample_rows(&l);
         assert_eq!(rows.len(), 3, "the width rows alone");
@@ -15247,7 +15499,15 @@ pub(crate) mod tests {
         let mut app = RustGisApp::with_sample();
         let id = layer(&app, "Rivers");
         let l = app.session.map_mut().layer_mut(id).unwrap();
-        let by = SizeBy { field: "scalerank".into(), min: 1.0, max: 5.0, min_size: 0.5, max_size: 6.0, scaling: SizeScaling::Radius };
+        let by = SizeBy {
+            field: "scalerank".into(),
+            min: 1.0,
+            max: 5.0,
+            min_size: 0.5,
+            max_size: 6.0,
+            scaling: SizeScaling::Radius,
+            legend_values: Vec::new(),
+        };
         l.size_by = Some(by.clone());
         let l = l.clone();
         let rows = l.with_size_legend(Vec::new());
@@ -15379,7 +15639,7 @@ pub(crate) mod tests {
             let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).with_max_steps(64).build_ui_state(
                 move |ui, app: &mut RustGisApp| {
                     let l = app.session.map().layer(id).unwrap().clone();
-                    size_by_rows(app, ui, &l);
+                    size_by_rows(app, ui, &l, &Tokens::light());
                 },
                 app,
             );
@@ -18807,7 +19067,7 @@ mod install_completion_tests {
         let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 300.0)).with_max_steps(8).build_ui_state(
             move |ui, app: &mut RustGisApp| {
                 let layer = app.session.map().layer(cities_id).unwrap().clone();
-                size_by_rows(app, ui, &layer);
+                size_by_rows(app, ui, &layer, &Tokens::light());
             },
             app,
         );
@@ -18823,6 +19083,7 @@ mod install_completion_tests {
                         min_size: 4.0,
                         max_size: 24.0,
                         scaling: rustgis_engine::map::symbol_by::SizeScaling::Area,
+                        legend_values: Vec::new(),
                     },
                     rows: stale_rows,
                     touched: false,

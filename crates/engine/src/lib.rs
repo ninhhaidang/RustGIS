@@ -1930,6 +1930,9 @@ pub struct Session {
     /// Geocoder answers a script worker fetched, taken as the live script reaches their lines.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) geocodes_ahead: Option<cmd::geocode::Ahead>,
+    /// STAC searches a script worker made, taken as the live script reaches their lines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) searches_ahead: Option<cmd::stac::Ahead>,
     /// The zones' spectral means a script read on that copy, which its run here takes
     /// ([`cmd::imagery::ZonesAhead`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -2737,6 +2740,8 @@ impl Session {
             grids_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             geocodes_ahead: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            searches_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             zones_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -7536,7 +7541,38 @@ pub(crate) fn style_read_notices<'a>(
             ));
         }
     }
+    notices.extend(legend_values_undrawn(&layers, &styles));
     notices
+}
+
+/// The values a file chooses for legends of sizes past the most a legend draws, which the command
+/// refuses: they are kept in the file, and no row stands for them (#3388). A size by field kept
+/// unused counts too, as its legend would draw once it is used again.
+fn legend_values_undrawn(
+    layers: &[&rustgis_map::Layer],
+    styles: &[&project::StyleItem],
+) -> Option<(rustgis_data::loss::LossCode, notice_text::NoticeText)> {
+    use notice_text::NoticeText;
+    use rustgis_map::{Renderer, symbol_by::MAX_LEGEND_VALUES};
+    let past = |values: &[f64]| values.len().saturating_sub(MAX_LEGEND_VALUES);
+    let of = |renderer: &Renderer| match renderer {
+        Renderer::Proportional { legend_values, .. } => past(legend_values),
+        _ => 0,
+    };
+    let of_layer = |l: &rustgis_map::Layer| of(&l.renderer) + l.size_by.as_ref().map_or(0, |by| past(&by.legend_values));
+    let read = layers.iter().map(|l| (&l.name, of_layer(l))).chain(styles.iter().map(|s| (&s.name, of(&s.renderer))));
+    let (mut n, mut names) = (0usize, Vec::new());
+    for (name, more) in read.filter(|(_, more)| *more > 0) {
+        n = n.saturating_add(more);
+        names.push(format!("'{}'", project::short_name(name)).into());
+    }
+    (n > 0).then(|| {
+        let text = NoticeText::format(
+            "{n} legend value(s) in {names} not drawn: a legend of sizes draws the {limit} smallest of those chosen",
+            [("n", n.to_string().into()), ("names", NoticeText::list_capped(names)), ("limit", MAX_LEGEND_VALUES.to_string().into())],
+        );
+        (rustgis_data::loss::LossCode::DroppedOverLimit, text)
+    })
 }
 
 /// Fill or outline levels read otherwise and settings that didn't read, each named only for the

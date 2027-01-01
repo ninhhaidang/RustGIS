@@ -40,6 +40,7 @@ mod measurement_units;
 mod move_shared_vertex;
 mod never_silent_reading;
 mod never_silent_roundtrip;
+mod number_export_notices;
 #[cfg(not(target_arch = "wasm32"))]
 mod package_by_address;
 #[cfg(not(target_arch = "wasm32"))]
