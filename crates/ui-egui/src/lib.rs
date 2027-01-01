@@ -1745,6 +1745,8 @@ pub struct UiState {
     pub hidden_groups: Vec<(String, String)>,
     /// The saved hidden groups couldn't be read, so they are kept and changes aren't saved over them.
     pub hidden_groups_unreadable: bool,
+    /// The groups hidden while that list can't be read: kept here alone, until the app closes.
+    pub(crate) hidden_groups_unsaved: Vec<(String, String)>,
     /// Extra Quick Access Toolbar commands.
     pub quick_access: Vec<String>,
     pub(crate) history_jump: Option<chrome::HistoryJump>,
@@ -2231,6 +2233,7 @@ impl Default for UiState {
             hidden_tabs: Vec::new(),
             hidden_groups: Vec::new(),
             hidden_groups_unreadable: false,
+            hidden_groups_unsaved: Vec::new(),
             quick_access: Vec::new(),
             history_jump: None,
             pdf_georeference: true,
@@ -3307,6 +3310,7 @@ impl RustGisApp {
                 Ok(groups) => self.ui.hidden_groups = ribbon::groups::current_hidden_groups(groups),
                 Err(_) => {
                     self.ui.hidden_groups_unreadable = true;
+                    self.ui.hidden_groups = self.ui.hidden_groups_unsaved.clone();
                     if !say {
                         return;
                     }
@@ -9207,6 +9211,7 @@ impl RustGisApp {
                         self.ui.hidden_groups.push(entry);
                     }
                     if self.ui.hidden_groups_unreadable {
+                        self.ui.hidden_groups_unsaved = self.ui.hidden_groups.clone();
                         self.session.notify(
                             tl!("The saved list of hidden ribbon groups couldn't be read when the app started, so this change isn't kept with the preferences: it lasts until the app closes.").to_string(),
                             false,

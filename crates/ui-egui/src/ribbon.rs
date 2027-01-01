@@ -4546,37 +4546,60 @@ fn plugin_tab(app: &mut RustGisApp, ui: &mut Ui, plugin: &str) {
     }
 }
 
-/// A tab in Settings › Customize › Ribbon: its checkbox, and an arrow that opens those of its groups.
-fn ribbon_tab_row(ui: &mut Ui, app: &mut RustGisApp, tab: &str, caption: &str, mut shown: bool) {
+/// The ribbon's hidden tabs, and its hidden groups as (tab, group).
+pub(crate) type HiddenOnRibbon = (Vec<String>, Vec<(String, String)>);
+
+/// The ribbon's tabs as a tree of checkboxes, those `hidden` cleared: each tab's own, and an arrow
+/// that opens those of its groups (`groups_of` it), for vector and raster layers alike. Returns what
+/// was clicked: a tab, or a group of it.
+pub(crate) fn ribbon_tree(
+    ui: &mut Ui,
+    tabs: &[(String, String)],
+    groups_of: impl Fn(&str) -> Vec<(String, String)>,
+    hidden: &HiddenOnRibbon,
+) -> Option<(String, Option<String>)> {
+    let mut clicked = None;
+    for (tab, caption) in tabs {
+        if let Some(group) = ribbon_tab_row(ui, tab, caption, &groups_of(tab), hidden) {
+            clicked = Some((tab.clone(), group));
+        }
+    }
+    clicked
+}
+
+/// A tab of [`ribbon_tree`]: `Some(None)` when its own checkbox was clicked, or the group whose was.
+fn ribbon_tab_row(ui: &mut Ui, tab: &str, caption: &str, groups: &[(String, String)], hidden: &HiddenOnRibbon) -> Option<Option<String>> {
+    let mut clicked = None;
+    let mut shown = !hidden.0.iter().any(|h| h == tab);
     use egui::collapsing_header::{CollapsingState, paint_default_icon};
-    let groups = groups::of_tab(app, tab);
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("ribbon_tab_row", tab)), false);
     let row = ui.horizontal(|ui| {
         let arrow = ui.add_enabled_ui(!groups.is_empty(), |ui| state.show_toggle_button(ui, paint_default_icon)).inner;
         let name = crate::i18n::fmt("Groups of {tab}", &[("tab", caption)]);
         arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !groups.is_empty(), &name));
         if ui.checkbox(&mut shown, caption).clicked() {
-            let _ = app.run("ui.customizeRibbon", json!({"tab": tab}));
+            clicked = Some(None);
         }
     });
     // A closed row leaves no empty space under it. The click that closed it is kept here: egui
     // stores it as the body is drawn.
     if state.openness(ui.ctx()) <= 0.0 {
         state.store(ui.ctx());
-        return;
+        return clicked;
     }
     ui.scope(|ui| {
         // Under the tab's name, past its checkbox. Only here: the arrow's own width is the indent too.
         ui.spacing_mut().indent = 40.0;
         state.show_body_indented(&row.response, ui, |ui| {
-            for (group, caption) in &groups {
-                let mut on = !app.ui.hidden_groups.iter().any(|(t, g)| t == tab && g == group);
+            for (group, caption) in groups {
+                let mut on = !hidden.1.iter().any(|(t, g)| t == tab && g == group);
                 if ui.checkbox(&mut on, caption.as_str()).clicked() {
-                    let _ = app.run("ui.customizeRibbon", json!({"tab": tab, "group": group}));
+                    clicked = Some(Some(group.clone()));
                 }
             }
         });
     });
+    clicked
 }
 
 /// The Settings tab: theme, scale, customization, language, start-up, datum grids, map tiles,
@@ -4587,13 +4610,13 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         scale_menu(app, ui);
     });
     group(ui, "Customize", |ui| {
-        let hidden = app.ui.hidden_tabs.clone();
+        let hidden = (app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone());
         // RustGIS's tabs, extensions' and plugins' tabs.
         let mut all = all_tabs(app);
         all.retain(|(id, _)| !FIXED_TABS.contains(&id.as_str()));
         big_form_menu(ui, app, "settings", "Ribbon", "Choose which tabs and groups the ribbon shows.", move |ui, app| {
-            for (tab, caption) in &all {
-                ribbon_tab_row(ui, app, tab, caption, !hidden.iter().any(|h| h == tab));
+            if let Some((tab, group)) = ribbon_tree(ui, &all, |tab| groups::of_tab(app, tab), &hidden) {
+                let _ = app.run("ui.customizeRibbon", json!({"tab": tab, "group": group}));
             }
         });
         big(
@@ -4620,8 +4643,12 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
     group(ui, "Setup", |ui| {
         let tip = "Use a setup file (.rgissetup), such as a class's, until RustGIS closes. Your own settings aren't changed.";
         big(ui, app, "open", "Open\nSetup…", tip, "ui.setup.open", Value::Null, false, false);
-        let tip = "Save how RustGIS looks and starts now to a setup file, to share it.";
+        let tip = "Save how RustGIS looks and starts to a setup file, to share it. You can choose its tabs and groups there.";
         big(ui, app, "save", "Save\nSetup…", tip, "ui.setup.save", Value::Null, false, false);
+        let tip = "Use a setup that comes with RustGIS, with only the tabs one kind of work needs.";
+        big_form_menu(ui, app, "pane", "Built-in\nSetups", tip, |ui, app| crate::setup::built_in_menu(app, ui));
+        let tip = "Choose the settings of yours that no setup changes, such as larger text or your language.";
+        big_form_menu(ui, app, "lock", "Always\nMine", tip, |ui, app| crate::setup::mine_menu(app, ui));
         // The menu of the setup's name on the tab row, which stays where the name doesn't fit.
         if app.setup.name().is_some() {
             let tip = "Keep the setup in use as your own settings, show everything, or leave it.";

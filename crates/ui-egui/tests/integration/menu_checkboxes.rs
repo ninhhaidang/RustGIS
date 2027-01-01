@@ -776,6 +776,41 @@ fn the_setup_in_use_is_left_from_the_tab_row() {
     assert!(tab(&h, "Publish") && h.query_by_label("Setup Lesson 1").is_none());
 }
 
+/// Save Setup's tree of tabs and groups makes the setup's ribbon, and leaves the app's own as it is.
+#[test]
+fn save_setup_writes_the_tabs_and_groups_chosen_there() {
+    use egui::accesskit::Role;
+    use std::sync::{Arc, Mutex};
+    let offered: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
+    let log = offered.clone();
+    let app = empty_app().with_services(rustgis_ui_egui::Services {
+        download: Some(Box::new(move |_, bytes| {
+            log.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    let mut h = harness(app);
+    h.state_mut().run("ui.setup", json!({"save": true})).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Choose the tabs and groups").click();
+    h.run_steps(30);
+    h.get_by_role_and_label(Role::CheckBox, "Data").click();
+    h.run_steps(2);
+    h.get_by_label("Groups of Home").click();
+    h.run_steps(30);
+    h.get_by_role_and_label(Role::CheckBox, "Inspect").click();
+    h.run_steps(2);
+    h.get_by_label("Save…").click();
+    h.run_steps(4);
+    let file: serde_json::Value = serde_json::from_slice(&offered.lock().unwrap()[0]).unwrap();
+    let tabs = file["interface"]["tabs"].as_array().unwrap();
+    assert!(tabs.iter().any(|t| t == "Home") && !tabs.iter().any(|t| t == "Data"), "{tabs:?}");
+    assert_eq!(file["interface"]["groups"], json!({"Home": ["Project", "Navigate", "Add", "Selection"]}));
+    let ui = &h.state().ui;
+    assert!(ui.hidden_tabs.is_empty() && ui.hidden_groups.is_empty(), "the ribbon is as it was");
+}
+
 /// Save Setup lists the parts and writes the ticked ones.
 #[test]
 fn save_setup_writes_the_ticked_parts() {
