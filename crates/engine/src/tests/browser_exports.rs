@@ -1259,6 +1259,59 @@ fn a_browsers_printed_map_is_held_to_its_room() {
     assert_eq!(std::fs::read(path).unwrap(), whole);
 }
 
+/// A map that takes more memory to draw than the browser is planned for is refused before it is
+/// drawn, less for a GeoTIFF, whose bands are held beside the picture.
+#[test]
+fn a_browsers_map_too_large_to_draw_is_refused() {
+    let files = Files::new();
+    let mut s = session(&files, true);
+    let side = |pixels: u32, file: &str| json!({"width": pixels, "height": pixels, "dpi": 96, "path": file});
+    for (pixels, file, takes) in [(4097, "map.tif", 257), (8000, "map.tif", 977)] {
+        let e = s.run("share.exportMap", &side(pixels, file)).unwrap_err();
+        assert!(e.contains(&format!("takes about {takes} MiB, more than the 256 MiB")), "{e}");
+        assert!(e.contains("smaller width, height or dpi"), "{e}");
+    }
+    let map = |s: &Session, pixels, file| crate::cmd::share::map_work(s, &side(pixels, file)).map(drop);
+    map(&s, 4096, "map.tif").unwrap();
+    map(&s, 8000, "map.png").unwrap();
+    map(&s, 8000, "map.pdf").unwrap();
+    // A turned map is turned from a north-up picture of the box around it, held beside it.
+    s.run("map.setBearing", &json!({"bearing": 45})).unwrap();
+    let e = map(&s, 6000, "map.png").unwrap_err();
+    assert!(e.contains("takes about 394 MiB, more than the 256 MiB the web app has"), "{e}");
+    map(&s, 4000, "map.png").unwrap();
+    // A tilted one, turned or not, isn't: it holds a band of its ground and a mask instead, on
+    // terrain all the bands.
+    s.run("map.setPitch", &json!({"pitch": 45})).unwrap();
+    map(&s, 6000, "map.png").unwrap();
+    let e = map(&s, 6000, "map.pdf").unwrap_err();
+    assert!(e.contains("more than the 256 MiB the web app has"), "{e}");
+    let e = map(&s, 8000, "map.png").unwrap_err();
+    assert!(e.contains("more than the 256 MiB the web app has"), "{e}");
+    // Near the horizon there are several bands.
+    s.run("map.setPitch", &json!({"pitch": 75})).unwrap();
+    let largest = |s: &Session| (6000..8000).step_by(100).take_while(|&side| map(s, side, "map.png").is_ok()).last();
+    let flat = largest(&s);
+    s.run("map.terrain", &json!({"tiles": "https://example.com/{z}/{x}/{y}.png"})).unwrap();
+    assert!(largest(&s) < flat, "{:?} on terrain, {flat:?} without", largest(&s));
+    s.run("map.terrain", &json!({"off": true})).unwrap();
+    s.run("map.setPitch", &json!({"pitch": 0})).unwrap();
+    // The globe turns as it draws.
+    s.run("map.projection", &json!({"type": "globe"})).unwrap();
+    map(&s, 8000, "map.png").unwrap();
+    s.run("map.projection", &json!({"type": "mercator"})).unwrap();
+    s.run("map.setBearing", &json!({"bearing": 0})).unwrap();
+    // Written, or with no limit to the download (a phone), the browser's limit doesn't hold: how
+    // much more there is depends on the computer, so this only looks at whose limit it is.
+    s.offer_files(Some(crate::cmd::exports::NO_DOWNLOAD_LIMIT));
+    for s in [&s, &session(&files, false)] {
+        map(s, 4096, "map.tif").unwrap();
+        if let Err(e) = map(s, 8000, "map.tif") {
+            assert!(e.contains("RustGIS can plan for on this device now"), "{e}");
+        }
+    }
+}
+
 /// An STL's room is for the triangles it keeps: zero-area ones, which it leaves out, take none of
 /// it. A point's cube of next to no height keeps its top and bottom, 284 bytes; a whole cube is
 /// 684.

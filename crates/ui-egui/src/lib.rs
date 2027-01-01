@@ -1754,6 +1754,9 @@ pub struct UiState {
     pub(crate) pdf_georeference: bool,
     /// The resolution picked in Export Layout's menu, or the platform default before a choice.
     pub(crate) layout_export_dpi: Option<u32>,
+    /// The resolution picked in Export Map's menu, and its image size in pixels (none: the view's).
+    pub(crate) map_export_dpi: u32,
+    pub(crate) map_export_size: Option<[u32; 2]>,
     /// The native title bar the header is drawn into; set by the desktop app on macOS.
     pub titlebar: Option<TitlebarMetrics>,
     /// Saved pane arrangements: (name, left pane, right pane in view, ribbon tab, right panes open).
@@ -2238,6 +2241,8 @@ impl Default for UiState {
             history_jump: None,
             pdf_georeference: true,
             layout_export_dpi: None,
+            map_export_dpi: MAP_EXPORT_DPI,
+            map_export_size: None,
             titlebar: None,
             pane_sets: Vec::new(),
             layer_filter: String::new(),
@@ -2340,6 +2345,49 @@ fn export_target_alive(app: &RustGisApp, table: bool, id: u32, instance: Option<
     } else {
         owner.holds(&app.session) && app.session.map().layer(id).map(|l| l.instance_id()) == instance
     }
+}
+
+/// The resolution Export Map draws at when none is given.
+const MAP_EXPORT_DPI: u32 = 192;
+
+/// What `ui.exportMap` hands `share.exportMap`, and the format asked for (none: the save dialog
+/// offers them all). `width`, `height` and `dpi` are passed on as given, once they are numbers as the
+/// command reads them; a view too large for the resolution is drawn at the most that fits, and the
+/// export says so.
+fn map_export_params(p: &Value) -> Result<(Option<&'static str>, Value), String> {
+    let format = match p.get("format").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(["png", "tif", "pdf"].into_iter().find(|f| v == f).ok_or_else(|| tl!("format is png, tif or pdf").to_string())?),
+    };
+    let mut args = json!({"dpi": MAP_EXPORT_DPI, "fit": true});
+    for key in ["width", "height", "dpi"] {
+        if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
+            let number = v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+            if !number.is_some_and(f64::is_finite) {
+                return Err(crate::i18n::fmt("{name} takes a number, not {value}", &[("name", key), ("value", &v.to_string())]));
+            }
+            args[key] = v.clone();
+        }
+    }
+    Ok((format, args))
+}
+
+/// `path` as picked for a file of `format`, with the format's extension unless it ends in one: a
+/// dialog that adds none (on Linux) would leave the file a PNG, as it would a name whose last dot
+/// starts something else (`Estate map v1.5`). The dialog didn't ask about replacing that file, so one
+/// that exists is refused.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_map_extension(path: String, format: Option<&str>) -> Result<String, String> {
+    let Some(ext) = format else { return Ok(path) };
+    let typed = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    if typed.eq_ignore_ascii_case(ext) || ext == "tif" && typed.eq_ignore_ascii_case("tiff") {
+        return Ok(path);
+    }
+    let path = format!("{path}.{ext}");
+    if std::path::Path::new(&path).exists() {
+        return Err(crate::i18n::fmt("{file} already exists: choose it by name to replace it", &[("file", &path)]));
+    }
+    Ok(path)
 }
 
 impl RustGisApp {
@@ -9401,8 +9449,9 @@ impl RustGisApp {
                 };
             }
             "ui.exportMap" if self.services.download.is_some() => {
-                let name = format!("{}.png", self.session.map().name);
-                return self.run_offering("share.exportMap", &name, json!({"dpi": 192, "fit": true}), None);
+                let (format, args) = map_export_params(p)?;
+                let name = format!("{}.{}", self.session.map().name, format.unwrap_or("png"));
+                return self.run_offering("share.exportMap", &name, args, None);
             }
             // Without a format, the Export Features dialog asks for one.
             "ui.exportLayer" if p.get("format").and_then(Value::as_str).is_none() => {
@@ -9533,17 +9582,25 @@ impl RustGisApp {
                 });
             }
             "ui.exportMap" => {
-                let name = format!("{}.png", self.session.map().name);
+                let (format, mut args) = map_export_params(p)?;
                 let owner = dialogs::MapOwner::of(&self.session);
                 // A .tif is the view placed on the ground (a GeoTIFF), without the scale bar.
-                return self.ask_save(&name, &["png", "tif", "tiff", "pdf"], tl!("PNG image, GeoTIFF or PDF"), move |app, picked| {
+                let (exts, filter_label): (&[&str], _) = match format {
+                    Some("png") => (&["png"], tl!("PNG")),
+                    Some("tif") => (&["tif", "tiff"], tl!("GeoTIFF")),
+                    Some(_) => (&["pdf"], tl!("PDF")),
+                    None => (&["png", "tif", "tiff", "pdf"], tl!("PNG image, GeoTIFF or PDF")),
+                };
+                let name = format!("{}.{}", self.session.map().name, exts[0]);
+                return self.ask_save(&name, exts, filter_label, move |app, picked| {
                     if let Some(path) = picked {
                         if !owner.holds(&app.session) {
                             stale_pick(app, tl!("the project or map"));
                             return Ok(Value::Null);
                         }
-                        // 192 DPI, or the most a view too large for it holds (the export says so).
-                        let args = json!({"path": path, "dpi": 192, "fit": true});
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let path = with_map_extension(path, format)?;
+                        args["path"] = json!(path);
                         // Drawn on a thread of its own, with progress and Cancel in the status bar;
                         // here while a style added with its own view loads, as the command waits for
                         // it to move the map there first.
@@ -16736,6 +16793,24 @@ mod download_service_tests {
         assert!(!app.session.notices.iter().any(|n| n.text.contains("Download offered")));
     }
 
+    /// A name picked with no extension gets the one of the format chosen, never over a file that exists.
+    #[test]
+    fn an_exported_map_keeps_the_format_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join("map").display().to_string();
+        let named = |path: &str, format| super::with_map_extension(path.to_string(), format);
+        assert_eq!(named(&bare, Some("pdf")).unwrap(), format!("{bare}.pdf"));
+        assert_eq!(named(&bare, None).unwrap(), bare);
+        assert_eq!(named(&format!("{bare}.tiff"), Some("tif")).unwrap(), format!("{bare}.tiff"));
+        assert_eq!(named(&format!("{bare}.PDF"), Some("pdf")).unwrap(), format!("{bare}.PDF"));
+        for other in ["map v1.5", "map.png", "map.tiff"] {
+            let typed = dir.path().join(other).display().to_string();
+            assert_eq!(named(&typed, Some("pdf")).unwrap(), format!("{typed}.pdf"));
+        }
+        std::fs::write(format!("{bare}.pdf"), "kept").unwrap();
+        assert!(named(&bare, Some("pdf")).unwrap_err().contains("map.pdf already exists"));
+    }
+
     /// Every button that downloads a file holds it to what a download may be, as the same command
     /// in a script does: past it nothing is offered, and the refusal says what to do. Within it, or
     /// with no limit (a phone), one file is offered under the button's name.
@@ -16774,6 +16849,8 @@ mod download_service_tests {
             ("ui.exportTable", json!({"table": totals, "format": "csv"}), "Totals.csv".into()),
             ("ui.exportRaster", json!({}), "Dem.tif".into()),
             ("ui.exportMap", json!({}), format!("{map}.png")),
+            ("ui.exportMap", json!({"format": "tif", "dpi": 96}), format!("{map}.tif")),
+            ("ui.exportMap", json!({"format": "pdf"}), format!("{map}.pdf")),
             ("ui.exportLayout", json!({}), "Page.pdf".into()),
             ("ui.exportLayout", json!({"format": "png"}), "Page.png".into()),
             ("ui.printLayout", json!({}), "Page.pdf".into()),
@@ -16798,6 +16875,15 @@ mod download_service_tests {
                 assert!(!app.session.notices_since(mark).iter().any(|n| n.text.starts_with("Exported ")), "{id}");
             }
         }
+        let e = app.run("ui.exportMap", json!({"format": "svg"})).unwrap_err();
+        assert!(e.contains("format is png, tif or pdf"), "{e}");
+        // A size or resolution that isn't a number is refused, not left out.
+        for (key, value) in [("width", json!("wide")), ("height", json!([600])), ("dpi", json!("NaN"))] {
+            let e = app.run("ui.exportMap", json!({key: value})).unwrap_err();
+            assert!(e.contains(&format!("{key} takes a number")), "{e}");
+        }
+        let (_, args) = super::map_export_params(&json!({"width": " 640 ", "height": null})).unwrap();
+        assert_eq!(args, json!({"width": " 640 ", "dpi": 192, "fit": true}));
         // A script on the same session writes to its path again.
         let path = dir.path().join("after.geojson");
         app.run("share.exportLayer", json!({"layer": "Cities/Towns", "path": path})).unwrap();
