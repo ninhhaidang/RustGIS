@@ -2816,7 +2816,9 @@ keeps the project as it is, in memory until it closes, `project.checkpoints` lis
 came since. It keeps the project's file and doesn't save. Files written and edits saved to a
 GeoPackage or PostGIS since then stay as they are, and an agent can't restore over changes you made.
 Up to 10 checkpoints are kept, within a budget of their own the size of `undoBytes`; the oldest are
-dropped, and a message names them.
+dropped, and a message names them. `project.deleteCheckpoint={"name": "before relief"}` deletes one
+you no longer need and frees the memory only it holds. That can't be undone, and an agent can't
+delete a checkpoint you took.
 
 Before an edit of a layer's or table's features or fields, RustGIS checks that this copy fits
 beside what it already holds: the open layers, tables and rasters, what only Undo and Redo keep,
@@ -2866,13 +2868,13 @@ project (New, Open, the sample, a template, or the same one again), from the app
 assistant or an agent, starts the pane blank: the script, its results, the count and the Details
 window go with the old project, and the find bar closes, forgetting what was in it. A script that
 opens a project itself stays, with its results, as the new project's Run #1. On the desktop, a
-script's tools, models, batches, routes and simulations, with selections, layer renames and
-definition queries, the environment, the projection and spectral zones between them, are worked out
-in the background first, so the map and the rest of the window stay in use: the status bar shows
-**Run Script** and **Cancel**, and the results say **Running…** until the run is added. From the
+script's tools, models, batches, routes, simulations and STAC searches, with selections, layer
+renames and definition queries, the environment, the projection and spectral zones between them, are
+worked out in the background first, so the map and the rest of the window stay in use: the status bar
+shows **Run Script** and **Cancel**, and the results say **Running…** until the run is added. From the
 first line of any other kind (an edit, Add Data, a save, an export, a style or a zoom, a plugin
-tool, a tool that writes a file) the rest runs as a script always has, holding the
-window until it finishes. A tool whose inputs change meanwhile runs again as the
+tool, a tool that writes a file, a STAC search that sends a saved login) the rest runs as a script
+always has, holding the window until it finishes. A tool whose inputs change meanwhile runs again as the
 results are added, as in a model's run. It colours the commands as you type, in both
 themes: `#` comments in green italics, the command id, and the JSON's strings, numbers and
 `true`/`false`/`null`; an id no command has, or one that can't run in a script (`ui.*`, `script.*`,
@@ -3091,6 +3093,12 @@ gives an error and leaves the
 original steps intact. References to a step that is not earlier in the model, or has no layer
 output, also stop graph conversion before data can be dropped. Larger models can still run as
 steps or be shared as a web tool.
+
+Among the tools whose connections are ready, a graph runs the one furthest to the left first. Where
+a step changes a layer already on the map (the Select tools, Trace Network's selection, Calculate
+Geometry Attributes), the conversion and **Arrange** keep it in order with the other steps that read
+that layer, so a tool placed after a selection still takes the selected features. Steps that share
+no such layer may change places.
 
 In a multi-layer step, use `["%1", "Countries"]` to combine the first output with Countries.
 The text list `"%1;Countries"` names two layers literally. For tools that accept files on an
@@ -3380,8 +3388,8 @@ commands described here aren't on the tab or part of the extension, and run whet
   Trend Analysis, or the inputs of a model): `{"layer": "ndvi", "crs": 31983, "cellSize": 100,
   "extent": "Study area", "resampling": "average", "path": "ndvi_100m.tif"}`. It has no pane yet:
   run it from the Script pane, the AI Assistant, the command line or Python. The result is a new
-  layer (`name`, by default the layer's name with "projected"), and with `path` a cloud-optimised
-  GeoTIFF too.
+  layer (`name`, by default the layer's name with "projected"). With `path` it also writes a
+  GeoTIFF, using the cloud-optimised layout when the result is made in memory.
   - **Exactness:** `nearest`, `bilinear` and `cubic` transform some cells of each row exactly and
     interpolate the others, checking along the way that the two agree to about 0.0005 of a pixel of
     the raster (gdalwarp allows 0.125 by default). A cell whose centre lies that near the edge of a
@@ -3424,9 +3432,13 @@ commands described here aren't on the tab or part of the extension, and run whet
     or Córrego Alegre, a few metres from the IBGE's grid shifts), not the transformation for the
     pair that drawing and tools in a projected system use ([Coordinate Systems and
     Accuracy](coordinates.md#transformations-between-systems)).
-  - The result has to fit in memory (120 million values, cells times bands, or more on a computer
-    with more memory; 32 million in the web app): a grid past that is refused, naming the limit. A raster read from its overview is
-    projected at that resolution, and the result says so.
+  - A local tiled GeoTIFF read in place is projected from its full-resolution pixels in blocks.
+    The result is a tiled GeoTIFF with overviews, at `path` if supplied or in the project's results
+    folder. In the desktop app, run Project Raster as a standalone command outside a script or
+    model so you can see its progress and cancel it. If the output's tile rows exceed the memory
+    budget, choose a coarser cell size or a smaller extent. If a source window exceeds the budget,
+    choose a finer cell size or clip the source first. Other inputs still require the result to
+    fit in memory. If one is projected from an overview, the result says which resolution it used.
 - **Polygons to Raster** (`raster.rasterize`) burns a polygon layer onto a grid, so soil,
   geology or land-use units line up cell for cell with rasters put on that grid by Project Raster:
   `{"layer": "Soils", "field": "unit", "grid": "ndvi_100m", "path": "soils_100m.tif"}`. It has no

@@ -3217,9 +3217,9 @@ fn flatgeobuf_and_geoparquet_by_address() {
         );
         let fetched = sent.load(std::sync::atomic::Ordering::Relaxed);
         assert!(fetched < total / 4, "{name}: fetched {fetched} of {total} bytes");
-        // A sample of the whole file, spread over it.
-        let s = src.read(&Request { extent: None, limit: 500, own: None }).unwrap();
-        assert!(!s.complete && s.features.len() <= 500 && s.features.len() >= 250, "{name}: {}", s.features.len());
+        // A sample of the whole file, spread over it. FlatGeobuf's runs hold one feature more than this limit.
+        let s = src.read(&Request { extent: None, limit: 513, own: None }).unwrap();
+        assert!(!s.complete && (500..=513).contains(&s.features.len()), "{name}: {}", s.features.len());
     }
 
     // Files without an index or a covering are read whole instead. Not plain.parquet: the
@@ -3736,6 +3736,10 @@ fn shapefile_in_place_keeps_large_whole_numbers_exact() {
             Value::Float(12.5)
         ]
     );
+    let (whole, _) = crate::io::read_path(&p).unwrap();
+    assert_eq!(whole.fields[0].ty, FieldType::Double, "12.5 must survive a later save");
+    let ids: Vec<_> = whole.features.iter().map(|f| f.attrs[0].clone()).collect();
+    assert_eq!(ids, got);
 }
 
 #[test]

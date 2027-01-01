@@ -2830,7 +2830,7 @@ fn gltf(m: &Map, view: (f64, f64), out: Output<'_>) -> Result<SceneBytes, String
     // As drawn: a camera set from outside a command may not be clamped yet.
     let mut at = m.camera;
     at.clamp();
-    let (camera, node) = viewpoint(m, &at, view);
+    let (camera, node) = viewpoint(&at, view, m.ground_res_at(&at), [0.0; 3]);
     nodes.push(node);
     let n = nodes.len();
     let doc = json!({
@@ -2851,31 +2851,39 @@ fn gltf(m: &Map, view: (f64, f64), out: Output<'_>) -> Result<SceneBytes, String
     Ok(scene)
 }
 
-/// The glTF camera of a scene and the node placing it: looking at the map's centre (the scene's
-/// origin) from camera `at` (clamped), with MapLibre's field of view, at the distance that shows
-/// the map's scale across a view `view` points in size.
-fn viewpoint(m: &Map, at: &rustgis_map::Camera, view: (f64, f64)) -> (Value, Value) {
+/// The glTF camera of a scene and the node placing it: looking at the map's centre, which is at
+/// `centre` in the scene, from camera `at` (clamped), with MapLibre's field of view, at the
+/// distance that shows `ground` metres of the scene a point across a view `view` points in size.
+pub(super) fn viewpoint(at: &rustgis_map::Camera, view: (f64, f64), ground: f64, centre: [f64; 3]) -> (Value, Value) {
     let size = |v: f64| if v.is_finite() { v.clamp(1.0, 1e6) } else { 1.0 };
     let (w, h) = (size(view.0), size(view.1));
-    let ground = at.res * m.ground_per_unit(at.center);
     let distance = h / 2.0 / rustgis_map::camera::TAN_HALF_FOV * ground;
-    let distance = if distance.is_finite() { distance.clamp(1.0, 1e9) } else { 1e6 };
+    let distance = if distance.is_finite() { distance.clamp(1e-6, 1e9) } else { 1e6 };
     let (bearing, pitch) = (at.bearing.to_radians(), at.pitch.to_radians());
     // Backed off from the centre against the heading, and raised.
     let (heading_x, heading_z) = (bearing.sin(), -bearing.cos());
-    let position = [-heading_x * distance * pitch.sin(), distance * pitch.cos(), -heading_z * distance * pitch.sin()];
-    // glTF cameras look down -z with +y up: tipped about x from level (looking north) to the
-    // pitch, then turned about y to the bearing.
-    let (tip, turn) = ((pitch - std::f64::consts::FRAC_PI_2) / 2.0, -bearing / 2.0);
-    let (sx, cx, sy, cy) = (tip.sin(), tip.cos(), turn.sin(), turn.cos());
-    let rotation = [cy * sx, cx * sy, -sx * sy, cy * cx];
+    let position = [
+        centre[0] - heading_x * distance * pitch.sin(),
+        centre[1] + distance * pitch.cos(),
+        centre[2] - heading_z * distance * pitch.sin(),
+    ];
     let camera = json!({"name": "View", "type": "perspective", "perspective": {
         "yfov": 2.0 * rustgis_map::camera::TAN_HALF_FOV.atan(),
         "aspectRatio": w / h,
-        "znear": (distance / 1000.0).max(0.01),
+        // Well before what it looks at, closer than a metre too.
+        "znear": (distance / 1000.0).max(0.01).min(distance / 10.0),
     }});
-    let node = json!({"name": "View", "camera": 0, "translation": position, "rotation": rotation});
+    let node = json!({"name": "View", "camera": 0, "translation": position, "rotation": looking(bearing, pitch)});
     (camera, node)
+}
+
+/// The rotation (a quaternion) of a glTF node that looks, or shines, toward `bearing` at `pitch`
+/// from straight down (radians): glTF's cameras and lights point down -z with +y up, so it is
+/// tipped about x from level (looking north) to the pitch, then turned about y to the bearing.
+pub(super) fn looking(bearing: f64, pitch: f64) -> [f64; 4] {
+    let (tip, turn) = ((pitch - std::f64::consts::FRAC_PI_2) / 2.0, -bearing / 2.0);
+    let (sx, cx, sy, cy) = (tip.sin(), tip.cos(), turn.sin(), turn.cos());
+    [cy * sx, cx * sy, -sx * sy, cy * cx]
 }
 
 /// A link chart's node: a feature's layer and row, and the relationship it came into the chart

@@ -31,68 +31,65 @@ Map operations are commands you can script from the command line, Python or the 
 -   **Your data, any source**
 
     GeoJSON, Shapefile, GeoPackage, GeoParquet, GeoTIFF, LiDAR and Zarr; on the desktop, File
-    Geodatabases and live PostGIS, MySQL, MariaDB and SQL Server; STAC catalogs, Google Earth
-    Engine, Overture Maps and open-data portals; saved connections and QGIS projects. Each layer
-    keeps its own coordinate system, site plans in local engineering metres get a map of their
-    own, vertices keep their heights and measures where [the format's support](user-guide/data-formats.md)
-    allows, and whatever a read leaves out or assumes is said with a [loss code](user-guide/loss-codes.md).
+    Geodatabases, PostGIS, MySQL and SQL Server; STAC, Earth Engine and QGIS projects. Reads
+    report omissions or assumptions with a [loss code](user-guide/loss-codes.md).
+
     [Data](user-guide/data.md) · [Web Data](user-guide/web-data.md) · [Formats](user-guide/data-formats.md)
 
 -   **Cartography and 3D**
 
-    Graduated colours, symbols and labels by expression, picture markers, diagrams, heat maps,
-    labels that keep clear of other layers, shaded relief with cast shadows, presets and tone
-    curves; a Publication Layout Wizard with mosaic sheets, layouts with charts, treemaps,
-    profiles and legends as vector PDF and SVG, QGIS print layouts imported, and map series; a 3D
-    globe, terrain and extrusions, and maps of the Moon, Mars and other worlds.
+    Graduated colours, expression-driven symbols and labels, heat maps, diagrams and shaded
+    relief; print layouts with legends, charts, profiles, map series and vector PDF/SVG export;
+    a 3D globe, terrain, extrusions and maps of the Moon and Mars.
+
     [Cartography](user-guide/cartography.md) · [Maps](user-guide/maps.md) · [Layouts](user-guide/layouts.md)
 
 -   **Analysis**
 
-    Overlay and proximity tools, run in the background on several cores on the desktop; batch
-    runs, Model Designer, SQL selection, network service areas, walking and transit travel times,
-    hot spots, imagery tools, kriging, zonal statistics, data-cube trends, texture shading and
-    elevation model checks, and over 1,000 tools through the optional GeoLibre/Whitebox suite.
+    Overlay and proximity tools, run in the background on the desktop; batch runs, Model
+    Designer and SQL selection; travel times, hot spots, kriging, imagery, zonal statistics and
+    data-cube trends, plus 1,000+ optional GeoLibre/Whitebox tools.
+
     [Analysis](user-guide/analysis.md) · [Expressions](user-guide/expressions.md)
 
 -   **Editing**
 
     Create features and edit their vertices with snapping and templates; move, rotate, merge,
-    split and explode them; keep attributes valid with domains, subtypes and rules; check
-    topology, and undo project edits.
+    split and explode them; edit attributes in the table, keep values valid with domains,
+    subtypes and rules, check topology and undo project edits.
+
     [Editing](user-guide/editing.md) · [Data design](user-guide/editing.md#data-design)
 
 -   **Field work**
 
     Carry a map to an Android or iOS phone or tablet with its offline basemap, capture points,
-    lines and polygons by touch or at the device's position, record tracks, attach photos, and
-    bring the edits back into the project.
+    lines and polygons by touch or at the device's position, record GPS tracks, attach photos
+    and bring your field edits back into the project.
+
     [Field Work](user-guide/field-work.md)
 
 -   **AI Assistant**
 
-    Ask about your data or tell the map what to do; it can look at the map and the pictures you
-    attach, and mention layers by name. Choose a model provider or sign in with ChatGPT; add
-    skills, or connect a coding agent on the desktop and pick its model in the chat pane. File,
-    network and plugin operations wait for your approval: the assistant, agent windows and
-    connected agents each have their own setting, with the same Ask, Project folder and Full
-    access levels. Undo takes back a reply's project edits together.
+    Ask about your data or tell the map what to do, with images and layer mentions. Pick a
+    provider, sign in with ChatGPT, add skills or connect a coding agent on the desktop. Access
+    levels govern approval, and undo reverts a reply's project edits.
+
     [AI Assistant](user-guide/assistant.md) · [Skills](user-guide/assistant.md#skills)
 
 -   **Scriptable and extensible**
 
-    `rustgis-cli` and the `rustgis` Python package run commands and render maps, Python works on
-    the map open in the desktop app, and a session saves as a script that replays it; MCP
-    connects AI agents to headless sessions or the open app (`uvx rustgis-mcp`, or an MCP bundle
-    for a private sample session). Plugins add tools, commands and assistant skills, sandboxed
-    in WebAssembly or as unsandboxed desktop processes.
+    `rustgis-cli` and the `rustgis` Python package run commands, drive the open desktop app and
+    replay scripts. MCP connects AI agents, and plugins add tools, commands and skills in
+    WebAssembly or as unsandboxed desktop processes.
+
     [Command Line](cli.md) · [Python](python.md) · [MCP](mcp.md) · [Plugins](plugins.md)
 
 -   **Themed**
 
-    Light and Dark ship. On the desktop, write a theme as a JSON file of colours, spacing and
-    text sizes, drop it in the themes folder and pick it in Settings. Scale the whole interface
-    from 80% to 200% in either app.
+    Light and Dark ship built in, with Follow the System on Windows, macOS and the browser. On
+    the desktop, add JSON themes for colours, spacing and text sizes in the themes folder. Scale
+    the whole interface from 80% to 200% in either app.
+
     [Themes](themes.md)
 
 </div>

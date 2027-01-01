@@ -8,11 +8,14 @@ use rustgis_engine::analysis::{
     network::{radius_boundary_point, radius_distance_m},
     selection::MAX_POINTS,
 };
+use rustgis_engine::data::Geometry;
 use rustgis_engine::geom::{
     Coord, Extent, geodesic_length_m, geodesic_ring_area_m2, geodesic_ring_perimeter_m, wgs84_length_m, wgs84_ring_perimeter_area_m2,
 };
 use rustgis_engine::map::layout::TextAlign;
+use rustgis_engine::map::line_place::{LinePlace, OnLine, share_on_line};
 use rustgis_engine::map::projection::Flat;
+use rustgis_engine::map::symbology::MovedLabel;
 use rustgis_engine::map::{Camera, Globe, Projection};
 use rustgis_engine::render::rustgis_tiles::Unfinished;
 use rustgis_engine::render::rustgis_tiles::{address::Reach, cache};
@@ -190,6 +193,18 @@ pub struct Popup {
     /// The project it was opened on (`Session::opened`): answers still on their way when another
     /// project opens are dropped.
     pub opened: u64,
+    /// While the Identify popup is pinned, the screen point the panel stays at: the map can pan or
+    /// zoom under it without moving or hiding it. `None` until the pinned pop-up is first drawn.
+    pin_pos: Option<Pos2>,
+    /// The live map's instance when a hidden candidate was asked, beside its index: a map
+    /// removed from under the index leaves another (a duplicate) in its place, and the
+    /// candidate must not answer there. The instance survives renaming; `None` on a pop-up that
+    /// never was a hidden candidate.
+    pub(crate) map_instance: Option<u64>,
+    /// Whether this pop-up's Identify owns the selection, as an Explore click's does; a popup
+    /// command's does not, so showing it never touches the selection — not even when a hidden
+    /// candidate of a command's blank click is promoted.
+    pub(crate) select_owned: bool,
     /// Weak identity stamps for vector layers shown in this popup when it opened, so reloads or
     /// edits refresh or close stale attributes without holding a strong `Arc` copy of the table (#2643).
     layer_stamps: Option<Vec<LayerStamp>>,
@@ -278,6 +293,9 @@ impl Popup {
             index: 0,
             map,
             opened,
+            pin_pos: None,
+            map_instance: None,
+            select_owned: true,
             layer_stamps: None,
             asks,
             since: web_time::Instant::now(),
@@ -345,6 +363,72 @@ pub(crate) fn start_pixel_read(app: &mut RustGisApp, ahead: rustgis_engine::cmd:
         *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
     }));
     popup.pixel_read = Some(slot);
+}
+
+/// Installs what an Identify at `c` found, as an Explore click and the `ui.identify` command
+/// both do: a real feature replaces the pop-up, a WMS-only answer (`featureInfo` without
+/// results — asks on their way, not a result) either waits in the background while a pinned
+/// pop-up with a result shows, or replaces a waiting pop-up and opens as before, and a blank
+/// place closes an unpinned pop-up while a pinned one stays. A newer Identify also invalidates
+/// an older blank click's hidden candidate. `select` says whether this Identify owns the
+/// selection, as a click does: it selects the feature it found and clears the selection when
+/// it found none — the popup commands pass `false` and leave the selection as it is, as they
+/// always have.
+pub(crate) fn install_identify(app: &mut RustGisApp, info: Value, c: Coord, ahead: rustgis_engine::cmd::reads::ReadAhead, select: bool) {
+    let found = (!info.is_null()).then_some(&info);
+    // A real feature, or only a WMS ask still on its way: an answer that is neither is a blank
+    // place.
+    let has_feature = found.is_some_and(has_results);
+    let wms_only = !has_feature && found.is_some_and(|v| v["featureInfo"].as_array().is_some_and(|a| !a.is_empty()));
+    // A new Identify invalidates whatever an earlier blank one was still waiting for.
+    app.map.clear_pending_identify();
+    let mut installed = false;
+    if let Some(v) = found.filter(|_| has_feature) {
+        if select {
+            select_first_found(app, v);
+        }
+        let mut popup = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+        popup.select_owned = select;
+        popup.capture_layers(app.session.map());
+        app.map.popup = Some(popup);
+        installed = true;
+    } else if let Some(v) = found.filter(|_| wms_only) {
+        // Behind a pinned pop-up **with a result**, the ask waits in the background as a hidden
+        // candidate that takes over only if it finds a feature ([`follow_asks`]); the candidate
+        // is bound to the map it was asked of by its live instance, so a map removed from under
+        // the index never answers there. A waiting pop-up (no result yet) is replaced by the
+        // newest ask instead — a stale one must not take the newer request's answer in.
+        let behind_a_result = app.map.popup_pinned && app.map.popup.as_ref().is_some_and(|p| has_results(&p.info));
+        if behind_a_result {
+            let mut probe = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+            probe.map_instance = Some(app.session.map().instance_id());
+            probe.select_owned = select;
+            app.map.pending_identify = Some(probe);
+        } else {
+            // A click owns the selection: finding no local row of its own clears it. The popup
+            // commands leave it as it is while the waiting pop-up opens.
+            if select {
+                select_first_found(app, v);
+            }
+            let mut popup = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+            popup.select_owned = select;
+            popup.capture_layers(app.session.map());
+            app.map.popup = Some(popup);
+            installed = true;
+        }
+    } else if !app.map.popup_pinned || app.map.popup.is_none() {
+        // An empty place closes the pop-up; while pinned it stays open with what it shows
+        // selected.
+        if select {
+            clear_selection_quietly(app);
+        }
+        app.map.popup = None;
+    }
+    // Only a call that installed the pop-up this read belongs to may start it: a blank click
+    // beside a pinned pop-up must not take over its pixel read.
+    if installed {
+        start_pixel_read(app, ahead);
+    }
 }
 
 /// Ends the pending pixel reads in `info` as `state`, `failed` (with `error`) or `cancelled`.
@@ -426,6 +510,12 @@ fn results_of(info: &Value) -> Vec<Value> {
         None if is_found(info) => vec![info.clone()],
         None => Vec::new(),
     }
+}
+
+/// Whether `info` holds any result at all: its list, or the one feature or pixel — false while
+/// it only waits for WMS layers' answers.
+fn has_results(info: &Value) -> bool {
+    info["results"].as_array().is_some_and(|r| !r.is_empty()) || is_found(info)
 }
 
 /// Where the result at `index` of `before` is in `after`, the pop-up's results once some were
@@ -587,6 +677,13 @@ pub struct MapView {
     drag: Option<(Pos2, DragKind)>,
     /// The label being moved with the Move Label tool.
     moving_label: Option<MovingLabel>,
+    /// The label last slid along its line, which the arrow keys then move: the project and the map
+    /// it was in, and its layer, feature and class.
+    slid_label: Option<((u64, u64), u32, u64, String)>,
+    /// Its text's size as last drawn (points), for an arrow pressed while the map is being drawn again.
+    slid_size: f32,
+    /// Whether it was in view as last drawn, likewise.
+    slid_shown: bool,
     sketch: Vec<Coord>,
     sketch_class: Option<crate::annotation_classes::SketchClass>,
     selection_gesture: Option<SelectionGesture>,
@@ -630,6 +727,14 @@ pub struct MapView {
     /// The magnifying lens follows the pointer.
     pub magnifier: bool,
     pub popup: Option<Popup>,
+    /// Whether the Identify popup is pinned: it stays open (at a fixed screen position) while the
+    /// map moves or an empty place is clicked, until the Pin button is pressed again. Kept for the
+    /// session, like the popup's size.
+    pub popup_pinned: bool,
+    /// The WMS-only Identify a blank click started while a pinned pop-up was showing: asked but
+    /// not answered yet, it is advanced in the background ([`follow_asks`]) and never drawn; it
+    /// takes over as the pop-up only if its answers find a feature.
+    pending_identify: Option<Popup>,
     /// The session revision the popup was last checked against the map at ([`follow_popup`]).
     popup_rev: u64,
     /// A map or layout waiting for the user to confirm its deletion.
@@ -789,6 +894,9 @@ impl Default for MapView {
             resized_at: -10.0,
             drag: None,
             moving_label: None,
+            slid_label: None,
+            slid_size: 0.0,
+            slid_shown: false,
             sketch: Vec::new(),
             sketch_class: None,
             selection_gesture: None,
@@ -811,6 +919,8 @@ impl Default for MapView {
             sketch_full_said: false,
             magnifier: false,
             popup: None,
+            popup_pinned: false,
+            pending_identify: None,
             popup_rev: 0,
             deleting: None,
             pointer_lonlat: None,
@@ -873,6 +983,20 @@ impl Default for MapView {
 }
 
 impl MapView {
+    /// Closes the Identify popup from a map-view gesture (pan, wheel/double-click zoom, an empty
+    /// click, a navigation button). A pinned popup stays open; only the user's ×, another map or
+    /// project, or stale data closes it.
+    pub(crate) fn dismiss_popup(&mut self) {
+        if !self.popup_pinned {
+            self.popup = None;
+        }
+    }
+
+    /// Lets go of a blank click's hidden WMS candidate, as a newer Identify does.
+    pub(crate) fn clear_pending_identify(&mut self) {
+        self.pending_identify = None;
+    }
+
     pub(crate) fn cancel_rotated_box_drag(&mut self) {
         if matches!(self.drag, Some((_, DragKind::BoxEdit))) {
             self.drag = None;
@@ -3042,6 +3166,272 @@ struct MovingLabel {
     layer_instance: u64,
     replacement: u64,
     rows: std::sync::Weak<rustgis_engine::data::Table>,
+    /// The line it slides along, when its class's labels do; whether it does now.
+    along: Option<LabelledLine>,
+    slides: bool,
+    /// Where on its line it slid last, while it slides.
+    place: Option<LinePlace>,
+    /// Alt as of the last frame, and when it was let go.
+    alt: bool,
+    alt_off: f64,
+}
+
+/// How long after Alt is let go a label dropped still goes as if it were held (seconds).
+const ALT_GRACE: f64 = 0.2;
+
+/// A label placed along its line as it is drawn off it: level, with what its class draws with one
+/// that isn't on its line.
+fn level_label(app: &RustGisApp, m: &MovingLabel) -> PlacedLabel {
+    let mut l = m.label.clone();
+    l.angle = None;
+    l.glyphs.clear();
+    if let Some(layer) = app.session.map().layer(m.layer)
+        && let Some(class) = layer.labels.class(&m.class)
+    {
+        l.collide.callout_reach = class.callout.unwrap_or(0.0);
+        let factor = layer.size_factor(app.session.map().scale());
+        l.background = class.background.as_ref().filter(|b| b.draws()).map(|b| b.scaled(factor));
+    }
+    l
+}
+
+/// The line of a label placed along it: its parts in longitude and latitude, and how far the label is
+/// from it (points) and whether it curves.
+struct LabelledLine {
+    parts: Vec<Vec<Coord>>,
+    how: (f32, bool),
+    /// Its runs on the screen as a drag last had them ([`LabelledLine::look`]), and the view they are for.
+    runs: Vec<Vec<(f64, f64)>>,
+    seen: Option<(Camera, Projection, egui::Vec2)>,
+}
+
+/// The line of a label placed along it. None for any other label.
+fn labelled_line(app: &RustGisApp, layer: u32, feature: u64, class: &str) -> Option<LabelledLine> {
+    let map = app.session.map();
+    let layer = map.layer(layer)?;
+    let class = layer.labels.class(class).filter(|c| c.placement.along_line())?;
+    let row = layer.dataset.features.rows().find(|f| f.id() == feature)?;
+    let held = row.geometry()?;
+    let shape = layer.dataset.geometry_to_lonlat(&held).ok()?;
+    let Geometry::Line(parts) = shape.into_owned() else { return None };
+    let curved = class.placement == rustgis_engine::map::LabelPlacement::Curved;
+    Some(LabelledLine { parts, how: (class.line_offset * 1.33 * layer.size_factor(map.scale()), curved), runs: Vec::new(), seen: None })
+}
+
+impl LabelledLine {
+    /// Makes its runs on the screen as they are now, unless the map is viewed as when they were last made:
+    /// a line of many vertices takes too long to put on the screen on every frame of a drag.
+    fn look(&mut self, app: &RustGisApp, rect: Rect) {
+        let map = app.session.map();
+        let view = (map.camera, map.projection.clone(), rect.size());
+        if self.seen.as_ref() != Some(&view) {
+            self.runs = self.on_screen(app, rect);
+            self.seen = Some(view);
+        }
+    }
+
+    /// Where label `m`, kept on it, is on `runs` ([`LabelledLine::on_screen`]).
+    fn place_of(&self, app: &RustGisApp, rect: Rect, runs: &[Vec<(f64, f64)>], m: &MovedLabel) -> Option<OnLine> {
+        let screen = |c: Coord| lonlat_to_screen(app, rect, c).map(|p| p - rect.min).map(|p| (f64::from(p.x), f64::from(p.y)));
+        let way = || rustgis_engine::render::way_on_screen(&self.parts, m, screen);
+        let at = screen(Coord::new(m.at[0], m.at[1]))?;
+        let seen: rustgis_engine::render::Seen<'_> = &|part| part_on_screen(app, rect, part);
+        rustgis_engine::render::leg_in_sight(&self.parts, runs, at, m.line?.along, uneven(app).then_some(seen), way)
+    }
+
+    /// The longitude and latitude at `point` of its runs on the screen, where they run `way`, and the share
+    /// of the whole line there.
+    fn on_ground(&self, app: &RustGisApp, rect: Rect, point: (f64, f64), way: (f64, f64), along: f64) -> Option<(Coord, f64)> {
+        let ground = |x: f64, y: f64| screen_to_lonlat(app, rect, rect.min + vec2(x as f32, y as f32));
+        let mut at = ground(point.0, point.1)?;
+        let mut ahead = ground(point.0 + way.0, point.1 + way.1).unwrap_or(at);
+        // (The globe gives both within ±180, wherever the line has them.)
+        if let Some(turn) = rustgis_engine::render::turn_to_line(&self.parts, at) {
+            at.x += turn;
+            ahead.x += 360.0 * ((at.x - ahead.x) / 360.0).round();
+        }
+        // (At a projection's edge, rounding can put it on the map's other side: then it is just short of the edge.)
+        if matches!(app.session.map().projection, Projection::Custom(_)) {
+            let there = |d: f64| {
+                let (x, y) = (point.0 + d * way.0, point.1 + d * way.1);
+                let c = ground(x, y)?;
+                let c = Coord::new(c.x + rustgis_engine::render::turn_to_line(&self.parts, c).unwrap_or(0.0), c.y);
+                let drawn = lonlat_to_screen(app, rect, c)? - rect.min;
+                ((drawn - vec2(x as f32, y as f32)).length() < 1.0).then_some(c)
+            };
+            at = [0.0, -0.01, 0.01].into_iter().find_map(there).unwrap_or(at);
+        }
+        let seen: rustgis_engine::render::Seen<'_> = &|part| part_on_screen(app, rect, part);
+        let share = rustgis_engine::render::share_on_ground(&self.parts, at, ahead, along, uneven(app).then_some(seen));
+        Some((at, share.unwrap_or(along)))
+    }
+
+    /// Its runs as the map shows them ([`part_on_screen`]).
+    fn on_screen(&self, app: &RustGisApp, rect: Rect) -> Vec<Vec<(f64, f64)>> {
+        self.parts.iter().flat_map(|part| part_on_screen(app, rect, part)).collect()
+    }
+}
+
+/// Whether the map, by the way it is viewed, shows some of a line's length and not the rest, or some of it
+/// longer: a globe or a tilted map. (A projection may do so too: that isn't counted, nor as labels are drawn.)
+fn uneven(app: &RustGisApp) -> bool {
+    let map = app.session.map();
+    map.projection == Projection::Globe || map.camera.pitch > 0.0
+}
+
+/// The runs of a line's part as the map shows them (from the view's corner), cut where they go out of sight:
+/// over the globe's edge, behind a tilted view's camera, or at a projection's edge.
+fn part_on_screen(app: &RustGisApp, rect: Rect, part: &[Coord]) -> Vec<Vec<(f64, f64)>> {
+    if let Some(g) = &globe(app, rect) {
+        return rustgis_engine::render::globe_line_on_screen(g, part);
+    }
+    let map = app.session.map();
+    let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
+    let see = |c: Coord| map.camera.try_to_screen(c, w, h).filter(|(x, y)| x.is_finite() && y.is_finite());
+    let mut runs = Vec::new();
+    // (Cut as the map cuts what it draws; a place the projection can't show is NaN.)
+    let Geometry::Line(pieces) = map.flat().project(&Geometry::Line(vec![part.to_vec()])) else { return runs };
+    for run in pieces.iter().flat_map(|piece| piece.split(|c| c.x.is_nan())) {
+        let (mut on, mut last): (Vec<(f64, f64)>, Option<(Coord, bool)>) = (Vec::new(), None);
+        for c in run.iter().copied() {
+            let at = see(c);
+            match last {
+                Some((was, false)) if at.is_some() => on.extend(last_in_sight(c, was, see)),
+                Some((was, true)) if at.is_none() => {
+                    on.extend(last_in_sight(was, c, see));
+                    runs.push(std::mem::take(&mut on));
+                }
+                _ => {}
+            }
+            on.extend(at);
+            last = Some((c, at.is_some()));
+        }
+        runs.push(on);
+    }
+    runs
+}
+
+/// Where the straight line from `near`, which `see` gives a place on the screen, to `far`, which it
+/// doesn't, goes out of sight.
+fn last_in_sight(near: Coord, far: Coord, see: impl Fn(Coord) -> Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let at = |t: f64| Coord::new(near.x + t * (far.x - near.x), near.y + t * (far.y - near.y));
+    let (mut seen, mut unseen) = (0.0, 1.0);
+    for _ in 0..40 {
+        let t = (seen + unseen) / 2.0;
+        if see(at(t)).is_some() { seen = t } else { unseen = t }
+    }
+    see(at(seen))
+}
+
+/// The arrow keys, in the order their owners are listed.
+const ARROWS: [egui::Key; 4] = [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown];
+
+/// Whether two ends of a line's parts on the screen meet, to within rounding.
+fn ends_meet(a: (f64, f64), b: (f64, f64)) -> bool {
+    (b.0 - a.0).hypot(b.1 - a.1) < 0.01
+}
+
+/// Whether an arrow's step from `here` to `on` is no jump: along one of the line's parts, or to one joined to it near
+/// the label, straight or by other parts there, such as a spur where the two meet. `reach`: the longest step.
+fn joined(parts: &[Vec<(f64, f64)>], here: &OnLine, on: &OnLine, reach: f64) -> bool {
+    if on.part == here.part {
+        return true;
+    }
+    let Some((from, to)) = parts.get(here.part).zip(parts.get(on.part)) else { return false };
+    let apart = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let ends = |part: &Vec<(f64, f64)>| [part.first().copied(), part.last().copied()].into_iter().flatten();
+    // The other parts' ends near the label, by squares as wide as ends that meet can be apart: a line may have
+    // thousands there, zoomed far out.
+    let square = |p: (f64, f64)| ((p.0 / 0.01).floor() as i64, (p.1 / 0.01).floor() as i64);
+    let mut left: std::collections::HashMap<(i64, i64), Vec<((f64, f64), usize)>> = Default::default();
+    for (i, part) in parts.iter().enumerate().filter(|(i, _)| *i != here.part && *i != on.part) {
+        for end in ends(part).filter(|end| apart(here.point, *end) < 2.0 * reach + 0.01) {
+            left.entry(square(end)).or_default().push((end, i));
+        }
+    }
+    let close = apart(here.point, on.point) <= reach;
+    let mut joints: Vec<(f64, f64)> = ends(from).collect();
+    while let Some(joint) = joints.pop() {
+        let near = apart(here.point, joint);
+        if near > 2.0 * reach {
+            continue;
+        }
+        if ends(to).any(|end| ends_meet(end, joint)) && (close || near.max(apart(joint, on.point)) <= reach) {
+            return true;
+        }
+        // Each end met leads on to its part's ends, once.
+        let (x, y) = square(joint);
+        for at in (-1..=1).flat_map(|i| (-1..=1).map(move |j| (x.saturating_add(i), y.saturating_add(j)))) {
+            let Some(there) = left.get_mut(&at) else { continue };
+            there.retain(|&(end, i)| {
+                let met = ends_meet(end, joint);
+                if met {
+                    joints.extend(parts.get(i).into_iter().flat_map(ends));
+                }
+                !met
+            });
+        }
+    }
+    false
+}
+
+/// The arrow keys, with the Move Label tool: the label last slid, while it is in view, moves a quarter
+/// of its text's height along its line, the way of the arrow. Whether the arrows are its: the map
+/// then stays. `owns` says which of `ARROWS` are the map's, as [`crate::inuse::held_in`] has them.
+fn nudge_label(app: &mut RustGisApp, ui: &Ui, rect: Rect, owns: [bool; 4]) -> bool {
+    let mine = |key| ARROWS.iter().zip(owns).any(|(k, own)| own && *k == key);
+    if !ui.input(|i| i.modifiers.is_none() && ARROWS.iter().any(|k| mine(*k) && (i.key_down(*k) || i.key_pressed(*k)))) {
+        return false;
+    }
+    let (Tool::MoveLabel, Some((on, layer, feature, class))) = (app.session.tool, app.map.slid_label.clone()) else { return false };
+    if on != (app.session.opened, app.session.map().instance_id()) {
+        return false;
+    }
+    let drawn = |(l, id, c)| (l, id) == (layer, feature) && label_class_name(app, l, c).is_some_and(|c| c == class);
+    // (Drawn before the last change, the labels name their classes by the places those had then.)
+    if app.map.key.is_some_and(|key| key.rev == app.session.revision) {
+        let Some(l) = app.map.labels.iter().find(|l| l.collide.source.is_some_and(drawn)) else { return false };
+        let shown = app.map.label_camera == app.session.map().camera && rect.contains(rect.min + vec2(l.x, l.y));
+        (app.map.slid_size, app.map.slid_shown) = (l.size, shown);
+    }
+    let (size, shown) = (app.map.slid_size, app.map.slid_shown);
+    let of = app.session.map().layer(layer).and_then(|l| l.labels.class(&class)).filter(|c| c.slide && c.placement.along_line());
+    let Some((kept, line)) = of.and_then(|c| c.moved_label(feature)).and_then(|m| Some((*m, m.line?))) else { return false };
+    // (Off its line, it may be in view where its place on that isn't.)
+    if lonlat_to_screen(app, rect, Coord::new(kept.at[0], kept.at[1])).is_none_or(|p| !shown && !rect.contains(p)) {
+        return false;
+    }
+    let pressed = |key| mine(key) && ui.input(|i| i.key_pressed(key));
+    let way = |less, more| f64::from(i8::from(pressed(more)) - i8::from(pressed(less)));
+    let (dx, dy) = (way(egui::Key::ArrowLeft, egui::Key::ArrowRight), way(egui::Key::ArrowUp, egui::Key::ArrowDown));
+    if (dx, dy) == (0.0, 0.0) {
+        return true;
+    }
+    // (Its row is looked for only as a key goes down or repeats, not on every frame one is held.)
+    let Some(labelled) = labelled_line(app, layer, feature, &class) else { return false };
+    let parts = labelled.on_screen(app, rect);
+    let length: f64 = parts.iter().flat_map(|p| p.iter().zip(p.iter().skip(1))).map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum();
+    let step = f64::from(size) * 1.33 / 4.0;
+    // Round a loop's start; any other line's label stops at its ends.
+    let looped = matches!(parts.as_slice(), [part] if part.first().zip(part.last()).is_some_and(|(a, b)| ends_meet(*a, *b)));
+    let there = |share: f64| share_on_line(&parts, if looped && !(0.0..=1.0).contains(&share) { share.rem_euclid(1.0) } else { share });
+    let Some(here) = labelled.place_of(app, rect, &parts, &kept) else { return true };
+    // How far the arrow's way each step takes it: none over a gap between the line's parts.
+    let gain = |on: OnLine| {
+        let (east, south) = (on.point.0 - here.point.0, on.point.1 - here.point.1);
+        joined(&parts, &here, &on, step * 1.01).then_some((east * dx + south * dy, on))
+    };
+    let steps = [-step, step].into_iter().filter_map(|d| gain(there(here.share + d / length)?));
+    // An arrow square to the line, or past where it turns back, moves it neither way.
+    let Some((_, on)) = steps.filter(|s| s.0 > 1e-3 * step).max_by(|a, b| a.0.total_cmp(&b.0)) else { return true };
+    if let Some((to, along)) = labelled.on_ground(app, rect, on.point, on.way, on.share) {
+        let p = json!({"layer": layer, "class": class, "feature": feature, "to": [to.x, to.y], "along": along, "side": line.side});
+        // (Held, one step to undo, as a layout's elements are nudged.)
+        let key = app.layout.nudge_key(app.session.map().instance_id(), layer, ui.input(|i| i.time));
+        app.session.merge_undo(format!("{key} label {feature} {class}"));
+        let _ = app.run_said("labels.move", p);
+    }
+    true
 }
 
 /// The layer's label drawn at a point of the map view (relative to it as `rect` is), topmost first:
@@ -4157,13 +4547,13 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     crate::circleedit::cancel_stale(app);
     if tool == Tool::RotatedBox {
         if resp.secondary_clicked() {
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         resp.context_menu(|ui| crate::boxedit::context_menu(app, ui));
     }
     if tool == Tool::Circle {
         if resp.secondary_clicked() {
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         resp.context_menu(|ui| crate::circleedit::context_menu(app, ui));
     }
@@ -4201,7 +4591,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             zoom(app, f, (p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64, w, h);
             app.map.last_interaction = time;
             app.map.camera_moved = true;
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
     }
     // First-person navigation: W A S D walk, Q and E fly up and down.
@@ -4253,9 +4643,13 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     // element, and the map stays: held keys are read here, so the table or the layout taking the
     // key presses wouldn't stop them. Each arrow is the pane's it went down in, as it is held.
     let now = crate::inuse::pane(app);
-    let map_owns = [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown]
-        .map(|key| !matches!(crate::inuse::held_in(app, key).unwrap_or(now), crate::inuse::Pane::Table | crate::inuse::Pane::Layout));
-    if !ui.ctx().egui_wants_keyboard_input() && map_owns.contains(&true) {
+    let map_owns =
+        ARROWS.map(|key| !matches!(crate::inuse::held_in(app, key).unwrap_or(now), crate::inuse::Pane::Table | crate::inuse::Pane::Layout));
+    if tool != Tool::MoveLabel {
+        app.map.slid_label = None;
+    }
+    let keys = !ui.ctx().egui_wants_keyboard_input() && map_owns.contains(&true);
+    if keys && !nudge_label(app, ui, rect, map_owns) {
         let (mut dx, mut dy, mut turn, mut tilt) = (0.0, 0.0, 0.0, 0.0);
         ui.input(|i| {
             // An arrow held down that is the map's.
@@ -4429,7 +4823,37 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             let layer_instance = layer_ref.instance_id();
             let replacement = layer_ref.replacement_revision();
             let rows = layer_ref.dataset.features.allocation_key();
-            app.map.moving_label = Some(MovingLabel { label: l, layer, feature, class, project, map, layer_instance, replacement, rows });
+            let of = layer_ref.labels.class(&class).filter(|c| c.slide);
+            // Put short or spread to fit its line, it is in full once moved.
+            let mut l = l;
+            if let Some(of) = of.filter(|c| c.fit == rustgis_engine::map::symbology::LabelFit::Auto && !l.glyphs.is_empty())
+                && let Some(row) = layer_ref.dataset.features.rows().position(|f| f.id() == feature)
+                && let Some(text) = rustgis_engine::cmd::labels::label_text(&layer_ref.dataset, of, row, app.session.map().scale())
+            {
+                l.text = text;
+            }
+            let along = of.and_then(|_| labelled_line(app, layer, feature, &class));
+            // Its place as the map shows its line now, by which the drag keeps to its leg.
+            let place = of.and_then(|c| c.moved_label(feature)).zip(along.as_ref()).and_then(|(m, line)| {
+                let on = line.place_of(app, rect, &line.on_screen(app, rect), m)?;
+                Some(LinePlace { along: on.share, side: m.line?.side })
+            });
+            app.map.moving_label = Some(MovingLabel {
+                along,
+                slides: false,
+                place,
+                alt: false,
+                alt_off: f64::NEG_INFINITY,
+                label: l,
+                layer,
+                feature,
+                class,
+                project,
+                map,
+                layer_instance,
+                replacement,
+                rows,
+            });
             DragKind::Label { origin }
         // A mark under the pointer is grabbed (a plugin waiting for a box keeps the drag, as for a shape above).
         } else if let Some((row, map)) = (plain_grab && !touch && !crate::pluginpanel::picks_box(app))
@@ -4486,7 +4910,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         if !label_pending {
             app.map.drag = Some((p, kind));
         }
-        app.map.popup = None;
+        app.map.dismiss_popup();
         if kind == DragKind::Sketch {
             app.map.cancel_sketch();
             if let Some(c) = screen_to_lonlat(app, rect, p) {
@@ -4530,16 +4954,69 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             return;
         }
         let end = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()));
-        let moved = app.map.moving_label.as_ref().zip(end).map(|(m, end)| moved_label(&m.label, end - origin));
+        // Along its line, or level off it while Alt is held.
+        let alt = ui.input(|i| i.modifiers.alt);
+        if let Some(m) = app.map.moving_label.as_mut() {
+            if m.alt && !alt {
+                m.alt_off = time;
+            }
+            m.alt = alt;
+            let alt = alt || (resp.drag_stopped() && time - m.alt_off <= ALT_GRACE);
+            m.slides = m.along.is_some() && !alt;
+        }
+        let mut moved = app.map.moving_label.as_ref().zip(end).map(|(m, end)| {
+            let level = (m.along.is_some() && !m.slides).then(|| level_label(app, m));
+            moved_label(level.as_ref().unwrap_or(&m.label), end - origin)
+        });
+        // Along its line: at the place on it nearest where the label would be.
+        let mut slid = None;
+        let mut held = app.map.moving_label.take();
+        if let Some(line) = held.as_mut().filter(|m| m.slides).and_then(|m| m.along.as_mut()) {
+            line.look(app, rect);
+        }
+        app.map.moving_label = held;
+        if let Some(m) = app.map.moving_label.as_ref().filter(|m| m.slides) {
+            slid = moved.as_ref().zip(m.along.as_ref()).and_then(|(l, line)| {
+                rustgis_engine::render::slide_label(l, &line.runs, line.how, m.place, (f64::from(l.x), f64::from(l.y)))
+            });
+            // (With none of its line in sight, it is shown where it was, and stays there.)
+            moved = moved.map(|_| slid.as_ref().map_or_else(|| m.label.clone(), |s| s.label.clone()));
+        }
+        let slides = app.map.moving_label.as_ref().is_some_and(|m| m.slides);
+        // (Off its line it forgets its side: back on it, it takes the one it is then on. Not while its line is
+        // only out of sight.)
+        if let Some(m) = app.map.moving_label.as_mut().filter(|m| slid.is_some() || !m.slides) {
+            m.place = slid.as_ref().map(|s| s.line);
+        }
         if resp.drag_stopped() {
             app.map.drag = None;
-            let to = moved.as_ref().and_then(|l| screen_to_lonlat(app, rect, rect.min + vec2(l.x, l.y)));
+            let at = slid
+                .as_ref()
+                .map(|s| vec2(s.point.0 as f32, s.point.1 as f32))
+                .or(moved.as_ref().filter(|_| !slides).map(|l| vec2(l.x, l.y)));
+            let mut to = at.and_then(|at| screen_to_lonlat(app, rect, rect.min + at));
+            // On its line, that place's share of the line on the ground, not of what is in view.
+            let held = app.map.moving_label.as_ref().and_then(|m| m.along.as_ref());
+            if let Some((s, line)) = slid.as_mut().zip(held)
+                && let Some((there, along)) = line.on_ground(app, rect, s.point, s.way, s.line.along)
+            {
+                (to, s.line.along) = (Some(there), along);
+            }
             // Over a tilted map's sky or past the globe's edge there is no place to keep it at.
             if moved.is_some() && to.is_none() {
                 app.session.notify(tl!("No place there to move the label to; it stays where it was."), true);
             }
             if let (Some(c), Some(m)) = (to, app.map.moving_label.take()) {
-                let _ = app.run_said("labels.move", json!({"layer": m.layer, "class": m.class, "feature": m.feature, "to": [c.x, c.y]}));
+                app.map.slid_size = slid.as_ref().map_or(0.0, |s| s.label.size);
+                app.map.slid_shown = slid.as_ref().is_some_and(|s| rect.contains(rect.min + vec2(s.label.x, s.label.y)));
+                let line = slid.map(|s| s.line);
+                let mut to = json!({"layer": m.layer, "class": m.class, "feature": m.feature, "to": [c.x, c.y]});
+                if let Some(l) = line {
+                    (to["along"], to["side"]) = (json!(l.along), json!(l.side));
+                }
+                let _ = app.run_said("labels.move", to);
+                let map = app.session.map().instance_id();
+                app.map.slid_label = line.map(|_| ((m.project, map), m.layer, m.feature, m.class));
             }
             app.map.moving_label = None;
             return;
@@ -4549,7 +5026,14 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             let painter =
                 ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("label_drag"))).with_clip_rect(rect);
             draw_label(&painter, &l, rect.min + vec2(l.x, l.y));
-            if let Some(e) = rustgis_engine::render::label_extent(&l) {
+            // On the line beside a slid label's ends, a dot: filled where that end sits well.
+            for ((x, y), even) in slid.iter().flat_map(|s| s.ends.iter().copied()) {
+                let [fill, edge] = if even { [t.accent, Color32::WHITE] } else { [Color32::WHITE, t.accent] };
+                painter.circle(rect.min + vec2(x as f32, y as f32), 3.5, fill, Stroke::new(1.5, edge));
+            }
+            if slid.is_none()
+                && let Some(e) = rustgis_engine::render::label_extent(&l)
+            {
                 let r = Rect::from_min_max(rect.min + vec2(e[0], e[1]), rect.min + vec2(e[2], e[3]));
                 painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Outside);
             }
@@ -4862,14 +5346,14 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             if matches!(tool, Tool::Explore | Tool::Select)
                 && let Some((layer, row)) = text_graphic_at(app, ui.ctx(), rect, p)
             {
-                app.map.popup = None;
+                app.map.dismiss_popup();
                 let _ = crate::graphicformat::edit(app, layer, row);
                 return;
             }
             zoom(app, 2.0, (p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64, w, h);
             app.map.last_interaction = time;
             app.map.camera_moved = true;
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         return;
     }
@@ -4878,7 +5362,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     {
         let Some(c) = screen_to_lonlat(app, rect, p) else {
             // A click off the globe.
-            app.map.popup = None;
+            app.map.dismiss_popup();
             return;
         };
         // A plugin's pick waiting for the map takes the click.
@@ -4929,7 +5413,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             && !ui.input(|i| i.modifiers.shift || i.modifiers.command)
             && let Some((layer, row)) = text_graphic_at(app, ui.ctx(), rect, p)
         {
-            app.map.popup = None;
+            app.map.dismiss_popup();
             if crate::graphicformat::selected(app) == Some((layer, row)) {
                 crate::graphicformat::open_text(app);
             } else {
@@ -4954,27 +5438,29 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
                     && let Some(name) = label_class_name(app, layer, class)
                 {
                     let _ = app.run_said("labels.move", json!({"layer": layer, "class": name, "feature": feature, "to": null}));
+                } else if !shift && label_at_displayed(app, rect, p, |_| true).is_none() {
+                    // A click on the map lets go of the label the arrow keys move.
+                    app.map.slid_label = None;
                 }
             }
             Tool::Explore => {
                 let params = json!({"lon": c.x, "lat": c.y, "tolerancePx": 5});
-                let ahead = rustgis_engine::cmd::reads::read_ahead(&mut app.session, "identify", &params);
-                let r = ahead.as_ref().map(|a| a.identify_candidates().cloned().unwrap_or(Value::Null));
-                app.map.popup = match r {
-                    Ok(v) if !v.is_null() => {
-                        select_first_found(app, &v);
-                        let mut popup = Popup::new(v, c, app.session.project.active_map, app.session.opened);
-                        popup.capture_layers(app.session.map());
-                        Some(popup)
+                match rustgis_engine::cmd::reads::read_ahead(&mut app.session, "identify", &params) {
+                    Ok(ahead) => {
+                        let info = ahead.identify_candidates().cloned().unwrap_or(Value::Null);
+                        // A click owns the selection: it selects what it found and clears what
+                        // it didn't.
+                        install_identify(app, info, c, ahead, true);
                     }
-                    _ => {
-                        clear_selection_quietly(app);
-                        None
+                    Err(error) => {
+                        // A failed click is a blank place, as it was before this change.
+                        if !app.map.popup_pinned || app.map.popup.is_none() {
+                            clear_selection_quietly(app);
+                            app.map.popup = None;
+                        }
+                        app.map.clear_pending_identify();
+                        app.session.notify(error, true);
                     }
-                };
-                match ahead {
-                    Ok(ahead) => start_pixel_read(app, ahead),
-                    Err(error) => app.session.notify(error, true),
                 }
             }
             Tool::Select => {
@@ -5613,7 +6099,11 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
         Tool::Circle => Some("Drag centre to edge · radius handle resizes · Space or middle-drag pans · Alt-click cycles overlaps"),
         Tool::RotatedBox => Some("Drag a box · paddle rotates · Shift snaps · Space or middle-drag pans · Alt-click cycles overlaps"),
         Tool::ZoomIn => Some("Drag a box or click to zoom in"),
-        Tool::MoveLabel => Some("Drag a label to where it should be · drag the map to pan · Esc to stop"),
+        Tool::MoveLabel => Some(match app.map.moving_label.as_ref().filter(|m| m.along.is_some()) {
+            Some(m) if m.slides => "Sliding along the line · hold Alt to move it anywhere",
+            Some(_) => "Moving freely · let go of Alt to slide it along its line",
+            None => "Drag a label to where it should be · drag the map to pan · Esc to stop",
+        }),
         Tool::Graphic("point") => Some("Click the map to place a point"),
         Tool::Graphic("text") => Some("Click the map to place text"),
         Tool::Graphic("line" | "curve") => Some("Click to add vertices · double-click to finish"),
@@ -5695,7 +6185,7 @@ fn navigation(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, 
         icons::paint(p, r.shrink(7.0), icon, t.icon, t.accent);
         if resp.on_hover_text(tl!(tip)).clicked() {
             let _ = app.run(id, Value::Null);
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         y += NAVIGATION_STEP;
     }
@@ -5924,33 +6414,15 @@ fn follow_popup(app: &mut RustGisApp) {
     pp.capture_layers(map);
 }
 
-/// Adds what the WMS layers asked answer to the popup, asking a layer from a project once its
-/// service's capabilities say how; failures are told. The popup closes when nothing was found.
-fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
-    let (active, opened) = (app.session.project.active_map, app.session.opened);
-    let Some(pp) = &mut app.map.popup else { return };
-    if pp.asks.is_empty() {
-        return;
-    }
-    // Another map in view, or another project: the answers belong to layers no longer shown, and
-    // a layer of the same name there must not take them.
-    if pp.map != active || pp.opened != opened {
-        app.map.popup = None;
-        return;
-    }
-    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    let (lon, lat) = (pp.at.x, pp.at.y);
-    let mut landed = Vec::new();
-    pp.asks.retain_mut(|a| match a.slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        Some(r) => {
-            landed.push((a.layer.clone(), std::mem::take(&mut a.also), a.capabilities, a.request.take(), r));
-            false
-        }
-        None => true,
-    });
-    if landed.is_empty() {
-        return;
-    }
+/// Advances one pop-up's landed WMS answers: tells failures, runs the follow-up asks a
+/// capabilities answer names, and returns the features the answers found and the asks still to
+/// wait for. Shared by the shown pop-up and a pinned pop-up's hidden candidate.
+fn process_answers(
+    app: &mut RustGisApp,
+    lon: f64,
+    lat: f64,
+    landed: Vec<(String, Vec<String>, bool, Option<String>, Result<(Vec<u8>, Reach), String>)>,
+) -> (Vec<Value>, Vec<Ask>) {
     let mut found = Vec::new();
     let mut next = Vec::new();
     // Only answers from layers drawn are shown: one hidden while its answer came would otherwise
@@ -6025,33 +6497,189 @@ fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
             found.extend(v["results"].as_array().cloned().unwrap_or_default());
         }
     }
-    let Some(pp) = &mut app.map.popup else { return };
-    pp.asks.extend(next);
-    // Answers that land while the pop-up waits for them: it shows nothing yet, so it opens on the
-    // top result, and selects its feature.
-    let waited = pp.since.elapsed() < ASK_WAIT;
-    if !found.is_empty()
-        && let Some(info) = with_answers(app.session.map(), &pp.info, found)
-    {
-        if waited {
-            pp.index = 0;
-        } else {
-            // The result shown stays shown, wherever the answers went; the first when it was left
-            // out (a layer drawn higher answered, with topmost).
-            let before = results_of(&pp.info);
-            // As the pop-up shows it: an index past the end is the last result.
-            let index = pp.index.min(before.len().saturating_sub(1));
-            pp.index = index_after(&before, index, info["results"].as_array().map(Vec::as_slice).unwrap_or_default());
+    (found, next)
+}
+
+/// Takes the answers that landed out of `asks`: each ask whose slot holds one is removed and
+/// its answer returned, with the layer and request it needs to be told apart.
+fn take_landed(asks: &mut Vec<Ask>) -> Vec<(String, Vec<String>, bool, Option<String>, Result<(Vec<u8>, Reach), String>)> {
+    let mut landed = Vec::new();
+    asks.retain_mut(|a| match a.slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        Some(r) => {
+            landed.push((a.layer.clone(), std::mem::take(&mut a.also), a.capabilities, a.request.take(), r));
+            false
         }
-        pp.info = info;
-        if waited {
+        None => true,
+    });
+    landed
+}
+
+/// Advances the WMS asks that are still to answer: the shown pop-up's, and — behind a pinned
+/// pop-up — a blank click's hidden candidate ([`MapView::pending_identify`]). The candidate is
+/// advanced the same way but never disturbs the shown pop-up: a feature among its answers
+/// promotes it over the pop-up (the pin re-anchoring to the new feature), asks that come up
+/// empty are dropped and leave the pinned pop-up, its selection and its own pixel read as they
+/// were.
+fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
+    let (active, opened) = (app.session.project.active_map, app.session.opened);
+    let mut repaint = false;
+    let mut drop_candidate = false;
+    let mut promote = false;
+    'shown: {
+        let Some(pp) = &mut app.map.popup else { break 'shown };
+        if pp.asks.is_empty() {
+            break 'shown;
+        }
+        // Another map in view, or another project: the answers belong to layers no longer shown, and
+        // a layer of the same name there must not take them.
+        if pp.map != active || pp.opened != opened {
+            app.map.popup = None;
+            break 'shown;
+        }
+        repaint = true;
+        let (lon, lat) = (pp.at.x, pp.at.y);
+        let landed = take_landed(&mut pp.asks);
+        if landed.is_empty() {
+            break 'shown;
+        }
+        let (found, next) = process_answers(app, lon, lat, landed);
+        let Some(pp) = &mut app.map.popup else { break 'shown };
+        pp.asks.extend(next);
+        // Answers that land while the pop-up waits for them: it shows nothing yet, so it opens on the
+        // top result, and selects its feature.
+        let waited = pp.since.elapsed() < ASK_WAIT;
+        if !found.is_empty()
+            && let Some(info) = with_answers(app.session.map(), &pp.info, found)
+        {
+            if waited {
+                pp.index = 0;
+            } else {
+                // The result shown stays shown, wherever the answers went; the first when it was left
+                // out (a layer drawn higher answered, with topmost).
+                let before = results_of(&pp.info);
+                // As the pop-up shows it: an index past the end is the last result.
+                let index = pp.index.min(before.len().saturating_sub(1));
+                pp.index = index_after(&before, index, info["results"].as_array().map(Vec::as_slice).unwrap_or_default());
+            }
+            pp.info = info;
+            // A popup command's pop-up leaves the selection alone, whichever answer lands.
+            if waited && pp.select_owned {
+                select_shown(app);
+            }
+        }
+        let Some(pp) = &mut app.map.popup else { break 'shown };
+        if pp.asks.is_empty() && !is_found(&pp.info) {
+            if app.map.popup_pinned {
+                // The user pinned this pop-up while it asked: an empty answer doesn't close it —
+                // it says so, instead of asking forever.
+                pp.info = json!({"attributes": {tl!("No features found"): ""}});
+            } else {
+                app.map.popup = None;
+            }
+        }
+    }
+    'candidate: {
+        // The candidate only lives beside the pinned pop-up it was started beside: whatever
+        // closed that pop-up (stale data, a deleted map, the ×) takes the candidate with it.
+        if app.map.popup.is_none() {
+            drop_candidate = true;
+            break 'candidate;
+        }
+        let Some(probe) = app.map.pending_identify.as_mut() else { break 'candidate };
+        // The candidate dies with the map or project it was asked of, as the pop-up does.
+        if probe.map != active || probe.opened != opened {
+            drop_candidate = true;
+            break 'candidate;
+        }
+        // By its live instance as well: a map removed from under this index leaves another (a
+        // duplicate) in its place, and the candidate belongs to the map it was asked of, not to
+        // whoever sits at the index now. Renaming keeps the instance; a candidate built without
+        // one (a test's) passes as before.
+        let same_map = app
+            .session
+            .project
+            .maps
+            .get(active)
+            .is_some_and(|m| probe.map_instance.as_ref().is_none_or(|instance| m.instance_id() == *instance));
+        if !same_map {
+            drop_candidate = true;
+            break 'candidate;
+        }
+        let (lon, lat) = (probe.at.x, probe.at.y);
+        if !probe.asks.is_empty() {
+            repaint = true;
+            let landed = take_landed(&mut probe.asks);
+            if landed.is_empty() {
+                break 'candidate;
+            }
+            let (found, next) = process_answers(app, lon, lat, landed);
+            let Some(probe) = app.map.pending_identify.as_mut() else { break 'candidate };
+            probe.asks.extend(next);
+            if !found.is_empty()
+                && let Some(info) = with_answers(app.session.map(), &probe.info, found)
+            {
+                probe.info = info;
+            }
+            // A feature among its answers takes it over as the pop-up; asks that are done and
+            // found nothing leave the pinned pop-up exactly as it is.
+            if has_results(&probe.info) {
+                promote = true;
+            } else if probe.asks.is_empty() {
+                drop_candidate = true;
+            }
+            break 'candidate;
+        }
+        // Its asks are all answered: a feature among them takes it over, or it never will.
+        if has_results(&probe.info) {
+            promote = true;
+        } else {
+            drop_candidate = true;
+        }
+    }
+    if drop_candidate {
+        app.map.pending_identify = None;
+    }
+    if promote && let Some(mut probe) = app.map.pending_identify.take() {
+        // The pin re-anchors to the feature the candidate found, and stays on. Only an Identify
+        // that owns the selection selects what it found; a command's candidate leaves the
+        // selection as it is.
+        let select_owned = probe.select_owned;
+        probe.pin_pos = None;
+        probe.capture_layers(app.session.map());
+        app.map.popup = Some(probe);
+        if select_owned {
             select_shown(app);
         }
     }
-    let Some(pp) = &mut app.map.popup else { return };
-    if pp.asks.is_empty() && !is_found(&pp.info) {
-        app.map.popup = None;
+    if repaint {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
+}
+
+/// The remembered popup size before the corner grip is used: width, height.
+const POPUP_LIMIT_DEFAULT: egui::Vec2 = egui::Vec2::new(310.0, 360.0);
+/// The smallest size the corner grip can set.
+const POPUP_LIMIT_MIN: egui::Vec2 = egui::Vec2::new(240.0, 120.0);
+/// Upward travel on frames moving mostly upward that starts shortening a fitting popup, so a tremor doesn't.
+const POPUP_GRIP_SHRINK_SLOP: f32 = 2.0;
+
+/// One drag of the popup's corner grip, kept in egui's temp data so the height follows the
+/// pointer's travel from where the drag started, not the previous frame's cap.
+#[derive(Clone, Copy)]
+struct PopupGripDrag {
+    /// The height cap the drag follows while active: the remembered cap when it started on
+    /// overflowing rows, or the full content height once a fitting popup starts shrinking.
+    anchor: f32,
+    /// The remembered limit when the drag began, kept so dragging back down restores it.
+    original_limit: f32,
+    /// The pointer's y relative to the press where the followed travel starts: the drag's first
+    /// frame when overflowing, or the start of the buffered upward travel when a fitting popup
+    /// starts shrinking.
+    start_y: f32,
+    /// Upward travel on mostly upward frames, before the slop is passed.
+    up: f32,
+    /// Whether vertical travel currently drives the height.
+    active: bool,
 }
 
 fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
@@ -6060,10 +6688,14 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let Some(pp) = &app.map.popup else { return };
     let t = Tokens::get(ui.ctx());
     let at = pp.at;
-    let Some(anchor) = lonlat_to_screen(app, rect, pp.at) else { return };
-    if !rect.contains(anchor) {
+    let pinned = app.map.popup_pinned;
+    // A pinned pop-up stays on screen where it was pinned even when its feature leaves the view;
+    // unpinned, it is drawn only while its anchor is in view.
+    let anchor_visible = lonlat_to_screen(app, rect, pp.at).filter(|a| rect.contains(*a));
+    if !pinned && anchor_visible.is_none() {
         return;
     }
+    let mut pin_pos = pp.pin_pos;
     // Waiting for the WMS layers' answers, it shows none of the results yet.
     let asking = pp.asking();
     #[cfg(not(target_arch = "wasm32"))]
@@ -6146,14 +6778,17 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
     };
     let p = ui.painter();
-    p.circle_filled(anchor, 6.0, Color32::from_rgb(0x00, 0xE5, 0xFF).gamma_multiply(0.5));
-    p.circle_stroke(anchor, 6.0, Stroke::new(2.0, Color32::from_rgb(0x00, 0xA8, 0xC0)));
+    if let Some(anchor) = anchor_visible {
+        p.circle_filled(anchor, 6.0, Color32::from_rgb(0x00, 0xE5, 0xFF).gamma_multiply(0.5));
+        p.circle_stroke(anchor, 6.0, Stroke::new(2.0, Color32::from_rgb(0x00, 0xA8, 0xC0)));
+    }
     // The popup is as tall as its rows, up to a limit; the corner grip sets the width and that
     // limit, and both are remembered for the next popup.
     let limit_id = egui::Id::unique("identify_popup_limit");
     let shown_id = egui::Id::unique("identify_popup_shown");
     let space = vec2((rect.width() - 24.0).max(240.0), (rect.height() - 24.0).max(140.0));
-    let limit = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(limit_id)).unwrap_or(vec2(310.0, 360.0)).min(space);
+    let remembered = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(limit_id)).unwrap_or(POPUP_LIMIT_DEFAULT);
+    let limit = remembered.min(space);
     let last_h = ui.ctx().data(|d| d.get_temp::<f32>(shown_id)).unwrap_or(limit.y);
     // As wide as the longest name with room for the values beside it, or wider if remembered so.
     // The values wrap, so a long one (a web address) doesn't widen it. Rows wider than this would
@@ -6165,12 +6800,30 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let content_w = (longest_w + beside_w + value_min_w).max(limit.x).min(space.x);
     // On a map too narrow for the longest name, the names wrap and the values keep their room.
     let name_w = longest_w.min(content_w - beside_w - value_min_w).max(0.0);
-    let pos = pos2(
-        (anchor.x + 14.0).min(rect.max.x - content_w - 12.0).max(rect.min.x + 8.0),
-        (anchor.y - 40.0).clamp(rect.min.y + 8.0, (rect.max.y - last_h - 12.0).max(rect.min.y + 8.0)),
-    );
+    let clamp_pos = |p: Pos2| {
+        pos2(
+            p.x.clamp(rect.min.x + 8.0, (rect.max.x - content_w - 12.0).max(rect.min.x + 8.0)),
+            p.y.clamp(rect.min.y + 8.0, (rect.max.y - last_h - 12.0).max(rect.min.y + 8.0)),
+        )
+    };
+    let anchored_pos = || {
+        let a = anchor_visible.unwrap_or(rect.center());
+        clamp_pos(pos2(a.x + 14.0, a.y - 40.0))
+    };
+    let pos = if pinned {
+        let p = clamp_pos(pin_pos.unwrap_or_else(anchored_pos));
+        pin_pos = Some(p);
+        p
+    } else {
+        anchored_pos()
+    };
     let mut close = false;
+    let mut pin_toggle = false;
     let mut new_limit = None;
+    let mut height_limited = false;
+    // The height the header, picture and rows need at their full content, below the border and
+    // gaps: a fitting popup's drawn height, and where the rows stop overflowing.
+    let mut content_h = limit.y;
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
     let key = (&layer, &title, attrs.len());
@@ -6195,6 +6848,11 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
     }
     egui::Area::new(area).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+        // An Area's ui is bounded by last frame's rect, which would keep a popup shortened by the
+        // grip from growing again. Bound it by the map view instead: the popup never outgrows the
+        // view, so the rows keep their 40px floor even when the header and a picture fill up a
+        // small cap, and a shrunk popup can grow back to the full content height.
+        ui.set_max_height(rect.height());
         let frame = egui::Frame::NONE
             .fill(t.menu)
             .stroke(Stroke::new(1.0, t.border_strong))
@@ -6238,6 +6896,30 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                     zoom = true;
                                 }
                             }
+                            // Pin the pop-up: it then stays open at this screen position while
+                            // the map moves or an empty place is clicked, until pressed again
+                            // (or closed with ×). Left of Zoom To in the right-to-left row.
+                            {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                if pinned {
+                                    ui.painter().rect_filled(r, CornerRadius::same(4), t.accent.gamma_multiply(0.18));
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        CornerRadius::same(4),
+                                        Stroke::new(1.0, t.accent.gamma_multiply(0.55)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                // Monochrome ink like × and the other header glyphs; the tinted chip and
+                                // border (drawn above) show the pinned state instead of recolouring it.
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "pin", ink, ink);
+                                let tip = if pinned { tl!("Unpin Popup") } else { tl!("Pin Popup") };
+                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pinned, tip.to_string()));
+                                if resp.on_hover_text(tip).clicked() {
+                                    pin_toggle = true;
+                                }
+                            }
                             // Several features identified: step through them.
                             if results > 1 {
                                 if ui.add_enabled(index + 1 < results, egui::Button::new("›").frame(false)).clicked() {
@@ -6265,6 +6947,8 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                         });
                     });
                 let mut picture_h = 0.0;
+                // What the height limit takes off the picture.
+                let mut picture_cut = 0.0;
                 if let Some(picture) = &picture {
                     let shown =
                         egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 0 }).show(
@@ -6279,7 +6963,9 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                     let room = (limit.y - header.response.rect.height() - 40.0).max(40.0);
                                     let base: f32 = if picture_is_data { 240.0 } else { 180.0 };
                                     let tallest = base.min(room);
-                                    let scale = (ui.available_width() / size.x.max(1.0)).min(tallest / size.y.max(1.0)).min(1.5);
+                                    let scale_to = |h: f32| (ui.available_width() / size.x.max(1.0)).min(h / size.y.max(1.0)).min(1.5);
+                                    let scale = scale_to(tallest);
+                                    picture_cut = size.y * (scale_to(base) - scale);
                                     ui.add(
                                         egui::Image::new((tex.id(), size * scale))
                                             .corner_radius(CornerRadius::same(6))
@@ -6329,7 +7015,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 // Full width, so the scrollbar sits on the right edge; as tall as the rows, up to
                 // the limit.
-                egui::ScrollArea::vertical()
+                let rows = egui::ScrollArea::vertical()
                     .id_salt(("popup_rows", key))
                     .auto_shrink([false, true])
                     .max_height((limit.y - header.response.rect.height() - picture_h).max(40.0))
@@ -6338,50 +7024,69 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                         egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 14, top: 6, bottom: 12 }).show(ui, |ui| {
                             // The values take the width the names leave, so the stripes reach the scrollbar.
                             let value_w = (ui.available_width() - name_w - 12.0).max(value_min_w);
-                            egui::Grid::new(("popup_grid", key)).num_columns(2).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-                                for (k, v) in &attrs {
-                                    let name = egui::Label::new(egui::RichText::new(k).size(11.5).color(t.text_dim));
-                                    if name_w < longest_w {
-                                        ui.scope(|ui| {
-                                            ui.set_width(name_w);
-                                            ui.add(name.wrap());
-                                        });
-                                    } else {
-                                        ui.add(name);
-                                    }
-                                    ui.scope(|ui| {
-                                        // A fixed column: long values wrap, and the stripes span it.
-                                        ui.set_min_width(value_w);
-                                        ui.set_max_width(value_w);
-                                        let text = v.as_str().unwrap_or("");
-                                        // A web address is a link that opens in the browser (a new
-                                        // tab on the web, so the map stays open).
-                                        if let Some(url) = crate::popupmedia::web_link(text) {
-                                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                                            ui.add(
-                                                egui::Hyperlink::from_label_and_url(egui::RichText::new(url).size(11.5), url)
-                                                    .open_in_new_tab(true),
-                                            )
-                                            .context_menu(|ui| {
-                                                if ui.button(tl!("Copy Link")).clicked() {
-                                                    ui.ctx().copy_text(url.to_string());
-                                                    ui.close();
-                                                }
+                            // The key column is as wide as the longest key, even when that is less
+                            // than Grid's default minimum column width, or the rows widen the popup
+                            // past its header.
+                            // A cell of wrapped text starts one line tall: left to itself it takes the
+                            // height its row had in the last frame, so a popup made wider would keep
+                            // the height its values needed when narrow.
+                            let line_h = ui.spacing().interact_size.y;
+                            egui::Grid::new(("popup_grid", key))
+                                .num_columns(2)
+                                .striped(true)
+                                .min_col_width(0.0)
+                                .spacing(vec2(12.0, 4.0))
+                                .show(ui, |ui| {
+                                    for (k, v) in &attrs {
+                                        let name = egui::Label::new(egui::RichText::new(k).size(11.5).color(t.text_dim));
+                                        if name_w < longest_w {
+                                            ui.scope(|ui| {
+                                                ui.set_width(name_w);
+                                                ui.set_max_height(line_h);
+                                                ui.add(name.wrap());
                                             });
                                         } else {
-                                            ui.add(egui::Label::new(egui::RichText::new(text).size(11.5)).wrap());
+                                            ui.add(name);
                                         }
-                                    });
-                                    ui.end_row();
-                                }
-                            });
+                                        ui.scope(|ui| {
+                                            // A fixed column: long values wrap, and the stripes span it.
+                                            ui.set_min_width(value_w);
+                                            ui.set_max_width(value_w);
+                                            ui.set_max_height(line_h);
+                                            let text = v.as_str().unwrap_or("");
+                                            // A web address is a link that opens in the browser (a new
+                                            // tab on the web, so the map stays open).
+                                            if let Some(url) = crate::popupmedia::web_link(text) {
+                                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                                ui.add(
+                                                    egui::Hyperlink::from_label_and_url(egui::RichText::new(url).size(11.5), url)
+                                                        .open_in_new_tab(true),
+                                                )
+                                                .context_menu(|ui| {
+                                                    if ui.button(tl!("Copy Link")).clicked() {
+                                                        ui.ctx().copy_text(url.to_string());
+                                                        ui.close();
+                                                    }
+                                                });
+                                            } else {
+                                                ui.add(egui::Label::new(egui::RichText::new(text).size(11.5)).wrap());
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                });
                         });
                     });
+                // +0.5 absorbs sub-pixel rounding, so rows that just fit don't count as overflowing.
+                // A picture gives way before the rows do, so one cut short counts too.
+                height_limited = picture_cut > 0.5 || rows.content_size.y > rows.inner_rect.height() + 0.5;
+                content_h = header.response.rect.height() + picture_h + picture_cut + rows.content_size.y;
             });
         // The corner grip: dragging it sets the width and the height limit.
         let r = frame.response.rect;
         let grip = Rect::from_min_max(r.max - vec2(16.0, 16.0), r.max);
         let resp = ui.interact(grip, egui::Id::unique("identify_popup_grip"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Resize Popup")));
         let color = if resp.hovered() || resp.dragged() { t.text } else { t.text_dim };
         for k in [4.0, 8.0, 12.0] {
             ui.painter()
@@ -6389,10 +7094,61 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
         if resp.dragged() {
             let d = resp.drag_delta();
+            let total = resp.total_drag_delta().unwrap_or_default();
+            let drag_id = egui::Id::unique("identify_popup_grip_drag");
+            // One drag keeps the cap it follows from and where its followed travel starts,
+            // relative to the press. When the rows overflow, any vertical travel counts (the cap
+            // is the drawn height). When they fit, upward travel on frames moving mostly upward
+            // is buffered past the slop, so sideways tremor during a width drag leaves the
+            // remembered height alone.
+            let fresh = |active: bool| PopupGripDrag { anchor: limit.y, original_limit: limit.y, start_y: total.y - d.y, up: 0.0, active };
+            let mut drag = if resp.drag_started() {
+                fresh(height_limited)
+            } else {
+                ui.ctx().data(|m| m.get_temp::<PopupGripDrag>(drag_id)).unwrap_or_else(|| fresh(height_limited))
+            };
+            if !drag.active {
+                // A mostly sideways frame is width travel: its vertical part is drift and drops
+                // out of the buffer, so only genuinely upward motion starts a shrink.
+                if d.y.abs() > d.x.abs() && height_limited {
+                    // Narrowed since the press, the rows wrapped past the limit: from here on they
+                    // overflow, as if the drag had started so.
+                    drag = fresh(true);
+                } else if d.y.abs() > d.x.abs() {
+                    drag.up = (drag.up - d.y).max(0.0);
+                    if d.y < 0.0 && drag.up >= POPUP_GRIP_SHRINK_SLOP {
+                        drag.active = true;
+                        drag.anchor = content_h;
+                        // The pointer's y before the buffered upward travel: current = start - up.
+                        drag.start_y = total.y + drag.up;
+                        drag.up = 0.0;
+                    }
+                } else if d.x != 0.0 {
+                    drag.up = 0.0;
+                }
+            }
             // From the width shown, which the names can hold wider than the remembered one. Dragged
             // narrower than they allow, it keeps the remembered width.
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
-            new_limit = Some(vec2(w, r.height() + d.y).clamp(vec2(240.0, 120.0), space));
+            let h = if drag.active {
+                let cap = drag.anchor + (total.y - drag.start_y);
+                // Below the full content height the popup follows the slot; above it the rows fit
+                // and a larger remembered cap is kept, so dragging back up shrinks through the same
+                // height instead of snapping.
+                if cap < content_h { cap } else { drag.original_limit.max(cap) }
+            } else {
+                limit.y
+            };
+            let mut new = vec2(w, h).clamp(POPUP_LIMIT_MIN, space);
+            // A side the drag leaves alone keeps what is remembered, not what a small map cut it to.
+            if new.x == limit.x {
+                new.x = remembered.x;
+            }
+            if new.y == limit.y {
+                new.y = remembered.y;
+            }
+            new_limit = Some(new);
+            ui.ctx().data_mut(|m| m.insert_temp(drag_id, drag));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
         drawn = Some((ui.layer_id(), r));
@@ -6425,8 +7181,27 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     if let (true, Some(id)) = (profile, spectral) {
         crate::spectralui::from_identify(app, id, at);
     }
+    if pinned && let Some(pp) = &mut app.map.popup {
+        pp.pin_pos = pin_pos;
+    }
+    if pin_toggle {
+        let now = !app.map.popup_pinned;
+        app.map.popup_pinned = now;
+        if let Some(pp) = &mut app.map.popup {
+            // Pin where the panel is now (not at its anchor); unpinned it follows the anchor again.
+            pp.pin_pos = if now { Some(pos) } else { None };
+        }
+        // Unpinning also lets go of a blank click's hidden candidate: the next empty place closes
+        // the pop-up, as it did before the pin.
+        if !now {
+            app.map.pending_identify = None;
+        }
+    }
     if close {
         app.map.popup = None;
+        // × also lets go of the candidate a blank click was waiting on: the next pop-up starts
+        // clean.
+        app.map.pending_identify = None;
     } else if let (Some(i), Some(pp)) = (step, &mut app.map.popup) {
         pp.index = i;
         select_shown(app);
@@ -8453,12 +9228,258 @@ mod tests {
         h.run_steps(4);
         let key = ("osm_strait_all_4326".to_string(), "Test Feature".to_string(), rows);
         let panel = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("identify_popup", &key)))).expect("the popup area is laid out");
-        use egui_kittest::kittest::Queryable;
-        let close = h.get_by_label("×").rect();
         // The header's padding is 12px (plus the 1px frame stroke): the close button must end on
         // the panel's right edge, not short of it.
-        let gap = panel.right() - close.right();
+        assert_close_button_at_panel_edge(&h, panel);
+    }
+
+    /// The close button ends 12px padding + 1px stroke from the panel's right edge.
+    fn assert_close_button_at_panel_edge(h: &egui_kittest::Harness<'_, RustGisApp>, panel: Rect) {
+        use egui_kittest::kittest::Queryable;
+        let gap = panel.right() - h.get_by_label("×").rect().right();
         assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
+    }
+
+    /// Short keys must not widen the rows past the header: the close button ends on the panel's right edge.
+    #[test]
+    fn a_short_popup_header_reaches_the_panel_right_edge() {
+        let h = popup_harness(vec2(1000., 700.), json!({"name": "Short", "gb": "450000"}));
+        let panel = popup_panel(&h, "Short", 2);
+        assert_close_button_at_panel_edge(&h, panel);
+    }
+
+    /// Just the popup, in a bare harness: fonts are installed once, then `popup` draws each frame.
+    fn bare_popup_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let rect = ui.max_rect();
+                super::popup(app, ui, rect);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    /// A long feature title must yield to the header controls instead of painting underneath
+    /// them: the controls are laid out first, and the title gets only the width left beside them.
+    #[test]
+    fn popup_long_title_leaves_room_for_pin_and_other_controls() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = pixel_app();
+        let title = "DITO Batangas Super Core Data Center";
+        let info = json!({
+            "layer": "datacenters_enriched",
+            "layerId": 0,
+            "fid": 0,
+            "attributes": {
+                "name": title,
+                "address": "Amber Street, 4200 Batangas, Philippines",
+                "city": "Batangas",
+            },
+        });
+        let (map, opened) = (app.session.project.active_map, app.session.opened);
+        app.map.popup = Some(Popup::new(info, Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        let h = bare_popup_harness(app);
+        // The title also appears as the value in the attribute rows; the header one is top-most.
+        let title_rect =
+            h.query_all_by_label(title).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the header title");
+        assert!(title_rect.width() > 40.0, "the header title gets real leftover width, not a collapsed strip: {title_rect:?}");
+        let pin = h.get_by_label("Pin Popup").rect();
+        let zoom = h.get_by_label("Zoom To").rect();
+        let close = h.get_by_label("×").rect();
+        assert!(title_rect.right() <= pin.left() + 0.5, "the long title {title_rect:?} must end before the Pin button {pin:?}");
+        assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
+        assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
+    }
+
+    /// The Pin button sits immediately left of Zoom To in the popup header.
+    #[test]
+    fn pin_button_sits_left_of_zoom_to_in_the_popup_header() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the point opened a feature popup");
+        let pin = h.get_by_label("Pin Popup").rect();
+        // The selection ribbon also has a Zoom To button; take the one in the popup header,
+        // nearest the Pin button's row.
+        let zoom = h
+            .query_all_by_label("Zoom To")
+            .map(|n| n.rect())
+            .min_by(|a, b| (a.center().y - pin.center().y).abs().total_cmp(&(b.center().y - pin.center().y).abs()))
+            .expect("a Zoom To button");
+        let close = h
+            .query_all_by_label("×")
+            .map(|n| n.rect())
+            .filter(|r| r.left() > pin.right())
+            .min_by(|a, b| (a.center().y - pin.center().y).abs().total_cmp(&(b.center().y - pin.center().y).abs()))
+            .expect("the close button");
+        assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
+        assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
+    }
+
+    /// Unpinned, an empty click closes the popup as before. Pinned, empty clicks and panning leave
+    /// it open at the same screen position; clicking another feature replaces what it shows and
+    /// keeps it pinned; pressing Pin again restores the old behaviour.
+    #[test]
+    fn pinned_popup_stays_on_screen_through_blank_clicks_and_panning() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..3 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "clicking a point identifies it");
+        selection_click(&mut h, [3.5, 3.5]);
+        h.step();
+        assert!(h.state().map.popup.is_none(), "an empty click closes an unpinned popup");
+
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..3 {
+            h.step();
+        }
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        assert!(h.query_by_label("Unpin Popup").is_some(), "the active pin names its undo action");
+        let pinned_pos = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned popup remembers its screen place");
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "a pinned popup stays open on an empty click");
+
+        let camera = h.state().session.map().camera.center;
+        let blank = selection_screen(&h, [3.5, 3.5]);
+        let end = blank + vec2(60., -30.);
+        selection_pointer(&mut h, blank, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, end, None, egui::Modifiers::NONE);
+        selection_pointer(&mut h, end, Some(false), egui::Modifiers::NONE);
+        for _ in 0..3 {
+            h.step();
+        }
+        assert_ne!(h.state().session.map().camera.center, camera, "dragging panned the map");
+        assert!(h.state().map.popup.is_some(), "a pinned popup stays open while the map pans");
+        let after = h.state().map.popup.as_ref().unwrap().pin_pos.unwrap();
+        assert!(
+            (after.x - pinned_pos.x).abs() < 0.01 && (after.y - pinned_pos.y).abs() < 0.01,
+            "the pinned popup moved from {pinned_pos:?} to {after:?}"
+        );
+
+        selection_click(&mut h, [2.0, 2.0]);
+        for _ in 0..3 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("still open after clicking another feature");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "clicking another feature replaced the popup");
+        assert!(h.state().map.popup_pinned, "clicking another feature keeps the mode");
+
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(2);
+        assert!(!h.state().map.popup_pinned);
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_none(), "unpinned, an empty click closes it again");
+    }
+
+    /// × closes the popup but keeps the sticky pin mode, so the next popup opens pinned at its own
+    /// anchor; Unpin restores anchor-following. Pin sits in the header, left of ×.
+    #[test]
+    fn pin_toggle_is_remembered_across_popups_and_x_keeps_the_mode() {
+        use egui_kittest::kittest::Queryable;
+        let make = |app: &RustGisApp, name: &str| {
+            Popup::new(
+                json!({"layer": "layer", "attributes": {"name": name}}),
+                Coord::new(10.5, 45.5),
+                app.session.project.active_map,
+                app.session.opened,
+            )
+        };
+        let mut app = pixel_app();
+        app.map.popup = Some(make(&app, "First"));
+        app.map.popup_rev = app.session.revision;
+        let mut h = bare_popup_harness(app);
+        let pin = h.get_by_label("Pin Popup").rect();
+        let close = h.get_by_label("×").rect();
+        assert!(pin.right() <= close.left() + 1.0, "Pin {pin:?} sits left of × {close:?}");
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        assert!(h.query_by_label("Unpin Popup").is_some());
+        let fixed = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned popup keeps its screen position");
+        h.run_steps(3);
+        let again = h.state().map.popup.as_ref().unwrap().pin_pos.unwrap();
+        assert!((again.x - fixed.x).abs() < 0.01 && (again.y - fixed.y).abs() < 0.01, "position is stable");
+
+        h.get_by_label("×").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup.is_none(), "× closes the popup");
+        assert!(h.state().map.popup_pinned, "× keeps the pin mode for the next popup");
+
+        let (map, opened) = {
+            let a = h.state();
+            (a.session.project.active_map, a.session.opened)
+        };
+        let info = json!({"layer": "layer", "attributes": {"name": "Second"}});
+        let app = h.state_mut();
+        app.map.popup = Some(Popup::new(info, Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        h.run_steps(3);
+        assert!(h.state().map.popup_pinned);
+        assert!(h.state().map.popup.as_ref().unwrap().pin_pos.is_some(), "the new popup is pinned at its own anchor");
+        assert!(h.query_by_label("Unpin Popup").is_some());
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(2);
+        assert!(!h.state().map.popup_pinned);
+        assert!(h.state().map.popup.as_ref().unwrap().pin_pos.is_none(), "unpinned, the popup follows its anchor again");
+    }
+
+    /// Map-view gestures (pan, zoom, empty click, navigation) close an unpinned popup through
+    /// `dismiss_popup`; a pinned popup stays open, while another map still closes it.
+    #[test]
+    fn pinned_popup_ignores_map_view_dismissals_only() {
+        let mut app = pixel_app();
+        let fresh = |app: &RustGisApp| {
+            Popup::new(
+                json!({"layer": "layer", "attributes": {"name": "Pinned"}}),
+                Coord::new(10.5, 45.5),
+                app.session.project.active_map,
+                app.session.opened,
+            )
+        };
+        app.map.popup = Some(fresh(&app));
+        app.map.dismiss_popup();
+        assert!(app.map.popup.is_none(), "an unpinned popup closes on map gestures");
+        app.map.popup = Some(fresh(&app));
+        app.map.popup_pinned = true;
+        for _ in 0..3 {
+            app.map.dismiss_popup();
+        }
+        assert!(app.map.popup.is_some(), "a pinned popup survives view gestures");
+        app.map.popup.as_mut().unwrap().map = app.session.project.active_map + 1;
+        app.map.popup_rev = app.session.revision.wrapping_add(1);
+        follow_popup(&mut app);
+        assert!(app.map.popup.is_none(), "another map closes the popup even while pinned");
     }
 
     /// The popup alone on a map of this size, showing one feature with these attributes.
@@ -8488,6 +9509,27 @@ mod tests {
         h.ctx.memory(|m| m.area_rect(egui::Id::unique(("identify_popup", &key)))).expect("the popup area is laid out")
     }
 
+    /// The size the corner grip remembers for the next popup, if the grip has set it.
+    fn remembered_limit(h: &egui_kittest::Harness<'_, RustGisApp>) -> Option<egui::Vec2> {
+        h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit")))
+    }
+
+    /// The grip's drag point, found by its accessible name: a 6px inset from the panel corner.
+    fn grip_drag_point(h: &egui_kittest::Harness<'_, RustGisApp>) -> egui::Pos2 {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Resize Popup").rect().max - vec2(6.0, 6.0)
+    }
+
+    /// A feature with a name and `n` extra fields, for the grip tests.
+    fn feature_of(name: &str, n: usize) -> Value {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!(name));
+        for i in 0..n {
+            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
+        }
+        Value::Object(attrs)
+    }
+
     /// On a map too narrow for the longest name, the name wraps: the values keep their column, and
     /// the popup and its close button stay on the map.
     #[test]
@@ -8513,14 +9555,12 @@ mod tests {
     #[test]
     fn the_popup_grip_starts_from_the_width_shown() {
         let long = "seamark:recommended_track:minimum_depth:of_the_track";
-        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| {
-            h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit"))).map(|l| l.x)
-        };
+        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| remembered_limit(h).map(|l| l.x);
         for (dx, wider) in [(40.0, 40.0), (-40.0, 0.0)] {
             let mut h = popup_harness(vec2(1000., 700.), json!({"name": "A", long: "1"}));
             let before = popup_panel(&h, "A", 2);
             assert!(before.width() > 320.0, "the name holds it wider than the default: {}", before.width());
-            let at = before.max - vec2(6.0, 6.0);
+            let at = grip_drag_point(&h);
             h.drag_at(at);
             h.run_steps(1);
             for step in 1..=4 {
@@ -8532,9 +9572,409 @@ mod tests {
             let after = popup_panel(&h, "A", 2);
             assert!((after.width() - before.width() - wider).abs() <= 1.0, "{dx}: {} to {}", before.width(), after.width());
             if wider == 0.0 {
-                assert_eq!(limit(&h), Some(310.0), "the remembered width stays");
+                assert_eq!(limit(&h), Some(POPUP_LIMIT_DEFAULT.x), "the remembered width stays");
             }
         }
+    }
+
+    /// Dragging only the width of a short popup must leave the remembered height cap alone.
+    #[test]
+    fn resizing_a_short_popup_width_keeps_the_height_limit() {
+        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| remembered_limit(h).expect("the grip remembers the limit");
+        let mut h = popup_harness(vec2(1000., 700.), json!({"name": "Short", "gb": "450000"}));
+        let before = popup_panel(&h, "Short", 2);
+        assert!(before.height() < 250.0, "the short popup should be {}, not capped", before.height());
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        // A little upward drift (4px over the drag) must not count as a vertical drag.
+        for step in 1..=4 {
+            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, -(step as f32)));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(40.0, -4.0));
+        h.run_steps(2);
+        assert_eq!(limit(&h).y, POPUP_LIMIT_DEFAULT.y, "width drag must not remember the short popup's height");
+        assert!((limit(&h).x - 350.0).abs() <= 1.0, "the width still changed: {:?}", limit(&h));
+    }
+
+    /// A popup whose rows fit under the cap can still be shortened by dragging the grip upward.
+    #[test]
+    fn the_popup_grip_shortens_a_fitting_popup() {
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
+        let before = popup_panel(&h, "Medium", rows);
+        assert!(before.height() > 200.0 && before.height() < 340.0, "the popup should fit under the cap: {}", before.height());
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 * step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(0.0, -40.0));
+        h.run_steps(2);
+        let after = popup_panel(&h, "Medium", rows);
+        assert!(
+            (before.height() - after.height() - 40.0).abs() <= 1.5,
+            "dragging up 40px should shorten the popup by 40px: {} -> {}",
+            before.height(),
+            after.height()
+        );
+    }
+
+    /// A drag that starts sideways then goes up still follows the pointer's full upward travel.
+    #[test]
+    fn the_popup_grip_after_a_sideways_start_tracks_the_pointer() {
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
+        let full = popup_panel(&h, "Medium", rows);
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, 0.0));
+            h.run_steps(2);
+        }
+        let mut last = popup_panel(&h, "Medium", rows).height();
+        assert!((last - full.height()).abs() <= 1.5, "the sideways part keeps the height: {last}");
+        for step in 1..=6 {
+            h.hover_at(at + vec2(40.0, -10.0 * step as f32));
+            h.run_steps(2);
+            let now = popup_panel(&h, "Medium", rows).height();
+            assert!(last - now <= 11.5, "step {step}: height jumped from {last} to {now}");
+            last = now;
+        }
+        assert!((full.height() - last - 60.0).abs() <= 1.5, "the full 60px upward travel shrinks it: {} -> {last}", full.height());
+        h.drop_at(at + vec2(40.0, -60.0));
+        h.run_steps(2);
+    }
+
+    /// Rows that overflow the height cap can still be resized vertically with the grip.
+    #[test]
+    fn the_popup_grip_sets_the_height_limit_when_rows_overflow() {
+        let rows = 31;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Tall", 30));
+        let before = popup_panel(&h, "Tall", rows);
+        assert!(before.height() > 340.0, "the tall popup should reach the cap: {}", before.height());
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 * step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(0.0, -40.0));
+        h.run_steps(2);
+        let y = remembered_limit(&h).expect("the grip remembers the limit").y;
+        let want = POPUP_LIMIT_DEFAULT.y - 40.0;
+        assert!((y - want).abs() <= 1.5, "dragging up 40px lowers the remembered height to {want}, not {y}");
+        // A 1px move back down must follow from the shrunk cap, not snap to the original limit.
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.hover_at(at + vec2(0.0, 1.0));
+        h.run_steps(2);
+        let down = remembered_limit(&h).expect("the grip remembers the limit").y;
+        assert!((down - (want + 1.0)).abs() <= 1.5, "1px down from the shrunk cap moves it to {down}, not {}", want + 1.0);
+        h.drop_at(at + vec2(0.0, 1.0));
+        h.run_steps(2);
+    }
+
+    /// With rows overflowing, the cap is the drawn height, so a mostly sideways drag with upward
+    /// drift still follows the pointer vertically.
+    #[test]
+    fn the_popup_grip_on_overflowing_rows_follows_vertical_drift() {
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Tall", 30));
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, -2.5 * step as f32));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(40.0, -10.0));
+        h.run_steps(2);
+        let limit = remembered_limit(&h).expect("the grip remembers the limit");
+        assert!((limit.y - (POPUP_LIMIT_DEFAULT.y - 10.0)).abs() <= 1.5, "drift up 10px lowers the cap to {}, not 350", limit.y);
+        assert!((limit.x - 350.0).abs() <= 1.0, "the width still changed: {limit:?}");
+    }
+
+    /// Dragging a shrunk fitting popup back down hands over to the fitting path without a jump.
+    #[test]
+    fn the_popup_grip_drags_a_shrunk_fitting_popup_back_down() {
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
+        let full = popup_panel(&h, "Medium", rows);
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 * step as f32 / 4.0));
+            h.run_steps(2);
+        }
+        let shrunk = popup_panel(&h, "Medium", rows);
+        assert!((full.height() - shrunk.height() - 40.0).abs() <= 1.5, "{} -> {}", full.height(), shrunk.height());
+        let cap = remembered_limit(&h).expect("the grip remembers the limit").y;
+        assert!(cap < shrunk.height() && shrunk.height() - cap <= 10.0, "the cap {cap} follows the drawn height {}", shrunk.height());
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 + 40.0 * step as f32 / 4.0));
+            h.run_steps(2);
+            let now = popup_panel(&h, "Medium", rows);
+            let want = full.height() - (40.0 - 40.0 * step as f32 / 4.0);
+            assert!((now.height() - want).abs() <= 1.5, "step {step}: height {} should be {want}", now.height());
+        }
+        // Dragging past the content height keeps the popup at its content height.
+        h.hover_at(at + vec2(0.0, 10.0));
+        h.run_steps(2);
+        let lower = popup_panel(&h, "Medium", rows);
+        assert!((lower.height() - full.height()).abs() <= 1.5, "dragging below content keeps {}px, not {}", full.height(), lower.height());
+        h.drop_at(at + vec2(0.0, 10.0));
+        h.run_steps(2);
+        let after = popup_panel(&h, "Medium", rows);
+        assert!((after.height() - full.height()).abs() <= 1.5, "after the drop: {}px, not {}", after.height(), full.height());
+    }
+
+    /// A drag that grows past the content height and comes back up still follows the pointer.
+    #[test]
+    fn the_popup_grip_reversing_from_below_content_follows_the_pointer() {
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(POPUP_LIMIT_DEFAULT.x, 200.0)));
+        h.run_steps(2);
+        let before = popup_panel(&h, "Medium", rows);
+        assert!(before.height() < 250.0, "the seeded cap shows a shorter popup: {}", before.height());
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=5 {
+            h.hover_at(at + vec2(0.0, 30.0 * step as f32));
+            h.run_steps(2);
+        }
+        let tall = popup_panel(&h, "Medium", rows);
+        assert!(tall.height() > 300.0, "dragging down grows to the content height: {}", tall.height());
+        h.hover_at(at + vec2(0.0, 50.0));
+        h.run_steps(2);
+        let back = popup_panel(&h, "Medium", rows);
+        let want = before.height() + 50.0;
+        assert!((back.height() - want).abs() <= 1.5, "at +50px the popup is {want}px, not {}", back.height());
+        h.hover_at(at + vec2(0.0, -2.0));
+        h.run_steps(2);
+        let up = popup_panel(&h, "Medium", rows);
+        let want = before.height() - 2.0;
+        assert!((up.height() - want).abs() <= 1.5, "2px above the press the popup is {want}px, not {}", up.height());
+        h.drop_at(at + vec2(0.0, -2.0));
+        h.run_steps(2);
+    }
+
+    /// Upward drift on mostly sideways frames is width travel: it neither shrinks the popup nor
+    /// carries into the vertical phase that follows; only that phase's upward travel shrinks it.
+    #[test]
+    fn the_popup_grip_ignores_upward_drift_on_sideways_frames() {
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
+        let full = popup_panel(&h, "Medium", rows);
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        // Diagonal, mostly sideways: the 3px of upward drift per frame is width travel.
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, -3.0 * step as f32));
+            h.run_steps(2);
+            let now = popup_panel(&h, "Medium", rows).height();
+            assert!((now - full.height()).abs() <= 1.5, "drift on sideways frames keeps the height: step {step} is {now}");
+        }
+        // The vertical phase: pure upward frames, ending 26px above the drift's end.
+        for top in [-14.0, -26.0, -38.0] {
+            h.hover_at(at + vec2(40.0, top));
+            h.run_steps(2);
+        }
+        let shrunk = popup_panel(&h, "Medium", rows).height();
+        assert!((full.height() - shrunk - 26.0).abs() <= 1.5, "the vertical phase shrinks 26px: {} -> {shrunk}", full.height());
+        h.drop_at(at + vec2(40.0, -38.0));
+        h.run_steps(2);
+    }
+
+    /// At the minimum cap a picture row must not squeeze the attribute rows below their 40px floor.
+    #[test]
+    fn a_min_cap_popup_with_a_picture_keeps_room_for_the_rows() {
+        let mut h = popup_harness(vec2(1000., 700.), json!({"name": "Photo", "photo": "https://example.com/a.jpg"}));
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(POPUP_LIMIT_DEFAULT.x, POPUP_LIMIT_MIN.y)));
+        h.run_steps(2);
+        let panel = popup_panel(&h, "Photo", 2);
+        // Header + picture row + the 40px rows floor + borders and gaps: about 150px. Before the
+        // Area was bounded by the view, the rows sank to about 29px and the popup stayed under 140.
+        assert!(panel.height() >= 140.0, "the rows keep their floor: the popup is only {}", panel.height());
+    }
+
+    /// Narrowing a fitting popup can wrap its values past the cap. Going up or down in the same
+    /// drag then follows the pointer from the height shown.
+    #[test]
+    fn the_popup_grip_follows_a_popup_that_overflowed_while_narrowing() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!("Wrapped"));
+        for i in 0..6 {
+            attrs.insert(format!("field_{i}"), json!("a value that fits on one line of a wide popup and takes several in a narrow one"));
+        }
+        for by in [-10.0, 10.0] {
+            let mut h = popup_harness(vec2(1200., 700.), Value::Object(attrs.clone()));
+            let height = |h: &egui_kittest::Harness<'_, RustGisApp>| popup_panel(h, "Wrapped", 7).height();
+            let seed = |h: &mut egui_kittest::Harness<'_, RustGisApp>, y: f32| {
+                h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(900.0, y)));
+                h.run_steps(4);
+            };
+            // The cap is just above what the wide popup needs, whatever the fonts.
+            seed(&mut h, 600.0);
+            let wide = height(&h);
+            seed(&mut h, wide + 5.0);
+            assert!((height(&h) - wide).abs() <= 1.0, "it fits while wide: {wide}");
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            for step in 1..=6 {
+                h.hover_at(at - vec2(100.0 * step as f32, 0.0));
+                h.run_steps(2);
+            }
+            let narrow = height(&h);
+            assert!(narrow > wide + 5.0, "narrowed, its rows reach the cap: {wide} to {narrow}");
+            for step in 1..=4 {
+                h.hover_at(at + vec2(-600.0, by * step as f32));
+                h.run_steps(2);
+                let want = narrow + by * step as f32;
+                assert!((height(&h) - want).abs() <= 1.5, "step {step} of {by}: {}px tall, not {want}", height(&h));
+            }
+            h.drop_at(at + vec2(-600.0, by * 4.0));
+            h.run_steps(2);
+        }
+    }
+
+    /// Widening a popup until its values fit on one line takes away the height they wrapped to.
+    #[test]
+    fn widening_a_popup_shortens_the_rows_that_no_longer_wrap() {
+        let long = "a value that fits on one line of a wide popup and takes several in a narrow one";
+        let height_at = |h: &mut egui_kittest::Harness<'_, RustGisApp>, w: f32| {
+            h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(w, 600.0)));
+            h.run_steps(4);
+            popup_panel(h, "Short", 3).height()
+        };
+        let mut h = popup_harness(vec2(1200., 700.), json!({"name": "Short", "a": long, "b": long}));
+        let mut one_line = popup_harness(vec2(1200., 700.), json!({"name": "Short", "a": "x", "b": "x"}));
+        let want = height_at(&mut one_line, 900.0);
+        let narrow = height_at(&mut h, 300.0);
+        assert!(narrow > want + 10.0, "narrow, the values wrap: {narrow}, one line each {want}");
+        let wide = height_at(&mut h, 900.0);
+        assert!((wide - want).abs() <= 1.0, "wide, each takes one line: {wide}px tall, not {want}");
+    }
+
+    /// A picture gives way before the rows do, so a popup with one shrinks and grows with the grip
+    /// without jumping to its full height, in one drag or in two, with a row under it or none.
+    #[test]
+    fn the_popup_grip_resizes_a_popup_with_a_picture() {
+        use base64::Engine;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(200, 200, image::Rgba([90, 140, 200, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let photo = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        for (attrs, title, rows) in [(json!({"name": "Photo", "photo": photo}), "Photo", 1), (json!({"photo": photo}), "Feature", 0)] {
+            let mut h = popup_harness(vec2(1000., 700.), attrs);
+            let height = |h: &egui_kittest::Harness<'_, RustGisApp>| popup_panel(h, title, rows).height();
+            let full = height(&h);
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            let mut last = full;
+            for up in [10.0, 40.0, 70.0, 100.0] {
+                h.hover_at(at - vec2(0.0, up));
+                // Every frame, so that a flicker shows.
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    let now = height(&h);
+                    assert!(now <= last + 1.5, "{title}: {up}px up, it grew from {last} to {now}");
+                    last = now;
+                }
+            }
+            assert!(full - last >= 90.0, "{title}: 100px up shortens it: {full} to {last}");
+            for up in [70.0, 40.0] {
+                h.hover_at(at - vec2(0.0, up));
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    let now = height(&h);
+                    assert!(now >= last - 1.5 && now <= last + 31.5, "{title}: back to {up}px up, it went from {last} to {now}");
+                }
+                last = height(&h);
+            }
+            h.drop_at(at - vec2(0.0, 40.0));
+            h.run_steps(2);
+            let short = height(&h);
+            assert!(full - short >= 25.0, "{title}: it stays shortened: {full} to {short}");
+            // A second drag, downward only, brings the picture back.
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            for step in 1..=5 {
+                h.hover_at(at + vec2(0.0, 20.0 * step as f32));
+                h.run_steps(2);
+            }
+            h.drop_at(at + vec2(0.0, 100.0));
+            h.run_steps(2);
+            assert!((height(&h) - full).abs() <= 1.5, "{title}: 100px down restores it: {} not {full}", height(&h));
+        }
+    }
+
+    /// On a map smaller than the remembered size, a drag along one side leaves the other side's
+    /// remembered size alone.
+    #[test]
+    fn resizing_a_popup_on_a_small_map_keeps_the_other_side() {
+        for (size, n, by) in [(vec2(500., 300.), 1, vec2(-40.0, 0.0)), (vec2(300., 700.), 30, vec2(0.0, -40.0))] {
+            let mut h = popup_harness(size, feature_of("Small", n));
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            for step in 1..=4 {
+                h.hover_at(at + by * (step as f32 / 4.0));
+                h.run_steps(1);
+            }
+            h.drop_at(at + by);
+            h.run_steps(2);
+            assert_eq!(remembered_limit(&h), Some(POPUP_LIMIT_DEFAULT + by), "on a {size:?} map");
+        }
+    }
+
+    /// In the whole map view, the grip resizes a pinned popup in place without panning the map,
+    /// and unpinning it keeps the size.
+    #[test]
+    fn a_pinned_popup_resizes_in_place_and_keeps_its_size_unpinned() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        h.run_steps(4);
+        selection_click(&mut h, [0.5, 0.5]);
+        h.run_steps(3);
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        let place = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned in place");
+        let camera = h.state().session.map().camera.center;
+        let before = h.get_by_label("Resize Popup").rect().max;
+        let at = grip_drag_point(&h);
+        // From the pin button to the grip first, as a mouse goes, so that isn't part of the drag.
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, 0.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(40.0, 0.0));
+        h.run_steps(3);
+        let limit = remembered_limit(&h).expect("the grip remembers the limit");
+        let after = h.get_by_label("Resize Popup").rect().max;
+        assert!((after - before - vec2(40.0, 0.0)).length() <= 1.5, "the corner follows the pointer: {before:?} to {after:?}");
+        assert_eq!(h.state().session.map().camera.center, camera, "the map doesn't pan");
+        assert_eq!(h.state().map.popup.as_ref().expect("it stays open").pin_pos, Some(place), "it stays where it was pinned");
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(3);
+        assert!(h.state().map.popup.is_some() && !h.state().map.popup_pinned);
+        assert_eq!(remembered_limit(&h), Some(limit), "unpinning keeps the size");
     }
 
     #[test]
@@ -9040,6 +10480,7 @@ mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let set = |map: &mut Map, shadow: f64, visible: bool| {
             let l = map.layer_mut(id).unwrap();
@@ -9318,6 +10759,442 @@ mod tests {
             pp.info["results"].as_array().unwrap().iter().map(|r| r["tileLayer"].as_str().or(r["layer"].as_str()).unwrap()).collect();
         assert_eq!((shown, pp.index), (vec!["Over", "Countries"], 0));
         assert!(app.session.map().layer_by_name("Countries").unwrap().selection.is_empty());
+    }
+
+    /// A blank click's WMS ask behind a pinned pop-up that comes up empty is dropped without a
+    /// trace: the pinned pop-up keeps its feature and place, the selection stays, and the pin
+    /// stays on (#6412).
+    #[test]
+    fn pinned_popup_stands_while_its_background_wms_ask_comes_up_empty() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        s.run("map.popupMode", &json!({"mode": "visible"})).unwrap();
+        // The shown pop-up: a real feature at the click, its asks answered before it opens.
+        let mut info = s.run("identify", &json!({"lon": 8.6, "lat": 46.65, "tolerancePx": 0})).unwrap();
+        assert_eq!(info["layer"], "Countries");
+        let (layer_id, row) = (info["layerId"].as_u64().unwrap(), info["row"].as_u64().unwrap());
+        info.as_object_mut().unwrap().remove("featureInfo");
+        // A blank click on the open sea: nothing found, only the WMS layers asked.
+        let blank = s.run("identify", &json!({"lon": -30.0, "lat": 0.0, "tolerancePx": 0})).unwrap();
+        assert!(blank["featureInfo"].is_array(), "the blank click only asks the WMS layer: {blank}");
+        assert!(results_of(&blank).is_empty(), "the blank click found no feature");
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let mut pp = Popup::new(info, Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.session.run("select.rows", &json!({"layer": layer_id, "rows": [row]})).unwrap();
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let selected = |app: &RustGisApp| app.session.map().layer_by_name("Countries").unwrap().selection.clone();
+        assert_eq!(selected(&app).len(), 1, "the pop-up's feature is selected");
+        // The blank click's ask waits in the background; its answer finds nothing. The ask is
+        // pushed by hand (a real one would fetch), with its answer already in.
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        let empty = br#"{"type":"FeatureCollection","features":[]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((empty.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "an empty answer drops the candidate");
+        let pp = app.map.popup.as_ref().expect("the pinned pop-up survives the empty answer");
+        assert_eq!((pp.at.x, pp.at.y), (8.6, 46.65), "the pinned pop-up stays where it was");
+        assert_eq!(pp.info["layer"], "Countries", "the pinned pop-up keeps its feature");
+        assert!(app.map.popup_pinned, "the pin stays on");
+        assert_eq!(selected(&app).len(), 1, "the selection is untouched");
+    }
+
+    /// When the blank click's background WMS ask finds a feature, it takes the pinned pop-up's
+    /// place: the pin stays on and re-anchors to the new feature (#6412).
+    #[test]
+    fn pinned_popup_yields_to_the_feature_its_background_wms_ask_finds() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        s.run("map.popupMode", &json!({"mode": "visible"})).unwrap();
+        let mut info = s.run("identify", &json!({"lon": 8.6, "lat": 46.65, "tolerancePx": 0})).unwrap();
+        let (layer_id, row) = (info["layerId"].as_u64().unwrap(), info["row"].as_u64().unwrap());
+        info.as_object_mut().unwrap().remove("featureInfo");
+        let blank = s.run("identify", &json!({"lon": -30.0, "lat": 0.0, "tolerancePx": 0})).unwrap();
+        assert!(results_of(&blank).is_empty(), "the blank click found no feature: {blank}");
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let mut pp = Popup::new(info, Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        pp.pin_pos = Some(egui::pos2(100.0, 100.0));
+        app.map.popup = Some(pp);
+        app.session.run("select.rows", &json!({"layer": layer_id, "rows": [row]})).unwrap();
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "the promoted candidate is gone");
+        let pp = app.map.popup.as_ref().expect("the answer's feature takes the pop-up's place");
+        let shown: Vec<_> =
+            pp.info["results"].as_array().unwrap().iter().map(|r| r["tileLayer"].as_str().or(r["layer"].as_str()).unwrap()).collect();
+        assert_eq!(shown, vec!["Over"], "the found feature is what the pop-up shows");
+        assert_eq!(pp.info["results"][0]["attributes"]["name"], "Bern");
+        assert!(app.map.popup_pinned, "the pin stays on across the swap");
+        assert!(pp.pin_pos.is_none(), "the pin re-anchors to the new feature's own place");
+        assert!(
+            app.session.map().layer_by_name("Countries").unwrap().selection.is_empty(),
+            "browsing to a service result clears the vector selection"
+        );
+    }
+
+    /// A blank click beside a pinned pop-up must not start its own pixel read on the pop-up: the
+    /// pop-up keeps waiting on the read it already had (#6412).
+    #[test]
+    fn a_blank_click_beside_a_pinned_popup_leaves_its_pixel_read_alone() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "clicking a point identifies it");
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        // The pop-up is mid pixel read (as a raster's pixel pop-up is while it reads).
+        let slot: crate::Slot<Result<rustgis_engine::cmd::reads::Read, String>> = crate::Slot::default();
+        let kept = slot.clone();
+        let app = h.state_mut();
+        let pp = app.map.popup.as_mut().unwrap();
+        pp.pixel_read = Some(slot);
+        // The marker goes on the result entry the engine puts the hit in — `start_pixel_read`
+        // checks the results — or its call would return without ever replacing the slot.
+        pp.info["results"][0]["pixelState"] = json!("pending");
+        // A blank click: with the pin on, the pop-up stays and keeps its own read.
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        let app = h.state();
+        let pp = app.map.popup.as_ref().expect("the pinned pop-up survives the blank click");
+        assert!(
+            pp.pixel_read.as_ref().is_some_and(|r| std::sync::Arc::ptr_eq(r, &kept)),
+            "the blank click must not take over the pop-up's pixel read"
+        );
+        assert_eq!(pp.info["results"][0]["pixelState"], "pending", "the pop-up keeps waiting on its own read");
+    }
+
+    /// A selection harness with a queryable WMS layer ("Over", drawn over everything) in
+    /// visible pop-up mode and the Explore tool set. Its identify fetches are held in the
+    /// returned receiver until the test answers them; the caller holds a fetching turn.
+    fn wms_selection_harness()
+    -> (egui_kittest::Harness<'static, RustGisApp>, std::sync::mpsc::Receiver<(String, rustgis_engine::render::rustgis_tiles::cache::Done)>)
+    {
+        use rustgis_engine::render::rustgis_tiles::cache;
+        let (send, requests) = std::sync::mpsc::channel();
+        // Hold only identify requests; tile fetches fail fast and harmlessly.
+        cache::set_fetcher(move |url, done| {
+            let lower = url.to_ascii_lowercase();
+            if lower.contains("request=getcapabilities") || lower.contains("request=getfeatureinfo") {
+                send.send((url, done)).unwrap();
+            } else {
+                done(Err("tile fixture failure".into()));
+            }
+        });
+        let mut h = selection_harness();
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        h.state_mut().run("map.addTiles", json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        h.state_mut().run("map.popupMode", json!({"mode": "visible"})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        (h, requests)
+    }
+
+    /// A `ui.identify` on a real feature invalidates a blank click's still-pending WMS
+    /// candidate: the late answer cannot take the newer pop-up over afterwards. The command's
+    /// pinned blank behavior matches an Explore click's, too.
+    #[test]
+    fn ui_identify_invalidates_a_blank_clicks_pending_wms_candidate() {
+        use egui_kittest::kittest::Queryable;
+        let _turn = crate::fetching::turn();
+        let (mut h, requests) = wms_selection_harness();
+        // The pinned pop-up: the point at [0.5, 0.5].
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "clicking a point identifies it");
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        // A blank click the WMS layer covers: its ask waits as a hidden candidate.
+        selection_click(&mut h, [3.5, 1.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.pending_identify.is_some(), "the blank click's WMS ask waits in the background");
+        // A `ui.identify` on the real feature at [2.0, 2.0]: the newer Identify invalidates the
+        // candidate and takes the pop-up.
+        h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+        for _ in 0..3 {
+            h.step();
+        }
+        assert!(h.state().map.pending_identify.is_none(), "the newer Identify invalidates the candidate");
+        let pp = h.state().map.popup.as_ref().expect("the command opens the feature's pop-up");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the command's pop-up is at the identified point");
+        // Whatever WMS answers land late must not take the newer pop-up over.
+        while let Ok((_, done)) = requests.try_recv() {
+            done(Err("WMS fixture failure".into()));
+        }
+        for _ in 0..3 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("the newer pop-up survives");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the late answer does not take the pop-up over");
+    }
+
+    /// A `map.remove` command that deletes the active map leaves a duplicate in its place (the
+    /// same index, the same project, the same named WMS layer): a candidate asked on the
+    /// removed map must not answer there, even with its answer ready for the frame. Its live
+    /// instance, beside the index, is what tells the maps apart.
+    #[test]
+    fn removing_the_active_map_drops_a_candidates_ready_answer() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        let original = s.project.maps[s.project.active_map].name.clone();
+        // The duplicate holds the same named WMS layer; ask on the original.
+        s.run("map.duplicate", &json!({})).unwrap();
+        s.run("map.activate", &json!({"name": original})).unwrap();
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        // The pinned pop-up on the original map, and the blank click's candidate — whose
+        // answer is already in.
+        let mut pp = Popup::new(json!({"layer": "Notes", "attributes": {"name": "A"}}), Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        probe.map_instance = Some(app.session.map().instance_id());
+        probe.select_owned = true;
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        // The ordinary command deletes the active map: the duplicate takes index 0, and the
+        // candidate's index and project still match — its name does not.
+        app.session.run("map.remove", &json!({"name": original})).unwrap();
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "the candidate dies with its map, by instance");
+        let pp = app.map.popup.as_ref().expect("the shown pop-up stays as it was");
+        assert!((pp.at.x - 8.6).abs() < 0.001, "the pinned pop-up is untouched by the swap");
+        assert!(
+            results_of(&pp.info).iter().all(|v| v["attributes"]["name"] != "Bern"),
+            "the candidate's answer never took the pop-up over"
+        );
+    }
+
+    /// The `ui.identify` command keeps the selection as it always has: a local feature's pop-up
+    /// opens without selecting it, and a WMS-only waiting pop-up opens without clearing — only
+    /// an Explore click owns the selection (embedding pages run this command).
+    #[test]
+    fn ui_identify_leaves_the_selection_as_the_command_always_has() {
+        let _turn = crate::fetching::turn();
+        let (mut h, _requests) = wms_selection_harness();
+        h.state_mut().run("select.rows", json!({"layer": "Points", "rows": [0]})).unwrap();
+        // A local feature's pop-up: it opens, and the earlier selection stays.
+        h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+        for _ in 0..2 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("the command opens the feature's pop-up");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the command's pop-up is at the identified point");
+        assert_eq!(selection_rows(&h), vec![0], "a local feature's pop-up opens without touching the selection");
+        // A WMS-only spot: the waiting pop-up opens, and the selection still stays.
+        h.state_mut().run("ui.identify", json!({"lon": 3.5, "lat": 1.5})).unwrap();
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the WMS-only spot opens the waiting pop-up");
+        assert_eq!(selection_rows(&h), vec![0], "a WMS-only pop-up opens without clearing the selection");
+    }
+
+    /// Renaming the active map keeps a hidden candidate: the live instance identifies the map
+    /// across a rename, so its answer still takes the pop-up over (a name binding would have
+    /// dropped it).
+    #[test]
+    fn renaming_the_active_map_keeps_a_candidates_answer() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        let original = s.project.maps[s.project.active_map].name.clone();
+        s.run("map.duplicate", &json!({})).unwrap();
+        s.run("map.activate", &json!({"name": original})).unwrap();
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let instance = app.session.map().instance_id();
+        let mut pp = Popup::new(json!({"layer": "Notes", "attributes": {"name": "A"}}), Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        probe.map_instance = Some(instance);
+        probe.select_owned = true;
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        // Renaming the map the candidate was asked of keeps it: the instance still matches.
+        app.session.run("map.rename", &json!({"name": "Renamed"})).unwrap();
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "the promoted candidate is gone");
+        let pp = app.map.popup.as_ref().expect("the answer lands on the renamed map");
+        let shown: Vec<_> =
+            pp.info["results"].as_array().unwrap().iter().map(|r| r["tileLayer"].as_str().or(r["layer"].as_str()).unwrap()).collect();
+        assert_eq!(shown, vec!["Over"], "the found feature is what the pop-up shows");
+        assert_eq!(pp.info["results"][0]["attributes"]["name"], "Bern");
+        assert!(app.map.popup_pinned, "the pin stays on");
+    }
+
+    /// A command's hidden candidate is promoted without touching the selection: the command's
+    /// Identify doesn't own it. An Explore click's candidate still selects what it found.
+    #[test]
+    fn a_command_candidates_promotion_leaves_the_selection_alone() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        s.run("map.popupMode", &json!({"mode": "visible"})).unwrap();
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        let countries = app.session.map().layer_by_name("Countries").unwrap().id;
+        app.session.run("select.rows", &json!({"layer": countries, "rows": [3]})).unwrap();
+        // The pinned pop-up: a real feature, as a click's would be.
+        let mut pp = Popup::new(
+            json!({"layer": "Countries", "layerId": countries, "row": 3, "fid": 3, "attributes": {"name": "Pinned"}}),
+            Coord::new(8.6, 46.65),
+            map,
+            opened,
+        );
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        // The command's blank click waits in the background: it does not own the selection.
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        probe.map_instance = Some(app.session.map().instance_id());
+        probe.select_owned = false;
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        // A second WMS layer, whose answer comes after the first one promoted the candidate.
+        let later: crate::Slot<Result<(Vec<u8>, Reach), String>> = crate::Slot::default();
+        probe.asks.push(Ask { layer: "Over".into(), also: Vec::new(), capabilities: false, request: None, slot: later.clone() });
+        app.map.pending_identify = Some(probe);
+        follow_asks(&mut app, &egui::Context::default());
+        let pp = app.map.popup.as_ref().expect("the answer's feature takes the pop-up's place");
+        assert_eq!(pp.info["results"][0]["attributes"]["name"], "Bern", "the candidate was promoted");
+        assert_eq!(
+            app.session.map().layer_by_name("Countries").unwrap().selection.len(),
+            1,
+            "a command's promotion leaves the selection as it is"
+        );
+        let basel = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Basel"},"geometry":null}]}"#;
+        *later.lock().unwrap() = Some(Ok((basel.to_vec(), Reach::Local)));
+        follow_asks(&mut app, &egui::Context::default());
+        let pp = app.map.popup.as_ref().expect("the promoted pop-up stays");
+        assert_eq!(pp.info["results"].as_array().map(Vec::len), Some(2), "the later answer landed: {}", pp.info);
+        assert_eq!(
+            app.session.map().layer_by_name("Countries").unwrap().selection.len(),
+            1,
+            "a later answer leaves the selection as it is"
+        );
+    }
+
+    /// With the sticky pin on but no result shown, a second WMS-only click replaces the waiting
+    /// pop-up: the first click's answer must not discard the newer request.
+    #[test]
+    fn the_newest_wms_only_click_replaces_a_pinned_waiting_popup() {
+        let _turn = crate::fetching::turn();
+        let (mut h, requests) = wms_selection_harness();
+        h.state_mut().map.popup_pinned = true;
+        selection_click(&mut h, [3.5, 1.5]);
+        h.run_steps(2);
+        let (_, first) = requests.try_recv().expect("the first click asks the WMS layer");
+        selection_click(&mut h, [1.5, 3.5]);
+        h.run_steps(2);
+        assert!(h.state().map.pending_identify.is_none(), "no candidate waits behind a pop-up without a result");
+        first(Err("WMS fixture failure".into()));
+        h.run_steps(3);
+        let pp = h.state().map.popup.as_ref().expect("the newer request's pop-up is still open");
+        assert!((pp.at.x - 1.5).abs() < 0.2 && (pp.at.y - 3.5).abs() < 0.2, "the pop-up is the newer click's: {:?}", pp.at);
+        assert!(!pp.asks.is_empty(), "the newer request still waits for its answer");
+    }
+
+    /// A waiting pop-up that the user pins keeps its place when its answer comes up empty: it
+    /// says so instead of closing — the pin outranks the empty answer.
+    #[test]
+    fn a_pinned_waiting_popup_survives_an_empty_answer() {
+        let _turn = crate::fetching::turn();
+        use egui_kittest::kittest::Queryable;
+        let (mut h, requests) = wms_selection_harness();
+        // A blank click the WMS layer covers: the waiting pop-up opens.
+        selection_click(&mut h, [3.5, 1.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the blank click asks the WMS layer");
+        // The user pins it while it waits.
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        // Its answer comes up empty: the pinned pop-up stays and says so.
+        let (_, done) = requests.try_recv().unwrap();
+        done(Err("WMS fixture failure".into()));
+        for _ in 0..3 {
+            h.step();
+        }
+        let app = h.state();
+        let pp = app.map.popup.as_ref().expect("the pinned waiting pop-up survives the empty answer");
+        assert!(pp.asks.is_empty(), "the ask is done");
+        assert!(
+            pp.info["attributes"].get("No features found").is_some(),
+            "the pop-up says the answer was empty: {:?}",
+            pp.info["attributes"]
+        );
+        assert!(app.map.popup_pinned, "the pin stays on");
     }
 
     /// Browsing to a service result clears vector selection without an Undo step. A Similar
@@ -10610,6 +12487,1224 @@ mod tests {
         selection_pointer(&mut h, at, Some(false), shift);
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert!(moved(&h).is_empty(), "the Shift-click left no step of its own");
+    }
+
+    use rustgis_engine::map::line_place::{LineSide, nearest_on_line};
+    type TestUi<'a> = egui_kittest::Harness<'a, RustGisApp>;
+
+    /// A line named Ridge labelled along it, five points off, with the Move Label tool on.
+    fn trail_harness(line: &[[f64; 2]]) -> TestUi<'static> {
+        let mut h = selection_harness();
+        h.state_mut().run("layer.template", json!({"template": "lines", "name": "Trails"})).unwrap();
+        let line = json!({"type": "LineString", "coordinates": line});
+        h.state_mut().run("edit.addFeature", json!({"layer": "Trails", "geometry": line, "attributes": {"name": "Ridge"}})).unwrap();
+        let id = h.state().session.map().layer_by_name("Trails").unwrap().id;
+        if let Some(l) = h.state_mut().session.map_mut().layer_mut(id) {
+            l.labels.enabled = true;
+            l.labels.default.field = "name".into();
+        }
+        h.state_mut().run("labels.placement", json!({"layer": id, "position": "curved", "lineOffset": 2})).unwrap();
+        h.state_mut().run("labels.class.update", json!({"layer": id, "slide": true})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool": "moveLabel"})).unwrap();
+        h
+    }
+
+    /// Where Ridge's label is on the screen, once the map is drawn as it is now.
+    fn ridge(h: &mut TestUi<'_>) -> Pos2 {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            h.step();
+            let settled = !h.state().map.drawing()
+                && !h.state().map.tilt_settle.busy()
+                && h.state()
+                    .map
+                    .key
+                    .is_some_and(|k| k.rev == h.state().session.revision && k.sources == rustgis_engine::map::source::generation());
+            if let Some(l) = h.state().map.labels.iter().find(|l| ["Ridge", "Rg"].contains(&l.text.as_str())).filter(|_| settled) {
+                return h.state().map.view_rect.unwrap().0.min + vec2(l.x, l.y);
+            }
+            assert!(std::time::Instant::now() < end, "the name is never drawn");
+            std::thread::sleep(std::time::Duration::from_millis(2)); // test-wait: legacy polling for rendered labels
+        }
+    }
+
+    fn ridge_moved(h: &TestUi<'_>) -> Option<rustgis_engine::map::symbology::MovedLabel> {
+        h.state().session.map().layer_by_name("Trails").unwrap().labels.default.moved.first().copied()
+    }
+
+    /// Grabs Ridge and moves it by `by`, the button still down: where the pointer is. A background read that
+    /// lands since the map was drawn makes the grab a pan ([`label_at_where`]), and one of another test's
+    /// counts too: then, and only then, the view is put back and it is grabbed again, as a user would.
+    fn hold_ridge(h: &mut TestUi<'_>, by: egui::Vec2, keys: egui::Modifiers) -> Pos2 {
+        hold_ridge_of(h, by, keys, |l| ["Ridge", "Rg"].contains(&l.text.as_str()))
+    }
+
+    /// [`hold_ridge`], of the labels drawn the first that `is`.
+    fn hold_ridge_of(h: &mut TestUi<'_>, by: egui::Vec2, keys: egui::Modifiers, is: impl Fn(&PlacedLabel) -> bool) -> Pos2 {
+        for _ in 0..100 {
+            ridge(h);
+            let label = h.state().map.labels.iter().find(|l| is(l)).expect("drawn");
+            let at = h.state().map.view_rect.unwrap().0.min + vec2(label.x, label.y);
+            let drawn = h.state().map.key.unwrap().sources;
+            let camera = h.state().session.map().camera;
+            selection_pointer(h, at, None, keys);
+            selection_pointer(h, at, Some(true), keys);
+            for i in 1..=6 {
+                selection_pointer(h, at + by * (i as f32 / 6.0), None, keys);
+            }
+            if h.state().map.moving_label.is_some() || rustgis_engine::map::source::generation() == drawn {
+                return at + by;
+            }
+            selection_pointer(h, at + by, Some(false), keys);
+            h.state_mut().session.map_mut().camera = camera;
+        }
+        panic!("a read landed at each of 100 grabs");
+    }
+
+    fn drag_ridge(h: &mut TestUi<'_>, by: egui::Vec2, keys: egui::Modifiers) {
+        let at = hold_ridge(h, by, keys);
+        selection_pointer(h, at, Some(false), keys);
+    }
+
+    /// A line's curved label dragged with the Move Label tool slides along its line, changes sides
+    /// across it, moves by the arrow keys while the map stays, and leaves the line with Alt.
+    #[test]
+    fn move_label_slides_a_curved_label_along_its_line() {
+        let mut h = trail_harness([[0.0, 2.0], [4.0, 2.0]].as_slice());
+        let none = egui::Modifiers::NONE;
+        let before = ridge(&mut h);
+        drag_ridge(&mut h, vec2(40.0, -30.0), none);
+        let first = ridge_moved(&h).expect("kept").line.expect("on its line");
+        assert!(first.along > 0.5 && first.side == LineSide::Left, "{first:?}");
+        let after = ridge(&mut h);
+        assert!((after.x - before.x - 40.0).abs() < 2.0 && (after.y - before.y).abs() < 1.0, "beside its line: {before:?} {after:?}");
+        drag_ridge(&mut h, vec2(0.0, 40.0), none);
+        assert_eq!(ridge_moved(&h).unwrap().line.unwrap().side, LineSide::Right);
+        // The arrow keys: along the line, one step to undo, the map where it was.
+        let camera = h.state().session.map().camera;
+        let was = ridge_moved(&h).unwrap().line.unwrap().along;
+        ridge(&mut h);
+        h.key_press(egui::Key::ArrowLeft);
+        h.step();
+        let nudged = ridge_moved(&h).unwrap().line.unwrap().along;
+        assert!(nudged < was && nudged > was - 0.1, "{was} {nudged}");
+        assert_eq!(h.state().session.map().camera, camera);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(ridge_moved(&h).unwrap().line.unwrap().along, was);
+        // With Alt, off its line as before.
+        drag_ridge(&mut h, vec2(0.0, 60.0), egui::Modifiers::ALT);
+        assert!(ridge_moved(&h).unwrap().line.is_none());
+        // Shift-click puts a slid one back, a step to undo.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let slid = ridge_moved(&h).unwrap();
+        // (Again if a read landed at the click, as [`hold_ridge`] grabs again.)
+        for _ in 0..100 {
+            let at = ridge(&mut h);
+            let drawn = h.state().map.key.unwrap().sources;
+            for down in [None, Some(true), Some(false)] {
+                selection_pointer(&mut h, at, down, egui::Modifiers::SHIFT);
+            }
+            if ridge_moved(&h).is_none() || rustgis_engine::map::source::generation() == drawn {
+                break;
+            }
+            // (Past the time of a double-click, which zooms.)
+            h.run_steps(30);
+        }
+        assert!(ridge_moved(&h).is_none());
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(ridge_moved(&h), Some(slid));
+    }
+
+    /// Whether a drag slides a line's label or moves it off its line, by its class's slide,
+    /// whether the label is off its line already, and Alt: every case.
+    #[test]
+    fn a_class_and_alt_say_how_a_label_moves() {
+        const ALT: egui::Modifiers = egui::Modifiers::ALT;
+        const NONE: egui::Modifiers = egui::Modifiers::NONE;
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        for (slide, free, keys, slides) in [
+            (true, false, NONE, true),
+            (true, false, ALT, false),
+            (true, true, NONE, true),
+            (true, true, ALT, false),
+            (false, false, NONE, false),
+            (false, true, NONE, false),
+            (false, false, ALT, false),
+            (false, true, ALT, false),
+        ] {
+            let case = format!("slide {slide}, free {free}, {keys:?}");
+            h.state_mut()
+                .run("labels.move", json!({"layer": "Trails", "row": 0, "to": if free { json!([2, 3]) } else { json!(null) }}))
+                .unwrap();
+            h.state_mut().run("labels.class.update", json!({"layer": "Trails", "slide": slide})).unwrap();
+            let at = hold_ridge(&mut h, vec2(30.0, -20.0), keys);
+            let m = h.state().map.moving_label.as_ref().unwrap();
+            assert_eq!((m.along.is_some(), m.slides), (slide, slides), "as it is dragged: {case}");
+            selection_pointer(&mut h, at, Some(false), keys);
+            assert_eq!(ridge_moved(&h).unwrap().line.is_some(), slides, "{case}");
+            ridge(&mut h);
+            let l = h.state().map.labels.iter().find(|l| l.text == "Ridge").unwrap();
+            assert_eq!((l.glyphs.is_empty(), l.angle), (!slides, None), "{case}");
+        }
+    }
+
+    /// A line's label in a class that was never set to slide moves anywhere when dragged, as it did
+    /// before labels slid, and the project needs nothing new; the same drag slides it once its
+    /// class is, and then the project does.
+    #[test]
+    fn a_label_moves_anywhere_until_its_class_slides() {
+        const NONE: egui::Modifiers = egui::Modifiers::NONE;
+        for position in ["curved", "parallel"] {
+            let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+            let id = h.state().session.map().layer_by_name("Trails").unwrap().id;
+            h.state_mut().run("labels.placement", json!({"layer": id, "position": position})).unwrap();
+            // (As a project saved before the setting has it.)
+            h.state_mut().session.map_mut().layer_mut(id).unwrap().labels.default.slide = false;
+            let was = ridge(&mut h);
+            let needs = |h: &mut TestUi<'_>| h.state_mut().session.project.saved_text(None).unwrap().0.contains("label-along-line");
+            let at = hold_ridge(&mut h, vec2(30.0, -20.0), NONE);
+            let m = h.state().map.moving_label.as_ref().unwrap();
+            assert!(!m.slides && m.along.is_none(), "{position}");
+            assert!(m.label.angle.is_some() || !m.label.glyphs.is_empty(), "{position}: as it was drawn until it is dropped");
+            selection_pointer(&mut h, at, Some(false), NONE);
+            assert_eq!(ridge_moved(&h).unwrap().line, None, "{position}");
+            assert!((ridge(&mut h) - was - vec2(30.0, -20.0)).length() < 1.5, "{position}: put where it was dropped");
+            assert!(!needs(&mut h), "{position}");
+            h.state_mut().run("labels.class.update", json!({"layer": id, "slide": true})).unwrap();
+            assert!(!needs(&mut h), "{position}: the box alone");
+            let at = hold_ridge(&mut h, vec2(10.0, 0.0), NONE);
+            assert!(h.state().map.moving_label.as_ref().unwrap().slides, "{position}");
+            selection_pointer(&mut h, at, Some(false), NONE);
+            assert!(ridge_moved(&h).unwrap().line.is_some() && needs(&mut h), "{position}");
+        }
+    }
+
+    /// Alt pressed or let go in a drag changes it at once; let go just before the button, it still
+    /// counts. Back on its line, a label takes the side it is then on.
+    #[test]
+    fn alt_changes_a_label_drag_as_it_goes() {
+        const ALT: egui::Modifiers = egui::Modifiers::ALT;
+        const NONE: egui::Modifiers = egui::Modifiers::NONE;
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        let slides = |h: &TestUi<'_>| h.state().map.moving_label.as_ref().unwrap().slides;
+        let at = hold_ridge(&mut h, vec2(30.0, -20.0), NONE);
+        assert!(slides(&h));
+        selection_pointer(&mut h, at, None, ALT);
+        assert!(!slides(&h));
+        selection_pointer(&mut h, at, None, NONE);
+        assert!(slides(&h));
+        selection_pointer(&mut h, at, None, ALT);
+        selection_pointer(&mut h, at, None, NONE);
+        assert!(slides(&h));
+        selection_pointer(&mut h, at, Some(false), NONE);
+        assert!(ridge_moved(&h).unwrap().line.is_none(), "Alt let go with the button");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let at = hold_ridge(&mut h, vec2(30.0, -20.0), ALT);
+        for _ in 0..16 {
+            selection_pointer(&mut h, at, None, NONE);
+        }
+        selection_pointer(&mut h, at, Some(false), NONE);
+        assert_eq!(ridge_moved(&h).unwrap().line.unwrap().side, LineSide::Left, "Alt let go before it");
+        // Its middle 3 points below its line: too little to change sides, but it was off it.
+        let line = selection_screen(&h, [2.0, 2.0]).y;
+        for (keys, side) in [(NONE, LineSide::Left), (ALT, LineSide::Right)] {
+            let by = vec2(0.0, line + 3.0 - ridge(&mut h).y);
+            let at = hold_ridge(&mut h, by, keys);
+            selection_pointer(&mut h, at, None, NONE);
+            assert_eq!(h.state().map.moving_label.as_ref().unwrap().place.unwrap().side, side, "{keys:?}");
+            let was = ridge_moved(&h);
+            h.key_press(egui::Key::Escape);
+            h.step();
+            selection_pointer(&mut h, at, Some(false), NONE);
+            assert_eq!(ridge_moved(&h), was, "Esc leaves it");
+            h.state_mut().run("tool.set", json!({"tool": "moveLabel"})).unwrap();
+        }
+    }
+
+    /// A label moved off its line shows as it will be drawn there: level, its callout's line and its
+    /// background with it.
+    #[test]
+    fn a_label_dragged_off_its_line_shows_level_with_its_callout() {
+        let mut h = trail_harness(&[[0.0, 1.0], [4.0, 3.0]]);
+        h.state_mut().run("labels.placement", json!({"layer": "Trails", "callout": 60})).unwrap();
+        for position in ["curved", "parallel"] {
+            h.state_mut().run("labels.placement", json!({"layer": "Trails", "position": position})).unwrap();
+            let by = vec2(60.0, -90.0);
+            let at = hold_ridge(&mut h, by, egui::Modifiers::ALT);
+            let m = h.state().map.moving_label.as_ref().unwrap();
+            assert!(m.label.angle.is_some() || !m.label.glyphs.is_empty());
+            let shown = moved_label(&level_label(h.state(), m), by);
+            assert!(shown.glyphs.is_empty() && shown.angle.is_none());
+            assert!(shown.collide.callout.is_some(), "{position}: its line shows");
+            selection_pointer(&mut h, at, Some(false), egui::Modifiers::ALT);
+            ridge(&mut h);
+            let l = h.state().map.labels.iter().find(|l| l.text == "Ridge").unwrap();
+            assert!((l.x - shown.x).abs() < 1.0 && (l.y - shown.y).abs() < 1.0 && l.collide.callout.is_some(), "{position}: {l:?}");
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        }
+    }
+
+    /// On a line that goes out and comes back the same way, a label slid stays on its leg, dragged or
+    /// moved by the arrow keys.
+    #[test]
+    fn a_slid_label_stays_on_its_leg() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0], [0.0, 2.0]]);
+        for along in [0.3, 0.7] {
+            h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+            for key in [None, Some(egui::Key::ArrowLeft), Some(egui::Key::ArrowRight)] {
+                match key {
+                    None => drag_ridge(&mut h, vec2(20.0, 0.0), egui::Modifiers::NONE),
+                    Some(key) => {
+                        ridge(&mut h);
+                        h.key_press(key);
+                        h.step();
+                    }
+                }
+                let line = ridge_moved(&h).unwrap().line.unwrap();
+                assert!((line.along - along).abs() < 0.1 && line.along != along, "{along} {key:?}: {line:?}");
+                assert_eq!(line.side, LineSide::Left);
+            }
+        }
+    }
+
+    /// The arrow keys stop at a line's ends, with no step to undo there, and go on round a loop's start.
+    #[test]
+    fn the_arrow_keys_stop_at_a_lines_ends_but_go_round_a_loop() {
+        let open: &[[f64; 2]] = &[[0.0, 2.0], [4.0, 2.0]];
+        // (Round, from its top the way the clock goes.)
+        let mut ring: Vec<[f64; 2]> =
+            (0..36).map(|i| f64::from(i * 10).to_radians()).map(|a| [2.0 + 2.0 * a.sin(), 2.0 + 2.0 * a.cos()]).collect();
+        ring.push([2.0, 4.0]);
+        let ring = ring.as_slice();
+        for (line, end, key, goes) in [
+            (open, 1.0, egui::Key::ArrowRight, false),
+            (open, 0.0, egui::Key::ArrowLeft, false),
+            (open, 1.0, egui::Key::ArrowLeft, true),
+            (ring, 0.0, egui::Key::ArrowLeft, true),
+        ] {
+            let mut h = trail_harness(line);
+            ridge(&mut h);
+            drag_ridge(&mut h, vec2(40.0, 0.0), egui::Modifiers::NONE);
+            h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": end, "side": "left"})).unwrap();
+            let was = ridge_moved(&h).unwrap();
+            ridge(&mut h);
+            let camera = h.state().session.map().camera;
+            h.key_press(key);
+            h.step();
+            assert_eq!(h.state().session.map().camera, camera, "the label's key, not the map's");
+            let now = ridge_moved(&h).unwrap();
+            let gone = (now.line.unwrap().along - was.line.unwrap().along).abs();
+            let near = gone < 0.1 || (line == ring && gone > 0.9);
+            assert!((now != was) == goes && near, "{end} {key:?}: {was:?} {now:?}");
+        }
+    }
+
+    /// A name slid in one map isn't moved by the arrows in another, though a copy has the same ids.
+    #[test]
+    fn the_arrow_keys_leave_a_copied_maps_label() {
+        let mut h = trail_harness([[0.0, 2.0], [4.0, 2.0]].as_slice());
+        ridge(&mut h);
+        drag_ridge(&mut h, vec2(40.0, 0.0), egui::Modifiers::NONE);
+        let was = ridge_moved(&h).unwrap();
+        let first = h.state().session.project.active_map;
+        h.state_mut().run("map.duplicate", json!({})).unwrap();
+        assert_ne!(h.state().session.project.active_map, first);
+        assert_eq!(ridge_moved(&h).unwrap(), was, "copied with it");
+        ridge(&mut h);
+        h.key_press(egui::Key::ArrowLeft);
+        h.step();
+        assert_eq!(ridge_moved(&h).unwrap(), was);
+    }
+
+    /// An arrow square to the line moves its label neither way, and not the map.
+    #[test]
+    fn an_arrow_square_to_a_line_leaves_its_label() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        drag_ridge(&mut h, vec2(40.0, 0.0), egui::Modifiers::NONE);
+        for (key, moves) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, false), (egui::Key::ArrowRight, true)] {
+            ridge(&mut h);
+            let (was, camera) = (ridge_moved(&h), h.state().session.map().camera);
+            h.key_press(key);
+            h.step();
+            assert_eq!((ridge_moved(&h) != was, h.state().session.map().camera), (moves, camera), "{key:?}");
+        }
+    }
+
+    /// The label slid is the arrows' still once its map is moved among the project's maps.
+    #[test]
+    fn the_arrow_keys_keep_their_label_when_maps_are_reordered() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        h.state_mut().run("map.duplicate", json!({})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool": "moveLabel"})).unwrap();
+        drag_ridge(&mut h, vec2(40.0, 0.0), egui::Modifiers::NONE);
+        let (name, from) = (h.state().session.map().name.clone(), h.state().session.project.active_map);
+        h.state_mut().run("map.move", json!({"name": name, "to": 0})).unwrap();
+        assert_ne!(h.state().session.project.active_map, from);
+        ridge(&mut h);
+        let (was, camera) = (ridge_moved(&h).unwrap(), h.state().session.map().camera);
+        h.key_press(egui::Key::ArrowLeft);
+        h.step();
+        assert_ne!(ridge_moved(&h).unwrap(), was);
+        assert_eq!(h.state().session.map().camera, camera);
+    }
+
+    /// An arrow moves a label a quarter of its text's height as it is drawn, its size by an expression.
+    #[test]
+    fn an_arrow_steps_by_the_size_drawn() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        h.state_mut().run("labels.by", json!({"layer": "Trails", "size": "24"})).unwrap();
+        drag_ridge(&mut h, vec2(20.0, 0.0), egui::Modifiers::NONE);
+        let was = ridge(&mut h);
+        h.key_press(egui::Key::ArrowRight);
+        h.step();
+        let step = ridge(&mut h).x - was.x;
+        assert!((step - 24.0 * 1.33 / 4.0).abs() < 1.0, "{step}");
+    }
+
+    /// A held arrow is one step to undo, back to where the label was dropped.
+    #[test]
+    fn a_held_arrow_is_one_step_to_undo() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        drag_ridge(&mut h, vec2(20.0, 0.0), egui::Modifiers::NONE);
+        ridge(&mut h);
+        let dropped = ridge_moved(&h).unwrap();
+        for _ in 0..4 {
+            let was = ridge_moved(&h);
+            h.key_press(egui::Key::ArrowRight);
+            h.step();
+            assert_ne!(ridge_moved(&h), was);
+        }
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(ridge_moved(&h).unwrap(), dropped);
+    }
+
+    /// The arrows are the attribute table's while it is in use, though a label was just slid.
+    #[test]
+    fn the_arrow_keys_are_the_tables_while_it_is_in_use() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        h.state_mut().run("table.open", json!({"layer": "Trails"})).unwrap();
+        h.run_steps(3);
+        drag_ridge(&mut h, vec2(20.0, 0.0), egui::Modifiers::NONE);
+        ridge(&mut h);
+        let moved = |h: &mut TestUi<'_>| {
+            let was = ridge_moved(h);
+            h.key_press(egui::Key::ArrowRight);
+            h.step();
+            ridge_moved(h) != was
+        };
+        assert!(moved(&mut h), "the map's");
+        ridge(&mut h);
+        crate::inuse::use_for_tests(h.state_mut(), crate::inuse::Pane::Table);
+        assert_eq!(h.state().session.tool, Tool::MoveLabel);
+        assert!(!moved(&mut h), "the table's");
+    }
+
+    /// On the globe, where a long line is drawn bent, a label stays where it is dropped on it and the
+    /// arrow keys move it their way.
+    #[test]
+    fn a_label_slides_along_a_line_bent_on_the_globe() {
+        let mut h = trail_harness(&[[-60.0, 50.0], [60.0, 50.0]]);
+        h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+        h.state_mut().run("map.zoomToExtent", json!({"extent": [-60, 20, 60, 80]})).unwrap();
+        let from = ridge(&mut h);
+        let by = vec2(70.0, 0.0);
+        drag_ridge(&mut h, by, egui::Modifiers::NONE);
+        let on_arc = |h: &TestUi<'_>, p: Pos2| {
+            let rect = h.state().map.view_rect.unwrap().0;
+            let line = [Coord::new(-60.0, 50.0), Coord::new(60.0, 50.0)];
+            let runs = rustgis_engine::render::globe_line_on_screen(&globe(h.state(), rect).unwrap(), &line);
+            let p = p - rect.min;
+            rustgis_engine::map::line_place::nearest_on_line(&runs, (f64::from(p.x), f64::from(p.y)), None, 0.0).unwrap().point
+        };
+        let dropped = ridge(&mut h);
+        let (want, got) = (on_arc(&h, from + by), on_arc(&h, dropped));
+        assert!((want.0 - got.0).hypot(want.1 - got.1) < 2.0, "{want:?} {got:?}");
+        h.key_press(egui::Key::ArrowLeft);
+        h.step();
+        let nudged = ridge(&mut h);
+        assert!(nudged.x < dropped.x && nudged.x > dropped.x - 10.0, "{dropped:?} {nudged:?}");
+    }
+
+    /// On a line that goes out and comes back, a label keeps its leg and its side, and that share of the
+    /// whole line, where the globe hides the line's start or a tilted view stretches its near part.
+    #[test]
+    fn a_slid_label_keeps_its_leg_where_the_view_changes_the_lines_lengths() {
+        let globe: (&[[f64; 2]], _, _, _) =
+            (&[[-150.0, 0.0], [-60.0, 0.0], [40.0, 0.0], [0.0, 0.0]], "map.projection", json!({"type": "globe"}), 230.0);
+        let tilted: (&[[f64; 2]], _, _, _) = (&[[2.0, -8.0], [2.0, 6.0], [2.0, 0.0]], "map.setPitch", json!({"pitch": 60}), 20.0);
+        for (i, (line, view, how, _)) in [globe, tilted].into_iter().enumerate() {
+            let along = [0.739, 0.5][i];
+            let mut h = trail_harness(line);
+            h.state_mut().run(view, how).unwrap();
+            let extent = [json!([-60, -50, 60, 50]), json!([-4, -4, 8, 8])][i].clone();
+            h.state_mut().run("map.zoomToExtent", json!({"extent": extent})).unwrap();
+            h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+            let on_left = |h: &mut TestUi<'_>| {
+                let at = ridge(h);
+                let kept = ridge_moved(h).unwrap();
+                let on = lonlat_to_screen(h.state(), h.state().map.view_rect.unwrap().0, Coord::new(kept.at[0], kept.at[1])).unwrap();
+                // (Out east on the globe, out north on the tilted map: left of the way out is up, or west.)
+                (if i == 0 { at.y < on.y } else { at.x < on.x }, kept.line.unwrap())
+            };
+            assert!(on_left(&mut h).0, "placed");
+            let (by, key) = [(vec2(12.0, 0.0), egui::Key::ArrowLeft), (vec2(0.0, -12.0), egui::Key::ArrowDown)][i];
+            drag_ridge(&mut h, by, egui::Modifiers::NONE);
+            let (left, dragged) = on_left(&mut h);
+            assert!(
+                left && dragged.side == LineSide::Left && dragged.along > along && dragged.along < along + 0.08,
+                "dragged: {dragged:?}"
+            );
+            h.key_press(key);
+            h.step();
+            let (left, nudged) = on_left(&mut h);
+            assert!(
+                left && nudged.side == LineSide::Left && nudged.along < dragged.along && nudged.along > along - 0.03,
+                "nudged: {nudged:?}"
+            );
+        }
+    }
+
+    /// Dropped near where a line turns back, its start out of sight round the globe, a label stays on the leg it was
+    /// on, though its share of the part in view is nearer the other leg's of the whole line.
+    #[test]
+    fn a_label_dropped_by_a_turn_keeps_its_leg_on_the_globe() {
+        let mut h = trail_harness(&[[-179.0, 0.0], [-90.0, 0.0], [40.0, 0.0], [0.0, 0.0]]);
+        h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+        h.state_mut().run("map.zoomToExtent", json!({"extent": [-60, -50, 60, 50]})).unwrap();
+        let along = 224.0 / 259.0;
+        h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+        ridge(&mut h);
+        drag_ridge(&mut h, vec2(-12.0, 0.0), egui::Modifiers::NONE);
+        let kept = ridge_moved(&h).unwrap();
+        let line = kept.line.unwrap();
+        assert!(kept.at[0] < 35.0 && line.side == LineSide::Left && line.along > along && line.along < along + 0.04, "{kept:?}");
+    }
+
+    /// Dropped in a tilted view, a label is drawn where the drag showed it.
+    #[test]
+    fn a_label_dropped_in_a_tilted_view_is_where_it_was_shown() {
+        for pitch in [60, 80] {
+            for position in ["curved", "parallel"] {
+                let mut h = trail_harness(&[[-2.0, 2.0], [6.0, 2.0]]);
+                h.state_mut().run("labels.placement", json!({"layer": "Trails", "position": position, "lineOffset": 8})).unwrap();
+                h.state_mut().run("map.setPitch", json!({"pitch": pitch})).unwrap();
+                let from = ridge(&mut h);
+                drag_ridge(&mut h, vec2(50.0, 0.0), egui::Modifiers::NONE);
+                let to = ridge(&mut h);
+                assert!((to.x - from.x - 50.0).abs() < 2.0 && (to.y - from.y).abs() < 2.0, "{pitch} {position}: {from:?} {to:?}");
+            }
+        }
+    }
+
+    /// An arrow never moves a label the other way, nor over a gap between its line's parts: it stops there, and
+    /// where the line turns back. On over parts that meet, and back from any of them.
+    #[test]
+    fn an_arrow_stops_at_a_gap_or_a_turn_back() {
+        let parts = |next: Value| json!({"type": "MultiLineString", "coordinates": [[[0, 2], [4, 2]], next]});
+        for (shape, along, stops) in [
+            (parts(json!([[-3, 1], [-1, 1]])), 0.62, true),
+            (parts(json!([[7, 1], [9, 1]])), 0.62, true),
+            (parts(json!([[4, 2], [8, 2]])), 0.46, false),
+            (json!({"type": "LineString", "coordinates": [[0, 2], [4, 2], [0, 2.02]]}), 0.47, true),
+        ] {
+            let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+            h.state_mut().run("edit.setGeometry", json!({"layer": "Trails", "row": 0, "geometry": shape})).unwrap();
+            h.state_mut().run("map.zoomToExtent", json!({"extent": [-6, -4, 12, 8]})).unwrap();
+            h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+            ridge(&mut h);
+            drag_ridge(&mut h, vec2(12.0, 0.0), egui::Modifiers::NONE);
+            let mut press = |key| {
+                h.key_press(key);
+                h.step();
+                ridge_moved(&h).unwrap().at[0]
+            };
+            let mut was = f64::NEG_INFINITY;
+            for _ in 0..12 {
+                let x = press(egui::Key::ArrowRight);
+                assert!(x >= was && (x <= 4.0 + 1e-6 || !stops), "{shape}: {was} {x}");
+                was = x;
+            }
+            assert!(was > if stops { 3.9 } else { 4.2 }, "{shape}: {was}");
+            let back = press(egui::Key::ArrowLeft);
+            assert!(back < was && back > was - 0.2, "{shape}: {was} {back}");
+        }
+    }
+
+    /// A gap shorter than an arrow's step stops the label too, from either side of it. Parts that meet, to within
+    /// rounding, have none, whatever part of no length is between them, or short spur where they meet.
+    #[test]
+    fn an_arrow_stops_at_a_gap_shorter_than_its_step() {
+        for (next, between, stops) in [
+            ([-1.0, 1.0], None, true),
+            ([-2.0, 0.0], None, true),
+            ([1.0, 0.0], None, true),
+            ([0.0, 0.0], None, false),
+            ([1e-6, -1e-6], None, false),
+            ([0.0, 0.0], Some([[30.0, 30.0]; 2]), false),
+            ([0.0, 0.0], Some([[0.0, 0.0], [0.0, 2.0]]), false),
+            ([1.0, 0.0], Some([[0.0, 0.0], [0.0, 2.0]]), true),
+        ] {
+            let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+            let id = h.state().session.map().layer_by_name("Trails").unwrap().id;
+            h.state_mut().session.map_mut().layer_mut(id).unwrap().labels.default.size = 10.0;
+            // Two parts 100 points long, the second from `next`, in points from the end of the first.
+            let end = selection_screen(&h, [2.0, 2.0]);
+            let (rect, map) = (h.state().map.view_rect.unwrap().0, h.state().session.map());
+            let place = |x: f64, y: f64| {
+                let (x, y) = (f64::from(end.x - rect.min.x) + x, f64::from(end.y - rect.min.y) + y);
+                let at = map.camera.try_to_map(x, y, f64::from(rect.width()), f64::from(rect.height()));
+                at.and_then(|at| map.to_lonlat(at)).map(|c| [c.x, c.y]).unwrap()
+            };
+            let mut parts = vec![vec![place(-100.0, 0.0), place(0.0, 0.0)]];
+            parts.extend(between.map(|spur| spur.map(|[x, y]| place(x, y)).to_vec()));
+            parts.push(vec![place(next[0], next[1]), place(next[0] + 100.0, next[1])]);
+            let shape = json!({"type": "MultiLineString", "coordinates": parts});
+            h.state_mut().run("edit.setGeometry", json!({"layer": id, "row": 0, "geometry": shape})).unwrap();
+            ridge(&mut h);
+            drag_ridge(&mut h, vec2(12.0, 0.0), egui::Modifiers::NONE);
+            for (from, key) in [(-0.5, egui::Key::ArrowRight), (0.5, egui::Key::ArrowLeft)] {
+                // (The spur is before the second part.)
+                let spur = between.map_or(0.0, |[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]));
+                let along = (100.0 + from + if from > 0.0 { spur } else { 0.0 }) / (200.0 + spur);
+                h.state_mut().run("labels.move", json!({"layer": id, "row": 0, "along": along, "side": "left"})).unwrap();
+                let was = ridge_moved(&h).unwrap();
+                ridge(&mut h);
+                h.key_press(key);
+                h.step();
+                let now = ridge_moved(&h).unwrap();
+                assert_eq!(now == was, stops, "{next:?} {between:?} {key:?}: {was:?} {now:?}");
+            }
+        }
+    }
+
+    /// Its line turned out of sight round the globe in a drag, and back, a label is still on the side it was:
+    /// just past its line is too little to change sides.
+    #[test]
+    fn a_label_keeps_its_side_while_its_line_is_out_of_sight() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+        h.state_mut().run("map.zoomToExtent", json!({"extent": [-1, -1, 5, 5]})).unwrap();
+        let at = hold_ridge(&mut h, vec2(20.0, 0.0), egui::Modifiers::NONE);
+        let under = pos2(at.x, selection_screen(&h, [2.0, 2.0]).y + 3.0);
+        let side = |h: &TestUi<'_>| h.state().map.moving_label.as_ref().unwrap().place.map(|p| p.side);
+        selection_pointer(&mut h, under, None, egui::Modifiers::NONE);
+        assert_eq!(side(&h), Some(LineSide::Left));
+        let camera = h.state().session.map().camera;
+        h.state_mut().session.map_mut().camera.center = rustgis_engine::geom::lonlat_to_merc(Coord::new(-178.0, 2.0));
+        selection_pointer(&mut h, under, None, egui::Modifiers::NONE);
+        let rect = h.state().map.view_rect.unwrap().0;
+        assert!(lonlat_to_screen(h.state(), rect, Coord::new(2.0, 2.0)).is_none(), "out of sight");
+        h.state_mut().session.map_mut().camera = camera;
+        selection_pointer(&mut h, under, None, egui::Modifiers::NONE);
+        assert_eq!(side(&h), Some(LineSide::Left));
+    }
+
+    /// A drag keeps its line's runs on the screen from frame to frame, and makes them again once the map is
+    /// panned, zoomed, turned, tilted, projected otherwise or resized: always what they would be made now.
+    #[test]
+    fn a_label_drag_keeps_its_lines_runs_while_the_view_stays() {
+        let mut h = trail_harness(&[[-60.0, 2.0], [4.0, 2.0], [80.0, 30.0]]);
+        let at = hold_ridge(&mut h, vec2(20.0, 0.0), egui::Modifiers::NONE);
+        let runs = |h: &TestUi<'_>| {
+            let (app, line) = (h.state(), h.state().map.moving_label.as_ref().unwrap().along.as_ref().unwrap());
+            assert_eq!(line.runs, line.on_screen(app, app.map.view_rect.unwrap().0));
+            (line.runs.as_ptr(), line.runs.clone())
+        };
+        let mut was = runs(&h);
+        type Change = fn(&mut TestUi<'_>);
+        let changes: [(&str, Change); 7] = [
+            ("panned", |h| h.state_mut().session.map_mut().camera.center.x += 1e5),
+            ("zoomed", |h| h.state_mut().session.map_mut().camera.res *= 2.0),
+            ("turned", |h| h.state_mut().session.map_mut().camera.bearing = 30.0),
+            ("tilted", |h| h.state_mut().session.map_mut().camera.pitch = 60.0),
+            ("on the globe", |h| h.state_mut().session.map_mut().projection = rustgis_engine::map::Projection::Globe),
+            ("flat again", |h| h.state_mut().session.map_mut().projection = rustgis_engine::map::Projection::WebMercator),
+            ("resized", |h| _ = h.set_size(vec2(1100.0, 700.0))),
+        ];
+        for (what, change) in changes {
+            selection_pointer(&mut h, at + vec2(5.0, 0.0), None, egui::Modifiers::NONE);
+            let same = runs(&h);
+            assert_eq!(same.0, was.0, "kept before the map is {what}");
+            change(&mut h);
+            selection_pointer(&mut h, at, None, egui::Modifiers::NONE);
+            was = runs(&h);
+            assert_ne!(was.1, same.1, "made again once the map is {what}");
+        }
+    }
+
+    /// On one of two legs that run one way over the same ground, `line`'s start out of sight, a label stays on
+    /// its own: picked up, shown as it is dragged, dropped, drawn there, picked up again and moved by an arrow
+    /// key. Each leg's label is taken `from` a place `to` another where both legs pass; `res` is the map's.
+    fn check_a_label_keeps_its_leg_of_two_that_run_one_way(
+        (view, how): (&str, Value),
+        res: f64,
+        line: &[Vec<[f64; 2]>],
+        moves: [([f64; 2], [f64; 2]); 2],
+    ) {
+        let on_plane = |p: &[f64; 2]| rustgis_engine::geom::lonlat_to_merc_unclamped(Coord::new(p[0], p[1]));
+        let ground: Vec<Vec<_>> = line.iter().map(|part| part.iter().map(on_plane).map(|m| (m.x, m.y)).collect()).collect();
+        // The first (0) or the last (1) of the legs that pass a place, and whether that is the one it is on.
+        let leg = |parts: &[Vec<(f64, f64)>], at, which, same| nearest_on_line(parts, at, Some(which), same).unwrap();
+        let is_on = |parts: &[Vec<(f64, f64)>], on: &OnLine, which, same| {
+            let [own, other] = [which, 1.0 - which].map(|k| leg(parts, on.point, k, same));
+            assert!(own.part != other.part || (own.at - other.at).abs() > 4.0 * same, "both legs pass: {on:?}");
+            own.part == on.part && (own.at - on.at).abs() <= 2.0 * same
+        };
+        let globe = view == "map.projection";
+        let mut wrong = Vec::new();
+        for (which, (from, to)) in [0.0, 1.0].into_iter().zip(moves) {
+            let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+            h.state_mut().run("labels.placement", json!({"layer": "Trails", "position": "curved", "lineOffset": 5})).unwrap();
+            let shape = json!({"type": "MultiLineString", "coordinates": line});
+            h.state_mut().run("edit.setGeometry", json!({"layer": "Trails", "row": 0, "geometry": shape})).unwrap();
+            h.state_mut().run(view, how.clone()).unwrap();
+            let pitch = h.state().session.map().camera.pitch;
+            h.state_mut().session.map_mut().camera = Camera { pitch, ..Camera::new(on_plane(&to), res) };
+            let start = on_plane(&from);
+            let along = leg(&ground, (start.x, start.y), which, 1.0).share;
+            h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+            let was = ridge(&mut h);
+            let by = selection_screen(&h, to) - was;
+            let at = hold_ridge(&mut h, by, egui::Modifiers::NONE);
+            let rect = h.state().map.view_rect.unwrap().0;
+            assert!(lonlat_to_screen(h.state(), rect, Coord::new(line[0][0][0], line[0][0][1])).is_none(), "its start is in sight");
+            // The leg it is shown on, and the label there.
+            let shown = |h: &TestUi<'_>| {
+                let m = h.state().map.moving_label.as_ref().unwrap();
+                let held = m.along.as_ref().unwrap();
+                let runs = held.on_screen(h.state(), rect);
+                let on = share_on_line(&runs, m.place.unwrap().along).unwrap();
+                let label = rustgis_engine::render::slide_label(&m.label, &runs, held.how, m.place, on.point).unwrap().label;
+                (is_on(&runs, &on, which, 0.5), on, label)
+            };
+            let (right, on, label) = shown(&h);
+            if !right {
+                wrong.push(format!("{which} picked up as another: {on:?}"));
+            }
+            selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+            let kept = |h: &TestUi<'_>| share_on_line(&ground, ridge_moved(h).unwrap().line.unwrap().along).unwrap();
+            let dropped = kept(&h);
+            if !is_on(&ground, &dropped, which, 1.0) {
+                wrong.push(format!("{which} dropped on another: {dropped:?}, from {on:?}"));
+            }
+            // (A tilted view draws it nearer its line than a drag shows it: there, only as straight or as curved.)
+            ridge(&mut h);
+            let drawn = h.state().map.labels.iter().find(|l| l.text == "Ridge").unwrap();
+            let off = vec2(drawn.x - label.x, drawn.y - label.y).length();
+            if label.angle.is_some() != drawn.angle.is_some() || (globe && off > 1.0) {
+                wrong.push(format!("{which} shown as {label:?}, drawn as {drawn:?}"));
+            }
+            // As picked up again, and where other legs aren't nearer than the name is long, dragged again.
+            let was = ridge(&mut h);
+            let (_, layer, feature, class) = h.state().map.slid_label.clone().unwrap();
+            let held = labelled_line(h.state(), layer, feature, &class).unwrap();
+            let runs = held.on_screen(h.state(), rect);
+            let on = held.place_of(h.state(), rect, &runs, &ridge_moved(&h).unwrap()).unwrap();
+            if !is_on(&runs, &on, which, 0.5) {
+                wrong.push(format!("{which} picked up again as another: {on:?}"));
+            }
+            if res < 5000.0 {
+                // (Less than a few points is no drag.)
+                let by = selection_screen(&h, to) - was;
+                let at = hold_ridge(&mut h, by * (8.0 / by.length()).max(1.0), egui::Modifiers::NONE);
+                let (right, on, _) = shown(&h);
+                if !right {
+                    wrong.push(format!("{which} dragged again on another: {on:?}"));
+                }
+                selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+            }
+            let dropped = kept(&h);
+            ridge(&mut h);
+            h.key_press(egui::Key::ArrowLeft);
+            h.step();
+            let nudged = kept(&h);
+            if !is_on(&ground, &nudged, which, 1.0) || nudged.at >= dropped.at {
+                wrong.push(format!("{which} nudged from {dropped:?} to {nudged:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The legs as two parts of a line, after one that is `hidden`.
+    fn legs_after(hidden: [[f64; 2]; 2]) -> [Vec<[f64; 2]>; 3] {
+        [hidden.to_vec(), vec![[1.0, 2.0], [3.0, 2.0]], vec![[1.0, 2.0], [3.0, 2.0], [3.0, 6.0]]]
+    }
+
+    /// The legs in one part of a line that starts `hidden` and goes over itself, and moves to where both pass:
+    /// on the first time round, and from `south` on the last leg back onto the second.
+    fn laps_after(hidden: [[f64; 2]; 2], south: f64) -> ([Vec<[f64; 2]>; 1], [([f64; 2], [f64; 2]); 2]) {
+        let round = [[-1.0, 60.0], [-1.0, 0.0], [1.0, 0.0], [1.0, 10.0], [-1.0, 10.0], [-1.0, 0.0], [1.0, 0.0], [1.0, -10.0]];
+        ([hidden.into_iter().chain(round).collect()], [([-0.5, 0.0], [0.0, 0.0]), ([1.0, south], [0.0, 0.0])])
+    }
+
+    #[test]
+    fn a_label_keeps_its_leg_of_two_that_run_one_way_on_the_globe() {
+        let globe = || ("map.projection", json!({"type": "globe"}));
+        let res = rustgis_engine::geom::MERCATOR_R / 4000.0;
+        let legs = legs_after([[-178.0, -60.0], [-178.0, 60.0]]);
+        check_a_label_keeps_its_leg_of_two_that_run_one_way(globe(), res, &legs, [([2.0, 2.0], [2.9, 2.0]); 2]);
+        for (res, south) in [(res, -2.0), (res * 10.0, -10.0)] {
+            let (laps, moves) = laps_after([[-150.0, 0.0], [-150.0, 60.0]], south);
+            check_a_label_keeps_its_leg_of_two_that_run_one_way(globe(), res, &laps, moves);
+        }
+    }
+
+    #[test]
+    fn a_label_keeps_its_leg_of_two_that_run_one_way_in_a_tilted_view() {
+        let tilted = || ("map.setPitch", json!({"pitch": 60}));
+        let res = rustgis_engine::geom::MERCATOR_R / 4000.0;
+        let legs = legs_after([[2.0, -60.0], [2.0, -40.0]]);
+        check_a_label_keeps_its_leg_of_two_that_run_one_way(tilted(), res, &legs, [([2.0, 2.0], [2.9, 2.0]); 2]);
+        let (laps, moves) = laps_after([[-40.0, -60.0], [-40.0, 60.0]], -2.0);
+        check_a_label_keeps_its_leg_of_two_that_run_one_way(tilted(), res, &laps, moves);
+    }
+
+    /// On a line stored over the 180th meridian (past 180 or before -180), a label slid on the globe is kept at
+    /// its place on the line, not a turn away at its nearest end, dropped or moved by an arrow key.
+    #[test]
+    fn a_label_slid_over_the_180th_meridian_on_the_globe_is_kept_on_its_line() {
+        for (from, to) in [(170.0, 190.0), (-190.0, -170.0)] {
+            let middle = f64::midpoint(from, to);
+            for by in [-5.0, 5.0] {
+                let mut h = trail_harness(&[[from, 0.0], [to, 0.0]]);
+                h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+                let center = rustgis_engine::geom::lonlat_to_merc_unclamped(Coord::new(middle, 0.0));
+                h.state_mut().session.map_mut().camera = Camera::new(center, rustgis_engine::geom::MERCATOR_R / 1500.0);
+                h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": 0.5, "side": "left"})).unwrap();
+                ridge(&mut h);
+                let along = selection_screen(&h, [middle + by, 0.0]).x - selection_screen(&h, [middle, 0.0]).x;
+                drag_ridge(&mut h, vec2(along, 0.0), egui::Modifiers::NONE);
+                let is_at = |h: &TestUi<'_>, x: f64, near: f64| {
+                    let m = ridge_moved(h).unwrap();
+                    let share = (x - from) / (to - from);
+                    assert!(
+                        (m.at[0] - x).abs() < near && (m.line.unwrap().along - share).abs() < near / 20.0,
+                        "{from} {by}: {m:?}, not {x}"
+                    );
+                    m.at[0]
+                };
+                let was = is_at(&h, middle + by, 0.05);
+                ridge(&mut h);
+                h.key_press(if by > 0.0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft });
+                h.step();
+                let now = is_at(&h, middle + by, 0.5);
+                assert!((now - was) * by > 0.0, "{from} {by}: {was} {now}");
+            }
+        }
+    }
+
+    /// So is one on a line there and back over it: just short of the meridian, on the leg it was on.
+    #[test]
+    fn a_label_beside_the_180th_meridian_on_the_globe_keeps_its_leg_there_and_back() {
+        for (along, kept) in [(0.125, 0.24975), (0.875, 0.75025)] {
+            let mut h = trail_harness(&[[170.0, 0.0], [190.0, 0.0], [170.0, 0.0]]);
+            h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+            let center = rustgis_engine::geom::lonlat_to_merc_unclamped(Coord::new(180.0, 0.0));
+            h.state_mut().session.map_mut().camera = Camera::new(center, rustgis_engine::geom::MERCATOR_R / 1500.0);
+            h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+            ridge(&mut h);
+            // (Less than a point short of it.)
+            let by = selection_screen(&h, [179.99, 0.0]).x - selection_screen(&h, [175.0, 0.0]).x;
+            drag_ridge(&mut h, vec2(by, 0.0), egui::Modifiers::NONE);
+            let m = ridge_moved(&h).unwrap();
+            assert!((m.at[0] - 179.99).abs() < 0.02 && (m.line.unwrap().along - kept).abs() < 0.001, "{along}: {m:?}");
+        }
+    }
+
+    /// On a line that ends at the 180th meridian, a label slid to that end on the globe is kept there, whichever way
+    /// round the globe gives it (each view here gives the other line's). On a line split there it stays on its part,
+    /// and the arrow keys take it over to the other and back.
+    #[test]
+    fn a_label_slid_to_the_180th_meridian_on_the_globe_is_kept_at_its_lines_end() {
+        let (east, west) = (json!([[170, 0], [180, 0]]), json!([[-180, 0], [-170, 0]]));
+        let (left, right) = (egui::Key::ArrowLeft, egui::Key::ArrowRight);
+        let mut wrong = Vec::new();
+        // Each label's place on its line and how far it is dragged (degrees), then where it is: there, and moved
+        // by the arrow keys, each about an eighth of a degree.
+        for (view, line, along, by, on, moves) in [
+            (180.0, json!([east]), 0.5, -2.0, [173.0, 0.3], vec![(right, [173.13, 0.313]), (left, [173.0, 0.3])]),
+            (180.0, json!([east]), 0.5, 5.0, [180.0, 1.0], vec![(right, [180.0, 1.0]), (left, [179.87, 0.987])]),
+            (-180.0, json!([west]), 0.5, 2.0, [-173.0, 0.7], vec![(right, [-172.87, 0.713]), (left, [-173.0, 0.7])]),
+            (-180.0, json!([west]), 0.5, -5.0, [-180.0, 0.0], vec![(left, [-180.0, 0.0]), (right, [-179.87, 0.013])]),
+            (180.0, json!([east, west]), 0.25, 4.9, [179.9, 0.495], vec![(right, [-179.97, 0.5015]), (left, [179.9, 0.495])]),
+            (-180.0, json!([east, west]), 0.75, -4.9, [-179.9, 0.505], vec![(left, [179.97, 0.4985]), (right, [-179.9, 0.505])]),
+        ] {
+            let mut h = trail_harness(&[[0.0, 0.0], [4.0, 0.0]]);
+            let shape = json!({"type": "MultiLineString", "coordinates": line});
+            h.state_mut().run("edit.setGeometry", json!({"layer": "Trails", "row": 0, "geometry": shape})).unwrap();
+            h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+            let center = rustgis_engine::geom::lonlat_to_merc_unclamped(Coord::new(view, 0.0));
+            h.state_mut().session.map_mut().camera = Camera::new(center, rustgis_engine::geom::MERCATOR_R / 1500.0);
+            h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+            ridge(&mut h);
+            let was = ridge_moved(&h).unwrap().at[0];
+            let by = selection_screen(&h, [was + by, 0.0]).x - selection_screen(&h, [was, 0.0]).x;
+            drag_ridge(&mut h, vec2(by, 0.0), egui::Modifiers::NONE);
+            let mut check = |h: &TestUi<'_>, [x, share]: [f64; 2], how: &str| {
+                let m = ridge_moved(h).unwrap();
+                if (m.at[0] - x).abs() > 0.01 || (m.line.unwrap().along - share).abs() > 0.001 {
+                    wrong.push(format!("{line} {how}: {m:?}, not {x} {share}"));
+                }
+            };
+            check(&h, on, "dropped");
+            for (key, on) in moves {
+                ridge(&mut h);
+                h.key_press(key);
+                h.step();
+                check(&h, on, &format!("{key:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// An arrow never sticks on a short spur between two parts that meet, wherever its steps land, from either
+    /// side; nor at a part drawn the other way. Parts that meet elsewhere, round a ring, still have their gap.
+    #[test]
+    fn an_arrow_passes_a_short_spur_it_lands_on() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        let id = h.state().session.map().layer_by_name("Trails").unwrap().id;
+        h.state_mut().session.map_mut().layer_mut(id).unwrap().labels.default.size = 10.0;
+        // In points from here.
+        let origin = selection_screen(&h, [2.0, 2.0]);
+        let place = |h: &TestUi<'_>, (x, y): (f64, f64)| {
+            let c = screen_to_lonlat(h.state(), h.state().map.view_rect.unwrap().0, origin + vec2(x as f32, y as f32)).unwrap();
+            [c.x, c.y]
+        };
+        ridge(&mut h);
+        drag_ridge(&mut h, vec2(12.0, 0.0), egui::Modifiers::NONE);
+        let long = |parts: &[Vec<(f64, f64)>]| -> f64 {
+            parts.iter().flat_map(|p| p.windows(2)).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum()
+        };
+        let (before, after) = (vec![(-100.0, 0.0), (0.0, 0.0)], |x: f64| vec![(x, 0.0), (100.0, 0.0)]);
+        let ring = vec![(1.0, 0.0), (100.0, 0.0), (100.0, -60.0), (-100.0, -60.0), (-100.0, 0.0)];
+        let spur = |l: f64| vec![before.clone(), vec![(0.0, 0.0), (0.0, l)], after(0.0)];
+        let mut wrong = Vec::new();
+        for (parts, passes) in [
+            (spur(2.0), true),
+            (spur(3.0), true),
+            (vec![before.clone(), vec![(2.0, 0.0), (0.0, 0.0)], after(2.0)], true),
+            (vec![before.clone(), ring], false),
+        ] {
+            let shape: Vec<Vec<_>> = parts.iter().map(|part| part.iter().map(|p| place(&h, *p)).collect()).collect();
+            let shape = json!({"type": "MultiLineString", "coordinates": shape});
+            h.state_mut().run("edit.setGeometry", json!({"layer": id, "row": 0, "geometry": shape})).unwrap();
+            let (whole, second) = (long(&parts), long(&parts[..parts.len() - 1]));
+            for (key, way) in [(egui::Key::ArrowRight, 1.0), (egui::Key::ArrowLeft, -1.0)] {
+                for k in 0..4 {
+                    let off = 4.0 + 3.325 * f64::from(k) / 4.0;
+                    let along = if way > 0.0 { 100.0 - off } else { second + off } / whole;
+                    h.state_mut().run("labels.move", json!({"layer": id, "row": 0, "along": along, "side": "left"})).unwrap();
+                    ridge(&mut h);
+                    for _ in 0..6 {
+                        h.key_press(key);
+                        h.step();
+                    }
+                    let at = f64::from(selection_screen(&h, ridge_moved(&h).unwrap().at).x - origin.x) * way;
+                    if (at > 4.0) != passes {
+                        wrong.push(format!("{parts:?} {key:?} from {off}: at {at}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+    }
+
+    /// On the globe an arrow takes a label past its loop's start, where the loop's ends, one of them reached by
+    /// a long edge, are only the same to within rounding.
+    #[test]
+    fn an_arrow_passes_a_loops_start_on_the_globe() {
+        let mut stuck = Vec::new();
+        for lon in [0.731, 1.462, 2.924, 3.655, 4.386] {
+            let lat = 0.137;
+            let mut h = trail_harness(&[[lon, lat], [lon + 10.0, lat], [lon + 10.0, lat + 9.0], [lon - 9.0, lat + 7.0], [lon, lat]]);
+            h.state_mut().run("map.projection", json!({"type": "globe"})).unwrap();
+            let center = rustgis_engine::geom::lonlat_to_merc_unclamped(Coord::new(lon + 0.3, lat + 0.7));
+            h.state_mut().session.map_mut().camera = Camera::new(center, rustgis_engine::geom::MERCATOR_R / 6000.0);
+            let put = |h: &mut TestUi<'_>, along: f64| {
+                h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+                ridge(h);
+            };
+            put(&mut h, 0.02);
+            drag_ridge(&mut h, vec2(12.0, 0.0), egui::Modifiers::NONE);
+            // (The last edge comes back to the start from the north-west.)
+            for (key, along, past) in [(egui::Key::ArrowLeft, 0.0001, 0.9..1.0), (egui::Key::ArrowRight, 0.9999, 0.0..0.1)] {
+                put(&mut h, along);
+                h.key_press(key);
+                h.step();
+                let now = ridge_moved(&h).unwrap().line.unwrap().along;
+                if !past.contains(&now) || (now - along).abs() < 0.5 {
+                    stuck.push(format!("{lon} {key:?}: {now}"));
+                }
+            }
+        }
+        assert!(stuck.is_empty(), "{stuck:#?}");
+    }
+
+    /// Where a projection's edge cuts a line, a label slid along either piece is kept on the line, dropped at the
+    /// piece's end or short of it, is drawn there, and moves by the arrow keys as far as the edge.
+    #[test]
+    fn a_label_slides_along_a_line_its_maps_edge_cuts() {
+        let robinson = json!({"type": "robinson"});
+        let turned = json!({"type": "robinson +lon_0=180"});
+        let over_180 = [[170.0, 10.0], [175.0, 11.0], [180.0, 12.0], [185.0, 13.0], [190.0, 14.0]];
+        let back_over_180 = over_180.map(|[x, y]| [x - 360.0, y]);
+        let over_0 = [[-10.0, 50.0], [-5.0, 51.0], [1.0, 52.0], [5.0, 53.0]];
+        let mut wrong = Vec::new();
+        for (projection, line, edge) in
+            [(&robinson, &over_180[..], 180.0), (&robinson, &back_over_180[..], -180.0), (&turned, &over_0[..], 0.0)]
+        {
+            let (first, last) = (line[0][0], line[line.len() - 1][0]);
+            for (along, by) in
+                [(0.3, -10.0), (0.3, 10.0), (0.3, -300.0), (0.3, 300.0), (0.8, -10.0), (0.8, 10.0), (0.8, -300.0), (0.8, 300.0)]
+            {
+                let mut h = trail_harness(line);
+                h.state_mut().run("map.projection", projection.clone()).unwrap();
+                h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+                let at = ridge_moved(&h).unwrap().at;
+                let center = h.state().session.map().to_map(Coord::new(at[0], at[1])).unwrap();
+                h.state_mut().session.map_mut().camera = Camera::new(center, 25_000.0);
+                h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": along, "side": "left"})).unwrap();
+                // The place on the line it is drawn beside: short of its own near an end, by as much as its font is wide.
+                let drawn = ridge(&mut h);
+                let leg = line.windows(2).find(|w| (w[0][0]..=w[1][0]).contains(&at[0])).unwrap();
+                let slope = (leg[1][1] - leg[0][1]) / (leg[1][0] - leg[0][0]);
+                let (on, next) = (selection_screen(&h, at), selection_screen(&h, [at[0] + 0.5, at[1] + 0.5 * slope]));
+                let way = (next - on).normalized();
+                let short = (drawn - on).dot(way);
+                if short.abs() > 20.0 {
+                    wrong.push(format!("{first} {along} {by}: drawn at {drawn:?}, {short} points from its place at {on:?}"));
+                }
+                let was = on.x + way.x * short;
+                drag_ridge(&mut h, vec2(by, 0.0), egui::Modifiers::NONE);
+                // The ends of the piece it is on.
+                let piece = if along < 0.5 { [first, edge] } else { [edge, last] };
+                let mut check = |h: &mut TestUi<'_>, how: &str| {
+                    let m = ridge_moved(h).unwrap();
+                    let (x, y) = (m.at[0], m.at[1]);
+                    let on = line.windows(2).find(|w| (w[0][0] - 1e-4..=w[1][0] + 1e-4).contains(&x));
+                    let off = on.map(|w| y - w[0][1] - (w[1][1] - w[0][1]) * (x - w[0][0]) / (w[1][0] - w[0][0]));
+                    let share = (x - first) / (last - first);
+                    let place = selection_screen(h, m.at);
+                    let label = ridge(h);
+                    if off.is_none_or(|off| off.abs() > 0.05)
+                        || x < piece[0] - 1e-4
+                        || x > piece[1] + 1e-4
+                        || (m.line.unwrap().along - share).abs() > 0.01
+                        || (label - place).length() > 60.0
+                    {
+                        wrong.push(format!("{first} {along} {by} {how}: {m:?}, drawn at {label:?}, its place at {place:?}"));
+                    }
+                    (x, place.x)
+                };
+                let (x, now) = check(&mut h, "dropped");
+                let end = if by > 0.0 { piece[1] } else { piece[0] };
+                let there = if by.abs() > 100.0 { (x - end).abs() < 0.01 } else { (now - was - by).abs() < 3.0 };
+                let mut missed = Vec::new();
+                for (key, way) in [(egui::Key::ArrowLeft, -1.0), (egui::Key::ArrowRight, 1.0)] {
+                    let before = ridge_moved(&h).unwrap().at[0];
+                    h.key_press(key);
+                    h.step();
+                    let (after, _) = check(&mut h, &format!("{key:?}"));
+                    // (Less than a step from the edge, it stays.)
+                    let end = if way > 0.0 { piece[1] } else { piece[0] };
+                    let (moved, left) = ((after - before) * way, (end - before) * way);
+                    if moved < -0.01 || (left > 1.4 && moved < 0.5) {
+                        missed.push(format!("{first} {along} {by} {key:?}: from {before} to {after}"));
+                    }
+                }
+                if !there {
+                    missed.push(format!("{first} {along} {by}: dropped at {x}, {} points along", now - was));
+                }
+                wrong.append(&mut missed);
+            }
+        }
+        assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+    }
+
+    /// A label far off its line is the arrow keys' while it is in view, though its place on the line isn't.
+    #[test]
+    fn an_arrow_moves_a_label_in_view_whose_line_is_not() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        h.state_mut().run("labels.placement", json!({"layer": "Trails", "lineOffset": 40})).unwrap();
+        h.state_mut().run("labels.move", json!({"layer": "Trails", "row": 0, "along": 0.5, "side": "right"})).unwrap();
+        drag_ridge(&mut h, vec2(10.0, 0.0), egui::Modifiers::NONE);
+        ridge(&mut h);
+        let line = |h: &TestUi<'_>| {
+            let (m, rect) = (ridge_moved(h).unwrap(), h.state().map.view_rect.unwrap().0);
+            lonlat_to_screen(h.state(), rect, Coord::new(m.at[0], m.at[1])).unwrap().y - rect.min.y
+        };
+        let up = f64::from(line(&h)) + 15.0;
+        let camera = &mut h.state_mut().session.map_mut().camera;
+        camera.center.y -= up * camera.res;
+        let rect = h.state().map.view_rect.unwrap().0;
+        assert!(line(&h) < 0.0 && rect.contains(ridge(&mut h)), "the line out of view, its label in it");
+        let (was, moved) = (h.state().session.map().camera, ridge_moved(&h));
+        // Held, it is pressed again before the map is drawn with the step before.
+        for step in 0..4 {
+            h.key_press(egui::Key::ArrowRight);
+            h.step();
+            assert_eq!(h.state().session.map().camera, was, "the map stays, step {step}");
+        }
+        assert_ne!(ridge_moved(&h), moved);
+    }
+
+    /// Once its class's labels don't slide, the label last slid is let go of: the arrow keys are the map's.
+    #[test]
+    fn the_arrow_keys_are_the_maps_once_sliding_is_off() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        drag_ridge(&mut h, vec2(20.0, 0.0), egui::Modifiers::NONE);
+        h.state_mut().run("labels.class.update", json!({"layer": "Trails", "slide": false})).unwrap();
+        ridge(&mut h);
+        let (was, moved) = (h.state().session.map().camera, ridge_moved(&h));
+        h.key_press(egui::Key::ArrowRight);
+        h.step();
+        assert!(h.state().session.map().camera != was && ridge_moved(&h) == moved);
+    }
+
+    /// A drag that doesn't slide its label is recorded as it was before labels could, for an older reader to run.
+    #[test]
+    fn only_a_drag_along_the_line_is_recorded_with_its_place_there() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        h.state_mut().ws.recording = Some(Vec::new());
+        for (slide, keys) in [(false, egui::Modifiers::NONE), (true, egui::Modifiers::ALT), (true, egui::Modifiers::NONE)] {
+            h.state_mut().run("labels.class.update", json!({"layer": "Trails", "slide": slide})).unwrap();
+            drag_ridge(&mut h, vec2(20.0, -20.0), keys);
+            let slid = slide && keys.is_none();
+            assert_eq!(ridge_moved(&h).unwrap().line.is_some(), slid);
+            let step = h.state().ws.recording.as_ref().unwrap().last().unwrap();
+            assert_eq!(step.command, "labels.move");
+            let given = ["along", "side"].map(|k| step.params.get(k).is_some());
+            assert_eq!(given, [slid; 2], "{}", step.params);
+        }
+    }
+
+    /// An arrow pressed as soon as the label classes are put in another order still steps by its own label's size.
+    #[test]
+    fn an_arrow_steps_by_its_own_labels_size_as_classes_are_reordered() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        h.state_mut().run("labels.class.add", json!({"layer": "Trails", "name": "Small", "where": "name = 'Ridge'"})).unwrap();
+        h.state_mut().run("labels.placement", json!({"layer": "Trails", "class": "Small", "position": "curved"})).unwrap();
+        h.state_mut().run("labels.class.update", json!({"layer": "Trails", "class": "Small", "slide": true})).unwrap();
+        h.state_mut().run("labels.class.add", json!({"layer": "Trails", "name": "Large", "where": "name = 'Ridge'"})).unwrap();
+        h.state_mut().run("labels.placement", json!({"layer": "Trails", "class": "Large", "position": "above"})).unwrap();
+        let id = h.state().session.map().layer_by_name("Trails").unwrap().id;
+        for c in &mut h.state_mut().session.map_mut().layer_mut(id).unwrap().labels.classes {
+            c.field = "name".into();
+            c.show_all = true;
+            c.size = if c.name == "Small" { 8.0 } else { 40.0 };
+        }
+        let at = |h: &TestUi<'_>| {
+            let m = h.state().session.map().layer(id).unwrap().labels.class("Small").unwrap().moved_label(1).copied().unwrap();
+            lonlat_to_screen(h.state(), h.state().map.view_rect.unwrap().0, Coord::new(m.at[0], m.at[1])).unwrap().x
+        };
+        h.state_mut().run("labels.move", json!({"layer": id, "class": "Small", "row": 0, "along": 0.5, "side": "right"})).unwrap();
+        ridge(&mut h);
+        let to = hold_ridge_of(&mut h, vec2(18.0, 0.0), egui::Modifiers::NONE, |l| (l.size - 8.0).abs() < 0.1);
+        selection_pointer(&mut h, to, Some(false), egui::Modifiers::NONE);
+        ridge(&mut h);
+        let was = at(&h);
+        h.state_mut().run("labels.class.move", json!({"layer": id, "class": "Large", "to": 0})).unwrap();
+        h.key_press(egui::Key::ArrowRight);
+        h.step();
+        let step = at(&h) - was;
+        assert!((step - 8.0 * 1.33 / 4.0).abs() < 0.3, "{step}");
+    }
+
+    /// In a tilted view a label slides along a line that runs on behind the camera.
+    #[test]
+    fn a_label_slides_along_a_line_that_passes_the_camera() {
+        let mut h = trail_harness(&[[2.0, -60.0], [2.0, 30.0]]);
+        h.state_mut().run("map.setPitch", json!({"pitch": 60})).unwrap();
+        ridge(&mut h);
+        let rect = h.state().map.view_rect.unwrap().0;
+        assert!(lonlat_to_screen(h.state(), rect, Coord::new(2.0, -60.0)).is_none(), "behind the camera");
+        for (along, by) in [(None, 30.0), (Some(egui::Key::ArrowUp), 0.0)] {
+            let was = ridge(&mut h);
+            match along {
+                None => drag_ridge(&mut h, vec2(0.0, by), egui::Modifiers::NONE),
+                Some(key) => {
+                    h.key_press(key);
+                    h.step();
+                }
+            }
+            assert!(ridge_moved(&h).expect("kept").line.is_some(), "{along:?}");
+            let now = ridge(&mut h);
+            assert!((now.y > was.y) == along.is_none() && now.y != was.y, "{along:?}: {was:?} {now:?}");
+        }
+    }
+
+    /// A name its class puts short to fit is dragged as it is drawn once moved: in full.
+    #[test]
+    fn a_name_put_short_to_fit_is_dragged_in_full() {
+        let scale = {
+            let h = selection_harness();
+            f64::from(selection_screen(&h, [1.0, 2.0]).x - selection_screen(&h, [0.0, 2.0]).x)
+        };
+        let mut h = trail_harness(&[[2.0, 2.0], [2.0 + 24.0 / scale, 2.0]]);
+        let fit = json!({"layer": "Trails", "overrun": 0, "fit": "auto", "abbreviations": {"Ridge": "Rg"}});
+        h.state_mut().run("labels.placement", fit).unwrap();
+        let at = ridge(&mut h);
+        let drawn = |h: &TestUi<'_>| h.state().map.labels.iter().map(|l| l.text.clone()).find(|t| t.starts_with('R'));
+        assert_eq!(drawn(&h).as_deref(), Some("Rg"));
+        for keys in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+            let to = hold_ridge(&mut h, vec2(4.0, -8.0), keys);
+            assert_eq!(h.state().map.moving_label.as_ref().unwrap().label.text, "Ridge", "{keys:?}");
+            selection_pointer(&mut h, to, Some(false), keys);
+            ridge(&mut h);
+            assert_eq!(drawn(&h).as_deref(), Some("Ridge"), "{keys:?}");
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            ridge(&mut h);
+        }
+        assert!(at.is_finite());
+    }
+
+    /// The arrow keys are the map's but while a label just slid is in view: none pressed, with Shift,
+    /// once it is out of view, and after a click on the map or another tool.
+    #[test]
+    fn the_arrow_keys_are_the_maps_without_a_slid_label_in_view() {
+        let mut h = trail_harness(&[[0.0, 2.0], [4.0, 2.0]]);
+        let camera = |h: &TestUi<'_>| h.state().session.map().camera;
+        let press = |h: &mut TestUi<'_>, keys: egui::Modifiers| {
+            ridge(h);
+            let (was, moved) = (camera(h), ridge_moved(h));
+            let key =
+                |pressed| egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: keys };
+            h.event(egui::Event::ModifiersChanged(keys));
+            h.event(key(true));
+            h.step();
+            h.event(key(false));
+            h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            h.step();
+            (camera(h) != was, ridge_moved(h) != moved)
+        };
+        const NONE: egui::Modifiers = egui::Modifiers::NONE;
+        drag_ridge(&mut h, vec2(20.0, 0.0), NONE);
+        assert_eq!(press(&mut h, NONE), (false, true), "the label's");
+        assert_eq!(press(&mut h, egui::Modifiers::SHIFT), (true, false), "Shift turns the map");
+        h.state_mut().run("map.resetNorth", json!({})).unwrap();
+        // A click on the map lets go of it.
+        let away = ridge(&mut h) + vec2(0.0, 150.0);
+        selection_pointer(&mut h, away, Some(true), NONE);
+        selection_pointer(&mut h, away, Some(false), NONE);
+        assert_eq!(press(&mut h, NONE), (true, false), "let go of");
+        // So does another tool.
+        drag_ridge(&mut h, vec2(20.0, 0.0), NONE);
+        for tool in ["explore", "moveLabel"] {
+            h.state_mut().run("tool.set", json!({"tool": tool})).unwrap();
+            h.step();
+        }
+        assert_eq!(press(&mut h, NONE), (true, false), "another tool");
+        // Out of view, it isn't moved.
+        drag_ridge(&mut h, vec2(20.0, 0.0), NONE);
+        ridge(&mut h);
+        h.state_mut().run("map.goToXY", json!({"lon": 60, "lat": 2})).unwrap();
+        for _ in 0..30 {
+            h.step();
+        }
+        let (was, moved) = (camera(&h), ridge_moved(&h));
+        h.event(egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: NONE });
+        h.step();
+        assert!(camera(&h) != was && ridge_moved(&h) == moved, "out of view");
     }
 
     /// #1321: the double-click delay applies to the map too, and its 1.2 s ceiling holds however

@@ -150,6 +150,11 @@ const RECIPES: &[Recipe] = &[
         let lossy = gpkg(dir, "lossy", "id,WKT\n1,\"MULTILINESTRING((0 0,1 1),(2 2))\"\n", &args, None)?;
         Ok(Files("a.gpkg", clean, lossy, Default::default()))
     }),
+    ("GeoPackage: a curve", ApproximatedCurve, "had curves", |dir| {
+        let clean = gpkg(dir, "clean", "id,WKT\n1,\"LINESTRING(0 0,1 1,2 0)\"\n", &["-nlt=GEOMETRY"], None)?;
+        let lossy = gpkg(dir, "lossy", "id,WKT\n1,\"CIRCULARSTRING(0 0,1 1,2 0)\"\n", &["-nlt=GEOMETRY"], None)?;
+        Ok(Files("a.gpkg", clean, lossy, Default::default()))
+    }),
     ("GeoPackage: an infinite height", DroppedZm, "infinite Z or M values", |dir| {
         let csv = "id,WKT\n1,\"POINT Z(1 2 3)\"\n";
         let clean = gpkg(dir, "clean", csv, &[], None)?;

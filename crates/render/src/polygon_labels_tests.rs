@@ -264,7 +264,7 @@ fn a_polygon_without_area_keeps_its_label_point() {
 fn a_label_moved_by_hand_stays_where_it_was_put() {
     let (mut m, id) = map(Geometry::Polygon(vec![u()]), true);
     let fid = m.layer(id).unwrap().dataset.features.first().unwrap().id;
-    m.layer_mut(id).unwrap().labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: fid, at: [0.0, 0.1] }];
+    m.layer_mut(id).unwrap().labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: fid, at: [0.0, 0.1], line: None }];
     let v = view();
     let placed = at(&v, one(&mut m, &v));
     assert!((placed.x - 0.0).abs() < 2e-3 && (placed.y - 0.1).abs() < 2e-3, "{placed:?}");

@@ -458,7 +458,9 @@ pub(crate) fn click(app: &mut RustGisApp, c: rustgis_engine::geom::Coord, modifi
     {
         return false;
     }
-    app.map.popup = None;
+    // A map click in the annotation pane is a map gesture: an unpinned pop-up closes, a pinned
+    // one stays, as every click's does.
+    app.map.dismiss_popup();
     if app.session.tool == Tool::Explore {
         let _ = app.run("tool.set", json!({"tool":"select"}));
     }

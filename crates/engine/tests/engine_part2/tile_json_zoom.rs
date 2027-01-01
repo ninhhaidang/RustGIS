@@ -1,5 +1,5 @@
 //! Zoom To Tile Layer for a raster layer added by a TileJSON address (#3760).
-use super::common::world;
+use super::common::{raster_fixture::dem_b64, world};
 #[cfg(not(target_arch = "wasm32"))]
 use super::process_fixture::isolate_process_test;
 use rustgis_engine::Session;
@@ -86,4 +86,47 @@ fn zooming_to_an_anonymous_raster_tilejson_layer_reads_its_document_unsigned() {
             asked.iter().find(|u| s3::split_anonymous(u).0.contains(&format!("/{name}.json"))).unwrap_or_else(|| panic!("{asked:?}"));
         assert_eq!(s3::split_anonymous(read).1, anonymous, "{name}: {read}");
     }
+}
+
+/// Export Block names, with its code, the web layer it was asked for whose TileJSON starts at a
+/// finer zoom than its texture, known only once it is read, but not one that drew. One whose tiles
+/// failed is said with why.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn export_block_says_which_listed_web_layers_its_texture_lacks() {
+    if isolate_process_test("tile_json_zoom::export_block_says_which_listed_web_layers_its_texture_lacks") {
+        return;
+    }
+    let mut picture = tiny_skia::Pixmap::new(256, 256).unwrap();
+    picture.fill(tiny_skia::Color::from_rgba8(220, 20, 20, 255));
+    let png = picture.encode_png().unwrap();
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+        let document = |min: u8| format!(r#"{{"tiles": ["https://tj.example/{{z}}/{{x}}/{{y}}.png"], "minzoom": {min}, "maxzoom": 22}}"#);
+        done(if url.contains("/fine.json") {
+            Ok(document(22).into_bytes())
+        } else if url.contains("/usual.json") {
+            Ok(document(0).into_bytes())
+        } else if url.contains("/broken/") {
+            Err("http status: 500".into())
+        } else {
+            Ok(png.clone())
+        });
+    });
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
+    let extent = [1_114_000.0, 5_622_000.0, 1_116_000.0, 5_625_000.0];
+    s.run("map.terrain", &json!({"layer": dem, "block": {"extent": extent, "depth": 50}})).unwrap();
+    for (name, address) in [("Fine", "fine.json"), ("Usual", "usual.json"), ("Broken", "broken/{z}/{x}/{y}.png")] {
+        s.run("map.addTiles", &json!({"url": format!("https://tj.example/{address}"), "kind": "raster", "name": name})).unwrap();
+    }
+    let path = std::env::temp_dir().join(format!("rustgis-block-web-layers-{}.glb", std::process::id()));
+    let mark = s.notice_mark();
+    s.run("map.exportBlock", &json!({"path": path.display().to_string(), "texture": 256, "layers": ["Fine", "Usual", "Broken"]})).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let notices = s.notices_since(mark);
+    let dropped: Vec<_> = notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedLayer)).collect();
+    assert_eq!(dropped.len(), 1, "{notices:?}");
+    assert!(dropped[0].text.contains("1 of the layers listed") && dropped[0].text.ends_with(": Fine"), "{}", dropped[0].text);
+    assert!(notices.iter().any(|n| n.text.contains("Broken: ") && n.text.contains("500")), "{notices:?}");
 }

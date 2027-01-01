@@ -110,11 +110,7 @@ pub(crate) fn has_area_display_with(
         .chain(l.display_filters.iter().map(|filter| filter.where_.as_str()))
         .chain(renderer.expression())
         .chain(by.texts())
-        .chain(std::iter::once(&labels.default).chain(labels.classes.iter()).flat_map(|class| {
-            [&class.where_, &class.by.text, &class.by.size, &class.by.color, &class.by.angle, &class.priority]
-                .into_iter()
-                .filter_map(|text| text.as_deref())
-        }))
+        .chain(std::iter::once(&labels.default).chain(labels.classes.iter()).flat_map(|class| class.expressions()))
         .any(uses_area)
 }
 
@@ -1700,12 +1696,14 @@ fn polar_transform(
 
 /// [`modify_in`] for a move, turn or scale, which leaves a vertex missing a coordinate (or with an
 /// infinite one) where it was: says how many of the features it changed have one. A layer in
-/// `own` gives its geometry in its own coordinates, to be changed in its grid.
+/// `own` gives its geometry in its own coordinates, to be changed in its grid. Labels moved along lines
+/// stay on the side they were as the line runs: half a turn may leave a line on itself, run the other way.
 fn move_features(
     s: &mut Session,
     own: &HashMap<u32, OwnGrid>,
     mut change: impl FnMut((u32, usize), &Geometry) -> Result<Option<Geometry>, String>,
 ) -> CmdResult {
+    s.keep_slid_labels();
     let mut missing = 0usize;
     let space = |id: u32| if own.contains_key(&id) { Space::Own } else { Space::LonLat };
     let done = modify_in(s, space, |key, g| {
@@ -1716,7 +1714,10 @@ fn move_features(
             missing += usize::from(has);
         }
         Ok(moved)
-    })?;
+    });
+    // (A plugin's step that fails keeps the layers it had turned.)
+    s.remember_slid_labels();
+    let done = done?;
     if missing > 0 {
         s.warn(format!("{missing} feature(s) have a vertex missing a coordinate or with an infinite one, which was left where it was"));
     }
@@ -1825,7 +1826,7 @@ fn modify_in_counting(
 
 /// Flip Line: each selected line with its parts and their vertices in the opposite order, in
 /// the layer's own coordinates as stored, as only the order changes. Every vertex takes its
-/// height and measure with it ([`GeometryZ::reversed`]).
+/// height and measure with it ([`GeometryZ::reversed`]). A label moved along its line stays there.
 fn flip(s: &mut Session) -> CmdResult {
     let mut n = 0;
     let mut drops = rustgis_data::ZmDrops::default();
@@ -2206,6 +2207,27 @@ fn selection_layer(s: &Session) -> Result<u32, String> {
     }
 }
 
+/// Refuses to put the shapes of the features at `rows` of `l`, or pieces of them, in other rows (`doing`)
+/// when its GeoPackage holds more of one than the layer does: with its own row deleted, by this edit or a
+/// later one, the next save would delete the only whole copy.
+pub(super) fn refuse_losing_stored(l: &rustgis_map::Layer, rows: impl Iterator<Item = usize>, doing: &str) -> Result<(), String> {
+    let Some(edit) = &l.gpkg else { return Ok(()) };
+    let ids = rows.filter_map(|r| l.dataset.features.row(r)).map(|f| f.id());
+    let more: Vec<_> = ids.filter(|&id| edit.may_hold_more(id)).collect();
+    let Some(first) = more.first().map(|id| id.cast_signed()) else { return Ok(()) };
+    if edit.not_whole.is_none() {
+        return Err(format!(
+            "this project doesn't say for which features the GeoPackage holds curves, or parts that weren't loaded, which {doing} \
+             would lose. In the desktop app, save the edits, use Discard Edits to load the table again, then retry"
+        ));
+    }
+    let (others, them) = if more.len() > 1 { (format!(" and {} more", more.len() - 1), "them") } else { (String::new(), "it") };
+    Err(format!(
+        "the GeoPackage holds curves, or parts that weren't loaded, for feature {first}{others}, which {doing} would lose. \
+         Leave {them} out of the selection, or export the layer to a new table or file"
+    ))
+}
+
 /// Runs on the UI thread: it replaces the rows selected when it is run, which could be edited, or the
 /// selection changed, while it worked elsewhere. Its union is one step of the overlay engine, with no Cancel check inside it.
 fn merge(s: &mut Session, _: &Json) -> CmdResult {
@@ -2217,6 +2239,7 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     if sel.len() < 2 {
         return Err("select two or more features to merge".into());
     }
+    refuse_losing_stored(l, sel.iter().copied(), "merging")?;
     // Held in a projected system, merged in its own coordinates, as they are: the shapes are
     // unioned where their segments run straight there (#2032 C2f-7), and nothing is converted.
     // Otherwise merged in longitude/latitude, from the layer's own coordinates, and written back
@@ -2339,6 +2362,13 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
     let mut sel = l.selection.clone();
     sel.sort_unstable();
     sel.dedup();
+    sel.retain(|&r| match l.dataset.features.geometry(r).as_deref() {
+        Some(Geometry::MultiPoint(v)) => v.len() > 1,
+        Some(Geometry::Line(p)) => p.len() > 1,
+        Some(Geometry::Polygon(p)) => p.len() > 1,
+        _ => false,
+    });
+    refuse_losing_stored(l, sel.iter().copied(), "exploding")?;
     // The first part of each feature goes in its row, the rows a piece of storage holds written
     // together (`set_shapes`), so the layer's vertices after each aren't moved along for every
     // feature; the other parts are added after the last row as they come. Only one piece's first
@@ -2350,15 +2380,6 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
         let mut firsts = Vec::new();
         for &r in sel.get(next..next + rows).unwrap_or_default() {
             let Some(f) = l.dataset.features.row(r) else { continue };
-            let part_count = match f.geometry().as_deref() {
-                Some(Geometry::MultiPoint(v)) => v.len(),
-                Some(Geometry::Line(p)) => p.len(),
-                Some(Geometry::Polygon(p)) => p.len(),
-                _ => 0,
-            };
-            if part_count < 2 {
-                continue;
-            }
             // Each part's vertices with their heights and measures (#726).
             let parts = f.shape().map(|shape| GeometryZ::of(&shape).into_parts()).unwrap_or_default();
             let parts = match parts.into_iter().map(shape_of).collect::<Result<Vec<_>, _>>() {
@@ -2566,7 +2587,7 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
         }
         return Err("select a line to split (away from its ends)".into());
     }
-    let changes = cuts.write(l, &mut drops);
+    let changes = cuts.write(l, &mut drops)?;
     super::edit::say_zm_drops(s, &drops, "Split");
     cuts.say(s);
     apply(s, id, changes)?;
@@ -2616,8 +2637,9 @@ impl Cuts {
     }
 
     /// Writes the first piece of each line in its row, and the second as a row after the others with
-    /// the same values.
-    fn write(&mut self, l: &mut rustgis_map::Layer, drops: &mut rustgis_data::ZmDrops) -> Vec<Change> {
+    /// the same values, or refuses before the first ([`refuse_losing_stored`]).
+    fn write(&mut self, l: &mut rustgis_map::Layer, drops: &mut rustgis_data::ZmDrops) -> Result<Vec<Change>, String> {
+        refuse_losing_stored(l, self.pieces.iter().map(|piece| piece.0), "splitting")?;
         let mut changes = Vec::new();
         // The first pieces written together once the rows are taken (`set_shapes`), so the layer's
         // vertices after each line aren't moved along for every line cut.
@@ -2632,7 +2654,7 @@ impl Cuts {
         }
         l.dataset.features.set_shapes(firsts, drops);
         l.touch_geometry();
-        changes
+        Ok(changes)
     }
 
     /// Says both counts in one notice, which the edit's rollback takes back with it.
@@ -2718,7 +2740,7 @@ fn split_own(s: &mut Session, id: u32, grid: OwnGrid, at: Coord) -> CmdResult {
         }
         return Err("select a line to split (away from its ends)".into());
     }
-    let changes = cuts.write(l, &mut drops);
+    let changes = cuts.write(l, &mut drops)?;
     super::edit::say_zm_drops(s, &drops, "Split");
     cuts.say(s);
     apply(s, id, changes)?;

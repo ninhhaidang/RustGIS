@@ -12,7 +12,8 @@
 use rustgis_data::{Coord, Dataset, FieldType, Geometry, Value, ValueRef};
 use rustgis_geom::body::EARTH;
 use rustgis_geom::{
-    Aeqd, EARTH_RADIUS_M, Extent, WGS84_MIN_RADIUS_M, geodesic_interpolate, wgs84_distance_m, wgs84_ring_perimeter_area_m2, wgs84_step_m,
+    Aeqd, EARTH_RADIUS_M, Extent, WGS84_MIN_RADIUS_M, WGS84_POLAR_RADIUS_M, geodesic_interpolate, wgs84_distance_m,
+    wgs84_ring_perimeter_area_m2, wgs84_step_m,
 };
 use serde_json::Value as Json;
 
@@ -211,6 +212,42 @@ pub fn may_be_within(a: &Extent, b: &Extent, metres: f64) -> bool {
 const JUDGED_BOX_DEG: f64 = 20.0;
 const JUDGED_LAT_DEG: f64 = 85.0;
 
+/// Whether every pair of features within `both` is one [`farther_than`] judges.
+fn judged(both: &Extent) -> bool {
+    both.width().max(both.height()) <= JUDGED_BOX_DEG
+        && (both.min_x >= -180.0 && both.max_x <= 180.0)
+        && (both.min_y >= -JUDGED_LAT_DEG && both.max_y <= JUDGED_LAT_DEG)
+}
+
+/// The allowance, in metres, for edges that bulge out of their extent (see [`farther_than`]).
+fn bulge(e: &Extent) -> f64 {
+    (e.width().to_radians().powi(2) + e.height().to_radians().powi(2)) * EARTH_RADIUS_M
+}
+
+/// [`bulge`] in longitude/latitude; nothing in a projected system's own plane, whose edges are straight.
+pub fn allowance(e: &Extent) -> f64 {
+    if crate::convert::plane() == crate::convert::Plane::Own { 0.0 } else { bulge(e) }
+}
+
+/// The gaps between two extents in latitude and longitude, in radians.
+fn gaps(a: &Extent, b: &Extent) -> (f64, f64) {
+    let dlat = (b.min_y - a.max_y).max(a.min_y - b.max_y).max(0.0).to_radians();
+    (dlat, (b.min_x - a.max_x).max(a.min_x - b.max_x).max(0.0).to_radians())
+}
+
+/// The latitude of an extent nearest a pole, in radians from the equator.
+fn poleward(e: &Extent) -> f64 {
+    e.min_y.abs().max(e.max_y.abs()).to_radians()
+}
+
+/// The ellipsoid's radius of curvature along the meridian at `lat` (radians), and how many times
+/// longer its radius along the parallel is.
+fn curvature(lat: f64) -> (f64, f64) {
+    let e2 = EARTH.e2();
+    let w = 1.0 - e2 * lat.sin().powi(2);
+    (EARTH.a * (1.0 - e2) / (w * w.sqrt()), w / (1.0 - e2))
+}
+
 /// Whether two features, every coordinate of theirs a number and within the lon/lat extents `a` and
 /// `b`, are surely farther apart than `metres` as [`distance_m`] measures, by their gaps in
 /// latitude and longitude taken together. ([`may_be_within`] takes each alone: a feature off to the
@@ -233,35 +270,94 @@ const JUDGED_LAT_DEG: f64 = 85.0;
 /// cap that small holds the great circle between any two of its points. There the bulge is at most
 /// about a ninth of R·(width² + height²), in radians, and nine times that is allowed.
 pub fn farther_than(a: &Extent, b: &Extent, metres: f64) -> bool {
-    let dlat = (b.min_y - a.max_y).max(a.min_y - b.max_y).max(0.0).to_radians();
-    let dlon = (b.min_x - a.max_x).max(a.min_x - b.max_x).max(0.0).to_radians();
-    if (dlat <= 0.0 && dlon <= 0.0) || crate::convert::plane() == crate::convert::Plane::Own {
+    let (dlat, dlon) = gaps(a, b);
+    if (dlat <= 0.0 && dlon <= 0.0) || crate::convert::plane() == crate::convert::Plane::Own || !judged(&a.union(b)) {
         return false;
     }
-    let both = a.union(b);
-    if both.width().max(both.height()) > JUDGED_BOX_DEG
-        || both.min_x < -180.0
-        || both.max_x > 180.0
-        || both.min_y < -JUDGED_LAT_DEG
-        || both.max_y > JUDGED_LAT_DEG
-    {
-        return false;
-    }
-    let bulge = |e: &Extent| (e.width().to_radians().powi(2) + e.height().to_radians().powi(2)) * EARTH_RADIUS_M;
     // With `spread`'s slack for rounding.
     let reach = metres.max(0.0) * (1.0 + 1e-9) + 1e-3 + bulge(a) + bulge(b);
     let equatorward = a.min_y.max(-a.max_y).max(0.0).to_radians();
-    let lat0 = (equatorward - reach / WGS84_MIN_RADIUS_M).max(0.0);
-    let e2 = EARTH.e2();
-    let w = 1.0 - e2 * lat0.sin().powi(2);
-    let (radius, stretch) = (EARTH.a * (1.0 - e2) / (w * w.sqrt()), w / (1.0 - e2));
+    let (radius, stretch) = curvature((equatorward - reach / WGS84_MIN_RADIUS_M).max(0.0));
     let angle = reach / radius;
     if angle >= std::f64::consts::PI {
         return false;
     }
-    let poleward = |e: &Extent| e.min_y.abs().max(e.max_y.abs()).to_radians();
     let h = (dlat / 2.0).sin().powi(2) + poleward(a).cos() * poleward(b).cos() * (dlon * stretch / 2.0).sin().powi(2);
     h > (angle / 2.0).sin().powi(2)
+}
+
+/// The widest projected coordinate [`LeastDistance`] takes: rounding stays well under its slack.
+const OWN_LARGEST: f64 = 1e9;
+
+/// How far extents are from a target, to order a search by: [`farther_than`]'s bound as a length.
+/// Less the two [`allowance`]s, no feature within an extent is nearer than that, as [`distance_m`]
+/// measures. Every feature must have only numbers for coordinates.
+pub struct LeastDistance {
+    from: Extent,
+    /// Metres per unit in a projected system's own plane, whose gaps are straight.
+    own: Option<f64>,
+    /// The [`curvature`] as near the equator as a shortest path to any of the features gets.
+    radius: f64,
+    stretch: f64,
+}
+
+impl LeastDistance {
+    /// For features within `to`; `None` where there is no sure bound: in longitude/latitude, where
+    /// [`farther_than`] doesn't judge the target and `to` together.
+    pub fn new(from: &Extent, to: &Extent) -> Option<Self> {
+        if from.is_empty() || to.is_empty() {
+            return None;
+        }
+        let both = from.union(to);
+        if let Some(unit) = crate::convert::own_unit_m() {
+            let small = [both.min_x, both.min_y, both.max_x, both.max_y].iter().all(|v| v.abs() <= OWN_LARGEST);
+            return small.then_some(Self { from: *from, own: Some(unit), radius: 0.0, stretch: 0.0 });
+        }
+        if !judged(&both) {
+            return None;
+        }
+        // No two points of the box, or of edges bulging out of it, are farther apart than this: up
+        // one meridian and along a parallel. So no shortest path gets nearer the equator than
+        // `lat0`, and the radius there, which is `farther_than`'s or less, serves every extent in it.
+        let most = (both.width() + both.height()).to_radians() * WGS84_POLAR_RADIUS_M + 2.0 * bulge(&both);
+        let equatorward = from.min_y.max(-from.max_y).max(0.0).to_radians();
+        let (radius, stretch) = curvature((equatorward - most / WGS84_MIN_RADIUS_M).max(0.0));
+        Some(Self { from: *from, own: None, radius, stretch })
+    }
+
+    /// How far (metres) the target's extent is from `b`: at least, were there no bulging edges. A
+    /// feature within `b` may be nearer by the two extents' [`allowance`]s.
+    pub fn gap(&self, b: &Extent) -> f64 {
+        if let Some(unit) = self.own {
+            let gap = |lo: f64, hi: f64| lo.max(hi).max(0.0);
+            return gap(b.min_x - self.from.max_x, self.from.min_x - b.max_x)
+                .hypot(gap(b.min_y - self.from.max_y, self.from.min_y - b.max_y))
+                * unit;
+        }
+        let (dlat, dlon) = gaps(&self.from, b);
+        let h = (dlat / 2.0).sin().powi(2) + poleward(&self.from).cos() * poleward(b).cos() * (dlon * self.stretch / 2.0).sin().powi(2);
+        2.0 * h.sqrt().min(1.0).asin() * self.radius
+    }
+
+    /// [`Self::gap`] for one feature far from the rest, as a record at 0,0 is. Two points are judged
+    /// anywhere on the globe, having no edges: on the sphere of the ellipsoid's smallest radius.
+    pub fn to_stray(from: &Extent, b: &Extent) -> Option<f64> {
+        if let Some(least) = Self::new(from, b) {
+            return Some(least.gap(b));
+        }
+        let point = |e: &Extent| e.width() == 0.0 && e.height() == 0.0 && e.min_x.abs() <= 180.0 && e.min_y.abs() <= 90.0;
+        (point(from) && point(b) && crate::convert::plane() != crate::convert::Plane::Own).then(|| {
+            let (dlat, dlon) = gaps(from, b);
+            let h = (dlat / 2.0).sin().powi(2) + poleward(from).cos() * poleward(b).cos() * (dlon / 2.0).sin().powi(2);
+            2.0 * h.sqrt().min(1.0).asin() * WGS84_MIN_RADIUS_M
+        })
+    }
+
+    /// The least distance past which a feature is surely farther than `metres`, with `spread`'s
+    /// slack for rounding.
+    pub fn reaching(metres: f64) -> f64 {
+        metres * (1.0 + 1e-9) + 1e-3
+    }
 }
 
 /// The lon/lat extent that holds every point within `metres` of `ext`, for looking features up in
@@ -798,6 +894,15 @@ mod tests {
                     let (ea, eb) = (a.extent(), b.extent());
                     let d = distance_m(&a, &b).unwrap();
                     assert!(!farther_than(&ea, &eb, d), "{d} m: {a:?}, {b:?}");
+                    // As a length too, for `b` alone and for a layer and a part of it that hold it.
+                    let around = Extent::new(eb.min_x - 1.0, eb.min_y - 0.5, eb.max_x + 0.5, eb.max_y + 1.0);
+                    for to in [eb, around] {
+                        if let Some(least) = LeastDistance::new(&ea, &to) {
+                            let [near, far] = [to, eb].map(|e| least.gap(&e) - allowance(&ea) - allowance(&e));
+                            assert!(near <= far && far <= LeastDistance::reaching(d), "{near}, {far}, {d} m: {a:?}, {b:?}");
+                            assert!(size > 0.0 || d < 100.0 || far > d * 0.99, "{far}, {d} m: {a:?}, {b:?}");
+                        }
+                    }
                     let both = ea.union(&eb);
                     let judged = both.width().max(both.height()) <= 20.0
                         && (both.min_x >= -180.0 && both.max_x <= 180.0)

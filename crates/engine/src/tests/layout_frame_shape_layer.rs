@@ -12,7 +12,7 @@ fn shape_of(s: &Session, id: u32) -> FrameShape {
 }
 
 fn layer_shape(layer: &str, filter: Option<&str>) -> FrameShape {
-    FrameShape::Layer { layer: layer.into(), filter: filter.map(str::to_string), buffer: 0.0 }
+    FrameShape::Layer { layer: layer.into(), filter: filter.map(str::to_string), buffer: 0.0, selected_only: false }
 }
 
 /// The world sample with a blank layout.
@@ -55,7 +55,7 @@ fn a_frame_takes_its_shape_from_a_layer_by_script() {
 fn a_frame_shapes_buffer_is_set_by_script() {
     let mut s = world_layout();
     let id = s.run("layout.addFrame", &json!({"shape": {"layer": "Countries", "buffer": 2.5}})).unwrap()["element"].as_u64().unwrap();
-    let buffered = |buffer: f64| FrameShape::Layer { layer: "Countries".into(), filter: None, buffer };
+    let buffered = |buffer: f64| FrameShape::Layer { layer: "Countries".into(), filter: None, buffer, selected_only: false };
     assert_eq!(shape_of(&s, id as u32), buffered(2.5));
     for buffer in [-100.0, 100.0, 0.0] {
         s.run("layout.update", &json!({"element": id, "shape": {"layer": "Countries", "buffer": buffer}})).unwrap();
@@ -191,6 +191,11 @@ fn a_frame_shaped_by_a_layer_is_required_by_the_project() {
     s.run("layout.update", &json!({"element": id, "shape": {"layer": "Countries", "buffer": -2}})).unwrap();
     let r = requires(&mut s);
     assert!(r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-shape-buffer"))), "{r}");
+    assert!(!r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-shape-selected"))), "{r}");
+    // Nor would it follow the selection (#5083).
+    s.run("layout.update", &json!({"element": id, "shape": {"layer": "Countries", "selectedOnly": true}})).unwrap();
+    let r = requires(&mut s);
+    assert!(r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-shape-selected"))), "{r}");
     s.run("layout.update", &json!({"element": id, "shape": "circle"})).unwrap();
     let r = requires(&mut s);
     assert!(!r.as_array().is_some_and(|r| r.contains(&json!("layout-frame-layer-shape"))), "{r}");

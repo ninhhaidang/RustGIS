@@ -18,6 +18,14 @@ run.
 
 Dropped means data was left out and is not in the result.
 
+### `dropped.catalog-link` { #dropped.catalog-link }
+
+A STAC catalog link was left out because its address was missing or unusable, or the catalog was not allowed to reach it.
+
+**Where you see it:** listing collections, searching a static STAC catalog or browsing a saved STAC connection.
+
+**What to do:** Check the catalog's links. Use short, valid HTTP or HTTPS addresses that the catalog is allowed to reach.
+
 ### `dropped.legend` { #dropped.legend }
 
 A map service offered legend pictures that RustGIS does not show, so they were left out. These are pictures with addresses that fail RustGIS's checks, are in another format, or past the limit on legends per layer.
@@ -328,7 +336,8 @@ RustGIS included only part of the data because it is past a size limit.
 **Where you see it:** reading point-cloud (LAS and LAZ), DXF, GML, KML or photo data, a raster with a very long list of class names, sharing a web map, web layer viewer, web scene or locator, or publishing to GeoLens a layer with more than 500 field aliases, or with an alias or a name longer than 500 characters; opening a project with more layouts than are held; importing a QGIS project or style with label rules past the first 64 (or past 256 read or nested more than 32 deep), diagram categories past the first 16, annotations past the first 100,000, or print layouts or pages past the 200 layouts an import makes; opening a project, or importing a map, layer or style file, with label classes past the 64 a layer holds; opening a project or importing a layout file with more layout elements than are held; importing the maps of a project that holds more than are taken; opening a project, or importing a map, layer or style file, whose label expressions (in the Default class and the named classes that are kept) are longer than 10,000 characters or are written as a list of more than four entries; adding a feature service layer whose server sends only its first features (its record limit) or one page of them, or whose pages reach RustGIS's own limit on rows, linked pages or memory; running Simulation with a field that asks for more than 100,000 points in a polygon, or where its random tries run out, which polygons that fill little of their extent use up fastest.
 
 Opening a project or importing a map, layer, group or style also reports line strokes past the
-16 held in each stack, including class-specific stacks.
+16 held in each stack, including class-specific stacks, and values chosen for a legend of sizes past the
+6 it draws (they stay in the file).
 
 **What to do:** Use less data at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it. In Simulation, lower the rate or count, simulate fewer polygons at a time, or split multi-part and thin polygons first.
 
@@ -522,9 +531,49 @@ Draw effects of an imported style were left out: the drop shadows and outer glow
 
 **What to do:** To draw one, set the layer's Shadow or Glow in RustGIS (its Effects); for an effect RustGIS has none of, change the source style to a drop shadow or an outer glow on its renderer.
 
+### `dropped.arcgis-setting` { #dropped.arcgis-setting }
+
+Unsupported properties or objects were left out of the ArcGIS Pro import.
+
+**Where you see it:** opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.
+
+**What to do:** Check the named item in the source document and simplify it before importing again.
+
+### `dropped.arcgis-layer` { #dropped.arcgis-layer }
+
+Unsupported layers or data connections were left out of the ArcGIS Pro import.
+
+**Where you see it:** opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.
+
+**What to do:** Check the named item in the source document and simplify it before importing again.
+
+### `dropped.arcgis-popup` { #dropped.arcgis-popup }
+
+Layer pop-ups were left out of the ArcGIS Pro import.
+
+**Where you see it:** opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.
+
+**What to do:** Check the named item in the source document and simplify it before importing again.
+
+### `dropped.arcgis-expression` { #dropped.arcgis-expression }
+
+Expressions outside the supported field and concatenation syntax were left out of the ArcGIS Pro import.
+
+**Where you see it:** opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.
+
+**What to do:** Check the named item in the source document and simplify it before importing again.
+
+### `dropped.arcgis-symbol` { #dropped.arcgis-symbol }
+
+Unsupported symbols or drawing settings were left out of the ArcGIS Pro import.
+
+**Where you see it:** opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.
+
+**What to do:** Check the named item in the source document and simplify it before importing again.
+
 ### `dropped.qgis-export` { #dropped.qgis-export }
 
-A layer's look was exported as a QGIS style (`.qml`) without part of it: settings a style written by RustGIS doesn't hold yet (label callouts, other places tried round a point and every label drawn where they crowd, labels moved by hand, which QGIS keeps beside its style, classes of an empty value, diagrams, colours, outline widths and angles from expressions (and a field's angle under one) on a marker of several marks, colours and widths from expressions (widths by a field's range of values too) on a line of several strokes or a polygon of several fills, sizes from fields or expressions on marks of no size or of a symbol of no size, and masks), that a QGIS style doesn't hold (definition queries, which QGIS keeps on the layer as its filter rather than in its style, time windows, and the heading over a layer's classes in the Layers pane), that QGIS has no setting for (hexagon and square bins, display filters, draw priority, an extrusion's base and its walls facing away, labels' viewing distances, two lines or smaller sizes tried where a label doesn't fit, an order by expression, room kept round a label, duplicates left out, crowded labels moved apart, labels curved along or turned square to another layer's lines, names fitted to their lines, and other places tried along a line or inside a polygon), that a QGIS style can't keep undrawn (Merge features or Fill outside polygons, a heat map, clusters or displacement on a layer that isn't of points, clusters or displacement under a heat map, or an extrusion on a layer that isn't of polygons, or sizes, fill colours and angles from fields or expressions on layers RustGIS doesn't draw them on, each kept but not drawn), or that a QGIS renderer can't hold (an extrusion of a layer with classes or proportional symbols, in degrees, or of a height QGIS's 2.5D renderer can't take, written flat, and the point symbols kept under a heat map).
+A layer's look was exported as a QGIS style (`.qml`) without part of it: settings a style written by RustGIS doesn't hold yet (label callouts, other places tried round a point and every label drawn where they crowd, labels moved by hand, which QGIS keeps beside its style, classes of an empty value, diagrams, colours, outline widths and angles from expressions (and a field's angle under one) on a marker of several marks, colours and widths from expressions (widths by a field's range of values too) on a line of several strokes or a polygon of several fills, sizes from fields or expressions on marks of no size or of a symbol of no size, and masks), that a QGIS style doesn't hold (definition queries, which QGIS keeps on the layer as its filter rather than in its style, time windows, and the heading over a layer's classes in the Layers pane), that QGIS has no setting for (hexagon and square bins, display filters, draw priority, an extrusion's base and its walls facing away, labels' viewing distances, two lines or smaller sizes tried where a label doesn't fit, an order by expression, room kept round a label, duplicates left out, crowded labels moved apart, labels curved along or turned square to another layer's lines, names fitted to their lines, labels that slide along their lines when dragged, and other places tried along a line or inside a polygon), that a QGIS style can't keep undrawn (Merge features or Fill outside polygons, a heat map, clusters or displacement on a layer that isn't of points, clusters or displacement under a heat map, or an extrusion on a layer that isn't of polygons, or sizes, fill colours and angles from fields or expressions on layers RustGIS doesn't draw them on, each kept but not drawn), or that a QGIS renderer can't hold (an extrusion of a layer with classes or proportional symbols, in degrees, or of a height QGIS's 2.5D renderer can't take, written flat, and the point symbols kept under a heat map).
 
 **Where you see it:** exporting a layer's style as a QGIS style (**Export QGIS Style…** in the Symbology pane, `style.exportQgis`).
 
@@ -553,6 +602,14 @@ A Shaded Relief's tones (its shadow, flat-ground and highlight colors), its colo
 **Where you see it:** giving a toned relief a color ramp or a light color (`raster.symbology`, or a color scheme with `layer.ramp`), giving tones to a relief that has a ramp or colored light (`raster.symbology`), choosing another Symbology type for a toned relief (`raster.symbology`), or applying a relief preset that holds tones to a layer with a color ramp (`raster.reliefPreset`), which leaves the tones out.
 
 **What to do:** Set the one that was left out again, keeping only tones or a color ramp and colored light on the layer (Undo brings back what the layer held before the command); for a preset's tones, make the relief grey (`"grey": true` on `raster.symbology`) and apply the preset again.
+
+### `dropped.color-stops` { #dropped.color-stops }
+
+A raster layer's colors at fixed values (its stops) were removed because another way of coloring it replaced them: another band, whose values they weren't set for, a color ramp, a grey or toned relief, another Symbology type, a band combination or the stops a relief preset holds.
+
+**Where you see it:** choosing a color scheme (`layer.ramp`), another band, ramp, tones or Symbology type (`raster.symbology`), a band combination (`raster.bands`) or a relief preset saved with stops of its own (`raster.reliefPreset`) for a layer drawn with `"stops"`.
+
+**What to do:** Set the stops again on the band they are for (`"stops"` on `raster.symbology`), or Undo.
 
 ### `dropped.legend-setting` { #dropped.legend-setting }
 
@@ -789,14 +846,15 @@ Exclusions from Needs attention that this version can't use (from a newer RustGI
 
 ### `dropped.layer` { #dropped.layer }
 
-A layer or a basemap was left out of a map published to a server, because the server can't show it, doesn't host its tiles or has no matching basemap.
+A layer or a basemap was left out of a map published to a server, because the server can't show it, doesn't host its tiles or has no matching basemap; or a layer asked for by name couldn't be drawn in an exported picture, wholly transparent, outside its scale or zoom range there, off its date or with data that can't be read.
 
 **Where you see it:** publishing a map to GeoLens (`share.analyzeGeoLens` and
 `share.publishGeoLens` with `"target": "webMap"`) when it has a graphics layer, a raster whose data
 can't be read, a web tile layer, a layer with no features, or a basemap the server doesn't offer. The notice
-names up to ten omitted parts. The command result's `loss` field lists them all.
+names up to ten omitted parts. The command result's `loss` field lists them all. Also exporting a block diagram
+(`map.exportBlock`) with a layer in `"layers"` that the texture can't draw.
 
-**What to do:** Publish the layer's data on its own, add the tiles to the map on the server, or pick a basemap the server offers there.
+**What to do:** Publish the layer's data on its own, add the tiles to the map on the server, or pick a basemap the server offers there. For a picture, lower the layer's transparency, widen its scale or zoom range, export the picture larger, or repair or replace its file.
 
 ### `dropped.table` { #dropped.table }
 
@@ -1108,6 +1166,22 @@ Joined fields were written as the layer's own fields, without the join that kept
 
 Approximated means data was kept as a close stand-in for the original.
 
+### `approximated.arcgis-symbol` { #approximated.arcgis-symbol }
+
+The ArcGIS Pro symbol was drawn with the nearest available shape, size or colour.
+
+**Where you see it:** opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.
+
+**What to do:** Check the layer in Symbology and adjust its appearance.
+
+### `approximated.arcgis-setting` { #approximated.arcgis-setting }
+
+An ArcGIS Pro map or layer setting was adjusted during import, such as transparency outside the supported range.
+
+**Where you see it:** opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.
+
+**What to do:** Compare the named layer with the source map and adjust its appearance if needed.
+
 ### `approximated.rock-hachures` { #approximated.rock-hachures }
 
 A Shaded Relief's rock hachures were drawn otherwise than set: seeded farther apart, as the view would hold more seeds than one drawing tries, or as part of the layer's picture in a PDF or SVG, under its mask or tone curve or when memory ran short.
@@ -1269,7 +1343,7 @@ Repair Geometry, Set Geometry and Merge Features use it when a new vertex is pla
 
 Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.
 
-**Where you see it:** reading GML or File Geodatabase data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.
+**Where you see it:** reading GML, File Geodatabase, GeoPackage or FlatGeobuf data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.
 
 **What to do:** Keep the source file where exact curves matter: RustGIS draws curves as straight segments.
 

@@ -99,12 +99,18 @@ impl CrsBlock {
         self.0.vertical == Vertical::Ellipsoidal
     }
 
-    /// Its heights in a message: the vertical system by its name.
+    /// Its heights in a message: the vertical system by its name, of which the first 80 characters.
     pub fn label(&self) -> String {
+        self.full_label().chars().take(80).collect()
+    }
+
+    /// [`Self::label`] with the whole name, for a caller that redacts it before it is cut: what is
+    /// left of a login cut in two isn't recognised.
+    pub fn full_label(&self) -> String {
         match &self.0.vertical {
             Vertical::Ellipsoidal => "heights above the ellipsoid".into(),
             Vertical::System(map) => match map.get("name").and_then(serde_json::Value::as_str) {
-                Some(name) => name.chars().take(80).collect(),
+                Some(name) => name.into(),
                 None => "heights in an unnamed vertical coordinate system".into(),
             },
             Vertical::Unknown | Vertical::Unusable(_) => "heights in an unknown vertical coordinate system".into(),

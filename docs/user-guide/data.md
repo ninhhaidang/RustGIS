@@ -833,7 +833,8 @@ can't. The browser doesn't connect to databases, so there is no export there.
 On the desktop, **Home › Add › Add Data › Edit GeoPackage Table…** (`gpkg.addLayer`) loads one
 feature table of an existing local `.gpkg` for editing. Choose its table with **List Tables**
 when the file has several. The table needs one `INTEGER PRIMARY KEY`. At most 100,000 rows
-are loaded; **Most rows** can lower that limit. Whole numbers may use comma-grouped thousands
+are loaded; **Most rows** can lower that limit, which helps when a table is refused because its
+curves take too much memory. Whole numbers may use comma-grouped thousands
 (for example, `1,000`); fractional values are rejected. The layer keeps the table's own
 coordinates (its `srs_id`), and edits are written back in them. RustGIS does not
 directly edit rows outside that load, including rows with unreadable geometry. File-owned
@@ -864,7 +865,8 @@ used to guess whether a new row was saved before.
 
 Spatial indexes use the final stored geometry after table triggers run. Bounds are refreshed
 from the whole table's readable native extents after inserts, geometry edits or deletes; they
-can shrink, and become NULL when no readable nonempty geometry remains. Attribute-only saves
+can shrink, and become NULL when no readable nonempty geometry remains. While a row's extent
+can't be read, they only grow, unknown ones stay NULL, and a notice says so. Attribute-only saves
 keep known bounds unless a trigger writes feature rows. Such trigger writes require a whole-table
 spatial rebuild in the transaction; unreadable nonempty geometry, including a body hidden behind
 a valid header envelope, makes that rebuild refuse the entire save rather than guess its index
@@ -891,7 +893,11 @@ Single-part columns reject multipart features; collection, curve and surface col
 receive geometry writes. Geometry writes that would lose existing Z/M dimensions, or insert
 geometry into a table requiring them, are refused, as are those to a row loaded with only some of
 its geometry's parts (a collection of a point and a polygon loads with the parts of its first type,
-with a notice); attribute-only edits can still be saved.
+with a notice) or stored as a curve type, even one that holds only straight lines, since it loads as
+straight segments; attribute-only edits and deletes can still be saved. Merge, Split, Explode, Cut
+Polygon and Cut refuse such a feature too, since a later save could delete the only copy of those
+parts or curves. In a project saved without the list of these features, they refuse every loaded row
+until **Discard Edits** loads the table again.
 Read-only files cannot be saved. These editing commands are desktop-only; normal GeoPackage
 reading remains available in the browser.
 
@@ -2022,8 +2028,9 @@ limit only their optional display caches.
 
 This is a budget for installed interaction caches, not a process-RSS or GPU-memory cap.
 Provider decoding scratch, in-flight reads, shared snapshots and explicit full reads are
-outside it. The generic provider adapter probes a small sample and trims the returned
-window; it does not bound the provider's transient decoding allocations. Blocking map
+outside it. GeoPackage, FlatGeobuf and ArcGIS layers count each feature they keep against the
+budget as they read, a curve by its segments. A window from another provider is trimmed after it
+is read, which does not bound the provider's transient decoding allocations. Blocking map
 exports retain their original row limits and reread instead of reusing a budget-reduced
 interaction window. Full-source loading, analysis, editing, data exports and project
 serialization continue to use the original source data and existing read limits.
@@ -2223,7 +2230,7 @@ overview to finish before drawing the layer again.
 Commands that make a raster from a GeoTIFF read in place require the layer's overview to be ready
 before they reread the file as they run: wait for a pending overview to finish, or after Cancel or
 an overview read failure reload a linked local raster (or add a remote COG address again) first.
-**Clip** by an extent reads only the part under the extent, at the file's full resolution
+**Clip** by an extent or by polygons reads only the part under them, at the file's full resolution
 when that part fits. **Indices**, **Raster Functions** (band math,
 NDVI, remap, threshold, slope, aspect and hillshade, those over a cell's neighbours reading each
 block with the cells around it), the **Function Editor** with those steps, and **Classification
@@ -2280,6 +2287,21 @@ may choose a different swatch near a boundary than older versions that rounded t
 Classify keeps its explicit class breaks and swatch assignments.
 The output colour channels are still 8-bit; brightness, contrast, gamma and the tone curve apply
 after the ramp.
+
+**Colours at fixed values** (`raster.symbology` `"stops": [[0, "#4E7A52"], [756, "#C9C7A0"], [2700, "#FAF8F2"]]`),
+on a Stretch or a Shaded Relief, colour each cell by its own value, in the band's units, so 756 m
+is the same colour on every elevation model and at every stretch. Give 2 to 64 stops as
+`[value, "#RRGGBB"]`, the values ascending. Between two stops the colours mix; `"stepped": true`
+holds each stop's colour up to the next one instead, as in a layer-tinted map. Below the first stop
+and above the last, their own colours are drawn. The colour ramp, its inversion and the stretch stay
+under the stops without colouring anything, and `"stops": null` goes back to them. Left out, the
+layer's stops are kept, also from a Stretch to a Shaded Relief of the same band. A `"ramp"` given
+without `"stops"`, `layer.ramp`, another band, tones, a grey relief and any other Symbology type
+take them off, and that is said (`dropped.color-stops`). The Layers pane lists the stops' values,
+and a layout's colorbar runs from the first to the last, each labelled with its value (stepped, a
+box for each colour). The Symbology pane keeps a layer's stops and says it has them; they are set
+by the command only. A relief preset saved with stops replaces the layer's, and that is said too. A
+project with stops needs `raster-color-stops`: an older RustGIS refuses it rather than draw the ramp.
 
 **Curve** (`raster.curve`) gives a raster layer a tone curve: points that map the tones it draws
 (0 to 255) to new ones, so you can lift the darkest shadows without greying the lit slopes, or
@@ -2554,6 +2576,8 @@ terrain type, flat-area detail, generalisation, texture shading, light adapted t
 coloured light (the sun and shadow colours), rock and rock hachures. A setting a preset
 leaves out goes to its default, as does one set to `null` (an object's keys too). The colour ramp, band, stretch and
 resampling of a Shaded Relief stay: they belong to the data and the map, the light to the terrain.
+Colours at fixed values (`stops`) are saved with a preset when its relief has them, and applied with
+it; a preset without them leaves the layer's own.
 A layer drawn otherwise becomes a Shaded Relief with its colour ramp, or grey when it has none (an
 RGB image, a colour table) or a qualitative one (Unique Values), and takes the stretch a new Shaded
 Relief has (a stretch of none on more than bytes becomes the default one). **Apply…** offers the built-in presets and those you saved:

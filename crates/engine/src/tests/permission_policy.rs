@@ -4149,7 +4149,12 @@ fn permission_policy_full_access_relative_and_home_paths_into_protected_folders_
 /// An approval of a call that names an element is of the element the name had then (#4352).
 #[test]
 fn an_approved_element_name_is_bound_to_its_element() {
-    for command in [r#"layout.removeElement {"element":"A"}"#, r#"layout.update {"element":"A","x":50}"#] {
+    for command in [
+        r#"layout.removeElement {"element":"A"}"#,
+        r#"layout.update {"element":"A","x":50}"#,
+        // A list of elements too: "A" is the element the approval saw, not whichever has the name later.
+        r#"layout.align {"elements":["A"],"to":"left","relativeTo":"page"}"#,
+    ] {
         let mut s = world();
         s.run("layout.new", &json!({"name":"Named","template":"blank"})).unwrap();
         let ids: Vec<Value> = ["A", "B"]
@@ -4669,6 +4674,36 @@ fn a_scoped_control_point_fit_lands_the_session_answer() {
     assert!(s.start_scoped_archive_read(scope, &call, None).unwrap().run(&cancelled).is_err());
 }
 
+/// #6402: an agent adding a STAC item's asset has the item read on a thread, and is answered with the layer
+/// added, as when the command runs in the session, not that its file is still coming.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_stac_asset_is_answered_with_its_layer() {
+    use rustgis_analysis::control::Control;
+    let item = r#"{"type": "Feature", "id": "S2_1", "geometry": null, "properties": {}, "links": [],
+        "assets": {"places": {"href": "{base}/places.geojson", "roles": ["data"]}}}"#;
+    let places = r#"{"type": "Feature", "properties": {"n": 1}, "geometry": {"type": "Point", "coordinates": [7.5, 46.5]}}"#;
+    let base = super::serve_routes(vec![("/item.json", item.into()), ("/places.geojson", places.into())], 2);
+    let mut s = Session::new(crate::Project::default());
+    let call = Call::command("stac.addAsset", json!({"url": format!("{base}/item.json")}));
+    let (scope, _) = assistant(6402);
+    let permit = match s.review(&scope, &call) {
+        Outcome::NeedsApproval(pending) => Some(pending.allow()),
+        Outcome::Allowed => None,
+        Outcome::Refused(why) => panic!("{why}"),
+    };
+    let read = s.start_scoped_archive_read(scope, &call, permit).unwrap().run(&Control::new()).unwrap();
+    assert!(s.map().layers.is_empty(), "nothing is added before it lands");
+    let landed = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!((landed["features"].clone(), landed.get("pending")), (json!(1), None), "{landed}");
+    assert_eq!((s.map().layers.len(), s.undo_depth()), (1, 1), "one Undo step");
+    assert!(s.take_url_requests().is_empty());
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(s.map().layers.is_empty());
+    s.run("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.map().layers.len(), 1);
+}
+
 /// The warp the tests below ask for: a scan on a grid in UTM, fitted by an affine through six points.
 #[cfg(not(target_arch = "wasm32"))]
 fn scoped_warp(name: &str) -> Value {
@@ -5035,15 +5070,20 @@ fn scoped_background_read_declarations_have_the_reviewed_ids() {
             "labels.report",
             "layer.pasteSymbology",
             "layer.sizeBy",
+            "layer.styleRoads",
+            "map.checkColors",
             "map.reloadTiles",
             "map.repairTiles",
+            "map.suggestScaleRanges",
             "raster.gcpFit",
             "raster.georeference",
             "raster.imageGrid",
             "raster.measure",
             "raster.scaled",
             "raster.spectral",
+            "stac.addAsset",
             "stac.area",
+            "stac.collections",
             "stac.exportScript",
             "stac.search",
             "style.apply",
@@ -5085,6 +5125,8 @@ fn scoped_background_read_keeps_each_callers_routing_rules() {
         ("stac.search", json!({"intersects": "selection", "buffer": 5}), (true, true), (false, false)),
         ("stac.search", json!({"intersects": "selection"}), (true, true), (false, false)),
         ("stac.search", json!({}), (true, true), (false, false)),
+        ("stac.collections", json!({}), (true, true), (false, false)),
+        ("stac.addAsset", json!({"url": "https://stac.example/item.json"}), (true, true), (false, false)),
         ("stac.exportScript", json!({"intersects": "selection"}), (false, false), (false, false)),
         ("stac.exportScript", json!({"bbox": [0, 0, 1, 1], "buffer": 5}), (false, false), (false, false)),
         ("stac.area", json!({"path": "area.geojson"}), (true, true), (false, false)),

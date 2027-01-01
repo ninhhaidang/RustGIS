@@ -2632,20 +2632,21 @@ impl ZoneIn {
     }
 }
 
-/// [`polygon_mask_with_failures`] for polygons in `from`: longitude/latitude, or the system their
-/// layer holds its coordinates in, converted into the raster's (none of it when that is the
-/// raster's own), by the direct operation between two datums.
-pub fn polygon_mask_in(
+/// `polygons` in `from` (longitude/latitude, or the system their layer holds its coordinates in,
+/// converted into the raster's by the direct operation between two datums; none of it when that is
+/// the raster's own) placed on a grid of `r`'s system by `gt`, `size` columns and rows: `r`'s own,
+/// or the whole grid of a file `r` is a part of. Their window is known before their mask is made.
+/// `None` when none reaches the grid; the indices of the rejected parts go to `failed_parts`.
+pub fn place_polygons(
     r: &Raster,
+    (gt, size): (&GeoTransform, (u32, u32)),
     from: Crs,
     polygons: &[Vec<Vec<Coord>>],
     failed_parts: &mut Vec<usize>,
-) -> Result<Option<(Range<u32>, Range<u32>, Vec<bool>)>, String> {
-    if from == Crs::LonLat {
-        return polygon_mask_with_failures(r, polygons, failed_parts);
-    }
-    let to = crate::tools::ToGrid::new(from, r.crs)?;
-    polygon_mask_on(ToWorld::Own(&to), &r.transform, (r.width, r.height), polygons, failed_parts)
+) -> Result<Option<Placed>, String> {
+    let own = if from == Crs::LonLat { None } else { Some(crate::tools::ToGrid::new(from, r.crs)?) };
+    let to = own.as_ref().map_or_else(|| ToWorld::LonLat(r.transformer()), ToWorld::Own);
+    Ok(Placed::new(to, gt, size, polygons, failed_parts)?)
 }
 
 /// [`zonal_means`] over a zone's `parts` (each its rings), `each_rows(n)` asked as the raster's
@@ -3917,20 +3918,23 @@ impl ToWorld<'_> {
     }
 }
 
-/// Projects a complete ring to world coordinates without dropping failed vertices.
-fn world_ring(tr: ToWorld<'_>, ring: &[Coord]) -> Option<Vec<Coord>> {
+/// Projects a complete ring to world coordinates without dropping failed vertices: `None` when one
+/// fails. Cancel is looked at as it starts and every 4096 vertices.
+fn world_ring(tr: ToWorld<'_>, ring: &[Coord]) -> Result<Option<Vec<Coord>>, crate::control::Cancelled> {
     if ring.len() < 3 {
-        return None;
+        return Ok(None);
     }
-    ring.iter()
-        .map(|&c| {
-            if !c.is_finite() {
-                return None;
-            }
-            let w = tr.world(c)?;
-            w.is_finite().then_some(w)
-        })
-        .collect()
+    let mut world = Vec::with_capacity(ring.len());
+    for (i, &c) in ring.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            crate::control::check()?;
+        }
+        match c.is_finite().then(|| tr.world(c)).flatten().filter(|w| w.is_finite()) {
+            Some(w) => world.push(w),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(world))
 }
 
 /// Converts a world-space ring to raster pixel coordinates, adding `(shift_x, shift_y)`.
@@ -3974,38 +3978,12 @@ pub(crate) fn polygon_mask_on(
     polygons: &[Vec<Vec<Coord>>],
     failed_parts: &mut Vec<usize>,
 ) -> Result<Option<(Range<u32>, Range<u32>, Vec<bool>)>, String> {
-    let Some(placed) = Placed::new(tr, t, size, polygons, failed_parts) else { return Ok(None) };
-    let (cols, rows) = (placed.cols.clone(), placed.rows.clone());
-    let (w, h) = ((cols.end - cols.start) as usize, (rows.end - rows.start) as usize);
-    let mut mask = new_band(w, h, false)?;
-    // Trimmed to the cells inside: reprojected vertices on cell edges land a hair either side.
-    let (mut tc0, mut tr0, mut tc1, mut tr1) = (usize::MAX, usize::MAX, 0, 0);
-    placed.spans(|row, span| {
-        let rr = (row - rows.start) as usize;
-        let (c0, c1) = ((span.start - cols.start) as usize, (span.end - cols.start) as usize);
-        if let Some(cells) = mask.get_mut(rr * w + c0..rr * w + c1) {
-            cells.fill(true);
-        }
-        (tc0, tr0, tc1, tr1) = (tc0.min(c0), tr0.min(rr), tc1.max(c1), tr1.max(rr + 1));
-    });
-    if tc0 >= tc1 || tr0 >= tr1 {
-        return Ok(None);
-    }
-    if (tc0, tr0, tc1, tr1) == (0, 0, w, h) {
-        return Ok(Some((cols, rows, mask)));
-    }
-    let mut trimmed = grid(tc1 - tc0, tr1 - tr0)?;
-    for rr in tr0..tr1 {
-        trimmed.extend_from_slice(mask.get(rr * w + tc0..rr * w + tc1).unwrap_or_default());
-    }
-    let cols = cols.start + tc0 as u32..cols.start + tc1 as u32;
-    let rows = rows.start + tr0 as u32..rows.start + tr1 as u32;
-    Ok(Some((cols, rows, trimmed)))
+    Placed::new(tr, t, size, polygons, failed_parts)?.map_or(Ok(None), |placed| placed.mask())
 }
 
 /// Polygons (each an exterior ring and its holes, their places reaching the grid's system by a
 /// [`ToWorld`]) projected to a grid's pixels, with the window of the grid around them.
-pub(crate) struct Placed {
+pub struct Placed {
     parts: Vec<Vec<Vec<(f64, f64)>>>,
     width: u32,
     cols: Range<u32>,
@@ -4087,15 +4065,24 @@ impl Placed {
         size: (u32, u32),
         polygons: &[Vec<Vec<Coord>>],
         failed_parts: &mut Vec<usize>,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, crate::control::Cancelled> {
         let (width, height) = size;
         let geo_span = geographic_longitude_span(tr.geographic_longitude_turn(), t, size);
+        // A copy a turn round that only touches the grid's edge holds no cell's centre, and would
+        // stretch the window over the whole grid: 360° in cells of 360 / 131946 degrees ends past
+        // 360 by a rounding, where a polygon from 0° has its second copy. The margin is for that
+        // rounding alone: on an overview a small part of a cell can hold centres of the file's.
+        let only_touches = |part: &[Vec<(f64, f64)>]| {
+            let all = |outside: &dyn Fn(&(f64, f64)) -> bool| part.iter().flatten().all(outside);
+            const MARGIN: f64 = 1e-6;
+            let (right, bottom) = (f64::from(width) - MARGIN, f64::from(height) - MARGIN);
+            all(&|p| p.0 < MARGIN) || all(&|p| p.1 < MARGIN) || all(&|p| p.0 > right) || all(&|p| p.1 > bottom)
+        };
         let mut parts: Vec<Vec<Vec<(f64, f64)>>> = Vec::new();
         for (index, rings) in polygons.iter().enumerate() {
             // Reject a complete part if any ring fails, so a lost hole cannot enlarge it.
-            let Some(world_part) =
-                (if rings.is_empty() { None } else { rings.iter().map(|ring| world_ring(tr, ring)).collect::<Option<Vec<_>>>() })
-            else {
+            let world_part = rings.iter().map(|ring| world_ring(tr, ring)).collect::<Result<Option<Vec<_>>, _>>()?;
+            let Some(world_part) = world_part.filter(|rings| !rings.is_empty()) else {
                 failed_parts.push(index);
                 continue;
             };
@@ -4103,11 +4090,14 @@ impl Placed {
             // over -180..180), emit every full-turn shift along the longitude axis that overlaps
             // the raster's longitude span (#2643).
             let shifts = geographic_longitude_shifts(geo_span, &world_part);
+            let several = shifts.len() > 1;
             let mut part_failed = false;
             let mut shifted_parts = Vec::with_capacity(shifts.len());
             for (shift_x, shift_y) in shifts {
                 if let Some(px_part) = world_part.iter().map(|ring| pixels_ring(t, ring, shift_x, shift_y)).collect::<Option<Vec<_>>>() {
-                    shifted_parts.push(px_part);
+                    if !(several && only_touches(&px_part)) {
+                        shifted_parts.push(px_part);
+                    }
                 } else {
                     part_failed = true;
                     break;
@@ -4124,12 +4114,49 @@ impl Placed {
             (c0, r0, c1, r1) = (c0.min(x), r0.min(y), c1.max(x), r1.max(y));
         }
         if !(c0.is_finite() && r0.is_finite() && c1.is_finite() && r1.is_finite()) {
-            return None;
+            return Ok(None);
         }
         let clamp = |v: f64, n: u32| v.clamp(0.0, f64::from(n)) as u32;
         let cols = clamp(c0.floor(), width)..clamp(c1.ceil(), width);
         let rows = clamp(r0.floor(), height)..clamp(r1.ceil(), height);
-        (!cols.is_empty() && !rows.is_empty()).then_some(Self { parts, width, cols, rows })
+        Ok((!cols.is_empty() && !rows.is_empty()).then_some(Self { parts, width, cols, rows }))
+    }
+
+    /// The columns and rows of the grid around the polygons, before [`Placed::mask`] trims them to
+    /// the cells whose centres they hold: a polygon narrower than a cell still has its window.
+    pub fn window(&self) -> (Range<u32>, Range<u32>) {
+        (self.cols.clone(), self.rows.clone())
+    }
+
+    /// The cells inside the polygons and their window, as [`polygon_mask`] gives them. It sets
+    /// aside a byte for each cell of [`Placed::window`].
+    pub fn mask(&self) -> Result<Option<(Range<u32>, Range<u32>, Vec<bool>)>, String> {
+        let (cols, rows) = self.window();
+        let (w, h) = ((cols.end - cols.start) as usize, (rows.end - rows.start) as usize);
+        let mut mask = new_band(w, h, false)?;
+        // Trimmed to the cells inside: reprojected vertices on cell edges land a hair either side.
+        let (mut tc0, mut tr0, mut tc1, mut tr1) = (usize::MAX, usize::MAX, 0, 0);
+        self.spans(|row, span| {
+            let rr = (row - rows.start) as usize;
+            let (c0, c1) = ((span.start - cols.start) as usize, (span.end - cols.start) as usize);
+            if let Some(cells) = mask.get_mut(rr * w + c0..rr * w + c1) {
+                cells.fill(true);
+            }
+            (tc0, tr0, tc1, tr1) = (tc0.min(c0), tr0.min(rr), tc1.max(c1), tr1.max(rr + 1));
+        });
+        if tc0 >= tc1 || tr0 >= tr1 {
+            return Ok(None);
+        }
+        if (tc0, tr0, tc1, tr1) == (0, 0, w, h) {
+            return Ok(Some((cols, rows, mask)));
+        }
+        let mut trimmed = grid(tc1 - tc0, tr1 - tr0)?;
+        for rr in tr0..tr1 {
+            trimmed.extend_from_slice(mask.get(rr * w + tc0..rr * w + tc1).unwrap_or_default());
+        }
+        let cols = cols.start + tc0 as u32..cols.start + tc1 as u32;
+        let rows = rows.start + tr0 as u32..rows.start + tr1 as u32;
+        Ok(Some((cols, rows, trimmed)))
     }
 
     /// Calls `span` with each row's runs of cells whose centres lie inside a polygon: even-odd
@@ -6868,7 +6895,7 @@ mod tests {
                     rings
                         .iter()
                         .map(|ring| {
-                            let world = world_ring(ToWorld::LonLat(&tr), ring).unwrap();
+                            let world = world_ring(ToWorld::LonLat(&tr), ring).unwrap().unwrap();
                             pixels_ring(&t, &world, 0.0, 0.0).unwrap()
                         })
                         .collect()
@@ -7758,8 +7785,35 @@ mod tests {
         assert_eq!(mask.iter().filter(|&&b| b).count(), 100);
         // A zone at 0..1 on a 0..360 raster must not emit a redundant edge-touching +360 copy.
         let edge_zone = vec![vec![vec![Coord::new(0.0, 35.0), Coord::new(1.0, 35.0), Coord::new(1.0, 45.0), Coord::new(0.0, 45.0)]]];
-        let placed = Placed::new(ToWorld::LonLat(r.transformer()), &gt, (360, 100), &edge_zone, &mut Vec::new()).unwrap();
+        let placed = Placed::new(ToWorld::LonLat(r.transformer()), &gt, (360, 100), &edge_zone, &mut Vec::new()).unwrap().unwrap();
         assert_eq!(placed.cols, 0..1);
+        // Nor on a grid that ends past 360° by a rounding, where it would stretch the window over
+        // all of it (8.7 billion cells); one that holds a cell's centre there does.
+        let cell = 360.0 / 131_946.0;
+        let window = |origin_x: f64| {
+            let gt = GeoTransform { origin_x, origin_y: 90.0, pixel_width: cell, pixel_height: -cell };
+            let strip = vec![vec![Coord::new(0.0, -80.0), Coord::new(0.1, -80.0), Coord::new(0.1, 80.0), Coord::new(0.0, 80.0)]];
+            let size = (131_946, 65_973);
+            assert!(gt.pixel_width * f64::from(size.0) > 360.0);
+            place_polygons(&r, (&gt, size), Crs::LonLat, &[strip], &mut Vec::new()).unwrap().unwrap().window()
+        };
+        assert_eq!(window(0.0), (0..37, 3665..62_308));
+        assert_eq!(window(cell).0, 0..131_946);
+        // A polygon a tenth of an overview's pixel either side of 0° keeps its window there: it
+        // holds centres of the file's own cells at both edges.
+        let narrow = vec![vec![Coord::new(-0.008, 10.0), Coord::new(0.008, 10.0), Coord::new(0.008, 10.1), Coord::new(-0.008, 10.1)]];
+        let on = |cell: f64, size| {
+            let gt = GeoTransform { origin_x: 0.0, origin_y: 90.0, pixel_width: cell, pixel_height: -cell };
+            place_polygons(&r, (&gt, size), Crs::LonLat, std::slice::from_ref(&narrow), &mut Vec::new()).unwrap()
+        };
+        assert_eq!(on(0.08, (4500, 2250)).map(|p| p.window()), Some((0..4500, 998..1000)));
+        let (cols, _, mask) = on(0.01, (36_000, 18_000)).unwrap().mask().unwrap().unwrap();
+        assert_eq!((cols, mask.iter().filter(|&&b| b).count()), (0..36_000, 20));
+        // Cancel stops it within a long ring.
+        let ring = (0..10_000).map(|i| Coord::new(f64::from(i) / 1000.0, f64::from(i % 2))).collect();
+        let control = crate::control::Control::cancelled_at_look(3);
+        let long = || place_polygons(&r, (&gt, (360, 100)), Crs::LonLat, &[vec![ring]], &mut Vec::new()).map(|_| ());
+        assert!(crate::run_under("Clip", &control, long).unwrap_err().contains("cancelled"));
         // Arbitrary integer full-turn offsets (e.g. 720..730 raster with 0..10 zone) also wrap.
         let gt720 = GeoTransform { origin_x: 720.0, origin_y: 50.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r720 = Raster::new("g720", 10, 20, vec![vec![1.0; 200]], gt720, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();

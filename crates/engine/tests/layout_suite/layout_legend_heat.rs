@@ -1,23 +1,24 @@
-//! A legend of a heat-mapped layer, which it lists by a colour bar (#5082).
+//! A legend of a layer drawn as a heat map (#5082) or as bins, which it lists by a colour bar.
 
 use super::*;
 
-/// A layout with a legend of the sample, whose Cities are drawn as a heat map.
-fn laid_out() -> (Session, u64) {
+/// A layout with a legend of the sample, whose Cities are drawn as `shape`.
+fn laid_out(shape: &str) -> (Session, u64) {
     let mut s = world();
-    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": shape})).unwrap();
     s.run("layout.new", &json!({"template": "map"})).unwrap();
     let legend = s.project.layouts[0].elements.iter().find(|e| e.kind.code() == "legend").unwrap().id.into();
     (s, legend)
 }
 
-#[test]
-fn a_heat_mapped_layers_legend_takes_no_class_settings_or_patch() {
-    let (mut s, legend) = laid_out();
+/// What the legend of Cities drawn as `shape`, which a refusal says as `drawn`, takes and refuses.
+fn takes_no_class_settings_or_patch(shape: &str, drawn: &str) {
+    let (mut s, legend) = laid_out(shape);
+    let no_patch = format!("'Cities' is {drawn}: its colour bar takes no patch");
     let depth = s.undo_depth();
     for (given, said) in [
-        (json!({"patches": {"Cities": {"fill": "#ff0000"}}}), "'Cities' is drawn as a heat map: its colour bar takes no patch"),
-        (json!({"patches": {"cities": {"Small": {"fill": "#ff0000"}}}}), "'Cities' is drawn as a heat map: its colour bar takes no patch"),
+        (json!({"patches": {"Cities": {"fill": "#ff0000"}}}), no_patch.as_str()),
+        (json!({"patches": {"cities": {"Small": {"fill": "#ff0000"}}}}), no_patch.as_str()),
         (json!({"hiddenClasses": {"Cities": ["Small"]}}), "'Cities' has no classes to leave out"),
         (json!({"classLabels": {"Cities": {"Small": "Few"}}}), "'Cities' has no classes to rename"),
     ] {
@@ -33,15 +34,25 @@ fn a_heat_mapped_layers_legend_takes_no_class_settings_or_patch() {
         params["element"] = json!(legend);
         s.run("layout.update", &params).unwrap_or_else(|e| panic!("{given}: {e}"));
     }
-    // Without the heat map, the patch is taken again.
+    // With its points drawn, the patch is taken again.
     s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "none"})).unwrap();
     s.run("layout.update", &json!({"element": legend, "patches": {"Cities": {"fill": "#ff0000"}}})).unwrap();
 }
 
-/// A patch the legend kept from before the heat map can still be taken away.
 #[test]
-fn a_patch_kept_from_before_a_heat_map_can_be_taken_away() {
-    let (mut s, legend) = laid_out();
+fn a_heat_mapped_layers_legend_takes_no_class_settings_or_patch() {
+    takes_no_class_settings_or_patch("heatmap", "drawn as a heat map");
+}
+
+#[test]
+fn a_binned_layers_legend_takes_no_class_settings_or_patch() {
+    takes_no_class_settings_or_patch("hexagon", "aggregated into bins");
+    takes_no_class_settings_or_patch("square", "aggregated into bins");
+}
+
+/// Takes away a patch the legend kept from before its layer was drawn as `shape`.
+fn a_kept_patch_can_be_taken_away(shape: &str) {
+    let (mut s, legend) = laid_out(shape);
     s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "none"})).unwrap();
     s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
     let class = "Abidjan";
@@ -53,11 +64,11 @@ fn a_patch_kept_from_before_a_heat_map_can_be_taken_away() {
             _ => None,
         }
     };
-    // Without a heat map, then with it, `patches`.
+    // With the points drawn, then as `shape`, `patches`.
     let mut taken = |given: serde_json::Value| {
         s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "none"})).unwrap();
         s.run("layout.update", &json!({"element": legend, "patches": {"Cities": {class: red}}})).unwrap();
-        s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+        s.run("layer.aggregation", &json!({"layer": "Cities", "shape": shape})).unwrap();
         assert!(kept(&s).is_some());
         s.run("layout.update", &json!({"element": legend, "patches": {"Cities": given}})).unwrap_or_else(|e| panic!("{given}: {e}"));
         kept(&s)
@@ -70,8 +81,14 @@ fn a_patch_kept_from_before_a_heat_map_can_be_taken_away() {
     // A patch for the whole layer stays when only a class is given back its symbol.
     s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "none"})).unwrap();
     s.run("layout.update", &json!({"element": legend, "patches": {"Cities": red}})).unwrap();
-    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": shape})).unwrap();
     let whole = kept(&s);
     s.run("layout.update", &json!({"element": legend, "patches": {"Cities": {class: null}}})).unwrap();
     assert!(whole.is_some() && kept(&s) == whole);
+}
+
+#[test]
+fn a_patch_kept_from_before_a_heat_map_or_bins_can_be_taken_away() {
+    a_kept_patch_can_be_taken_away("heatmap");
+    a_kept_patch_can_be_taken_away("hexagon");
 }

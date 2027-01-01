@@ -228,12 +228,18 @@ fn written(full: (u32, u32)) -> bool {
 /// as before, and the check has asked for more than the run needed.
 pub(crate) fn writes_file(context: &impl super::InputSource, id: &str, params: &Value) -> bool {
     let resample = id == "raster.process" && params.get("operation").and_then(Value::as_str) == Some("resample");
-    if !resample && !matches!(id, "raster.index" | "raster.classifySupervised" | "raster.function" | "raster.functionChain") {
+    if !resample
+        && !matches!(id, "raster.project" | "raster.index" | "raster.classifySupervised" | "raster.function" | "raster.functionChain")
+    {
         return false;
     }
     // The layer as the run finds it: by its name, its id, or its id as text.
     let Ok(name) = super::imagery::raster_name(context.input_context().map(), params) else { return false };
     let Ok(input) = Input::of(context, name) else { return false };
+    if id == "raster.project" {
+        // The source can change between permission planning and execution.
+        return project_candidate(&input).is_some();
+    }
     if !resample && !in_blocks(id, params, &input) {
         return false;
     }
@@ -311,6 +317,27 @@ pub(crate) fn plan_read(input: &Input) -> Option<Reading> {
         nodata: Nodata::default(),
         stored_wide: std::cell::OnceCell::new(),
     })
+}
+
+/// A local TIFF that could make a file when Project Raster reads its original grid.
+pub(crate) fn project_candidate(input: &Input) -> Option<Reading> {
+    let (layer, path) = input.file()?;
+    let full = input.held().overview?;
+    let tiff = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("tif") || s.eq_ignore_ascii_case("tiff"));
+    tiff.then(|| Reading::of(input, layer, path, full))
+}
+
+/// The full-resolution tile size for Project Raster. Inspect the source on the worker,
+/// since a striped TIFF keeps using the held grid.
+pub(crate) fn project_read(reading: &Reading) -> Result<Option<(u32, u32)>, String> {
+    reading
+        .input
+        .open_guard()
+        .with(|| rustgis_data::raster::tiled_chunk_size(Path::new(&reading.path)))
+        .ok_or_else(|| "the TIFF's tile size could not be read".to_string())
 }
 
 /// Whether the work can plan for `need` bytes more: within what a job may take now
@@ -416,6 +443,12 @@ impl Reading {
     pub(crate) fn grid(&self) -> Result<rustgis_data::raster::GeoTransform, String> {
         let source = Source { input: &self.input, layer: &self.layer, path: &self.path, full: self.full, nodata: &self.nodata };
         Ok(source.block((0, 1), (0, 1))?.0.grid.0)
+    }
+
+    /// One full-resolution window with its position and memory holding.
+    pub(crate) fn window(&self, [x0, y0, x1, y1]: [u32; 4]) -> Result<super::gp::TiledPart, String> {
+        let source = Source { input: &self.input, layer: &self.layer, path: &self.path, full: self.full, nodata: &self.nodata };
+        source.read_block((x0, x1), (y0, y1))
     }
 
     /// Reads the blocks of columns `cols` and rows `rows` (half-open, at the full size), each of
@@ -699,15 +732,22 @@ pub(crate) fn write_new<T>(
                 if made_folder {
                     let _ = std::fs::remove_dir(folder);
                 }
-                return Err(match e {
-                    rustgis_data::DataError::Cancelled => e.to_string(),
-                    e => super::exports::data_error(&e, dest.display()),
-                });
+                return Err(write_error(&e, dest.display()));
             }
             Ok((staged, value)) => return Ok((dest, staged, value)),
         }
     }
     Err(format!("{}: every TIFF or .aux.xml name for {out} is taken. Choose a different output name", folder.display()))
+}
+
+/// Preserve a block planner's coded refusal through the staged writer and its cleanup.
+pub(crate) fn write_error(e: &rustgis_data::DataError, dest: impl std::fmt::Display) -> String {
+    use rustgis_data::DataError;
+    match e {
+        DataError::Cancelled => e.to_string(),
+        DataError::Format(text) if rustgis_data::error::ErrorCode::from_message(text).is_some() => text.clone(),
+        _ => super::exports::data_error(e, dest),
+    }
 }
 
 /// The layer `out` reading its file `dest` in place, holding `overview` of it, the file staged
@@ -721,22 +761,44 @@ pub(crate) fn file_layer(
     made: &str,
     notes: Vec<rustgis_data::loss::Note>,
 ) -> Result<Made, String> {
+    file_layer_with_info(out, dest, staged, overview, made, notes.into_iter().map(|n| (n, false)).collect(), None, None)
+}
+
+pub(crate) fn file_layer_with_info(
+    out: String,
+    dest: &Path,
+    staged: rustgis_data::io::StagedWrite,
+    overview: Option<Raster>,
+    made: &str,
+    notes: Vec<(rustgis_data::loss::Note, bool)>,
+    info: Option<Value>,
+    after: Option<super::workflows::Then>,
+) -> Result<Made, String> {
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
     // The layer holds an overview of the file, as one added from it would.
     let overview = overview.ok_or("the result's overview wasn't kept")?;
     let file = dest.display().to_string();
     let rl = rustgis_map::RasterLayer::tiled_file(overview, file.clone());
-    let mut said = vec![rustgis_data::loss::Note::plain(format!("{out}: {made}, and written to {file}, where the layer reads it from"))];
+    let mut said =
+        vec![(rustgis_data::loss::Note::plain(format!("{out}: {made}, and written to {file}, where the layer reads it from")), false)];
     said.extend(notes);
+    let said_on_error = info.as_ref().map_or_else(Vec::new, |_| said.iter().map(|(n, _)| n.text.clone()).collect());
     let then: super::workflows::Then = Box::new(move |s: &mut Session, v: &mut Value| {
-        for note in said {
-            s.say(note);
+        for (note, warning) in said {
+            if warning {
+                s.say_warning(note);
+            } else {
+                s.say(note);
+            }
         }
         if let Some(o) = v.as_object_mut() {
             o.insert("path".into(), Value::String(file));
         }
+        if let Some(after) = after {
+            after(s, v);
+        }
     });
-    Ok(super::workflows::made_layer(out, rl, None, Some(then)).committing(staged, Vec::new()))
+    Ok(super::workflows::made_layer(out, rl, info, Some(then)).committing(staged, said_on_error))
 }
 
 /// A file read a block at a time ([`Source::each_row`]): the layer's input, name and file, and
@@ -754,6 +816,12 @@ impl Source<'_> {
     /// `part` of the file, read at its full size, holding all of columns `cols` and rows `rows`,
     /// with where it lies on the full grid, and its count in [`rustgis_data::memory::held`].
     fn block(&self, cols: (u32, u32), rows: (u32, u32)) -> Result<super::gp::TiledPart, String> {
+        let (read, count, lost) = self.read_block(cols, rows)?;
+        super::workflows::scaled_in_run(self.layer, lost, read.raster.rounded_some.contains(&true));
+        Ok((read, count, lost))
+    }
+
+    fn read_block(&self, cols: (u32, u32), rows: (u32, u32)) -> Result<super::gp::TiledPart, String> {
         let part = Part::pixels(cols, rows, self.full).ok_or_else(|| format!("{}: a block of no pixels", self.layer))?;
         let (read, count, lost) = super::gp::read_tiled_part(self.layer, self.path, part, 1, self.input.held(), self.input.open_guard())?
             .ok_or_else(|| {
@@ -769,7 +837,6 @@ impl Source<'_> {
         if r.overview.is_some() || ax > cols.0 || ay > rows.0 || ax + r.width < cols.1 || ay + r.height < rows.1 {
             return Err(format!("{}: a block of its file couldn't be read at its full size", self.layer));
         }
-        super::workflows::scaled_in_run(self.layer, lost, read.raster.rounded_some.contains(&true));
         Ok((read, count, lost))
     }
 

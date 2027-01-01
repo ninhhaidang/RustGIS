@@ -551,9 +551,29 @@ fn text(v: Option<&Value>) -> String {
     v.and_then(Value::as_str).unwrap_or("").chars().take(MAX_TEXT).collect()
 }
 
+/// A document of any size parsed: in a run that can be cancelled, Cancel is looked at before each
+/// 64 KiB of it.
 fn json(bytes: &[u8]) -> Result<Value, String> {
-    serde_json::from_slice(bytes).map_err(|_| "the STAC API's answer isn't JSON".to_string())
+    use rustgis_data::progress;
+    struct Checked<'a>(&'a [u8]);
+    impl std::io::Read for Checked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            progress::check().map_err(std::io::Error::other)?;
+            self.0.read(buf)
+        }
+    }
+    let not_json = |_| "the STAC API's answer isn't JSON".to_string();
+    // Without a run to cancel, or in one look, straight from the slice, which is faster.
+    if bytes.len() <= CHECK_EVERY || progress::current().is_none() {
+        return serde_json::from_slice(bytes).map_err(not_json);
+    }
+    let parsed = serde_json::from_reader(std::io::BufReader::with_capacity(CHECK_EVERY, Checked(bytes)));
+    progress::check().map_err(|e| e.to_string())?;
+    parsed.map_err(not_json)
 }
+
+/// How much of a document is parsed between two looks at Cancel.
+const CHECK_EVERY: usize = 64 << 10;
 
 /// The collections in an API's `/collections` answer.
 pub fn parse_collections(bytes: &[u8]) -> Result<Vec<Collection>, String> {

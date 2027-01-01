@@ -493,6 +493,24 @@ pub(in crate::cmd::layout) fn object_inputs(input: &crate::cmd::InputContext<'_>
     }
     Ok(inputs)
 }
+/// `layout.align` and `layout.distribute`: the layout, and the elements their names stand for now,
+/// so an approval is of those elements (#4352).
+pub(in crate::cmd::layout) fn elements_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
+    let mut inputs = object_inputs(input, p)?;
+    let i = index(input, p)?;
+    if let (Some(list), Some(l)) = (p.get("elements").and_then(Value::as_array), input.project.layouts.get(i)) {
+        let ids: Vec<Value> = list
+            .iter()
+            .take(l.elements.len())
+            .map(|v| match v {
+                Value::String(name) => element_named(l, name).ok().map_or(Value::Null, |id| json!(id)),
+                v => v.clone(),
+            })
+            .collect();
+        inputs.state["elements"] = Value::Array(ids);
+    }
+    Ok(inputs)
+}
 /// Browser name-based actions use their existing name-to-layout parameter projection.
 pub(in crate::cmd::layout) fn named_object_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     object_inputs(input, &by_name(p))

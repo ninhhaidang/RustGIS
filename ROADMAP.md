@@ -239,7 +239,7 @@ attributes kept.
   come: closest facility, isochrones through the map's right-click menu, barriers and turns;
   location-allocation and vehicle routing as a guided workflow over the GeoLibre suite's network
   tools, once their results are checked against known answers. Follow the [ribbon
-  guidelines](docs/contributing.md#ribbon-guidelines) for where it goes.
+  guidelines](docs/ribbon-guidelines.md) for where it goes.
 - Emerging hot spots on the time slider (Hot Spot Analysis with Getis-Ord Gi\* is done).
 - Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields
   (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer
@@ -272,8 +272,8 @@ Open questions rather than plans; discuss before building.
   which of them build for the web app ([#663](https://github.com/opengeos/RustGIS/issues/663)).
 - Native NetCDF-4/HDF5 without GDAL ([#396](https://github.com/opengeos/RustGIS/issues/396)),
   kerchunk and Icechunk.
-- Broader QGIS project compatibility and opening ArcGIS Pro projects (supported QGIS projects
-  already open as maps).
+- Broader QGIS compatibility and ArcGIS Pro project files (`.aprx`). RustGIS opens
+  supported QGIS projects and feature layers from ArcGIS Pro `.lyrx` and `.mapx` files.
 - An in-app Python console, and notebooks whose Python cells run beside the map (`.ipynb` files
   open and save today, but their Python cells don't run;
   [#1056](https://github.com/opengeos/RustGIS/issues/1056)); an R package.

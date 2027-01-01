@@ -97,9 +97,13 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   the marker's area. For example, with values from 100 to 1,600 and sizes from 4 to 28 points,
   the midpoint (850) draws at `4 + 24 × √0.5 ≈ 21 pt`. Values past either end take that end's
   size. Applying Proportional Symbols again on the same field keeps the values and sizes.
-  By command:
-  `layer.symbology {"type": "proportional", "field": "pop_max", "minSize": 2, "maxSize": 40}`, or
-  later `layer.sizeBy {"maxSize": 30}`, which also takes `min` and `max`.
+  By default the legend shows the smallest value, the midpoint of the range and the largest
+  value. **Legend values** lets you choose up to six values instead. Each marker has the size
+  the map gives it. A value outside **Values** stays in the legend at the nearest end's size,
+  and a notice says so. Leave the list blank to return to the three default values. By command:
+  `layer.symbology {"type": "proportional", "field": "pop_max", "minSize": 2, "maxSize": 40, "legendValues": [1000000, 5000000, 20000000]}`, or
+  later `layer.sizeBy {"maxSize": 30}`, which also takes `min`, `max` and `legendValues` (`null`
+  for the three). A project that chooses them requires the `size-legend-values` capability.
 
 A point layer of Unique Values or Graduated Colors can also be sized by a number field, its classes
 keeping their colours: **Size by**, under **Rotation**, picks the field. Choose **Use field range**
@@ -114,7 +118,8 @@ draws no marker. A web style or web layer shared from it draws the classes' size
 while its points are aggregated into bins or drawn as a heat map, those are drawn instead, and that
 is said too.
 The legend lists the
-classes, then sizes for the smallest value, the midpoint of the value range and the largest value.
+classes, then sizes for the smallest value, the midpoint of the value range and the largest value,
+or for the **Legend values** chosen as for Proportional Symbols.
 Switching to another renderer keeps the setting unused, for when you switch back; a **Size** by
 expression, if set, wins over it. By command:
 
@@ -285,6 +290,38 @@ range), and **Full Extent** zooms to them. A layer with [subtypes](editing.md#da
 by them. **Style › Styles** saves symbology as styles to reuse on other layers and in other
 projects.
 
+**Visibility ranges of many layers** are worked out and set by two commands, for scripts and
+agents (no button yet):
+
+- `map.suggestScaleRanges` says from which scale each layer (`layers`: one or a list; none for all
+  of them) can be read, and why, without changing the project. It measures the features: how far
+  across a typical polygon is, and how many features, or how much line, share a screen where the
+  layer is densest. A layer's name and symbols play no part. Polygons should be at least 2 pixels
+  across, lines cover at most 20% of the screen and points at most 25%; the scale suggested is the
+  nearest one below that of 1, 2.5 and 5 times a power of ten, from 1:1,000 to 1:100,000,000. Each
+  row has a `status`: `suggested`; `kept`, for a layer that has a range (`replace`: true suggests
+  one for it too); `always`, for one that can be read with the whole map in the window, one drawn
+  at 300 places or fewer (too few to crowd the window, whatever their size; each point of a
+  multipoint and each part of a line is a place), an image, or points drawn as a heat map, bins or
+  clusters; or `unknown`, for an empty layer, a table, one without coordinates on the globe, one
+  whose features mostly lie at one place or have no length or size, and one too dense even for
+  1:1,000. Of a layer with more than 200,000 features every second (or third, and so on) is
+  measured, and so are the points of features with more than 2,000,000 of them in all. A layer read
+  in place is measured from the features read for the view. The crowding is counted in at most
+  1,000,000 cells, and a very long straight line in 1,000 pieces. The row's `reason` says so in each
+  case, with how many places, how much line or how many line segments it is about, of all of them or
+  of the sampled ones. It also counts what has no place on the globe, and says when a layer that is
+  `always` has a range it doesn't need, which `map.setScaleRanges` takes off. In the app the work is
+  on a thread of its own, with progress and **Cancel**.
+- `map.setScaleRanges` sets the ranges of many layers in one Undo step: `min` is **Out Beyond**,
+  `max` is **In Beyond**, `null` takes a limit off, and one left out stays as it is (`layer.scaleRange`
+  clears it). When one of them can't be set, none is.
+
+Example: `map.suggestScaleRanges={}` answers, say, `{"layers": [{"layer": "Buildings", "layerId": 7,
+"min": null, "max": null, "status": "suggested", "suggested": 10000.0, "reason": "past 1:23,200 a
+typical one is 13 m across, which is under 2 pixels", "features": 20000, "measured": 20000}]}`, and
+`map.setScaleRanges={"ranges": [{"layer": "Buildings", "min": 10000}]}` applies it.
+
 For polygons, **No Fill** in the Symbology pane or **Style › Drawing** draws only the outlines.
 It keeps each symbol's outline colour and width, including in Unique Values and Graduated Colors,
 without changing the classes. Change the outline with **Outline color** and **Outline width** in
@@ -437,6 +474,25 @@ its `classes`. By command:
 ```text
 layer.orderClasses={"layer":"Hazard","values":["High","Medium","Low"]}
 layer.orderClasses={"layer":"Hazard","by":"name"}
+```
+
+**Roads by Type** draws a line layer of roads as a road map. The Symbology pane has the button when
+the layer has road types in a field `highway` (OpenStreetMap), `class` (Overture Maps) or `fclass`
+(Geofabrik); in a large layer it can take a moment to appear, as the features are looked at in the
+background. Reading the types shows its progress and can be cancelled. Each type gets its width and colour, the larger roads a casing, cycleways,
+paths and tracks dashes, and the more important road is drawn on top where two cross. `motorway_link`
+and the other links go with their road, as one legend entry. The palettes are **Classic**, **Quiet
+Greys** for roads that are only context, and **Night** for a dark basemap. Types it doesn't know are
+drawn as `<all other values>`, and a notice names them (of a layer read in place, those in the view).
+A width by field and expressions for the stroke's colour or width would draw over the classes, so they
+are removed, and a notice says so; Undo brings them back. The result is ordinary Unique Values: change
+a class's colour or width there, and its casing with **Strokes for**. It classes the types in the
+layer now; of a layer read in place, all types it knows. By command, `field` names another field with
+OpenStreetMap's values:
+
+```text
+layer.styleRoads={"layer":"Roads","palette":"quiet"}
+layer.styleRoads={"layer":"Streets","field":"road_type"}
 ```
 
 `value` names a Unique Values class, `index` a Graduated Colors class (0 is the lowest) and
@@ -958,7 +1014,11 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
 - **Weight** (Labeling pane › Position): where labels compete for a place, the heavier class's
   label wins, whatever its layer's place in the list, as QGIS's label priority (0 to 10, 5 to
   start with). Between equal weights the layer above wins, then the class listed first, then the
-  class's **Priority field**, then the bigger polygon, then the name whose box, with its line
+  class's **Priority field**. With **Try other places inside and around the polygon**, names that fit
+  inside go next, those with the least room to move first. RustGIS estimates that room from the
+  spread of the places it found inside at the chosen size, on one line if possible, otherwise on
+  two if stacking is on. Among ties and names that don't fit, the bigger polygon comes first.
+  With the option off, the bigger polygon still comes first. Next comes the name whose box, with its line
   breaks, is smaller, as more names fit that way (so for points and lines, which have no area;
   names sized by an expression go as the rows do, or the biggest would all come last); labels moved
   by hand still come before all of them. So the rivers' names can win over the towns' without moving
@@ -1138,6 +1198,27 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   anything else pans the map; Esc leaves the tool
   (`labels.move={"layer": "Cities", "feature": 12, "to": [2.5, 49.1]}`; `"to": null` puts it back;
   `labels.resetMoved={"layer": "Cities", "all": true}`).
+  A line's label whose position is **Curved** or **Parallel** slides along its line while **Slide
+  along the line when moved** (Labeling pane › Position › Along lines) is on; off, as it is at first,
+  a drag moves the label anywhere and sets it level, as holding **Alt** does while the box is on
+  (it may be pressed or let go during the drag). With the box on, a label off its line goes back onto
+  it when dragged. The box is the label class's, saved with the project, and moves no label by
+  itself (`labels.class.update={"layer": "Trails", "slide": true}`). A project with a label on its line
+  opens only in a RustGIS that can slide labels; the box alone doesn't ask for that.
+  A sliding label keeps the class's distance from the line, bending or turning with it, and changes
+  sides once it is dragged a little past the line (at a distance of 0, as at first, it is on the line
+  and shows no side). **Above** and **Below** change only labels that haven't been slid: a slid label keeps the side you put it on. It goes where you put it even where the map
+  wouldn't: a curved one on a smoother curve where the line bends sharply, or straight where even
+  that can't follow it. As it is dragged, a dot on the line beside each end is filled where that end
+  is about as far from the line as it should be. The arrow keys then move the last one slid by small
+  steps while it is in view, as far as a gap in the line, a tight turn back, or a part of the line drawn the
+  other way or out of order (drag it past those);
+  click the map or leave the tool for them to pan again. It keeps its
+  place on the line as the map zooms, as other parts of the line are edited or it is flipped, and
+  when the position changes between Curved and Parallel; under any other position it goes where its
+  class puts it, and back to its place on the line when that is Curved or Parallel again, unless it
+  was dragged meanwhile (`labels.move={"layer": "Trails", "feature": 12, "along": 0.35, "side": "left"}`: a share of the
+  line from its start, and the side as the line runs).
   The command names the feature by its id (`_id` in the assistant's `read_features`) or by its
   row (`"row": 230`, the `_row` it gives), not both, and answers with the id and the label's text
   (`{"feature": 231, "label": "Bogota"}`), so a wrong feature shows at once; a feature the
@@ -1149,7 +1230,7 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   were adjusted, label weights and obstacle weights that were not a whole number from 0 to 10,
   label clearances that were not a number from 0 to 100 points, label duplicate distances that
   were not a number from 1 to 2000 points, label priorities and callout line settings that did not
-  read, and Show all labels settings that were not true or false. A callout length given to `labels.placement` outside 5 to
+  read, and Show all labels and Slide along the line settings that were not true or false. A callout length given to `labels.placement` outside 5 to
   500 points is brought within range with a notice. Clean settings give no such notice.
 - **Font**: the labels' font family, any installed on the computer (Labeling pane › Symbol
   › **Font**; type part of a name to find it), or the label font the interface uses. Bold and
@@ -1352,7 +1433,8 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   and says so: convert again.
   While labels are paused, or with more features and vertices in the map's vector layers than the
   free memory can draw (about 100,000 simple features are always drawn), no label is placed: each
-  one not moved by hand is at its feature's label point, with its class's offset and guide,
+  one not moved by hand is at its feature's label point, with its class's offset and guide (one moved
+  along its line is on that line),
   and the conversion says so.
   The annotation layer is held in the labelled layer's system; for a layer in
   longitude/latitude, Web Mercator or another system in degrees, in the project's coordinate
@@ -1363,7 +1445,9 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   A label along a line becomes an upright point at its line's middle vertex (the end of a line
   of two), which can be some way from where the label was drawn: its angle, curve, repeats and
   distance from the line are left out, and the conversion says how many, and how many of them
-  belong to a class that repeats along lines (each becomes one point).
+  belong to a class that repeats along lines (each becomes one point). One moved along its line by
+  hand becomes an upright point where it was drawn beside the line, or on the line at its place there
+  when the view didn't draw it, and the conversion says how many of each.
   A label the map draws a line from back to its feature (one a callout moved, or one moved by hand
   in a class with callouts; not one along a line, which becomes a point at its line's middle
   vertex and gets none) keeps that line: the annotation gets two number fields,
@@ -1429,7 +1513,7 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   same chosen class, and **Labeling › Label Class › Class** chooses it as the pane's list does. By
   command, make them with
   `labels.class.add` (a new class copies Default's field, text symbol, placement and range, or
-  those of the class named by `from`), then `labels.class.rename`, `labels.class.update` (`where` or `visible`),
+  those of the class named by `from`), then `labels.class.rename`, `labels.class.update` (`where`, `visible` or `slide`),
   `labels.class.move` (`to`: 0 first), `labels.class.remove` and `labels.class.clear` (removes
   every class but Default, even when it has been renamed; no error when there are none).
   Field, text symbol, placement and range commands take a `class`; without one they change
@@ -1518,7 +1602,7 @@ query, time window and display filters hide (a tile layer, such as a WMS map, ta
 masked with `"mask"` in `map.addTiles`, or in `service.add` for a layer added as map tiles, such
 as a WMS or WMTS layer);
 **Display Filters** show different features at different scales (a SQL condition per scale
-range); **Aggregation** draws points as hexagon or square bins coloured by count (the darkest for the most points a bin on the map holds),
+range); **Aggregation** draws points as hexagon or square bins coloured by count (the darkest for the most points a bin on the map holds; the Layers pane and layout legends show a bar of these colours),
 as a heat map, or near points as clusters.
 **Extrusion** raises polygons by a constant height or numeric field (in metres), multiplied by
 **Factor**, with **Face Culling**, **Lighting** and **Cast Shadow** controls. It draws in an

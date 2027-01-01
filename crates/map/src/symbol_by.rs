@@ -112,9 +112,43 @@ pub struct SizeBy {
     pub max_size: f32,
     #[serde(default)]
     pub scaling: SizeScaling,
+    /// The values its legend rows stand for, smallest first (#3388); none: `min`, the middle and
+    /// `max`. At most [`MAX_LEGEND_VALUES`] are drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_legend_values")]
+    pub legend_values: Vec<f64>,
+}
+
+/// The most values a legend of sizes or widths can be told to draw.
+pub const MAX_LEGEND_VALUES: usize = 6;
+
+/// Reads a legend's values as the command leaves them: smallest first, each once. Those past
+/// [`MAX_LEGEND_VALUES`] are kept and not drawn, which opening the file says.
+pub(crate) fn de_legend_values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+    let mut values = Vec::<f64>::deserialize(d)?;
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    Ok(values)
+}
+
+/// The values chosen for a legend of sizes, of `own` as saved; `None` when none are, and the legend
+/// draws the range's ends and middle.
+pub(crate) fn chosen_values(own: &[f64]) -> Option<&[f64]> {
+    (!own.is_empty()).then(|| own.get(..MAX_LEGEND_VALUES).unwrap_or(own))
 }
 
 impl SizeBy {
+    /// The values the legend's rows stand for: those chosen, else the smallest, middle and largest.
+    /// Without a range every feature is drawn at one size, so there is one row.
+    fn row_values(&self) -> Vec<f64> {
+        let mut values = match chosen_values(&self.legend_values) {
+            _ if !self.max.gt(&self.min) => vec![self.min],
+            Some(own) => own.to_vec(),
+            None => vec![self.min, self.min / 2.0 + self.max / 2.0, self.max],
+        };
+        values.dedup();
+        values
+    }
+
     /// The marker size for a value: clamped to the range's ends, and with no range (`max` not
     /// above `min`) the size for the middle value (halfway by radius, `√0.5` of the way by area),
     /// as Proportional Symbols draw it.
@@ -148,17 +182,14 @@ impl SizeBy {
         !l.graphics && l.geometry_type() == rustgis_data::GeometryType::Polyline
     }
 
-    /// Legend rows for a line layer's widths: the smallest, middle and largest value, each drawn
+    /// Legend rows for a line layer's widths ([`SizeBy::row_values`]), each drawn
     /// as `like` (with its stacked `strokes`, whose widths that follow the symbol follow the row's)
     /// at the mapped width, labelled with the field. In the grey of "all other values" when `grey`
     /// (beside classes, the rows show widths, not classes: their strokes take it too), else in
     /// `like`'s own colour (a single symbol, whose one colour they show). A width of 0 draws nothing, as on the map.
     pub fn width_legend(&self, like: Symbol, strokes: &[LineStroke], grey: bool) -> Vec<crate::symbology::LegendEntry> {
         let like = if grey { Symbol { stroke: crate::symbology::OTHER_FILL, ..like } } else { like };
-        let (lo, hi) = if self.max > self.min { (self.min, self.max) } else { (self.min, self.min) };
-        let mut values = vec![lo, lo / 2.0 + hi / 2.0, hi];
-        values.dedup();
-        values
+        self.row_values()
             .into_iter()
             .map(|v| crate::symbology::LegendEntry {
                 label: format!("{} {}", self.field, crate::symbology::fmt_num(v)),
@@ -180,16 +211,13 @@ impl SizeBy {
             .collect()
     }
 
-    /// Legend rows for the sizes: the smallest, middle and largest value, each drawn with `like`'s
+    /// Legend rows for the sizes ([`SizeBy::row_values`]), each drawn with `like`'s
     /// marks in the grey of "all other values" (deliberately, as the rows show sizes, not
     /// classes) and its mark stack at the mapped size and labelled with the field. Marks of a
     /// `like` sized 0 have nothing to scale against and stay as set.
     pub fn legend(&self, like: Symbol, strokes: &[LineStroke]) -> Vec<crate::symbology::LegendEntry> {
         let like = Symbol { fill: crate::symbology::OTHER_FILL, ..like };
-        let (lo, hi) = if self.max > self.min { (self.min, self.max) } else { (self.min, self.min) };
-        let mut values = vec![lo, lo / 2.0 + hi / 2.0, hi];
-        values.dedup();
-        values
+        self.row_values()
             .into_iter()
             .map(|v| {
                 let size = self.size(v);
@@ -804,6 +832,7 @@ mod tests {
             max_size: 40.0,
             min: 0.0,
             max: 2e6,
+            legend_values: Vec::new(),
         };
         l.symbol_by.size = Some("20".into());
         let st = l.styler(None);
@@ -830,6 +859,7 @@ mod tests {
             max_size,
             min: 0.0,
             max: 2e6,
+            legend_values: Vec::new(),
         };
         l.renderer = proportional(5.0, 40.0, base);
         let st = l.styler(None);
@@ -948,7 +978,15 @@ mod tests {
             other_off: false,
             heading: None,
         };
-        let by = SizeBy { field: "pop".into(), min: 0.0, max: 4e6, min_size: 2.0, max_size: 22.0, scaling: SizeScaling::Radius };
+        let by = SizeBy {
+            field: "pop".into(),
+            min: 0.0,
+            max: 4e6,
+            min_size: 2.0,
+            max_size: 22.0,
+            scaling: SizeScaling::Radius,
+            legend_values: Vec::new(),
+        };
         l.size_by = Some(by.clone());
         let st = l.styler(None);
         assert!(!st.is_plain());
@@ -1027,7 +1065,15 @@ mod tests {
     fn a_size_mapping_is_saved_only_when_set_and_refused_when_malformed() {
         let mut l = points();
         assert!(serde_json::to_value(&l).unwrap().get("size_by").is_none());
-        l.size_by = Some(SizeBy { field: "pop".into(), min: 1.0, max: 9.0, min_size: 4.0, max_size: 30.0, scaling: SizeScaling::Radius });
+        l.size_by = Some(SizeBy {
+            field: "pop".into(),
+            min: 1.0,
+            max: 9.0,
+            min_size: 4.0,
+            max_size: 30.0,
+            scaling: SizeScaling::Radius,
+            legend_values: Vec::new(),
+        });
         let v = serde_json::to_value(&l).unwrap();
         assert_eq!(
             v["size_by"],
@@ -1081,7 +1127,15 @@ mod tests {
             l.dataset.push(line(), vec![v]);
         }
         let base = l.symbol(0);
-        let by = SizeBy { field: "order".into(), min: 1.0, max: 5.0, min_size: 0.5, max_size: 4.5, scaling: SizeScaling::Radius };
+        let by = SizeBy {
+            field: "order".into(),
+            min: 1.0,
+            max: 5.0,
+            min_size: 0.5,
+            max_size: 4.5,
+            scaling: SizeScaling::Radius,
+            legend_values: Vec::new(),
+        };
         l.size_by = Some(by.clone());
         assert!(SizeBy::applies_to(&l) && SizeBy::sets_widths(&l));
         let st = l.styler(None);

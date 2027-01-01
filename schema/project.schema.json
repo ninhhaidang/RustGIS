@@ -1515,6 +1515,7 @@
           "layout-extent-fill",
           "layout-frame-layer-shape",
           "layout-frame-shape-buffer",
+          "layout-frame-shape-selected",
           "layout-legend-order",
           "layout-legend-column-breaks",
           "layout-legend-one-row",
@@ -1538,6 +1539,7 @@
           "label-stack",
           "label-shrink",
           "label-overrun",
+          "label-along-line",
           "label-repel",
           "label-repel-breaks",
           "label-callout-from",
@@ -1549,6 +1551,7 @@
           "layer-tone",
           "layer-tone-mask",
           "layer-joins",
+          "gpkg-not-whole",
           "layer-credit",
           "layer-credit-sources",
           "add-data-credit",
@@ -1619,7 +1622,10 @@
           "blend-add",
           "feature-blend",
           "blend-tones",
-          "select-table"
+          "select-table",
+          "delete-table-rows",
+          "raster-color-stops",
+          "size-legend-values"
         ],
         "type": "string"
       },
@@ -1805,6 +1811,7 @@
     "layout-extent-fill",
     "layout-frame-layer-shape",
     "layout-frame-shape-buffer",
+    "layout-frame-shape-selected",
     "layout-legend-order",
     "layout-legend-column-breaks",
     "layout-legend-one-row",
@@ -1828,6 +1835,7 @@
     "label-stack",
     "label-shrink",
     "label-overrun",
+    "label-along-line",
     "label-repel",
     "label-repel-breaks",
     "label-callout-from",
@@ -1839,6 +1847,7 @@
     "layer-tone",
     "layer-tone-mask",
     "layer-joins",
+    "gpkg-not-whole",
     "layer-credit",
     "layer-credit-sources",
     "add-data-credit",
@@ -1909,7 +1918,10 @@
     "blend-add",
     "feature-blend",
     "blend-tones",
-    "select-table"
+    "select-table",
+    "delete-table-rows",
+    "raster-color-stops",
+    "size-legend-values"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

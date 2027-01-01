@@ -113,6 +113,10 @@ mod missing_codes;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/cancellation.rs"]
 mod cancellation;
+mod check_colors;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/stac_read.rs"]
+mod stac_read;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/refused_download.rs"]
@@ -139,6 +143,7 @@ mod plugin_summaries;
 
 #[path = "tests/heat_map.rs"]
 mod heat_map;
+mod heights_grid_notices;
 mod inverted_polygons;
 mod keyframe_turn;
 mod label_convert_callout;
@@ -150,6 +155,7 @@ mod label_priority;
 mod label_repel;
 mod label_report;
 mod label_shrink;
+mod label_slid;
 mod label_stack;
 mod line_arrows;
 mod line_gradients;
@@ -160,6 +166,7 @@ mod merged_features;
 mod point_clusters;
 #[path = "tests/point_displacement.rs"]
 mod point_displacement;
+mod roads;
 
 #[path = "tests/georeference_save.rs"]
 mod georeference_save;
@@ -244,6 +251,7 @@ mod scopes_and_redaction;
 mod deferred_rasters;
 #[path = "tests/engine_guards.rs"]
 mod engine_guards;
+mod scale_ranges;
 mod scaled_in_place;
 #[path = "tests/tiled_files.rs"]
 mod tiled_files;
@@ -3366,7 +3374,7 @@ fn raster_info_reports_the_stretch_the_extent_in_its_system_and_the_file() {
     let rl = s.map_mut().layer_mut(grey_id).unwrap().raster.as_mut().unwrap();
     let was = std::mem::replace(
         &mut rl.style.renderer,
-        rustgis_map::RasterRenderer::Stretch { band: 5, ramp: Default::default(), invert: false },
+        rustgis_map::RasterRenderer::Stretch { band: 5, ramp: Default::default(), invert: false, stops: None },
     );
     let info = s.run("raster.info", &json!({"layer": "grey"})).unwrap();
     let past = &info["drawnBounds"]["bands"];
@@ -15481,6 +15489,9 @@ fn repair_source_refuses_a_filter_that_would_read_the_other_case_folded_field() 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod repair_guide;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn repair_source_checks_only_the_case_folded_field_a_name_reads() {
     use rustgis_data::FieldType;
@@ -23826,7 +23837,7 @@ fn default_raster_style_applies_to_new_rasters() {
     assert!(!s.dirty() && s.undo_label() == undo, "an app setting, not a project change");
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
     let st = style(&s);
-    assert_eq!(st.renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Viridis, invert: false });
+    assert_eq!(st.renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Viridis, invert: false, stops: None });
     assert_eq!(st.stretch, Stretch::StandardDeviation { n: 2.5 });
     assert_eq!(st.resampling, Resampling::Bilinear);
     // RGB keeps its channels and takes the default stretch and resampling.
@@ -23857,7 +23868,7 @@ fn default_raster_style_applies_to_new_rasters() {
     s.run("raster.setDefaultStyle", &json!({"reset": true})).unwrap();
     assert_eq!(s.raster_defaults, rustgis_map::RasterDefaults::default());
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64(), "name": "dem3"})).unwrap();
-    assert_eq!(style(&s).renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::gray(), invert: false });
+    assert_eq!(style(&s).renderer, RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::gray(), invert: false, stops: None });
     // An inverted stretch stays inverted when only its band changes (the pane sends no invert).
     let scene = |s: &Session| s.map().layer_by_name("scene").unwrap().raster.as_ref().unwrap().style.renderer.clone();
     s.run("raster.symbology", &json!({"layer": "scene", "type": "stretch", "band": 1, "invert": true})).unwrap();
@@ -25376,6 +25387,90 @@ fn geopackage_edits_save_back() {
     let e = s.run("gpkg.saveEdits", &p).unwrap_err();
     assert!(e.contains("row 1 has an edited shape"), "{e}");
     assert_eq!(db.query_row("SELECT geom FROM roads WHERE fid = 1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), collection);
+
+    // However the table is loaded, the notice on curves says what saving does with them.
+    let arc = [1_000_000.0, 2_000_000.0, 1_000_005.0, 2_000_005.0, 1_000_010.0, 2_000_000.0_f64].map(f64::to_le_bytes).concat();
+    db.execute("UPDATE roads SET geom = ?1 WHERE fid = 1", [&blob]).unwrap();
+    let arc = [&[1, 8, 0, 0, 0, 3, 0, 0, 0], &arc[..]].concat();
+    let arcs = [&blob[..40], &[1, 11, 0, 0, 0, 2, 0, 0, 0], &arc, &arc].concat();
+    db.execute("UPDATE roads SET geom = ?1 WHERE fid = 4", [arcs]).unwrap();
+    db.execute("INSERT INTO roads (fid, geom, name) VALUES (5, ?1, 'other')", [&blob]).unwrap();
+    let not_whole = |s: &Session, layer: &str| s.map().layer_by_name(layer).unwrap().gpkg.as_ref().unwrap().not_whole.clone();
+    let listed = |keys: &[u64]| Some(std::sync::Arc::new(keys.iter().copied().collect()));
+    for (command, params) in [("gpkg.discardEdits", p.clone()), ("gpkg.addLayer", json!({"path": path, "table": "roads", "name": "R3"}))] {
+        let mark = s.notice_mark();
+        s.run(command, &params).unwrap();
+        let said = |n: &crate::Notice| {
+            n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedCurve)
+                && n.text.contains("1 feature had curves")
+                && n.text.ends_with("refuses an edited shape")
+        };
+        assert_eq!(s.notices_since(mark).iter().filter(|n| said(n)).count(), 1, "{command}: {:?}", s.notices_since(mark));
+        assert_eq!(not_whole(&s, params["name"].as_str().unwrap_or("R")), listed(&[4]), "{command}");
+    }
+
+    // Putting the curve's shape, or a piece of it, in another row is refused, as a save could then delete
+    // the only curve. Nothing changes, and an edit of another row is saved.
+    let stored = || -> Vec<(i64, Vec<u8>)> {
+        let mut rows = db.prepare("SELECT fid, geom FROM roads ORDER BY fid").unwrap();
+        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let select = |s: &mut Session, keys: &[u64]| {
+        let rows = keys.iter().map(|&key| row_of(s, key)).collect();
+        s.map_mut().layer_mut(id).unwrap().selection = rows;
+    };
+    let before = stored();
+    let r5 = row_of(&s, 5);
+    s.run("edit.setValue", &json!({"layer": "R", "row": r5, "field": "name", "value": "pending"})).unwrap();
+    let at = |x: f64, y: f64| rustgis_geom::merc_to_lonlat(Coord::new(1_000_000.0 + x, 2_000_000.0 + y));
+    let (top, below) = (at(5.0, 5.0), at(5.0, -5.0));
+    for (command, keys, params) in [
+        ("edit.merge", &[1, 4][..], json!({})),
+        ("edit.cut", &[4], json!({})),
+        ("edit.explode", &[1, 4], json!({})),
+        ("edit.split", &[4], json!({"lon": top.x, "lat": top.y})),
+    ] {
+        select(&mut s, keys);
+        let e = s.run(command, &params).unwrap_err();
+        assert!(e.contains("for feature 4, which"), "{command}: {e}");
+        assert_eq!((counts(&mut s), s.clipboard.is_none()), ((0, 1, 0), true), "{command}");
+    }
+    // Cut Polygon, with a polygon in the curve's row. Its one part isn't refused where nothing would change.
+    let layer = s.map().layer(id).unwrap().clone();
+    let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 2.0), (0.0, 2.0), (0.0, 0.0)];
+    let ring = corners.map(|(x, y)| Coord::new(1_000_000.0 + x, 2_000_000.0 + y)).to_vec();
+    let r4 = row_of(&s, 4);
+    let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
+    features.set_geometry(r4, Some(Geometry::Polygon(vec![vec![ring]])), &mut rustgis_data::ZmDrops::default());
+    assert_eq!(s.run("edit.explode", &json!({})).unwrap_err(), "no selected feature has several parts");
+    let across = json!({"line": {"type": "LineString", "coordinates": [[top.x, top.y], [below.x, below.y]]}});
+    let e = s.run("edit.cutPolygon", &across).unwrap_err();
+    assert!(e.contains("for feature 4, which"), "{e}");
+    *s.map_mut().layer_mut(id).unwrap() = layer;
+    // The project file keeps the list. In one that hasn't it, any loaded row may be a curve.
+    let edit = s.map().layer(id).unwrap().gpkg.clone().unwrap();
+    let mut file = serde_json::to_value(&edit).unwrap();
+    assert_eq!(serde_json::from_value::<rustgis_map::source::GpkgEdit>(file.clone()).unwrap().not_whole, edit.not_whole);
+    file.as_object_mut().unwrap().remove("not_whole");
+    s.map_mut().layer_mut(id).unwrap().gpkg = Some(serde_json::from_value(file).unwrap());
+    select(&mut s, &[1]);
+    assert!(s.run("edit.cut", &json!({})).unwrap_err().contains("use Discard Edits"));
+    s.map_mut().layer_mut(id).unwrap().gpkg = Some(edit);
+    assert_eq!(s.run("gpkg.saveEdits", &p).unwrap()["updated"], 1);
+    assert_eq!((name_of(5).as_str(), stored(), not_whole(&s, "R")), ("pending", before, listed(&[4])));
+    // Whole features are merged, and the curve is deleted when asked.
+    let added = s.run("edit.addFeature", &new_line("joined")).unwrap()["row"].as_u64().unwrap() as usize;
+    s.map_mut().layer_mut(id).unwrap().selection = vec![r5, added];
+    s.run("edit.merge", &json!({})).unwrap();
+    s.run("gpkg.discardEdits", &p).unwrap();
+    select(&mut s, &[4]);
+    s.run("edit.delete", &json!({})).unwrap();
+    // A row that can't be read may lie anywhere, which the save says of the table's bounds.
+    db.execute("INSERT INTO roads (fid, geom) VALUES (6, x'00')", []).unwrap();
+    let mark = s.notice_mark();
+    assert_eq!(s.run("gpkg.saveEdits", &p).unwrap()["deleted"], 1);
+    assert_eq!(s.notices_since(mark).iter().filter(|n| n.text.ends_with("may be missing or not exact")).count(), 1);
+    assert_eq!((count(), not_whole(&s, "R")), (3, listed(&[])));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

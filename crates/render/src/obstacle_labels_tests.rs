@@ -125,7 +125,7 @@ fn weight_ten_keeps_the_heaviest_label_off_but_not_one_moved_by_hand() {
     let to = at(&v, here);
     let layer = m.layer_mut(id).unwrap();
     let feature = layer.dataset.features.first().unwrap().id;
-    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [to.x, to.y] }];
+    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [to.x, to.y], line: None }];
     assert!(near(placed(&mut m, &v).unwrap(), here), "moved by hand, where it was put");
 }
 
@@ -1045,7 +1045,7 @@ fn a_label_moved_by_hand_or_showing_all_goes_over_the_line() {
     let to = at(&v, here);
     let layer = moved.layer_mut(id).unwrap();
     let feature = layer.dataset.features.first().unwrap().id;
-    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [to.x, to.y] }];
+    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [to.x, to.y], line: None }];
     assert!(near(placed(&mut moved, &v).unwrap(), here));
 }
 

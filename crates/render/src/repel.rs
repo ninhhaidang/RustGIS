@@ -199,7 +199,7 @@ const MOST_OUTLINE: u64 = 10_000_000;
 const STOP_EVERY: u32 = 32;
 /// What a label may still overlap at the end and be kept (points): the room the steps leave
 /// round the boxes, so a label resting against another isn't left out.
-const TOLERANCE: f32 = 0.5;
+pub(crate) const TOLERANCE: f32 = 0.5;
 /// How far into another text's box a line may still reach at the end (points): that box has the
 /// room every label keeps round its letters, so the line is clear of them.
 const LINE_TOLERANCE: f32 = 1.0;

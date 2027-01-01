@@ -1,8 +1,8 @@
 # Contributing to RustGIS
 
-Contributions are welcome. This page covers what to work on and how to propose it. For build,
-test, docs and release mechanics see [docs/contributing.md](docs/contributing.md); for code
-conventions see [AGENTS.md](AGENTS.md).
+Contributions are welcome. This page covers what to work on and how to propose it. For how to
+make and submit a change see [docs/contributing.md](docs/contributing.md); for code conventions see
+[AGENTS.md](AGENTS.md); for releases see [Maintaining RustGIS](docs/maintaining.md#releases).
 
 ## Most roadmap items have no issue
 
@@ -18,7 +18,7 @@ something on the roadmap (or not on it) interests you, propose it and open a pul
 2. **Write a short proposal** if there is no issue. It covers:
    - the problem or workflow it serves;
    - what you plan to build: the commands it adds, where it sits in the ribbon (following the
-     [ribbon guidelines](docs/contributing.md#ribbon-guidelines)), which formats or tools are involved;
+     [ribbon guidelines](docs/ribbon-guidelines.md)), which formats or tools are involved;
    - which crates it touches and whether it adds a dependency;
    - for work that grows with the data, how it runs off the UI thread with progress and Cancel
      (see [Never hold the window](AGENTS.md#never-hold-the-window));

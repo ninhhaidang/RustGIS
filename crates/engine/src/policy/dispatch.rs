@@ -252,20 +252,25 @@ impl Session {
     }
 
     fn capture_read_inner(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
+        // Before the policy plan or the journal makes a copy of inline document text.
+        if command == crate::cmd::arcgis_pro::ID {
+            crate::cmd::arcgis_pro::check_size(params)?;
+        }
         if crate::cmd::reads::in_background(command).is_none() {
             return Err(crate::cmd::reads::not_in_background(command));
         }
         let original_params = params;
         // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
-        // Symbology, tasks, notebooks, Feature Cache's fills, Prepare Plugin Environment and
-        // summaries and trends over time and a STAC search with null params read as `{}`; other reads
-        // still need an object.
+        // Symbology, Suggest Visibility Ranges, tasks, notebooks, Feature Cache's fills, Prepare
+        // Plugin Environment and summaries and trends over time, a STAC search or collection list and
+        // Check Map Colors with null params read as `{}`; other reads still need an object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
             || matches!(
                 command,
                 "labels.convert"
                     | "labels.report"
                     | "layer.pasteSymbology"
+                    | "map.suggestScaleRanges"
                     | "task.run"
                     | "notebook.run"
                     | "cache.fill"
@@ -275,6 +280,8 @@ impl Session {
                     | "cube.reduce"
                     | "cube.trend"
                     | "stac.search"
+                    | "stac.collections"
+                    | "map.checkColors"
             );
         let mut params = if null_as_empty && params.is_null() {
             Default::default()
@@ -307,6 +314,8 @@ impl Session {
                 | "raster.scaled"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
+                | "layer.styleRoads"
+                | "map.checkColors"
                 | "analysis.route"
                 | "analysis.simulate"
                 | "style.apply"
@@ -419,7 +428,14 @@ impl Session {
         // Feature Cache's fills are project-wide, and sign-in and a plugin's environment own no map.
         let project_wide = matches!(
             command,
-            "project.importQgis" | "project.open" | "offline.keepRows" | "ee.signIn" | "cache.fill" | "cache.auto" | "plugin.prepare"
+            "project.importArcgisPro"
+                | "project.importQgis"
+                | "project.open"
+                | "offline.keepRows"
+                | "ee.signIn"
+                | "cache.fill"
+                | "cache.auto"
+                | "plugin.prepare"
         ) && owner.native_tool_owner();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.with_deferred_downloads(|s| {
@@ -756,6 +772,7 @@ impl Session {
                 return Err(format!(
                     "{}; RustGIS can't show its operations before reading it; import it yourself",
                     match id {
+                        "project.importArcgisPro" => "it reads files named by an ArcGIS Pro document",
                         "project.importQgis" => "it adds the files and web addresses a QGIS project names",
                         "map.import" => "it adds the files and web addresses a map file names",
                         _ => "it adds the files and web addresses a GeoLibre project names",

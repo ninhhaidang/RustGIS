@@ -1,8 +1,10 @@
 //! Every command, grouped by ribbon tab.
 
 pub mod arcgis;
+pub(crate) mod arcgis_pro;
 pub(crate) mod block_model;
 pub mod catalogs;
+mod check_colors;
 pub mod clipboard;
 pub(crate) mod clipboard_source;
 pub mod connections;
@@ -66,7 +68,9 @@ pub mod reads;
 pub mod relief_presets;
 pub mod repair;
 pub mod report;
+pub mod roads;
 pub mod s3;
+mod scale_ranges;
 pub mod search;
 pub mod select;
 pub mod service;
@@ -113,6 +117,7 @@ pub fn all() -> Vec<CommandSpec> {
     let mut v = Vec::new();
     v.extend(project::commands());
     v.extend(qgis::commands());
+    v.push(arcgis_pro::command());
     v.extend(geolibre::commands());
     v.extend(navigate::commands());
     v.extend(themes::commands());
@@ -125,6 +130,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(sources::commands());
     v.extend(connections::commands());
     v.extend(layer::commands());
+    v.push(roads::command());
     v.extend(join::commands());
     v.extend(diagram::commands());
     v.extend(group::commands());
@@ -153,6 +159,8 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(imagery::commands());
     v.extend(deeplearning::commands());
     v.extend(view::commands());
+    v.push(check_colors::command());
+    v.extend(scale_ranges::commands());
     v.extend(workspace::commands());
     v.extend(gp::commands());
     v.extend(history::commands());

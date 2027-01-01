@@ -784,6 +784,123 @@ fn a_clip_by_extent_reads_only_its_part_of_a_tiled_file() {
     assert!(got.bands[0].data == want.bands[0].data, "the clip is of the file as it is now");
 }
 
+/// Clip by polygons of a layer read in place reads only the part of its file under them: the clip
+/// is the one made of the file held whole, cell for cell, and never of an overview of a file whose
+/// part fits at its full size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_clip_by_polygons_reads_only_its_part_of_a_tiled_file() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    let d = dir("clip-polygon");
+    let write = |name: &str, e: Example| {
+        let path = d.join(format!("{name}.tif"));
+        std::fs::write(&path, example_with(&e)).unwrap();
+        path.display().to_string()
+    };
+    // 500 km a side in UTM zone 32 north, where parallels bow.
+    const N: u32 = 1000;
+    let gt = GeoTransform { origin_x: 250_000.0, origin_y: 6_900_000.0, pixel_width: 500.0, pixel_height: -500.0 };
+    let band = (0..N * N).map(|i| ((i % N) * 7 + (i / N) * 13) as f32).collect();
+    let utm = Raster::new("utm", N, N, vec![band], gt, Crs::from_epsg(32632).unwrap(), Some(-1.0), ColorHint::Gray, "Float32").unwrap();
+    let utm_path = d.join("utm.tif");
+    rustgis_data::raster::cogwrite::write_file(&utm, 0, &utm_path).unwrap();
+    let hole =
+        json!([[[10.2, 45.3], [10.6, 45.31], [10.4, 45.7], [10.2, 45.3]], [[10.35, 45.4], [10.45, 45.4], [10.4, 45.5], [10.35, 45.4]]]);
+    let cases = [
+        ("hole", thousandths(&d), vec![hole.clone()]),
+        // Narrower than a pixel of the overview, which has no centre in it.
+        ("sliver", thousandths(&d), vec![json!([[[10.3002, 45.2], [10.3009, 45.2], [10.3009, 45.4], [10.3002, 45.4], [10.3002, 45.2]]])]),
+        // Far apart, one partly off the raster, and one wholly.
+        (
+            "apart",
+            thousandths(&d),
+            vec![
+                json!([[[9.9, 45.9], [10.1, 45.95], [10.05, 46.2], [9.9, 45.9]]]),
+                json!([[[10.9, 45.1], [10.95, 45.1], [10.95, 45.2], [10.9, 45.1]]]),
+                json!([[[20.0, 45.1], [20.1, 45.1], [20.1, 45.2], [20.0, 45.1]]]),
+            ],
+        ),
+        ("utm", utm_path.display().to_string(), vec![json!([[[6.0, 60.0], [9.0, 60.2], [12.0, 60.0], [11.0, 61.0], [6.0, 60.0]]])]),
+        // No overview, and a size its every-k-th pixel's grid passes.
+        ("odd", write("odd", Example { size: 1021, no_overviews: true, ..Example::default() }), vec![hole]),
+        // From 0 to 360 degrees: across 180, and across the grid's own edge.
+        (
+            "globe",
+            write("globe", Example { global: Some(0.0), ..Example::default() }),
+            vec![json!([[[170.0, 10.0], [190.0, 10.0], [185.0, 30.0], [170.0, 10.0]]])],
+        ),
+        (
+            "edge",
+            write("edge", Example { global: Some(0.0), ..Example::default() }),
+            vec![json!([[[-10.0, 10.0], [10.0, 10.0], [5.0, 30.0], [-10.0, 10.0]]])],
+        ),
+    ];
+    let reads = || crate::cmd::gp::TILED_READS.with(std::cell::Cell::get);
+    // The clip, and what was said as it was made, of the file held whole or read in place.
+    let clip = |case: &str, path: &str, polygons: &[Value], held: Option<usize>| {
+        let mut s = Session::new(Project::default());
+        // Before the raster, whose system the project takes: its places stay longitude/latitude.
+        s.run("layer.template", &json!({"template": "polygons", "name": "Area"})).unwrap();
+        for rings in polygons {
+            s.run("edit.addFeature", &json!({"layer": "Area", "geometry": {"type": "Polygon", "coordinates": rings}})).unwrap();
+        }
+        HELD_WHOLE.with(|c| c.set(held));
+        let added = s.run("layer.addData", &json!({"path": path}));
+        HELD_WHOLE.with(|c| c.set(None));
+        added.unwrap();
+        let layer = std::path::Path::new(path).file_stem().unwrap().to_str().unwrap();
+        assert_eq!(raster(&s, layer).tiled, held.is_some(), "{case}");
+        let (before, mark) = (reads(), s.notice_mark());
+        // Of all of them: the last one added is selected.
+        let p = json!({"layer": layer, "operation": "clip", "polygon": "Area", "selectedOnly": false, "name": "clip"});
+        s.run("raster.process", &p).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(reads(), before, "{case}: the file isn't read whole");
+        (raster(&s, "clip").preview_ok("test fixture").cloned().unwrap(), said(&s, mark))
+    };
+    for (case, path, polygons) in &cases {
+        let (want, _) = clip(case, path, polygons, None);
+        let (got, notes) = clip(case, path, polygons, Some(100_000));
+        assert_eq!(got.overview, None, "{case}: at the file's full size");
+        assert_eq!((got.width, got.height, got.transform), (want.width, want.height, want.transform), "{case}");
+        assert_eq!((got.nodata, &got.color, got.bands.len()), (want.nodata, &want.color, want.bands.len()), "{case}");
+        for (g, w) in got.bands.iter().zip(&want.bands) {
+            assert!(g.data.iter().map(|v| v.to_bits()).eq(w.data.iter().map(|v| v.to_bits())), "{case}: band {}", g.name);
+        }
+        assert!(!notes.iter().any(|n| n.contains("finest level")), "{case}: {notes:?}");
+    }
+    // Within a third of what a run holds, but all of it for a part over more of the file than that,
+    // which a third could read coarser than the whole file is read.
+    {
+        let _held = HeldWhole::at(1_000_000);
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": cases[0].1})).unwrap();
+        let input = crate::cmd::workflows::Input::of(&s, "checks").unwrap();
+        let square = |side: f64| {
+            let c = |x: f64, y: f64| rustgis_geom::Coord::new(10.01 + x * side, 45.01 + y * side);
+            vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 1.0), c(0.0, 0.0)]]
+        };
+        let part = |side: f64| crate::cmd::imagery::polygon_part(&input, Crs::LonLat, &[square(side)]).unwrap().unwrap();
+        assert_eq!((part(0.5).1, part(0.6).1), (3, 1));
+        // A part that doesn't hold the polygons' window says so with no mask made.
+        let ran = crate::cmd::workflows::reading_files("Process", || {
+            let read = input.read_part(part(0.1).0, 3).unwrap();
+            let window = |side: f64| crate::cmd::imagery::polygon_window(&read, Crs::LonLat, &[square(side)], &mut Vec::new());
+            assert!(matches!(window(0.1), Ok(Some((Some(_), mask))) if mask.len() == 100 * 100));
+            assert!(matches!(window(0.6), Ok(Some((None, mask))) if mask.is_empty()));
+            Err("done".into())
+        });
+        assert_eq!(ran.err().as_deref(), Some("done"));
+    }
+    // Polygons over more than the run holds are read from an overview, and said, with the part's size.
+    let (_, path, polygons) = &cases[0];
+    crate::cmd::gp::PART_SAMPLES.with(|c| c.set(Some(200_000)));
+    let (got, notes) = clip("coarse", path, polygons, Some(1_000_000));
+    crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
+    assert_eq!((got.width, got.height), (200, 199), "the part at the 500 overview");
+    let note = "Process: read at the finest level each can hold: checks at its 500 × 500 overview of the 1000 × 1000 raster, a ";
+    assert!(notes.iter().any(|n| n.starts_with(note)), "{notes:?}");
+}
+
 /// Holds files whole for a cell-by-cell command up to `max` samples on this thread while it
 /// lives ([`crate::cmd::in_blocks::BLOCKS_PAST`]), then as before.
 struct BlocksPast;
@@ -3503,4 +3620,375 @@ fn a_block_export_never_writes_another_type_than_asked() {
     s.run("share.exportRaster", &json!({"layer": "alpha", "path": out, "band": "all"})).unwrap();
     assert!(said(&s, mark).join("\n").contains("UInt8 written as Float32"), "{:?}", said(&s, mark));
     assert_eq!(rustgis_data::raster::read_path(&out).unwrap().data_type, "Float32");
+}
+
+#[test]
+fn project_raster_blocks_match_whole_pixels() {
+    let d = dir("project-blocks");
+    let path = checkerboard(&d);
+    let mut whole = Session::new(Project::default());
+    whole.run("layer.addData", &json!({"path": path})).unwrap();
+    let mut tiled = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(1_000_000);
+        tiled.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    assert!(raster(&tiled, "checks").tiled);
+    for method in ["nearest", "bilinear", "cubic", "average", "mode"] {
+        let mut params = json!({"layer": "checks", "name": method, "crs": 3857, "resampling": method});
+        let expected = whole.run("raster.project", &params).unwrap();
+        let out = d.join(format!("{method}.tif"));
+        params["path"] = json!(out);
+        let got = rustgis_data::threads::within_share(1, usize::MAX, || tiled.run("raster.project", &params)).unwrap();
+        for key in ["width", "height", "bands", "cellSize", "corner", "crs", "resampling"] {
+            assert_eq!(expected[key], got[key], "{method} {key}");
+        }
+        assert!(got.get("projectedFromOverview").is_none());
+        let file = rustgis_data::raster::read_path(&out).unwrap();
+        let expected = raster(&whole, method).preview_ok("checking projection parity").unwrap();
+        assert_eq!(file.nodata, expected.nodata, "{method}");
+        assert_eq!(file.crs, expected.crs, "{method}");
+        assert_eq!(file.transform, expected.transform, "{method}");
+        assert_eq!(file.color, expected.color, "{method}");
+        assert_eq!(file.band_count(), expected.band_count(), "{method}");
+        for (a, b) in file.bands.iter().zip(&expected.bands) {
+            assert!(a.data.iter().zip(&b.data).all(|(a, b)| a.to_bits() == b.to_bits()), "{method}: different pixels");
+        }
+        tiled.run("edit.undo", &Value::Null).unwrap();
+        assert!(tiled.map().layer_by_name(method).is_none());
+        assert!(out.exists());
+    }
+}
+
+#[test]
+fn project_raster_blocks_cancel_and_reopen() {
+    let d = dir("project-blocks-file");
+    let path = checkerboard(&d);
+    let mut s = Session::new(Project::default());
+    let project = d.join("Survey.rgis");
+    s.path = Some(project.clone());
+    {
+        let _held = HeldWhole::at(1_000_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    let cancelled = d.join("cancelled.tif");
+    let params = json!({"layer": "checks", "name": "cancelled", "crs": 3857, "path": cancelled});
+    let work = crate::cmd::imagery::project_work(&s, &params).unwrap();
+    let control = rustgis_analysis::control::Control::cancelled_at_look(200);
+    let error = rustgis_analysis::run_under("Project Raster", &control, || work().map(|_| ())).unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(!cancelled.exists());
+    assert!(s.map().layer_by_name("cancelled").is_none());
+
+    let params = json!({"layer": "checks", "name": "result", "crs": 3857});
+    assert!(crate::cmd::in_blocks::writes_file(&s, "raster.project", &params));
+    let made = s.run("raster.project", &params).unwrap();
+    let file = std::path::PathBuf::from(made["path"].as_str().unwrap());
+    assert!(file.starts_with(&d.0));
+    assert!(file.exists());
+    s.run("project.save", &json!({"path": project})).unwrap();
+
+    let mut reopened = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(1_000_000);
+        reopened.run("project.open", &json!({"path": project})).unwrap();
+    }
+    let linked = raster(&reopened, "result");
+    assert_eq!(linked.path.as_deref().map(std::path::Path::new), Some(file.as_path()));
+    assert!(linked.preview_ok("checking the reopened result").is_some(), "{:?}", said(&reopened, 0));
+    reopened.run("layer.remove", &json!({"layer": "result"})).unwrap();
+    assert!(reopened.map().layer_by_name("result").is_none());
+    assert!(file.exists());
+}
+
+#[test]
+fn project_raster_blocks_fall_back_to_the_held_grid_for_strips() {
+    use rustgis_data::loss::LossCode;
+    let d = dir("project-striped");
+    let path = d.join("striped.tif");
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.01, pixel_height: -0.01 };
+    let full = Raster::new("striped", 16, 16, vec![vec![7.0; 256]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    std::fs::write(&path, rustgis_data::raster::geotiff::write(&full, 0).unwrap()).unwrap();
+    let gt = GeoTransform { pixel_width: 0.02, pixel_height: -0.02, ..gt };
+    let mut held = Raster::new("striped", 8, 8, vec![vec![7.0; 64]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    held.overview = Some((16, 16));
+    let mut s = Session::new(Project::default());
+    s.map_mut().add_raster("striped", rustgis_map::RasterLayer::tiled_file(held, path.to_string_lossy()));
+    let params = json!({"layer": "striped", "name": "projected"});
+    let mark = s.notice_mark();
+    let previous = crate::cmd::in_blocks::AFFORDS.with(|limit| limit.replace(Some(0)));
+    let result = s.run("raster.project", &params);
+    crate::cmd::in_blocks::AFFORDS.with(|limit| limit.set(previous));
+    let result = result.unwrap();
+    assert_eq!(result["projectedFromOverview"], json!({"width": 8, "height": 8, "of": [16, 16]}));
+    let losses: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).collect();
+    assert_eq!(losses, vec![LossCode::ApproximatedOverview]);
+}
+
+#[test]
+fn project_raster_blocks_preserve_out_of_range_integer_nodata() {
+    let d = dir("project-blocks-nodata");
+    let w = 2048;
+    let cell = 1.0 / f64::from(w);
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: cell, pixel_height: -cell };
+    let path = d.join("input.tif");
+    let input =
+        Raster::new("input", w, w, vec![vec![40000.0; (w * w) as usize]], gt, Crs::LonLat, Some(65535.0), ColorHint::Gray, "UInt16")
+            .unwrap();
+    rustgis_data::raster::cogwrite::write_file(&input, 0, &path).unwrap();
+    // Use a TIFF with a numeric NoData tag outside UInt16's range, which our writer won't create.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let tags: Vec<_> = bytes.windows(6).enumerate().filter_map(|(i, b)| (b == b"65535\0").then_some(i)).collect();
+    assert!(!tags.is_empty());
+    for i in tags {
+        bytes[i..i + 6].copy_from_slice(b"-9999\0");
+    }
+    std::fs::write(&path, bytes).unwrap();
+
+    let mut s = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(300_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    let source = raster(&s, "input");
+    assert!(source.tiled);
+    let preview = source.preview_ok("checking the input NoData tag").unwrap();
+    assert_eq!(preview.overview, Some((w, w)));
+    assert_eq!((preview.data_type.as_str(), preview.nodata), ("UInt16", Some(-9999.0)));
+    let out = d.join("projected.tif");
+    let mark = s.notice_mark();
+    let result = s
+        .run(
+            "raster.project",
+            &json!({
+                "layer": "input", "name": "input", "path": out, "resampling": "nearest", "origin": [10, 46], "cellSize": cell,
+                "extent": [10.0 - cell, 45.0, 11.0, 46.0],
+            }),
+        )
+        .unwrap();
+    assert_eq!(result["name"], "input (2)");
+    assert!(said(&s, mark).iter().any(|note| note.contains("projected in blocks at full resolution")));
+    let written = rustgis_data::raster::read_path(&out).unwrap();
+    assert_eq!((written.width, written.height), (w + 1, w));
+    assert_eq!((written.data_type.as_str(), written.nodata), ("Float32", Some(-9999.0)));
+    assert_eq!(written.value(0, 0, 0), None);
+    assert_eq!(written.value(0, 1, 0), Some(40000.0));
+}
+
+#[test]
+fn project_raster_blocks_keep_palette_nodata_and_classes() {
+    use rustgis_data::loss::LossCode;
+    const SIDE: u32 = 1300;
+    let d = dir("project-blocks-palette");
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 1.0 / 1024.0, pixel_height: -1.0 / 1024.0 };
+    let samples = (0..SIDE * SIDE).map(|i| if i % 2 == 0 { 1.0 } else { 2.0 }).collect();
+    let mut colors = vec![[0, 0, 0, 255]; 256];
+    colors[1] = [10, 50, 90, 255];
+    colors[2] = [190, 150, 110, 255];
+    let mut input = Raster::new("classes", SIDE, SIDE, vec![samples], gt, Crs::LonLat, None, ColorHint::Palette(colors), "UInt8").unwrap();
+    input.bands[0].classes = vec![String::new(), "Water".into(), "Land".into()];
+    let path = d.join("classes.tif");
+    rustgis_data::raster::cogwrite::write_file(&input, 0, &path).unwrap();
+    let mut s = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(100_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    let added = raster(&s, "classes");
+    assert!(added.tiled);
+    assert_eq!(added.preview_ok("checking the input overview").unwrap().overview, Some((SIDE, SIDE)));
+    let out = d.join("projected.tif");
+    let mark = s.notice_mark();
+    let cell = 1.0 / 1024.0;
+    let result = s
+        .run(
+            "raster.project",
+            &json!({
+                "layer": "classes", "path": out, "resampling": "cubic", "origin": [10, 46], "cellSize": cell,
+                "extent": [10.0 - cell, 46.0 - f64::from(SIDE) * cell, 10.0 + f64::from(SIDE) * cell, 46.0],
+            }),
+        )
+        .unwrap();
+    assert_eq!(result["resampling"], "nearest");
+    let reopened = rustgis_data::raster::read_path(&out).unwrap();
+    let preview = raster(&s, "classes projected").preview_ok("checking class metadata").unwrap();
+    for raster in [&reopened, preview] {
+        assert_eq!(raster.color, input.color);
+        assert_eq!(raster.nodata, Some(0.0));
+        assert_eq!(raster.bands[0].classes, input.bands[0].classes);
+        assert!(raster.bands[0].data.iter().all(|&v| v == 1.0 || v == 2.0 || v == 0.0));
+    }
+    assert_eq!((reopened.width, reopened.height), (SIDE + 1, SIDE));
+    let (out_rows, out_tail) = reopened.bands[0].data.as_chunks::<{ SIDE as usize + 1 }>();
+    let (src_rows, src_tail) = input.bands[0].data.as_chunks::<{ SIDE as usize }>();
+    assert!(out_tail.is_empty() && src_tail.is_empty());
+    assert_eq!(out_rows.len(), src_rows.len());
+    for (out, src) in out_rows.iter().zip(src_rows) {
+        assert_eq!(out.first(), Some(&0.0));
+        assert_eq!(out.get(1..), Some(src.as_slice()));
+    }
+    assert!(s.notices_since(mark).iter().all(|n| !matches!(n.loss(), Some(LossCode::DroppedClassNames | LossCode::DroppedColorTable))));
+}
+
+#[test]
+fn project_raster_blocks_mark_unnamed_palette_holes() {
+    let d = dir("project-unnamed-palette");
+    let path = d.join("input.tif");
+    const SIDE: u32 = 1536;
+    let cell = 1.0 / 512.0;
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 3.0, pixel_width: cell, pixel_height: -cell };
+    let colors = vec![[0, 0, 0, 255]; 256];
+    let samples = (0..SIDE * SIDE).map(|i| (i % 2) as f32).collect();
+    let input = Raster::new("input", SIDE, SIDE, vec![samples], gt, Crs::LonLat, None, ColorHint::Palette(colors), "UInt8").unwrap();
+    rustgis_data::raster::cogwrite::write_file(&input, 0, &path).unwrap();
+    let mut s = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(50_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    let layer = raster(&s, "input");
+    assert!(layer.tiled, "{:?}", said(&s, 0));
+    assert_eq!(layer.preview_ok("checking that projection reads full-resolution blocks").unwrap().overview, Some((SIDE, SIDE)));
+    let out = d.join("projected.tif");
+    let made = s.run("raster.project", &json!({"layer": "input", "path": out, "cellSize": cell, "extent": [-cell, 0, 3, 3]})).unwrap();
+    assert!(made.get("projectedFromOverview").is_none());
+    let written = rustgis_data::raster::read_path(&out).unwrap();
+    assert_eq!(written.color, input.color);
+    assert_eq!(written.nodata, Some(2.0));
+    assert!(written.bands[0].classes.is_empty());
+    assert_eq!(written.value(0, 0, 0), None);
+    assert_eq!(written.value(0, 1, 0), Some(0.0));
+    assert_eq!(written.value(0, 2, 0), Some(1.0));
+}
+
+const BLOCK_ORTHOGRAPHIC: &str = "+proj=ortho +lat_0=0 +lon_0=0 +datum=WGS84 +units=m";
+
+#[test]
+fn project_raster_blocks_to_orthographic_with_off_disk_corner() {
+    let d = dir("project-to-ortho");
+    let path = d.join("input.tif");
+    const SIDE: u32 = 1080;
+    let cell = 180.0 / f64::from(SIDE);
+    let gt = GeoTransform { origin_x: -90.0, origin_y: 90.0, pixel_width: cell, pixel_height: -cell };
+    let input =
+        Raster::new("input", SIDE, SIDE, vec![vec![7.0; (SIDE * SIDE) as usize]], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Int16")
+            .unwrap();
+    rustgis_data::raster::cogwrite::write_file(&input, 0, &path).unwrap();
+    let mut s = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(40_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    let layer = raster(&s, "input");
+    assert!(layer.tiled, "{:?}", said(&s, 0));
+    assert_eq!(layer.preview_ok("checking that projection reads full-resolution blocks").unwrap().overview, Some((SIDE, SIDE)));
+    let out = d.join("projected.tif");
+    let params = json!({
+        "layer": "input", "path": out, "crs": BLOCK_ORTHOGRAPHIC, "cellSize": 50_000,
+        "extent": [-90, -90, 90, 90]
+    });
+    let made = s.run("raster.project", &params).unwrap();
+    assert!(made.get("projectedFromOverview").is_none());
+    let written = rustgis_data::raster::read_path(&out).unwrap();
+    let centre = written.transformer().to_lonlat(rustgis_geom::Coord::new(0.0, 0.0)).unwrap();
+    assert!(centre.x.abs() < 1e-9 && centre.y.abs() < 1e-9);
+    assert_eq!((written.width, written.height), (256, 256));
+    assert_eq!((written.transform.origin_x, written.transform.origin_y), (-6_400_000.0, 6_400_000.0));
+    assert_eq!(written.value(0, 0, 0), None);
+    assert_eq!(written.value(0, 130, 130), Some(7.0));
+}
+
+#[test]
+fn project_raster_blocks_from_orthographic_with_off_disk_corner() {
+    let d = dir("project-from-ortho");
+    let path = d.join("input.tif");
+    let crs = Crs::parse(BLOCK_ORTHOGRAPHIC).unwrap();
+    const SIDE: u32 = 1040;
+    let gt = GeoTransform { origin_x: -6_240_000.0, origin_y: 6_240_000.0, pixel_width: 12_000.0, pixel_height: -12_000.0 };
+    let input = Raster::new("input", SIDE, SIDE, vec![vec![7.0; (SIDE * SIDE) as usize]], gt, crs, Some(-9999.0), ColorHint::Gray, "Int16")
+        .unwrap();
+    rustgis_data::raster::cogwrite::write_file(&input, 0, &path).unwrap();
+    let mut s = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(70_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    let layer = raster(&s, "input");
+    assert!(layer.tiled, "{:?}", said(&s, 0));
+    assert_eq!(layer.preview_ok("checking that projection reads full-resolution blocks").unwrap().overview, Some((SIDE, SIDE)));
+    let out = d.join("projected.tif");
+    let made = s
+        .run(
+            "raster.project",
+            &json!({
+                "layer": "input", "path": out, "crs": 4326, "extent": [-2, -2, 2, 2], "cellSize": 0.5, "resampling": "cubic"
+            }),
+        )
+        .unwrap();
+    assert!(made.get("projectedFromOverview").is_none());
+    let written = rustgis_data::raster::read_path(&out).unwrap();
+    assert_eq!(written.crs, Crs::LonLat);
+    assert_eq!((written.width, written.height), (8, 8));
+    assert_eq!(written.bands[0].data, vec![7.0; 64]);
+}
+
+#[test]
+fn gdal_reads_project_raster_blocks_output() {
+    use rustgis_data::raster::gdal;
+
+    if !gdal::test_runs().unwrap() {
+        return;
+    }
+    let d = dir("project-blocks-gdal");
+    let path = d.join("input.tif");
+    const SIDE: u32 = 1040;
+    let cell = 1.0 / f64::from(SIDE);
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: cell, pixel_height: -cell };
+    let input = Raster::new(
+        "input",
+        SIDE,
+        SIDE,
+        vec![vec![7.0; (SIDE * SIDE) as usize]],
+        gt,
+        Crs::LonLat,
+        Some(65_535.0),
+        ColorHint::Gray,
+        "UInt16",
+    )
+    .unwrap();
+    rustgis_data::raster::cogwrite::write_file(&input, 0, &path).unwrap();
+    let mut s = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(50_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    let layer = raster(&s, "input");
+    assert!(layer.tiled);
+    assert_eq!(layer.preview_ok("checking that projection reads full-resolution blocks").unwrap().overview, Some((SIDE, SIDE)));
+    let out = d.join("projected.tif");
+    let result =
+        s.run("raster.project", &json!({"layer": "input", "path": out, "crs": 3857, "extent": [-1, -1, 1, 1], "cellSize": 400})).unwrap();
+    assert!(result.get("projectedFromOverview").is_none());
+
+    let run = |program, args: &[&str]| {
+        let output = std::process::Command::new(rustgis_data::source::gdal::program(program).unwrap()).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let out = out.to_str().unwrap();
+    let info: Value = serde_json::from_str(&run("gdalinfo", &["-json", out])).unwrap();
+    assert!(info["coordinateSystem"]["wkt"].as_str().unwrap().trim_end().ends_with(r#"ID["EPSG",3857]]"#));
+    assert_eq!(info["size"], json!([558, 558]));
+    let band = &info["bands"][0];
+    assert_eq!(band["type"], "UInt16");
+    assert_eq!(band["noDataValue"].as_f64(), Some(65_535.0));
+    assert_eq!(band["overviews"].as_array().unwrap().len(), 1);
+    assert_eq!(band["overviews"][0]["size"], json!([279, 279]));
+    for level in ["NONE", "0"] {
+        for (x, expected) in [("100", 65_535), ("400", 7)] {
+            let values = run("gdal_translate", &["-q", "-ovr", level, "-srcwin", x, "100", "2", "2", "-of", "XYZ", out, "/vsistdout/"]);
+            let pixels: Vec<_> = values.lines().map(|line| line.split_whitespace().last().unwrap().parse::<u16>().unwrap()).collect();
+            assert_eq!(pixels, vec![expected; if level == "NONE" { 4 } else { 1 }]);
+        }
+    }
 }

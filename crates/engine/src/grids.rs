@@ -243,29 +243,21 @@ pub fn take_news() -> Vec<News> {
 /// gives the names of those it started or that were already on their way: none when downloads are
 /// off, and none for a grid that failed or arrived this run.
 pub fn want(crs: Crs) -> Vec<String> {
-    want_in(crs, false)
+    want_in(&crs::GridsOf::System(crs), false)
 }
 
-/// [`want`] for the direct operation from `source` to `target`
-/// ([`crs::missing_grids_between`]): the grids a conversion between them needs beyond each one's own.
-pub fn want_between(source: Crs, target: Crs) -> Vec<String> {
-    want_between_in(source, target, false)
+/// [`want`] for a direct operation between two systems, whose grids are those a conversion between
+/// them needs beyond each one's own, or for a conversion of heights.
+pub fn want_of(of: &crs::GridsOf) -> Vec<String> {
+    want_in(of, false)
 }
 
-/// [`want_between`]; `first`: ahead of the grids queued before, for a read waiting for them.
-fn want_between_in(source: Crs, target: Crs, first: bool) -> Vec<String> {
+/// [`want_of`]; `first`: ahead of the grids queued before, for a read waiting for them.
+fn want_in(of: &crs::GridsOf, first: bool) -> Vec<String> {
     if !enabled() {
         return Vec::new();
     }
-    want_grids(crs::missing_grids_between(source, target), first)
-}
-
-/// [`want`]; `first`: ahead of the grids queued before, for a read waiting for them.
-fn want_in(crs: Crs, first: bool) -> Vec<String> {
-    if !enabled() {
-        return Vec::new();
-    }
-    want_grids(crs::missing_grids(crs), first)
+    want_grids(of.missing(), first)
 }
 
 /// Queues `grids` that aren't on their way or settled, and gives the names of those started or
@@ -631,7 +623,7 @@ fn start(grid: MissingGrid) {
 /// all, for all the systems and pairs of one read, and stops waiting when its read is cancelled;
 /// the downloads go on, and what they bring is said and used from then on.
 #[cfg(not(target_arch = "wasm32"))]
-fn wait_for(of: crs::GridsOf, read: u64) {
+fn wait_for(of: &crs::GridsOf, read: u64) {
     thread_local! {
         /// The read waited for on this thread, and when its wait ends: one for all its systems.
         static DEADLINE: std::cell::Cell<Option<(u64, web_time::Instant)>> = const { std::cell::Cell::new(None) };
@@ -649,10 +641,7 @@ fn wait_for(of: crs::GridsOf, read: u64) {
     let control = rustgis_analysis::control::current();
     // A few rounds at most: each brings the grids the operation chosen after the last needs.
     for _ in 0..4 {
-        let coming = match of {
-            crs::GridsOf::System(crs) => want_in(crs, true),
-            crs::GridsOf::Pair(a, b) => want_between_in(a, b, true),
-        };
+        let coming = want_in(of, true);
         if coming.is_empty() {
             return;
         }

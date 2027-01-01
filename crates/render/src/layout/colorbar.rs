@@ -56,8 +56,9 @@ pub(super) fn tick_labels(lo: f64, hi: f64, n: usize) -> Vec<(f64, String)> {
 pub(super) struct ColorbarPlan {
     /// The title's lines drawn, each with the middle of its line (pixels).
     pub(super) title: Vec<(String, f32)>,
-    /// The bar's blocks or samples, low to high, and its rectangle (x, y, width, height).
-    pub(super) blocks: Vec<Rgba>,
+    /// The bar's blocks or samples, low to high, each with where it starts and ends along the bar
+    /// (0 to 1), and its rectangle (x, y, width, height).
+    pub(super) blocks: Vec<(f32, f32, Rgba)>,
     pub(super) rect: (f32, f32, f32, f32),
     /// The bar runs down the page, and from high to low along it (its start is left or top).
     pub(super) vertical: bool,
@@ -68,7 +69,8 @@ pub(super) struct ColorbarPlan {
     /// How many labels a short or narrow element leaves out that the page's cut-off check says:
     /// those that would spill out of it, or all of them with no room for a bar (#2638), and the
     /// last one where the first and last would touch (#3501). Labels thinned between the two
-    /// aren't counted.
+    /// aren't counted, but for a raster's stops (#4002), whose values follow no step a reader
+    /// could fill in.
     pub(super) spilled: usize,
 }
 
@@ -77,7 +79,8 @@ pub(super) struct ColorbarPlan {
 /// labels to stand past its ends, and the labels that stay inside the element, thinned evenly where
 /// they would touch, as a scale bar's are ([`scale_bar_kept`], #3501): the first and last of those
 /// always, unless the two would touch, and then only the first along the bar, the last counted
-/// in `spilled`.
+/// in `spilled`. A raster's stops (#4002) aren't evenly spaced: of theirs, each label that clears the
+/// one before it and the last is kept.
 pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) -> ColorbarPlan {
     let px = label_px(bar.text_pt, ppp);
     let width = |s: &str| text::measure(s, px / 1.33, false);
@@ -100,19 +103,44 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
         None => auto,
     };
     // Where each block or sample sits along the bar (0 low to 1 high), and the labels with theirs.
-    let (blocks, labels): (Vec<Rgba>, Vec<(f32, String)>) = match scale {
+    let even = |colors: &[Rgba]| -> Vec<(f32, f32, Rgba)> {
+        let n = colors.len() as f32;
+        colors.iter().enumerate().map(|(i, c)| (i as f32 / n, (i + 1) as f32 / n, *c)).collect()
+    };
+    let (blocks, labels): (Vec<(f32, f32, Rgba)>, Vec<(f32, String)>) = match scale {
         ColorScale::Ramp { lo, hi, colors } => {
             let span = hi - lo;
             let labels = tick_labels(*lo, *hi, bar.ticks)
                 .into_iter()
                 .map(|(v, s)| ((if span > 0.0 { (v - lo) / span } else { 0.5 }) as f32, written(v, s)))
                 .collect();
-            (colors.clone(), labels)
+            (even(colors), labels)
+        }
+        // Each stop's own value, not shortened, however many ticks are asked for (#4002).
+        ColorScale::Stops { stops, colors, stepped } => {
+            let text = |v: f64| written(v, rustgis_map::raster::short_num(v));
+            if *stepped {
+                let n = stops.len().max(1) as f32;
+                let labels = stops.iter().enumerate().map(|(i, v)| (i as f32 / n, text(*v))).collect();
+                (even(&colors.iter().map(|(_, c)| *c).collect::<Vec<_>>()), labels)
+            } else {
+                let (lo, hi) = (stops.first().copied().unwrap_or(0.0), stops.last().copied().unwrap_or(1.0));
+                let at = |v: f64| ((v - lo) / (hi - lo)) as f32;
+                // Each colour reaches half-way to its neighbours.
+                let mut from = 0.0;
+                let mut blocks = Vec::with_capacity(colors.len());
+                for (i, (v, c)) in colors.iter().enumerate() {
+                    let to = colors.get(i + 1).map_or(1.0, |(next, _)| at((v + next) / 2.0));
+                    blocks.push((from, to, *c));
+                    from = to;
+                }
+                (blocks, stops.iter().map(|v| (at(*v), text(*v))).collect())
+            }
         }
         ColorScale::Steps { edges, colors } => {
             let n = colors.len().max(1) as f32;
             let labels = edges.iter().enumerate().map(|(i, v)| (i as f32 / n, written(*v, rustgis_map::symbology::fmt_num(*v)))).collect();
-            (colors.clone(), labels)
+            (even(colors), labels)
         }
         // A box per class, its bounds at its edges as Steps' are: two where a class is left out
         // between them, none at an open end (#5197).
@@ -127,7 +155,7 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
                     (i as f32 / n, text.join(" / "))
                 })
                 .collect();
-            (colors.clone(), labels)
+            (even(colors), labels)
         }
         ColorScale::Values(v) => {
             let n = v.len().max(1) as f32;
@@ -136,7 +164,7 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
                 .enumerate()
                 .map(|(i, (val, _))| ((i as f32 + 0.5) / n, written(*val, rustgis_map::symbology::fmt_num(*val))))
                 .collect();
-            (v.iter().map(|(_, c)| *c).collect(), labels)
+            (even(&v.iter().map(|(_, c)| *c).collect::<Vec<_>>()), labels)
         }
     };
     let vertical = bar.orientation == Orientation::Vertical;
@@ -206,9 +234,21 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
     // Where even the first and last would touch, only the first is drawn, never one label over
     // another, and the last is said with the labels that don't fit.
     let ends_touch = matches!((spans.first(), spans.last()), (Some(a), Some(b)) if spans.len() > 1 && a.1 + gap > b.0);
+    let stops = matches!(scale, ColorScale::Stops { .. });
     let kept = if ends_touch {
-        plan.spilled += 1;
+        plan.spilled += if stops { spans.len() - 1 } else { 1 };
         vec![0]
+    } else if stops {
+        let mut kept: Vec<usize> = Vec::new();
+        let mut free = f32::NEG_INFINITY;
+        for (i, (from, to)) in spans.iter().enumerate() {
+            if i + 1 == spans.len() || (free <= *from && spans.last().is_some_and(|(last, _)| to + gap <= *last)) {
+                kept.push(i);
+                free = to + gap;
+            }
+        }
+        plan.spilled += spans.len() - kept.len();
+        kept
     } else {
         scale_bar_kept(&spans, 0, gap)
     };
@@ -234,9 +274,8 @@ pub(super) fn colorbar(pm: &mut Canvas, r: Rect, scale: &ColorScale, bar: &Bar, 
     let (bx, by, bw, bh) = plan.rect;
     let len = if plan.vertical { bh } else { bw };
     let along = |t: f32| if plan.flip { (1.0 - t) * len } else { t * len };
-    let n = plan.blocks.len();
-    for (i, c) in plan.blocks.iter().enumerate() {
-        let (a, b) = (along(i as f32 / n as f32), along((i + 1) as f32 / n as f32));
+    for (from, to, c) in &plan.blocks {
+        let (a, b) = (along(*from), along(*to));
         let (s0, s1) = (a.min(b), a.max(b));
         // A touch longer than its share, so neighbours leave no seam.
         let rect =

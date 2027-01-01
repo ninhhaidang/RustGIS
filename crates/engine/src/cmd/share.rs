@@ -72,11 +72,11 @@ pub fn commands() -> Vec<C> {
             .export("Export Features", layer_work)
             .view()
             .when(need_layer)
-            .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "selectedOnly"?: "true to write only the selected features the definition query keeps, refused when there are none (default: false, every feature it keeps)", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the layer's system; only for a layer without one, the project's, omitting its vertical part if the layer's heights aren't known to match; EPSG:4326 if no usable system), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326)", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)", "geoparquet"?: "1.1 (default, read by more programs) | 2.0 (Parquet's own geometry type, whose row-group statistics let readers skip the parts of the file outside an area), for a GeoParquet", "covering"?: "true to keep the bbox column with each row's box, false to leave it out, for a GeoParquet (default: kept in 1.1, left out in 2.0)", "spatialOrder"?: "true to write the rows reordered by location (a Hilbert curve through their boxes' centres), so reads of an area skip more of the file, false to keep the layer's order, for a GeoParquet (default: reordered in 2.0, kept in 1.1; kept, with a notice, for a layer written from its source a chunk at a time or a definition query that reads @row_number)"} Applies the layer's definition query and reports how many features it leaves out."#),
+            .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx|*.xlsx", "selectedOnly"?: "true to write only the selected features the definition query keeps, refused when there are none (default: false, every feature it keeps)", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the layer's system; only for a layer without one, the project's, omitting its vertical part if the layer's heights aren't known to match; EPSG:4326 if no usable system), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326); refused for .xlsx, which holds no geometry", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)", "geoparquet"?: "1.1 (default, read by more programs) | 2.0 (Parquet's own geometry type, whose row-group statistics let readers skip the parts of the file outside an area), for a GeoParquet", "covering"?: "true to keep the bbox column with each row's box, false to leave it out, for a GeoParquet (default: kept in 1.1, left out in 2.0)", "spatialOrder"?: "true to write the rows reordered by location (a Hilbert curve through their boxes' centres), so reads of an area skip more of the file, false to keep the layer's order, for a GeoParquet (default: reordered in 2.0, kept in 1.1; kept, with a notice, for a layer written from its source a chunk at a time or a definition query that reads @row_number)"} Applies the layer's definition query and reports how many features it leaves out."#),
         C::new("share.exportTable", "Export Table", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportTable")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .export("Export Table", table_work)
         .params(
-            r#"{"table": name|id (a standalone table), "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the table's name)", "sort"?: [{"field": name, "descending"?: false}], "limit"?: "nonnegative integer: keep the first N rows after sorting"} Applies the table's definition query and reports how many rows it leaves out."#,
+            r#"{"table": name|id (a standalone table), "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx|*.xlsx", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the table's name)", "sort"?: [{"field": name, "descending"?: false}], "limit"?: "nonnegative integer: keep the first N rows after sorting"} Applies the table's definition query and reports how many rows it leaves out."#,
         )
         .view(),
     ]
@@ -559,6 +559,42 @@ fn fits_pixels(view: &View, turned: bool) -> Result<(), String> {
     Err(format!("{pw} × {ph} pixels{why} is more than the {most} a side an export draws: give a smaller width, height or dpi"))
 }
 
+/// Refuses an export of `view` that takes more memory to draw than there is, before any of it is
+/// drawn. In the browser that is [`super::exports::MAX_DOWNLOAD_BYTES`], less the files waiting for
+/// download; elsewhere what a job can plan for now ([`rustgis_data::memory::planned`]), and never
+/// less than the browser has, however little is free: what fits there is not refused here. `each` is
+/// the bytes a pixel takes until the file is made: 4 of the picture, and for a GeoTIFF 12 more of its
+/// bands. `beside` is what drawing it holds besides ([`rustgis_render::beside_picture`]).
+fn fits_memory(path: &str, view: &View, each: u64, beside: u64, room: Option<super::exports::Room>) -> Result<(), String> {
+    use super::exports::{MAX_DOWNLOAD_BYTES, NO_DOWNLOAD_LIMIT};
+    match room.filter(|room| room.bytes != NO_DOWNLOAD_LIMIT) {
+        Some(room) => {
+            let most = MAX_DOWNLOAD_BYTES.saturating_sub(room.waiting);
+            fits_bytes(path, view, (each, beside), most, "the web app has for a download", ", or use the desktop app")
+        }
+        None => {
+            let most = rustgis_data::memory::planned(MAX_DOWNLOAD_BYTES, usize::MAX, 1);
+            fits_bytes(path, view, (each, beside), most, "RustGIS can plan for on this device now", "")
+        }
+    }
+}
+
+/// [`fits_memory`] with `most` bytes: `whose` they are, and what else than a smaller export helps.
+fn fits_bytes(path: &str, view: &View, (each, beside): (u64, u64), most: usize, whose: &str, instead: &str) -> Result<(), String> {
+    let pixels = |points: f64| (points * view.pixels_per_point).round();
+    let (w, h) = (pixels(view.width), pixels(view.height));
+    let takes = (w as u64).saturating_mul(h as u64).saturating_mul(each).saturating_add(beside);
+    let most = most as u64;
+    if takes <= most {
+        return Ok(());
+    }
+    Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+        "{path}: drawing {w} × {h} pixels takes about {} MiB, more than the {} MiB {whose}; give a smaller width, height or dpi{instead}",
+        takes.div_ceil(1 << 20),
+        most >> 20
+    )))
+}
+
 /// The most characters of the credits a GeoTIFF export's notice shows; its answer has them all.
 const CREDITS_SHOWN: usize = 200;
 
@@ -746,7 +782,13 @@ fn export_view(
 /// `view` of `map` on one PDF page named after the map: the page is the view's shape at 96 points per
 /// inch of screen, kept as vectors with what is pixels by nature drawn at the view's resolution.
 /// With what it couldn't keep so, to say of the file at `path`.
-fn pdf_of(map: &mut rustgis_map::Map, view: &View, path: &str, limit: &Limit) -> Result<(Vec<u8>, Option<Note>), String> {
+fn pdf_of(
+    map: &mut rustgis_map::Map,
+    view: &View,
+    path: &str,
+    limit: &Limit,
+    room: Option<super::exports::Room>,
+) -> Result<(Vec<u8>, Option<Note>), String> {
     // Snapshot the lock before recording so an overflowed fallback draws with the same lock state
     // (preserving tile labels on a first headless locked export).
     let had_lock = (map.label_lock.clone(), map.label_lock_line_anchors.clone());
@@ -757,6 +799,7 @@ fn pdf_of(map: &mut rustgis_map::Map, view: &View, path: &str, limit: &Limit) ->
     let page = if drawing.overflowed() {
         // Too large for vectors: the map as one picture, as it is drawn on screen.
         drop(drawing);
+        fits_memory(path, view, 8, rustgis_render::beside_picture(map, view), room)?;
         (map.label_lock, map.label_lock_line_anchors) = had_lock;
         let pm = rustgis_render::render_pixmap(map, view)?;
         // Said once the picture is drawn. The budget counts the drawing's pictures (rasters,
@@ -837,6 +880,9 @@ fn keeping_first_lock(
 pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
     let path = ps(p, "path").ok_or("path is required")?.to_string();
     let (width, height, dpi) = (f(p, "width"), f(p, "height"), f(p, "dpi"));
+    for (key, value) in [("width", width), ("height", height), ("dpi", dpi)] {
+        super::kept(p, key, value, "expected a finite number")?;
+    }
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let cog = match p.get("cog") {
         None | Some(Value::Null) => false,
@@ -897,6 +943,16 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
     let export = export_view(map.camera, view_size, width, height, dpi);
     let first_lock = first_export_lock(s);
     let download = s.download_room()?;
+    // Flat PDF exports record vectors. Check the picture budget in pdf_of only if the
+    // drawing overflows. Tilt, globe and view effects require pixels from the outset.
+    if !pdf {
+        fits_pixels(&export, false)?;
+    }
+    if !pdf || export.camera.pitch != 0.0 || map.projection.is_globe() || !map.view.effects.is_none() {
+        // A PDF may hold both the canvas and a compressed copy of poorly compressible pixels.
+        let each = if pdf { 8 } else { 4 };
+        fits_memory(&path, &export, each, rustgis_render::beside_picture(&map, &export), download)?;
+    }
     Ok(Box::new(move || {
         let mut shadows = Vec::new();
         let mut held = None;
@@ -905,7 +961,7 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
             let (drawn, said) = rustgis_render::shadows_said(|| {
                 super::exports::held_to(download.map(|room| (room, path.as_str())), |limit| {
                     if pdf {
-                        let (bytes, note) = pdf_of(&mut map, &export, &path, limit)?;
+                        let (bytes, note) = pdf_of(&mut map, &export, &path, limit, download)?;
                         as_picture = note;
                         Ok(bytes)
                     } else {
@@ -970,6 +1026,7 @@ fn geotiff_work(
     let mut map = m.detached();
     let first_lock = first_export_lock(s);
     let download = s.download_room()?;
+    fits_memory(&path, &view, 16, 0, download)?;
     Ok(Box::new(move || {
         let mut notices = notices;
         let mut gaps = Vec::new();
@@ -1122,6 +1179,9 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     let asked = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(Crs::parse_coded).transpose()?;
     // Checked now, so a bad table option is refused before the export starts.
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "xlsx" && asked.is_some() {
+        return Err(format!("{path}: an Excel file has no geometry, so \"crs\" doesn't apply"));
+    }
     let gpkg = gpkg_table(p, &ext)?;
     let layout = parquet_layout(p, &ext)?;
     let parquet_given = parquet_keys_given(p);
@@ -1220,6 +1280,21 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
         .chain(text_in_dates_note(&ds.fields, &text_in_dates(ds.features.rows(), &ds.fields), path))
         .chain(yes_no)
         .collect()
+}
+
+/// Count numeric losses before committing the file. FlatGeobuf counts in its writer,
+/// since a feature that loses its geometry in reprojection writes no attributes.
+pub fn export_numbers_notes(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Result<Vec<rustgis_data::loss::Note>, String> {
+    use rustgis_data::io::{rounded_whole_numbers, rounded_whole_numbers_note};
+    let rounded = rounded_whole_numbers(ds.features.rows(), &ds.fields, ext).map_err(|e| e.to_string())?;
+    let unfit = if matches!(ext, "parquet" | "geoparquet") {
+        let note = rustgis_data::source::parquet::values_note(ds, path);
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        note
+    } else {
+        None
+    };
+    Ok(unfit.into_iter().chain(rounded_whole_numbers_note(&ds.fields, &rounded, path)).collect())
 }
 
 /// Writes layer `l` to `path` in `asked`, or in the format's default system (using `project` for a
@@ -1352,6 +1427,7 @@ pub(crate) fn write_layer(
         dates.extend(rustgis_data::io::fine_dates_note(&layer.fields, &e.fine_dates, path));
         dates.extend(rustgis_data::io::text_in_dates_note(&layer.fields, &e.text_in_dates, path));
         dates.extend(rustgis_data::io::unheld_yes_no_note(&layer.fields, &e.unheld_yes_no, path));
+        dates.extend(rustgis_data::io::rounded_whole_numbers_note(&layer.fields, &e.rounded_numbers, path));
         if ext == "fgb" {
             dates.extend(rustgis_data::io::fgb_empty_dates_note(&layer.fields, &e.written_values, path));
         }
@@ -1379,6 +1455,7 @@ pub(crate) fn write_layer(
     } else {
         let mut format_notes =
             rustgis_data::io::export_losses_notes_in(ds, &ext, rustgis_data::io::name_field(ds), path, crs).map_err(|e| e.to_string())?;
+        let numbers = export_numbers_notes(ds, &ext, path)?;
         // The layer's box in longitude/latitude comes back with the write, taken from the places
         // converted for the file when it is written there, so each is converted once.
         let (written, lonlat) = if let Some(room) = download {
@@ -1395,11 +1472,11 @@ pub(crate) fn write_layer(
         declaration_changes = changes;
         // What the writer says of the file: features left out, values changed, old parts kept.
         format_notes.extend(notes);
-        let unfit = if parquet { rustgis_data::source::parquet::values_note(ds, path) } else { None };
         let null_numbers = rustgis_data::export::numbers_written_as_null(&ds.features, &ds.fields, &ext);
         let mut dates = read_notes(path, &ds.name, &unreadable);
         dates.extend(gpkg_dates_note(ds, &ext, path));
-        (ds.features.len().saturating_sub(left_out), left_out, unread, table, unfit, null_numbers, None, format_notes, dates)
+        dates.extend(numbers);
+        (ds.features.len().saturating_sub(left_out), left_out, unread, table, None, null_numbers, None, format_notes, dates)
     };
     // Use the extent of the rows kept by the export when available. Streamed writers count
     // vertices moved in Web Mercator separately, so pass metadata-only (empty-rows) datasets to
@@ -1611,6 +1688,29 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn map_work_refuses_non_numeric_dimensions() {
+        let s = crate::Session::new(crate::Project::default());
+        for key in ["width", "height", "dpi"] {
+            let p = json!({"path": "map.png", (key): "abc"});
+            let error = super::map_work(&s, &p).err().unwrap();
+            assert!(error.contains(key) && error.contains("finite number"), "{error}");
+        }
+    }
+
+    /// On the desktop too, an export past the memory there is is refused, with what to do.
+    #[test]
+    fn a_map_past_the_memory_there_is_is_refused() {
+        let camera = crate::Session::new(crate::Project::default()).map().camera;
+        let view = super::export_view(camera, (800.0, 600.0), Some(2000.0), Some(1000.0), Some(192.0));
+        let fits = |each, most| super::fits_bytes("map.png", &view, (each, 0), most, "RustGIS can plan for on this device now", "");
+        fits(4, 32_000_000).unwrap();
+        let e = fits(4, 31_999_999).unwrap_err();
+        assert!(e.contains("drawing 4000 × 2000 pixels takes about 31 MiB, more than the 30 MiB RustGIS can plan for"), "{e}");
+        assert!(e.contains("give a smaller width, height or dpi"), "{e}");
+        assert!(fits(16, 32_000_000).is_err(), "a GeoTIFF's bands count");
+    }
 
     #[test]
     fn filtered_streamed_export_ignores_excluded_high_latitude_vertices_in_notices() {

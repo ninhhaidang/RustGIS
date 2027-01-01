@@ -277,6 +277,18 @@ pub fn is_service(c: &Connection) -> bool {
     SERVICE_KINDS.contains(&c.kind.as_str())
 }
 
+/// The origins a saved connection of `s` logs in to.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn login_origins(s: &Session) -> Vec<String> {
+    s.connections.connections.iter().filter(|c| is_service(c) && !c.auth.is_empty()).filter_map(login_origin).collect()
+}
+
+/// The origin of a request to `url`, as [`login_origins`] gives them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn address_origin(url: &str) -> Option<String> {
+    logins::origin(logins::inner(url))
+}
+
 /// The secret a login of `c` sends, as its method sends it: in a header, or as a query parameter.
 fn method(c: &Connection, secret: &str) -> Option<(logins::Method, String)> {
     match c.auth.as_str() {

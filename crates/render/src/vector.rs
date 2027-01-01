@@ -614,6 +614,8 @@ impl Brush {
 thread_local! {
     /// How many times pictures were decoded ([`Pixels::pixmap`]), for a test.
     static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test hook: [`deflate_rows`] fails, as when compressing does.
+    pub(crate) static FAIL_DEFLATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Pixels {
@@ -672,6 +674,10 @@ pub(crate) fn compress_rgba(pm: PixmapRef) -> Option<(Vec<u8>, Option<Vec<u8>>)>
 
 /// Deflates (zlib) the rows `fill` writes, one row at a time; `None` if compressing fails.
 pub(crate) fn deflate_rows<'a, T: 'a>(rows: impl Iterator<Item = &'a [T]>, mut fill: impl FnMut(&[T], &mut Vec<u8>)) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if FAIL_DEFLATE.get() {
+        return None;
+    }
     use miniz_oxide::deflate::core::{CompressorOxide, TDEFLFlush, TDEFLStatus, compress_to_output, create_comp_flags_from_zip_params};
     let mut z = CompressorOxide::new(create_comp_flags_from_zip_params(6, 15, 0));
     let mut out = Vec::new();

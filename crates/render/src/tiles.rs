@@ -230,6 +230,13 @@ pub fn fetch_error(t: &TileLayer) -> Option<String> {
     rustgis_tiles::fetch_error(&spec(t))
 }
 
+/// The zoom range, and the tile size of picture tiles, of the source `t`'s address resolves to
+/// ([`rustgis_tiles::source::range`]), read as drawing it reads it.
+pub fn source_range(t: &TileLayer) -> Option<(u8, u8, Option<u32>)> {
+    let _guard = t.open_guard.enter();
+    rustgis_tiles::source::range(&spec(t))
+}
+
 /// Attribution known for a tile layer without starting network fetches or waiting on disk I/O.
 pub(crate) fn known_attributions(t: &TileLayer) -> rustgis_tiles::source::KnownAttribution {
     let _guard = t.open_guard.enter();

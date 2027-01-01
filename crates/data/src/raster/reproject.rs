@@ -504,7 +504,7 @@ mod tests {
         let (key, label) = used.iter().find(|(_, l)| l.contains(" to ")).expect("the pair noted");
         assert_eq!(label, "EPSG:21781 to EPSG:2056");
         assert!(crate::raster::crs::needs_a_missing_grid(key));
-        assert_eq!(crate::raster::crs::pair_systems(key), Some((lv03, lv95)));
+        assert_eq!(crate::raster::crs::noted_under(key), Some(crate::raster::crs::GridsOf::Pair(lv03, lv95)));
         // On one datum, nothing to download.
         assert!(crate::raster::crs::missing_grids_between(Crs::Epsg(25832), Crs::Epsg(3035)).is_empty());
     }

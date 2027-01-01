@@ -4,6 +4,7 @@
 mod common;
 
 mod automation_and_log;
+mod checkpoints;
 mod command_limits;
 mod connections_and_sources;
 mod layer_references;
@@ -39,6 +40,7 @@ mod measurement_units;
 mod move_shared_vertex;
 mod never_silent_reading;
 mod never_silent_roundtrip;
+mod number_export_notices;
 #[cfg(not(target_arch = "wasm32"))]
 mod package_by_address;
 #[cfg(not(target_arch = "wasm32"))]

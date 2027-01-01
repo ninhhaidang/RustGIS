@@ -1672,7 +1672,7 @@ impl RasterLayer {
             self.apply_default_rgb(&raster, defaults.stretch, defaults.resampling);
         } else if self.data.is_none() && self.restyle {
             // The saved placeholder carries the preferences until the raster's kind is known.
-            self.style.renderer = RasterRenderer::Stretch { band: 0, ramp: defaults.ramp.clone(), invert: defaults.invert };
+            self.style.renderer = RasterRenderer::Stretch { band: 0, ramp: defaults.ramp.clone(), invert: defaults.invert, stops: None };
             self.style.stretch = defaults.stretch;
             self.style.resampling = defaults.resampling;
         }
@@ -1756,7 +1756,11 @@ impl RasterLayer {
     /// whose 0 is white: RustGIS read such values inverted before 0.10, and a project doesn't say
     /// which its style's are. A stretch worked out from the pixels draws as it did.
     fn say_stored_values(&mut self, r: &Raster) {
-        if !std::mem::replace(&mut self.values_checked, true) && r.white_is_zero && self.style.names_values() {
+        if !std::mem::replace(&mut self.values_checked, true) && r.white_is_zero
+            && self.style.names_values()
+            // Stops came after 0.10 (#4002).
+            && self.style.renderer.stops().is_none()
+        {
             let said = "its file says 0 is white: RustGIS before 0.10 inverted its values, and they are now read as stored. If its ranges, \
                         classes or mask were set before 0.10, set them again";
             self.look_lost = Some(self.look_lost.take().map_or_else(|| said.to_string(), |l| format!("{l}; {said}")));
@@ -3959,7 +3963,8 @@ impl Ranged {
 /// `v` for a notice: as it is written, and with an exponent when it is very large or very small
 /// ("20", "0.1", "1e300"), where all its digits would fill the notice.
 pub fn short_num(v: f64) -> String {
-    let text = format!("{v:?}");
+    // Added to zero, a negative zero is written without its sign.
+    let text = format!("{:?}", v + 0.0);
     text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
@@ -4008,9 +4013,17 @@ impl Resampling {
 /// What a raster layer draws.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
+#[expect(clippy::large_enum_variant, reason = "A layer holds one renderer, so the relief's many settings stay inline.")]
 pub enum RasterRenderer {
     /// One band through a colour ramp.
-    Stretch { band: usize, ramp: Ramp, invert: bool },
+    Stretch {
+        band: usize,
+        ramp: Ramp,
+        invert: bool,
+        /// Colours at fixed values, drawn instead of `ramp`, which waits for them to go (#4002).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stops: Option<RasterStops>,
+    },
     /// Three bands as red, green and blue.
     Rgb { red: usize, green: usize, blue: usize },
     /// Class breaks over one band.
@@ -4139,7 +4152,92 @@ pub enum RasterRenderer {
         /// [`RockHachures`]); none, the default, draws none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rock_hachures: Option<RockHachures>,
+        /// Colours at fixed values, drawn instead of `ramp` or white light, which wait for them to
+        /// go (#4002).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stops: Option<RasterStops>,
     },
+}
+
+/// Colours at fixed values of a band (#4002): a value is drawn in the colour worked out from it,
+/// whatever the layer's stretch, so two rasters with the same stops draw a height alike. Between
+/// two stops the colour is mixed linearly, or, `stepped`, stays the lower one's; below the first
+/// stop it is the first's, and from the last up the last's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "StopsFile")]
+pub struct RasterStops {
+    at: Vec<(f64, Rgba)>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stepped: bool,
+}
+
+/// [`RasterStops`] as a file holds them, before they are checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopsFile {
+    at: Vec<(f64, Rgba)>,
+    #[serde(default)]
+    stepped: bool,
+}
+
+impl TryFrom<StopsFile> for RasterStops {
+    type Error = String;
+
+    fn try_from(f: StopsFile) -> Result<Self, String> {
+        RasterStops::new(f.at, f.stepped)
+    }
+}
+
+impl RasterStops {
+    pub const COUNT: std::ops::RangeInclusive<usize> = 2..=64;
+
+    /// Refuses too few or too many stops, a colour that isn't opaque, and values that aren't
+    /// ascending as the raster's own numbers (`f32`), which they are compared as.
+    pub fn new(at: Vec<(f64, Rgba)>, stepped: bool) -> Result<RasterStops, String> {
+        Self::check_count(at.len())?;
+        if at.iter().any(|(v, _)| !(*v as f32).is_finite()) {
+            return Err("a stop's value must be a finite number a raster can hold".into());
+        }
+        if let Some([(a, _), (b, _)]) = at.array_windows().find(|[(a, _), (b, _)]| *a as f32 >= *b as f32) {
+            return Err(format!("stops must be in ascending order of value: {a} comes before {b}"));
+        }
+        if at.iter().any(|(_, c)| c.a() != 255) {
+            return Err("a stop's colour must be opaque".into());
+        }
+        Ok(RasterStops { at, stepped })
+    }
+
+    /// Refuses a list of `n` stops that is too short or too long ([`Self::COUNT`]).
+    pub fn check_count(n: usize) -> Result<(), String> {
+        if Self::COUNT.contains(&n) {
+            return Ok(());
+        }
+        Err(format!("stops takes {} to {} stops, not {n}", Self::COUNT.start(), Self::COUNT.end()))
+    }
+
+    /// Each stop's value and colour, ascending.
+    pub fn at(&self) -> &[(f64, Rgba)] {
+        &self.at
+    }
+
+    pub fn stepped(&self) -> bool {
+        self.stepped
+    }
+
+    /// The colour of the value `v`: a stop's own exactly at its value.
+    pub fn color(&self, v: f32) -> Rgba {
+        let above = self.at.partition_point(|(s, _)| *s as f32 <= v);
+        let next = self.at.get(above);
+        match (above.checked_sub(1).and_then(|i| self.at.get(i)), next) {
+            (Some((_, c)), Some(_)) if self.stepped => *c,
+            (Some((lo, a)), Some((hi, b))) => {
+                let (lo, hi) = (f64::from(*lo as f32), f64::from(*hi as f32));
+                a.lerp(*b, (f64::from(v) - lo) / (hi - lo))
+            }
+            (Some((_, c)), None) | (None, Some((_, c))) => *c,
+            (None, None) => Rgba::rgb(0, 0, 0),
+        }
+    }
 }
 
 /// Shaded Relief's Z factor adjusted to the scale (#4000), as ArcGIS Pro's Hillshade "Adjusted"
@@ -4394,6 +4492,14 @@ impl RasterRenderer {
             _ => None,
         }
     }
+
+    /// The colours at fixed values it draws with (#4002), if it does.
+    pub fn stops(&self) -> Option<&RasterStops> {
+        match self {
+            RasterRenderer::Stretch { stops, .. } | RasterRenderer::ShadedRelief { stops, .. } => stops.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// Default stretch and resampling for new raster layers, with a colour ramp and inversion for
@@ -4617,7 +4723,7 @@ impl RasterStyle {
         if Self::look_lost(r, look).is_some() {
             let mut style = RasterStyle::default_for(r);
             if matches!(style.renderer, RasterRenderer::Colormap { .. }) {
-                style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
+                style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None };
                 style.stretch = Stretch::default();
             }
             if let Some((lo, hi)) = look.range {
@@ -4628,10 +4734,10 @@ impl RasterStyle {
         let mut style = RasterStyle::default_for(r);
         let n = r.band_count();
         match look.bands[..] {
-            [b] if b < n => style.renderer = RasterRenderer::Stretch { band: b, ramp: Ramp::gray(), invert: false },
+            [b] if b < n => style.renderer = RasterRenderer::Stretch { band: b, ramp: Ramp::gray(), invert: false, stops: None },
             [red, green, blue] if red < n && green < n && blue < n => style.renderer = RasterRenderer::Rgb { red, green, blue },
             [] if matches!(style.renderer, RasterRenderer::Colormap { .. }) => {
-                style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
+                style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None };
             }
             _ => {}
         }
@@ -4660,7 +4766,7 @@ impl RasterStyle {
     /// A style for a layer whose pixels haven't arrived (its own look replaces it when they do).
     pub fn placeholder() -> RasterStyle {
         RasterStyle {
-            renderer: RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false },
+            renderer: RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None },
             stretch: Stretch::default(),
             dra: false,
             resampling: Resampling::Nearest,
@@ -4677,7 +4783,7 @@ impl RasterStyle {
     /// lights them as heights: what draws otherwise when the values are the other way round. A
     /// stretch worked out from the pixels draws the same ([`Normalizer::drawn`]).
     pub fn names_values(&self) -> bool {
-        !matches!(self.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::Rgb { .. })
+        !matches!(self.renderer, RasterRenderer::Stretch { stops: None, .. } | RasterRenderer::Rgb { .. })
             || matches!(self.stretch, Stretch::Custom { .. })
             || self.mask != RasterMask::default()
     }
@@ -4703,14 +4809,14 @@ impl RasterStyle {
             // One-bit grey is black and white, including a scan warped with alpha. Two- and
             // four-bit grey can be classifications, so they keep the usual default below.
             (ColorHint::Gray, Some(1)) if r.band_count() == 1 => {
-                (RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false }, Stretch::MinMax)
+                (RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None }, Stretch::MinMax)
             }
             (ColorHint::GrayAlpha, Some(1)) if r.band_count() == 2 => {
-                (RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false }, Stretch::MinMax)
+                (RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None }, Stretch::MinMax)
             }
             _ => match r.bands.first().and_then(|b| b.stats.categories.as_ref()).filter(|c| c.len() <= 16 && r.data_type.contains("Int")) {
                 Some(_) => (unique_values(r, 0, Ramp::Harbour), Stretch::None),
-                None => (RasterRenderer::Stretch { band: 0, ramp: d.ramp.clone(), invert: d.invert }, d.stretch),
+                None => (RasterRenderer::Stretch { band: 0, ramp: d.ramp.clone(), invert: d.invert, stops: None }, d.stretch),
             },
         };
         let continuous = matches!(renderer, RasterRenderer::Stretch { .. });
@@ -4837,7 +4943,8 @@ impl RasterStyle {
     /// Flips a Stretch's colour scheme end for end (#1355). Returns false for other renderers.
     pub fn invert_ramp(&mut self) -> bool {
         match &mut self.renderer {
-            RasterRenderer::Stretch { invert, .. } => {
+            // Stops have no direction to turn round.
+            RasterRenderer::Stretch { invert, stops: None, .. } => {
                 *invert = !*invert;
                 true
             }
@@ -4845,18 +4952,21 @@ impl RasterStyle {
         }
     }
 
-    /// Recolours with a colour scheme.
+    /// Recolours with a colour scheme, which takes over from stops (#4002).
     pub fn set_ramp(&mut self, ramp: Ramp) {
         match &mut self.renderer {
-            RasterRenderer::Stretch { ramp: r, .. } => *r = ramp,
+            RasterRenderer::Stretch { ramp: r, stops, .. } => {
+                *r = ramp;
+                *stops = None;
+            }
             RasterRenderer::Classify { ramp: r, class_colors, .. } => {
                 *r = ramp;
                 class_colors.clear();
             }
             // A ramp colours the relief, which tones would too: they go (#3997).
-            RasterRenderer::ShadedRelief { ramp: r, tones, .. } => {
+            RasterRenderer::ShadedRelief { ramp: r, tones, stops, .. } => {
                 *r = Some(ramp);
-                *tones = None;
+                (*tones, *stops) = (None, None);
             }
             RasterRenderer::UniqueValues { ramp: r, values, .. } => {
                 let n = values.len();
@@ -5152,6 +5262,7 @@ impl<'a> Colorizer<'a> {
             .collect();
         let ramp_invert = matches!(&style.renderer, RasterRenderer::Stretch { invert, .. } if *invert != r.white_is_zero);
         let ramp_lut = match &style.renderer {
+            r if let Some(stops) = r.stops() => (0..=255u8).map(|i| stops.color(f32::from(i)).0).collect(),
             RasterRenderer::Stretch { ramp, .. } | RasterRenderer::ShadedRelief { ramp: Some(ramp), .. } => norms
                 .first()
                 .map(|n| {
@@ -5204,9 +5315,13 @@ impl<'a> Colorizer<'a> {
 
     /// Sample before rounding to output colour channels (#3024). A colour grid indexed by a
     /// rounded stretch position loses stops closer than 1/255; only actual byte inputs are cached.
-    fn ramp_color(&self, ramp: &Ramp, v: f32) -> Option<[u8; 4]> {
+    /// Stops (#4002) give the colour from the value itself, without the stretch.
+    fn ramp_color(&self, ramp: &Ramp, stops: Option<&RasterStops>, v: f32) -> Option<[u8; 4]> {
         if (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
             return self.ramp_lut.get(v as usize).copied();
+        }
+        if let Some(stops) = stops {
+            return Some(stops.color(v).0);
         }
         let t = self.norms.first()?.t(f64::from(v));
         Some(ramp.at(if self.ramp_invert { 1.0 - t } else { t }).0)
@@ -5279,7 +5394,7 @@ impl<'a> Colorizer<'a> {
                 [g(0), g(1), g(2), 255]
             }
             _ if v0.is_nan() => return None,
-            RasterRenderer::Stretch { ramp, .. } => self.ramp_color(ramp, v0)?,
+            RasterRenderer::Stretch { ramp, stops, .. } => self.ramp_color(ramp, stops.as_ref(), v0)?,
             RasterRenderer::Classify { breaks, .. } => {
                 let k = breaks.iter().position(|b| v0 as f64 <= *b).unwrap_or(breaks.len().saturating_sub(1));
                 *self.ramp_lut.get(k)?
@@ -5297,9 +5412,15 @@ impl<'a> Colorizer<'a> {
                 let base = *self.palette.get(idx)?;
                 if class_colors.is_empty() { base } else { self.style.renderer.colormap_color(idx, Rgba(base)).0 }
             }
-            RasterRenderer::ShadedRelief { ramp, rock: steep, azimuth, altitude, ambient: setting, balanced, aerial, tones, .. } => {
+            RasterRenderer::ShadedRelief {
+                ramp, rock: steep, azimuth, altitude, ambient: setting, balanced, aerial, tones, stops, ..
+            } => {
                 let h = hillshade.unwrap_or(180) as f64 / 255.0;
-                let base = if let Some(ramp) = ramp { self.ramp_color(ramp, v0)? } else { [255, 255, 255, 255] };
+                let base = match (ramp, stops) {
+                    (_, Some(stops)) => stops.color(v0).0,
+                    (Some(ramp), None) => self.ramp_color(ramp, None, v0)?,
+                    (None, None) => [255, 255, 255, 255],
+                };
                 // Steep ground first takes on the rock colour; the light then shades either.
                 let base = match (steep, rock) {
                     (Some(steep), Some(share)) if share > 0 => Rgba(base).lerp(steep.color.with_alpha(255), f64::from(share) / 255.0).0,
@@ -5693,7 +5814,11 @@ impl RasterLayer {
         let luts = self.style.drawn_luts();
         let drawn = |c: Rgba| RasterStyle::drawn_color(&luts, c);
         match &self.style.renderer {
-            RasterRenderer::Stretch { band, ramp, invert } => {
+            // The highest stop first, as a hypsometric key is read (#4002).
+            r if let Some(stops) = r.stops() => {
+                stops.at().iter().rev().map(|(v, c)| RasterLegend::Class { color: drawn(*c), label: short_num(*v) }).collect()
+            }
+            RasterRenderer::Stretch { band, ramp, invert, .. } => {
                 let n = stats(*band).map(|s| Normalizer::drawn(&self.style, r, 0, s));
                 let (lo, hi) = n.map(|n| (n.lo, n.hi)).unwrap_or((0.0, 1.0));
                 vec![RasterLegend::Ramp { ramp: ramp.clone(), invert: *invert != r.white_is_zero, high: fmt_num(hi), low: fmt_num(lo) }]
@@ -6768,7 +6893,7 @@ mod tests {
 
     #[test]
     fn fine_ramp_stops_keep_their_colors_over_a_wide_stretch() {
-        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert: false });
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert: false, stops: None });
         style.stretch = Stretch::Custom { min: 0.0, max: 1.0, bands: None };
         let c = Colorizer::new(&style, &r, None);
         let colors: Vec<_> = (1..=4).map(|i| c.color(&[i as f32 / 1_048_576.0], None)).collect();
@@ -6787,7 +6912,7 @@ mod tests {
             .unwrap()
             .into(),
         );
-        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false });
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false, stops: None });
         style.stretch = Stretch::Custom { min: 0.0, max: 1.0, bands: None };
         let c = Colorizer::new(&style, &r, None);
         assert_eq!(c.color(&[1.0 / 512.0], None), Some([128, 128, 128, 255]));
@@ -6796,11 +6921,11 @@ mod tests {
 
     #[test]
     fn fine_ramp_keeps_integer_samples_precise_with_custom_bounds_and_inversion() {
-        let (mut r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert: false });
+        let (mut r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert: false, stops: None });
         for white in [false, true] {
             r.white_is_zero = white;
             for invert in [false, true] {
-                style.renderer = RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert };
+                style.renderer = RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert, stops: None };
                 style.stretch = if white != invert {
                     Stretch::Custom { min: 4.0 - 1_048_576.0, max: 4.0, bands: None }
                 } else {
@@ -6835,7 +6960,7 @@ mod tests {
             .unwrap()
             .into(),
         );
-        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false });
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false, stops: None });
         style.stretch = Stretch::Custom { min: 0.2, max: 500.0, bands: None };
         let c = Colorizer::new(&style, &r, None);
         for (i, want) in expected.iter().enumerate() {
@@ -6857,7 +6982,7 @@ mod tests {
             .unwrap()
             .into(),
         );
-        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false });
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false, stops: None });
         style.stretch = Stretch::Custom { min: 0.0, max: 1.0, bands: None };
         style.curve.set(crate::curve::Channel::Red, vec![[0, 0], [255, 0]]);
         let c = Colorizer::new(&style, &r, None);
@@ -6870,12 +6995,12 @@ mod tests {
 
     #[test]
     fn qualitative_stretch_uses_exact_boundary_positions() {
-        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: false });
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: false, stops: None });
         // Harbour's first swatch boundary is at 100 / 18; these fractional inputs straddle it.
         let c = Colorizer::new(&style, &r, None);
         assert_eq!(c.color(&[5.55], None), Some([0x3B, 0x7D, 0xD8, 255]));
         assert_eq!(c.color(&[5.56], None), Some([0xE8, 0x7A, 0x41, 255]));
-        style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: true };
+        style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: true, stops: None };
         let c = Colorizer::new(&style, &r, None);
         // At the exact middle, the raw-integer cache must pick swatch 5, not the old grid's 4.
         assert_eq!(c.color(&[49.99], None), Some([0x6F, 0x5B, 0xC9, 255]));
@@ -6937,6 +7062,7 @@ mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         }
     }
 
@@ -7033,7 +7159,7 @@ mod tests {
         rl.in_place = false;
         assert!(!rl.classes_unknown(), "its values are known");
         // A ramp and bands have no classes: a colorbar keys them, or nothing does.
-        rl.style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: false };
+        rl.style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: false, stops: None };
         assert_eq!(rl.legend_classes(false), None);
         rl.style.renderer = RasterRenderer::Rgb { red: 0, green: 0, blue: 0 };
         assert_eq!(rl.legend_classes(true), None);
@@ -7327,7 +7453,7 @@ mod tests {
         let r = dem();
         let mut style = palette_layer_with_adjustments().style;
         let mut expected = style.clone();
-        expected.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
+        expected.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None };
         style.repair(&r);
         assert_eq!(style, expected);
     }
@@ -7521,7 +7647,7 @@ mod tests {
             ] {
                 for invert in [false, true] {
                     let mut style = RasterStyle::default_for(&white);
-                    style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert };
+                    style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert, stops: None };
                     style.stretch = stretch;
                     let (a, b) = (Colorizer::new(&style, &white, None), Colorizer::new(&style, &mirrored, None));
                     for v in &values {
@@ -7645,7 +7771,7 @@ mod tests {
             let mut scan = plain.clone();
             scan.sample_bits = Some(bits);
             let mut style = RasterStyle::default_for(&plain);
-            style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
+            style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None };
             style.stretch = Stretch::MinMax;
             let (a, b) = (Colorizer::new(&style, &scan, None), Colorizer::new(&style, &plain, None));
             assert_eq!(a.color(&[200.0], None), b.color(&[200.0], None), "{bits} bits");
@@ -7702,7 +7828,7 @@ mod tests {
         r.white_is_zero = true;
         let (lo, hi) = (r.bands[0].stats.min as f32, r.bands[0].stats.max as f32);
         let mut style = RasterStyle::default_for(&r);
-        style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
+        style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false, stops: None };
         style.stretch = Stretch::MinMax;
         let drawn = |style: &RasterStyle, r: &Raster| {
             let c = Colorizer::new(style, r, None);
@@ -8109,6 +8235,7 @@ mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -8176,6 +8303,7 @@ mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -8229,6 +8357,85 @@ mod tests {
         assert_eq!(serde_json::from_str::<RasterRenderer>(&saved).unwrap(), set);
     }
 
+    fn stops(at: &[(f64, u32)], stepped: bool) -> RasterStops {
+        let colour = |c: u32| Rgba::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+        RasterStops::new(at.iter().map(|(v, c)| (*v, colour(*c))).collect(), stepped).unwrap()
+    }
+
+    /// The same stops draw a value alike on two rasters of other ranges and stretches, a Stretch
+    /// or a relief in full light: a stop's own colour at its value, the mix half-way, the ends' past
+    /// them, whole byte values (looked up) as the others (#4002).
+    #[test]
+    fn stops_colour_a_value_whatever_the_range_and_the_stretch() {
+        let own = stops(&[(100.0, 0x204060), (1000.0, 0x406080), (1500.5, 0xFFFFFF)], false);
+        let want = [
+            (-20.0, [0x20, 0x40, 0x60]),
+            (100.0, [0x20, 0x40, 0x60]),
+            (550.0, [0x30, 0x50, 0x70]),
+            (1000.0, [0x40, 0x60, 0x80]),
+            (1500.5, [255; 3]),
+            (9000.0, [255; 3]),
+        ];
+        let relief = || {
+            let mut renderer = lit_relief(Some(Ramp::Terrain), 45.0, None, false, None, 0.0);
+            if let RasterRenderer::ShadedRelief { stops, .. } = &mut renderer {
+                *stops = Some(own.clone());
+            }
+            renderer
+        };
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        for (lo, hi) in [(0.0, 900.0), (600.0, 1900.0)] {
+            let r = Raster::new("dem", 2, 1, vec![vec![lo, hi]], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32").unwrap();
+            let stretched = |invert| RasterRenderer::Stretch { band: 0, ramp: Ramp::Viridis, invert, stops: Some(own.clone()) };
+            for renderer in [stretched(false), stretched(true), relief()] {
+                let style = RasterStyle { renderer, stretch: Stretch::MinMax, ..RasterStyle::default_for(&r) };
+                let c = Colorizer::new(&style, &r, None);
+                for (v, [red, green, blue]) in want {
+                    assert_eq!(c.color(&[v], Some(255)), Some([red, green, blue, 255]), "{v} from {lo} to {hi}");
+                }
+            }
+        }
+    }
+
+    /// Stepped, a colour holds up to the next stop, whose own value takes the next colour even where
+    /// the raster's `f32` falls below the number typed (0.7).
+    #[test]
+    fn stepped_stops_hold_each_colour_to_the_next_value() {
+        assert!(f64::from(0.7f32) < 0.7);
+        let own = stops(&[(0.0, 0x000001), (0.7, 0x000002), (5.0, 0x000003)], true);
+        let blue = |v: f32| own.color(v).b();
+        assert_eq!([-1.0, 0.0, 0.69, 0.7, 4.9, 5.0, 60.0].map(blue), [1, 1, 1, 2, 2, 3, 3]);
+    }
+
+    /// What can't be drawn is refused, made here or read from a file; what is saved reads back.
+    #[test]
+    fn stops_refuse_what_they_cant_draw() {
+        let c = Rgba::rgb(1, 2, 3);
+        let refused = |at: Vec<(f64, Rgba)>| RasterStops::new(at, false).unwrap_err();
+        assert!(refused(vec![(0.0, c)]).contains("2 to 64 stops, not 1"));
+        assert!(refused((0..65).map(|i| (f64::from(i), c)).collect()).contains("not 65"));
+        assert!(refused(vec![(1.0, c), (0.0, c)]).contains("ascending"));
+        assert!(refused(vec![(1.0, c), (1.0 + 1e-12, c)]).contains("ascending"), "one f32");
+        assert!(refused(vec![(0.0, c), (1e300, c)]).contains("finite"));
+        assert!(refused(vec![(0.0, c), (1.0, Rgba::new(1, 2, 3, 9))]).contains("opaque"));
+        let own = stops(&[(0.0, 0x010203), (1.0, 0x040506)], true);
+        let text = serde_json::to_string(&own).unwrap();
+        assert_eq!(serde_json::from_str::<RasterStops>(&text).unwrap(), own);
+        assert!(serde_json::from_str::<RasterStops>(&text.replace("[1.0", "[-1.0")).is_err());
+    }
+
+    /// The Layers pane lists the stops' values as they are, not shortened, the highest first, in the colours drawn.
+    #[test]
+    fn the_legend_lists_the_stops_values() {
+        let mut rl = RasterLayer::from_path(dem(), "dem.tif");
+        let own = stops(&[(756.25, 0x204060), (12600.0, 0xFAF8F2)], false);
+        rl.style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::Terrain, invert: false, stops: Some(own) };
+        let row = |c: Rgba, v: &str| RasterLegend::Class { color: c, label: v.into() };
+        assert_eq!(rl.legend(), [row(Rgba::rgb(0xFA, 0xF8, 0xF2), "12600"), row(Rgba::rgb(0x20, 0x40, 0x60), "756.25")]);
+        rl.style.brightness = 100.0;
+        assert_ne!(rl.legend()[1], row(Rgba::rgb(0x20, 0x40, 0x60), "756.25"), "as the map draws it");
+    }
+
     /// A Shaded Relief over heights 0 to 100 with the stretch on them, so a value is its height on
     /// the stretch in hundredths.
     fn heights_relief(renderer: RasterRenderer) -> (Raster, RasterStyle) {
@@ -8274,6 +8481,7 @@ mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         }
     }
 

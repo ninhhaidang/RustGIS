@@ -14,4 +14,5 @@ mod shapefile_encoding;
 mod utm_vs_proj;
 #[cfg(not(target_arch = "wasm32"))]
 mod view_memory;
+mod xlsx_export;
 mod zip_geotiff;

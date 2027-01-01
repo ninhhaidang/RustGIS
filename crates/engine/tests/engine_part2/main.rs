@@ -8,6 +8,7 @@ use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
 mod arc_grid;
+mod arcgis_pro;
 mod city_model_group;
 mod elevation_tiles;
 #[cfg(not(target_arch = "wasm32"))]
@@ -427,7 +428,7 @@ fn exporting_features_adds_or_replaces_a_table_in_an_existing_geopackage() {
     });
     assert_eq!(kind(&s), Some(rustgis_data::GeometryType::Polygon));
     let in_place = s.map_mut().layers.iter_mut().find(|layer| layer.name == "InPlace").unwrap();
-    let moved = rustgis_map::symbology::MovedLabel { id: in_place.dataset.features.row(0).unwrap().id(), at: [4.0, 5.0] };
+    let moved = rustgis_map::symbology::MovedLabel { id: in_place.dataset.features.row(0).unwrap().id(), at: [4.0, 5.0], line: None };
     in_place.labels.default.moved.push(moved);
     let mut class = in_place.labels.default.clone();
     class.name = "Subset".into();
@@ -2579,6 +2580,58 @@ fn geotagged_photos_become_a_photo_layer() {
     assert!(r.is_err_and(|e| e.contains("up to")));
     assert_eq!(s.map().layer_by_name("Photos").unwrap().dataset.features.len(), photo::MAX_PHOTOS);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn adding_a_photo_upgrades_an_older_photo_layer_and_undo_restores_it() {
+    use base64::Engine;
+    use rustgis_data::photo;
+
+    let upload = |name: &str, le: bool| {
+        let data = base64::engine::general_purpose::STANDARD.encode(photo::example(le, (43.4674, "N"), (11.8851, "E")));
+        json!({"fileName": name, "data": data})
+    };
+    let mut original = new_session(Project::default());
+    original.run("layer.addDataBytes", &upload("first.jpg", true)).unwrap();
+    let layer_id = original.map().layer_by_name("Photos").unwrap().id;
+    let ds = &mut original.map_mut().layer_mut(layer_id).unwrap().dataset;
+    for column in (7..ds.fields.len()).rev() {
+        ds.features.remove_column(column);
+        ds.fields.pop();
+    }
+    let legacy_fields = ds.fields.clone();
+    let text = serde_json::to_string(&original.project).unwrap();
+    let mut s = new_session(Project::default());
+    s.run("project.openText", &json!({"text": text})).unwrap();
+    let previous = &s.map().layer(layer_id).unwrap().dataset;
+    assert_eq!(previous.fields, legacy_fields);
+    assert!(photo::is_photo_layer(previous), "the old schema still identifies Photos");
+    let old_row = previous.features.row(0).unwrap().to_feature();
+
+    let undo_before = s.undo_depth();
+    s.run("layer.addDataBytes", &upload("next.jpg", false)).unwrap();
+    assert_eq!(s.undo_depth(), undo_before + 1, "schema upgrade and added photo make one Undo step");
+    let layer = s.map().layer(layer_id).unwrap();
+    assert_eq!(layer.dataset.fields, photo::fields());
+    assert_eq!(layer.dataset.features.len(), 2);
+    let kept = layer.dataset.features.row(0).unwrap().to_feature();
+    assert_eq!(kept.id, old_row.id);
+    assert_eq!(kept.geometry, old_row.geometry);
+    assert_eq!(kept.attrs.get(..7), old_row.attrs.get(..7));
+    assert_eq!(kept.attrs.get(7), Some(&rustgis_data::Value::Null));
+    assert_eq!(kept.attrs.get(8), Some(&rustgis_data::Value::Null));
+
+    s.run("edit.undo", &json!({})).unwrap();
+    let undone = s.map().layer(layer_id).unwrap();
+    assert_eq!(undone.dataset.fields, legacy_fields);
+    assert_eq!(undone.dataset.features.len(), 1);
+    assert_eq!(undone.dataset.features.row(0).unwrap().to_feature(), old_row);
+
+    s.run("edit.redo", &json!({})).unwrap();
+    let restored = &s.map().layer(layer_id).unwrap().dataset;
+    assert_eq!(restored.fields, photo::fields());
+    assert_eq!(restored.features.len(), 2);
+    assert_eq!(restored.features.row(0).unwrap().to_feature(), kept);
 }
 
 #[test]
@@ -15533,7 +15586,7 @@ fn multiband_rasters_choose_an_rgb_default_when_added() {
         [expected.clone(), expected.clone(), expected],
         "clip, projection and resample must preserve RGB interpretations"
     );
-    let grey = |band| RasterRenderer::Stretch { band, ramp: rustgis_map::Ramp::gray(), invert: false };
+    let grey = |band| RasterRenderer::Stretch { band, ramp: rustgis_map::Ramp::gray(), invert: false, stops: None };
     s.run("layer.addDataBytes", &json!({"fileName": "Single.tif", "data": tiff(1, ColorHint::Gray, &[], &[], &[])})).unwrap();
     assert_eq!(s.map().layer_by_name("Single").unwrap().raster.as_ref().unwrap().style.renderer, grey(0));
     let palette = rustgis_data::raster::cog::example_with(&rustgis_data::raster::cog::Example {

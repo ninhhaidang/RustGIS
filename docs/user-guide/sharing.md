@@ -3,7 +3,16 @@
 ## Exporting
 
 **Publish › Output › Export Map** writes the map view as a PNG with labels, the scale bar and
-the map's credits. The ribbon exports at 192 DPI; `share.exportMap` accepts `width` and `height`
+the map's credits, or as a GeoTIFF or a PDF. Its menu has the **Resolution** (96, 150, 192 or 300
+dpi, 192 at first), the **Size** and the format. **Current view** gives an image that depends on how
+large the map is on the screen; **Custom** takes a width and a height in pixels, up to 8192 a side
+(8000 at 96 dpi). The whole view is fitted in that size, so an image of another shape shows more
+ground on one axis; where the map can't zoom out that far, the image shows less than the view and the
+export says so. A GeoTIFF of a turned map holds the box around the view, so its size differs from the
+one typed. A map that takes more memory to draw than there is is refused before it is drawn: in the
+browser a GeoTIFF past about 4096 pixels a side, on the desktop only when memory is short.
+
+`share.exportMap` accepts `width` and `height`
 in points, with the whole view fitted in them, and a `dpi` value (96 by default). A point is a
 pixel at 96 DPI, so `"width": 400` at 192 DPI is an image 800 pixels wide.
 
@@ -17,7 +26,7 @@ cloud-optimised GeoTIFF. A turned map is drawn north up over the box around the 
 so). A tilted map, the globe and a map of another body are refused: export a PNG of those. One
 side holds at most 8192 pixels, so a large `width` or `height` needs a lower `dpi`; this holds for a
 PNG too, which is refused past it rather than cut off. With `"fit": true` an export too large for
-its `dpi` is drawn at the most that fits, and says so; the ribbon exports that way, at 192 DPI.
+its `dpi` is drawn at the most that fits, and says so; the ribbon exports that way.
 `dpi` runs from 48 to 600 and a side from 16 points; a value outside is drawn at the limit, and
 said. An export holds
 at most 8000 points a side, PNG or GeoTIFF: with no `width` or `height`, a larger view is cut to
@@ -44,8 +53,7 @@ lake with a level keeps it). A PNG, a GeoTIFF, and a map PDF too large to be kep
 written at all with a raster read in place that couldn't be drawn in full.
 
 In a GeoTIFF, tiles still on their way when the export stops waiting and streamed layers still
-reading the view leave gaps that would pass for data too, so its export warns about them. The web
-app's Export Map downloads a PNG. A projection
+reading the view leave gaps that would pass for data too, so its export warns about them. A projection
 whose parameters GeoTIFF's keys can't hold (Mollweide, for example) is refused too:
 switch the map to an EPSG projection first.
 
@@ -82,7 +90,8 @@ goes below 0). Neither has a CRS; STL stores them as unitless 32-bit floats, so 
 (metres) when you import it.
 
 **Data › Export** (or `share.exportLayer`, **Export Features**) writes a layer to GeoJSON, CSV,
-GeoPackage, GeoParquet, Shapefile (including a zip), FlatGeobuf, KML, KMZ or GPX (see
+GeoPackage, GeoParquet, Shapefile (including a zip), FlatGeobuf, KML, KMZ, GPX or Excel (`.xlsx`;
+see
 [Writing](data-formats.md#writing)). GeoPackage, Shapefile and FlatGeobuf use the layer's source
 coordinate system by default, and the project's (see
 [the project's coordinate system](maps.md#the-projects-coordinate-system)) for a layer with none of

@@ -51,9 +51,58 @@ pub(crate) fn halve(features: &mut Vec<Feature>) {
     features.shrink_to_fit();
 }
 
+/// Checks how a source reads a view of curves, all of one size but the second, which can't be read.
+#[cfg(test)]
+pub(crate) fn assert_curves_kept_within_budget(source: &std::sync::Arc<dyn super::FeatureSource>, extent: Option<crate::Extent>) {
+    // As many as the rows: one that can't be read leaves the view complete all the same.
+    let request = super::Request { extent, limit: 20, own: None };
+    let all = super::read_blocking(source, &request).unwrap();
+    let (total, held) = (all.features.len(), features_bytes(&all.features));
+    assert!(all.complete && all.skipped == 1 && held.is_multiple_of(total));
+    let read = |bytes| source.read_to_fit(&request, bytes);
+    let thinned = read(held / 4).unwrap();
+    let kept = thinned.features.len();
+    assert!(features_bytes(&thinned.features) <= held / 4 && (2..total).contains(&kept), "{kept} of {total}");
+    assert_eq!((thinned.complete, thinned.matched), (false, all.matched));
+    assert!(thinned.notes.iter().any(|n| n.contains(&format!("{kept} features had curves"))), "{:?}", thinned.notes);
+    // No room beside the first: the second is left out unconverted, so it isn't found unreadable.
+    let one = source.read_budgeted(&request, held / total + 1).unwrap();
+    assert_eq!((one.features.len(), one.skipped), (1, 0));
+    let refused = read(held / total - 1).map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("one feature exceeds the view memory budget"), "{refused}");
+    let counted = source.read_budgeted(&super::Request { limit: 0, ..request }, held / total - 1).unwrap();
+    assert_eq!(counted.matched, all.matched);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Room is made for a curve by the segments it will have. One larger than the whole budget is
+    /// refused after a smaller one too.
+    #[test]
+    fn a_sample_makes_room_for_a_curve_before_it_is_converted() {
+        use crate::source::{Lost, Sampler};
+        let row = |n| Feature::new(1, Some(Geometry::Line(vec![vec![crate::Coord::new(0.0, 0.0); n]])), vec![]);
+        // A half circle, of 65 vertices as segments.
+        let points: Vec<u8> = [0.0f64, 0.0, 5.0, 5.0, 10.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let arc = [&[1, 8, 0, 0, 0, 3, 0, 0, 0][..], &points].concat();
+        let mut sample = Sampler::new(10).within(2 * (size_of::<Feature>() + feature_bytes(&row(100))) + 500);
+        for _ in 0..2 {
+            assert!(sample.wants() && sample.has_room(&[]));
+            sample.keep_feature(row(100), Lost::default()).unwrap();
+        }
+        assert_eq!(sample.items.len(), 2);
+        assert!(sample.wants() && sample.has_room(&arc));
+        assert_eq!(sample.items.len(), 1);
+
+        let mut sample = Sampler::new(10).within(500);
+        assert!(sample.wants());
+        sample.keep_feature(row(2), Lost::default()).unwrap();
+        assert!(sample.wants() && sample.has_room(&arc));
+        assert!(sample.keep_feature(row(65), Lost::default()).is_err());
+    }
+
     #[test]
     fn allocation_accounting_includes_spare_capacity_nested_parts_and_text() {
         let mut ring = Vec::with_capacity(100);

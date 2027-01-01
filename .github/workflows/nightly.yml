@@ -257,7 +257,7 @@ jobs:
           RUSTGIS_WORKFLOW_DATA: ${{ github.workspace }}/workflow-data
         run: |
           cargo test --locked -p rustgis-engine --test integration workflows:: -- --ignored
-      # The property tests (docs/contributing.md › Property tests), on a new seed each night this
+      # The property tests (docs/building-and-testing.md › Property tests), on a new seed each night this
       # job runs (one with new commits) and more cases than a pull request runs; a failure gives
       # the seed to run again.
       - name: Run the property tests on a new seed

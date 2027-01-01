@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::color::Rgba;
+
 /// Weather drawn over the map.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Weather {
@@ -49,6 +51,14 @@ impl ColorVision {
     }
     pub fn from_code(s: &str) -> Option<ColorVision> {
         ColorVision::ALL.into_iter().find(|c| c.code().eq_ignore_ascii_case(s.trim()))
+    }
+    /// An opaque colour as someone with it sees it: what [`Self::matrix`] makes of it, as the
+    /// simulated map is drawn.
+    pub fn simulate(self, c: Rgba) -> Rgba {
+        let Some(matrix) = self.matrix() else { return c };
+        let [r, g, b] = c.linear();
+        let seen = matrix.map(|row| f64::from(row[0]) * r + f64::from(row[1]) * g + f64::from(row[2]) * b);
+        Rgba::from_linear(seen).with_alpha(c.a())
     }
     /// The colour matrix (linear RGB) simulating it.
     pub fn matrix(self) -> Option<[[f32; 3]; 3]> {

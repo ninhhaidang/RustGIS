@@ -363,6 +363,12 @@ impl Node {
         [low(&self.min_x), low(&self.min_y), high(&self.max_x), high(&self.max_y)]
     }
 
+    /// Its boxes in the order of their places, without the empty ones.
+    fn boxes(&self) -> impl Iterator<Item = (usize, [f32; 4])> + '_ {
+        let places = self.min_x.iter().zip(&self.min_y).zip(&self.max_x).zip(&self.max_y);
+        places.map(|(((&x0, &y0), &x1), &y1)| [x0, y0, x1, y1]).enumerate().filter(|(_, b)| b[0] <= b[2])
+    }
+
     /// Which of its boxes meet `q`, as the bits of their places: every place compared, with no
     /// branch between them.
     #[inline]
@@ -547,6 +553,8 @@ impl PackedTree {
         Ok(())
     }
 }
+
+mod nearest;
 
 /// Features' extents in a packed Hilbert R-tree, to find those whose extents may meet another
 /// extent without testing every one. Up to [`ExtentIndex::MAX_LINEAR_FEATURES`] features, or past

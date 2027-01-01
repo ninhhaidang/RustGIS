@@ -145,7 +145,7 @@ use super::edits::{Conflict, Edits, HeldIn, Saved, StoredChange};
 use super::pg_where::{self, Kind, Where};
 use super::{Applied, Batch, Family, FeatureSource, Narrowed, Reproject, Request, SourceInfo, clamp_limit, in_request, stride};
 use crate::raster::Crs;
-use crate::raster::heights::{HeightFault, TableHeights};
+use crate::raster::heights::{HEIGHTS_UNTOLD, HeightFault, TableHeights};
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, Zm, wkb};
 use postgres::types::{ToSql, Type};
 use rustgis_geom::Extent;
@@ -3014,9 +3014,18 @@ impl PostgisSource {
             let mut written: std::collections::HashMap<i64, Written<'_>> = std::collections::HashMap::new();
             // As checked above, so it converts; were it not to, nothing is saved (rolled back),
             // the row given as a conflict, rather than writing it unconverted.
+            // Counted from none: a save tried again on a new connection comes here again.
+            if let Some(heights) = &heights {
+                heights.restart();
+            }
+            // `Err(true)` for one whose heights can't be told ([`HeightFault::Untold`]).
             let encode = |g: &crate::Geometry, zm: Option<&Zm>| {
-                let (placed, placed_zm) = place_for_table(heights.as_ref(), to_table.as_ref(), g, zm)?;
-                Some(wkb::encode_with(&placed, placed_zm.as_deref()))
+                if let Some(written) = heights.as_ref().and_then(|heights| heights.wrote(g, zm)) {
+                    let (g, zm) = written.map_err(|fault| fault == HeightFault::Untold)?;
+                    return Ok(wkb::encode_with(&g, Some(&zm)));
+                }
+                let (placed, placed_zm) = place_for_table(None, to_table.as_ref(), g, zm).ok_or(false)?;
+                Ok(wkb::encode_with(&placed, placed_zm.as_deref()))
             };
             let mut ids: Vec<i64> = edits.updates.iter().map(|(f, _)| f.id.cast_signed()).collect();
             // In the system the edits are in, so an unchanged geometry compares equal.
@@ -3111,6 +3120,7 @@ impl PostgisSource {
                                 self.table.label()
                             ),
                             HeightFault::Place => format!("{}: its geometry can't be converted to {}", what(n, update, f), self.held.label()),
+                            HeightFault::Untold => format!("{}: {HEIGHTS_UNTOLD}", what(n, update, f)),
                         }));
                     }
                 }
@@ -3214,7 +3224,11 @@ impl PostgisSource {
                     if was.part {
                         return Ok(Err(format!("{}: {}", self.table.label(), super::edits::parts_refused(&what(0, true, f)))));
                     }
-                    let Some(bytes) = encode(g, zm.as_deref()) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
+                    let bytes = match encode(g, zm.as_deref()) {
+                        Ok(bytes) => bytes,
+                        Err(true) => return Ok(Err(format!("{}: {HEIGHTS_UNTOLD}", what(0, true, f)))),
+                        Err(false) => return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))),
+                    };
                     params.push(Box::new(bytes));
                     sets.push(format!("{column} = {}", self.geometry_in(params.len(), own)));
                     wrote_geom = true;
@@ -3242,6 +3256,9 @@ impl PostgisSource {
                 // Counted here too, as the read below leaves out rows the layer doesn't show.
                 if wrote > 1 {
                     return Ok(Err(self.key_twice(f.id.cast_signed())));
+                }
+                if let Some(heights) = &heights {
+                    heights.settle(wrote > 0);
                 }
                 saved.updated += 1;
                 written.insert(
@@ -3308,7 +3325,11 @@ impl PostgisSource {
                     if lacks(dims, (false, false), zm.as_deref()) {
                         return Ok(Err(self.heights_refused(&what(n, false, f))));
                     }
-                    let Some(bytes) = encode(g, zm.as_deref()) else { return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))) };
+                    let bytes = match encode(g, zm.as_deref()) {
+                        Ok(bytes) => bytes,
+                        Err(true) => return Ok(Err(format!("{}: {HEIGHTS_UNTOLD}", what(n, false, f)))),
+                        Err(false) => return Ok(Ok(Err(vec![Conflict::Changed(f.id)]))),
+                    };
                     params.push(Box::new(bytes));
                     names.push(column.clone());
                     values.push(self.geometry_in(params.len(), own));
@@ -3321,6 +3342,9 @@ impl PostgisSource {
                 };
                 let r = t.query_one(sql.as_str(), &refs(&params))?;
                 let id: i64 = r.try_get(0)?;
+                if let Some(heights) = &heights {
+                    heights.settle(true);
+                }
                 if let Err(field) = moments_held(&r, 1, &asked) {
                     return Ok(Err(self.moment_refused(&what(n, false, f), fields.get(field))));
                 }
@@ -3571,6 +3595,9 @@ impl PostgisSource {
             saved.zm_left_out = zm_left_out;
             Ok(Ok(Ok(saved)))
         })?;
+        if let (Some(heights), Ok(Ok(_))) = (&heights, &outcome) {
+            heights.note(&self.table.name);
+        }
         // Refused: rolled back, nothing saved.
         outcome.map_err(DataError::Format)
     }

@@ -9,7 +9,7 @@ These rules add to the root [AGENTS.md](../../AGENTS.md).
   translate their own labels. You needn't add strings to `src/i18n/*.tsv`: the maintainer translates
   before each release.
 - **Ribbon placement** follows the
-  [ribbon guidelines](../../docs/contributing.md#ribbon-guidelines).
+  [ribbon guidelines](../../docs/ribbon-guidelines.md).
 - **A menu holds no dropdown or colour button** (`ComboBox`, or a colour button in any
   `Popup::menu`): egui keeps one popup open, so the menu closes.
   - Put a list in the menu's rows or a submenu. One that can outgrow the window goes in a ribbon menu

@@ -66,14 +66,14 @@ fn qgis_text(p: &Value) -> Result<String, String> {
 
 /// The folder a project's relative paths start from: `dir` (a blank one is none, so they don't
 /// start from the working directory), else the file's own (`.` for a file named without one).
-fn project_dir(p: &Value) -> Option<String> {
+pub(super) fn project_dir(p: &Value) -> Option<String> {
     ps(p, "dir").filter(|d| !d.trim().is_empty()).map(str::to_string).or_else(|| file_dir(p))
 }
 
 /// A project read and parsed, with what its parse noted (its markers' images read).
-struct Parsed {
-    project: qgis::Project,
-    report: Report,
+pub(super) struct Parsed {
+    pub(super) project: qgis::Project,
+    pub(super) report: Report,
 }
 
 /// Reads and parses the project `p` names: one read of its file (at most [`MAX_FILE`] bytes, a
@@ -237,8 +237,13 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 /// between layers and by the reads within one (between a service's documents, a file's rows): one
 /// document's download, one file's open, isn't.
 fn import_project(s: &mut Session, p: &Value) -> CmdResult {
+    import_document(s, p, false)
+}
+
+/// Shared landing for project readers. Each reader supplies its own source and loss policy.
+pub(super) fn import_document(s: &mut Session, p: &Value, arcgis: bool) -> CmdResult {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(ahead) = super::reads::take::<ImportAhead>(s, IMPORT_AHEAD) {
+    if let Some(ahead) = super::reads::take::<ImportAhead>(s, if arcgis { super::arcgis_pro::ID } else { IMPORT_AHEAD }) {
         return land_import(s, ahead);
     }
     let dir = project_dir(p);
@@ -252,6 +257,7 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     let embedded_only = style_pictures_embedded_only(s);
     let Parsed { mut project, mut report } = match parsed {
         Some(parsed) => parsed,
+        None if arcgis => super::arcgis_pro::parse(p)?,
         None => parse(p, embedded_only)?,
     };
     // A script or model runs this under its Cancel: one that came during the images was noted as a
@@ -334,7 +340,7 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
         let shown = project.crs_authid.as_deref().map_or_else(String::new, |a| format!(" {a}"));
         let _ = s.run_part("map.projection", &json!({"type": "mercator"}));
         report.lost(
-            "",
+            if arcgis { &project.title } else { "" },
             NoteKind::Approximated,
             LossCode::ApproximatedMapProjection,
             format!("the project's coordinate system{shown} ({err}), drawn in Web Mercator"),
@@ -373,10 +379,12 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     for (index, layer) in tree_layers.chain(project.main_annotations.iter().map(|l| (None, l))) {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let before: std::collections::HashSet<u32> = s.map().layers.iter().map(|l| l.id).collect();
+        let tables_before = tables_imported;
+        let project_tables_before = s.project.tables.len();
         let tiles = s.map().tiles.len();
         // The tiles a web tile layer landed on the map as, when it is one.
         let mut landed_on = None;
-        let result = rustgis_data::progress::without_counting(|| {
+        let mut result = rustgis_data::progress::without_counting(|| {
             if layer.kind == "annotation" {
                 add_annotations(s, layer, crs, canvas.as_ref(), dir.as_deref(), &mut pictures, &mut report)
                     .map(|(name, d)| Some((name, Some(d))))
@@ -391,8 +399,22 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
         {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
+        let needs_placeholder =
+            arcgis && !matches!(result, Ok(Some(_))) && s.map().layers.len() == before.len() && tables_imported == tables_before;
+        if needs_placeholder {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            if result.is_err() {
+                report.lost(&layer.name, NoteKind::Skipped, LossCode::DroppedArcgisLayer, super::arcgis_pro::source_failure(layer));
+            }
+            result = super::arcgis_pro::placeholder(s, layer).map(|name| Some((name, None)));
+        }
         match result {
             Ok(Some((name, d))) => {
+                if arcgis && !layer.style.field_display.is_empty() {
+                    for added in s.map_mut().layers.iter_mut().filter(|l| !before.contains(&l.id)) {
+                        super::arcgis_pro::apply_field_display(layer, &mut added.dataset.fields, needs_placeholder, &mut report)?;
+                    }
+                }
                 drawn.push((layer.name.clone(), layer.visible, d));
                 added.push(name);
                 added_from.push(index);
@@ -422,6 +444,11 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
                     came_in.push(CameIn { index, ids, tile, key });
                 }
             }
+            Ok(None) if arcgis && tables_imported > tables_before && !layer.style.field_display.is_empty() => {
+                for table in s.project.tables.iter_mut().skip(project_tables_before) {
+                    super::arcgis_pro::apply_field_display(layer, &mut table.dataset.fields, false, &mut report)?;
+                }
+            }
             Ok(None) => {}
             // A layer whose data wasn't read is data the import left out; an annotation layer is
             // drawing only.
@@ -431,13 +458,18 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
         rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
     }
     note_texts_under_layers_above(&drawn, &mut report);
-    add_groups(s, &project, &came_in, &mut report);
+    add_groups(s, &project, &came_in, &mut report)?;
     add_relations(s, &project, &came_in, &mut report);
     go_to_view(s, &project, degrees, projected);
     add_bookmarks(s, &project, &mut report);
     let layouts = add_layouts(s, &mut project, dir.as_deref(), &came_in, &mut pictures, &mut report, !on_copy)?;
     let notes: Vec<Value> = report.notes.iter().map(note_json).collect();
-    if !report.notes.is_empty() {
+    if arcgis {
+        super::arcgis_pro::notify(s, &report);
+        if added.is_empty() && tables_imported == 0 {
+            return Err("No ArcGIS Pro layer could be opened".into());
+        }
+    } else if !report.notes.is_empty() {
         let left = report.notes.iter().filter(|n| n.kind == NoteKind::Skipped).count();
         s.notify(
             format!(
@@ -449,7 +481,9 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
             false,
         );
     }
-    notify_report(s, &report);
+    if !arcgis {
+        notify_report(s, &report);
+    }
     let mut answer = json!({"map": name, "layers": added, "notes": notes});
     if !layouts.is_empty() {
         answer["layouts"] = json!(layouts);
@@ -485,9 +519,9 @@ fn landed(s: &Session, added: &Value) -> Option<(String, rustgis_map::tiles::Til
 /// top). A group is made even when none of its layers came in, as QGIS keeps empty groups. A
 /// web tile layer can't be in a group: one that was in a group is noted, added outside it (shown
 /// as the groups holding it showed it).
-fn add_groups(s: &mut Session, project: &qgis::Project, came_in: &[CameIn], report: &mut Report) {
+fn add_groups(s: &mut Session, project: &qgis::Project, came_in: &[CameIn], report: &mut Report) -> Result<(), String> {
     if project.groups.is_empty() {
-        return;
+        return Ok(());
     }
     let m = s.map_mut();
     // Every group made first, empty (parents before the groups in them, so each finds its
@@ -496,6 +530,7 @@ fn add_groups(s: &mut Session, project: &qgis::Project, came_in: &[CameIn], repo
     // before its subgroups exist, moving a layer under a subgroup above that subgroup's layers.
     let mut made: Vec<u32> = Vec::with_capacity(project.groups.len());
     for g in &project.groups {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let mut group = rustgis_map::LayerGroup::new(g.name.as_str());
         group.visible = g.checked;
         group.expanded = g.expanded;
@@ -545,6 +580,7 @@ fn add_groups(s: &mut Session, project: &qgis::Project, came_in: &[CameIn], repo
         let opacity = if faded { " and the opacity of a group drawn as one holding it" } else { "" };
         report.approximated(name, format!("its place in the group {group}{opacity}: a web tile layer, added outside the group"));
     }
+    Ok(())
 }
 
 /// What an annotation layer draws, as placed (bottom first): the texts over all its other
@@ -3605,8 +3641,21 @@ fn map_name(project: &qgis::Project) -> &str {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn import_ahead(s: &mut Session, p: &Value, native: bool) -> Option<super::reads::ReadWork> {
     // Opened for this very request before its accounts were recorded ([`open_import_logins`]).
-    let opened = s.import_opened.take().filter(|o| native && o.params == *p)?;
-    let ImportOpened { params: q, parsed, logins, base, held, inputs } = opened;
+    let mut opened = s.import_opened.take().filter(|o| native && o.params == *p)?;
+    Some(import_worker(s, std::mem::take(&mut opened.params), Some(opened)))
+}
+
+/// ArcGIS file layers do not need logins. Read their document inside the worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn import_worker(s: &mut Session, q: Value, opened: Option<ImportOpened>) -> super::reads::ReadWork {
+    let (command, label, logins, held, prepared) = match opened {
+        Some(ImportOpened { parsed, logins, base, held, inputs, .. }) => {
+            (IMPORT_AHEAD, "Import QGIS Project", logins, held, Some((parsed, base, inputs)))
+        }
+        None => {
+            (super::arcgis_pro::ID, super::arcgis_pro::LABEL, crate::service_logins::SessionLogins::new(), std::sync::Arc::new(()), None)
+        }
+    };
     let selections: Vec<(String, String)> =
         s.database_logins.web_selections().into_iter().map(|(origin, id)| (origin.to_string(), id.to_string())).collect();
     let (project, connections, extensions) = (s.project.clone(), s.connections.clone(), s.extensions().clone());
@@ -3619,7 +3668,7 @@ pub(crate) fn import_ahead(s: &mut Session, p: &Value, native: bool) -> Option<s
     let retained = readers.retain(crate::undo_memory::allocations(&project));
     // What it asks of servers and files goes in this session's Diagnostics, as when it runs here.
     let requests = s.diagnostics.capture();
-    Some(super::reads::ahead("Import QGIS Project", IMPORT_AHEAD.into(), move || {
+    super::reads::ahead(label, command.into(), move || {
         // Held until the copy, made after it, is gone.
         let _retained = retained;
         let before = connections.connections.clone();
@@ -3643,8 +3692,18 @@ pub(crate) fn import_ahead(s: &mut Session, p: &Value, native: bool) -> Option<s
         let layouts = copy.project.layouts.len();
         // The copy imports the project as parsed already, reading nothing of it again: the files
         // read for it are its inputs too.
-        rustgis_data::provenance::record(inputs);
-        let result = super::reads::taking(&mut copy, PARSED, parsed, |copy| copy.run("project.importQgis", &q)).and_then(|answer| {
+        let parsed = match prepared {
+            Some((parsed, base, inputs)) => {
+                rustgis_data::provenance::record(inputs);
+                Ok((parsed, base))
+            }
+            None => super::arcgis_pro::parse(&q).map(|p| {
+                let base = p.project.title.clone();
+                (p, base)
+            }),
+        };
+        let result = parsed.and_then(|(parsed, base)| {
+            let answer = super::reads::taking(&mut copy, PARSED, parsed, |copy| copy.run(command, &q))?;
             // The map it made, the last: one more than the copy had.
             if copy.project.maps.len() != maps + 1 {
                 return Err("the import made no map".to_string());
@@ -3663,14 +3722,8 @@ pub(crate) fn import_ahead(s: &mut Session, p: &Value, native: bool) -> Option<s
             Ok(Imported { map, base: base.clone(), tables: added, active_layer: copy.active_layer, style_view, made, layouts, answer })
         });
         let losses = std::mem::take(&mut copy.loss_notices);
-        ImportAhead {
-            result,
-            notices: copy.take_said(crate::notice_text::NoticeText::term("Import QGIS Project")),
-            losses,
-            connections: before,
-            held,
-        }
-    }))
+        ImportAhead { result, notices: copy.take_said(crate::notice_text::NoticeText::term(label)), losses, connections: before, held }
+    })
 }
 
 /// A web address a project layer's source names, which a login may be needed for.

@@ -178,6 +178,8 @@ fn copy(s: &mut Session) -> CmdResult {
 
 fn cut(s: &mut Session, _: &Value) -> CmdResult {
     let id = source(s).ok_or_else(|| rustgis_data::error::ErrorCode::NothingSelected.message(super::NOTHING_SELECTED))?;
+    let l = s.map().layer(id).ok_or("no such layer")?;
+    super::design::refuse_losing_stored(l, l.selection.iter().copied(), "cutting")?;
     let out = copy(s)?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let copied = std::mem::take(&mut l.selection);
