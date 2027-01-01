@@ -771,6 +771,17 @@ struct Parts {
 /// altitudes and counting discarded coordinate tuples, holes and line parts.
 fn geometry(n: &Node, out: &mut Parts, depth: usize, inherited_mode: Option<&str>) {
     if depth > MAX_DEPTH {
+        // Stop decoding here. The XML iterator can still find a model without recursing.
+        // Only follow geometry containers, just as above the cutoff (not metadata).
+        out.has_model |= n.descendants().any(|part| {
+            part.is_element()
+                && local(&part) == "Model"
+                && part
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|p| Some(*p) != n.parent())
+                    .all(|p| matches!(local(&p), "MultiGeometry" | "MultiTrack"))
+        });
         return;
     }
     let [points, lines, polygons] = &mut out.losses;

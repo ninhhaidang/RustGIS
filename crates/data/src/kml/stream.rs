@@ -1152,6 +1152,43 @@ mod tests {
     }
 
     #[test]
+    fn models_beyond_the_geometry_depth_limit_are_still_reported() {
+        let point = "<Point><coordinates>1,2</coordinates></Point>";
+        for depth in [MAX_DEPTH, MAX_DEPTH + 1, MAX_DEPTH + 4] {
+            for (kept, nested) in [(point, "<Model/>"), ("", "<Model/>"), (point, "<ExtendedData><Model/></ExtendedData>")] {
+                let text = format!(
+                    "<kml><Placemark>{kept}{}{nested}{}</Placemark></kml>",
+                    "<MultiGeometry>".repeat(depth),
+                    "</MultiGeometry>".repeat(depth)
+                );
+                let kmz = crate::zip::write(&[("doc.kml".into(), text.as_bytes().to_vec())]).unwrap();
+                for (name, bytes) in [("deep-model.kml", text.as_bytes()), ("deep-model.kmz", kmz.as_slice())] {
+                    for read in [super::super::read(name, bytes), layers_from_file(name, bytes)] {
+                        if kept.is_empty() {
+                            let error = read.err().unwrap().to_string();
+                            assert!(error.contains("1 placemark is a 3D model"), "{name} at depth {depth}: {error}");
+                        } else {
+                            let layers = read.unwrap();
+                            assert_eq!(layers.len(), 1);
+                            let layer = &layers[0];
+                            assert_eq!(layer.dataset.features.len(), 1);
+                            assert_eq!(layer.report.skipped, 0);
+                            let notes = &layer.report.messages;
+                            if nested == "<Model/>" {
+                                assert_eq!(notes.len(), 1, "{name} at depth {depth}");
+                                assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedElement));
+                                assert!(notes[0].text.ends_with("3D model on 1 placemark"));
+                            } else {
+                                assert!(notes.is_empty(), "a Model in metadata is not a geometry");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn model_only_streamed_documents_explain_why_nothing_can_be_drawn() {
         let one = b"<kml><Placemark><Model/></Placemark></kml>";
         let two = b"<kml><Placemark><Model/></Placemark><Placemark><Model/></Placemark></kml>";
