@@ -699,7 +699,9 @@ Declare the form and its two commands in `plugin.json`.
 }
 ```
 
-When `panel-state` first runs, return the field and its initial value in the response.
+RustGIS runs `panel-state` when the panel opens or a script requests a refresh with
+`plugin.panel`. This example returns the field and an empty initial value. On refresh,
+omit `values` to keep the user's query.
 
 ```json
 {

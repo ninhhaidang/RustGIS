@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 mod area_selection;
 mod class_alpha;
+mod clear_form_text;
 mod elevation_tiles;
 mod heights_edits;
 mod label_lock_pictures;
