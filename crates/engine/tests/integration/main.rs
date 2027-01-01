@@ -42,6 +42,7 @@ mod source_details;
 #[path = "../common/symbology_dem.rs"]
 mod symbology_dem;
 mod table_selection;
+mod time_dynamic_text;
 mod unplaced_gp;
 mod unread_settings;
 mod value_edit_copies;

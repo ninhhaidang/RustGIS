@@ -38,6 +38,11 @@ pub fn expand(t: &str, layout: &Layout, info: &PageInfo, frame: Option<(&Map, ru
     // Printed in UTC when the computer's time zone can't be read, and said (#4362): read after the
     // names are put in, as a `{date}` in one prints too.
     crate::approximations::clock_in_utc(&t);
+    match frame {
+        None => crate::approximations::no_map_time_slider(&t),
+        Some((map, _)) if map.time.is_none() => crate::approximations::time_slider_off(&t),
+        _ => {}
+    }
     // A layout that writes its date day first (#3740): put in after the names, so a `{date}` in
     // one reads as the text's own does (the last expansion below would write it year first).
     let t = if layout.day_first_date { t.replace("{date}", &rustgis_map::graphics::day_first_date(now)) } else { t };
@@ -48,6 +53,7 @@ pub fn expand(t: &str, layout: &Layout, info: &PageInfo, frame: Option<(&Map, ru
             crs: m.projection.label(),
             layers: m.layers.iter().filter(|l| !l.graphics).count(),
             center: m.to_lonlat(cam.center).unwrap_or_default(),
+            time: rustgis_map::graphics::TokenValues::window_labels(m),
             now,
         },
         None => rustgis_map::graphics::TokenValues {
@@ -56,6 +62,7 @@ pub fn expand(t: &str, layout: &Layout, info: &PageInfo, frame: Option<(&Map, ru
             crs: String::new(),
             layers: 0,
             center: Coord::default(),
+            time: None,
             now,
         },
     };

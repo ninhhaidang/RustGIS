@@ -1818,10 +1818,15 @@ same plane. A picture's rectangle stays a box of longitudes and latitudes, drawn
 is placed: it says "Text", is selected, and opens in the **Format** pane (beside the other
 right-hand panes) with its text selected, so you type over
 it. Shift+Enter starts a new line, and Enter ends the text. Dynamic Text is a menu of values that
-update as the map changes (map name, scale, date, time, coordinate system, number of layers, map
-centre; the date and time are the computer's, in its time zone): pick one, then click the map,
-and the text starts with its token (`{map}`, `{scale}`, `{date}`, `{time}`, `{crs}`, `{layers}`
-or `{center}`); the pane's **Insert Dynamic Text** menu adds more. Picture: drag a
+update as the map changes (map name, scale, the time slider's window, date, time, coordinate
+system, number of layers, map centre; the date and time are the computer's, in its time zone): pick
+one, then click the map, and the text starts with its token (`{map}`, `{scale}`, `{timeStart}`,
+`{timeEnd}`, `{timeExtent}`, `{date}`, `{time}`, `{crs}`, `{layers}` or `{center}`); the pane's
+**Insert Dynamic Text** menu adds more. The time tokens use the slider's format and `[start, end)`
+window, so `{timeEnd}` is exclusive and `{timeExtent}` writes `start – end`. A cumulative window
+writes an ellipsis for its unbounded start. With the slider off, these tokens stay as written and a
+warning says so. `time.export` fills them for each slider frame; `animation.export` and ordinary map
+exports use the map's current slider window. Picture: drag a
 rectangle, then pick a PNG or JPEG image to stretch over it. Tools return
 to Explore after each graphic unless Keep Tool is on. Each graphic keeps its own fill, outline,
 width, text size, bold, italic, alignment and letter spacing in the layer's attributes, so you can

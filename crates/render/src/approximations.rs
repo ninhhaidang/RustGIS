@@ -33,6 +33,8 @@ const ELEMENT_SHADOWS_LEFT_OUT: &str = "\0element shadows left out";
 const RASTERS_NOT_TURNED: &str = "\0rasters not turned";
 /// The key of [`clock_in_utc`]'s loss: no layer's or text's can be it.
 const CLOCK_IN_UTC: &str = "\0clock in UTC";
+/// The time slider's dynamic text tokens left as written because no slider is on.
+const TIME_SLIDER_OFF: &str = "\0time slider off";
 /// Starts the kind of the one notice of north arrows drawn from their SVG as a picture, one for
 /// those a PDF or SVG records and one for those a page enlarges ([`north_svg_pictures`]).
 const NORTH_SVG_PICTURES: &str = "\0north svg pictures\0";
@@ -431,6 +433,23 @@ pub(crate) fn clock_in_utc(text: &str) {
         let text = "{date} and {time} print the time in UTC: the computer's time zone can't be read".to_string();
         note_loss(CLOCK_IN_UTC.to_string(), LossCode::AssumedTimeZone, text);
     }
+}
+
+/// Notes time slider tokens in `text` as written when this map has no time slider.
+pub(crate) fn time_slider_off(text: &str) {
+    time_slider_unavailable(text, "the time slider is off");
+}
+
+/// Notes time slider tokens in a layout with no map frame to read from.
+pub(crate) fn no_map_time_slider(text: &str) {
+    time_slider_unavailable(text, "the layout has no map frame with a time slider");
+}
+
+fn time_slider_unavailable(text: &str, why: &str) {
+    if !rustgis_map::graphics::has_time_tokens(text) {
+        return;
+    }
+    note(TIME_SLIDER_OFF.to_string(), format!("{why}, so {{timeStart}}, {{timeEnd}} and {{timeExtent}} stay as written"));
 }
 
 #[cfg(test)]

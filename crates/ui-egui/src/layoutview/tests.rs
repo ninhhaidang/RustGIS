@@ -3174,13 +3174,19 @@ fn a_layout_text_offers_the_page_s_dynamic_text() {
         _ => panic!("a text"),
     };
     let before = text(&h);
-    for item in ["Page number  {page}", "Map scale  {scale}"] {
+    for item in [
+        "Page number  {page}",
+        "Map scale  {scale}",
+        "Time window start  {timeStart}",
+        "Time window end  {timeEnd}",
+        "Time window extent  {timeExtent}",
+    ] {
         h.get_by_label("Insert Dynamic Text").click();
         h.run_steps(2);
         h.get_by_label(item).click();
         h.run_steps(2);
     }
-    assert_eq!(text(&h), format!("{before}{{page}}{{scale}}"));
+    assert_eq!(text(&h), format!("{before}{{page}}{{scale}}{{timeStart}}{{timeEnd}}{{timeExtent}}"));
     // Larger than text graphics drew before, as a layout's text could already be.
     h.state_mut().run("layout.update", json!({"layout": li, "element": title, "size": 999})).unwrap();
     let size = match &h.state().session.project.layouts[li].element(title).unwrap().kind {

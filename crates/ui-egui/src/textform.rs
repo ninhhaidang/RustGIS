@@ -729,14 +729,20 @@ mod tests {
     fn dynamic_text_is_added_from_every_list() {
         let mut h = harness(Form { text: "Page ".into(), size: 12.0, ..Form::default() });
         h.run();
-        for (item, text) in [("Page number  {page}", "Page {page}"), ("Map scale  {scale}", "Page {page}{scale}")] {
+        for (item, text) in [
+            ("Page number  {page}", "Page {page}"),
+            ("Map scale  {scale}", "Page {page}{scale}"),
+            ("Time window start  {timeStart}", "Page {page}{scale}{timeStart}"),
+            ("Time window end  {timeEnd}", "Page {page}{scale}{timeStart}{timeEnd}"),
+            ("Time window extent  {timeExtent}", "Page {page}{scale}{timeStart}{timeEnd}{timeExtent}"),
+        ] {
             h.get_by_label("Insert Dynamic Text").click();
             h.run();
             h.get_by_label(item).click();
             h.run();
             assert_eq!(h.state().text, text);
         }
-        assert_eq!(h.state().settled, ["text", "text"]);
+        assert_eq!(h.state().settled, ["text", "text", "text", "text", "text"]);
         assert!(h.query_by_label("Page number  {page}").is_none(), "the menu closes");
     }
 

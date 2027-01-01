@@ -1763,11 +1763,51 @@ fn a_frame_too_large_for_vectors_is_drawn_as_a_picture_and_named() {
 fn the_tokens_offered_are_the_ones_expanded() {
     let layout = Layout::new("Atlas", 100.0, 100.0);
     let info = PageInfo { page: 2, pages: 5, page_name: "North".into() };
+    let mut map = Map::new("World");
+    let mut slider = rustgis_map::time::TimeSlider::spanning(0.0, 172_800_000.0);
+    slider.format = "YYYY-MM-DD".into();
+    map.time = Some(slider);
+    let camera = map.camera;
     let tokens = rustgis_map::layout::PAGE_TOKENS.iter().chain(rustgis_map::graphics::TOKENS);
     for (token, _) in tokens {
-        assert!(!expand(token, &layout, &info, None).contains('{'), "{token}");
+        assert!(!expand(token, &layout, &info, Some((&map, camera))).contains('{'), "{token}");
     }
     assert_eq!(expand("{page} of {pages}, {pageName} · {layout}", &layout, &info, None), "2 of 5, North · Atlas");
+}
+
+#[test]
+fn the_layout_time_tokens_use_the_first_maps_slider_and_stay_written_without_one() {
+    let layout = Layout::new("Atlas", 100.0, 100.0);
+    let info = PageInfo::default();
+    let mut map = Map::new("World");
+    let start = rustgis_data::time::parse_text("2008-07-01").unwrap();
+    let end = rustgis_data::time::parse_text("2008-07-03").unwrap();
+    let mut slider = rustgis_map::time::TimeSlider::spanning(start, end);
+    slider.unit = rustgis_data::time::Unit::Day;
+    slider.format = "MMMM DD, YYYY".into();
+    map.time = Some(slider);
+    let camera = map.camera;
+
+    let _ = crate::take_approximations(&[]);
+    assert_eq!(
+        expand("{timeStart} | {timeEnd} | {timeExtent}", &layout, &info, Some((&map, camera))),
+        "July 01, 2008 | July 02, 2008 | July 01, 2008 – July 02, 2008"
+    );
+    assert!(crate::take_approximations(&[]).is_empty(), "a live slider has no missing-token warning");
+
+    map.time = None;
+    assert_eq!(
+        expand("{timeStart} | {timeEnd} | {timeExtent}", &layout, &info, Some((&map, camera))),
+        "{timeStart} | {timeEnd} | {timeExtent}"
+    );
+    let notices = crate::take_approximations(&[]);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].1.text.contains("time slider is off"), "{}", notices[0].1.text);
+
+    assert_eq!(expand("{timeExtent}", &layout, &info, None), "{timeExtent}");
+    let notices = crate::take_approximations(&[]);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].1.text.contains("no map frame"));
 }
 
 /// A layout prints the date and time on the computer's clock, in its time zone, year first or day

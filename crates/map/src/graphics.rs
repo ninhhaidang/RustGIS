@@ -34,12 +34,23 @@ pub const FIELDS: &[(&str, FieldType)] = &[
 pub const TOKENS: &[(&str, &str)] = &[
     ("{map}", "Map name"),
     ("{scale}", "Map scale"),
+    ("{timeStart}", "Time window start"),
+    ("{timeEnd}", "Time window end"),
+    ("{timeExtent}", "Time window extent"),
     ("{date}", "Current date"),
     ("{time}", "Current time"),
     ("{crs}", "Coordinate system"),
     ("{layers}", "Number of layers"),
     ("{center}", "Map centre"),
 ];
+
+/// The dynamic text tokens that read the time slider's window.
+const TIME_TOKENS: &[&str] = &["{timeStart}", "{timeEnd}", "{timeExtent}"];
+
+/// Whether `text` uses one of the time slider's dynamic text tokens.
+pub fn has_time_tokens(text: &str) -> bool {
+    TIME_TOKENS.iter().any(|token| text.contains(token))
+}
 
 /// An empty graphics dataset.
 pub fn dataset(name: &str) -> Dataset {
@@ -249,12 +260,24 @@ pub struct TokenValues {
     pub crs: String,
     pub layers: usize,
     pub center: rustgis_geom::Coord,
+    /// The time slider's `[start, end)` window, formatted as the slider shows it.
+    /// Cumulative windows have an unbounded start, written as an ellipsis.
+    pub time: Option<(String, String)>,
     /// The time `{date}` and `{time}` print: the computer's clock, as seconds since 1970 read in its
     /// own time zone (see [`local_now`]).
     pub now: u64,
 }
 
 impl TokenValues {
+    /// The slider labels for the current window, shared by graphics and layout text.
+    pub fn window_labels(map: &crate::Map) -> Option<(String, String)> {
+        map.time.as_ref().map(|slider| {
+            let (start, end) = slider.window();
+            let start = if start.is_finite() { slider.label(start) } else { "…".to_string() };
+            (start, slider.label(end))
+        })
+    }
+
     /// The values a map's dynamic text shows at `scale`, now.
     pub fn of(map: &crate::Map, scale: f64) -> Self {
         TokenValues {
@@ -263,6 +286,7 @@ impl TokenValues {
             crs: map.projection.label(),
             layers: map.layers.iter().filter(|l| !l.graphics).count(),
             center: map.center_lonlat(),
+            time: Self::window_labels(map),
             now: local_now(),
         }
     }
@@ -536,6 +560,9 @@ pub fn expand(text: &str, v: &TokenValues) -> String {
         let value = match token {
             "{map}" => Some(v.map.clone()),
             "{scale}" => Some(scale_ratio(v.scale)),
+            "{timeStart}" => v.time.as_ref().map(|(start, _)| start.clone()),
+            "{timeEnd}" => v.time.as_ref().map(|(_, end)| end.clone()),
+            "{timeExtent}" => v.time.as_ref().map(|(start, end)| format!("{start} – {end}")),
             "{date}" => Some(date.clone()),
             "{time}" => Some(time.clone()),
             "{crs}" => Some(v.crs.clone()),
@@ -621,6 +648,7 @@ mod tests {
             crs: "Web Mercator".into(),
             layers: 4,
             center: rustgis_geom::Coord::new(0.0, 0.0),
+            time: None,
             now: 1_760_140_800, // 2025-10-11 00:00 UTC
         };
         assert_eq!(expand("{map} at {scale}", &v), "World at 1:25,000,000");
@@ -629,6 +657,31 @@ mod tests {
         assert_eq!(expand("plain", &v), "plain");
         let named = TokenValues { map: "{date}".into(), ..v };
         assert_eq!(expand("{map} {nope} {", &named), "{date} {nope} {");
+    }
+
+    #[test]
+    fn time_tokens_follow_the_slider_window_and_format() {
+        let start = rustgis_data::time::parse_text("2008-07-01").unwrap();
+        let end = rustgis_data::time::parse_text("2008-07-03").unwrap();
+        let mut map = crate::Map::new("World");
+        let mut slider = crate::time::TimeSlider::spanning(start, end);
+        slider.unit = rustgis_data::time::Unit::Day;
+        slider.format = "MMMM DD, YYYY".into();
+        map.time = Some(slider);
+
+        let values = TokenValues::of(&map, 1.0);
+        assert_eq!(
+            expand("{timeStart} | {timeEnd} | {timeExtent}", &values),
+            "July 01, 2008 | July 02, 2008 | July 01, 2008 – July 02, 2008"
+        );
+
+        if let Some(slider) = map.time.as_mut() {
+            slider.cumulative = true;
+        }
+        assert_eq!(expand("{timeStart} – {timeEnd}", &TokenValues::of(&map, 1.0)), "… – July 02, 2008");
+
+        map.time = None;
+        assert_eq!(expand("{timeStart} | {timeEnd} | {timeExtent}", &TokenValues::of(&map, 1.0)), "{timeStart} | {timeEnd} | {timeExtent}");
     }
 
     #[test]
@@ -641,6 +694,7 @@ mod tests {
                 crs: String::new(),
                 layers: 0,
                 center: rustgis_geom::Coord::new(0.0, 0.0),
+                time: None,
                 now: wall_clock(utc, offset),
             };
             (expand("{date} {time}", &v), day_first_date(v.now))

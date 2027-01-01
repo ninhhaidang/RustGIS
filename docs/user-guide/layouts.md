@@ -1341,8 +1341,13 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   refuses.
 - **Text** and **Dynamic Text**: `{date}`, `{time}`, `{scale}`, `{map}`, `{crs}`, `{page}`,
   `{pages}`, `{pageName}` and `{layout}` fill in when the page is drawn, the date and time as the
-  computer's clock shows them, in its time zone (in the web app, the browser's); the Format pane's
-  **Insert Dynamic Text** menu, under the text, lists each with what it shows. A layer's figures
+  computer's clock shows them, in its time zone (in the web app, the browser's). `{timeStart}`,
+  `{timeEnd}` and `{timeExtent}` read the time slider of the layout's first map frame, using its
+  format. The slider window is half-open, `[start, end)`, so `{timeEnd}` is the first moment it
+  excludes; `{timeExtent}` writes `start – end`. A cumulative window writes an ellipsis for its
+  unbounded start. If the first frame has no map with a time slider, these tokens stay as written
+  and a warning says so. The Format pane's **Insert Dynamic Text** menu, under the text, lists each
+  token with what it shows. A layer's figures
   fill in too (#2853): `{count:Cities}` is how many features the layer has, and `{sum:Cities:pop}`,
   `{mean:Cities:pop}`, `{min:Cities:pop}` and `{max:Cities:pop}` add up, average or pick the least
   or greatest number of a field, read as a chart reads its values. **Layer statistic** writes them,

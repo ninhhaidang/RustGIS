@@ -43,6 +43,29 @@ fn a_publication_sheet_titled_with_the_map_token_follows_a_rename() {
     assert_eq!(drawn(&s, 0, "Title"), "Location map");
 }
 
+#[test]
+fn a_layout_export_uses_the_slider_format_and_warns_when_it_is_off() {
+    let mut s = world();
+    s.run("time.set", &json!({"dates": ["2008-07-01", "2008-07-02"], "date": "2008-07-01", "format": "MMMM DD, YYYY"})).unwrap();
+    s.run("layout.new", &json!({"name": "Time", "template": "blank"})).unwrap();
+    s.run("layout.addFrame", &json!({})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "text", "text": "{timeStart} | {timeEnd} | {timeExtent}"})).unwrap();
+
+    let svg = String::from_utf8(crate::layout_frame_theme::written(&mut s, "layout.export", json!({}), "svg")).unwrap();
+    assert!(svg.contains("July 01, 2008"), "{svg}");
+    assert!(svg.contains("July 02, 2008"), "{svg}");
+    assert!(svg.contains("July 01, 2008 – July 02, 2008"), "{svg}");
+
+    s.run("time.set", &json!({"off": true})).unwrap();
+    let mark = s.notice_mark();
+    let svg = String::from_utf8(crate::layout_frame_theme::written(&mut s, "layout.export", json!({}), "svg")).unwrap();
+    assert!(svg.contains("{timeStart}"), "the token stays written: {svg}");
+    assert!(
+        s.notices_since(mark).iter().any(|notice| notice.text.contains("time slider is off")),
+        "the layout export explains why the token stays written"
+    );
+}
+
 /// The layout `li`'s elements as (name, x, y, w, h), so two layouts compare by their boxes.
 fn boxes(s: &Session, li: usize) -> Vec<(String, f64, f64, f64, f64)> {
     s.project.layouts[li].elements.iter().map(|e| (e.name.clone(), e.x, e.y, e.w, e.h)).collect()
