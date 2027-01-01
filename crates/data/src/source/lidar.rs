@@ -14,6 +14,9 @@ pub struct LidarSource {
     info: SourceInfo,
     features: Vec<Feature>,
     skipped: usize,
+    /// Of a filtered read, the points the filter couldn't be asked of
+    /// ([`crate::lidar::Cloud::unread`]); 0 for an unfiltered read.
+    unread: u64,
     /// The system the points are held in, as the file holds them ([`FeatureSource::coord_crs`]).
     crs: Crs,
     /// Each point's place in longitude/latitude, in the order of `features`, for a read of a box
@@ -75,7 +78,7 @@ impl LidarSource {
 
     /// Keeps the file count separate from its retained display sample.
     fn from_read(cloud: crate::lidar::Cloud) -> Result<LidarSource> {
-        let crate::lidar::Cloud { ds, report, count, places, .. } = cloud;
+        let crate::lidar::Cloud { ds, report, count, unread, places } = cloud;
         let crs = ds.coord_crs();
         let Dataset { name, geometry_type, fields, features, .. } = ds;
         // The extent in longitude/latitude, from the places that have one there.
@@ -102,7 +105,7 @@ impl LidarSource {
             zm_dropped: false,
             crs_block: None,
         };
-        Ok(LidarSource { info, features: features.into_vec(), skipped: report.skipped, crs, places })
+        Ok(LidarSource { info, features: features.into_vec(), skipped: report.skipped, unread, crs, places })
     }
 }
 
@@ -117,9 +120,16 @@ impl FeatureSource for LidarSource {
     }
 
     /// Point ids are zero-based places among the points the reader took: file offsets when it
-    /// retained every point, and then dense; for a filtered cloud, places among those the filter kept.
+    /// retained every point, and then dense; for a filtered cloud, places among those the filter
+    /// kept, only when nothing went unread.
     fn window_row_order(&self, _: &Batch) -> Option<super::WindowRowOrder> {
-        (self.info.count == Some(self.features.len() as u64)).then_some(super::WindowRowOrder::IdsStartingAt(0))
+        (self.unread == 0 && self.info.count == Some(self.features.len() as u64)).then_some(super::WindowRowOrder::IdsStartingAt(0))
+    }
+
+    /// A filtered cloud with unread points (past a cut-off or the decompression budget) leaves
+    /// them out of `info.count`, so the points kept never stand for the whole source.
+    fn holds_more_than(&self, _n: u64) -> Option<bool> {
+        (self.unread > 0).then_some(true)
     }
 
     /// A box in the file's own system is tested against the points as they are.
@@ -161,7 +171,7 @@ impl FeatureSource for LidarSource {
         // retained point matches, an oversized or damaged source has not been read whole.
         // Known conversion skips are accounted for separately in the whole read's report.
         let count = self.info.count.map(|n| n.saturating_sub(self.skipped as u64));
-        let incomplete = count.is_some_and(|n| n > self.features.len() as u64);
+        let incomplete = self.unread > 0 || count.is_some_and(|n| n > self.features.len() as u64);
         let matched = if req.extent.is_none() { count.unwrap_or(hits.len() as u64) } else { hits.len() as u64 };
         let limit = req.limit.max(1);
         let step = hits.len().div_ceil(limit).max(1);

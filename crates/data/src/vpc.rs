@@ -904,7 +904,7 @@ fn read_list(path: &Path, name: &str, crs: Option<Crs>, limits: Limits, stamp: O
     // empty tiles is kept).
     let mut first: Option<(String, System)> = None;
     let (mut held, mut held_first) = (None, None);
-    let (mut counted, mut read_tiles, mut sampled) = (0u64, 0usize, false);
+    let (mut counted, mut unread, mut read_tiles, mut sampled) = (0u64, 0u64, 0usize, false);
     for (r, read) in readable.into_iter().zip(reads) {
         crate::progress::check()?;
         let Ready { tile, count, .. } = r;
@@ -946,6 +946,7 @@ fn read_list(path: &Path, name: &str, crs: Option<Crs>, limits: Limits, stamp: O
             held.get_or_insert(held_here);
         }
         counted = counted.saturating_add(p.count);
+        unread = unread.saturating_add(p.unread);
         read_tiles += 1;
         sampled |= (p.points.len() as u64) < p.count;
         report.skipped += p.report.skipped;
@@ -1061,7 +1062,7 @@ fn read_list(path: &Path, name: &str, crs: Option<Crs>, limits: Limits, stamp: O
     }
     // The tiles left out count too, so a partial cloud is never taken as read whole.
     let count = left.iter().fold(counted, |sum, l| sum.saturating_add(l.points));
-    Ok(Cloud { ds, report, count, places })
+    Ok(Cloud { ds, report, count, unread, places })
 }
 
 #[cfg(test)]
