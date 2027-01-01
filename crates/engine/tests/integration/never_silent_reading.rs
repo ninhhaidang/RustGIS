@@ -516,6 +516,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             Imported("1 KML line part with fewer than two usable coordinates was left out"),
         ),
         case(
+            "KML: a model beside a point in the same placemark",
+            "a.kml",
+            kml(&["<MultiGeometry><Point><coordinates>1,2</coordinates></Point></MultiGeometry>"]),
+            kml(&["<MultiGeometry><Point><coordinates>1,2</coordinates></Point><Model/></MultiGeometry>"]),
+            Expect::Classified(LossCode::DroppedElement, "3D model on 1 placemark"),
+        ),
+        case(
             "KML: a placemark's time",
             "a.kml",
             kml(&["<Point><coordinates>1,2</coordinates></Point>"]),
