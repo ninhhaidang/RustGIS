@@ -8988,7 +8988,7 @@ fn select_by_location_on(
         } else {
             AtPoles::default()
         };
-        let nearby = Nearby { feats: &selectors, index: &index };
+        let nearby = Nearby { feats: &selectors, index: &index, bulge: f64::INFINITY };
         let budget = BufferStorage::new(bytes);
         let edges = outline_edges(rel, ds, &selectors, &budget)?;
         let eval = |g: &Geometry| -> Result<bool, String> {
@@ -13799,6 +13799,12 @@ impl Located<'_> {
         crate::join::may_be_within(t_ext, &self.ext, metres)
             && !(t_finite && self.finite && crate::join::farther_than(t_ext, &self.ext, metres))
     }
+
+    /// How far (metres) the bounds on distances allow for edges outside its extent; without end for
+    /// one that isn't [`Located::finite`].
+    fn bulge(&self) -> f64 {
+        if self.finite { crate::join::allowance(&self.ext) } else { f64::INFINITY }
+    }
 }
 
 /// How many features [`Nearby::any_within`] goes through between looks at Cancel.
@@ -13809,12 +13815,16 @@ const ANY_WITHIN_CHECK_EVERY: usize = 4096;
 struct Nearby<'a, 'b> {
     feats: &'b [Located<'a>],
     index: &'b ExtentIndex,
+    /// The largest [`Located::bulge`]: infinite where [`Self::closest_first`] isn't to be used.
+    bulge: f64,
 }
 
 impl Nearby<'_, '_> {
     /// Peak distance-search storage beyond geometry: candidate references before deduplication,
     /// the measured-distance hash table and the retained/sorted distance results. A hash table
-    /// can use nearly four buckets per entry after growth; each includes its control byte.
+    /// can use nearly four buckets per entry after growth; each includes its control byte. The queue
+    /// of [`Self::closest_first`] (16 bytes for each feature and node, three times that as it grows)
+    /// is held when none of these are, and is smaller.
     fn scratch_bytes(&self) -> usize {
         let entry = std::mem::size_of::<(usize, Option<f64>)>().saturating_add(1);
         let distances = std::mem::size_of::<(usize, f64)>().saturating_mul(3); // Vec capacity and stable-sort work.
@@ -13902,11 +13912,6 @@ impl Nearby<'_, '_> {
 
     /// The feature nearest a target, within `limit` metres when there is one, and its distance;
     /// of equally near features, the first. The feature in row `exclude` is left out.
-    ///
-    /// Searches widen from the index's cell size (the features' extent over the square root of
-    /// their count), doubling until one finds a feature within its distance (no nearer one can lie
-    /// outside it), up to the limit. Without an index, one search of everything. (Coincident
-    /// features give a cell of no size: the first search reaches at least `MIN_REACH_M`.)
     fn closest(
         &self,
         t: &Geometry,
@@ -13914,7 +13919,83 @@ impl Nearby<'_, '_> {
         t_geo: &geo::Geometry<f64>,
         limit: Option<f64>,
         exclude: Option<usize>,
-    ) -> Option<(usize, f64)> {
+    ) -> Result<Option<(usize, f64)>, String> {
+        self.closest_widening(t, t_ext, t_geo, limit, exclude, true)
+    }
+
+    /// [`Self::closest`] by measuring the features in the order of how near their extents are,
+    /// until none left can be as near as the nearest found. `None` where that isn't sure (see
+    /// [`crate::join::LeastDistance`]), without an index, where [`Self::closest_widening`] with
+    /// boxes from `reach` up would pass over the feature found, and at the
+    /// first feature that search wouldn't measure with the nearest so far: none such is measured.
+    fn closest_first(
+        &self,
+        t: &Geometry,
+        t_ext: &Extent,
+        t_geo: &geo::Geometry<f64>,
+        reach: f64,
+        limit: Option<f64>,
+        exclude: Option<usize>,
+    ) -> Result<Option<Option<(usize, f64)>>, String> {
+        let finite = self.bulge.is_finite() && t.is_finite();
+        let Some(least) = crate::join::LeastDistance::new(t_ext, self.index.held()).filter(|_| finite) else { return Ok(None) };
+        let limit = limit.unwrap_or(f64::INFINITY);
+        let mut best: Option<(usize, f64)> = None;
+        let visit = |idx: usize| {
+            let bound = best.map_or(limit, |(_, d)| d.min(limit));
+            let j = self
+                .feats
+                .get(idx)
+                // Nothing is nearer than a feature that touches the target, and only an earlier one as near.
+                .filter(|j| Some(j.row) != exclude && best.is_none_or(|(i, d)| d > 0.0 || idx < i))
+                .filter(|j| !crate::join::farther_than(t_ext, &j.ext, bound));
+            if j.is_some_and(|j| !j.may_be_within(t_ext, finite, bound)) {
+                return None;
+            }
+            let d = j.and_then(|j| ground_distance(t, t_geo, j.geom, &j.geo)).filter(|d| *d <= limit * (1.0 + 1e-9) + 1e-6);
+            if let Some(d) = d.filter(|d| best.is_none_or(|(i, b)| (*d, idx) < (b, i))) {
+                best = Some((idx, d));
+            }
+            Some(crate::join::LeastDistance::reaching(best.map_or(limit, |(_, d)| d.min(limit))))
+        };
+        let farthest = crate::join::LeastDistance::reaching(limit);
+        let target = crate::join::allowance(t_ext);
+        let allowance = |b: &Extent| target + crate::join::allowance(b);
+        let stray = |b: &Extent| crate::join::LeastDistance::to_stray(t_ext, b);
+        if !self.index.nearest_first(farthest, target + self.bulge, |b| least.gap(b), allowance, stray, visit)? {
+            return Ok(None);
+        }
+        // The widening search passes over a feature whose extent is outside the box it stops at: one
+        // with an edge that bulges toward the target, or one within the tolerance past the box. It
+        // is left to answer there, so that results, ties too, stay as they were.
+        let sure = |&(idx, d): &(usize, f64)| {
+            let mut r = reach;
+            while r < limit && d > r * (1.0 + 1e-9) + 1e-6 {
+                r *= 2.0;
+            }
+            let r = r.min(limit);
+            let held = |j: &Located<'_>| crate::join::search_box(t_ext, r).is_none_or(|b| b.intersects(&j.ext));
+            self.feats.get(idx).is_some_and(|j| j.may_be_within(t_ext, finite, d.min(r)) && held(j))
+        };
+        Ok(best.as_ref().is_none_or(sure).then_some(best))
+    }
+
+    /// [`Self::closest`] by looking in wider and wider boxes, or with `first` by
+    /// [`Self::closest_first`] once the boxes are wide enough for it to pay.
+    ///
+    /// Searches widen from the index's cell size (the features' extent over the square root of
+    /// their count), doubling until one finds a feature within its distance (no nearer one can lie
+    /// outside it), up to the limit. Without an index, one search of everything. (Coincident
+    /// features give a cell of no size: the first search reaches at least `MIN_REACH_M`.)
+    fn closest_widening(
+        &self,
+        t: &Geometry,
+        t_ext: &Extent,
+        t_geo: &geo::Geometry<f64>,
+        limit: Option<f64>,
+        exclude: Option<usize>,
+        mut first: bool,
+    ) -> Result<Option<(usize, f64)>, String> {
         let (mut measured, finite) = (std::collections::HashMap::new(), t.is_finite());
         // A cell is degrees in longitude/latitude, the system's unit in a projected system's own
         // plane.
@@ -13926,7 +14007,22 @@ impl Nearby<'_, '_> {
             .max(MIN_REACH_M),
             None => f64::INFINITY,
         };
+        // Ordering pays once a box is wider than the bounds' allowance for bulging edges: until then
+        // it may measure as many features and give up after. The smallest box comes first unless that
+        // allowance is next to nothing beside it, and where it is as cheap: in a projected system's own
+        // plane, and where it reaches the limit.
+        let bulge = self.bulge + crate::join::allowance(t_ext);
+        let small = bulge > reach / 256.0 || crate::convert::plane() == crate::convert::Plane::Own || limit.is_some_and(|l| l <= reach);
+        let wide = if small { 2.0 * reach } else { 0.0 }.max(2.0 * bulge);
         let mut near = loop {
+            if first && reach >= wide {
+                first = false;
+                // Not held beside the queue.
+                measured = std::collections::HashMap::new();
+                if let Some(found) = self.closest_first(t, t_ext, t_geo, reach, limit, exclude)? {
+                    return Ok(found);
+                }
+            }
             let r = limit.map_or(reach, |l| reach.min(l));
             // A search reaching a pole or across the antimeridian looks at every feature anyway, as
             // does one holding them all: it measures them out to the limit.
@@ -13940,7 +14036,7 @@ impl Nearby<'_, '_> {
             reach *= 2.0;
         };
         near.sort_by(|a, b| a.1.total_cmp(&b.1));
-        near.into_iter().next()
+        Ok(near.into_iter().next())
     }
 }
 
@@ -14052,8 +14148,10 @@ fn near_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRes
             Some(Located { row, ext: g.extent(), finite: g.is_finite(), geo: to_geo(&g), geom: f })
         })
         .collect();
-    let index = ExtentIndex::with_checks(feats.iter().map(|f| f.ext), crate::control::check)?;
-    let nearby = Nearby { feats: &feats, index: &index };
+    let mut bulge = 0.0_f64;
+    let extents = feats.iter().inspect(|f| bulge = bulge.max(f.bulge())).map(|f| f.ext);
+    let index = ExtentIndex::with_checks(extents, crate::control::check)?;
+    let nearby = Nearby { feats: &feats, index: &index, bulge };
 
     let mut out = copy_schema(ds, out_name(p, format!("{}_Near", ds.name)), ds.geometry_type);
     out.crs = ds.crs;
@@ -14090,10 +14188,10 @@ fn near_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRes
         threads,
         || (),
         |_, _, &r| {
-            let hit = ds.features.geometry(r).and_then(|g| {
-                let (t_ext, t_geo) = (g.extent(), to_geo(&g));
-                let (idx, d) = nearby.closest(&g, &t_ext, &t_geo, limit, same.then_some(r))?;
-                let j = feats.get(idx)?;
+            let Some(g) = ds.features.geometry(r) else { return Ok(None) };
+            let (t_ext, t_geo) = (g.extent(), to_geo(&g));
+            let Some((idx, d)) = nearby.closest(&g, &t_ext, &t_geo, limit, same.then_some(r))? else { return Ok(None) };
+            let hit = feats.get(idx).and_then(|j| {
                 // Where they touch, a point they share; else, or when none is found in the map's plane (the
                 // same place at −180° and 180°), the nearest points' pair.
                 let near = j.geom.geometry()?;
@@ -14306,8 +14404,10 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
         .flatten()
         .collect();
 
-        let index = ExtentIndex::with_checks(join_geoms.iter().map(|j| j.ext), crate::control::check)?;
-        let nearby = Nearby { feats: &join_geoms, index: &index };
+        let mut bulge = 0.0_f64;
+        let extents = join_geoms.iter().inspect(|j| bulge = bulge.max(j.bulge())).map(|j| j.ext);
+        let index = ExtentIndex::with_checks(extents, crate::control::check)?;
+        let nearby = Nearby { feats: &join_geoms, index: &index, bulge };
         let budget = BufferStorage::new(max_buffer_bytes());
         let edges = outline_edges(mode, target, &join_geoms, &budget)?;
         // For Intersects and Center In, the join features reaching each pole.
@@ -14415,7 +14515,7 @@ fn spatial_join_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result
                             let near = match (mode, limit) {
                                 (JoinMatch::WithinDistance, Some(l)) => nearby.all_within(&tg, &t_ext, &t_geo, l),
                                 (JoinMatch::WithinDistance, None) => Vec::new(),
-                                _ => nearby.closest(&tg, &t_ext, &t_geo, limit, None).into_iter().collect(),
+                                _ => nearby.closest(&tg, &t_ext, &t_geo, limit, None)?.into_iter().collect(),
                             };
                             matches.extend(near.into_iter().filter_map(|(idx, d)| Some((at(idx)?.row, Some(d)))));
                         }
@@ -25849,27 +25949,17 @@ mod tests {
                 points.insert(150, Geometry::Point(Coord::new(0.0, 0.0)));
             }
             let held = rows_of(&points);
-            let feats: Vec<Located<'_>> = points
-                .iter()
-                .enumerate()
-                .map(|(row, geom)| Located {
-                    row,
-                    ext: geom.extent(),
-                    finite: geom.is_finite(),
-                    geo: to_geo(geom),
-                    geom: held.row(row).unwrap(),
-                })
-                .collect();
+            let feats = located(&points, &held);
             let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
-            let nearby = Nearby { feats: &feats, index: &index };
+            let nearby = nearby_of(&feats, &index);
             for t in &targets {
                 let (ext, geo) = (t.extent(), to_geo(t));
                 let mut all: Vec<(usize, f64)> =
                     feats.iter().enumerate().filter_map(|(i, f)| Some((i, ground_distance(t, &geo, f.geom, &f.geo)?))).collect();
                 all.sort_by(|a, b| a.1.total_cmp(&b.1));
-                assert_eq!(nearby.closest(t, &ext, &geo, None, None), all.first().copied(), "stray {stray}, {t:?}");
+                assert_eq!(nearby.closest(t, &ext, &geo, None, None).unwrap(), all.first().copied(), "stray {stray}, {t:?}");
                 all.retain(|(_, d)| *d <= 1500.0 * (1.0 + 1e-9) + 1e-6);
-                assert_eq!(nearby.closest(t, &ext, &geo, Some(1500.0), None), all.first().copied(), "stray {stray}, {t:?}");
+                assert_eq!(nearby.closest(t, &ext, &geo, Some(1500.0), None).unwrap(), all.first().copied(), "stray {stray}, {t:?}");
                 assert_eq!(nearby.all_within(t, &ext, &geo, 1500.0), all, "stray {stray}, {t:?}");
                 assert_eq!(nearby.any_within(t, &ext, &geo, 1500.0).unwrap(), !all.is_empty(), "stray {stray}, {t:?}");
             }
@@ -26880,7 +26970,7 @@ mod tests {
             .map(|row| Located { row, ext: point.extent(), finite: true, geo: geo.clone(), geom: held.row(row).unwrap() })
             .collect();
         let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
-        let nearby = Nearby { feats: &feats, index: &index };
+        let nearby = nearby_of(&feats, &index);
         let mut measured = HashMap::new();
         let near = nearby.within(&point, &point.extent(), &geo, true, 1.0, false, None, &mut measured);
         assert_eq!(near.len(), feats.len());
@@ -26901,13 +26991,9 @@ mod tests {
         let mut shops = vec![Geometry::Point(Coord::new(7.1, 47.0))];
         shops.extend((0..500).map(|i| Geometry::Point(Coord::new(7.09 + f64::from(i % 25) * 1e-5, 47.06 + f64::from(i / 25) * 1e-5))));
         let held = rows_of(&shops);
-        let feats: Vec<_> = shops
-            .iter()
-            .enumerate()
-            .map(|(row, geom)| Located { row, ext: geom.extent(), finite: true, geo: to_geo(geom), geom: held.row(row).unwrap() })
-            .collect();
+        let feats = located(&shops, &held);
         let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
-        let nearby = Nearby { feats: &feats, index: &index };
+        let nearby = nearby_of(&feats, &index);
         let mut measured = HashMap::new();
         let near = nearby.within(&target, &target.extent(), &to_geo(&target), true, 50_000.0, true, None, &mut measured);
         assert_eq!(near.first().map(|(i, _)| *i), Some(0));
@@ -28568,6 +28654,16 @@ mod tests {
         }
     }
 
+    /// Features to measure to, whose rows are `held`.
+    fn located<'a>(geoms: &[Geometry], held: &'a rustgis_data::Features) -> Vec<Located<'a>> {
+        let rows = geoms.iter().enumerate();
+        rows.map(|(row, g)| Located { row, ext: g.extent(), finite: g.is_finite(), geo: to_geo(g), geom: held.row(row).unwrap() }).collect()
+    }
+
+    fn nearby_of<'a, 'b>(feats: &'b [Located<'a>], index: &'b ExtentIndex) -> Nearby<'a, 'b> {
+        Nearby { feats, index, bulge: feats.iter().map(Located::bulge).fold(0.0, f64::max) }
+    }
+
     /// Whatever a search rules out unmeasured, it finds what measuring every feature does, bit for
     /// bit: the nearest (the first of several equally near), within a limit too, and every feature
     /// within a distance. Points, squares and lines in towns, some twice at one place, near the
@@ -28602,13 +28698,9 @@ mod tests {
                 geoms.push(if i % 10 == 9 { geoms[i - 6].clone() } else { shape(i, beside(town.x, town.y, 0.01)) });
             }
             let held = rows_of(&geoms);
-            let feats: Vec<Located<'_>> = geoms
-                .iter()
-                .enumerate()
-                .map(|(row, geom)| Located { row, ext: geom.extent(), finite: true, geo: to_geo(geom), geom: held.row(row).unwrap() })
-                .collect();
+            let feats = located(&geoms, &held);
             let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
-            let nearby = Nearby { feats: &feats, index: &index };
+            let nearby = nearby_of(&feats, &index);
             let bits = |found: &[(usize, f64)]| found.iter().map(|(i, d)| (*i, d.to_bits())).collect::<Vec<_>>();
             for i in 0..12 {
                 let t = shape(i, beside(lon, lat, spread));
@@ -28617,7 +28709,7 @@ mod tests {
                     feats.iter().enumerate().filter_map(|(i, f)| Some((i, ground_distance(&t, &geo, f.geom, &f.geo)?))).collect();
                 all.sort_by(|a, b| a.1.total_cmp(&b.1));
                 let (nearest, middle) = (all[0], all[all.len() / 2]);
-                let found = |limit| nearby.closest(&t, &ext, &geo, limit, None).map(|(i, d)| (i, d.to_bits()));
+                let found = |limit| nearby.closest(&t, &ext, &geo, limit, None).unwrap().map(|(i, d)| (i, d.to_bits()));
                 let first = Some((nearest.0, nearest.1.to_bits()));
                 let at = format!("target {i} by {lon}, {lat}");
                 // Without a limit, and with limits of just the nearest's distance and well past it.
@@ -28650,26 +28742,192 @@ mod tests {
             let t = Geometry::Point(Coord::new(at.0, at.1));
             let (ext, geo) = (t.extent(), to_geo(&t));
             let held = rows_of(&geoms);
-            let feats: Vec<_> = geoms
-                .iter()
-                .enumerate()
-                .map(|(row, geom)| Located {
-                    row,
-                    ext: geom.extent(),
-                    finite: geom.is_finite(),
-                    geo: to_geo(geom),
-                    geom: held.row(row).unwrap(),
-                })
-                .collect();
+            let feats = located(&geoms, &held);
             let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
-            let nearby = Nearby { feats: &feats, index: &index };
+            let nearby = nearby_of(&feats, &index);
             let mut all: Vec<(usize, f64)> =
                 feats.iter().enumerate().filter_map(|(i, f)| Some((i, ground_distance(&t, &geo, f.geom, &f.geo)?))).collect();
             all.retain(|(_, d)| *d <= limit);
             all.sort_by(|a, b| a.1.total_cmp(&b.1));
-            assert_eq!(nearby.closest(&t, &ext, &geo, limit.is_finite().then_some(limit), None), all.first().copied(), "{at:?}");
+            assert_eq!(nearby.closest(&t, &ext, &geo, limit.is_finite().then_some(limit), None).unwrap(), all.first().copied(), "{at:?}");
             assert_eq!(nearby.all_within(&t, &ext, &geo, limit), all, "{at:?}");
             assert_eq!(nearby.any_within(&t, &ext, &geo, limit).unwrap(), !all.is_empty(), "{at:?}");
+        }
+    }
+
+    /// The nearest-first search finds the feature and distance the widening one does, bit for bit:
+    /// shapes in towns with a record at 0,0, or points on a grid of exact ties, from inside the
+    /// layer and far beyond it, with limits and with a row left out. By a pole and across the
+    /// antimeridian it leaves the search to the widening one.
+    #[test]
+    fn nearest_first_finds_what_widening_does() {
+        use crate::convert::{EAST_NORTH, Plane, RunPlane, install};
+        let mut random = places(11);
+        // Longitude, latitude (or a projected system's feet), the layer's width, and whether the
+        // search is sure there.
+        for (lon, lat, wide, sure) in [
+            (10.0, 0.0, 0.2, true),
+            (-100.0, 40.0, 0.1, true),
+            (20.0, 72.0, 4.0, true),
+            (500_000.0, 4_649_000.0, 12_800.0, true),
+            (179.95, -17.0, 0.2, false),
+            (0.0, 89.5, 0.2, false),
+        ] {
+            let own = lat > 90.0;
+            let _plane = own.then(|| install(RunPlane { plane: Plane::Own, unit_m: 0.3048, axes: EAST_NORTH }));
+            let step = wide / 16.0;
+            let shape = |kind: usize, x: f64, y: f64, s: f64| match kind % 3 {
+                0 => Geometry::Point(Coord::new(x, y)),
+                1 => Geometry::Line(vec![vec![Coord::new(x, y), Coord::new(x + s, y + s / 2.0)]]),
+                _ => sq(x, y, s),
+            };
+            for grid in [false, true] {
+                let mut place = |i: usize| {
+                    let (town, col, row) = ((i % 5) as f64 / 5.0 * wide, (i * 7 % 15) as f64, (i % 16) as f64);
+                    if grid {
+                        return shape(0, lon + step * col, lat + step * row, 0.0);
+                    }
+                    shape(i, lon + town + random() * step, lat + wide - town + random() * step, step / 8.0)
+                };
+                let mut geoms: Vec<Geometry> = (0..240).map(&mut place).collect();
+                geoms.extend_from_within(..40);
+                if !grid {
+                    geoms.insert(100, Geometry::Point(Coord::new(0.0, 0.0)));
+                }
+                let held = rows_of(&geoms);
+                let feats = located(&geoms, &held);
+                let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
+                let nearby = nearby_of(&feats, &index);
+                for i in 0..36 {
+                    let mut off = || match random() {
+                        r if grid => ((r * 40.0).floor() - 12.0) * step / 2.0,
+                        r => (r * 5.0 - 2.0) * wide,
+                    };
+                    let t = shape(i * (i % 2), lon + off(), lat + off() * 0.4, step);
+                    let (ext, geo) = (t.extent(), to_geo(&t));
+                    let widening = |limit, exclude| {
+                        let found = nearby.closest_widening(&t, &ext, &geo, limit, exclude, false).unwrap();
+                        found.map(|(i, d)| (i, d.to_bits()))
+                    };
+                    let (row, d) = widening(None, None).unwrap();
+                    let d = f64::from_bits(d);
+                    for (limit, exclude) in
+                        [(None, None), (None, Some(row)), (Some(d), None), (Some(d * 0.99), None), (Some(d * 3.0), Some(row))]
+                    {
+                        let at = format!("{t:?} by {lon}, {lat}, grid {grid}, {limit:?}, {exclude:?}");
+                        let bits = |found: Option<(usize, f64)>| found.map(|(i, d)| (i, d.to_bits()));
+                        let found = nearby.closest_first(&t, &ext, &geo, MIN_REACH_M, limit, exclude).unwrap();
+                        // Among points alone, ties and all, it is never unsure where it can judge.
+                        let always = grid && matches!(t, Geometry::Point(_));
+                        assert!(if sure { found.is_some() || !always } else { found.is_none() }, "{at}");
+                        assert_eq!(found.map_or(widening(limit, exclude), bits), widening(limit, exclude), "{at}");
+                        assert_eq!(bits(nearby.closest(&t, &ext, &geo, limit, exclude).unwrap()), widening(limit, exclude), "{at}");
+                    }
+                }
+            }
+        }
+        // Among long lines and points close together it often gives up, and the answer is the same.
+        let mut sure = [0, 0];
+        for i in 0..80 {
+            let (lat, high) = ([0.0, 60.0][i % 2], [2e-4, 2e-3, 2e-2, 0.2][i / 2 % 4]);
+            let mut place = |k: usize| {
+                let (x, y) = (random() * 0.3, lat + random() * high);
+                let to = Coord::new(x + 0.02 + random() * 0.2, y + (random() - 0.5) * high);
+                if k.is_multiple_of(3) { Geometry::Point(Coord::new(x, y)) } else { Geometry::Line(vec![vec![Coord::new(x, y), to]]) }
+            };
+            let mut geoms: Vec<Geometry> = (0..150).map(&mut place).collect();
+            geoms.extend_from_within(..30);
+            let held = rows_of(&geoms);
+            let feats = located(&geoms, &held);
+            let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
+            let nearby = nearby_of(&feats, &index);
+            for k in 0..6 {
+                let t = place(k);
+                let (ext, geo) = (t.extent(), to_geo(&t));
+                for limit in [None, Some(50.0), Some(5000.0)] {
+                    let of = |first| nearby.closest_widening(&t, &ext, &geo, limit, None, first).unwrap();
+                    let found = nearby.closest_first(&t, &ext, &geo, MIN_REACH_M, limit, None).unwrap();
+                    sure[usize::from(found.is_some())] += 1;
+                    assert_eq!((of(true), found.unwrap_or(of(false))), (of(false), of(false)), "{t:?}, {limit:?}");
+                }
+            }
+        }
+        assert!(sure[0] > 100 && sure[1] > 100, "{sure:?}");
+        // The old search takes a feature a little past its box, but looks only in the box: of two rows
+        // it finds the one whose extent reaches in, equally near or `more` metres farther. By feet,
+        // metres and degrees.
+        for (unit, per_m) in [(0.3048, 1.0 / 0.3048), (1.0, 1.0), (0.0, 1.0 / 6_378_137_f64.to_radians())] {
+            let _plane = (unit > 0.0).then(|| install(RunPlane { plane: Plane::Own, unit_m: unit, axes: EAST_NORTH }));
+            for i in 0..90 {
+                let (r, more) = ([10.0, 20.0, 40.0][i / 6 % 3], [0.0, 3e-7][i / 18 % 2]);
+                let past = [5e-7, 0.0, 1e-6, 2e-6 * random(), 4e-8 * random(), -1e-6 * random()][i % 6];
+                let c = |x: f64, y: f64| Coord::new(x * per_m, y * per_m);
+                let pair = |near: f64, x: f64| Geometry::MultiPoint(vec![c(r + past + near, 0.0), c(x, r)]);
+                let mut geoms = vec![pair(0.0, r + past), pair(more, r - 1.0)];
+                geoms.extend((0..15).map(|i| Geometry::Point(c(r + 5.0, f64::from(i)))));
+                let (held, t) = (rows_of(&geoms), Geometry::Point(c(0.0, 0.0)));
+                let feats = located(&geoms, &held);
+                let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
+                let nearby = nearby_of(&feats, &index);
+                for limit in [None, Some(r), Some(r * 1.5)] {
+                    let of = |first| nearby.closest_widening(&t, &t.extent(), &to_geo(&t), limit, None, first).unwrap();
+                    assert_eq!(of(true), of(false), "{past} past {r} m, {more} more, {unit} m a unit, {limit:?}");
+                    assert!(unit == 0.0 || i % 6 > 0 || of(true).is_some_and(|(i, _)| i == 1), "{r} m, {more} more, {limit:?}");
+                }
+            }
+        }
+    }
+
+    /// A road whose long edge bulges north of its extent, to 7 km from the target, is passed over
+    /// for a shop 9 km off listed before it, as its extent is 10 km off. The nearest-first search
+    /// gives up at the road, and leaves the answer to the widening one.
+    #[test]
+    fn nearest_first_leaves_a_bulging_edge_to_widening() {
+        let t = Geometry::Point(Coord::new(10.0, 60.09));
+        let mut geoms = vec![Geometry::Point(Coord::new(10.0, 60.171))];
+        geoms.push(Geometry::Line(vec![vec![Coord::new(7.5, 60.0), Coord::new(12.5, 60.0)]]));
+        geoms.extend((0..20).map(|i| Geometry::Point(Coord::new(12.0, 61.0 + f64::from(i) * 0.01))));
+        let held = rows_of(&geoms);
+        let feats = located(&geoms, &held);
+        let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
+        let (nearby, ext, geo) = (nearby_of(&feats, &index), t.extent(), to_geo(&t));
+        let road = ground_distance(&t, &geo, feats[1].geom, &feats[1].geo).unwrap();
+        let shop = nearby.closest_widening(&t, &ext, &geo, None, None, false).unwrap().unwrap();
+        assert!(shop.0 == 0 && road < shop.1, "{road} {shop:?}");
+        assert_eq!(nearby.closest_first(&t, &ext, &geo, MIN_REACH_M, None, None).unwrap(), None);
+        assert_eq!(nearby.closest(&t, &ext, &geo, None, None).unwrap(), Some(shop));
+        // With the road listed first the widening search finds it. The other gives up, though it sees the
+        // road after the shop, in another part of the tree.
+        geoms.truncate(2);
+        geoms.reverse();
+        geoms.extend((0..160).map(|i| Geometry::Point(Coord::new(8.0 + f64::from(i) * 0.025, [60.18, 59.95][i as usize % 2]))));
+        let held = rows_of(&geoms);
+        let feats = located(&geoms, &held);
+        let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
+        let nearby = nearby_of(&feats, &index);
+        assert_eq!(nearby.closest_first(&t, &ext, &geo, MIN_REACH_M, None, None).unwrap(), None);
+        assert_eq!(nearby.closest(&t, &ext, &geo, None, None).unwrap(), Some((0, road)));
+        // Nor does it go through many features no farther off by their extents for a target beside the
+        // nearest: a country's long lines, or some beside a road, either one the target; and slanting
+        // ones all around it, with the nearest past the smallest box too. It would look at Cancel.
+        let point = |x: f64, y: f64| Geometry::Point(Coord::new(x, y));
+        let slant = |x0: f64, x1: f64, y: f64, up: f64| Geometry::Line(vec![vec![Coord::new(x0, y), Coord::new(x1, y + up)]]);
+        let many = |of: &dyn Fn(f64) -> Geometry| (0..300).map(|i| of(f64::from(i))).collect::<Vec<_>>();
+        for (t, near, rest) in [
+            (t.clone(), point(10.0, 60.0901), many(&|i| slant(7.5, 12.5, i.mul_add(1e-5, 59.89), 0.0))),
+            (t, point(10.0, 60.45), many(&|i| slant(7.5, 12.5, i.mul_add(1e-5, 59.69), 2.0))),
+            (point(0.2, 0.0), point(0.2, 1e-5), many(&|i| slant(0.0, 0.4, i.mul_add(1e-4, -0.045), 0.1))),
+            (slant(0.0, 0.15, 0.0, 0.0), point(0.075, 1e-5), many(&|i| point(i * 5e-4, 2e-4))),
+            (point(0.15, 0.0), point(0.15, 1e-5), many(&|i| slant(0.0, 0.3, i.mul_add(1e-8, 8e-4), 0.0))),
+        ] {
+            let geoms = [vec![near], rest].concat();
+            let held = rows_of(&geoms);
+            let feats = located(&geoms, &held);
+            let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
+            let nearby = nearby_of(&feats, &index);
+            let control = crate::control::Control::cancelled_at_look(1);
+            let run = crate::run_under("Search", &control, || nearby.closest(&t, &t.extent(), &to_geo(&t), None, None));
+            assert!(run.is_ok_and(|found| found.is_some_and(|(i, _)| i == 0)), "{t:?}: {} looks", control.looked());
         }
     }
 
@@ -28683,9 +28941,13 @@ mod tests {
             .map(|row| Located { row, ext: off.extent(), finite: true, geo: to_geo(&off), geom: held.row(row).unwrap() })
             .collect();
         let index = ExtentIndex::new(feats.iter().map(|f| f.ext));
-        let nearby = Nearby { feats: &feats, index: &index };
+        let nearby = nearby_of(&feats, &index);
         let control = crate::control::Control::cancelled_at_look(1);
         let run = crate::run_under("Search", &control, || nearby.any_within(&target, &target.extent(), &to_geo(&target), 1000.0));
+        assert!(run.is_err() && control.looked() == 1, "{run:?}, {} looks", control.looked());
+        // Nor is the nearest of many as near as each other given after a stop.
+        let control = crate::control::Control::cancelled_at_look(1);
+        let run = crate::run_under("Search", &control, || nearby.closest(&target, &target.extent(), &to_geo(&target), None, None));
         assert!(run.is_err() && control.looked() == 1, "{run:?}, {} looks", control.looked());
     }
 
