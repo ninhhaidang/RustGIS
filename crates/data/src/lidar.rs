@@ -142,7 +142,11 @@ fn read_vlrs<R: Read + Seek>(r: &mut R, at: u64, n: u32, extended: bool, end: Op
         if wanted && len <= MAX_VLR_BYTES {
             let mut data = vec![0u8; len as usize];
             r.read_exact(&mut data)?;
-            out.push(Vlr { user, record, data });
+            // A read takes the first WKT, key directory and compression record. Still
+            // read later copies to catch a short payload, but don't retain them per worker.
+            if !out.iter().any(|v: &Vlr| v.record == record) {
+                out.push(Vlr { user, record, data });
+            }
         }
         pos = data_at.saturating_add(len);
     }
@@ -376,7 +380,19 @@ pub(crate) fn read_sample_filtered<R: Read + Seek + Send + Sync>(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Share {
     pub(crate) points: u64,
-    pub(crate) decompress: u64,
+    /// None for an uncompressed tile, whose worker has no allowance for a LAZ decoder.
+    pub(crate) decompress: Option<u64>,
+}
+
+/// Scratch planned for one extra LAS reader. Each of the two VLR lists keeps at most
+/// three records plus one being read. Allow the same space for decoding their text and a
+/// record buffer. Point vector growth can briefly hold both the old and doubled capacity;
+/// projected samples also keep a coordinate per point.
+pub(crate) fn las_scratch(points: u64) -> usize {
+    let records = 2 * 4 * MAX_VLR_BYTES as usize;
+    let per_point = 3 * std::mem::size_of::<Point>() + std::mem::size_of::<Coord>();
+    let count = usize::try_from(points).unwrap_or(usize::MAX);
+    count.saturating_mul(per_point).saturating_add(2 * records + usize::from(u16::MAX))
 }
 
 /// The most points a list's LAZ tiles decompress together.
@@ -427,7 +443,7 @@ impl Picks {
                 Picks { readable, n: readable.div_ceil(stride), stride: Some(stride) }
             }
             Plan::Tile(share) => {
-                let readable = if compressed { total.min(share.decompress.min(MAX_DECOMPRESSED)) } else { total };
+                let readable = share.decompress.map_or(total, |n| total.min(n.min(MAX_DECOMPRESSED)));
                 Picks { readable, n: share.points.min(readable), stride: None }
             }
         }
@@ -593,6 +609,13 @@ fn points_of<R: Read + Seek + Send + Sync>(mut r: R, name: &str, given: Given<'_
     let got = read_up_to(&mut r, &mut head)?;
     head.truncate(got);
     let h = header(&head)?;
+    // The list scheduled readers from the first header. An unexpected LAZ decoder on a
+    // plain tile's worker would bypass its scratch budget, even for a zero-point sample.
+    if let Plan::Tile(share) = plan
+        && h.compressed != share.decompress.is_some()
+    {
+        return Err(DataError::Format(format!("{name}: compression changed while the list was read: open the list again")));
+    }
     if matches!(plan, Plan::File { sample: false, .. }) && h.count > MAX_POINTS as u64 {
         return Err(DataError::Format(format!(
             "{name}: the file has {} points, more than the {MAX_POINTS} {}",
@@ -1240,11 +1263,38 @@ pub(crate) mod tests {
         assert!(!source.read(&Request { extent: None, limit: 1000, own: None }).unwrap().complete);
     }
 
+    #[test]
+    fn a_plain_tile_worker_cannot_start_a_laz_decoder() {
+        let bytes = las(2, 1, &[(0.0, 0.0, 1.0, 2)], None);
+        let compressed = laz(&bytes, 8);
+        let share = Share { points: 1, decompress: None };
+        let read = read_tile(std::io::Cursor::new(&compressed), "tile", Given::default(), share);
+        assert!(matches!(read, Err(DataError::Format(message)) if message.contains("compression changed")));
+    }
+
+    #[test]
+    fn duplicate_projection_records_keep_the_first_and_still_check_the_last() {
+        let mut record = vec![0; 54];
+        record[18..20].copy_from_slice(&2112u16.to_le_bytes());
+        record[20..22].copy_from_slice(&1u16.to_le_bytes());
+        let mut bytes = Vec::new();
+        for value in 1..=3 {
+            bytes.extend_from_slice(&record);
+            bytes.push(value);
+        }
+        let read = |b: &[u8]| read_vlrs(&mut std::io::Cursor::new(b), 0, 3, false, None);
+        let kept = read(&bytes).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].data, [1]);
+        bytes.pop();
+        assert!(read(&bytes).is_err());
+    }
+
     /// A list's tiles have no filter yet: one asked for is refused, not left out unsaid.
     #[test]
     fn a_filter_on_a_lists_tile_is_refused() {
         let bytes = las(2, 1, &[(0.0, 0.0, 1.0, 2)], None);
-        let plan = Plan::Tile(Share { points: 1, decompress: 1 });
+        let plan = Plan::Tile(Share { points: 1, decompress: None });
         let read = |f: &PointFilter| points_of(std::io::Cursor::new(&bytes), "t", Given::default(), plan, f);
         assert!(read(&PointFilter::keep_all()).is_ok());
         assert!(read(&PointFilter::classes([2])).err().unwrap().to_string().contains("can't be filtered"));
