@@ -853,8 +853,8 @@ mod tests {
     }
 
     /// [PROJ's UTM examples](https://proj.org/en/stable/operations/projections/utm.html)
-    /// give centimetres. Allow 1 cm for rounding and the difference between PROJ's default
-    /// GRS80 and WGS 84, and about 2 cm (2e-7 degrees of latitude) on the way back.
+    /// give centimetres. Allow 1 cm for rounding the published coordinates and
+    /// 2e-7 degrees in both longitude and latitude on the way back.
     #[test]
     fn proj_published_utm_examples_forward_and_inverse() {
         for (place, fixed_zone, north, (east, northing), (automatic_zone, band)) in [
