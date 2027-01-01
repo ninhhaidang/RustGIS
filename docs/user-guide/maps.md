@@ -336,7 +336,15 @@ default 4096, 256 to 8192); **Walls**, the box's four sides from the ground's ed
 base, in the walls' colour, or, when a polygon layer colours them (`"walls": {"layer": …}`), each
 side with a picture of the classes, hatches and contacts the map shows on it, unlit and at the
 ground texture's pixel size; and **Base**, flat at the block's base. The texture holds no light:
-the 3D viewer lights the model, so a hillshade layer shown on the map is the one light baked in.
+the 3D viewer lights the model, so a hillshade layer shown on the map is the one light baked in;
+leave it out by listing the other layers in `"layers"`. That key, as `["Soils", "Roads"]`, names the
+layers the texture draws in place of the visible ones, over the built-in basemap (Paper, Ocean and
+so on). A basemap from the web is a tile layer, so it is drawn only when its name is listed. A layer
+listed but not drawn is said. The model also has a camera, **View**, that
+frames it as the map's view does (its bearing, pitch, scale and field of view), and a directional
+light, **Sun**, from the azimuth and altitude of the first Shaded Relief layer the view draws
+(315° and 45° without one), or from where the sun is at the view's time when it has one (by night,
+the terrain's light, said). The light's brightness is left to the 3D program.
 Units are metres east (x), up (y) and south (z) of the box's south-west corner, scaled as at the
 box's centre, with heights above sea level times the exaggeration drawn; the file's `extras` give the
 corner's longitude and latitude and that exaggeration. The view's sky, fog and shadows aren't in the model, nor the

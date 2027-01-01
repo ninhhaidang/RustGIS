@@ -18,6 +18,7 @@ mod water;
 
 pub(crate) use outline::Around;
 pub use outline::{Outline, Picks};
+pub use water::relief_sun;
 pub(crate) use water::{Glint, SHORE_PX, Water, paint_shore};
 
 /// Cells along each side of a tilted view's band laid over the relief while the map moves (the

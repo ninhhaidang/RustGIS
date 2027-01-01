@@ -75,7 +75,7 @@ pub use tiles::{Live, live as live_tiles};
 pub use rustgis_tiles;
 pub use tiles::{
     draws_pictures as tile_draws_pictures, fetch_error as tile_fetch_error, labelled_tile_layers, source_layers as tile_source_layers,
-    spec as tile_spec, style_view,
+    source_range as tile_source_range, spec as tile_spec, style_view,
 };
 
 /// Drops what is kept only to draw again sooner, for a system short of memory: the tile cache

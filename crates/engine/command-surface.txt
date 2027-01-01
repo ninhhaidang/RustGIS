@@ -352,7 +352,7 @@ map.drawingMode mode
 map.duplicate map? name?
 map.effects sunTime? weather? vignette? edges? stars? tiltShift? grain? brightness? contrast? saturation? sepia? reset?
 map.expandTiles name? index? id? on?
-map.exportBlock path texture?
+map.exportBlock path texture? layers?
 map.exportOrbit path frames? turn? width? height? dpi? speed?
 map.extent
 map.extractTiles index? name? id? bounds minZoom maxZoom path

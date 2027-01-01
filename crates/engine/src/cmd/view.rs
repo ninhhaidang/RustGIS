@@ -55,10 +55,10 @@ pub fn commands() -> Vec<C> {
             .export("Export Orbit", orbit_work)
             .view()
             .params(r#"{"path": "*.gif" | "*.zip" (PNG frames), "frames"?: 1 to 2000 (default 60), "turn"?: degrees the bearing turns by over the frames (default 360, once round; negative turns the other way), "width"?, "height"?: points (pixels at 96 dpi), 64 to 4096 (default 640 × 400), "dpi"?: 48 to 600 (default 96), "speed"?: milliseconds a GIF frame shows for (default 50; a GIF keeps it to the hundredth of a second)}"#),
-        C::new("map.exportBlock", "Export Block", "View › Scene", |s, p| super::exports::write_here(s, p, "map.exportBlock")).inputs(orbit_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("map.exportBlock", "Export Block", "View › Scene", |s, p| super::exports::write_here(s, p, "map.exportBlock")).inputs(super::block_model::inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .export("Export Block", super::block_model::export_work)
             .view()
-            .params(r#"{"path": "*.glb" | "*.gltf" (a 3D model of the map's block diagram: the ground with the map as its texture, the walls (in their colour, or each side with a picture of the classes and patterns a walls layer gives it) and the base), "texture"?: pixels on the block's longer side, 256 to 8192 (default 4096)}"#),
+            .params(r#"{"path": "*.glb" | "*.gltf" (a 3D model of the map's block diagram: the ground with the map as its texture, the walls (in their colour, or each side with a picture of the classes and patterns a walls layer gives it), the base, and the view's camera and light), "texture"?: pixels on the block's longer side, 256 to 8192 (default 4096), "layers"?: [layer name|id, or tile layer name] (what the ground's texture draws, hidden or not, over the built-in basemap (Paper, Ocean and so on) and with the graticule, and nothing else: a basemap from the web is a tile layer, drawn only when listed; default: the visible ones. A 3D tool lights the relief itself, so leave a hillshade out by listing the others)}"#),
         C::new("map.displayType", "Display Type", "View › Options", |s, p| {
             let fast = match ps(p, "mode").ok_or("mode is required")? {
                 "quality" => false,

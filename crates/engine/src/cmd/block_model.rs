@@ -1,8 +1,8 @@
 //! A block diagram as a 3D model (#2319): `map.exportBlock` writes the ground of a map's block
 //! (#1914) as the settled view lays it out (#2017, #2084), with the map drawn top down over the
-//! block's box as its texture, the walls along the box's sides down to the base, and the base, as
-//! binary glTF (`.glb`) or glTF with its buffer embedded (`.gltf`), for Blender, a web viewer or a
-//! slicer.
+//! block's box as its texture, the walls along the box's sides down to the base, the base, and the
+//! view's camera and light, as binary glTF (`.glb`) or glTF with its buffer embedded (`.gltf`), for
+//! Blender, a web viewer or a slicer.
 
 use base64::Engine as _;
 use rustgis_geom::Coord;
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{f, ps};
 use crate::Session;
+use crate::notice_text::NoticeText;
 
 /// The texture's pixels on the block's longer side when none is given, and the range allowed.
 const TEXTURE: f64 = 4096.0;
@@ -67,6 +68,125 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// The layers and tile layers `"layers"` names, which the ground's texture draws in place of the
+/// visible ones.
+struct Listed {
+    layers: Vec<u32>,
+    /// Places among the map's tile layers.
+    tiles: Vec<usize>,
+    /// Names that are no layer's now: a script may yet add it before its export.
+    missing: Vec<String>,
+}
+
+impl Listed {
+    /// The layers `p` lists, `None` when it lists none (the visible ones are drawn). A name is a
+    /// layer's (or its id), else a tile layer's.
+    fn of(map: &rustgis_map::Map, p: &Value) -> Result<Option<Listed>, String> {
+        let Some(list) = p.get("layers").filter(|v| !v.is_null()) else { return Ok(None) };
+        let bad = "layers is a list of layer names or ids, or of tile layers' names";
+        let list = list.as_array().ok_or(bad)?;
+        if list.len() > super::layer::MAX_LAYER_LIST {
+            return Err(format!("at most {} layers at a time", super::layer::MAX_LAYER_LIST));
+        }
+        let mut listed = Listed { layers: Vec::new(), tiles: Vec::new(), missing: Vec::new() };
+        for v in list {
+            match super::given_layer(map, &json!({"layer": v}), "layer").ok_or(bad)? {
+                Ok(l) => listed.layers.push(l.id),
+                Err(e) => {
+                    let name = v.as_str().ok_or(e)?;
+                    match map.tiles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
+                        Some(tile) => listed.tiles.push(tile),
+                        None => listed.missing.push(name.to_string()),
+                    }
+                }
+            }
+        }
+        Ok(Some(listed))
+    }
+
+    /// Shows these layers of `map`, hidden or not and whatever their groups, and no others.
+    fn show(&self, map: &mut rustgis_map::Map) {
+        let groups: std::collections::HashSet<u32> = self.layers.iter().flat_map(|l| map.groups_of(*l)).map(|g| g.id).collect();
+        for l in &mut map.layers {
+            l.visible = self.layers.contains(&l.id);
+        }
+        for g in map.groups.iter_mut().filter(|g| groups.contains(&g.id)) {
+            g.visible = true;
+        }
+        for (i, t) in map.tiles.iter_mut().enumerate() {
+            t.visible = self.tiles.contains(&i);
+        }
+    }
+
+    /// The names of these layers that `map`, showing them, didn't draw in a view of `camera` just
+    /// rendered: wholly transparent, outside their scale or zoom range, with a source that can't be
+    /// read and nothing of it held, or a tile layer off its date or whose archive can't be read.
+    /// Tiles that couldn't be read are the render's to say.
+    fn undrawn(&self, map: &rustgis_map::Map, camera: &rustgis_map::Camera) -> Vec<String> {
+        use rustgis_render::rustgis_tiles::template::{style_zoom, zoom_for};
+        let scale = map.ground_res_at(camera) / rustgis_geom::PIXEL_M;
+        // As the tile layers choose their zoom: from their coarsest on, the layer's own or its
+        // source's as the render read it (a style's layers each have theirs, not judged here).
+        let too_far = |t: &rustgis_map::TileLayer| {
+            let range = if super::tiles::takes_zoom_range(t) {
+                Some((t.min_zoom, t.max_zoom, (t.kind != rustgis_map::TileKind::Vector).then_some(t.tile_size)))
+            } else {
+                rustgis_render::tile_source_range(t)
+            };
+            range.is_some_and(|(min, max, size)| {
+                let z = size.map_or(style_zoom(camera.res).floor() as u8, |size| zoom_for(camera.res, size, max));
+                z < min || style_zoom(camera.res) + 0.5 < f32::from(min)
+            })
+        };
+        let left_out = |t: &rustgis_map::TileLayer| !t.draws() || t.opacity <= 0.0 || too_far(t);
+        // A wholly transparent layer still draws its labels and its selection.
+        let unseen = |l: &rustgis_map::Layer| map.layer_opacity(l) <= 0.0 && !l.labels.enabled && l.selection.is_empty();
+        // A failed read leaves the rows read before it, which are drawn.
+        let unread = |l: &rustgis_map::Layer| {
+            crate::attention::has_source_error(l)
+                && l.dataset.features.is_empty()
+                && l.source.as_ref().is_none_or(|s| s.chunk_source().is_none())
+        };
+        let layers = map
+            .layers
+            .iter()
+            .filter(|l| self.layers.contains(&l.id) && (!map.draws_at(l, scale) || unseen(l) || unread(l)))
+            .map(|l| l.name.clone());
+        let tiles = map.tiles.iter().enumerate().filter(|(i, t)| self.tiles.contains(i) && left_out(t));
+        layers.chain(tiles.map(|(_, t)| t.name.clone())).collect()
+    }
+}
+
+/// What `map.exportBlock` reads: the map as its texture draws it, so a hidden tile layer that
+/// `"layers"` shows counts among the sources.
+pub(crate) fn inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    let Some(listed) = Listed::of(input.map(), p)? else { return Ok(super::tiles::render_inputs(input.map())) };
+    let mut map = input.map().clone();
+    listed.show(&mut map);
+    let mut inputs = super::tiles::render_inputs(&map);
+    inputs.future_layers = listed.missing;
+    Ok(inputs)
+}
+
+/// The view's camera and light as the model holds them, and the document's `extras`.
+struct Scene {
+    camera: Value,
+    /// The nodes placing the camera and the light.
+    nodes: [Value; 2],
+    extras: Value,
+}
+
+/// The azimuth and altitude (degrees) of the light of `map`'s view over the ground at `at`: the sun
+/// at the view's time when it has one, else the terrain's ([`terrain::relief_sun`]); and whether
+/// the view's sun is below the horizon, where it lights nothing, so the terrain's stands in for it.
+fn light(map: &rustgis_map::Map, camera: &rustgis_map::Camera, at: Coord) -> ((f64, f64), bool) {
+    let sun = map.view.effects.sun_time.map(|t| rustgis_render::post::sun_position(rustgis_geom::merc_to_lonlat(at), t));
+    match sun {
+        Some(sun) if sun.1 > 0.0 => (sun, false),
+        _ => (terrain::relief_sun(map, camera), sun.is_some()),
+    }
+}
+
 /// `map.exportBlock`'s reading of the session (the path, the texture's size, a copy of the map
 /// with its block), and the work that writes the model: on a thread of its own from the app, with
 /// progress and Cancel, since it waits for elevation
@@ -88,7 +208,11 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             .filter(|t| (TEXTURE_RANGE.0..=TEXTURE_RANGE.1).contains(t))
             .ok_or(format!("texture is pixels on the block's longer side, {} to {}", TEXTURE_RANGE.0, TEXTURE_RANGE.1))?,
     };
-    let mut map = s.map().detached();
+    let (mut map, view_size) = (s.map().detached(), s.view_size);
+    let listed = Listed::of(&map, p)?;
+    if let Some(name) = listed.as_ref().and_then(|l| l.missing.first()) {
+        return Err(rustgis_data::error::ErrorCode::LayerNotFound.message(format!("no layer named '{name}'")));
+    }
     let Some(t) = map.view.terrain.as_ref() else {
         return Err("the map has no terrain: set one with map.terrain, with a \"block\"".into());
     };
@@ -106,6 +230,9 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     Ok(Box::new(move || {
         let mut notes = Vec::new();
         let mut draw_notes = Vec::new();
+        // What is said once the file is written, each with its loss code, as text a translated
+        // interface can show in its language.
+        let mut said: Vec<(Option<rustgis_data::loss::LossCode>, NoticeText)> = Vec::new();
         let written = (|| {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             if round {
@@ -140,12 +267,45 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
                 }
             };
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            // The view's camera and light, read before the map is changed for the texture. The camera
+            // turns about the view's centre at height 0, as the view's own does, so the model is
+            // framed as the map is. As drawn: a camera set from outside a command may not be clamped.
+            let centre = Coord::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let mut eye = map.camera;
+            eye.clamp();
+            let aim = [(eye.center.x - x0) * k, 0.0, -(eye.center.y - y0) * k];
+            let (camera, eye_node) = super::sharing::viewpoint(&eye, view_size, eye.res * k, aim);
+            let ((azimuth, altitude), night) = light(&map, &eye, centre);
+            let light_node = json!({
+                "name": "Sun",
+                "rotation": super::sharing::looking((azimuth + 180.0).to_radians(), (90.0 - altitude).to_radians()),
+                "extensions": {"KHR_lights_punctual": {"light": 0}},
+            });
             map.view.terrain = None;
             let fx = &mut map.view.effects;
             (fx.weather, fx.sun_time, fx.vignette, fx.tilt_shift, fx.grain) = (rustgis_map::view::Weather::None, None, false, false, false);
-            let camera = rustgis_map::Camera::new(Coord::new((x0 + x1) / 2.0, (y0 + y1) / 2.0), res);
-            let view = rustgis_render::View { width: tw, height: th, pixels_per_point: 1.0, camera, sky: false };
+            let above = rustgis_map::Camera::new(centre, res);
+            if let Some(listed) = &listed {
+                listed.show(&mut map);
+            }
+            let view = rustgis_render::View { width: tw, height: th, pixels_per_point: 1.0, camera: above, sky: false };
             let placed = rustgis_render::render_placed(&mut map, &view)?;
+            if let Some(listed) = &listed {
+                let undrawn = listed.undrawn(&map, &above);
+                if !undrawn.is_empty() {
+                    said.push((
+                        Some(rustgis_data::loss::LossCode::DroppedLayer),
+                        NoticeText::format(
+                            "{path}: {count} of the layers listed aren't in the texture (wholly transparent, outside their scale or zoom range at its size, off their date, or their data can't be read): {layers}",
+                            [
+                                ("path", path.clone().into()),
+                                ("count", undrawn.len().to_string().into()),
+                                ("layers", crate::names_said(&undrawn).into()),
+                            ],
+                        ),
+                    ));
+                }
+            }
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let png = rustgis_render::png::within(&placed.pixmap, &no_limit)?;
             let sw = rustgis_geom::merc_to_lonlat(Coord::new(x0, y0));
@@ -156,7 +316,8 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
                 "metresPerMercatorUnit": k,
                 "credits": placed.credits,
             });
-            let bytes = gltf([&ground_mesh, &base], &walls, &png, &sides, block.walls, glb, extras)?;
+            let scene = Scene { camera, nodes: [eye_node, light_node], extras };
+            let bytes = gltf([&ground_mesh, &base], &walls, &png, &sides, block.walls, glb, scene)?;
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
             let warn = rustgis_data::diagnostics::Severity::Warning;
@@ -194,21 +355,58 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             if pending {
                 notes.push((warn, format!("{path}: elevation tiles were still on their way, so part of the ground is coarser or at 0: export again once the map has drawn them")));
             }
-            let info = rustgis_data::diagnostics::Severity::Info;
+            if night {
+                said.push((
+                    None,
+                    NoticeText::format(
+                        "{path}: the sun is below the horizon at the view's time, so the model has the terrain's light instead (azimuth {azimuth}°, altitude {altitude}°)",
+                        [
+                            ("path", path.clone().into()),
+                            ("azimuth", format!("{azimuth:.0}").into()),
+                            ("altitude", format!("{altitude:.0}").into()),
+                        ],
+                    ),
+                ));
+            }
             if round {
                 notes.push((
                     warn,
                     format!("{path}: the block is {cut} on the map but the box round it in the model, based below all its ground: {kind} aren't in the model yet"),
                 ));
             }
-            notes.push((info, format!("{path}: the ground with the map as its texture, the walls and the base; the view's sky, fog, light and shadows are left to the 3D viewer")));
+            said.push((
+                None,
+                NoticeText::format(
+                    "{path}: the ground with the map as its texture, the walls and the base, with the view's camera and light; its sky, fog and shadows are left to the 3D viewer",
+                    [("path", path.clone().into())],
+                ),
+            ));
             let triangles: usize = [&ground_mesh, &base].into_iter().chain(&walls).map(|m| m.tris.len() / 3).sum();
             Ok(json!({"path": path, "bytes": bytes.len(), "texture": [tw as u32, th as u32], "grid": [nx, ny], "triangles": triangles}))
         })();
         if written.is_err() {
             notes.clear();
+            said.clear();
         }
-        super::exports::drawn_with_notes(std::slice::from_ref(&map), notes, draw_notes, written, path)
+        let mut wrote = super::exports::drawn_with_notes(std::slice::from_ref(&map), notes, draw_notes, written, path)?;
+        wrote.refused_notes.extend(said.iter().map(|(loss, text)| rustgis_data::loss::Note {
+            loss: *loss,
+            text: text.english(),
+            tally: None,
+        }));
+        let exported = wrote.then.take();
+        wrote.then = Some(Box::new(move |s: &mut Session, answer: &mut Value| {
+            let mark = s.notice_mark();
+            for (loss, text) in said {
+                match loss {
+                    Some(code) => s.notify_loss(code, text),
+                    None => s.notify_text(text, false),
+                }
+            }
+            s.retain_written_notices(mark);
+            exported.map_or(Ok(()), |exported| exported(s, answer))
+        }));
+        Ok(wrote)
     }))
 }
 
@@ -362,7 +560,9 @@ const SIDES: [&str; 4] = ["South", "East", "North", "West"];
 /// The model's glTF 2.0: meshes Ground (`ground`, textured with `png`), Walls and Base (`base`, in
 /// the walls' `colour`), one node each; binary glTF when `glb`, otherwise the JSON with its buffer
 /// as a data URI. The walls are one primitive in `colour`, or, with a picture of each of the
-/// `walls` in `sides` (PNG), a primitive a side textured with it.
+/// `walls` in `sides` (PNG), a primitive a side textured with it. The `scene`'s camera and light
+/// (`KHR_lights_punctual`) have a node each after the meshes'; the light's brightness is left out,
+/// so each program takes its own default (Blender and web viewers read the unit differently).
 fn gltf(
     [ground, base]: [&Mesh; 2],
     walls: &[Mesh],
@@ -370,7 +570,7 @@ fn gltf(
     sides: &[Vec<u8>],
     colour: rustgis_map::Rgba,
     glb: bool,
-    extras: Value,
+    scene: Scene,
 ) -> Result<Vec<u8>, String> {
     let mut buf: Vec<u8> = Vec::new();
     let (mut views, mut accessors) = (Vec::<Value>::new(), Vec::<Value>::new());
@@ -443,11 +643,15 @@ fn gltf(
     if !glb {
         buffer["uri"] = json!(format!("data:application/octet-stream;base64,{}", base64::engine::general_purpose::STANDARD.encode(&buf)));
     }
+    let Scene { camera, nodes: [eye, sun], extras } = scene;
     let doc = json!({
         "asset": {"version": "2.0", "generator": "RustGIS map.exportBlock"},
+        "extensionsUsed": ["KHR_lights_punctual"],
+        "extensions": {"KHR_lights_punctual": {"lights": [{"name": "Sun", "type": "directional"}]}},
         "scene": 0,
-        "scenes": [{"name": "Block", "nodes": [0, 1, 2]}],
-        "nodes": [{"name": "Ground", "mesh": 0}, {"name": "Walls", "mesh": 1}, {"name": "Base", "mesh": 2}],
+        "scenes": [{"name": "Block", "nodes": [0, 1, 2, 3, 4]}],
+        "nodes": [{"name": "Ground", "mesh": 0}, {"name": "Walls", "mesh": 1}, {"name": "Base", "mesh": 2}, eye, sun],
+        "cameras": [camera],
         "meshes": out,
         "materials": materials,
         "textures": textures,

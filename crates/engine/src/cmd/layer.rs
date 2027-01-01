@@ -16377,7 +16377,7 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 /// The most layers one command takes in a list.
-const MAX_LAYER_LIST: usize = 10_000;
+pub(super) const MAX_LAYER_LIST: usize = 10_000;
 
 /// The layers a command acts on: `layer` as a name or id, or a list of them; else the layer
 /// selection (the active layer alone when nothing else is picked).

@@ -715,17 +715,36 @@ pub(super) fn of(map: &Map, camera: &Camera, ground: &Ground) -> Option<Arc<Wate
 /// 14° off the normal.
 const GLINT_SHININESS: i32 = 24;
 
-/// The sun the water glints in when no Shaded Relief layer is drawn: the hillshade's usual one,
+/// The sun of a terrain when no Shaded Relief layer is drawn: the hillshade's usual one,
 /// azimuth 315° (north-west) and altitude 45°.
-const GLINT_SUN: (f64, f64) = (315.0, 45.0);
+const USUAL_SUN: (f64, f64) = (315.0, 45.0);
+
+/// The sun that lights `map`'s terrain in a view of `camera`, its azimuth and altitude (degrees,
+/// the altitude 0 to 90): that of the first Shaded Relief layer drawn at the view's centre (shown,
+/// its groups too, within their scale ranges, and not wholly transparent, as `relief_water` takes
+/// it), or [`USUAL_SUN`].
+pub fn relief_sun(map: &Map, camera: &Camera) -> (f64, f64) {
+    let scale = map.ground_res_at(camera) / rustgis_geom::PIXEL_M;
+    let (azimuth, altitude) = map
+        .layers
+        .iter()
+        .filter(|l| map.draws_at(l, scale) && map.layer_opacity(l) > 0.0)
+        .find_map(|l| match l.raster.as_ref()?.style.renderer {
+            rustgis_map::RasterRenderer::ShadedRelief { azimuth, altitude, .. } if azimuth.is_finite() && altitude.is_finite() => {
+                Some((azimuth, altitude))
+            }
+            _ => None,
+        })
+        .unwrap_or(USUAL_SUN);
+    (azimuth, altitude.clamp(0.0, 90.0))
+}
 
 /// The least glint (a share of the way to white) worth drawing: under one level of 8-bit colour.
 const GLINT_LEAST: f64 = 0.5 / 255.0;
 
 /// A tilted view's sun glint on the terrain's water (#1915): where the flat water would reflect
 /// the sun toward the eye, its colour goes toward white, broad and faint, so the water shines a
-/// little on the sun's side. The sun is the first Shaded Relief layer drawn at the view's centre's,
-/// or [`GLINT_SUN`].
+/// little on the sun's side. The sun is [`relief_sun`]'s.
 pub(crate) struct Glint {
     water: Arc<Water>,
     /// The tilted view's camera, and its eye in the frame of [`Camera::ground_px`] (logical px).
@@ -749,19 +768,8 @@ impl Glint {
             return None;
         }
         let water = ground.water.clone()?;
-        // A Shaded Relief layer drawn at the view's centre (shown, its groups too, within their
-        // scale ranges, and not wholly transparent), as `relief_water` takes it.
-        let scale = map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M;
-        let (azimuth, altitude) = map
-            .layers
-            .iter()
-            .filter(|l| map.draws_at(l, scale) && map.layer_opacity(l) > 0.0)
-            .find_map(|l| match l.raster.as_ref()?.style.renderer {
-                rustgis_map::RasterRenderer::ShadedRelief { azimuth, altitude, .. } => Some((azimuth, altitude)),
-                _ => None,
-            })
-            .unwrap_or(GLINT_SUN);
-        let (a, e) = (azimuth.to_radians(), altitude.clamp(0.0, 90.0).to_radians());
+        let (azimuth, altitude) = relief_sun(map, &view.camera);
+        let (a, e) = (azimuth.to_radians(), altitude.to_radians());
         // East and south (the map's x right and y down), turned to the view's bearing as
         // `Camera::ground_px` turns the map.
         let (ux, uy) = (a.sin() * e.cos(), -a.cos() * e.cos());
@@ -1816,7 +1824,7 @@ mod tests {
         let dem = m.layers.iter().find(|l| l.raster.is_some()).map(|l| l.id).unwrap();
         m.layer_mut(dem).unwrap().max_scale = Some(1e12);
         let north_west = sun(&m);
-        let (a, e) = (GLINT_SUN.0.to_radians(), GLINT_SUN.1.to_radians());
+        let (a, e) = (USUAL_SUN.0.to_radians(), USUAL_SUN.1.to_radians());
         let want = [a.sin() * e.cos(), -a.cos() * e.cos(), e.sin()];
         assert!(north_west.iter().zip(want).all(|(s, w)| (s - w).abs() < 1e-9), "{north_west:?} against {want:?}");
         // Wholly transparent, by itself or its group, the relief's sun is not used either.

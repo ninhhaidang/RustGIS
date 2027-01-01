@@ -205,11 +205,27 @@ pub fn sun_elevation(c: Coord, t: f64) -> f64 {
 
 /// [`sun_elevation`] with the day of the year already worked out.
 fn sun_elevation_on(c: Coord, t: f64, doy: f64) -> f64 {
-    let decl = (-23.44f64).to_radians() * ((360.0 / 365.0) * (doy + 10.0)).to_radians().cos();
-    let utc_hours = (t / 3600.0).rem_euclid(24.0);
-    let hour_angle = ((utc_hours - 12.0) * 15.0 + c.x).to_radians();
+    let (decl, hour_angle) = sun_angles(c, t, doy);
     let lat = c.y.to_radians();
     (lat.sin() * decl.sin() + lat.cos() * decl.cos() * hour_angle.cos()).asin().to_degrees()
+}
+
+/// The sun's declination and its hour angle at a place and time (radians).
+fn sun_angles(c: Coord, t: f64, doy: f64) -> (f64, f64) {
+    let decl = (-23.44f64).to_radians() * ((360.0 / 365.0) * (doy + 10.0)).to_radians().cos();
+    let utc_hours = (t / 3600.0).rem_euclid(24.0);
+    (decl, ((utc_hours - 12.0) * 15.0 + c.x).to_radians())
+}
+
+/// The sun's azimuth (degrees clockwise from north, 0 to 360) and elevation (degrees) at a place
+/// and time, as good as [`sun_elevation`].
+pub fn sun_position(c: Coord, t: f64) -> (f64, f64) {
+    let doy = day_of_year((t / 86_400.0).clamp(-1e7, 1e7));
+    let (decl, hour_angle) = sun_angles(c, t, doy);
+    let lat = c.y.to_radians();
+    let east = -decl.cos() * hour_angle.sin();
+    let north = decl.sin() * lat.cos() - decl.cos() * lat.sin() * hour_angle.cos();
+    (east.atan2(north).to_degrees().rem_euclid(360.0), sun_elevation_on(c, t, doy))
 }
 
 /// Darkens the night side; twilight fades over the six degrees below the horizon.
@@ -378,6 +394,15 @@ mod tests {
         let noon = 1_710_936_000.0; // 2024-03-20 12:00 UTC
         assert!(sun_elevation(Coord::new(0.0, 0.0), noon) > 80.0);
         assert!(sun_elevation(Coord::new(0.0, 0.0), noon + 43_200.0) < -80.0);
+        // From 45° N that noon the sun stands due south, 45° up; six hours before it rises in the
+        // east, six hours after it sets in the west. From 45° S it is due north at noon.
+        let off = |a: f64, b: f64| ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs();
+        for (lat, hours, azimuth, elevation) in
+            [(45.0, 0.0, 180.0, 45.0), (45.0, -6.0, 90.0, 0.0), (45.0, 6.0, 270.0, 0.0), (-45.0, 0.0, 0.0, 45.0)]
+        {
+            let (a, e) = sun_position(Coord::new(0.0, lat), noon + hours * 3600.0);
+            assert!(off(a, azimuth) < 1.0 && (e - elevation).abs() < 1.0, "{lat}, {hours} h: {a}, {e}");
+        }
         let mut pm = Pixmap::new(40, 40).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(200, 60, 60, 255));
         let fx = ViewEffects { vignette: true, sepia: 50.0, weather: Weather::Fog, ..ViewEffects::default() };
