@@ -824,10 +824,12 @@ pub fn follow_layer_filter(app: &mut RustGisApp) {
     }
     // The active layer follows the filter: one it hides stops being active (the Style and Data
     // tabs never act on a layer out of sight), and is selected again once the filter shows it,
-    // unless another layer was picked meanwhile.
-    let q = filter_query(&app.ui.layer_filter);
+    // unless another layer was picked meanwhile. The phone interface lists every layer and has no
+    // filter box, so a filter typed in the desktop interface before the switch waits there.
+    let q = if app.chrome.is_some() { String::new() } else { filter_query(&app.ui.layer_filter) };
+    let view = app.ui.layers_view;
     // Whether the filter shows layer `id` (None: the map has no such layer).
-    let shown = |s: &Session, id: u32| s.map().layer(id).map(|l| filter_shows(&q, &l.name));
+    let shown = |s: &Session, id: u32| s.map().layer(id).map(|l| layer_shows(s.map(), view, &q, l));
     // Layers picked together are the ones in sight too: a removal must not take one the filter hides.
     let picked = app.session.selected_layers();
     if picked.len() > 1 {
@@ -876,7 +878,8 @@ pub fn follow_layer_filter(app: &mut RustGisApp) {
 /// layer on the next frame (Show Me makes a step's layer active to open its symbology).
 pub fn reveal_in_filter(app: &mut RustGisApp, id: u32) {
     let q = filter_query(&app.ui.layer_filter);
-    if app.session.map().layer(id).is_some_and(|l| !filter_shows(&q, &l.name)) {
+    let (map, view) = (app.session.map(), app.ui.layers_view);
+    if map.layer(id).is_some_and(|l| !layer_shows(map, view, &q, l)) {
         app.ui.layer_filter.clear();
         app.ui.layer_filter_hid = None;
     }
@@ -896,6 +899,18 @@ fn filter_shows(q: &str, name: &str) -> bool {
     let fold = rustgis_engine::plugins::TreeNode::fold;
     // As typed only for a filter of accents alone, which the fold leaves nothing of.
     q.is_empty() || if fold(q).is_empty() { name.to_lowercase().contains(q) } else { fold(name).contains(q) }
+}
+
+/// Whether the filter `q` matches the name of a layer group or of one holding it: the drawing
+/// order view then lists all that is inside.
+fn group_shows(m: &Map, group: u32, q: &str) -> bool {
+    m.group_chain(group).iter().any(|g| filter_shows(q, &g.name))
+}
+
+/// Whether the Layers pane's `view` lists `layer` under the filter `q`: by its own name, or, in
+/// the drawing order view, by that of a group holding it ([`group_shows`]).
+fn layer_shows(m: &Map, view: LayersView, q: &str, layer: &Layer) -> bool {
+    filter_shows(q, &layer.name) || (view == LayersView::DrawingOrder && m.group_of(layer.id).is_some_and(|g| group_shows(m, g.id, q)))
 }
 
 /// The Layers pane: the name filter and the view buttons, then the map's entry (right-click for
@@ -1031,7 +1046,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                             }
                             let above = tile_rows.get(tiles_before..).and_then(|r| r.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b)));
                             let rows_before = rows.len();
-                            if group_listed(app.session.map(), group.id, &shows) && shown.insert(group.id) {
+                            if group_listed(app.session.map(), group.id, &q) && shown.insert(group.id) {
                                 layer_group_row(app, ui, group, &layers, scale, reorder, &mut rows, 1, t);
                             }
                             if let Some(above) = above.filter(|_| rows.len() > rows_before) {
@@ -1692,21 +1707,20 @@ fn layer_group_row(
         if group.expanded || filtering {
             let items = app.session.map().outline(Some(group.id));
             // A name matching here or above lists all that is inside.
-            let all = app.session.map().group_chain(group.id).iter().any(|g| filter_shows(&q, &g.name));
-            let shows = |name: &str| filter_shows(&q, name);
+            let all = group_shows(app.session.map(), group.id, &q);
             ui.indent("children", |ui| {
                 for item in items {
                     match item {
                         Outline::Layer(id) => {
                             let Some(layer) = layers.iter().find(|l| l.id == id) else { continue };
-                            if all || shows(&layer.name) {
+                            if all || filter_shows(&q, &layer.name) {
                                 let rect = layer_row(app, ui, layer, scale, reorder, t);
                                 rows.push(DropRow { id, rect, group: Some(group.id), header: false });
                             }
                         }
                         Outline::Group(sub) => {
                             let Some(sub) = app.session.map().group(sub).cloned() else { continue };
-                            if depth < MAX_GROUP_DEPTH && (all || group_listed(app.session.map(), sub.id, &shows)) {
+                            if depth < MAX_GROUP_DEPTH && (all || group_listed(app.session.map(), sub.id, &q)) {
                                 layer_group_row(app, ui, &sub, layers, scale, reorder, rows, depth + 1, t);
                             }
                         }
@@ -1717,13 +1731,12 @@ fn layer_group_row(
     });
 }
 
-/// Whether the drawing order view lists a layer group under a filter (`shows` tells the names
-/// it matches; unfiltered, all): its name, a group's holding it, or one of its layers' or
-/// subgroups' names.
-fn group_listed(m: &Map, group: u32, shows: &dyn Fn(&str) -> bool) -> bool {
-    m.group_chain(group).iter().any(|g| shows(&g.name))
-        || m.group_layers(group).iter().filter_map(|id| m.layer(*id)).any(|l| shows(&l.name))
-        || m.subgroups(group).iter().filter_map(|g| m.group(*g)).any(|g| shows(&g.name))
+/// Whether the drawing order view lists a layer group under the filter `q` (empty: all): its
+/// name, a group's holding it ([`group_shows`]), or one of its layers' or subgroups' names.
+fn group_listed(m: &Map, group: u32, q: &str) -> bool {
+    group_shows(m, group, q)
+        || m.group_layers(group).iter().filter_map(|id| m.layer(*id)).any(|l| filter_shows(q, &l.name))
+        || m.subgroups(group).iter().filter_map(|g| m.group(*g)).any(|g| filter_shows(q, &g.name))
 }
 
 /// A group's name with the names of the groups holding it, outermost first: "Base map ›
@@ -15109,6 +15122,121 @@ pub(crate) mod tests {
         let _ = app.run("map.new", json!({"name": "Second"}));
         follow_layer_filter(&mut app);
         assert_eq!((app.ui.layer_filter.as_str(), app.ui.layer_filter_hid), ("", None));
+    }
+
+    /// A layer listed because a group's name matches the filter stays active (#6402).
+    #[test]
+    fn a_layer_listed_by_its_groups_name_stays_active() {
+        let mut app = RustGisApp::with_sample();
+        let (countries, cities) = (layer(&app, "Countries"), layer(&app, "Cities"));
+        app.run("group.add", json!({"name": "Basemap", "layers": [countries]})).unwrap();
+        app.run("group.add", json!({"name": "Inner", "layers": [cities]})).unwrap();
+        app.run("group.setParent", json!({"group": "Inner", "parent": "Basemap"})).unwrap();
+        follow_layer_filter(&mut app);
+        app.ui.layer_filter = "basemap".into();
+        // In its group, or one further in.
+        for id in [countries, cities] {
+            app.run("layer.select", json!({"layer": id})).unwrap();
+            follow_layer_filter(&mut app);
+            assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (Some(id), None));
+            reveal_in_filter(&mut app, id);
+            assert_eq!(app.ui.layer_filter, "basemap", "it is in sight already");
+        }
+        // Picked together: those in the group stay picked, one outside it is let go.
+        let rivers = layer(&app, "Rivers");
+        app.run("layer.select", json!({"layer": [rivers, countries, cities]})).unwrap();
+        follow_layer_filter(&mut app);
+        let mut picked = app.session.selected_layers();
+        picked.sort_unstable();
+        let mut listed = vec![countries, cities];
+        listed.sort_unstable();
+        assert_eq!(picked, listed);
+        app.run("layer.select", json!({"layer": cities})).unwrap();
+        // The other views list layers by their own names only, so there it is out of sight.
+        app.ui.layers_view = LayersView::DataSource;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (None, Some(cities)));
+        app.ui.layers_view = LayersView::DrawingOrder;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter_hid), (Some(cities), None));
+    }
+
+    /// The rows the pane draws are the layers `layer_shows` counts as listed, in every view, with
+    /// groups nested, folded or renamed; a click on one under its group's name keeps it active (#6402).
+    #[test]
+    fn the_rows_drawn_are_the_layers_the_filter_counts_as_listed() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_four_layer_sample();
+        app.run("group.add", json!({"name": "Outer", "layers": ["Countries", "Rivers", "Lakes"]})).unwrap();
+        app.run("group.add", json!({"name": "Water", "parent": "Outer", "layers": ["Rivers", "Lakes"]})).unwrap();
+        app.run("group.expand", json!({"group": "Water"})).unwrap();
+        app.run("group.expand", json!({"group": "Outer"})).unwrap();
+        assert!(app.session.map().groups.iter().all(|g| !g.expanded), "both folded");
+        let (rivers, countries) = (layer(&app, "Rivers"), layer(&app, "Countries"));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        let sorted = |mut ids: Vec<u32>| {
+            ids.sort_unstable();
+            ids
+        };
+        for view in [LayersView::DrawingOrder, LayersView::DataSource, LayersView::Selection] {
+            for (typed, in_order) in [("outer", 3), ("WATER", 2), ("riv", 1), ("t", 4), ("nothing", 0)] {
+                h.state_mut().ui.layers_view = view;
+                h.state_mut().ui.layer_filter = typed.into();
+                h.run_steps(2);
+                let app = h.state();
+                let (m, q) = (app.session.map(), filter_query(typed));
+                let counted = m.layers.iter().filter(|l| layer_shows(m, view, &q, l)).map(|l| l.id).collect();
+                assert_eq!(sorted(app.ui.layer_rows.clone()), sorted(counted), "{view:?} {typed}");
+                if view == LayersView::DrawingOrder {
+                    assert_eq!(app.ui.layer_rows.len(), in_order, "{typed}");
+                }
+            }
+        }
+        h.state_mut().ui.layers_view = LayersView::DrawingOrder;
+        h.state_mut().ui.layer_filter = "outer".into();
+        h.run_steps(2);
+        for (name, id) in [("Countries", countries), ("Rivers", rivers)] {
+            h.get_by_label(name).click();
+            h.run_steps(3);
+            assert_eq!(h.state().session.active_layer, Some(id), "{name} stays active");
+        }
+        // The group renamed while the filter is on hides the layer; named back, it is active again.
+        h.state_mut().run("group.set", json!({"group": "Outer", "name": "Else"})).unwrap();
+        h.run_steps(2);
+        assert_eq!((h.state().session.active_layer, h.state().ui.layer_rows.len()), (None, 0));
+        h.state_mut().run("group.set", json!({"group": "Else", "name": "Outer"})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().session.active_layer, Some(rivers));
+    }
+
+    /// The phone interface lists every layer and has no filter box: a filter typed in the desktop
+    /// interface before the switch hides nothing there, and applies again on the way back.
+    #[test]
+    fn a_layer_filter_waits_while_the_phone_interface_is_on() {
+        let mut app = RustGisApp::with_sample();
+        let (countries, cities) = (layer(&app, "Countries"), layer(&app, "Cities"));
+        app.run("layer.select", json!({"layer": countries})).unwrap();
+        follow_layer_filter(&mut app);
+        app.ui.layer_filter = "riv".into();
+        follow_layer_filter(&mut app);
+        assert_eq!(app.session.active_layer, None, "hidden");
+        app.chrome = Some(|_, _| {});
+        follow_layer_filter(&mut app);
+        assert_eq!(app.session.active_layer, Some(countries), "its list shows it");
+        app.run("layer.select", json!({"layer": cities})).unwrap();
+        follow_layer_filter(&mut app);
+        assert_eq!(app.session.active_layer, Some(cities), "a row tapped stays active");
+        app.chrome = None;
+        follow_layer_filter(&mut app);
+        assert_eq!((app.session.active_layer, app.ui.layer_filter.as_str()), (None, "riv"));
     }
 
     #[test]
