@@ -2,7 +2,7 @@
 //! only with those nearby, for Select Layer By Location and Spatial Join (#6273). Where no edges
 //! meet, the outlines near are still gone through once, to tell inside from outside.
 
-use geo::{Coord, Geometry, Intersects, Line, LineString, MultiPolygon, Polygon};
+use geo::{Coord, CoordsIter, Geometry, Intersects, Line, LineString, MultiPolygon, Polygon};
 use rustgis_geom::Extent;
 
 use crate::extent_index::ExtentIndex;
@@ -112,6 +112,22 @@ impl<'g> EdgeIndex<'g> {
             self.parts.iter().filter(near).any(|s| s.holds(&o.first) || o.holds(&s.first))
         }))
     }
+
+    /// Whether the geometry contains `other`, as geo's `Contains` answers, or `None` where only that
+    /// can say: an edge of this geometry has a box that meets the box around all of `other`, or
+    /// `other` is points, empty, or one [`count_parts_and_runs`] doesn't count.
+    ///
+    /// With no edge in that box, no outline or hole passes through it, so every place in it is in the
+    /// same polygons, and `other` is inside or outside as any one of its vertices is. geo's relate
+    /// says the same: with no edges meeting, it places each ring and line of `other` by a vertex.
+    pub(crate) fn contains(&self, other: &Geometry<f64>) -> Option<bool> {
+        let (first, ext) = first_and_extent(other)?;
+        let near = |i| self.runs.get(i).is_none_or(|r: &Run<'_>| edges(r.coords).any(|e| edge_extent(&e).intersects(&ext)));
+        if self.index.any_candidate(&ext, near) {
+            return None;
+        }
+        Some(self.parts.iter().any(|p| p.ext.intersects(&ext) && p.holds(&first)))
+    }
 }
 
 impl Run<'_> {
@@ -146,6 +162,21 @@ fn extent_if_finite(coords: &[Coord<f64>]) -> Option<Extent> {
         e.expand(rustgis_geom::Coord::new(c.x, c.y));
     }
     Some(e)
+}
+
+/// The first vertex of a line or polygon geometry and the box around every one, holes' too (a hole
+/// may lie outside its ring). `None` for what [`parts_and_runs`] leaves to geo, and with no vertex.
+fn first_and_extent(g: &Geometry<f64>) -> Option<(Coord<f64>, Extent)> {
+    let counted: Result<_, std::convert::Infallible> = count_parts_and_runs(g, &mut || Ok(()));
+    counted.ok().flatten()?;
+    let mut ext = Extent::EMPTY;
+    for c in g.coords_iter() {
+        if !c.x.is_finite() || !c.y.is_finite() {
+            return None;
+        }
+        ext.expand(rustgis_geom::Coord::new(c.x, c.y));
+    }
+    Some((g.coords_iter().next()?, ext))
 }
 
 #[derive(Clone, Copy)]
@@ -425,6 +456,107 @@ mod tests {
         let in_the_hole = one(Polygon::new(square(-1.0, -1.0, 2.0), vec![square(3.0, 0.0, 2.0)]));
         assert!(!holed.intersects(&in_the_hole));
         assert_eq!(index(&holed).meets(&in_the_hole), Some(false), "only holes meet");
+    }
+
+    /// Where an index answers Contains it answers as geo does, for outlines valid or not (holes
+    /// across or outside their ring, overlapping and nested parts, rings that cross themselves) and
+    /// for features that touch them, surround a hole, lie in several places or have collapsed.
+    #[test]
+    fn an_edge_index_contains_what_geo_says() {
+        use geo::Contains;
+        let mut next = rng(23);
+        // Yes, no, and left to geo, for polygon outlines and then for lines.
+        let mut answers = [[0usize; 3]; 2];
+        for k in 0..48 {
+            // In plane metres near the equator, by a pole, and across the antimeridian.
+            let (ox, oy) = [(0.0, 0.0), (1.2e7, 2.003e7), (2.003_750_834e7, -6.0e6)][k % 3];
+            let mut at = |r: f64, n: usize| ring(ox + (next() - 0.5) * 12.0, oy + (next() - 0.5) * 12.0, r * (0.3 + next()), n);
+            let mut twisted = at(5.0, 24);
+            twisted.0.swap(3, 12);
+            let rings = [at(9.0, 256), at(3.0, 12), at(0.2, 8), at(2.0, 10), at(6.0, 16), at(1.0, 8)];
+            let [outer, hole, pinhole, inner, second, stray] = rings;
+            let lines = k % 6 == 5;
+            let detailed = if lines {
+                Geometry::MultiLineString(MultiLineString(vec![outer, twisted, second]))
+            } else {
+                Geometry::MultiPolygon(MultiPolygon(
+                    vec![
+                        Polygon::new(outer, vec![hole, pinhole]),
+                        Polygon::new(inner.clone(), vec![]),
+                        Polygon::new(second, vec![stray]),
+                        Polygon::new(twisted, vec![]),
+                        // A part twice, as a layer merged twice has it.
+                        Polygon::new(inner, vec![]),
+                    ][..1 + k % 5]
+                        .to_vec(),
+                ))
+            };
+            let index = index(&detailed);
+            let vertices: Vec<_> = detailed.coords_iter().collect();
+            // Fewer for the outlines with parts that cross, whose every crossing geo's debug build checks.
+            for i in 0..if k % 5 > 1 { 33 } else { 154 } {
+                let c = Coord { x: ox + (next() - 0.5) * 26.0, y: oy + (next() - 0.5) * 26.0 };
+                let on = vertices[(next() * (vertices.len() - 1) as f64) as usize];
+                let r = [0.02, 0.1, 0.5, 2.5][i % 4];
+                let to = Coord { x: c.x + r, y: c.y - r };
+                let one = |p: Polygon<f64>| Geometry::MultiPolygon(MultiPolygon(vec![p]));
+                let line =
+                    |parts: Vec<Vec<Coord<f64>>>| Geometry::MultiLineString(MultiLineString(parts.into_iter().map(LineString).collect()));
+                let other = match i % 11 {
+                    0 | 1 => one(Polygon::new(ring(c.x, c.y, r, 9), vec![])),
+                    2 => one(Polygon::new(ring(c.x, c.y, r, 9), vec![ring(c.x, c.y, r * 0.5, 7)])),
+                    // A hole outside its ring.
+                    3 => one(Polygon::new(ring(c.x, c.y, r, 9), vec![ring(c.x + 3.0 * r, c.y, r, 7)])),
+                    // Two places, and two parts overlapping.
+                    4 => Geometry::MultiPolygon(MultiPolygon(vec![
+                        Polygon::new(ring(c.x, c.y, r, 9), vec![]),
+                        Polygon::new(LineString(vec![]), vec![]),
+                        Polygon::new(ring(on.x, on.y, r, 9), vec![]),
+                    ])),
+                    5 => Geometry::MultiPolygon(MultiPolygon(vec![Polygon::new(ring(c.x, c.y, r, 9), vec![]); 2])),
+                    // Touching at a vertex.
+                    6 => one(Polygon::new(LineString(vec![on, c, to, on]), vec![])),
+                    // Collapsed to a line and to a point.
+                    7 => one(Polygon::new(LineString(vec![c, to, c]), vec![])),
+                    8 => one(Polygon::new(LineString(vec![c; 4]), vec![])),
+                    9 => line(vec![vec![c, c], vec![c, to], vec![]]),
+                    _ if i % 2 == 0 => line(vec![vec![c, c]]),
+                    // A line crossing itself and closing.
+                    _ => line(vec![vec![c, to, Coord { x: c.x, y: to.y }, Coord { x: to.x, y: c.y }, c]]),
+                };
+                let found = index.contains(&other);
+                if let Some(found) = found {
+                    assert_eq!(found, detailed.contains(&other), "case {i} of {k}: {other:?}");
+                }
+                answers[usize::from(lines)][found.map_or(2, |yes| usize::from(!yes))] += 1;
+            }
+        }
+        assert!(answers[0].iter().all(|n| *n > 400), "every answer was given: {answers:?}");
+        assert!(answers[1][0] == 0 && answers[1][1] > 200, "no line holds what is clear of it: {answers:?}");
+    }
+
+    /// A hole wholly inside a feature, whose edges are far from the feature's vertices, and what has
+    /// no single place are left to geo.
+    #[test]
+    fn an_edge_index_leaves_what_it_cant_place_to_geo() {
+        let outline = Polygon::new(ring(0.0, 0.0, 100.0, 600), vec![ring(0.0, 0.0, 1.0, 20)]);
+        let outline = Geometry::MultiPolygon(MultiPolygon(vec![outline]));
+        let index = index(&outline);
+        let area = |p: Polygon<f64>| Geometry::MultiPolygon(MultiPolygon(vec![p]));
+        let line = |coords: Vec<Coord<f64>>| Geometry::MultiLineString(MultiLineString(vec![LineString(coords)]));
+        let at = |x: f64, y: f64| Coord { x, y };
+        assert_eq!(index.contains(&area(Polygon::new(ring(0.0, 0.0, 30.0, 40), vec![]))), None, "around the hole");
+        assert_eq!(index.contains(&area(Polygon::new(ring(30.0, 0.0, 9.0, 40), vec![]))), Some(true), "beside it");
+        assert_eq!(index.contains(&area(Polygon::new(ring(0.0, 0.0, 0.2, 40), vec![]))), Some(false), "in it");
+        assert_eq!(index.contains(&Geometry::Point(geo::Point::new(30.0, 0.0))), None);
+        assert_eq!(index.contains(&Geometry::MultiPoint(vec![(30.0, 0.0)].into())), None);
+        assert_eq!(index.contains(&line(vec![])), None);
+        assert_eq!(index.contains(&line(vec![at(30.0, 0.0)])), None);
+        assert_eq!(index.contains(&area(Polygon::new(LineString(vec![]), vec![ring(30.0, 0.0, 1.0, 9)]))), None);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(index.contains(&line(vec![at(30.0, 0.0), at(30.0, bad)])), None, "{bad}");
+            assert_eq!(index.contains(&line(vec![at(30.0, 0.0), at(bad, 0.0)])), None, "{bad}");
+        }
     }
 
     /// Touching at one vertex, along an edge, and across a run's end.
