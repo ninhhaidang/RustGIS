@@ -293,9 +293,10 @@ mod desktop {
                 if !metadata.is_file() || metadata.len() != 0 {
                     return None;
                 }
-                let file = fs::File::open(lease).ok()?;
+                let file = fs::File::open(&lease).ok()?;
                 file.try_lock().ok()?;
-                Some(file)
+                // Cancellation may have retired this lease between open and lock.
+                lease.symlink_metadata().ok()?.is_file().then_some(file)
             }
 
             fn unused(dir: &Path) -> bool {
@@ -344,13 +345,14 @@ mod desktop {
             }
 
             fn cancel(self, asset: &Path) {
-                // Keep the slot out of recovery between removing the asset and retiring the
-                // marker. The OS releases both locks if the maker exits during cleanup.
                 let Ok(Some(owner)) = Self::owner(&self.0) else { return };
-                let Some(_lease) = Self::publication_lock(&self.0) else { return };
-                if owner.try_lock().is_ok() && Self::unused(&self.0) {
+                let Some(lease) = Self::publication_lock(&self.0) else { return };
+                // Retire the lease before removing the asset so recovery cannot take this slot
+                // while we close both handles. Windows needs them closed to rename the directory.
+                if owner.try_lock().is_ok() && Self::unused(&self.0) && fs::remove_file(self.0.join("publishing")).is_ok() {
                     let _ = fs::remove_file(asset);
                 }
+                drop(lease);
                 drop(owner);
                 drop(self);
             }
@@ -427,12 +429,10 @@ mod desktop {
                 return;
             }
             let pending = map.remove(&key).and_then(|h| h.pending);
-            if cancelled {
-                if let Some(pending) = pending {
-                    pending.cancel(file);
-                } else {
-                    let _ = fs::remove_file(file);
-                }
+            // Only publish installs a maker's marker. If the path no longer identifies
+            // that hold, we cannot check other processes' claims, so leave the file alone.
+            if cancelled && let Some(pending) = pending {
+                pending.cancel(file);
             }
         }
 
@@ -2297,13 +2297,25 @@ mod desktop {
         fn a_file_another_run_reused_stays_when_its_maker_is_taken_back() {
             let dir = Folder::new("claims");
             let (mine, theirs) = (dir.0.join("mine.tif"), dir.0.join("theirs.tif"));
-            std::fs::write(&mine, "a").unwrap();
-            std::fs::write(&theirs, "b").unwrap();
+            let publish = |path: &Path, text: &str| {
+                let staged = dir.0.join("asset.part");
+                std::fs::write(&staged, text).unwrap();
+                assert!(matches!(claims::publish(&staged, path), Ok(claims::Published::Made)));
+            };
+            publish(&mine, "a");
+            publish(&theirs, "b");
             let claim = claims::Claim::take(&theirs).unwrap().unwrap();
             assert!(claims::Claim::take(&dir.0.join("absent.tif")).unwrap().is_none());
             drop(Made { files: vec![mine.clone(), theirs.clone()], folders: Vec::new() });
             assert!(!mine.exists() && theirs.exists(), "the claimed file stays");
-            // A claim given up (its run taken back too) lets the next take-back remove it.
+            drop(claim);
+            // A second cleanup no longer has the maker's marker and must leave the file alone.
+            claims::finish(&theirs, true);
+            assert!(theirs.exists());
+            std::fs::remove_file(&theirs).unwrap();
+            // A claim given up before the maker cancels lets that maker take its file back.
+            publish(&theirs, "b");
+            let claim = claims::Claim::take(&theirs).unwrap().unwrap();
             drop(claim);
             drop(Made { files: vec![theirs.clone()], folders: Vec::new() });
             assert!(!theirs.exists());
@@ -2312,13 +2324,13 @@ mod desktop {
             claims::Claim::take(&theirs).unwrap().unwrap().keep();
             std::fs::remove_file(&theirs).unwrap();
             assert!(claims::Claim::take(&theirs).unwrap().is_none());
-            std::fs::write(&theirs, "c").unwrap();
+            publish(&theirs, "c");
             drop(Made { files: vec![theirs.clone()], folders: Vec::new() });
             assert!(!theirs.exists());
             // Its maker taken back, then the run that reused it: it stays, as a run other than its
             // maker may have listed it, and nothing here is removed through a path it didn't make.
             let orphaned = dir.0.join("orphaned.tif");
-            std::fs::write(&orphaned, "o").unwrap();
+            publish(&orphaned, "o");
             let reused = claims::Claim::take(&orphaned).unwrap().unwrap();
             drop(Made { files: vec![orphaned.clone()], folders: Vec::new() });
             drop(reused);
@@ -2331,7 +2343,7 @@ mod desktop {
             let a = claims::Claim::take(&again).unwrap().unwrap();
             std::fs::remove_file(&again).unwrap();
             assert!(claims::Claim::take(&again).unwrap().is_none());
-            std::fs::write(&again, "2").unwrap();
+            publish(&again, "2");
             let c = claims::Claim::take(&again).unwrap().unwrap();
             drop(a);
             c.keep();
@@ -2339,7 +2351,7 @@ mod desktop {
             assert!(again.exists(), "named by a finished run's list");
             // One file reached by two spellings of its folder is one claim.
             let spelled = dir.0.join("spelled.tif");
-            std::fs::write(&spelled, "s").unwrap();
+            publish(&spelled, "s");
             std::fs::create_dir_all(dir.0.join("sub")).unwrap();
             let other = dir.0.join("sub").join("..").join("spelled.tif");
             let (one, two) = (claims::Claim::take(&spelled).unwrap().unwrap(), claims::Claim::take(&other).unwrap().unwrap());
@@ -2364,12 +2376,12 @@ mod desktop {
             let b = claims::Claim::take(&renewed).unwrap().unwrap();
             std::fs::remove_file(&renewed).unwrap();
             assert!(claims::Claim::take(&renewed).unwrap().is_none());
-            std::fs::write(&renewed, "2").unwrap();
+            publish(&renewed, "2");
             b.keep();
             drop(Made { files: vec![renewed.clone()], folders: Vec::new() });
             assert!(renewed.exists(), "named by B's finished list");
             // One kept (its run finished) stays claimed.
-            std::fs::write(&theirs, "b").unwrap();
+            publish(&theirs, "b");
             claims::Claim::take(&theirs).unwrap().unwrap().keep();
             drop(Made { files: vec![theirs.clone()], folders: Vec::new() });
             assert!(theirs.exists());
@@ -2392,6 +2404,18 @@ mod desktop {
             assert_eq!(std::fs::read_to_string(marker.join("owner")).unwrap(), "unrelated");
             assert_eq!(std::fs::read_dir(marker.join("pending")).unwrap().count(), 0);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "download");
+        }
+
+        #[test]
+        fn cancellation_retires_the_marker_as_well_as_the_unclaimed_asset() {
+            let dir = Folder::new("cancel-marker");
+            let asset = dir.0.join("tile.tif");
+            let staged = dir.0.join("tile.part");
+            std::fs::write(&staged, "download").unwrap();
+            assert!(matches!(claims::publish(&staged, &asset), Ok(claims::Published::Made)));
+            claims::finish(&asset, true);
+            assert!(!asset.exists());
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
         }
 
         /// A process can exit between reserving a name and linking its completed download.
