@@ -3963,7 +3963,8 @@ impl Ranged {
 /// `v` for a notice: as it is written, and with an exponent when it is very large or very small
 /// ("20", "0.1", "1e300"), where all its digits would fill the notice.
 pub fn short_num(v: f64) -> String {
-    let text = format!("{v:?}");
+    // Added to zero, a negative zero is written without its sign.
+    let text = format!("{:?}", v + 0.0);
     text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 

@@ -315,7 +315,8 @@ pub enum ElementKind {
         #[serde(default)]
         orientation: Orientation,
         /// Labelled values along a continuous bar, the ends included (2 labels the minimum and
-        /// maximum). Classes and unique values label their own breaks and values.
+        /// maximum). Classes, unique values and a raster's stops (#4002) label their own breaks and
+        /// values.
         #[serde(default = "ticks")]
         ticks: usize,
         #[serde(default)]
@@ -335,7 +336,7 @@ pub enum ElementKind {
         text_size: f64,
         /// The decimals its labels are written with, 0 to [`MAX_COLORBAR_DECIMALS`], their
         /// thousands set apart; none (auto), a ramp's labels with the decimals that tell them
-        /// apart and classes' and values' shortened.
+        /// apart, classes' and values' shortened and a raster's stops as they are.
         #[serde(default, deserialize_with = "de_scale_decimals", skip_serializing_if = "Option::is_none")]
         decimals: Option<u8>,
     },

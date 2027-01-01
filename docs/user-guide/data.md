@@ -2291,10 +2291,10 @@ under the stops without colouring anything, and `"stops": null` goes back to the
 layer's stops are kept, also from a Stretch to a Shaded Relief of the same band. A `"ramp"` given
 without `"stops"`, `layer.ramp`, another band, tones, a grey relief and any other Symbology type
 take them off, and that is said (`dropped.color-stops`). The Layers pane lists the stops' values,
-and a layout's colorbar draws their colours over the stretch's range, with its regular ticks. The
-Symbology pane keeps a layer's stops and says it has them; they are set by the command only. A
-relief preset saved with stops replaces the layer's, and that is said too. A project with stops
-needs `raster-color-stops`: an older RustGIS refuses it rather than draw the ramp.
+and a layout's colorbar runs from the first to the last, each labelled with its value (stepped, a
+box for each colour). The Symbology pane keeps a layer's stops and says it has them; they are set
+by the command only. A relief preset saved with stops replaces the layer's, and that is said too. A
+project with stops needs `raster-color-stops`: an older RustGIS refuses it rather than draw the ramp.
 
 **Curve** (`raster.curve`) gives a raster layer a tone curve: points that map the tones it draws
 (0 to 255) to new ones, so you can lift the darkest shadows without greying the lit slopes, or

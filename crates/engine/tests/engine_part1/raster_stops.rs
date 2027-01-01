@@ -115,8 +115,8 @@ fn another_colouring_takes_the_stops_off_and_says_so() {
     }
 }
 
-/// A layout's colorbar draws each value along it in the colour the map gives it, on a grey relief
-/// as on a Stretch.
+/// A layout's colorbar runs from the first stop to the last, whatever the stretch, each value along
+/// it in the colour the map gives it, on a grey relief as on a Stretch; stepped, a box for each stop.
 #[test]
 fn a_colorbar_draws_the_stops_colours_at_its_values() {
     for (kind, stepped) in [("stretch", false), ("stretch", true), ("shadedRelief", false)] {
@@ -127,27 +127,17 @@ fn a_colorbar_draws_the_stops_colours_at_its_values() {
         let own = json!([[250, "#4E7A52"], [333.5, "#C9C7A0"]]);
         s.run("raster.symbology", &json!({"layer": id, "type": kind, "stops": own, "stepped": stepped})).unwrap();
         s.run("raster.stretch", &json!({"layer": id, "type": "minMax"})).unwrap();
-        let Some(ColorScale::Ramp { lo, hi, colors }) = color_scale(s.map().layer(id).unwrap().raster.as_ref().unwrap()) else {
-            panic!("no scale for {kind}")
-        };
-        assert!((lo - 200.0).abs() < 0.01 && (hi - 400.0).abs() < 0.01, "{lo} to {hi}");
+        let scale = color_scale(s.map().layer(id).unwrap().raster.as_ref().unwrap());
+        let Some(ColorScale::Stops { stops, colors, stepped: boxes }) = scale else { panic!("{scale:?} for {kind}") };
+        assert_eq!((&stops[..], boxes), (&[250.0, 333.5][..], stepped));
         let own = style(&s, id).renderer.stops().unwrap();
-        let step = (hi - lo) / (colors.len() - 1) as f64;
-        for (i, c) in colors.iter().enumerate() {
-            let v = lo + step * i as f64;
-            // The sample nearest a stop is in the stop's own colour.
-            let at = own.at().iter().find(|(stop, _)| (stop - v).abs() <= step / 2.0);
-            assert_eq!(*c, at.map_or_else(|| own.color(v as f32), |(_, c)| *c), "{v} on a {kind}, stepped {stepped}");
+        assert!(colors.iter().all(|(v, c)| *c == own.color(*v as f32)), "{colors:?} on a {kind}, stepped {stepped}");
+        assert!(own.at().iter().all(|stop| colors.contains(stop)), "every stop at its value: {colors:?}");
+        if stepped {
+            assert_eq!(colors, own.at());
+        } else {
+            assert!(colors.is_sorted_by(|a, b| a.0 < b.0) && colors.len() > 200, "{colors:?}");
         }
-
-        // Stops closer together than the samples keep their colours, where they stand.
-        let narrow = json!([[299.9, "#000000"], [300, "#FFFFFF"], [300.1, "#000000"]]);
-        s.run("raster.symbology", &json!({"layer": id, "type": kind, "stops": narrow, "stepped": stepped})).unwrap();
-        let Some(ColorScale::Ramp { colors, .. }) = color_scale(s.map().layer(id).unwrap().raster.as_ref().unwrap()) else {
-            panic!("no scale for {kind}")
-        };
-        let white: Vec<f64> = (0..colors.len()).filter(|i| colors[*i].hex() == "#FFFFFF").map(|i| lo + step * i as f64).collect();
-        assert!(matches!(white[..], [v] if (v - 300.0).abs() < 2.0 * step), "{white:?} on a {kind}, stepped {stepped}");
     }
 }
 
