@@ -1930,6 +1930,9 @@ pub struct Session {
     /// Geocoder answers a script worker fetched, taken as the live script reaches their lines.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) geocodes_ahead: Option<cmd::geocode::Ahead>,
+    /// STAC searches a script worker made, taken as the live script reaches their lines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) searches_ahead: Option<cmd::stac::Ahead>,
     /// The zones' spectral means a script read on that copy, which its run here takes
     /// ([`cmd::imagery::ZonesAhead`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -2737,6 +2740,8 @@ impl Session {
             grids_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             geocodes_ahead: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            searches_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             zones_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]

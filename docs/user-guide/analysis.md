@@ -2868,13 +2868,13 @@ project (New, Open, the sample, a template, or the same one again), from the app
 assistant or an agent, starts the pane blank: the script, its results, the count and the Details
 window go with the old project, and the find bar closes, forgetting what was in it. A script that
 opens a project itself stays, with its results, as the new project's Run #1. On the desktop, a
-script's tools, models, batches, routes and simulations, with selections, layer renames and
-definition queries, the environment, the projection and spectral zones between them, are worked out
-in the background first, so the map and the rest of the window stay in use: the status bar shows
-**Run Script** and **Cancel**, and the results say **Running…** until the run is added. From the
+script's tools, models, batches, routes, simulations and STAC searches, with selections, layer
+renames and definition queries, the environment, the projection and spectral zones between them, are
+worked out in the background first, so the map and the rest of the window stay in use: the status bar
+shows **Run Script** and **Cancel**, and the results say **Running…** until the run is added. From the
 first line of any other kind (an edit, Add Data, a save, an export, a style or a zoom, a plugin
-tool, a tool that writes a file) the rest runs as a script always has, holding the
-window until it finishes. A tool whose inputs change meanwhile runs again as the
+tool, a tool that writes a file, a STAC search that sends a saved login) the rest runs as a script
+always has, holding the window until it finishes. A tool whose inputs change meanwhile runs again as the
 results are added, as in a model's run. It colours the commands as you type, in both
 themes: `#` comments in green italics, the command id, and the JSON's strings, numbers and
 `true`/`false`/`null`; an id no command has, or one that can't run in a script (`ui.*`, `script.*`,

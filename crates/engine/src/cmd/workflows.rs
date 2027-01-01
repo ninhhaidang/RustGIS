@@ -2218,6 +2218,8 @@ pub(crate) fn ahead_on_copy_with_sql(
     // What its tools ask of servers and files goes in this session's Diagnostics, as when they
     // run here: the run here takes their results and asks nothing.
     let requests = s.diagnostics.capture();
+    // Where a login would be sent, never the login: the copy asks nothing there without it.
+    let logins = crate::service_logins::login_origins(s);
     super::reads::ahead(name, command.into(), move || {
         let mut copy = Session::new(project);
         copy.copied_rows = copy.project.maps.iter().flat_map(|m| &m.layers).map(|l| l.dataset.features.allocation_key()).collect();
@@ -2250,6 +2252,7 @@ pub(crate) fn ahead_on_copy_with_sql(
         copy.points_ahead = Some(super::imagery::PointsAhead::Recording(Vec::new()));
         copy.models_ahead = Some(ModelsAhead::Recording(Vec::new()));
         copy.geocodes_ahead = Some(super::geocode::Ahead::Recording(Vec::new()));
+        copy.searches_ahead = Some(super::stac::Ahead::Recording { answers: Vec::new(), logins });
         rustgis_data::source::duckdb::with_local_passwords(|| {
             let prefix = copy.run(command, &p);
             let mut ran = super::gp::ran_ahead(&mut copy);
@@ -2542,6 +2545,10 @@ fn check_prepared_prefix(s: &Session, lines: &[(usize, String, Value)]) -> Resul
 pub(crate) fn runs_on_a_copy(s: &Session, id: &str, params: &Value) -> bool {
     if super::edit::table_edit_in_background(id).is_some() {
         return params.get("table").is_some_and(|t| !t.is_null()) && params.get("layer").is_none_or(Value::is_null);
+    }
+    // The copy is given no saved login.
+    if id == "stac.search" && super::stac::sends_login(s, params) {
+        return false;
     }
     // SQL pane results (`"ran"`) live on the live session, not on a copy (#4846).
     if id == "layer.addSql" && params.get("ran").is_some_and(|v| !v.is_null()) {
