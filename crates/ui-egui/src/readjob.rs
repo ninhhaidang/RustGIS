@@ -19,6 +19,31 @@ use serde_json::{Value, json};
 use crate::RustGisApp;
 use crate::theme::Tokens;
 
+/// A desktop drop can span several prompts and reads. Keep its identity on the requests,
+/// never on the session while waiting for a file (#5089).
+#[derive(Clone, Copy)]
+pub(crate) struct DropGroup(u64);
+
+impl DropGroup {
+    pub(crate) fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn merge(self, app: &mut RustGisApp) {
+        app.session.merge_undo(format!("file drop {}", self.0));
+    }
+}
+
+struct AfterOpen {
+    command: String,
+    params: Value,
+    then: Option<Completion>,
+    folder: Option<std::path::PathBuf>,
+    group: Option<DropGroup>,
+}
+
 /// The reads under way and waiting.
 #[derive(Default)]
 pub struct Reads {
@@ -31,7 +56,7 @@ pub struct Reads {
     /// Add Data asked for while a project is read to open, by its parameters and optional
     /// completion: asked for once the project opens, in it ([`follow_open`]), or said not added if
     /// it doesn't.
-    after_open: Vec<(String, Value, Option<Completion>, Option<std::path::PathBuf>)>,
+    after_open: Vec<AfterOpen>,
     /// The start-up view (a shell's projection and extent) for the start-up project being read:
     /// set once it opens, as the start sets it, and dropped without a word if it doesn't.
     start_view: Vec<(String, Value)>,
@@ -190,6 +215,7 @@ impl Asked {
 /// A command asked for, with where it was asked: the project, map and layer then open.
 /// A reload also retains its source and confirmed editable state until it lands.
 struct Asked {
+    group: Option<DropGroup>,
     command: &'static str,
     params: Value,
     /// Admitted when asked, including while another read runs; never recreated at start or landing.
@@ -487,7 +513,23 @@ pub(crate) fn run_date_preview(app: &mut RustGisApp, p: Value, dataset: rustgis_
 fn run_presented(
     app: &mut RustGisApp,
     command: &'static str,
+    p: Value,
+    then: Option<Completion>,
+    presentation: Option<(String, Option<String>)>,
+    preview: Option<rustgis_engine::data::Dataset>,
+) -> Result<Value, String> {
+    queue(app, command, p, None, then, presentation, preview)
+}
+
+pub(crate) fn run_dropped(app: &mut RustGisApp, p: Value, group: DropGroup) -> Result<Value, String> {
+    queue(app, "layer.addData", p, Some(group), None, None, None)
+}
+
+fn queue(
+    app: &mut RustGisApp,
+    command: &'static str,
     mut p: Value,
+    group: Option<DropGroup>,
     then: Option<Completion>,
     presentation: Option<(String, Option<String>)>,
     preview: Option<rustgis_engine::data::Dataset>,
@@ -498,6 +540,9 @@ fn run_presented(
             crate::diskwatch::reading(app, command, &p);
         }
         app.ui.quiet_failure = then.as_ref().is_some_and(Completion::is_georef_fit);
+        if let Some(group) = group {
+            group.merge(app);
+        }
         let r = app.run(command, p);
         app.ui.quiet_failure = false;
         return answered(app, then, r);
@@ -506,7 +551,7 @@ fn run_presented(
     // what is asked for in one project may not land in another ([`follow_open`]).
     let holds_after_open = then.is_none() || matches!(then, Some(Completion::DelimitedText(_)));
     if command == "layer.addData" && holds_after_open && presentation.is_none() && opening(app) {
-        return hold_for_open_with(app, command, p, then);
+        return hold_for_open_with(app, command, p, then, group);
     }
     // Their buttons ask here rather than through `RustGisApp::run`, which refuses what would go
     // into the project the open replaces.
@@ -668,6 +713,7 @@ fn run_presented(
         None
     };
     let asked = Asked {
+        group,
         command,
         params: p,
         ahead,
@@ -753,6 +799,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
     let what =
         layer.as_ref().map(|(_, name)| name.clone()).or_else(|| archive.as_ref().map(|(_, tile)| tile.name.clone())).unwrap_or_default();
     let asked = Asked {
+        group: None,
         command,
         params,
         ahead: Some(ahead),
@@ -1277,6 +1324,11 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     let file = added(&asked);
     let outer = app.ui.landing_read_recording.replace(asked.recording);
     app.ui.quiet_failure = asked.supersedable();
+    // Only now has the read succeeded and its project and map been checked. The command
+    // consumes the key even on refusal. A cancelled or stale read never sets one.
+    if let Some(group) = asked.group {
+        group.merge(app);
+    }
     let r = app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer);
     app.ui.quiet_failure = false;
     app.ui.landing_read_recording = outer;
@@ -1627,12 +1679,12 @@ fn follow_open(app: &mut RustGisApp, was: u64) {
         }
         app.session.clear_history();
     }
-    for (command, p, then, folder) in std::mem::take(&mut app.reads.after_open) {
+    for AfterOpen { command, params: p, then, folder, group } in std::mem::take(&mut app.reads.after_open) {
         // Asked for as it was, now in the opened project: Add Data read on its thread, as the
         // interface asks for it, the others by the route `run` gives them. A refusal says why itself.
         let _ = if command == "layer.addData" {
             let path = p["path"].as_str().unwrap_or_default().to_string();
-            crate::layerchooser::unpacking_in(app, &path, folder, |app| run_presented(app, "layer.addData", p, then, None, None))
+            crate::layerchooser::unpacking_in(app, &path, folder, |app| queue(app, "layer.addData", p, group, then, None, None))
         } else {
             app.run(&command, p)
         };
@@ -1642,16 +1694,22 @@ fn follow_open(app: &mut RustGisApp, was: u64) {
 /// Data asked for while a project opens: held, and asked for in the project once it opens
 /// ([`follow_open`]), as what is asked for in one project may not land in another.
 pub(crate) fn hold_for_open(app: &mut RustGisApp, command: &str, p: Value) -> Result<Value, String> {
-    hold_for_open_with(app, command, p, None)
+    hold_for_open_with(app, command, p, None, None)
 }
 
-fn hold_for_open_with(app: &mut RustGisApp, command: &str, p: Value, then: Option<Completion>) -> Result<Value, String> {
+fn hold_for_open_with(
+    app: &mut RustGisApp,
+    command: &str,
+    p: Value,
+    then: Option<Completion>,
+    group: Option<DropGroup>,
+) -> Result<Value, String> {
     // A package keeps the folder chosen for this request while it waits (#5086).
     #[cfg(not(target_arch = "wasm32"))]
     let folder = p["path"].as_str().and_then(|path| app.session.package_folder_chosen(path));
     #[cfg(target_arch = "wasm32")]
     let folder = None;
-    app.reads.after_open.push((command.to_string(), p, then, folder));
+    app.reads.after_open.push(AfterOpen { command: command.to_string(), params: p, then, folder, group });
     Ok(json!({"waiting": app.reads.after_open.len(), "afterOpen": true}))
 }
 
@@ -1686,7 +1744,7 @@ fn drop_after_open(app: &mut RustGisApp) {
         )
     };
     app.session.notify(text.clone(), false);
-    for (_, _, then, _) in dropped {
+    for AfterOpen { then, .. } in dropped {
         not_run(app, then, text.clone());
     }
 }
@@ -1734,6 +1792,9 @@ pub fn status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
         job.control.cancel();
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod drop_undo_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1905,7 +1966,7 @@ mod tests {
     }
 
     /// Lands every read under way and waiting, failing past `secs`.
-    fn landed(app: &mut RustGisApp, secs: u64) {
+    pub(super) fn landed(app: &mut RustGisApp, secs: u64) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
         while land(app) {
             assert!(std::time::Instant::now() < end, "the reads never landed");

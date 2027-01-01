@@ -12001,6 +12001,7 @@ impl RustGisApp {
             let mut dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             // A project first, so the data dropped with it goes into that project, not the one
             // it replaces. While the save prompt asks about replacing this one, the rest wait.
+            let group = (dropped.len() > 1).then(readjob::DropGroup::new);
             dropped.sort_by_key(|f| !replaces_project(&f.path().display().to_string()));
             let mut held = 0usize;
             for f in dropped {
@@ -12021,7 +12022,7 @@ impl RustGisApp {
                 }
                 // A project is read on its own thread; the files dropped with it wait for it and go
                 // into it.
-                let _ = layerchooser::add_file(self, &p);
+                let _ = layerchooser::add_file_in_drop(self, &p, group);
                 self.map.invalidate();
             }
             if held == 1 {

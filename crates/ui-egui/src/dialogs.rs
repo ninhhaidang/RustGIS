@@ -277,6 +277,7 @@ pub(crate) fn csv_add_landed(app: &mut RustGisApp, retry: CsvRetry, result: crat
 
 /// A drawing picked for Import DXF.
 pub struct DxfFile {
+    group: Option<crate::readjob::DropGroup>,
     pub name: String,
     pub source: DxfSource,
 }
@@ -2036,7 +2037,16 @@ pub fn open_csv(app: &mut RustGisApp, name: &str, source: CsvSource) -> Result<V
 /// whether its blocks (图块) are drawn. A drawing picked while another waits opens after it, so
 /// neither is lost.
 pub fn open_dxf(app: &mut RustGisApp, name: &str, source: DxfSource) -> Result<Value, String> {
-    let file = DxfFile { name: name.to_string(), source };
+    open_dxf_in_drop(app, name, source, None)
+}
+
+pub(crate) fn open_dxf_in_drop(
+    app: &mut RustGisApp,
+    name: &str,
+    source: DxfSource,
+    group: Option<crate::readjob::DropGroup>,
+) -> Result<Value, String> {
+    let file = DxfFile { name: name.to_string(), source, group };
     if app.dialogs.open == Some("addDxf") && app.dialogs.dxf.is_some() {
         app.ui.dxf_waiting.push_back(file);
         return Ok(Value::Null);
@@ -2339,7 +2349,7 @@ fn add_dxf(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         let r = match &file.source {
             DxfSource::Path(path) => {
                 p["path"] = json!(path);
-                add_dxf_file(app, p)
+                crate::layerchooser::add_grouped(app, p, file.group)
             }
             DxfSource::Bytes(bytes) => app.import_dxf_bytes(&file.name, bytes, p),
         };
