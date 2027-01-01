@@ -784,6 +784,123 @@ fn a_clip_by_extent_reads_only_its_part_of_a_tiled_file() {
     assert!(got.bands[0].data == want.bands[0].data, "the clip is of the file as it is now");
 }
 
+/// Clip by polygons of a layer read in place reads only the part of its file under them: the clip
+/// is the one made of the file held whole, cell for cell, and never of an overview of a file whose
+/// part fits at its full size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_clip_by_polygons_reads_only_its_part_of_a_tiled_file() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    let d = dir("clip-polygon");
+    let write = |name: &str, e: Example| {
+        let path = d.join(format!("{name}.tif"));
+        std::fs::write(&path, example_with(&e)).unwrap();
+        path.display().to_string()
+    };
+    // 500 km a side in UTM zone 32 north, where parallels bow.
+    const N: u32 = 1000;
+    let gt = GeoTransform { origin_x: 250_000.0, origin_y: 6_900_000.0, pixel_width: 500.0, pixel_height: -500.0 };
+    let band = (0..N * N).map(|i| ((i % N) * 7 + (i / N) * 13) as f32).collect();
+    let utm = Raster::new("utm", N, N, vec![band], gt, Crs::from_epsg(32632).unwrap(), Some(-1.0), ColorHint::Gray, "Float32").unwrap();
+    let utm_path = d.join("utm.tif");
+    rustgis_data::raster::cogwrite::write_file(&utm, 0, &utm_path).unwrap();
+    let hole =
+        json!([[[10.2, 45.3], [10.6, 45.31], [10.4, 45.7], [10.2, 45.3]], [[10.35, 45.4], [10.45, 45.4], [10.4, 45.5], [10.35, 45.4]]]);
+    let cases = [
+        ("hole", thousandths(&d), vec![hole.clone()]),
+        // Narrower than a pixel of the overview, which has no centre in it.
+        ("sliver", thousandths(&d), vec![json!([[[10.3002, 45.2], [10.3009, 45.2], [10.3009, 45.4], [10.3002, 45.4], [10.3002, 45.2]]])]),
+        // Far apart, one partly off the raster, and one wholly.
+        (
+            "apart",
+            thousandths(&d),
+            vec![
+                json!([[[9.9, 45.9], [10.1, 45.95], [10.05, 46.2], [9.9, 45.9]]]),
+                json!([[[10.9, 45.1], [10.95, 45.1], [10.95, 45.2], [10.9, 45.1]]]),
+                json!([[[20.0, 45.1], [20.1, 45.1], [20.1, 45.2], [20.0, 45.1]]]),
+            ],
+        ),
+        ("utm", utm_path.display().to_string(), vec![json!([[[6.0, 60.0], [9.0, 60.2], [12.0, 60.0], [11.0, 61.0], [6.0, 60.0]]])]),
+        // No overview, and a size its every-k-th pixel's grid passes.
+        ("odd", write("odd", Example { size: 1021, no_overviews: true, ..Example::default() }), vec![hole]),
+        // From 0 to 360 degrees: across 180, and across the grid's own edge.
+        (
+            "globe",
+            write("globe", Example { global: Some(0.0), ..Example::default() }),
+            vec![json!([[[170.0, 10.0], [190.0, 10.0], [185.0, 30.0], [170.0, 10.0]]])],
+        ),
+        (
+            "edge",
+            write("edge", Example { global: Some(0.0), ..Example::default() }),
+            vec![json!([[[-10.0, 10.0], [10.0, 10.0], [5.0, 30.0], [-10.0, 10.0]]])],
+        ),
+    ];
+    let reads = || crate::cmd::gp::TILED_READS.with(std::cell::Cell::get);
+    // The clip, and what was said as it was made, of the file held whole or read in place.
+    let clip = |case: &str, path: &str, polygons: &[Value], held: Option<usize>| {
+        let mut s = Session::new(Project::default());
+        // Before the raster, whose system the project takes: its places stay longitude/latitude.
+        s.run("layer.template", &json!({"template": "polygons", "name": "Area"})).unwrap();
+        for rings in polygons {
+            s.run("edit.addFeature", &json!({"layer": "Area", "geometry": {"type": "Polygon", "coordinates": rings}})).unwrap();
+        }
+        HELD_WHOLE.with(|c| c.set(held));
+        let added = s.run("layer.addData", &json!({"path": path}));
+        HELD_WHOLE.with(|c| c.set(None));
+        added.unwrap();
+        let layer = std::path::Path::new(path).file_stem().unwrap().to_str().unwrap();
+        assert_eq!(raster(&s, layer).tiled, held.is_some(), "{case}");
+        let (before, mark) = (reads(), s.notice_mark());
+        // Of all of them: the last one added is selected.
+        let p = json!({"layer": layer, "operation": "clip", "polygon": "Area", "selectedOnly": false, "name": "clip"});
+        s.run("raster.process", &p).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(reads(), before, "{case}: the file isn't read whole");
+        (raster(&s, "clip").preview_ok("test fixture").cloned().unwrap(), said(&s, mark))
+    };
+    for (case, path, polygons) in &cases {
+        let (want, _) = clip(case, path, polygons, None);
+        let (got, notes) = clip(case, path, polygons, Some(100_000));
+        assert_eq!(got.overview, None, "{case}: at the file's full size");
+        assert_eq!((got.width, got.height, got.transform), (want.width, want.height, want.transform), "{case}");
+        assert_eq!((got.nodata, &got.color, got.bands.len()), (want.nodata, &want.color, want.bands.len()), "{case}");
+        for (g, w) in got.bands.iter().zip(&want.bands) {
+            assert!(g.data.iter().map(|v| v.to_bits()).eq(w.data.iter().map(|v| v.to_bits())), "{case}: band {}", g.name);
+        }
+        assert!(!notes.iter().any(|n| n.contains("finest level")), "{case}: {notes:?}");
+    }
+    // Within a third of what a run holds, but all of it for a part over more of the file than that,
+    // which a third could read coarser than the whole file is read.
+    {
+        let _held = HeldWhole::at(1_000_000);
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": cases[0].1})).unwrap();
+        let input = crate::cmd::workflows::Input::of(&s, "checks").unwrap();
+        let square = |side: f64| {
+            let c = |x: f64, y: f64| rustgis_geom::Coord::new(10.01 + x * side, 45.01 + y * side);
+            vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 1.0), c(0.0, 0.0)]]
+        };
+        let part = |side: f64| crate::cmd::imagery::polygon_part(&input, Crs::LonLat, &[square(side)]).unwrap().unwrap();
+        assert_eq!((part(0.5).1, part(0.6).1), (3, 1));
+        // A part that doesn't hold the polygons' window says so with no mask made.
+        let ran = crate::cmd::workflows::reading_files("Process", || {
+            let read = input.read_part(part(0.1).0, 3).unwrap();
+            let window = |side: f64| crate::cmd::imagery::polygon_window(&read, Crs::LonLat, &[square(side)], &mut Vec::new());
+            assert!(matches!(window(0.1), Ok(Some((Some(_), mask))) if mask.len() == 100 * 100));
+            assert!(matches!(window(0.6), Ok(Some((None, mask))) if mask.is_empty()));
+            Err("done".into())
+        });
+        assert_eq!(ran.err().as_deref(), Some("done"));
+    }
+    // Polygons over more than the run holds are read from an overview, and said, with the part's size.
+    let (_, path, polygons) = &cases[0];
+    crate::cmd::gp::PART_SAMPLES.with(|c| c.set(Some(200_000)));
+    let (got, notes) = clip("coarse", path, polygons, Some(1_000_000));
+    crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
+    assert_eq!((got.width, got.height), (200, 199), "the part at the 500 overview");
+    let note = "Process: read at the finest level each can hold: checks at its 500 × 500 overview of the 1000 × 1000 raster, a ";
+    assert!(notes.iter().any(|n| n.starts_with(note)), "{notes:?}");
+}
+
 /// Holds files whole for a cell-by-cell command up to `max` samples on this thread while it
 /// lives ([`crate::cmd::in_blocks::BLOCKS_PAST`]), then as before.
 struct BlocksPast;

@@ -989,7 +989,7 @@ pub fn rasterize_in(g: &Grid, from: Crs, shapes: &[Shape], nodata: f32) -> Resul
         crate::control::check()?;
         crate::control::reached(i);
         failed.clear();
-        let placed = crate::rasterops::Placed::new(to, &t, size, &shape.parts, &mut failed);
+        let placed = crate::rasterops::Placed::new(to, &t, size, &shape.parts, &mut failed)?;
         if !failed.is_empty() {
             unplaced.push(i);
         }
