@@ -852,6 +852,30 @@ mod tests {
         assert_eq!(format_mgrs(c(44.4, 33.3)).unwrap(), "38S MB 44140 84706");
     }
 
+    /// [PROJ's UTM examples](https://proj.org/en/stable/operations/projections/utm.html)
+    /// give centimetres. Allow 1 cm for rounding and the difference between PROJ's default
+    /// GRS80 and WGS 84, and about 2 cm (2e-7 degrees of latitude) on the way back.
+    #[test]
+    fn proj_published_utm_examples_forward_and_inverse() {
+        for (place, fixed_zone, north, (east, northing), (automatic_zone, band)) in [
+            (c(12.0, 56.0), 32, true, (687_071.44, 6_210_141.33), (33, 'V')),
+            (c(174.0, -44.0), 59, false, (740_526.32, 5_123_750.87), (60, 'G')),
+        ] {
+            // Both points are on the eastern edge of the zone PROJ explicitly requests.
+            let automatic = to_utm(place).unwrap();
+            assert_eq!((automatic.zone, automatic.band, automatic.north()), (automatic_zone, band, north));
+
+            let (x, y) = to_utm_in_zone(place, fixed_zone, north).unwrap();
+            assert!((x - east).abs() < 0.01, "zone {fixed_zone}: {x}, expected {east}");
+            assert!((y - northing).abs() < 0.01, "zone {fixed_zone}: {y}, expected {northing}");
+
+            // Start from the published values so paired forward and inverse errors cannot cancel.
+            let inverse = from_utm(fixed_zone, north, east, northing).unwrap();
+            assert!((inverse.x - place.x).abs() < 2e-7, "zone {fixed_zone}: {inverse:?}");
+            assert!((inverse.y - place.y).abs() < 2e-7, "zone {fixed_zone}: {inverse:?}");
+        }
+    }
+
     /// The equator at the prime meridian: GeographicLib's `GeoConvert -m` gives `31NAA6602100000`,
     /// and just south of it the row letter wraps to V with the 10,000 km false northing.
     #[test]
