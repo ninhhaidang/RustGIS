@@ -144,9 +144,9 @@ fn links_said(count: usize) -> String {
 /// What is said of skipped placemarks that hold a model RustGIS doesn't read.
 fn models_said(count: usize) -> String {
     if count == 1 {
-        "1 placemark is a 3D model (<Model>), which RustGIS doesn't read".into()
+        "1 placemark is a 3D model, which RustGIS doesn't read".into()
     } else {
-        format!("{count} placemarks are 3D models (<Model>), which RustGIS doesn't read")
+        format!("{count} placemarks are 3D models, which RustGIS doesn't read")
     }
 }
 
@@ -166,8 +166,7 @@ fn skipped_placemarks_said(name: &str, skipped: usize, models: usize) -> String 
     }
     let mut said = format!("{name}: {skipped} placemarks without a geometry RustGIS draws were skipped");
     if models > 0 {
-        let model_count =
-            if models == 1 { "1 of them is a 3D model (<Model>)".to_string() } else { format!("{models} of them are 3D models (<Model>)") };
+        let model_count = if models == 1 { "1 of them is a 3D model".to_string() } else { format!("{models} of them are 3D models") };
         said.push_str(&format!("; {model_count}, which RustGIS doesn't read"));
     }
     said
@@ -1179,6 +1178,10 @@ impl Reader {
         // A kept track's details are the lines layer's; the placemark's own, every layer's it is in.
         self.lost.leave_out(BITS[1], |left_out| left_out.merge(&parts.left_out));
         self.lost.leave_out(kept, |left_out| {
+            // A model beside drawable geometry costs a detail, not the whole placemark.
+            if parts.has_model {
+                left_out.add("placemark", "3D model", 1);
+            }
             count_elements(pm, "placemark", |c| PLACEMARK_DETAILS.contains(&local(c)) && holds_something(c), left_out);
         });
         let lost = self.lost.of(kept);
@@ -1504,9 +1507,9 @@ mod tests {
         let two = br#"<kml><Placemark><Model/></Placemark><Placemark><MultiGeometry><Model/><Model/></MultiGeometry></Placemark></kml>"#;
         let kmz = crate::zip::write(&[("doc.kml".into(), two.to_vec())]).unwrap();
         let one_error = read("one.kml", one).err().map(|e| e.to_string()).unwrap_or_default();
-        assert_eq!(one_error, "one.kml: nothing to draw: 1 placemark is a 3D model (<Model>), which RustGIS doesn't read");
+        assert_eq!(one_error, "one.kml: nothing to draw: 1 placemark is a 3D model, which RustGIS doesn't read");
         let two_error = read("two.kmz", &kmz).err().map(|e| e.to_string()).unwrap_or_default();
-        assert_eq!(two_error, "two.kmz: nothing to draw: 2 placemarks are 3D models (<Model>), which RustGIS doesn't read");
+        assert_eq!(two_error, "two.kmz: nothing to draw: 2 placemarks are 3D models, which RustGIS doesn't read");
     }
 
     #[test]
@@ -1524,7 +1527,7 @@ mod tests {
             assert_eq!(
                 losses,
                 [(
-                    "mixed: 2 placemarks without a geometry RustGIS draws were skipped; 1 of them is a 3D model (<Model>), which RustGIS doesn't read",
+                    "mixed: 2 placemarks without a geometry RustGIS draws were skipped; 1 of them is a 3D model, which RustGIS doesn't read",
                     Some(crate::loss::LossCode::DroppedFeature)
                 )],
                 "{file_name}"

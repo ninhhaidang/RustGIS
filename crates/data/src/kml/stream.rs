@@ -101,8 +101,8 @@ pub fn with_reads_from_file_above<T>(len: u64, f: impl FnOnce() -> T) -> T {
 pub struct FileRead {
     pub layers: Vec<Layer>,
     pub overlays: std::result::Result<Overlays, String>,
-    /// What to say of the links to other KML files left unread, when there is no layer to say it
-    /// with: a loss beside drawn overlays, else why nothing is drawn.
+    /// Links left unread when no vector layer can report them. The caller reports these
+    /// beside a drawn overlay or includes them in the refusal if nothing can be drawn.
     pub unread_links: Option<String>,
     /// Model placemarks left unread when there is no layer to carry their loss notice.
     pub unread_models: Option<String>,
@@ -1128,16 +1128,40 @@ mod tests {
     const NS: &str = r#"xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema""#;
 
     #[test]
+    fn a_kept_placemark_reports_its_models_once_without_losing_the_feature() {
+        use crate::loss::LossCode;
+        let point = "<Point><coordinates>1,2</coordinates></Point>";
+        for (extra, count) in [("", 0), ("<Model/>", 1), ("<MultiGeometry><Model/><Model/></MultiGeometry>", 1)] {
+            let text = format!("<kml><Placemark><MultiGeometry>{point}{extra}</MultiGeometry></Placemark></kml>");
+            let kmz = crate::zip::write(&[("doc.kml".into(), text.as_bytes().to_vec())]).unwrap();
+            for (name, bytes) in [("kept-model.kml", text.as_bytes()), ("kept-model.kmz", kmz.as_slice())] {
+                same(name, bytes);
+                let layers = super::super::read(name, bytes).unwrap();
+                assert_eq!(layers.len(), 1);
+                let layer = &layers[0];
+                assert_eq!(layer.dataset.features.len(), 1);
+                assert_eq!(layer.report.skipped, 0);
+                assert_eq!(layer.report.messages.len(), count, "{name}: {extra}");
+                if count == 1 {
+                    let note = &layer.report.messages[0];
+                    assert_eq!(note.loss, Some(LossCode::DroppedElement));
+                    assert!(note.text.ends_with("3D model on 1 placemark"), "{}", note.text);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn model_only_streamed_documents_explain_why_nothing_can_be_drawn() {
         let one = b"<kml><Placemark><Model/></Placemark></kml>";
         let two = b"<kml><Placemark><Model/></Placemark><Placemark><Model/></Placemark></kml>";
         let kmz = crate::zip::write(&[("doc.kml".into(), two.to_vec())]).unwrap();
         let one_error = layers_from_file("model-only.kml", one).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(one_error.ends_with("nothing to draw: 1 placemark is a 3D model (<Model>), which RustGIS doesn't read"), "{one_error}");
+        assert!(one_error.ends_with("nothing to draw: 1 placemark is a 3D model, which RustGIS doesn't read"), "{one_error}");
         let two_error = layers_from_file("models-only.kmz", &kmz).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(two_error.ends_with("nothing to draw: 2 placemarks are 3D models (<Model>), which RustGIS doesn't read"), "{two_error}");
+        assert!(two_error.ends_with("nothing to draw: 2 placemarks are 3D models, which RustGIS doesn't read"), "{two_error}");
         let full = from_file("models-only-full.kml", one).unwrap();
-        assert_eq!(full.unread_models.as_deref(), Some("1 placemark is a 3D model (<Model>), which RustGIS doesn't read"));
+        assert_eq!(full.unread_models.as_deref(), Some("1 placemark is a 3D model, which RustGIS doesn't read"));
 
         let mixed =
             b"<kml><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark><Placemark><Model/></Placemark><Placemark/></kml>";
@@ -1149,7 +1173,7 @@ mod tests {
             assert_eq!(
                 file.layers[0].report.messages.iter().map(|m| (m.as_str(), m.loss)).collect::<Vec<_>>(),
                 [(
-                    "mixed-stream: 2 placemarks without a geometry RustGIS draws were skipped; 1 of them is a 3D model (<Model>), which RustGIS doesn't read",
+                    "mixed-stream: 2 placemarks without a geometry RustGIS draws were skipped; 1 of them is a 3D model, which RustGIS doesn't read",
                     Some(crate::loss::LossCode::DroppedFeature)
                 )],
                 "{file_name}"

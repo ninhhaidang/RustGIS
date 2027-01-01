@@ -17970,7 +17970,10 @@ mod tests {
                 };
                 let model = "<Placemark><Model/></Placemark>";
                 let (ran, _) = add(model.to_string());
-                assert!(ran.unwrap_err().contains("1 placemark is a 3D model"), "{above}");
+                let reason = "1 placemark is a 3D model, which RustGIS doesn't read";
+                let error = ran.unwrap_err();
+                // The message must survive the same redaction as the Add Data notification.
+                assert!(Session::redacted(&error).as_str().contains(reason), "{above}: {error}");
                 std::fs::write(&path, format!("<kml><Document>{model}{link}{overlay}</Document></kml>")).unwrap();
                 let mut session = Session::new(crate::Project::default());
                 session.run("layer.addData", &p).unwrap();
@@ -17978,6 +17981,7 @@ mod tests {
                 use rustgis_data::loss::LossCode;
                 assert_eq!(losses.len(), 2, "{above}: {losses:?}");
                 assert!(losses.contains(&LossCode::DroppedFeature) && losses.contains(&LossCode::DroppedElement));
+                assert!(session.notices.iter().any(|n| n.loss() == Some(LossCode::DroppedFeature) && n.text.contains(reason)));
                 let (ran, _) = add(link.to_string());
                 let e = ran.unwrap_err();
                 assert!(e.ends_with(&format!("nothing to draw: {said}")), "{above}: {e}");
