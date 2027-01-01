@@ -11,7 +11,7 @@ mod picture_fixture;
 #[path = "../tests/common/raster_fixture.rs"]
 mod raster_fixture;
 #[path = "../tests/common/temp_dir.rs"]
-mod temp_dir;
+pub(crate) mod temp_dir;
 
 use layer_fixtures::{grid_fgb, no_fill_layer, view_of, with_raster, with_streamed};
 #[cfg(not(target_arch = "wasm32"))]

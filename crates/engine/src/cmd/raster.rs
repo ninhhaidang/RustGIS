@@ -5822,10 +5822,6 @@ pub(crate) fn say_scaled(s: &mut Session, what: &str, counts: raster::ScaleCount
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../../tests/common/temp_dir.rs"]
-mod temp_dir;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5833,6 +5829,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     mod plain_files {
         use super::*;
+        use crate::tests::temp_dir;
 
         fn bands() -> Raster {
             Raster::new(
