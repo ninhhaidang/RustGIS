@@ -124,7 +124,7 @@ impl TimeSlider {
             (time::add(self.current, self.unit, -i64::from(self.before) * k), time::add(self.current, self.unit, i64::from(self.after) * k))
         } else {
             // Irregular dates: the window runs from one listed date to another.
-            let i = self.index();
+            let i = self.index_in(&self.dates);
             let at = |j: i64| self.dates.get(j.clamp(0, self.dates.len() as i64 - 1) as usize).copied();
             let from = at(i as i64 - i64::from(self.before)).unwrap_or(self.current);
             let last = i as i64 + i64::from(self.after);

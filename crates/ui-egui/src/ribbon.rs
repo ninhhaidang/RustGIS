@@ -4082,6 +4082,9 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
             for (token, what) in [
                 ("{date}", "Current date"),
                 ("{time}", "Current time"),
+                ("{timeStart}", "Time window start"),
+                ("{timeEnd}", "Time window end"),
+                ("{timeExtent}", "Time window extent"),
                 ("{scale}", "Map scale"),
                 ("{map}", "Map name"),
                 ("{crs}", "Coordinate system"),
@@ -9509,6 +9512,27 @@ mod tests {
             n => panic!("a mosaic takes {n} panels now: edit the Mosaic description in `publication_style`, and this test"),
         };
         assert!(publication_style("mosaic").unwrap().1.contains(word));
+    }
+
+    #[test]
+    fn publish_dynamic_text_adds_the_time_window_tokens() {
+        use rustgis_engine::map::layout::ElementKind;
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "Dates"})).unwrap();
+        let li = app.session.active_layout.unwrap();
+        let mut h = tab_harness(app, layout_groups);
+        for (label, token) in [
+            ("Time window start  {timeStart}", "{timeStart}"),
+            ("Time window end  {timeEnd}", "{timeEnd}"),
+            ("Time window extent  {timeExtent}", "{timeExtent}"),
+        ] {
+            h.get_by_label("Dynamic Text").click();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+            let elements = &h.state().session.project.layouts[li].elements;
+            assert!(matches!(&elements.last().unwrap().kind, ElementKind::Text { text, .. } if text == token));
+        }
     }
 
     /// Publish › Text › Dynamic Text › Layer statistic adds a text holding the token picked, from

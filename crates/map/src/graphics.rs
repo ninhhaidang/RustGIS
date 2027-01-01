@@ -680,6 +680,13 @@ mod tests {
         }
         assert_eq!(expand("{timeStart} – {timeEnd}", &TokenValues::of(&map, 1.0)), "… – July 02, 2008");
 
+        if let Some(slider) = map.time.as_mut() {
+            slider.cumulative = false;
+            slider.dates = vec![start, end];
+            slider.current = (start + end) / 2.0;
+        }
+        assert_eq!(expand("{timeExtent}", &TokenValues::of(&map, 1.0)), "July 01, 2008 – July 03, 2008");
+
         map.time = None;
         assert_eq!(expand("{timeStart} | {timeEnd} | {timeExtent}", &TokenValues::of(&map, 1.0)), "{timeStart} | {timeEnd} | {timeExtent}");
     }

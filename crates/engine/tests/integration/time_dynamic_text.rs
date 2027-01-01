@@ -2,7 +2,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use super::common::{new_session, temp_dir};
+use super::common::{credit_fixture::Dir, new_session};
 use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
 
@@ -13,7 +13,7 @@ fn map_png(s: &mut Session, path: &std::path::Path) -> Vec<u8> {
 
 #[test]
 fn time_and_camera_exports_draw_the_slider_window_on_each_frame() {
-    let dir = temp_dir::Dir::new("time-dynamic-text");
+    let dir = Dir::new("time-dynamic-text");
     let mut s = new_session(Project::default());
     s.view_size = (640.0, 400.0);
     s.run("graphics.add", &json!({"shape": "text", "points": [[0, 0]], "text": "{timeStart}", "fontSize": 18})).unwrap();
