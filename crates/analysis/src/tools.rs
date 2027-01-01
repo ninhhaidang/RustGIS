@@ -4470,6 +4470,8 @@ fn clip_on_with_budget(
                 out.push_next_shape(crate::heights::shape(c, zm, "Clip")?, attrs);
             }
         }
+        // The rows of an input read a piece at a time go with the piece, the masks' stay.
+        heights.settle(input_rows.iter().filter_map(|&r| ds.features.row(r)))?;
         Ok(())
     };
     // An input read a piece at a time is clipped a piece at a time: what is held at once is a
@@ -15832,6 +15834,97 @@ mod tests {
                 assert_eq!(values.m().unwrap(), [m; 5], "{id}");
             }
         }
+    }
+
+    /// A corner that two parts of a feature share at different heights loses neither when each
+    /// output has one of them, and says so when no output has one (#6410).
+    #[test]
+    fn a_height_that_another_output_keeps_is_not_lost() {
+        use rustgis_data::loss::LossCode;
+        let c = Coord::new;
+        let square = |x: f64| vec![c(x, 0.0), c(x + 1.0, 0.0), c(x + 1.0, 1.0), c(x, 1.0), c(x, 0.0)];
+        let mut input = Dataset::new("input", GeometryType::Polygon, vec![]);
+        let zm = Zm::new(Some([[1.0; 5], [50.0; 5]].concat()), None).unwrap();
+        let parts = Geometry::Polygon(vec![vec![square(0.0)], vec![square(1.0)]]);
+        input.push_next_shape(Some(Shape::with_zm(parts, zm).unwrap()), vec![]);
+        // Under a mask over one part, Identity and Union write the other part too: nothing is lost.
+        // Erase, Update and Symmetrical Difference write the other part alone.
+        // Clip joins the parts under both masks into one output, which has one value at their corners.
+        for (tool, key, both, one_part) in [
+            ("split", "split", None, Some(2)),
+            ("intersect", "overlay", None, Some(2)),
+            ("clip", "clip", Some(2), Some(2)),
+            ("identity", "overlay", None, None),
+            ("union", "overlay", None, None),
+            ("symmetricalDifference", "overlay", None, Some(2)),
+            ("erase", "erase", None, Some(2)),
+            ("update", "update", None, Some(2)),
+        ] {
+            for (masks, lost) in [(vec![0.0, 1.0], both), (vec![1.0, 0.0], both), (vec![0.0], one_part), (vec![1.0], one_part)] {
+                let mut mask = Dataset::new("mask", GeometryType::Polygon, vec![]);
+                for &x in &masks {
+                    mask.push_next(Some(Geometry::Polygon(vec![vec![square(x)]])), vec![]);
+                }
+                let map = Map(HashMap::from([("input".into(), input.clone()), ("mask".into(), mask)]));
+                let result = crate::run(tool, &map, &serde_json::json!({"input": "input", key: "mask"})).unwrap();
+                let said = result.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.as_str()).collect::<Vec<_>>();
+                match lost {
+                    None => assert!(said.is_empty(), "{tool} {masks:?}: {said:?}"),
+                    Some(n) => {
+                        let want = format!("{n} point(s) lost a height or measure where coincident source values disagreed");
+                        assert!(matches!(&said[..], [text] if text.contains(&want)), "{tool} {masks:?}: {said:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A mask stays while the input is read a piece at a time: a height of its that one piece leaves
+    /// out and the next one keeps isn't lost, as when the input is read whole.
+    #[test]
+    fn a_mask_height_kept_in_another_piece_is_not_lost() {
+        use rustgis_data::loss::LossCode;
+        // The input: whole, or empty with its pieces beside it. Then the mask.
+        struct Pieced(Dataset, Vec<Dataset>, Dataset);
+        impl Inputs for Pieced {
+            fn dataset(&self, layer: &str) -> Option<&Dataset> {
+                Some(if layer == "mask" { &self.2 } else { &self.0 })
+            }
+            fn selection(&self, _: &str) -> &[usize] {
+                &[]
+            }
+            fn pieces(&self, layer: &str, visit: &mut dyn FnMut(&Dataset) -> Result<(), String>) -> Option<Result<(), String>> {
+                (layer != "mask" && !self.1.is_empty()).then(|| self.1.iter().try_for_each(visit))
+            }
+        }
+        let c = Coord::new;
+        let square = |x: f64| vec![c(x, 0.0), c(x + 1.0, 0.0), c(x + 1.0, 1.0), c(x, 1.0), c(x, 0.0)];
+        let vertical = rustgis_data::crs_block::CrsBlock::of_epsg(5703);
+        let layer = |xs: &[f64]| {
+            let mut ds = Dataset::new("input", GeometryType::Polygon, vec![]);
+            ds.record_vertical(vertical.clone());
+            for &x in xs {
+                ds.push_next(Some(Geometry::Polygon(vec![vec![square(x)]])), vec![]);
+            }
+            ds
+        };
+        // One mask of two squares, which disagree about the height of the corners they share.
+        let mut mask = layer(&[]);
+        let zm = Zm::new(Some([[1.0; 5], [50.0; 5]].concat()), None).unwrap();
+        mask.push_next_shape(Some(Shape::with_zm(Geometry::Polygon(vec![vec![square(0.0)], vec![square(1.0)]]), zm).unwrap()), vec![]);
+        let lost = |input: &[f64], pieces: &[&[f64]]| {
+            let map = Pieced(layer(if pieces.is_empty() { input } else { &[] }), pieces.iter().map(|xs| layer(xs)).collect(), mask.clone());
+            let result = crate::run("clip", &map, &serde_json::json!({"input": "input", "clip": "mask"})).unwrap();
+            let Output::Layer(out) = &result.output else { panic!("a layer") };
+            let heights: Vec<_> = out.features.rows().map(|row| row.zm().unwrap().z().unwrap().to_vec()).collect();
+            (heights, result.losses.into_iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text).collect::<Vec<_>>())
+        };
+        let whole = lost(&[0.0, 1.0], &[]);
+        assert_eq!(whole, (vec![vec![1.0; 5], vec![50.0; 5]], vec![]));
+        assert_eq!(lost(&[], &[&[0.0], &[1.0]]), whole);
+        // With one of the squares alone, the other's height at the two corners is lost.
+        let one = lost(&[], &[&[0.0]]);
+        assert!(matches!(&one.1[..], [text] if text.contains("2 point(s) lost a height")), "{one:?}");
     }
 
     #[test]
