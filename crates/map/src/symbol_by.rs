@@ -67,12 +67,12 @@ impl SymbolBy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SizeScaling {
-    /// The marker's area grows with the value (its size with the square root), as Proportional
-    /// Symbols size theirs: a value twice another looks about twice as big.
+    /// Clamp the value's fraction through the value range to 0..1, then use its square root to
+    /// interpolate marker size. Doubling the value needn't double the marker's area.
     #[default]
     Area,
-    /// The marker's size (its radius) grows in a straight line with the value, as MapLibre's
-    /// `interpolate` sizes a circle.
+    /// Interpolate marker size directly by the clamped fraction through the value range, as
+    /// MapLibre's `interpolate` sizes a circle.
     Radius,
 }
 
@@ -253,9 +253,9 @@ pub(crate) fn scaled_marks(strokes: &[LineStroke], k: f32) -> Vec<LineStroke> {
         .collect()
 }
 
-/// A size for `v` between `min_size` and `max_size` as it falls between `min` and `max`, by
-/// `scaling`; values past an end take that end's size, and with no range (`max` not above `min`,
-/// or one too wide to divide) the size for the middle value.
+/// Clamp `v`'s fraction through `min..max` to 0..1, then interpolate from `min_size` to
+/// `max_size` by that fraction (`Radius`) or its square root (`Area`). Values past an end take
+/// that end's size. With no range (`max` not above `min`, or one too wide to divide), use 0.5.
 pub fn scaled_size(v: f64, min: f64, max: f64, min_size: f32, max_size: f32, scaling: SizeScaling) -> f32 {
     let width = max - min;
     let t = if max > min && width.is_finite() { (v - min) / width } else { 0.5 };

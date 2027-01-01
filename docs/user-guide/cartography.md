@@ -92,9 +92,12 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   On a point layer with **Marks**, each feature's marks scale with its size, as under a **Size**
   expression, and the legend's size rows draw them at each size. **Values** sets the values drawn
   smallest and largest (at first the field's range; give two maps the same ones to share a scale),
-  and **Sizes** the marker sizes they take, in points (at first 4 to 28). A marker's area grows
-  with its value, and values past either end take that end's size. Applying Proportional Symbols
-  again on the same field keeps the values and sizes. By command:
+  and **Sizes** the marker sizes they take, in points (at first 4 to 28). Marker size grows with
+  the square root of the fraction of the value range covered. Doubling a value needn't double
+  the marker's area. For example, with values from 100 to 1,600 and sizes from 4 to 28 points,
+  the midpoint (850) draws at `4 + 24 × √0.5 ≈ 21 pt`. Values past either end take that end's
+  size. Applying Proportional Symbols again on the same field keeps the values and sizes.
+  By command:
   `layer.symbology {"type": "proportional", "field": "pop_max", "minSize": 2, "maxSize": 40}`, or
   later `layer.sizeBy {"maxSize": 30}`, which also takes `min` and `max`.
 
@@ -103,16 +106,17 @@ keeping their colours: **Size by**, under **Rotation**, picks the field. Choose 
 to apply its detected bounds, or enter the **Values** drawn smallest and largest and click
 **Apply**. Explicit bounds work even when the field is constant or has no values yet. Set the
 **Sizes** they take (points), and the
-**Scaling**: **By area**, as Proportional Symbols grow, or **By radius**, the size in a straight
-line with the value, as GeoLibre and MapLibre size circles. Values past either end take that end's
+**Scaling**: **By area**, which interpolates size by the square root of the value's clamped fraction
+through the range, as Proportional Symbols do, or **By radius**, which interpolates size directly
+by that fraction, as GeoLibre and MapLibre size circles. Values past either end take that end's
 size; a feature whose value is empty or not a number keeps its class's size. A final size of zero
 draws no marker. A web style or web layer shared from it draws the classes' sizes, and says so;
 while its points are aggregated into bins or drawn as a heat map, those are drawn instead, and that
 is said too.
 The legend lists the
-classes, then the smallest, middle and largest size. Switching to another renderer keeps the
-setting unused, for when you switch back; a **Size** by expression, if set, wins over it. By
-command:
+classes, then sizes for the smallest value, the midpoint of the value range and the largest value.
+Switching to another renderer keeps the setting unused, for when you switch back; a **Size** by
+expression, if set, wins over it. By command:
 
 ```text
 layer.sizeBy={"layer":"Earthquakes","field":"mag","min":2.5,"max":7.5,"minSize":4,"maxSize":36,"scaling":"radius"}
@@ -131,7 +135,8 @@ Strahler order or a road layer with its traffic: **Width by**, in the Symbology 
 **Size by**, **Use field range** takes the field's smallest and largest values, or type the
 **Values** drawn narrowest and widest and click **Apply**; then set the **Widths** they take
 (points, 0.5 to 6 by default, at most 400). **Scaling** is **In a straight line** by default (a
-value halfway along the range draws a line halfway between the two widths) or **By area**. Values
+value halfway along the range draws a line halfway between the two widths) or **By area** (width
+interpolates by the square root of the value's clamped fraction through the range). Values
 past either end take that end's width; a line whose value is empty or not a number keeps its
 symbol's width, and a width of 0 draws nothing. Each line keeps its colour: the single symbol's,
 or its class's, so **Graduated Colors** on the same field gives both colour and width. Stacked

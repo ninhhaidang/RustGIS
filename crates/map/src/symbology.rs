@@ -2382,7 +2382,7 @@ impl Renderer {
             }
             Renderer::Proportional { field, base, min_size, max_size, min, max } => {
                 let Some(v) = ds.field_index(field).and_then(|fi| ds.value(row, fi).as_f64()) else { return *base };
-                // Area-proportional (Flannery-free square root scaling).
+                // Interpolate size by the square root of the value's clamped fraction in range.
                 let size = crate::symbol_by::scaled_size(v, *min, *max, *min_size, *max_size, crate::symbol_by::SizeScaling::Area);
                 Symbol { size, ..*base }
             }
