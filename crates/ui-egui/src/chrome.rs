@@ -2080,7 +2080,7 @@ fn search_action(id: &str) -> Option<SearchAction> {
         "ui.importShapefile" => Dialog("addShapefile"),
         "layer.definitionQuery" => PropertiesTab("query"),
         "layer.symbology" | "raster.symbology" | "layer.color" | "layer.outline" | "layer.lineStrokes" | "layer.fillLayers"
-        | "layer.ramp" => Pane(RightPane::Symbology),
+        | "layer.ramp" | "layer.styleRoads" => Pane(RightPane::Symbology),
         "select.byAttributes" => Dialog("selectByAttributes"),
         "select.rows" => Command("table.open"),
         "edit.addField" => Dialog("addField"),

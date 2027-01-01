@@ -5875,6 +5875,37 @@ fn merged_but_apart(ui: &mut Ui, l: &rustgis_engine::map::Layer, globe: bool, t:
     ui.label(egui::RichText::new(text).size(11.0).color(t.text_dim));
 }
 
+/// Roads by Type (`layer.styleRoads`), for a line layer that has road types.
+fn roads_by_type(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    if !app.road_types.has(ui.ctx(), l, !cfg!(target_arch = "wasm32")) {
+        // It ends by itself when another layer is selected or the pane is closed.
+        if app.road_types.looking() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tl!("Looking for road types…"));
+            });
+        }
+        return;
+    }
+    ui.menu_button(tl!("Roads by Type"), |ui| {
+        for (palette, label) in [("classic", tl!("Classic")), ("quiet", tl!("Quiet Greys")), ("night", tl!("Night"))] {
+            if ui.button(label).clicked() {
+                ui.close();
+                match app.run("layer.styleRoads", json!({"layer": l.id, "palette": palette})) {
+                    Ok(_) => {
+                        clear_pending_symbology(ui.ctx());
+                        app.ui.symbology_pending = None;
+                    }
+                    Err(e) => app.session.notify(e, true),
+                }
+            }
+        }
+    })
+    .response
+    .on_hover_text(tl!("Draw each type of road with its own width, colour and casing, the more important ones on top."));
+    ui.add_space(6.0);
+}
+
 /// Shows the active layer's renderer controls, including No Fill for polygon layers.
 fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if app.ui.symbology_pending.as_ref().is_some_and(|pending| !pending.is_current(&app.session)) {
@@ -6054,6 +6085,9 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         merge_features_box(app, ui, &l, g);
         merged_but_apart(ui, &l, app.session.map().projection.is_globe(), t);
         ui.add_space(6.0);
+    }
+    if g == GeometryType::Polyline && !l.graphics {
+        roads_by_type(app, ui, &l);
     }
     if let Some(pending) = pending_symbology(app, ui.ctx()) {
         ui.label(egui::RichText::new(pending.error.as_ref()).color(ui.visuals().error_fg_color));
@@ -15206,6 +15240,45 @@ pub(crate) mod tests {
         let rows = stacked.with_size_legend(Vec::new());
         let shown = rows.first().map(|e| Stack::of(&stacked, &e.strokes, &e.fills).strokes.to_vec()).unwrap_or_default();
         assert!(!shown.is_empty() && shown.iter().all(|st| st.width == Some(0.0)), "{shown:?}");
+    }
+
+    /// Roads by Type is offered for a layer with road types, and draws it in the palette picked.
+    #[test]
+    fn roads_by_type_is_offered_where_there_are_road_types() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, Value};
+        use rustgis_engine::geom::Coord;
+        let harness = |values: [&str; 2]| {
+            let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+            let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("highway", FieldType::Text)]);
+            for (y, v) in [0.0, 1.0].into_iter().zip(values) {
+                let line = Geometry::Line(vec![vec![Coord::new(0.0, y), Coord::new(1.0, y)]]);
+                ds.push(Some(line), vec![Value::Text(v.into())]);
+            }
+            let id = app.session.map_mut().add_dataset(ds);
+            app.session.active_layer = Some(id);
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 900.0)).with_max_steps(64).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    symbology(app, ui, &Tokens::light());
+                },
+                app,
+            );
+            h.run_steps(3);
+            (h, id)
+        };
+        let (h, _) = harness(["A", "B"]);
+        assert!(h.query_by_label("Roads by Type").is_none());
+        let (mut h, id) = harness(["motorway", "path"]);
+        h.get_by_label("Roads by Type").click();
+        h.run_steps(3);
+        h.get_by_label("Night").click();
+        h.run_steps(3);
+        let l = h.state().session.map().layer(id).unwrap();
+        let Renderer::Unique { classes, .. } = &l.renderer else { panic!("{:?}", l.renderer) };
+        assert_eq!(classes.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["motorway", "path"]);
+        assert_eq!(classes[0].1.stroke, rustgis_engine::map::Rgba::rgb(0xF0, 0xA8, 0x3C));
+        assert!(l.stroke_levels);
     }
 
     /// Graduated clicked again before Unique Values is applied leaves the layer as it was (#5536).

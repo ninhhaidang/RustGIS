@@ -119,6 +119,7 @@ mod problemreport;
 mod profilelayout;
 mod publicationwizard;
 mod readbudgetui;
+mod roadtypes;
 mod scalelistui;
 mod setup;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2416,6 +2417,8 @@ pub struct RustGisApp {
     pub dialogs: dialogs::Dialogs,
     /// The Query tab's preview and the last UI pass that requested it.
     definition_query_count: Option<(u64, matchcount::Count)>,
+    /// Whether the active layer has road types, which the Symbology pane offers a style for.
+    road_types: roadtypes::Look,
     pub gp: panes::GpForm,
     /// While a command runs whose file is offered as a download ([`Self::run_offering`]): what is
     /// said once the host takes it.
@@ -2902,6 +2905,7 @@ impl RustGisApp {
             map: mapview::MapView::default(),
             dialogs: dialogs::Dialogs::default(),
             definition_query_count: None,
+            road_types: Default::default(),
             gp: panes::GpForm::default(),
             offering: None,
             #[cfg(test)]
@@ -5994,8 +5998,8 @@ impl RustGisApp {
             if id == "raster.measure" && rustgis_engine::cmd::imagery::measure_reads_ahead(&self.session, &params) {
                 return readjob::run(self, "raster.measure", params);
             }
-            if id == "layer.sizeBy" {
-                return readjob::run(self, "layer.sizeBy", params);
+            if let Some(command) = ["layer.sizeBy", "layer.styleRoads"].into_iter().find(|command| *command == id) {
+                return readjob::run(self, command, params);
             }
             // Preparing every layer's geometry goes over all of it, a plugin's Python and packages
             // are downloaded, and a Zarr summary reads a slice a date: on that thread too, with
@@ -12251,6 +12255,7 @@ impl RustGisApp {
         holdwatch::step(self, || tl_raw!("split map window"), |app| splitwindow::show(app, &ctx));
         // After every place the Layer Properties pane is drawn, its window included: a count no
         // pane drew this frame is dropped.
+        self.road_types.frame();
         if self.definition_query_count.as_ref().is_some_and(|(pass, _)| *pass != ctx.cumulative_pass_nr()) {
             self.definition_query_count = None;
         }

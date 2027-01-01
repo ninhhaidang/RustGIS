@@ -822,6 +822,19 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // Automatic size bounds scan the numeric field on that queue too.
     s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
     read(&s, "layer.sizeBy", &json!({"layer": "Cities", "field": "pop_max"}));
+    // The road types of a layer are read from every feature (#6288).
+    {
+        use rustgis_data::{Coord, Dataset, Field, FieldType, GeometryType};
+        let mut roads = Session::new(s.project.clone());
+        let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("highway", FieldType::Text)]);
+        for i in 0..5_000 {
+            let y = f64::from(i) / 100.0;
+            let line = rustgis_data::Geometry::Line(vec![vec![Coord::new(0.0, y), Coord::new(1.0, y)]]);
+            ds.push(Some(line), vec![rustgis_data::Value::Text(if i % 2 == 0 { "primary" } else { "path" }.into())]);
+        }
+        roads.map_mut().add_dataset(ds);
+        read(&roads, "layer.styleRoads", &json!({"layer": "roads"}));
+    }
     // A Zarr variable summarised over its dates, a slice at a time (#2008).
     {
         let _cache = super::zarr_cache_lock();
