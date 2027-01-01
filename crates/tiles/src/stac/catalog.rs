@@ -95,16 +95,32 @@ pub fn parse_item_links_noted(bytes: &[u8], origin: &crate::address::Origin) -> 
     parse_links_noted(bytes, origin, "item")
 }
 
+/// How many of a document's links are passed over between two looks at Cancel.
+const LOOK_EVERY: usize = 1024;
+
 /// Inspects bounded input, counts every refusal within that bound, and caps only unique accepted links.
+/// Every link is passed over once, to count the relation's, with looks at Cancel.
 fn parse_links_noted(bytes: &[u8], origin: &crate::address::Origin, rel: &str) -> Result<LinkListing, String> {
     let v = super::json(bytes)?;
     if !v.is_object() || !matches!(v.get("type").and_then(Value::as_str), Some("Catalog" | "Collection")) {
         return Err("the answer isn't a STAC catalog or collection".into());
     }
-    let mut listing = LinkListing { omitted: of_rel(&v, rel).count().saturating_sub(MAX_LINKS), ..Default::default() };
+    let mut listing = LinkListing::default();
+    let mut inspected = 0;
     let mut seen = HashSet::new();
     let mut refused = HashSet::new();
-    for link in of_rel(&v, rel).take(MAX_LINKS) {
+    for (i, link) in v.get("links").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        if i % LOOK_EVERY == 0 {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        }
+        if !is_rel(link, rel) {
+            continue;
+        }
+        if inspected == MAX_LINKS {
+            listing.omitted += 1;
+            continue;
+        }
+        inspected += 1;
         let Some(url) = link.get("href").and_then(Value::as_str).and_then(|href| resolve(origin.url(), href)) else {
             listing.skipped += 1;
             continue;
@@ -139,7 +155,11 @@ pub(super) fn links(v: &Value, rel: &str, from: &str) -> Vec<(String, String)> {
 
 /// A document's links of a relation.
 fn of_rel<'a>(v: &'a Value, rel: &'a str) -> impl Iterator<Item = &'a Value> {
-    v.get("links").and_then(Value::as_array).into_iter().flatten().filter(move |l| l.get("rel").and_then(Value::as_str) == Some(rel))
+    v.get("links").and_then(Value::as_array).into_iter().flatten().filter(move |l| is_rel(l, rel))
+}
+
+fn is_rel(link: &Value, rel: &str) -> bool {
+    link.get("rel").and_then(Value::as_str) == Some(rel)
 }
 
 /// Whether a document has more links of a relation than a walk follows.
@@ -424,7 +444,7 @@ impl Walk {
         if depth == 0 {
             self.root_reach = Some(origin.reach());
         }
-        let Some(v) = serde_json::from_slice::<Value>(&fetched.bytes).ok().filter(Value::is_object) else {
+        let Some(v) = super::json(&fetched.bytes).ok().filter(Value::is_object) else {
             self.failed += 1;
             return;
         };

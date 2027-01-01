@@ -262,8 +262,8 @@ impl Session {
         let original_params = params;
         // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
         // Symbology, Suggest Visibility Ranges, tasks, notebooks, Feature Cache's fills, Prepare
-        // Plugin Environment and summaries and trends over time, a STAC search and Check Map Colors
-        // with null params read as `{}`; other reads still need an object.
+        // Plugin Environment and summaries and trends over time, a STAC search or collection list and
+        // Check Map Colors with null params read as `{}`; other reads still need an object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
             || matches!(
                 command,
@@ -280,6 +280,7 @@ impl Session {
                     | "cube.reduce"
                     | "cube.trend"
                     | "stac.search"
+                    | "stac.collections"
                     | "map.checkColors"
             );
         let mut params = if null_as_empty && params.is_null() {

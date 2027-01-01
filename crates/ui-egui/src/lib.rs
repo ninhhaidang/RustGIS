@@ -5905,9 +5905,11 @@ impl RustGisApp {
             if id == "service.add" {
                 return readjob::run(self, "service.add", params);
             }
-            // A STAC search waits for its server (#6339); widening a search area takes longer the more its shapes
+            // What asks a STAC server waits for it (#6339, #6402); widening a search area takes longer the more its shapes
             // cross, and a file of them is read (#5956).
-            if let Some(command) = ["stac.area", "stac.search", "stac.exportScript"].into_iter().find(|command| *command == id)
+            if let Some(command) = ["stac.area", "stac.search", "stac.collections", "stac.addAsset", "stac.exportScript"]
+                .into_iter()
+                .find(|command| *command == id)
                 && rustgis_engine::cmd::stac_area::makes_ahead(command, &params)
             {
                 return readjob::run(self, command, params);

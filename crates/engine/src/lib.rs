@@ -160,7 +160,7 @@ pub(crate) enum ScopedRead {
     Package,
     /// Both callers have an export's file written off the window on native targets.
     Export,
-    /// Both callers select a STAC search, or a search area that is widened or read from a file, on native targets.
+    /// Both callers select what asks a STAC server, or a search area that is widened or read from a file, on native targets.
     SearchArea,
 }
 

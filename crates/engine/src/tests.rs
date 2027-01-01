@@ -114,6 +114,9 @@ mod missing_codes;
 #[path = "tests/cancellation.rs"]
 mod cancellation;
 mod check_colors;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/stac_read.rs"]
+mod stac_read;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/refused_download.rs"]
