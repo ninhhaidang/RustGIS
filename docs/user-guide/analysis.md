@@ -3094,6 +3094,12 @@ original steps intact. References to a step that is not earlier in the model, or
 output, also stop graph conversion before data can be dropped. Larger models can still run as
 steps or be shared as a web tool.
 
+Among the tools whose connections are ready, a graph runs the one furthest to the left first. Where
+a step changes a layer already on the map (the Select tools, Trace Network's selection, Calculate
+Geometry Attributes), the conversion and **Arrange** keep it in order with the other steps that read
+that layer, so a tool placed after a selection still takes the selected features. Steps that share
+no such layer may change places.
+
 In a multi-layer step, use `["%1", "Countries"]` to combine the first output with Countries.
 The text list `"%1;Countries"` names two layers literally. For tools that accept files on an
 input port (such as Merge, in an array or a semicolon-separated text list, or a GeoLibre tool),
