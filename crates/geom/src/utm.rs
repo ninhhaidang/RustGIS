@@ -863,7 +863,11 @@ mod tests {
         ] {
             // Both points are on the eastern edge of the zone PROJ explicitly requests.
             let automatic = to_utm(place).unwrap();
-            assert_eq!((automatic.zone, automatic.band, automatic.north()), (automatic_zone, band, north));
+            assert_eq!(
+                (automatic.zone, automatic.band, automatic.north()),
+                (automatic_zone, band, north),
+                "automatic zone and band at {place:?}"
+            );
 
             let (x, y) = to_utm_in_zone(place, fixed_zone, north).unwrap();
             assert!((x - east).abs() < 0.01, "zone {fixed_zone}: {x}, expected {east}");
