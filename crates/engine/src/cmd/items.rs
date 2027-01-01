@@ -1584,16 +1584,8 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
 
 const MAX_NEW_LAYER_FIELDS: usize = 4096;
 
-/// Creates an editable project layer. Only bounded schema metadata is built on the
-/// command thread, with no feature rows to read or write.
-fn layer_new(s: &mut Session, p: &Value) -> CmdResult {
-    let params = p.as_object().ok_or("parameters must be an object")?;
-    const KEYS: &[&str] = &["geometry", "name", "crs", "fields"];
-    if let Some(key) = params.iter().find_map(|(key, value)| (!KEYS.contains(&key.as_str()) && !value.is_null()).then_some(key)) {
-        let shown: String = key.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
-        return Err(format!("layer.new: unsupported option '{shown}'; it creates a project-only point, line or polygon layer"));
-    }
-
+/// Geometry and base name shared by the command and the approval planner.
+pub(crate) fn new_layer_spec(p: &Value) -> Result<(GeometryType, String), String> {
     let (geometry, default_name) = match p.get("geometry") {
         Some(Value::String(text)) if text.trim().len() <= 7 => match text.trim().to_ascii_lowercase().as_str() {
             "point" => (GeometryType::Point, "Points"),
@@ -1617,6 +1609,26 @@ fn layer_new(s: &mut Session, p: &Value) -> CmdResult {
         }
         Some(_) => return Err("name is text".into()),
     };
+    Ok((geometry, name))
+}
+
+/// Check the spelling the layer will actually receive, including a duplicate's suffix.
+pub(crate) fn new_layer_name(base: &str, taken: impl Fn(&str) -> bool) -> Result<String, String> {
+    let unique = super::layer::available_name(base, taken);
+    super::within("name", "a layer's name including its suffix", &unique, super::layer::MAX_LAYER_NAME)
+}
+
+/// Creates an editable project layer. Only bounded schema metadata is built on the
+/// command thread, with no feature rows to read or write.
+fn layer_new(s: &mut Session, p: &Value) -> CmdResult {
+    let params = p.as_object().ok_or("parameters must be an object")?;
+    const KEYS: &[&str] = &["geometry", "name", "crs", "fields"];
+    if let Some(key) = params.iter().find_map(|(key, value)| (!KEYS.contains(&key.as_str()) && !value.is_null()).then_some(key)) {
+        let shown: String = key.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
+        return Err(format!("layer.new: unsupported option '{shown}'; it creates a project-only point, line or polygon layer"));
+    }
+
+    let (geometry, name) = new_layer_spec(p)?;
     let fields = match p.get("fields") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(fields)) => {
@@ -1670,8 +1682,7 @@ fn layer_new(s: &mut Session, p: &Value) -> CmdResult {
     // the destination map can force a suffix. Check it before adding the layer.
     let drawing = dataset.coord_crs() == rustgis_data::raster::Crs::Engineering;
     if drawing == (s.map().projection == rustgis_map::Projection::Engineering) {
-        let unique = super::layer::unique_name(s, &dataset.name);
-        dataset.name = super::within("name", "a layer's name including its suffix", &unique, super::layer::MAX_LAYER_NAME)?;
+        dataset.name = new_layer_name(&dataset.name, |name| s.map().layer_by_name(name).is_some())?;
     }
     let id = super::layer::add_dataset(s, dataset);
     let name = s.map().layer(id).map(|layer| layer.name.clone()).ok_or("new layer wasn't added")?;

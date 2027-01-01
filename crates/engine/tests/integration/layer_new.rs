@@ -2,8 +2,18 @@ use super::common::new_session;
 use rustgis_engine::{
     Project,
     data::{FieldType, GeometryType, raster::Crs},
+    policy::{Call, Effects, Outcome, Revocation, Scope},
 };
+use rustgis_map::Rgba;
 use serde_json::{Value, json};
+use std::sync::Arc;
+
+struct Live;
+impl Revocation for Live {
+    fn allows(&self, _: Effects) -> bool {
+        true
+    }
+}
 
 #[test]
 fn layer_new_creates_empty_editable_geometry_with_typed_fields_and_crs() -> Result<(), String> {
@@ -109,6 +119,14 @@ fn layer_new_checks_the_final_name_before_adding_a_duplicate() -> Result<(), Str
     assert_eq!(serde_json::to_value(&s.project).map_err(|e| e.to_string())?, before);
     assert_eq!(s.undo_depth(), depth);
 
+    let scope = Scope::assistant(654604, Arc::new(Live));
+    let script = format!("layer.new {params}\nlayer.color {}", json!({"layer":format!("{full} (2)"),"color":"#A01020"}));
+    let call = Call::command("script.run", json!({"script":script}));
+    let Outcome::Refused(reason) = s.review(&scope, &call) else {
+        return Err("the planner accepted a name that would exceed the limit after suffixing".into());
+    };
+    assert!(reason.contains("suffix") && reason.contains("200"), "{reason}");
+
     // An engineering drawing gets its own map, so the original name still fits.
     assert_eq!(s.run("layer.new", &json!({"geometry":"point", "name":full, "crs":"ENGINEERING"}))?["name"], full);
     Ok(())
@@ -157,5 +175,85 @@ fn layer_new_without_a_project_coordinate_system_uses_wgs84() -> Result<(), Stri
     let layer = s.map().layer(id).ok_or("new layer is missing")?;
     assert_eq!(layer.dataset.coord_crs(), Crs::LonLat);
     assert_eq!(layer.dataset.crs, None);
+    Ok(())
+}
+
+#[test]
+fn a_reviewed_script_colors_new_layers_by_their_assigned_names() -> Result<(), String> {
+    let mut s = new_session(Project::new("Script New Layer"));
+    s.run("layer.new", &json!({"geometry": "polygon", "name": "Existing"}))?;
+    let existing = s.map().layer_by_name("Existing").ok_or("missing existing layer")?;
+    let existing_fill = existing.renderer.base_symbol().fill;
+    let numeric_name = existing.id.to_string();
+
+    let steps = [
+        format!("layer.new {}", json!({"geometry": "point", "name": " Explicit "})),
+        format!("layer.color {}", json!({"layer": "explicit", "color": "#A01020FF"})),
+        format!("layer.new {}", json!({"geometry": "line"})),
+        format!("layer.color {}", json!({"layer": "Lines", "color": "#20A030FF"})),
+        format!("layer.new {}", json!({"geometry": "polygon", "name": "Existing"})),
+        format!("layer.color {}", json!({"layer": "Existing (2)", "color": "#3040B0FF"})),
+        format!("layer.new {}", json!({"geometry": "line", "name": "Repeated"})),
+        format!("layer.new {}", json!({"geometry": "line", "name": "Repeated"})),
+        format!("layer.color {}", json!({"layer": "Repeated (2)", "color": "#D06010FF"})),
+        format!("layer.new {}", json!({"geometry": "point", "name": numeric_name})),
+        format!("layer.color {}", json!({"layer": numeric_name, "color": "#108030FF"})),
+    ];
+    let call = Call::command("script.run", json!({"script": steps.join("\n")}));
+    let scope = Scope::assistant(654601, Arc::new(Live));
+    let pending = match s.review(&scope, &call) {
+        Outcome::NeedsApproval(pending) => pending,
+        Outcome::Allowed => return Err("script.run should require approval".into()),
+        Outcome::Refused(error) => return Err(format!("script.run was refused: {error}")),
+    };
+    s.run_permitted(scope, pending.allow(), &call)?;
+
+    let fill = |name: &str| {
+        s.map().layer_by_name(name).map(|layer| layer.renderer.base_symbol().fill).ok_or_else(|| format!("missing layer '{name}'"))
+    };
+    for (name, color) in [("Explicit", "#A01020FF"), ("Lines", "#20A030FF"), ("Existing (2)", "#3040B0FF"), ("Repeated (2)", "#D06010FF")] {
+        assert_eq!(fill(name)?, Rgba::from_hex(color).ok_or_else(|| format!("invalid test color {color}"))?, "{name}");
+    }
+    assert_eq!(fill(&numeric_name)?, Rgba::from_hex("#108030FF").unwrap());
+    assert_eq!(fill("Existing")?, existing_fill, "coloring the suffixed output leaves the existing layer alone");
+    Ok(())
+}
+
+#[test]
+fn a_reviewed_script_refuses_an_unknown_layer_after_layer_new() -> Result<(), String> {
+    let s = new_session(Project::new("Missing Script Layer"));
+    let before = serde_json::to_value(&s.project).map_err(|error| error.to_string())?;
+    let depth = s.undo_depth();
+    let steps = [
+        format!("layer.new {}", json!({"geometry": "point", "name": "Made"})),
+        format!("layer.color {}", json!({"layer": "Missing", "color": "#A01020FF"})),
+    ];
+    let call = Call::command("script.run", json!({"script": steps.join("\n")}));
+    let scope = Scope::assistant(654602, Arc::new(Live));
+
+    match s.review(&scope, &call) {
+        Outcome::Refused(error) => assert!(error.contains("no layer named 'Missing'"), "{error}"),
+        Outcome::Allowed => return Err("strict planning allowed a nonexistent output".into()),
+        Outcome::NeedsApproval(_) => return Err("strict planning approved a nonexistent output".into()),
+    }
+    assert_eq!(serde_json::to_value(&s.project).map_err(|error| error.to_string())?, before);
+    assert_eq!(s.undo_depth(), depth);
+    Ok(())
+}
+
+#[test]
+fn a_reviewed_script_cannot_bind_a_new_drawing_to_the_old_map() -> Result<(), String> {
+    let mut s = new_session(Project::new("Separate maps"));
+    s.run("layer.new", &json!({"geometry": "point"}))?;
+    let script = r##"layer.new {"geometry":"line","crs":"ENGINEERING"}
+layer.color {"layer":"Lines","color":"#A01020FF"}"##;
+    let call = Call::command("script.run", json!({"script":script}));
+    let scope = Scope::assistant(654603, Arc::new(Live));
+    let Outcome::Refused(reason) = s.review(&scope, &call) else {
+        return Err("the drawing would be added on a map outside the reviewed plan".into());
+    };
+    assert!(reason.contains("a map change whose targets cannot be frozen"), "{reason}");
+    assert_eq!(s.project.maps.len(), 1);
+    assert!(s.map().layer_by_name("Lines").is_none());
     Ok(())
 }

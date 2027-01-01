@@ -853,6 +853,31 @@ impl<'a> Builder<'a> {
                 self.symbols.insert((self.context().map().instance_id(), spelling.to_ascii_lowercase()), target);
             }
         }
+        if self.strict && id == "layer.new" {
+            let (_, base) = crate::cmd::items::new_layer_spec(params)?;
+            let map = self.context().map();
+            let drawing = params.get("crs").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map_or_else(
+                || self.s.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
+                rustgis_data::raster::Crs::names_engineering,
+            );
+            // A drawing and a georeferenced layer need separate maps. The new map's
+            // identity cannot be frozen before the command runs.
+            if drawing != (map.projection == rustgis_map::Projection::Engineering)
+                && (!map.layers.is_empty() || crate::cmd::holds_tile_data(map))
+            {
+                self.unresolved_transition = true;
+            } else {
+                let name = crate::cmd::items::new_layer_name(&base, |candidate| {
+                    let key = (map.instance_id(), candidate.to_ascii_lowercase());
+                    self.outputs.contains(&key) || self.symbols.contains_key(&key) || map.layer_by_name(candidate).is_some()
+                })?;
+                // A name, even a numeric one, takes precedence over an id. Execution still
+                // checks that this run actually made the layer on the approved map.
+                let key = (map.instance_id(), name.to_ascii_lowercase());
+                self.outputs.insert(key.clone());
+                self.symbols.insert(key, Target::MadeLayer { map: map.instance_id(), name });
+            }
+        }
         if self.strict
             && matches!(id, "layer.addData" | "layer.addDataText" | "layer.addDatabase" | "layer.addSql" | "layer.addEncodedPolyline")
             && let Some(name) = params.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty())

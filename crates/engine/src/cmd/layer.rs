@@ -2493,12 +2493,7 @@ fn add_dataset_framed(s: &mut Session, mut ds: rustgis_data::Dataset, frame: boo
     let has_geometry = ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.has_geometry());
     let moved = has_geometry && super::navigate::map_for_system(s, ds.coord_crs(), &ds.name);
     // Unique layer names keep name-based parameters unambiguous.
-    let base = ds.name.clone();
-    let mut i = 1;
-    while s.map().layer_by_name(&ds.name).is_some() {
-        i += 1;
-        ds.name = format!("{base} ({i})");
-    }
+    ds.name = unique_name(s, &ds.name);
     let id = s.map_mut().add_dataset(ds);
     s.active_layer = Some(id);
     if moved
@@ -10276,10 +10271,15 @@ fn cut_name(name: &str) -> (String, bool) {
 }
 
 /// The first available name on the current map, including any numeric suffix.
-pub(super) fn unique_name(s: &Session, base: &str) -> String {
+fn unique_name(s: &Session, base: &str) -> String {
+    available_name(base, |name| s.map().layer_by_name(name).is_some())
+}
+
+/// The planner also has to reserve names made by earlier steps of the same script.
+pub(super) fn available_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     let mut name = base.to_string();
     let mut i = 1;
-    while s.map().layer_by_name(&name).is_some() {
+    while taken(&name) {
         i += 1;
         name = format!("{base} ({i})");
     }
