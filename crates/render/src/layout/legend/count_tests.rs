@@ -260,6 +260,7 @@ fn graduated(values: &[Value]) -> Map {
     map.add_dataset(ds);
     let symbol = Symbol::default_for(GeometryType::Point, 0);
     map.layers[0].renderer = Renderer::Graduated {
+        normalization: None,
         field: "v".into(),
         breaks: vec![5.0, 10.0],
         symbols: vec![symbol, symbol],

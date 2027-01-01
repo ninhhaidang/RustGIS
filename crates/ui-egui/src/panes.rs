@@ -2636,6 +2636,9 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
 /// What a layer's legend in the Layers pane is headed by with no heading of its own: the field its
 /// renderer classes by, or the expression, cut short.
 fn classed_by(r: &Renderer) -> String {
+    if let Renderer::Graduated { field, normalization: Some(by), .. } = r {
+        return format!("{field} / {by}");
+    }
     match r.expression() {
         Some(e) if e.chars().count() > 60 => format!("{}…", e.chars().take(60).collect::<String>()),
         Some(e) => e.to_string(),
@@ -6174,7 +6177,7 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             });
             legend_list(app, ui, &l, t);
         }
-        Renderer::Graduated { field, breaks, ramp, method, min, .. } => {
+        Renderer::Graduated { field, normalization, breaks, ramp, method, min, .. } => {
             // Re-classing keeps the classes asked for, not the fewer some methods found. An
             // imported style can remember more than the pane and engine allow it to create.
             let asked = graduated_pane_class_count(&l.renderer);
@@ -6184,6 +6187,30 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             {
                 notify_graduated_class_count_capped(app, &l.name, remembered, asked);
             }
+            ui.horizontal(|ui| {
+                let input_label = ui.label(tl!("Normalization"));
+                let current = normalization.as_deref();
+                egui::ComboBox::from_id_salt("sym_normalization")
+                    .selected_text(current.unwrap_or(tl!("None")))
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        for by in std::iter::once(None).chain(numeric.iter().map(|f| Some(f.as_str()))) {
+                            if ui.selectable_label(by == current, by.unwrap_or(tl!("None"))).clicked() && by != current {
+                                let mut p = kept.clone();
+                                p.insert("type".into(), json!("graduated"));
+                                p.insert("field".into(), json!(field));
+                                p.insert("normalization".into(), json!(by));
+                                if app.run("layer.symbology", Value::Object(p)).is_ok()
+                                    && let Some((remembered, asked)) = capped
+                                {
+                                    notify_graduated_class_count_capped(app, &l.name, remembered, asked);
+                                }
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(input_label.id);
+            });
             ui.horizontal(|ui| {
                 let input_label = ui.label(tl!("Method"));
                 egui::ComboBox::from_id_salt("sym_method")
@@ -7252,7 +7279,10 @@ fn refresh_class_color_drag(session: &Session, drag: &mut ClassColorDrag) -> boo
 fn same_class_basis(now: &Renderer, before: &Renderer) -> bool {
     match (now, before) {
         (Renderer::Unique { field: f1, expression: e1, .. }, Renderer::Unique { field: f2, expression: e2, .. }) => f1 == f2 && e1 == e2,
-        (Renderer::Graduated { field: f1, breaks: b1, .. }, Renderer::Graduated { field: f2, breaks: b2, .. }) => f1 == f2 && b1 == b2,
+        (
+            Renderer::Graduated { field: f1, normalization: n1, breaks: b1, .. },
+            Renderer::Graduated { field: f2, normalization: n2, breaks: b2, .. },
+        ) => f1 == f2 && n1 == n2 && b1 == b2,
         _ => true,
     }
 }
@@ -15617,6 +15647,44 @@ pub(crate) mod tests {
         h.get_by_label("Equal Interval").click();
         h.run_steps(3);
         assert!(h.state().session.notices_since(mark).is_empty());
+    }
+
+    #[test]
+    fn graduated_normalization_picker_sets_and_clears_the_divisor() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        let id = layer(&app, "Countries");
+        app.session.active_layer = Some(id);
+        app.run("layer.symbology", json!({"type":"graduated","field":"gdp_md","method":"quantile","classes":7})).unwrap();
+        app.reads_off_frame = true;
+        app.ui.open_right(RightPane::Symbology);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+        for (choice, by, heading) in [("pop_est", Some("pop_est"), "gdp_md / pop_est"), ("None", None, "gdp_md")] {
+            h.get_by_role_and_label(Role::ComboBox, "Normalization").click();
+            h.run_steps(3);
+            h.get_by_label(choice).click();
+            h.run_steps(3);
+            let start = std::time::Instant::now();
+            while crate::readjob::busy(h.state()) {
+                assert!(start.elapsed().as_secs() < 60, "normalized classes did not land");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: wait for the classification worker
+                h.run_steps(1);
+            }
+            h.run_steps(2);
+            let r = &h.state().session.map().layer(id).unwrap().renderer;
+            assert_eq!(r.normalization(), by);
+            assert_eq!(classed_by(r), heading);
+            assert_eq!(r.classes_asked(), 7);
+            assert!(matches!(r, Renderer::Graduated { method: ClassMethod::Quantile, .. }));
+        }
     }
 
     /// Another Field keeps the Method and Classes chosen, except Manual, whose bounds are the old

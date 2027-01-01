@@ -233,6 +233,7 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (styles.iter().any(|s| keeps_class_order(&s.renderer)), UNIQUE_KEEP_ORDER),
         // And its heading (#2549): an older reader would apply the style without it.
         (styles.iter().any(|s| has_heading(&s.renderer)), super::UNIQUE_HEADING),
+        (styles.iter().any(|s| s.renderer.normalization().is_some()), super::GRADUATED_NORMALIZATION),
         // And its classes switched off: an older reader would apply the style with them grouped.
         (styles.iter().any(|s| s.renderer.has_off()), super::CLASSES_OFF),
         // And its classes' fill levels: an older reader would apply the style without them.
@@ -1032,6 +1033,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::FEATURES_MERGED, command_merges_features),
     (super::POLYGONS_INVERTED, command_inverts_polygons),
     (super::UNIQUE_HEADING, command_heads_classes),
+    (super::GRADUATED_NORMALIZATION, command_normalizes_classes),
     (super::POINT_DISPLACEMENT, command_displaces),
     (super::DISPLACEMENT_CENTRE_OUTLINE, command_outlines_centre),
     ("label-clearance", command_clears_labels),
@@ -4783,6 +4785,20 @@ fn has_heading(renderer: &rustgis_map::Renderer) -> bool {
     matches!(renderer, rustgis_map::Renderer::Unique { heading: Some(_), .. })
 }
 
+/// A saved step can set or clear a divisor before any layer has one.
+fn command_normalizes_classes(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.symbology" => {
+            params.get("normalization").is_some()
+                && params["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("graduated") || kind.eq_ignore_ascii_case("graduatedcolors"))
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_normalizes_classes)),
+        _ => false,
+    }
+}
+
 /// A saved `layer.symbology` that sets or removes Unique Values' heading (#2549), in a model or
 /// script too: an older reader ignores the key and makes the classes anew, where a heading given
 /// alone leaves them as they are.
@@ -5027,6 +5043,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (scan_turn(layer), "scan-turn"),
         (keeps_class_order(&layer.renderer), UNIQUE_KEEP_ORDER),
         (has_heading(&layer.renderer), super::UNIQUE_HEADING),
+        (layer.renderer.normalization().is_some(), super::GRADUATED_NORMALIZATION),
         (layer.renderer.has_off(), super::CLASSES_OFF),
         (layer.keeps_fill_levels(), super::FILL_LEVELS),
         // An arrow along a line (#882 piece 9b): an older reader would draw a plain line.
@@ -5098,6 +5115,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut exclusions = false;
     let mut snap_modes = false;
     let mut headed = false;
+    let mut normalized = false;
     let mut classes_off = false;
     let mut fill_levels = false;
     let mut arrows = false;
@@ -5275,6 +5293,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         turned |= map.layers.iter().any(scan_turn);
         class_order |= map.layers.iter().any(|layer| keeps_class_order(&layer.renderer));
         headed |= map.layers.iter().any(|layer| has_heading(&layer.renderer));
+        normalized |= map.layers.iter().any(|layer| layer.renderer.normalization().is_some());
         classes_off |= map.layers.iter().any(|layer| layer.renderer.has_off());
         fill_levels |= map.layers.iter().any(Layer::keeps_fill_levels);
         arrows |= map.layers.iter().any(Layer::draws_arrows);
@@ -5340,6 +5359,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (turned, "scan-turn"),
         (class_order, UNIQUE_KEEP_ORDER),
         (headed, super::UNIQUE_HEADING),
+        (normalized, super::GRADUATED_NORMALIZATION),
         (classes_off, super::CLASSES_OFF),
         (fill_levels, super::FILL_LEVELS),
         (arrows, super::LINE_ARROWS),
@@ -7288,6 +7308,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_graduated_divisor_is_required_in_layers_styles_and_saved_steps() {
+        let text = include_str!("../../../schema/fixtures/graduated_normalization.rgis");
+        let mut s = crate::Session::new(Project::from_json(text).unwrap());
+        let layer = s.map().layer_by_name("regions").unwrap();
+        assert_eq!(layer.renderer.normalization(), Some("population"));
+        let c = layer.renderer.classer(&layer.dataset, None);
+        let keys = (0..3).map(|i| layer.renderer.class_key(&layer.dataset, i, &c)).collect::<Vec<_>>();
+        assert_eq!(keys, [Some(0), Some(1), None]);
+        let expected = json!(["graduated-normalization"]);
+        assert_eq!(serde_json::to_value(&s.project).unwrap()["requires"], expected);
+        s.run("style.new", &json!({"layer":"regions", "name":"Rate"})).unwrap();
+        for (kind, command) in [("layer", "layer.addLayerFile"), ("styles", "style.add"), ("map", "map.import")] {
+            let (_, bytes) = crate::cmd::items::item_bytes(&mut s, kind, &json!({"layer":"regions"})).unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["requires"], expected, "{kind}");
+            let needs = commands_capabilities([(command, &json!({"text":text}))]);
+            assert!(needs.contains(&"graduated-normalization"), "{command}");
+        }
+        for saved in saved_requires_of_inline("layer.symbology", &json!({"type":"graduated","field":"cases","normalization":"population"}))
+        {
+            assert_eq!(saved.as_ref(), Some(&expected));
+        }
+    }
+
     /// A saved `select.byAttributes` given a standalone table (#4254) requires `select-table`
     /// wherever it is saved (#4602): an older reader ignores `"table"` and selects in a layer.
     #[test]
@@ -7677,6 +7722,8 @@ mod tests {
             // A heading over Unique Values' classes (#2549), null too: given alone it leaves the
             // classes, which an older reader makes anew. Another symbology takes only a null.
             (&["unique-heading"], "layer.symbology", json!({"type": "unique", "heading": "Kinds"})),
+            (&["graduated-normalization"], "layer.symbology", json!({"type":"graduated", "normalization":"pop"})),
+            (&["graduated-normalization"], "layer.symbology", json!({"type":"graduated", "normalization":null})),
             (&["unique-heading"], "layer.symbology", json!({"type": "Unique", "heading": null})),
             (&[], "layer.symbology", json!({"type": "single", "heading": null})),
             (&[], "layer.symbology", json!({"type": "unique", "field": "kind"})),

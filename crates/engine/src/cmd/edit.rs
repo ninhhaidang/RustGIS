@@ -1619,6 +1619,7 @@ fn clean_converted_field_refs(
         l.renderer,
         rustgis_map::Renderer::Graduated { .. } | rustgis_map::Renderer::Proportional { .. } | rustgis_map::Renderer::Unique { .. }
     ) && (l.renderer.field().is_some_and(names_converted)
+        || l.renderer.normalization().is_some_and(names_converted)
         || l.renderer.expression().is_some_and(|e| {
             rustgis_data::query::parse_fields(e, before).is_ok_and(|parsed| rustgis_data::query::reads_field(&parsed, fi))
         }));
@@ -2138,7 +2139,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     let unread = expression_read
         || read_before && l.renderer.expression().is_some_and(|e| rustgis_data::query::parse_fields(e, &l.dataset).is_err());
     let mut single = None;
-    if unread || l.renderer.field().is_some_and(names_removed) {
+    if unread || l.renderer.field().is_some_and(names_removed) || l.renderer.normalization().is_some_and(names_removed) {
         l.renderer = rustgis_map::Renderer::Single(l.renderer.base_symbol());
         single = Some(l.name.clone());
     }

@@ -309,7 +309,13 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
             let _ = writeln!(out, "{pad}  </categories>");
         }
         Renderer::Graduated { field, breaks, symbols: syms, min, class_labels, class_strokes, class_fills, off, .. } => {
-            open(out, "graduatedSymbol", Some(&quoted_field(field, said)));
+            let mut attr = quoted_field(field, said);
+            if let Some(divisor) = layer.renderer.normalization() {
+                // A QGIS expression uses floating-point division. NULLIF keeps zero out of the ranges.
+                let by = quoted_field(divisor, said);
+                attr = format!("{attr} / nullif({by}, 0)");
+            }
+            open(out, "graduatedSymbol", Some(&attr));
             let _ = writeln!(out, "{pad}  <ranges>");
             let mut lo = crate::symbology::graduated_low(breaks, *min);
             let last = breaks.len().saturating_sub(1);

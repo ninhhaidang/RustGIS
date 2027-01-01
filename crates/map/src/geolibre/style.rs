@@ -77,6 +77,7 @@ pub fn apply(layer: &mut Layer, record: &Value, report: &mut Report) {
         pairs.dedup_by(|a, b| a.0 == b.0);
         if let Some(first) = pairs.first().filter(|_| pairs.len() >= 2) {
             layer.renderer = Renderer::Graduated {
+                normalization: None,
                 field: field.into(),
                 min: first.0,
                 classes: pairs.len(),

@@ -122,7 +122,7 @@ impl Look {
 
 /// The fields `l`'s symbology names that `l` has, with their types ([`FeatureLook::fields`]).
 fn named_fields(l: &Layer, label_expressions: &[String]) -> Vec<(String, FieldType)> {
-    let mut names: Vec<&str> = l.renderer.field().into_iter().collect();
+    let mut names: Vec<&str> = l.renderer.field().into_iter().chain(l.renderer.normalization()).collect();
     // The fields its expressions read: a text field of that name reads, but draws nothing alike.
     for e in l.renderer.expression().into_iter().chain(l.symbol_by.texts()).chain(label_expressions.iter().map(String::as_str)) {
         if let Ok(parsed) = rustgis_data::query::parse_fields(e, &l.dataset) {
@@ -236,7 +236,14 @@ fn refusal(l: &Layer, clip: &SymbologyClip) -> Option<String> {
             }
             let diagram = look.diagram.iter().flat_map(|d| d.categories.iter().map(|c| c.field.as_str()));
             let angle = look.marker_rotation.iter().map(|r| r.field.as_str());
-            let fields = look.renderer.field().into_iter().chain(look.size_by.iter().map(|z| z.field.as_str())).chain(diagram).chain(angle);
+            let fields = look
+                .renderer
+                .field()
+                .into_iter()
+                .chain(look.renderer.normalization())
+                .chain(look.size_by.iter().map(|z| z.field.as_str()))
+                .chain(diagram)
+                .chain(angle);
             if let Some(f) = fields.into_iter().find(|f| !f.is_empty() && l.dataset.field_index(f).is_none()) {
                 return Some(format!("{name} has no field '{f}', which the symbology copied from {source} draws by"));
             }

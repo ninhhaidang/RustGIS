@@ -537,26 +537,24 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             layer.labels.classes.iter_mut().for_each(|class| class.moved.clear());
             // The joins are worked out again after the command: what reads one isn't judged here.
             let named = |name: &str| crate::cmd::join::awaits_field(&layer.joins, &layer.dataset, &had, name);
-            let joined_renderer = match &layer.renderer {
+            // Check the two fields independently. Waiting for one from a join must not
+            // mask the loss of the other from a complete service response.
+            let not_numeric = |field: &str| {
+                !named(field)
+                    && layer.dataset.field_index(field).and_then(|i| layer.dataset.fields.get(i)).is_none_or(|f| !f.ty.is_numeric())
+            };
+            let invalid_renderer = match &layer.renderer {
                 rustgis_map::Renderer::Single(_) => false,
                 rustgis_map::Renderer::Unique { expression: Some(e), .. } => {
-                    crate::cmd::join::awaits(&layer.joins, &layer.dataset, &had, e)
+                    !crate::cmd::join::awaits(&layer.joins, &layer.dataset, &had, e)
+                        && rustgis_data::query::parse_fields(e, &layer.dataset).is_err()
                 }
-                rustgis_map::Renderer::Unique { field, .. }
-                | rustgis_map::Renderer::Graduated { field, .. }
-                | rustgis_map::Renderer::Proportional { field, .. } => named(field),
+                rustgis_map::Renderer::Unique { field, .. } => !named(field) && layer.dataset.field_index(field).is_none(),
+                rustgis_map::Renderer::Graduated { field, normalization, .. } => {
+                    not_numeric(field) || normalization.as_deref().is_some_and(not_numeric)
+                }
+                rustgis_map::Renderer::Proportional { field, .. } => not_numeric(field),
             };
-            let invalid_renderer = !joined_renderer
-                && match &layer.renderer {
-                    rustgis_map::Renderer::Single(_) => false,
-                    rustgis_map::Renderer::Unique { expression: Some(e), .. } => {
-                        rustgis_data::query::parse_fields(e, &layer.dataset).is_err()
-                    }
-                    rustgis_map::Renderer::Unique { field, .. } => layer.dataset.field_index(field).is_none(),
-                    rustgis_map::Renderer::Graduated { field, .. } | rustgis_map::Renderer::Proportional { field, .. } => {
-                        layer.dataset.field_index(field).and_then(|i| layer.dataset.fields.get(i)).is_none_or(|f| !f.ty.is_numeric())
-                    }
-                };
             let mut kept = invalid_renderer && partial && !changed_type;
             if changed_type || (invalid_renderer && !partial) {
                 layer.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol::default_for(layer.geometry_type(), layer.id));
@@ -1069,6 +1067,39 @@ mod tests {
             let camera = s.map().camera;
             let view = crate::render::View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
             assert!(!crate::render::render_png(s.map_mut(), &view).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn refresh_checks_the_graduated_divisor_even_when_the_numerator_is_joined() {
+        let url = "https://group-none757.example.org/collections";
+        let rows = |properties: Value, matched: usize| {
+            json!({"type":"FeatureCollection", "numberMatched":matched, "numberReturned":1,
+            "features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":properties}]})
+            .to_string()
+        };
+        let full = rows(json!({"code":1,"population":100}), 1);
+        for (answer, keep) in [
+            (full.clone(), true),
+            (rows(json!({"code":1}), 2), true),
+            (rows(json!({"code":1}), 1), false),
+            (rows(json!({"code":1,"population":"unknown"}), 1), false),
+        ] {
+            let mut s = Session::new(crate::Project::default());
+            let mut p = json!({"url":url, "type":"ogcapi", "text":document(&["old"]).to_string()});
+            p["responses"] = answers(&mut s, &p, &full);
+            let imported = s.run("service.import", &p).unwrap();
+            let id = imported["layers"][0].as_u64().unwrap() as u32;
+            s.run("layer.addDataText", &json!({"fileName":"cases.csv","name":"cases","text":"code,n\n1,7\n2,4\n"})).unwrap();
+            s.run("layer.addJoin", &json!({"layer":id,"field":"code","joinTable":"cases"})).unwrap();
+            s.run("layer.symbology", &json!({"layer":id,"type":"graduated","field":"cases.n","normalization":"population"})).unwrap();
+            let mut q = json!({"url":url,"group":imported["group"],"text":document(&["old"]).to_string()});
+            q["responses"] = answers(&mut s, &q, &answer);
+            let mark = s.notice_mark();
+            s.run("service.refresh", &q).unwrap();
+            let renderer = &s.map().layer(id).unwrap().renderer;
+            assert_eq!(renderer.normalization(), keep.then_some("population"), "{answer}");
+            assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("drawn with a single symbol")), !keep, "{answer}");
         }
     }
 

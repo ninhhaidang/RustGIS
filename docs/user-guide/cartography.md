@@ -57,7 +57,16 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   removes it (`layer.symbology={"type": "unique", "heading": "Localities"}`).
 - **Graduated Colors**: 1 to 12 classes of a numeric field by natural breaks (Jenks), equal
   interval, quantile, geometric interval, standard deviation, arithmetic progression or head/tail
-  breaks (the Method list is in alphabetical order). A new field keeps the method and the number of
+  breaks (the Method list is in alphabetical order).
+  Choose a numeric field under **Normalization** to divide each value by that field.
+  For example, set Field to `affected` and Normalization to `pop` to map the number affected
+  per person. The breaks and legend use the ratio. A missing value or a zero divisor gives
+  **No data**. Applying the style tells you how many rows that affects. Edits to either
+  field, including a joined field, change the colours against the existing breaks.
+  Choose **None** to return to raw values. In `layer.symbology`, `"normalization":"pop"`
+  selects the divisor, `"normalization":null` clears it and omitting it keeps it.
+  On a layer read in place, manual bounds for ratios stay open at both ends.
+  A new field keeps the method and the number of
   classes, except after Manual, whose bounds belong to the old field. For those methods, and for Manual with no
   bounds to keep, a class count that isn't a whole number from 1 to 12 is refused. Quantile sorts
   the values and places each

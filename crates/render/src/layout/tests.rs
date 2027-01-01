@@ -3613,6 +3613,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
     // A Graduated layer with no classes still shows its plain swatch, as before #207.
     if let Some(l) = map.layers.iter_mut().find(|l| l.id == pts) {
         l.renderer = rustgis_map::Renderer::Graduated {
+            normalization: None,
             field: "g".into(),
             breaks: Vec::new(),
             symbols: Vec::new(),
@@ -11401,6 +11402,7 @@ fn a_legend_labels_a_layers_classes_itself() {
     let mut empty = rows_map(1);
     let l = &mut empty.layers[0];
     l.renderer = rustgis_map::Renderer::Graduated {
+        normalization: None,
         field: "g".into(),
         breaks: Vec::new(),
         symbols: Vec::new(),
@@ -11656,6 +11658,7 @@ fn a_legend_counts_graduated_ranges_and_missing_values() {
     let layer = map.layers.iter_mut().find(|l| l.id == id).unwrap();
     let symbol = rustgis_map::Symbol::default_for(GeometryType::Point, 0);
     layer.renderer = rustgis_map::Renderer::Graduated {
+        normalization: None,
         field: "v".into(),
         breaks: vec![5.0, 10.0],
         symbols: vec![symbol, symbol],

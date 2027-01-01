@@ -1442,6 +1442,7 @@ fn graduated(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: 
     style.line_strokes = Some(Vec::new());
     style.fill_layers = Some(Vec::new());
     style.renderer = Some(Renderer::Graduated {
+        normalization: None,
         field,
         breaks: ranges.iter().map(|r| r.1).collect(),
         symbols: ranges.iter().map(|r| r.2.symbol).collect(),

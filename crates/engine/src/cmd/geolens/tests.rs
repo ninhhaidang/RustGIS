@@ -185,6 +185,7 @@ fn graduated_colors_send_their_bounds_as_manual_breaks() {
     let class = |fill: &str| Symbol { fill: rgb(fill).with_alpha(204), ..sym(fill, "ffffff", 0.5, 0.0) };
     // RustGIS's bounds are each class's highest value; GeoLens steps up at the next one.
     l.renderer = Renderer::Graduated {
+        normalization: None,
         field: "density".into(),
         breaks: vec![99.0, 499.0, 1999.0, rustgis_map::symbology::OPEN_ABOVE],
         symbols: vec![class("fee5d9"), class("fcae91"), class("fb6a4a"), class("cb181d")],
@@ -206,6 +207,12 @@ fn graduated_colors_send_their_bounds_as_manual_breaks() {
     // 499 sits on a bound: it stays in the lower class, drawn as RustGIS draws it, and only the
     // bound GeoLens's legend shows moves (to 500), which isn't worth a loss item.
     assert!(loss.is_empty(), "{loss:?}");
+    if let Renderer::Graduated { normalization, .. } = &mut l.renderer {
+        *normalization = Some("area".into());
+    }
+    let (one, loss) = styled(l);
+    assert!(one.paint["fill-color"].is_string(), "{}", paint(&one));
+    assert!(loss.iter().any(|item| item.detail.contains("normalized classes")), "{loss:?}");
 }
 
 #[test]
@@ -1159,6 +1166,7 @@ fn graduated_bounds_are_written_at_the_precision_of_the_fields_values() {
     let l = m.layer_mut(id).unwrap();
     let class = |fill: &str| sym(fill, "ffffff", 0.5, 0.0);
     let graduated = |field: &str, breaks: Vec<f64>| Renderer::Graduated {
+        normalization: None,
         field: field.into(),
         breaks,
         symbols: vec![class("fee5d9"), class("fcae91"), class("fb6a4a")],

@@ -132,7 +132,8 @@ fn renderer_buffers(renderer: &rustgis_map::Renderer) -> usize {
             .saturating_add(vec_bytes(other_strokes))
             .saturating_add(class_buffers(class_fills))
             .saturating_add(vec_bytes(other_fills)),
-        Renderer::Graduated { breaks, symbols, class_labels, class_strokes, class_fills, off, .. } => vec_bytes(breaks)
+        Renderer::Graduated { breaks, symbols, class_labels, class_strokes, class_fills, off, normalization, .. } => vec_bytes(breaks)
+            .saturating_add(normalization.as_ref().map_or(0, |f| block(f.capacity())))
             .saturating_add(set_bytes(off))
             .saturating_add(vec_bytes(symbols))
             .saturating_add(tree_bytes(class_labels))
@@ -1371,6 +1372,7 @@ mod tests {
                     let symbol = Symbol::default_for(GeometryType::Point, 0);
                     let renderer = if family == "graduated" {
                         Renderer::Graduated {
+                            normalization: None,
                             field: text(),
                             breaks: vec![1.0],
                             symbols: vec![symbol],

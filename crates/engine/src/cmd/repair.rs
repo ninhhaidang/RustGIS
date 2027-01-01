@@ -530,7 +530,7 @@ fn compatible(
             l.dataset.geometry_type.label()
         ));
     }
-    let mut required: Vec<&str> = l.renderer.field().into_iter().collect();
+    let mut required: Vec<&str> = l.renderer.field().into_iter().chain(l.renderer.normalization()).collect();
     required.extend(l.marker_rotation.as_ref().map(|m| m.field.as_str()));
     required.extend(l.size_by.as_ref().map(|s| s.field.as_str()));
     required.extend(l.extrusion.as_ref().and_then(|e| e.field.as_deref()));
@@ -568,6 +568,7 @@ fn compatible(
     let mut numeric: Vec<&str> = Vec::new();
     if matches!(l.renderer, rustgis_map::symbology::Renderer::Graduated { .. } | rustgis_map::symbology::Renderer::Proportional { .. }) {
         numeric.extend(l.renderer.field());
+        numeric.extend(l.renderer.normalization());
     }
     numeric.extend(l.marker_rotation.as_ref().map(|m| m.field.as_str()));
     numeric.extend(l.size_by.as_ref().map(|s| s.field.as_str()));

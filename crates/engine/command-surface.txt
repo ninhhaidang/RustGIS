@@ -307,7 +307,7 @@ layer.strokeLevels layer? on? outlineLevel?
 layer.styleRoads layer? field? palette?
 layer.swipe layer? position? off?
 layer.symbolBy layer? size? fill? stroke? strokeWidth? angle? gradientFrom? gradientTo?
-layer.symbology layer? type field? expression? classes? maxClasses? heading? method? breaks? ramp? min? max? minSize? maxSize?
+layer.symbology layer? type field? normalization? expression? classes? maxClasses? heading? method? breaks? ramp? min? max? minSize? maxSize?
 layer.template template name?
 layer.tone layer? index? saturation? brightness? contrast? mask? reset?
 layer.transparency layer? value

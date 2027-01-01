@@ -561,6 +561,11 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Result<S
             }
             None => single(other, &mut out, &mut builder),
         },
+        Renderer::Graduated { normalization: Some(_), .. } => {
+            // GeoLens classifies one column. Raw values against ratio breaks would draw a wrong map.
+            loss.add("style", LossKind::SymbolStyle, "normalized classes are drawn with one symbol");
+            single(&l.renderer.base_symbol(), &mut out, &mut builder);
+        }
         Renderer::Graduated { field, breaks, symbols, off, .. } => match column(ds, field).filter(|_| !symbols.is_empty()) {
             Some((i, f)) => {
                 let decimals = match f.ty {

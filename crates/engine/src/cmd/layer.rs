@@ -191,8 +191,9 @@ pub fn commands() -> Vec<C> {
         .read_ahead("Zoom To Layer", true, |s, p, _| Ok(super::shown::ahead(s, "layer.zoomTo", p).into()))
         .when(need_layer),
         C::new("layer.symbology", "Symbology", "Style › Drawing", symbology).roles(&[]).effects(crate::policy::Effects::NONE)
+            .read_ahead("Graduated Colors", true, |s, p, _| Ok(ratios_ahead(s, p)?.into()))
             .when(need_feature_layer)
-            .params(r#"{"layer"?, "type": "single"|"unique"|"graduated"|"proportional", "field"?, "expression"?: expression|null (unique: class by this expression's values instead of a field; blank or null: by a field; with neither key, Unique Values keep the layer's expression), "classes"?: 1..12 (graduated automatic methods, or manual with no bounds to keep: a whole number; outside, refused; default 5; manual bounds set their own count), "maxClasses"?: 1..1000 (unique: how many values become classes, the rest drawn as <all other values>; default 64, or when applied again by the layer's own expression as many as its classes, from 64 to 1000), "heading"?: string|null (unique: the text over the classes in the Layers pane, in place of the field's name or the expression, at most 200 characters; blank or null removes it; not given, it stays while the field or expression does; given with no other setting to a layer already of Unique Values, its classes stay as they are), "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (manual: the classes' upper bounds, closed by the field's largest value; on a layer read in place, closed by the whole file's smallest and largest values when it states them (GeoParquet column statistics; a definition query doesn't narrow them), else the first class takes every value up to its bound and one more class every value past the last; other methods and unique values on a layer read in place class the features of the view read so far, and say so), "ramp"?: string, "min"?: number (proportional: the value drawn smallest; default the layer's on the same field, else the field's smallest), "max"?: number (proportional: the value drawn largest, above min; default the layer's on the same field, else the field's largest), "minSize"?: points (1/96 inch; proportional: the smallest marker; default the layer's on the same field, else 4), "maxSize"?: points (1/96 inch; proportional: the largest marker, above minSize; default the layer's on the same field, else 28; at most 400)} (proportional: a marker's area grows with its value; values past min or max take the end's size; layer.sizeBy changes them later)"#),
+            .params(r#"{"layer"?, "type": "single"|"unique"|"graduated"|"proportional", "field"?, "normalization"?: string|null (graduated: divide by this numeric field before classing; a missing value or zero divisor draws as no data; omit to keep the current divisor, null to clear it; manual bounds on a layer read in place stay open at both ends), "expression"?: expression|null (unique: class by this expression's values instead of a field; blank or null: by a field; with neither key, Unique Values keep the layer's expression), "classes"?: 1..12 (graduated automatic methods, or manual with no bounds to keep: a whole number; outside, refused; default 5; manual bounds set their own count), "maxClasses"?: 1..1000 (unique: how many values become classes, the rest drawn as <all other values>; default 64, or when applied again by the layer's own expression as many as its classes, from 64 to 1000), "heading"?: string|null (unique: the text over the classes in the Layers pane, in place of the field's name or the expression, at most 200 characters; blank or null removes it; not given, it stays while the field or expression does; given with no other setting to a layer already of Unique Values, its classes stay as they are), "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (manual: the classes' upper bounds, closed by the field's largest value; on a layer read in place, closed by the whole file's smallest and largest values when it states them (GeoParquet column statistics; a definition query doesn't narrow them), else the first class takes every value up to its bound and one more class every value past the last; other methods and unique values on a layer read in place class the features of the view read so far, and say so), "ramp"?: string, "min"?: number (proportional: the value drawn smallest; default the layer's on the same field, else the field's smallest), "max"?: number (proportional: the value drawn largest, above min; default the layer's on the same field, else the field's largest), "minSize"?: points (1/96 inch; proportional: the smallest marker; default the layer's on the same field, else 4), "maxSize"?: points (1/96 inch; proportional: the largest marker, above minSize; default the layer's on the same field, else 28; at most 400)} (proportional: a marker's area grows with its value; values past min or max take the end's size; layer.sizeBy changes them later)"#),
         C::new("layer.ramp", "Color Scheme", "Style › Drawing", |s, p| {
             let r = s.ramp(s_req(p, "ramp")?)?;
             let mut dropped = None;
@@ -16571,17 +16572,10 @@ fn automatic_graduated_class_count(p: &Value) -> Result<usize, String> {
     }
 }
 
-/// `layer.symbology`. It runs on the UI thread: it reads the features already in memory once (the
-/// classes' values, or a graduated field's) and replaces the renderer, with no file read or
-/// download, so it has no background path yet (#1562). That one pass grows with the layer.
-fn symbology(s: &mut Session, p: &Value) -> CmdResult {
-    let id = s.layer_id(p)?;
-    // Checked before anything else, whichever symbology reads it.
-    let given_field = field_param(p, "field")?;
-    let kind = ps(p, "type").unwrap_or("single").to_ascii_lowercase();
+fn symbology_ramp(s: &Session, id: u32, p: &Value, kind: &str) -> Result<Option<Ramp>, String> {
     // The layer's own ramp: kept when no other is named and the type stays, and found by name even
     // after a custom ramp has been deleted from the project.
-    let current = s.map().layer(id).and_then(|l| match (&l.renderer, kind.as_str()) {
+    let current = s.map().layer(id).and_then(|l| match (&l.renderer, kind) {
         (Renderer::Graduated { ramp, .. }, "graduated" | "graduatedcolors")
         | (Renderer::Unique { ramp, .. }, "unique" | "uniquevalues") => Some(ramp.clone()),
         _ => None,
@@ -16590,6 +16584,81 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         Some(n) => Some(s.ramp(n).or_else(|e| current.filter(|r| r.name().eq_ignore_ascii_case(n.trim())).ok_or(e))?),
         None => current,
     };
+    Ok(ramp)
+}
+
+fn symbology_base(l: &rustgis_map::Layer) -> rustgis_map::Symbol {
+    let (id, g, hidden) = (l.id, l.geometry_type(), l.no_fill);
+    let base = l.renderer.shared_symbol(rustgis_map::Symbol::default_for(g, id), g);
+    match hidden {
+        Some(NoFill::Symbols) if base.fill.a() == 0 => rustgis_map::Symbol { fill: base.fill.with_alpha(shown_fill_alpha()), ..base },
+        _ => base,
+    }
+}
+
+fn symbology_field(
+    l: &rustgis_map::Layer,
+    given_field: Option<&str>,
+    last_field: Option<&str>,
+    numeric_only: bool,
+) -> Result<String, String> {
+    if let Some(x) = given_field {
+        return Ok(x.to_string());
+    }
+    last_field
+        .filter(|name| {
+            !numeric_only || l.dataset.field_index(name).and_then(|i| l.dataset.fields.get(i)).is_some_and(|f| f.ty.is_numeric())
+        })
+        .map(str::to_string)
+        .or_else(|| l.dataset.fields.iter().find(|f| !numeric_only || f.ty.is_numeric()).map(|f| f.name.clone()))
+        .ok_or_else(|| {
+            if numeric_only {
+                "no numeric field is available for this symbology".into()
+            } else {
+                "no field is available for this symbology".into()
+            }
+        })
+}
+
+fn kept_bounds(l: &rustgis_map::Layer, field: &str, by: Option<&str>, range: Option<(f64, f64)>) -> Option<Vec<f64>> {
+    // Manual with no bounds keeps the layer's current ones on the same field, so switching
+    // to it changes nothing.
+    match &l.renderer {
+        Renderer::Graduated { field: f, breaks, .. } if f == field && by == l.renderer.normalization() => {
+            let mut b = breaks.clone();
+            // On a layer read in place, the last bound closed the classes at the largest
+            // value read, or at the file's: the open class takes its place, so the classes
+            // keep their number. A bound past the file's largest value is one of its own.
+            let open = rustgis_map::symbology::OPEN_ABOVE;
+            if l.is_streamed() && b.last().is_some_and(|v| *v < open && range.is_none_or(|(_, hi)| *v <= hi)) {
+                b.pop();
+                if b.is_empty() {
+                    b.push(open);
+                }
+            }
+            Some(b)
+        }
+        _ => None,
+    }
+}
+
+mod ratios;
+pub use ratios::reads_ratios;
+use ratios::{PreparedRatios, RatioRequest, ratios_ahead};
+
+/// Normalized classes are calculated on the read queue. Other renderers still use the
+/// in-memory, synchronous path (#1562).
+fn symbology(s: &mut Session, p: &Value) -> CmdResult {
+    let id = s.layer_id(p)?;
+    // Checked before anything else, whichever symbology reads it.
+    let given_field = field_param(p, "field")?;
+    let kind = ps(p, "type").unwrap_or("single").to_ascii_lowercase();
+    let divisor = field_param(p, "normalization")?;
+    let prepared = super::reads::take::<PreparedRatios>(s, &format!("layer.symbology:{id}"));
+    if p.get("normalization").is_some() && !matches!(kind.as_str(), "graduated" | "graduatedcolors") {
+        return Err("normalization goes with Graduated Colors (type graduated)".into());
+    }
+    let ramp = symbology_ramp(s, id, p, &kind)?;
     let (method, typed) = class_method(p, matches!(kind.as_str(), "graduated" | "graduatedcolors"))?;
     // The sizes and the values they stand for, which only Proportional Symbols read.
     let sizes = ProportionalSizes::read(p)?;
@@ -16602,35 +16671,14 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     let g = l.geometry_type();
     // A new symbology after No Fill draws fills again (#1301).
     let hidden = l.no_fill;
-    let base = l.renderer.shared_symbol(rustgis_map::Symbol::default_for(g, id), g);
-    let base = match hidden {
-        Some(NoFill::Symbols) if base.fill.a() == 0 => rustgis_map::Symbol { fill: base.fill.with_alpha(shown_fill_alpha()), ..base },
-        _ => base,
-    };
+    let base = symbology_base(l);
     // The field it classes by, or classed by before an expression (kept to come back to).
     let last_field = match &l.renderer {
         Renderer::Unique { field, .. } => Some(field.as_str()),
         r => r.field(),
     }
     .filter(|f| l.dataset.field_index(f).is_some());
-    let field = |numeric_only: bool| -> Result<String, String> {
-        if let Some(x) = given_field {
-            return Ok(x.to_string());
-        }
-        last_field
-            .filter(|name| {
-                !numeric_only || l.dataset.field_index(name).and_then(|i| l.dataset.fields.get(i)).is_some_and(|f| f.ty.is_numeric())
-            })
-            .map(str::to_string)
-            .or_else(|| l.dataset.fields.iter().find(|f| !numeric_only || f.ty.is_numeric()).map(|f| f.name.clone()))
-            .ok_or_else(|| {
-                if numeric_only {
-                    "no numeric field is available for this symbology".into()
-                } else {
-                    "no field is available for this symbology".into()
-                }
-            })
-    };
+    let field = |numeric_only| symbology_field(l, given_field, last_field, numeric_only);
     // Classes and sizes describe the rows the definition query lets through, taken once: changing
     // the query later keeps them until the symbology is applied again.
     let rows = || -> Result<Vec<bool>, String> {
@@ -16693,6 +16741,8 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     let mut manual_bounds = false;
     // The file's largest value, when it closes Manual classes.
     let mut closed_at = None;
+    let mut undefined = None;
+    let mut ratio_view = None;
     let mut r = match kind.as_str() {
         "single" | "singlesymbol" => Renderer::Single(base),
         "unique" | "uniquevalues" => {
@@ -16716,46 +16766,59 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         }
         "graduated" | "graduatedcolors" => {
             let (field, ramp) = (field(true)?, ramp.unwrap_or(Ramp::Ember));
-            // The field's range across the whole layer, when its file states it (GeoParquet
-            // column statistics): it closes manual classes on a layer read in place.
-            // The field as the layer spells it, which a name in another case finds.
-            let range =
-                l.dataset.field_index(&field).and_then(|i| l.dataset.fields.get(i)).and_then(|f| l.source.as_ref()?.field_range(&f.name));
-            // Manual with no bounds keeps the layer's current ones on the same field, so switching
-            // to it changes nothing.
-            let kept = match &l.renderer {
-                Renderer::Graduated { field: f, breaks, .. } if *f == field => {
-                    let mut b = breaks.clone();
-                    // On a layer read in place, the last bound closed the classes at the largest
-                    // value read, or at the file's: the open class takes its place, so the classes
-                    // keep their number. A bound past the file's largest value is one of its own.
-                    let open = rustgis_map::symbology::OPEN_ABOVE;
-                    if l.is_streamed() && b.last().is_some_and(|v| *v < open && range.is_none_or(|(_, hi)| *v <= hi)) {
-                        b.pop();
-                        if b.is_empty() {
-                            b.push(open);
-                        }
-                    }
-                    Some(b)
-                }
-                _ => None,
+            let by = if p.get("normalization").is_some() { divisor } else { l.renderer.normalization() };
+            if by.is_none() && prepared.is_some() {
+                return Err("the normalization changed while its classes were calculated: try again".into());
+            }
+            // GeoParquet column statistics close manual classes on a layer read in place.
+            // The extremes of the numerator say nothing about the range of the ratios.
+            let range = if by.is_none() {
+                l.dataset.field_index(&field).and_then(|i| l.dataset.fields.get(i)).and_then(|f| l.source.as_ref()?.field_range(&f.name))
+            } else {
+                None
             };
+            let kept = kept_bounds(l, &field, by, range);
             let bounds = typed.or(kept);
             manual_bounds = method == ClassMethod::Manual && bounds.is_some();
-            match (method, bounds) {
+            match (by, method, bounds) {
+                (Some(divisor), _, bounds) => {
+                    if !manual_bounds {
+                        from_view = Some("values below or above them are drawn in the first or last class");
+                    }
+                    let request = RatioRequest::new(p, &field, divisor, method, bounds, ramp, base)?;
+                    let (r, n, view) = match prepared {
+                        Some(a) if a.matches(l, &request) => a.result?,
+                        Some(_) => return Err("the layer changed while its normalized classes were calculated: try again".into()),
+                        None => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if s.statistics_window_thread == Some(std::thread::current().id()) {
+                                return Err(
+                                    "normalized classes need the desktop background read queue: run layer.symbology in the background"
+                                        .into(),
+                                );
+                            }
+                            request.classify(l)?
+                        }
+                    };
+                    ratio_view = Some(view);
+                    if n > 0 {
+                        undefined = Some((n, field, divisor.to_string()));
+                    }
+                    r
+                }
                 // A layer read in place holds only the features of the last view read, so its
                 // range is unknown: the classes take every value up to the first bound and past
                 // the last.
-                (ClassMethod::Manual, Some(b)) if l.is_streamed() => match range {
+                (None, ClassMethod::Manual, Some(b)) if l.is_streamed() => match range {
                     Some(range) => {
                         closed_at = Some(range.1);
                         Renderer::graduated_manual_within(&l.dataset, &field, &b, range, ramp, base)?
                     }
                     None => Renderer::graduated_manual_open(&l.dataset, &field, &b, ramp, base)?,
                 },
-                (ClassMethod::Manual, Some(b)) => Renderer::graduated_manual(&l.dataset, &rows()?, &field, &b, ramp, base)?,
+                (None, ClassMethod::Manual, Some(b)) => Renderer::graduated_manual(&l.dataset, &rows()?, &field, &b, ramp, base)?,
                 // Manual with nothing to keep starts from the view's classes, open at both ends.
-                (ClassMethod::Manual, None) if l.is_streamed() => {
+                (None, ClassMethod::Manual, None) if l.is_streamed() => {
                     let classes = automatic_graduated_class_count(p)?;
                     let r = Renderer::graduated(&l.dataset, &rows()?, &field, classes, method, ramp.clone(), base).map_err(|e| {
                         // The file has values; the view read so far holds none.
@@ -16840,8 +16903,15 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     let order = if rest.by_number { "by number" } else { "in text order" };
     // A view that holds the whole source says nothing. Asked only when there is something to say
     // (a GeoPackage's kept count steps through rows to tell).
-    let part = from_view.is_some() && l.source.as_ref().is_some_and(|src| !src.holds_only(l.dataset.features.len() as u64));
-    let from_view = from_view.filter(|_| part).map(|then| (l.dataset.kept_features(&l.visible_rows()).count(), then));
+    let from_view = from_view.and_then(|then| {
+        let count = ratio_view.unwrap_or_else(|| {
+            l.source
+                .as_ref()
+                .filter(|src| !src.holds_only(l.dataset.features.len() as u64))
+                .map(|_| l.dataset.kept_features(&l.visible_rows()).count())
+        });
+        count.map(|n| (n, then))
+    });
     let mut dropped = None;
     let out = with(s, p, |l| {
         l.renderer = r;
@@ -16849,6 +16919,20 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         take_no_fill(l);
     })?;
     notify_dropped(s, dropped);
+    if let Some((n, field, divisor)) = undefined {
+        let template = if n == 1 {
+            "{name}: 1 row drawn as no data because {field} / {divisor} has a missing value, a zero divisor or a non-finite result"
+        } else {
+            "{name}: {count} rows drawn as no data because {field} / {divisor} has a missing value, a zero divisor or a non-finite result"
+        };
+        s.notify_text(
+            NoticeText::format(
+                template,
+                [("name", name.clone().into()), ("count", n.to_string().into()), ("field", field.into()), ("divisor", divisor.into())],
+            ),
+            false,
+        );
+    }
     if !unread.is_empty() {
         s.warn(format!(
             "layer.symbology ignores {}: they set Proportional Symbols' sizes and the values they stand for (layer.sizeBy sizes other symbologies' markers)",

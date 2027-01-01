@@ -2096,10 +2096,34 @@ pub fn web_style(l: &Layer) -> Value {
                 e.push(pick(other));
                 if seen.is_empty() { pick(other) } else { Value::Array(e) }
             }
-            Renderer::Graduated { field, breaks, symbols, .. } => {
+            Renderer::Graduated { field, normalization, breaks, symbols, .. } => {
                 let first = symbols.first().map_or(none, pick);
-                // A feature without a number draws as the first class, as on the map: NO_NUMBER is
-                // below every break.
+                if let Some(by) = normalization {
+                    // A step changes colour at the bound. Graduated classes include their
+                    // upper bound, so use <= here and keep undefined ratios out of the classes.
+                    let missing = l.renderer.no_data_legend(&l.dataset, None).map_or_else(|| first.clone(), |e| pick(&e.symbol));
+                    let mut classes = vec![json!("case"), json!([">", ["abs", ["var", "rate"]], f64::MAX]), missing.clone()];
+                    for (b, sym) in breaks.iter().zip(symbols.iter().take(symbols.len().saturating_sub(1))) {
+                        if b.is_finite() {
+                            classes.push(json!(["<=", ["var", "rate"], b]));
+                            classes.push(pick(sym));
+                        }
+                    }
+                    classes.push(symbols.last().map_or(first, pick));
+                    return json!([
+                        "let",
+                        "v",
+                        number(field),
+                        "d",
+                        number(by),
+                        [
+                            "case",
+                            ["any", ["==", ["var", "v"], NO_NUMBER], ["==", ["var", "d"], NO_NUMBER], ["==", ["var", "d"], 0]],
+                            missing,
+                            ["let", "rate", ["/", ["var", "v"], ["var", "d"]], classes]
+                        ]
+                    ]);
+                }
                 let mut e = vec![json!("step"), number(field), first.clone()];
                 // Stops must ascend strictly.
                 let mut last = f64::NEG_INFINITY;

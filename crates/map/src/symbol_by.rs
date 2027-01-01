@@ -448,7 +448,8 @@ impl<'a> Styler<'a> {
         } else {
             Compiled::new(&layer.symbol_by, &layer.dataset, env.clone(), layer.geometry_type() == rustgis_data::GeometryType::Point)
         };
-        let classer = (!layer.graphics && layer.renderer.expression().is_some()).then(|| layer.renderer.classer_with(&layer.dataset, env));
+        let classer = (!layer.graphics && (layer.renderer.expression().is_some() || layer.renderer.normalization().is_some()))
+            .then(|| layer.renderer.classer_with(&layer.dataset, env));
         let sized =
             layer.size_by.as_ref().filter(|_| SizeBy::applies_to(layer)).and_then(|s| Some((layer.dataset.field_index(&s.field)?, s)));
         let widths = SizeBy::sets_widths(layer);

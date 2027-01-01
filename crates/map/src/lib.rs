@@ -3379,10 +3379,10 @@ impl Layer {
         if !self.renderer.too_many_to_class(count.features) {
             self.renderer.count_classes(&self.dataset, &rows, env.at_scale(Some(scale)), &mut count.classes);
         }
-        if let Renderer::Graduated { field, .. } = &self.renderer {
-            let fi = self.dataset.field_index(field);
+        if let Renderer::Graduated { .. } = &self.renderer {
+            let fields = self.renderer.graduated_fields(&self.dataset);
             let missing = (0..rows.len())
-                .filter(|r| rows.get(*r) == Some(&true) && fi.and_then(|fi| self.dataset.value(*r, fi).as_f64()).is_none())
+                .filter(|r| rows.get(*r) == Some(&true) && fields.and_then(|f| f.value(&self.dataset, *r)).is_none())
                 .count();
             count.missing += missing as u64;
         }
@@ -8381,6 +8381,7 @@ mod tests {
         let Renderer::Unique { class_strokes, other_strokes, .. } = &back.renderer else { panic!("unique renderer expected") };
         assert!(tame(&class_strokes["a"]) && !class_strokes.contains_key("b") && tame(other_strokes));
         l.renderer = Renderer::Graduated {
+            normalization: None,
             field: "k".into(),
             breaks: vec![1.0],
             symbols: vec![s],

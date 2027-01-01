@@ -462,6 +462,7 @@ fn graduated(v: Item<'_>, c: &mut Coverage<'_>) -> Result<Option<Renderer>, Stri
     }
     Ok(Some(Renderer::Graduated {
         field,
+        normalization: None,
         classes: breaks.len(),
         breaks,
         symbols,

@@ -822,6 +822,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // Automatic size bounds scan the numeric field on that queue too.
     s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
     read(&s, "layer.sizeBy", &json!({"layer": "Cities", "field": "pop_max"}));
+    read(&s, "layer.symbology", &json!({"layer":"Countries","type":"graduated","field":"gdp_md","normalization":"pop_est"}));
     // The road types of a layer are read from every feature (#6288).
     {
         use rustgis_data::{Coord, Dataset, Field, FieldType, GeometryType};

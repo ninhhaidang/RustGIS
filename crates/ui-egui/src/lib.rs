@@ -5998,6 +5998,9 @@ impl RustGisApp {
             if id == "raster.measure" && rustgis_engine::cmd::imagery::measure_reads_ahead(&self.session, &params) {
                 return readjob::run(self, "raster.measure", params);
             }
+            if id == "layer.symbology" && rustgis_engine::cmd::layer::reads_ratios(&self.session, &params) {
+                return readjob::run(self, "layer.symbology", params);
+            }
             if let Some(command) = ["layer.sizeBy", "layer.styleRoads"].into_iter().find(|command| *command == id) {
                 return readjob::run(self, command, params);
             }

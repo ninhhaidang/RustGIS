@@ -1297,6 +1297,9 @@ pub enum Renderer {
     /// Upper bounds of each class (ascending) and one symbol per class.
     Graduated {
         field: String,
+        /// Divide by this field before classing. The bounds are in the ratio's units.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalization: Option<String>,
         breaks: Vec<f64>,
         symbols: Vec<Symbol>,
         ramp: Ramp,
@@ -1513,11 +1516,27 @@ fn de_expression<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String
     })
 }
 
-/// A renderer's class expression ([`Renderer::Unique`]'s `expression`) compiled against a
-/// dataset's fields for one drawing, with the map scale it reads (`@map_scale`); nothing for a
-/// renderer that classes by a field. Built by [`Renderer::classer`].
+/// Numeric columns resolved once for a drawing. Values still come from the current row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GraduatedFields {
+    field: usize,
+    divisor: Option<usize>,
+}
+
+impl GraduatedFields {
+    pub(crate) fn value(self, ds: &Dataset, row: usize) -> Option<f64> {
+        let value = ds.value(row, self.field).as_f64();
+        match self.divisor {
+            Some(di) => ratio(value, ds.value(row, di).as_f64()),
+            None => value,
+        }
+    }
+}
+
+/// The class expression or numeric columns for one drawing. Built by [`Renderer::classer`].
 #[derive(Clone, Debug, Default)]
 pub struct Classer {
+    graduated: Option<GraduatedFields>,
     expr: Option<rustgis_data::query::Expr>,
     env: rustgis_data::query::Env,
 }
@@ -1600,6 +1619,14 @@ impl Renderer {
         }
     }
 
+    /// The live divisor field of Graduated Colors, if the classes are rates.
+    pub fn normalization(&self) -> Option<&str> {
+        match self {
+            Renderer::Graduated { normalization, .. } => normalization.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The heading set by hand over Unique Values' classes in the Layers pane, in place of the
     /// field's name or the expression (#2549); a blank one, as a file can hold, is none.
     pub fn heading(&self) -> Option<&str> {
@@ -1617,8 +1644,8 @@ impl Renderer {
 
     /// Compiles class expressions for the scale and page being drawn.
     pub fn classer_with(&self, ds: &Dataset, env: rustgis_data::query::Env) -> Classer {
-        let Some(text) = self.expression() else { return Classer::default() };
-        Classer { expr: rustgis_data::query::parse_fields(text, ds).ok(), env }
+        let expr = self.expression().and_then(|text| rustgis_data::query::parse_fields(text, ds).ok());
+        Classer { expr, env, graduated: self.graduated_fields(ds) }
     }
 
     /// The widest stroke any feature of a layer of `g` it styles is drawn with (points): every
@@ -1843,6 +1870,90 @@ impl Renderer {
         })
     }
 
+    /// Class the visible ratios and count the undefined ones in the same pass. Keep only
+    /// the divisor's name so that a joined field is read afresh whenever the map is drawn.
+    /// With manual bounds on a streamed layer the file's column statistics cannot bound a ratio.
+    pub fn graduated_normalized(
+        ds: &Dataset,
+        rows: &[bool],
+        field: &str,
+        divisor: &str,
+        classes: usize,
+        method: ClassMethod,
+        bounds: Option<&[f64]>,
+        streamed: bool,
+        ramp: Ramp,
+        base: Symbol,
+    ) -> Result<(Renderer, usize, usize), String> {
+        let fi = numeric_field(ds, field)?;
+        let di = numeric_field(ds, divisor)?;
+        let manual = bounds.filter(|_| method == ClassMethod::Manual);
+        let mut missing = 0;
+        // One number per row plus one for merging sorted runs. Manual bounds in a
+        // streamed view need only the counts.
+        let collect = !streamed || manual.is_none();
+        let mut vals = Vec::new();
+        if collect {
+            let n = ds.features.len();
+            let bytes = 2 * std::mem::size_of::<f64>() as u64;
+            if n > rustgis_data::memory::planned(500_000, usize::MAX, bytes) || vals.try_reserve_exact(n).is_err() {
+                return Err(format!("too little memory to class {n} ratios: export a smaller selection and class that layer"));
+            }
+        }
+        let count = ds.features.len();
+        rustgis_data::progress::begin(count);
+        let mut visible = 0;
+        for (row, value) in ds.features.column(fi).enumerate() {
+            if row % 4096 == 0 {
+                rustgis_data::progress::step(count.saturating_sub(row).min(4096)).map_err(|e| e.to_string())?;
+            }
+            if !rows.get(row).copied().unwrap_or(true) {
+                continue;
+            }
+            visible += 1;
+            match ratio(value.as_f64(), ds.value(row, di).as_f64()) {
+                None => missing += 1,
+                Some(v) if collect => vals.push(v),
+                Some(_) => {}
+            }
+        }
+        if visible == 0 && !rows.is_empty() {
+            return Err("no feature passes the definition query".into());
+        }
+        let mut renderer = if let (true, Some(b)) = (streamed, manual) {
+            Self::graduated_manual_open(ds, field, b, ramp, base)?
+        } else {
+            if vals.is_empty() {
+                return Err(format!("'{field}' / '{divisor}' has no finite ratios: check the values and use a nonzero divisor"));
+            }
+            rustgis_data::value::sort_numbers(&mut vals).map_err(|e| e.to_string())?;
+            let k = classes.clamp(1, 12);
+            let breaks = if let Some(b) = manual {
+                if b.contains(&OPEN_BELOW) {
+                    return Err(format!("manual breaks must be above {OPEN_BELOW:e}"));
+                }
+                manual_bounds(b, f64::is_finite, vals.last().copied())?
+            } else {
+                class_breaks(&vals, k, method)
+            };
+            if breaks.iter().any(|v| !v.is_finite()) {
+                return Err("the normalized values span too large a range: use manual breaks".into());
+            }
+            let min = graduated_low(&breaks, vals.first().copied().unwrap_or_default());
+            let mut r = Self::graduated_on(ds, fi, method, ramp, base, breaks, min);
+            if manual.is_none()
+                && let Renderer::Graduated { classes, .. } = &mut r
+            {
+                *classes = k;
+            }
+            if streamed && method == ClassMethod::Manual { r.opened().unwrap_or(r) } else { r }
+        };
+        if let Renderer::Graduated { normalization, .. } = &mut renderer {
+            *normalization = ds.fields.get(di).map(|f| f.name.clone());
+        }
+        Ok((renderer, missing, visible))
+    }
+
     /// Builds a graduated-colours renderer on the class bounds typed by hand: the classes' upper
     /// bounds, sorted and each once, closed by the field's largest value when they stop short of
     /// it, so every feature has a class. At most 12 classes.
@@ -1986,6 +2097,7 @@ impl Renderer {
         let n = breaks.len();
         let symbols = (0..n).map(|i| base.with_ramp_fill(ramp.pick(i, n), ds.geometry_type)).collect();
         Renderer::Graduated {
+            normalization: None,
             field: ds.fields.get(fi).map(|f| f.name.clone()).unwrap_or_default(),
             breaks,
             symbols,
@@ -2097,8 +2209,8 @@ impl Renderer {
                 };
                 Some(classes.iter().position(|(k, _)| k == v).map_or(Slot::Other, Slot::Class))
             }
-            Renderer::Graduated { field, breaks, .. } => {
-                let v = ds.field_index(field).and_then(|fi| ds.value(row, fi).as_f64())?;
+            Renderer::Graduated { breaks, .. } => {
+                let v = c.graduated.or_else(|| self.graduated_fields(ds))?.value(ds, row)?;
                 Some(Slot::Class(breaks.iter().position(|b| v <= *b).unwrap_or(breaks.len().saturating_sub(1))))
             }
             Renderer::Single(_) | Renderer::Proportional { .. } => None,
@@ -2627,14 +2739,24 @@ impl Renderer {
         rustgis_data::value::numeric_classes(classes.iter().map(|(k, _)| k.as_str()))
     }
 
+    /// Drawing and both kinds of legend use the same no-data rule, including after an edit.
+    pub(crate) fn graduated_fields(&self, ds: &Dataset) -> Option<GraduatedFields> {
+        let Renderer::Graduated { field, normalization, .. } = self else { return None };
+        let divisor = match normalization {
+            Some(by) => Some(ds.field_index(by)?),
+            None => None,
+        };
+        Some(GraduatedFields { field: ds.field_index(field)?, divisor })
+    }
+
     /// The existing Graduated Colors fallback, for an optional layout legend row. With `rows`,
     /// include it only when a kept feature lacks a numeric value; `None` lists it unconditionally
     /// for an all-classes legend. Other renderer kinds keep their own legend semantics.
     pub fn no_data_legend(&self, ds: &Dataset, rows: Option<&[bool]>) -> Option<LegendEntry> {
-        let Renderer::Graduated { field, .. } = self else { return None };
-        let fi = ds.field_index(field);
+        let Renderer::Graduated { .. } = self else { return None };
+        let fields = self.graduated_fields(ds);
         let used = rows.is_none_or(|rows| {
-            (0..ds.features.len()).any(|r| rows.get(r).copied().unwrap_or(true) && fi.and_then(|fi| ds.value(r, fi).as_f64()).is_none())
+            (0..ds.features.len()).any(|r| rows.get(r).copied().unwrap_or(true) && fields.and_then(|f| f.value(ds, r)).is_none())
         });
         used.then(|| LegendEntry::plain("No data".into(), self.symbol_in(ds, 0, None)))
     }
@@ -3125,9 +3247,12 @@ impl Renderer {
                 }
             }
             (
-                Renderer::Graduated { field, breaks, symbols, ramp, min, class_labels, class_strokes, class_fills, off, .. },
+                Renderer::Graduated {
+                    field, normalization, breaks, symbols, ramp, min, class_labels, class_strokes, class_fills, off, ..
+                },
                 Renderer::Graduated {
                     field: of,
+                    normalization: old_divisor,
                     breaks: ob,
                     symbols: os,
                     ramp: or,
@@ -3138,7 +3263,7 @@ impl Renderer {
                     off: ooff,
                     ..
                 },
-            ) if field == of => {
+            ) if field == of && normalization == old_divisor => {
                 // A Graduated Colors edit belongs to a range: it stays only while the ranges do.
                 // A project saved before a first bound below the smallest value kept that class open
                 // stored the smallest value: the same class as the open one.
@@ -3346,6 +3471,12 @@ pub fn range_label(lo: f64, hi: f64) -> String {
         (false, true) => format!("more than {}", fmt_num(lo)),
         (false, false) => format!("{} – {}", fmt_num(lo), fmt_num(hi)),
     }
+}
+
+fn ratio(value: Option<f64>, divisor: Option<f64>) -> Option<f64> {
+    let divisor = divisor.filter(|v| *v != 0.0)?;
+    let rate = value? / divisor;
+    rate.is_finite().then_some(rate)
 }
 
 /// The index of `field`, refused unless the dataset has it as a numeric field.
@@ -5255,6 +5386,7 @@ mod tests {
         assert_eq!(unique(0.5).widest_stroke(GeometryType::Polyline), 3.0);
         assert_eq!(unique(6.0).widest_stroke(GeometryType::Polyline), 6.0, "the stroke of no class");
         let graduated = |symbols: Vec<Symbol>| Renderer::Graduated {
+            normalization: None,
             field: "n".into(),
             breaks: vec![1.0, 2.0],
             symbols,
@@ -6190,6 +6322,7 @@ mod tests {
             }
         }
         let g = Renderer::Graduated {
+            normalization: None,
             field: "v".into(),
             breaks: vec![1.0, 2.0],
             symbols: vec![s(0), s(1)],
@@ -7266,6 +7399,7 @@ mod tests {
 
     fn graduated(breaks: &[f64], symbols: &[Symbol], ramp: Ramp) -> Renderer {
         Renderer::Graduated {
+            normalization: None,
             field: "v".into(),
             breaks: breaks.to_vec(),
             symbols: symbols.to_vec(),

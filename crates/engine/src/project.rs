@@ -247,6 +247,7 @@ pub const CAPABILITIES: &[&str] = &[
     ATTENTION_EXCLUSIONS,
     "unique-keep-order",
     UNIQUE_HEADING,
+    GRADUATED_NORMALIZATION,
     CLASSES_OFF,
     FILL_LEVELS,
     LINE_ARROWS,
@@ -395,6 +396,8 @@ pub(crate) const POLYGONS_INVERTED: &str = "polygons-inverted";
 pub(crate) const CLASSES_OFF: &str = "classes-switched-off";
 /// A heading set by hand over Unique Values' classes (#2549).
 pub(crate) const UNIQUE_HEADING: &str = "unique-heading";
+/// An older reader would class raw values against the bounds of a ratio.
+pub(crate) const GRADUATED_NORMALIZATION: &str = "graduated-normalization";
 /// A layer keeps exclusions from Needs attention (`layers[].exclusions`): an older reader would
 /// drop them on saving, and the features they covered would need attention again.
 pub(crate) const ATTENTION_EXCLUSIONS: &str = "attention-exclusions";

@@ -49,6 +49,31 @@ fn codes(w: &Written) -> Vec<(Option<LossCode>, &str)> {
     w.notes.iter().map(|n| (n.loss, n.text.as_str())).collect()
 }
 
+#[test]
+fn normalized_graduated_style_writes_a_quoted_ratio_with_a_zero_guard() {
+    let mut l = layer(GeometryType::Point);
+    l.renderer = Renderer::Graduated {
+        field: "cases & visits".into(),
+        normalization: Some("pop\"count".into()),
+        breaks: vec![1.0],
+        symbols: vec![Symbol::default_for(GeometryType::Point, 0)],
+        ramp: Default::default(),
+        method: Default::default(),
+        min: 0.0,
+        classes: 1,
+        class_labels: Default::default(),
+        class_strokes: Default::default(),
+        class_fills: Default::default(),
+        off: Default::default(),
+    };
+    let written = write_style(&l).unwrap();
+    assert!(
+        written.text.contains(r#"attr="&quot;cases &amp; visits&quot; / nullif(&quot;pop&quot;&quot;count&quot;, 0)""#),
+        "{}",
+        written.text
+    );
+}
+
 /// Points by class: each class's marker (a shape or a font's character), its label, a class
 /// switched off, the rest with its own label; the layer's opacity, blending and scale range.
 #[test]
@@ -202,6 +227,7 @@ fn graduated_polygons_with_stacked_fills_read_back_as_written() {
         },
     ];
     l.renderer = Renderer::Graduated {
+        normalization: None,
         field: "pop".into(),
         breaks: vec![10.0, 100.0, 1000.0],
         symbols: vec![sym(Rgba::rgb(255, 240, 220)), sym(Rgba::rgb(250, 170, 120)), sym(Rgba::rgb(200, 60, 40))],
@@ -326,6 +352,7 @@ fn every_setting_left_out_or_approximated_is_said() {
     // A field whose name holds a character XML can't hold.
     let mut f = layer(GeometryType::Point);
     f.renderer = Renderer::Graduated {
+        normalization: None,
         field: "v\u{2}".into(),
         breaks: vec![1.0],
         symbols: vec![Symbol::default_for(GeometryType::Point, 0)],
@@ -715,6 +742,7 @@ fn a_graduated_range_of_invisible_marks_stays_switched_off() {
         ..LineStroke::default()
     }];
     l.renderer = Renderer::Graduated {
+        normalization: None,
         field: "v".into(),
         breaks: vec![10.0],
         symbols: vec![clear],
@@ -1580,6 +1608,7 @@ fn an_extrusion_reads_back_as_written() {
     }
     // With classes: written flat, said.
     l.renderer = Renderer::Graduated {
+        normalization: None,
         field: "v".into(),
         breaks: vec![1.0],
         symbols: vec![roof],

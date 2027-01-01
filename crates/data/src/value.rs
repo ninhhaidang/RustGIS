@@ -1112,6 +1112,14 @@ fn places<'a>(rows: &[usize], descending: bool, value: impl Fn(usize) -> ValueRe
     Ok(ids)
 }
 
+/// Order numeric class values in cancellable runs. The caller plans room for the
+/// merge buffer, one extra number per value.
+pub fn sort_numbers(values: &mut Vec<f64>) -> crate::Result<()> {
+    crate::progress::check()?;
+    sort_in_runs(values, &f64::total_cmp)?;
+    crate::progress::check()
+}
+
 /// Sorts `items` by `order`, a total order: runs of [`SORT_RUN`] sorted on the threads there are,
 /// then neighbouring runs merged, doubling their length each pass. Each run sorted, and each pair
 /// merged, looks at Cancel first. A thread the system refuses leaves its share to the others.

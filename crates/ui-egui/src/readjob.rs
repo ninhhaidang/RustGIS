@@ -560,6 +560,7 @@ fn run_presented(
                 | "raster.scaled"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
+                | "layer.symbology"
                 | "layer.styleRoads"
                 | "analysis.lineOfSight"
                 | "profile.create"
@@ -746,6 +747,7 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
             | "data.profile"
             | "data.explore"
             | "layer.sizeBy"
+            | "layer.symbology"
             | "layer.styleRoads"
             | "analysis.route"
             | "analysis.simulate"
@@ -890,6 +892,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "labels.report") => tl_raw!("Label Report"),
         (true, "map.suggestScaleRanges") => tl_raw!("Suggest Visibility Ranges"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
+        (true, "layer.symbology") => tl_raw!("Graduated Colors"),
         (true, "layer.styleRoads") => tl_raw!("Roads by Type"),
         (true, "cache.fill" | "cache.auto") => tl_raw!("Fill Cache"),
         (true, "plugin.prepare") => tl_raw!("Prepare Plugin Environment"),
