@@ -309,6 +309,7 @@ pub const CAPABILITIES: &[&str] = &[
     FEATURE_BLEND,
     BLEND_TONES,
     SELECT_TABLE,
+    DELETE_TABLE_ROWS,
     RASTER_COLOR_STOPS,
 ];
 /// A layer or tile layer blended with Soft Light, Hard Light, Color or Luminosity
@@ -328,6 +329,9 @@ pub(crate) const TABLE_DEFINITION_QUERY: &str = "table-definition-query";
 /// A saved `select.byAttributes` given a standalone table (`"table"`, #4602): an older reader would
 /// ignore it and select in a layer.
 pub(crate) const SELECT_TABLE: &str = "select-table";
+/// A saved `edit.delete` given a standalone table (`"table"`, #6501): an older reader would ignore
+/// it and delete the selected features.
+pub(crate) const DELETE_TABLE_ROWS: &str = "delete-table-rows";
 /// A soft shadow on a layout map frame, picture or text with a background (`Element::shadow`,
 /// #3458): an older reader whose rectangles and ellipses alone cast one would drop it on load and
 /// save the layout without it.

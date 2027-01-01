@@ -1098,7 +1098,18 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::FEATURE_BLEND, command_blends_features),
     (super::BLEND_TONES, command_blends_tones),
     (super::SELECT_TABLE, command_selects_in_a_table),
+    (super::DELETE_TABLE_ROWS, command_deletes_table_rows),
 ];
+
+/// A saved `edit.delete` given a standalone table via `"table"` (#3594): 0.7 to 0.9 ignore its
+/// parameters and delete every layer's selected features instead (#6501).
+fn command_deletes_table_rows(id: &str, params: &Value) -> bool {
+    match id {
+        "edit.delete" => params.get("table").is_some_and(|t| !t.is_null()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_deletes_table_rows)),
+        _ => false,
+    }
+}
 
 /// A saved `select.byAttributes` given a standalone table via `"table"` (#4254): an older reader
 /// ignores `"table"` and selects in a layer instead (#4602). A `"layer"` that names a table isn't
@@ -7281,6 +7292,32 @@ mod tests {
         assert_eq!(serde_json::to_value(&project).unwrap()["requires"], json!(["select-table"]));
     }
 
+    /// A saved `edit.delete` given a standalone table (#3594) requires `delete-table-rows` wherever
+    /// it is saved (#6501): 0.7 to 0.9 ignore its parameters and delete the selected features.
+    #[test]
+    fn deleting_rows_of_a_standalone_table_is_required_wherever_it_is_saved() {
+        for (params, expected) in [
+            (json!({"table": "stats", "rows": [0]}), Some(json!(["delete-table-rows"]))),
+            (json!({"table": 1, "rows": [[0, 4], 9]}), Some(json!(["delete-table-rows"]))),
+            (json!({"table": null}), None),
+            (json!({}), None),
+        ] {
+            for saved in saved_requires_of_inline("edit.delete", &params) {
+                assert_eq!(saved, expected, "{params}");
+            }
+            let cell = json!({"source": format!("edit.delete {params}")});
+            for saved in saved_requires_of_inline("notebook.addCell", &cell) {
+                assert_eq!(saved, expected, "{cell}");
+            }
+            let script = json!({"script": format!("edit.delete {params}")});
+            assert_eq!(requires("delete-table-rows", "script.run", script), expected.is_some(), "a model's script: {params}");
+        }
+        // The fixture opens and is saved with the same requirement.
+        let project = Project::from_json(include_str!("../../../schema/fixtures/delete_table_rows.rgis")).unwrap();
+        assert_eq!(project.tasks[0].steps[0].command, "edit.delete");
+        assert_eq!(serde_json::to_value(&project).unwrap()["requires"], json!(["delete-table-rows"]));
+    }
+
     /// `command` with `run` as its parameters, saved as [`saved_requires_of_inline_graph`] saves it.
     fn saved_requires_of_inline(command: &str, run: &Value) -> Vec<Option<Value>> {
         let script = format!("# Run\n{command} {run}");
@@ -7951,6 +7988,9 @@ mod tests {
             // A selection in a standalone table (#4602), as a definition query on one.
             (&["select-table"], "select.byAttributes", json!({"table": 1, "where": "v > 5"})),
             (&[], "select.byAttributes", json!({"layer": "Cities", "where": "pop > 1"})),
+            // Rows deleted from a standalone table (#6501); without one, the selected features are.
+            (&["delete-table-rows"], "edit.delete", json!({"table": 1, "rows": [0]})),
+            (&[], "edit.delete", json!({"table": null})),
             // Needs attention exclusions: commands and `"excluded": true` on `attention.features`.
             (
                 &["attention-exclusions"],

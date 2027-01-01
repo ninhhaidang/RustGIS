@@ -1621,6 +1621,7 @@
           "feature-blend",
           "blend-tones",
           "select-table",
+          "delete-table-rows",
           "raster-color-stops"
         ],
         "type": "string"
@@ -1913,6 +1914,7 @@
     "feature-blend",
     "blend-tones",
     "select-table",
+    "delete-table-rows",
     "raster-color-stops"
   ],
   "x-rustgis-reads-format": 2,

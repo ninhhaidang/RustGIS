@@ -586,6 +586,11 @@ A saved `select.byAttributes` with a non-null `"table"` (#4254, #4602) requires 
 an older reader refuses the project instead of ignoring `"table"` and selecting in a layer. A
 `"layer"` that names a standalone table requires nothing: the saved command doesn't say which it is.
 
+A saved `edit.delete` with a non-null `"table"` (#3594, #6501) requires `delete-table-rows`. RustGIS
+0.7 to 0.9 ignore the command's parameters and would delete the features selected in the layers, so
+they refuse the project instead. 0.10 to 0.14 delete the rows, but don't know the name, so they
+refuse it too. Without `"table"` the command requires nothing.
+
 The cell that a saved `notebook.addCell` or `notebook.editCell` writes requires what its command
 lines would where they are saved themselves (#4602). A cell added as text requires nothing. A cell
 whose lines write command lines in another cell isn't followed: it requires every capability, as
