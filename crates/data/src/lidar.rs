@@ -153,11 +153,17 @@ fn read_vlrs<R: Read + Seek>(r: &mut R, at: u64, n: u32, extended: bool, end: Op
     Ok(out)
 }
 
+/// Borrows the list's one unrestricted reader slot while a LAS worker parses WKT.
+type WktSlot<'a> = &'a dyn Fn() -> std::sync::MutexGuard<'a, ()>;
+
 /// The coordinate system the records say, with what its WKT's reading says
 /// ([`crate::raster::wkt::read_wkt_noted`]): WKT, else GeoTIFF keys' EPSG code. One that can't be
 /// read gives why, and the declaration as the file gives it.
-fn crs_of(vlrs: &[Vlr]) -> Option<std::result::Result<(Crs, Vec<crate::loss::Note>), (String, String)>> {
+fn crs_of(vlrs: &[Vlr], wkt_slot: Option<WktSlot<'_>>) -> Option<std::result::Result<(Crs, Vec<crate::loss::Note>), (String, String)>> {
     if let Some(v) = vlrs.iter().find(|v| v.record == 2112) {
+        // Even on an empty tile the parse tree can far exceed the record size.
+        // Release the slot before reading points so plain LAS reads can still overlap.
+        let _slot = wkt_slot.map(|borrow| borrow());
         let wkt = String::from_utf8_lossy(&v.data).trim_end_matches('\0').trim().to_string();
         if !wkt.is_empty() {
             let read = if wkt.contains('[') { crate::raster::wkt::read_wkt_noted(&wkt) } else { Crs::parse(&wkt).map(|c| (c, Vec::new())) };
@@ -385,14 +391,16 @@ pub(crate) struct Share {
 }
 
 /// Scratch planned for one extra LAS reader. Each of the two VLR lists keeps at most
-/// three records plus one being read. Allow the same space for decoding their text and a
-/// record buffer. Point vector growth can briefly hold both the old and doubled capacity;
-/// projected samples also keep a coordinate per point.
+/// three records plus one being read. Allow the same space again for decoded text, plus
+/// one point record. The WKT parse tree shares the list's single unrestricted reader slot.
+/// Point vector growth can briefly hold both the old and doubled capacity. Projected
+/// samples also keep a coordinate per point.
 pub(crate) fn las_scratch(points: u64) -> usize {
-    let records = 2 * 4 * MAX_VLR_BYTES as usize;
+    let vlrs = 2 * 4 * MAX_VLR_BYTES as usize;
+    let decoded_text = vlrs;
     let per_point = 3 * std::mem::size_of::<Point>() + std::mem::size_of::<Coord>();
     let count = usize::try_from(points).unwrap_or(usize::MAX);
-    count.saturating_mul(per_point).saturating_add(2 * records + usize::from(u16::MAX))
+    count.saturating_mul(per_point).saturating_add(vlrs + decoded_text + usize::from(u16::MAX))
 }
 
 /// The most points a list's LAZ tiles decompress together.
@@ -406,6 +414,8 @@ pub(crate) struct Given<'a> {
     pub(crate) listed: Option<Crs>,
     /// What reading the list's system dropped or approximated, said when the tile takes it.
     pub(crate) listed_notes: &'a [crate::loss::Note],
+    /// Extra readers borrow the list's one unrestricted slot to parse WKT.
+    pub(crate) wkt_slot: Option<WktSlot<'a>>,
 }
 
 /// A display sample of one tile of a list ([`Share`]), as points not yet rows: the list puts them
@@ -650,7 +660,7 @@ fn points_of<R: Read + Seek + Send + Sync>(mut r: R, name: &str, given: Given<'_
     };
     let crs = match given.over {
         Some(c) => Some(c),
-        None => match crs_of(&vlrs) {
+        None => match crs_of(&vlrs, given.wkt_slot) {
             Some(Ok((c, notes))) => {
                 for note in notes {
                     report.messages.push(note.prefixed(&format!("{name}: the coordinate system")));
@@ -1273,6 +1283,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_empty_tile_borrows_the_serial_slot_for_extended_wkt_only() {
+        let mut bytes = las(4, 6, &[], None);
+        let slot = std::sync::Mutex::new(());
+        let calls = std::cell::Cell::new(0);
+        let borrow = || {
+            calls.set(calls.get() + 1);
+            slot.try_lock().unwrap()
+        };
+        let given = Given { wkt_slot: Some(&borrow), ..Given::default() };
+        let share = Share { points: 0, decompress: None };
+        let read = |data: &[u8], given| read_tile(std::io::Cursor::new(data), "tile", given, share).unwrap();
+        assert_eq!(read(&bytes, given).count, 0);
+        assert_eq!(calls.get(), 0);
+
+        // An extended record can hold half a million numbers in less than one MiB.
+        let wkt = format!("A[{}0]", "0,".repeat(499_999));
+        let at = bytes.len() as u64;
+        bytes[235..243].copy_from_slice(&at.to_le_bytes());
+        bytes[243..247].copy_from_slice(&1u32.to_le_bytes());
+        let mut record = [0; 60];
+        record[18..20].copy_from_slice(&2112u16.to_le_bytes());
+        record[20..28].copy_from_slice(&(wkt.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&record);
+        bytes.extend_from_slice(wkt.as_bytes());
+        assert_eq!(read(&bytes, Given { over: Some(Crs::LonLat), ..given }).count, 0);
+        assert_eq!(calls.get(), 0);
+        let tile = read(&bytes, given);
+        assert_eq!(calls.get(), 1);
+        assert!(slot.try_lock().is_ok());
+        assert_eq!(tile.declared.as_deref(), Some(wkt.as_str()));
+    }
+
+    #[test]
     fn duplicate_projection_records_keep_the_first_and_still_check_the_last() {
         let mut record = vec![0; 54];
         record[18..20].copy_from_slice(&2112u16.to_le_bytes());
@@ -1405,7 +1448,7 @@ pub(crate) mod tests {
         }
         data.extend_from_slice(&2048u16.to_le_bytes());
         let keys = Vlr { user: "LASF_Projection".into(), record: 34735, data };
-        assert!(matches!(crs_of(&[keys]), Some(Ok((c, notes))) if c == Crs::from_epsg(32633).unwrap() && notes.is_empty()));
+        assert!(matches!(crs_of(&[keys], None), Some(Ok((c, notes))) if c == Crs::from_epsg(32633).unwrap() && notes.is_empty()));
     }
 
     #[test]

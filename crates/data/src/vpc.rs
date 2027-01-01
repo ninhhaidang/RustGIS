@@ -754,6 +754,10 @@ fn read_tiles(ready: &[Ready], shares: &[Share], over: Option<Crs>, threads: usi
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (caller, parallel, readers) = tile_readers(shares, threads, crate::memory::thread_scratch());
+    // A WKT parse, LAZ decoder or oversized sample can use the one reader outside the
+    // scratch budget. None of those can overlap, even when the caller joins the LAS queue.
+    let unrestricted = Mutex::new(());
+    let borrow = || unrestricted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let next = AtomicUsize::new(0);
     let slots: Mutex<Vec<Option<Result<Points>>>> = Mutex::new(ready.iter().map(|_| None).collect());
     let inputs = Mutex::new(Vec::new());
@@ -764,11 +768,18 @@ fn read_tiles(ready: &[Ready], shares: &[Share], over: Option<Crs>, threads: usi
         crate::open_guard::with_guard(guard.clone(), || {
             let capture = capture.then(crate::provenance::Capture::start);
             while crate::progress::check().is_ok() {
-                let Some(i) = own.next().or_else(|| parallel.get(next.fetch_add(1, Ordering::Relaxed)).copied()) else { break };
+                let exclusive = own.next();
+                let Some(i) = exclusive.or_else(|| parallel.get(next.fetch_add(1, Ordering::Relaxed)).copied()) else { break };
                 let (Some(r), Some(share)) = (ready.get(i), shares.get(i)) else { break };
                 // The tile's own progress would restart the count: it still stops on Cancel.
                 let read = crate::progress::without_counting(|| -> Result<Points> {
-                    let given = Given { over, listed: r.tile.crs, listed_notes: &r.tile.crs_notes };
+                    let _slot = exclusive.map(|_| borrow());
+                    let given = Given {
+                        over,
+                        listed: r.tile.crs,
+                        listed_notes: &r.tile.crs_notes,
+                        wkt_slot: exclusive.is_none().then_some(&borrow),
+                    };
                     crate::lidar::read_tile(BufReader::new(open_unchanged(&r.tile.path, r.stamp)?), &r.tile.name, given, *share)
                 });
                 let cancelled = matches!(read, Err(DataError::Cancelled));
@@ -1559,7 +1570,8 @@ mod tests {
         let mut hrefs = Vec::new();
         for t in 0..6u32 {
             let points: Vec<_> = (0..20 + t * 7).map(|i| (500_000.0 + f64::from(i * 10 + t), 4_200_000.0, 1.0, 2)).collect();
-            let plain = las(2, if t % 2 == 0 { 2 } else { 0 }, &points, None);
+            // Both the caller's LAZ tiles and workers' LAS tiles read a CRS record.
+            let plain = las(2, if t % 2 == 0 { 2 } else { 0 }, &points, Some("EPSG:32616"));
             let (name, bytes) =
                 if t % 3 == 0 { (format!("t{t}.laz"), crate::lidar::tests::laz(&plain, 8)) } else { (format!("t{t}.las"), plain) };
             std::fs::write(dir.0.join("tiles").join(&name), bytes).unwrap();
@@ -1567,11 +1579,11 @@ mod tests {
         }
         hrefs.push("../tiles/gone.las".into());
         let list = dir.list(&hrefs.iter().map(String::as_str).collect::<Vec<_>>());
-        let utm = Crs::from_epsg(32616);
         let on = |threads| {
-            read_within(&list, "area", utm, Limits { points: 60, decompress: 100, threads: Some(threads), colours: false }).unwrap()
+            read_within(&list, "area", None, Limits { points: 60, decompress: 100, threads: Some(threads), colours: false }).unwrap()
         };
         let (one, four) = (on(1), on(4));
+        assert_eq!(one.ds.crs, Crs::from_epsg(32616));
         assert_eq!(one.ds.features, four.ds.features);
         assert_eq!(one.report.messages, four.report.messages);
         assert_eq!(one.places, four.places);
