@@ -53,6 +53,7 @@ nav = [
   { "Building and Testing" = "building-and-testing.md" },
   { "Ribbon Guidelines" = "ribbon-guidelines.md" },
   { "Maintaining" = "maintaining.md" },
+  { "Saved-file Capabilities" = "saved-file-capabilities.md" },
   { "Acknowledgements" = "acknowledgements.md" },
   { "How to Cite" = "citation.md" },
   { "Sponsor" = "sponsor.md" },

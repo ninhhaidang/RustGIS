@@ -138,13 +138,13 @@ fn made(s: &mut Session, p: &Value, asked: fn(&Session, &Value) -> Result<Option
     made.say(s).map(Some)
 }
 
-/// Whether `command` with `p` is made ready on a thread of its own: a search always, for its requests
-/// (#6339); else an area that is widened, whose time grows with its shapes, or read from a file. Any
+/// Whether `command` with `p` is made ready on a thread of its own: what asks a STAC server always
+/// (#6339, #6402); else an area that is widened, whose time grows with its shapes, or read from a file. Any
 /// other is a merge of at most [`area::MAX_POSITIONS`] positions, made where the command runs.
 pub fn makes_ahead(command: &str, p: &Value) -> bool {
     let widened = metres(p).is_ok_and(|m| m > 0.0);
     match command {
-        "stac.search" => true,
+        "stac.search" | "stac.collections" | "stac.addAsset" => true,
         "stac.area" => widened || ps(p, "path").is_some_and(|path| !path.trim().is_empty()),
         _ => widened && !matches!(p.get("intersects"), None | Some(Value::Null)),
     }

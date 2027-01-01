@@ -559,6 +559,42 @@ fn fits_pixels(view: &View, turned: bool) -> Result<(), String> {
     Err(format!("{pw} × {ph} pixels{why} is more than the {most} a side an export draws: give a smaller width, height or dpi"))
 }
 
+/// Refuses an export of `view` that takes more memory to draw than there is, before any of it is
+/// drawn. In the browser that is [`super::exports::MAX_DOWNLOAD_BYTES`], less the files waiting for
+/// download; elsewhere what a job can plan for now ([`rustgis_data::memory::planned`]), and never
+/// less than the browser has, however little is free: what fits there is not refused here. `each` is
+/// the bytes a pixel takes until the file is made: 4 of the picture, and for a GeoTIFF 12 more of its
+/// bands. `beside` is what drawing it holds besides ([`rustgis_render::beside_picture`]).
+fn fits_memory(path: &str, view: &View, each: u64, beside: u64, room: Option<super::exports::Room>) -> Result<(), String> {
+    use super::exports::{MAX_DOWNLOAD_BYTES, NO_DOWNLOAD_LIMIT};
+    match room.filter(|room| room.bytes != NO_DOWNLOAD_LIMIT) {
+        Some(room) => {
+            let most = MAX_DOWNLOAD_BYTES.saturating_sub(room.waiting);
+            fits_bytes(path, view, (each, beside), most, "the web app has for a download", ", or use the desktop app")
+        }
+        None => {
+            let most = rustgis_data::memory::planned(MAX_DOWNLOAD_BYTES, usize::MAX, 1);
+            fits_bytes(path, view, (each, beside), most, "RustGIS can plan for on this device now", "")
+        }
+    }
+}
+
+/// [`fits_memory`] with `most` bytes: `whose` they are, and what else than a smaller export helps.
+fn fits_bytes(path: &str, view: &View, (each, beside): (u64, u64), most: usize, whose: &str, instead: &str) -> Result<(), String> {
+    let pixels = |points: f64| (points * view.pixels_per_point).round();
+    let (w, h) = (pixels(view.width), pixels(view.height));
+    let takes = (w as u64).saturating_mul(h as u64).saturating_mul(each).saturating_add(beside);
+    let most = most as u64;
+    if takes <= most {
+        return Ok(());
+    }
+    Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+        "{path}: drawing {w} × {h} pixels takes about {} MiB, more than the {} MiB {whose}; give a smaller width, height or dpi{instead}",
+        takes.div_ceil(1 << 20),
+        most >> 20
+    )))
+}
+
 /// The most characters of the credits a GeoTIFF export's notice shows; its answer has them all.
 const CREDITS_SHOWN: usize = 200;
 
@@ -746,7 +782,13 @@ fn export_view(
 /// `view` of `map` on one PDF page named after the map: the page is the view's shape at 96 points per
 /// inch of screen, kept as vectors with what is pixels by nature drawn at the view's resolution.
 /// With what it couldn't keep so, to say of the file at `path`.
-fn pdf_of(map: &mut rustgis_map::Map, view: &View, path: &str, limit: &Limit) -> Result<(Vec<u8>, Option<Note>), String> {
+fn pdf_of(
+    map: &mut rustgis_map::Map,
+    view: &View,
+    path: &str,
+    limit: &Limit,
+    room: Option<super::exports::Room>,
+) -> Result<(Vec<u8>, Option<Note>), String> {
     // Snapshot the lock before recording so an overflowed fallback draws with the same lock state
     // (preserving tile labels on a first headless locked export).
     let had_lock = (map.label_lock.clone(), map.label_lock_line_anchors.clone());
@@ -757,6 +799,7 @@ fn pdf_of(map: &mut rustgis_map::Map, view: &View, path: &str, limit: &Limit) ->
     let page = if drawing.overflowed() {
         // Too large for vectors: the map as one picture, as it is drawn on screen.
         drop(drawing);
+        fits_memory(path, view, 8, rustgis_render::beside_picture(map, view), room)?;
         (map.label_lock, map.label_lock_line_anchors) = had_lock;
         let pm = rustgis_render::render_pixmap(map, view)?;
         // Said once the picture is drawn. The budget counts the drawing's pictures (rasters,
@@ -837,6 +880,9 @@ fn keeping_first_lock(
 pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
     let path = ps(p, "path").ok_or("path is required")?.to_string();
     let (width, height, dpi) = (f(p, "width"), f(p, "height"), f(p, "dpi"));
+    for (key, value) in [("width", width), ("height", height), ("dpi", dpi)] {
+        super::kept(p, key, value, "expected a finite number")?;
+    }
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let cog = match p.get("cog") {
         None | Some(Value::Null) => false,
@@ -897,6 +943,16 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
     let export = export_view(map.camera, view_size, width, height, dpi);
     let first_lock = first_export_lock(s);
     let download = s.download_room()?;
+    // Flat PDF exports record vectors. Check the picture budget in pdf_of only if the
+    // drawing overflows. Tilt, globe and view effects require pixels from the outset.
+    if !pdf {
+        fits_pixels(&export, false)?;
+    }
+    if !pdf || export.camera.pitch != 0.0 || map.projection.is_globe() || !map.view.effects.is_none() {
+        // A PDF may hold both the canvas and a compressed copy of poorly compressible pixels.
+        let each = if pdf { 8 } else { 4 };
+        fits_memory(&path, &export, each, rustgis_render::beside_picture(&map, &export), download)?;
+    }
     Ok(Box::new(move || {
         let mut shadows = Vec::new();
         let mut held = None;
@@ -905,7 +961,7 @@ pub(crate) fn map_work(s: &Session, p: &Value) -> Result<Work, String> {
             let (drawn, said) = rustgis_render::shadows_said(|| {
                 super::exports::held_to(download.map(|room| (room, path.as_str())), |limit| {
                     if pdf {
-                        let (bytes, note) = pdf_of(&mut map, &export, &path, limit)?;
+                        let (bytes, note) = pdf_of(&mut map, &export, &path, limit, download)?;
                         as_picture = note;
                         Ok(bytes)
                     } else {
@@ -970,6 +1026,7 @@ fn geotiff_work(
     let mut map = m.detached();
     let first_lock = first_export_lock(s);
     let download = s.download_room()?;
+    fits_memory(&path, &view, 16, 0, download)?;
     Ok(Box::new(move || {
         let mut notices = notices;
         let mut gaps = Vec::new();
@@ -1614,6 +1671,29 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn map_work_refuses_non_numeric_dimensions() {
+        let s = crate::Session::new(crate::Project::default());
+        for key in ["width", "height", "dpi"] {
+            let p = json!({"path": "map.png", (key): "abc"});
+            let error = super::map_work(&s, &p).err().unwrap();
+            assert!(error.contains(key) && error.contains("finite number"), "{error}");
+        }
+    }
+
+    /// On the desktop too, an export past the memory there is is refused, with what to do.
+    #[test]
+    fn a_map_past_the_memory_there_is_is_refused() {
+        let camera = crate::Session::new(crate::Project::default()).map().camera;
+        let view = super::export_view(camera, (800.0, 600.0), Some(2000.0), Some(1000.0), Some(192.0));
+        let fits = |each, most| super::fits_bytes("map.png", &view, (each, 0), most, "RustGIS can plan for on this device now", "");
+        fits(4, 32_000_000).unwrap();
+        let e = fits(4, 31_999_999).unwrap_err();
+        assert!(e.contains("drawing 4000 × 2000 pixels takes about 31 MiB, more than the 30 MiB RustGIS can plan for"), "{e}");
+        assert!(e.contains("give a smaller width, height or dpi"), "{e}");
+        assert!(fits(16, 32_000_000).is_err(), "a GeoTIFF's bands count");
+    }
 
     #[test]
     fn filtered_streamed_export_ignores_excluded_high_latitude_vertices_in_notices() {

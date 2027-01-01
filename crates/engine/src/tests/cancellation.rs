@@ -586,6 +586,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         let base = super::stac_catalog(100_000);
         read(&s, "stac.search", &json!({"url": format!("{base}/v1"), "intersects": shape, "buffer": 50}));
         read(&s, "stac.search", &json!({"url": format!("{base}/c/catalog.json")}));
+        // Its list of collections and an item's asset to add are asked for on it too (#6402).
+        read(&s, "stac.collections", &json!({"url": format!("{base}/c/catalog.json")}));
+        let item = json!({"type": "Feature", "id": "a", "geometry": null, "properties": {}, "links": [], "assets": {"d": {"href": "https://data.example.com/d.geojson", "roles": ["data"]}}});
+        read(&s, "stac.addAsset", &json!({"item": item}));
     }
     // A warp of a raster through its control points is made ahead on a thread, a Cancel reaching its rows.
     read(

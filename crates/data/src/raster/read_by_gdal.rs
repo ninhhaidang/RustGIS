@@ -356,3 +356,33 @@ fn packed_wide_geotiffs_agree_with_gdal() {
         }
     }
 }
+
+#[test]
+fn gdal_reads_valid_int16_stream_overview_cells_averaging_to_nodata() {
+    if !super::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("stream.tif");
+    let width = cogwrite::TILE + 2;
+    let template = raster((1, 1), vec![vec![0.0]], SYSTEMS[0], Some(0.0), ColorHint::Gray, PixelType::Int16);
+    let mut cells = vec![0.0; 2 * width as usize];
+    for row in cells.chunks_exact_mut(width as usize) {
+        row[..2].copy_from_slice(&[-1.0, 1.0]);
+    }
+    let mut sink = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
+    let mut stream = cogwrite::TileStream::new(&template, width, 2, cogwrite::Samples::Source, &mut sink).unwrap();
+    stream.put(&cells).unwrap();
+    stream.finish().unwrap();
+    std::io::Write::flush(&mut sink).unwrap();
+    let path = file.to_str().unwrap();
+    let info: Json = serde_json::from_str(&gdal("gdalinfo", &["-json", path])).unwrap();
+    assert_eq!(info["bands"][0]["type"], "Int16");
+    assert_eq!(info["bands"][0]["noDataValue"].as_f64(), Some(0.0));
+    assert_eq!(info["bands"][0]["overviews"][0]["size"], serde_json::json!([width / 2, 1]));
+    let xyz = gdal("gdal_translate", &["-q", "-ovr", "0", "-of", "XYZ", path, "/vsistdout/"]);
+    let values: Vec<_> = xyz.lines().map(|line| line.split_whitespace().nth(2).unwrap().parse::<i16>().unwrap()).collect();
+    let mut expected = vec![0; (width / 2) as usize];
+    expected[0] = 1;
+    assert_eq!(values, expected);
+}

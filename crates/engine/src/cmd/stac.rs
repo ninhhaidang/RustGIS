@@ -13,6 +13,8 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("stac.collections", "List STAC Collections", "Home › Add › Web Data › STAC Search", collections).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             .view()
+            // Refused when no thread can be had, as stac.search is.
+            .scoped_read(crate::ScopedRead::SearchArea).read_ahead(LISTING, true, collections_ahead).opens(open_login)
             .params(r#"{"url"?: "a STAC API (default: Earth Search, https://earth-search.aws.element84.com/v1; Planetary Computer: https://planetarycomputer.microsoft.com/api/stac/v1), or a static catalog's catalog.json or collection.json (its child catalogs and collections are listed)", "connection"?: "as service.add: the saved web-service connection whose login the request uses", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#),
         C::new("stac.search", "STAC Search", "Home › Add › Web Data › STAC Search", search).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             // Refused when no thread can be had: run here, its requests would hold the window (60 s each).
@@ -26,7 +28,8 @@ pub fn commands() -> Vec<C> {
         )
         .read_ahead(ADDING_CUBE, true, cube_ahead)
         .opens(open_cube_login),
-        C::new("stac.addAsset", "Add STAC Asset", "Home › Add › Web Data › STAC Search", add_asset).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
+        C::new("stac.addAsset", "Add STAC Asset", "Home › Add › Web Data › STAC Search", add_asset).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
+            .scoped_read(crate::ScopedRead::SearchArea).read_ahead(READING_ITEM, true, asset_ahead).opens(open_item_login).params(
             r#"{"item": a STAC item (as stac.search returns it) | "url": an item's address (Planetary Computer assets are signed), "asset"?: key (default: visual, else the first GeoTIFF, else the first data asset), "name"?: text, "connection"?: "as service.add", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)}"#,
         ),
     ]
@@ -124,14 +127,76 @@ pub(crate) fn add_collection(s: &mut Session, fc: &Value, name: &str) -> Result<
 }
 
 pub(super) fn collections(s: &mut Session, p: &Value) -> CmdResult {
-    let api = request_api(s, p)?;
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = api;
+        request_api(s, p)?;
         Err("in the web app, browse STAC with Home › Add › Web Data › STAC Search".into())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let listed = match super::reads::take::<Result<Listed, String>>(s, LISTING) {
+            Some(read) => {
+                // Read again only so that one that isn't true or false is said by the command, once.
+                let _ = b(p, "anonymous");
+                read?
+            }
+            // Nothing was read ahead: the command line, Python and a standalone MCP server have no window to
+            // hold. A line of a desktop script does, on the window's thread and without Cancel, as its
+            // read-ahead doesn't cover it yet (#6442).
+            None => ListAsk::of(s, p)?.read()?,
+        };
+        Ok(listed.say(s))
+    }
+}
+
+/// The answer of `stac.collections`, at most as long as a listing may be, and what to warn of.
+struct Listed {
+    out: Value,
+    links: CatalogLosses,
+}
+
+impl Listed {
+    /// What `bytes`, the document `api` lists itself with, holds. It takes as long as the document is large.
+    fn parse(api: &str, bytes: &[u8], origin: &crate::render::rustgis_tiles::address::Origin) -> Result<Listed, String> {
+        if stac::catalog::is_static(api) {
+            let listing = stac::catalog::parse_children_noted(bytes, origin)?;
+            let truncated = listing.refused > 0 || listing.omitted > 0 || listing.skipped > 0;
+            let links =
+                CatalogLosses { refused: listing.refused, skipped: listing.skipped, omitted: listing.omitted, ..Default::default() };
+            let c = listing.links;
+            let mut out = json!({"count": c.len(), "static": true, "collections": c.iter().map(|c| json!({"id": c.url, "title": c.title})).collect::<Vec<_>>()});
+            if truncated {
+                out["truncated"] = json!(true);
+            }
+            return Ok(Listed { out, links });
+        }
+        let c = stac::parse_collections(bytes)?;
+        let out = json!({"count": c.len(), "collections": c.iter().map(|c| json!({"id": c.id, "title": c.title})).collect::<Vec<_>>()});
+        Ok(Listed { out, links: CatalogLosses::default() })
+    }
+
+    fn say(self, s: &mut Session) -> Value {
+        self.links.say(s);
+        self.out
+    }
+}
+
+/// What `stac.collections` is called while it reads on a thread of its own, and the key it takes the read by.
+const LISTING: &str = "List STAC Collections";
+
+/// The document that lists an API's collections or a static catalog's children, taken from the session before
+/// it is read.
+#[cfg(not(target_arch = "wasm32"))]
+struct ListAsk {
+    api: String,
+    /// The document's address, as it is fetched.
+    fetch_url: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ListAsk {
+    fn of(s: &mut Session, p: &Value) -> Result<ListAsk, String> {
+        let api = request_api(s, p)?;
         let url = if stac::catalog::is_static(&api) {
             crate::render::rustgis_tiles::address::check(&api, None)?;
             api.clone()
@@ -139,13 +204,32 @@ pub(super) fn collections(s: &mut Session, p: &Value) -> CmdResult {
             stac::collections_url(&api)
         };
         let fetch_url = crate::service_logins::fetch_url(s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true), &url);
-        let fetched = crate::render::rustgis_tiles::cache::download_blocking_with_origin(&fetch_url)?;
-        collections_json_from_origin(s, &api, &fetched.bytes, &fetched.origin.without_anonymous())
+        Ok(ListAsk { api, fetch_url })
+    }
+
+    /// One request, which Cancel doesn't interrupt, and its answer parsed, during which Cancel is looked at.
+    fn read(&self) -> Result<Listed, String> {
+        let check = || rustgis_data::progress::check().map_err(|e| e.to_string());
+        check()?;
+        let fetched = crate::render::rustgis_tiles::cache::download_blocking_with_origin(&self.fetch_url)?;
+        check()?;
+        let listed = Listed::parse(&self.api, &fetched.bytes, &fetched.origin.without_anonymous())?;
+        check()?;
+        Ok(listed)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn collections_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    let asked = ListAsk::of(s, p)?;
+    Ok(Some(super::reads::ahead(LISTING, LISTING.into(), move || asked.read())).into())
+}
+
+#[cfg(target_arch = "wasm32")]
+use super::reads::{no_read as collections_ahead, no_read as asset_ahead};
+
 pub(super) fn collections_json(s: &mut Session, api: &str, bytes: &[u8]) -> CmdResult {
-    collections_json_from_origin(s, api, bytes, &crate::render::rustgis_tiles::address::Origin::named(api))
+    Listed::parse(api, bytes, &crate::render::rustgis_tiles::address::Origin::named(api)).map(|listed| listed.say(s))
 }
 
 /// Links a static catalog left out. Keep the counts until the command lands, separate
@@ -188,26 +272,6 @@ impl CatalogLosses {
             "{n} catalog links were left out because their node addresses are too long or contain control characters",
         );
     }
-}
-
-fn collections_json_from_origin(
-    s: &mut Session,
-    api: &str,
-    bytes: &[u8],
-    origin: &crate::render::rustgis_tiles::address::Origin,
-) -> CmdResult {
-    if stac::catalog::is_static(api) {
-        let listing = stac::catalog::parse_children_noted(bytes, origin)?;
-        CatalogLosses { refused: listing.refused, skipped: listing.skipped, omitted: listing.omitted, ..Default::default() }.say(s);
-        let c = listing.links;
-        let mut out = json!({"count": c.len(), "static": true, "collections": c.iter().map(|c| json!({"id": c.url, "title": c.title})).collect::<Vec<_>>()});
-        if listing.refused > 0 || listing.omitted > 0 || listing.skipped > 0 {
-            out["truncated"] = json!(true);
-        }
-        return Ok(out);
-    }
-    let c = stac::parse_collections(bytes)?;
-    Ok(json!({"count": c.len(), "collections": c.iter().map(|c| json!({"id": c.id, "title": c.title})).collect::<Vec<_>>()}))
 }
 
 /// The search `p` describes, limited to the shape it names (`intersects`, widened by `buffer`),
@@ -597,19 +661,64 @@ fn item_downloaded(fetched: crate::render::rustgis_tiles::cache::Fetched, reques
     Ok(item)
 }
 
+/// What `stac.addAsset` is called while it reads on a thread of its own, and the key it takes the read by.
+const READING_ITEM: &str = "Add STAC Asset";
+
+/// An item's asset to add: the item, and the asset's key and address, signed if it needs it.
+struct AssetRead {
+    item: Item,
+    key: String,
+    href: String,
+}
+
+impl AssetRead {
+    /// Reads the item `p` names and signs its asset's address. Each asks for at most one document, which
+    /// Cancel doesn't interrupt; it is looked at between them.
+    fn of(p: &Value, anonymous: bool) -> Result<AssetRead, String> {
+        let check = || rustgis_data::progress::check().map_err(|e| e.to_string());
+        check()?;
+        let item = item(p, anonymous)?;
+        let (key, href) = item.asset_href(ps(p, "asset"))?;
+        check()?;
+        // A Planetary Computer asset is read with its storage container's token; the same Azure
+        // address from any other API or catalog is read as it is.
+        #[cfg(not(target_arch = "wasm32"))]
+        let href = stac::sign_blocking(&href, item.signs_with_planetary_computer())?;
+        check()?;
+        Ok(AssetRead { item, key, href })
+    }
+}
+
+/// Opens the login an item is read with, before the accounts its read is bound to are recorded.
+fn open_item_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    crate::service_logins::request_params(s, p).map(drop)
+}
+
+/// The item read and its asset's address signed on a thread, with Cancel. The asset's own file is added
+/// as the command lands: left to the app, or downloaded there for an agent ([`add_asset`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn asset_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    let p = crate::service_logins::request_params(s, p)?.into_owned();
+    let anonymous = s.web_logins.is_anonymous() || b(&p, "anonymous") == Some(true);
+    Ok(Some(super::reads::ahead(READING_ITEM, READING_ITEM.into(), move || AssetRead::of(&p, anonymous))).into())
+}
+
 fn add_asset(s: &mut Session, p: &Value) -> CmdResult {
     let bound = crate::service_logins::request_params(s, p)?;
     let p = bound.as_ref();
-    let i = item(p, s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true))?;
-    let (key, href) = i.asset_href(ps(p, "asset"))?;
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    #[cfg(not(target_arch = "wasm32"))]
+    let read = super::reads::take::<Result<AssetRead, String>>(s, READING_ITEM);
+    #[cfg(target_arch = "wasm32")]
+    let read: Option<Result<AssetRead, String>> = None;
+    let ahead = read.is_some();
+    // Not read ahead, the item is read here, for the same callers as `collections`' list: a desktop script's
+    // line holds the window for it (#6442).
+    let AssetRead { item: i, key, href } = read.unwrap_or_else(|| AssetRead::of(p, anonymous))?;
     // Codes for a failed retrieval (JAXA Earth's `dn.error`), which a data cube skips but a
     // single file draws as values: of the asset `asset_href` picked, by the same selector.
     let codes = i.pick(ps(p, "asset")).ok().map(|a| (a.invalid.clone(), a.codes_unread)).unwrap_or_default();
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{} {key}", i.id));
-    // A Planetary Computer asset is read with its storage container's token; the same Azure
-    // address from any other API or catalog is read as it is.
-    #[cfg(not(target_arch = "wasm32"))]
-    let href = stac::sign_blocking(&href, i.signs_with_planetary_computer())?;
     let mut add = json!({"url": href, "name": name});
     // This value comes from the freshly fetched item (or a conservative JSON parser), never a caller's reach claim.
     if i.origin_reach == crate::render::rustgis_tiles::address::Reach::Forbidden {
@@ -624,7 +733,13 @@ fn add_asset(s: &mut Session, p: &Value) -> CmdResult {
     if b(p, "anonymous") == Some(true) {
         add["anonymous"] = json!(true);
     }
-    let added = super::layer::add_url(s, &add)?;
+    // A read that lands leaves the file to the app, off the frame. An agent is answered with the layer
+    // added, not that it is coming, so its file is downloaded here, as `layer.addUrl` does for it.
+    let left = s.leave_downloads;
+    s.leave_downloads = left && !(ahead && s.policy_agent());
+    let added = super::layer::add_url(s, &add);
+    s.leave_downloads = left;
+    let added = added?;
     match codes {
         (_, true) => s.warn(format!(
             "{name}: its metadata's codes for a failed retrieval (je:rasters dn.error) couldn't be read whole (not a list of numbers, or too many), so the map draws any such codes in the file as values"

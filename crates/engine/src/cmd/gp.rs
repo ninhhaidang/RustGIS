@@ -3329,6 +3329,18 @@ fn selects_in(tool: &str, param: &str) -> bool {
     matches!((tool, param), ("selectByAttributes" | "selectByLocation", "input"))
 }
 
+/// The layer parameter whose layer a tool changes in the map, rather than making a new one: the
+/// tools whose output is a selection or [`rustgis_analysis::Output::Update`].
+pub(crate) fn changed_input(tool: &str, params: &Value) -> Option<&'static str> {
+    match tool {
+        "selectByAttributes" | "selectByLocation" | "calculateGeometry" => Some("input"),
+        "traceNetwork" => {
+            params.get("result").and_then(Value::as_str).is_some_and(|r| r.trim().eq_ignore_ascii_case("selection")).then_some("network")
+        }
+        _ => None,
+    }
+}
+
 /// The layer parameters a tool reads whole whatever the layer's selection or definition query:
 /// the one it updates in place, and the polygons it counts every point against (see the
 /// analysis guide). The Select tools read the whole layer too, and their selection is cut to the

@@ -416,6 +416,138 @@ fn unwired_merge_preserves_step_order_after_selection_and_trims_script_array_nam
     assert!(script["text"].as_str().unwrap().contains("gp.run"));
 }
 
+/// Steps that share a layer one of them changes run in their order once they are a graph (#6402).
+#[test]
+fn steps_around_a_selection_keep_their_order_as_a_graph() {
+    use rustgis_engine::model::{checked_steps_to_graph, graph_to_steps, layout};
+    let steps = |steps: Value| -> Vec<rustgis_engine::project::ModelStep> { serde_json::from_value(steps).unwrap() };
+
+    // The last buffer reads the selection and is nearer the inputs than the tool that makes it.
+    let selected = steps(json!([
+        {"tool":"selectByAttributes","params":{"input":"Cities","where":"pop_max > 5000000"}},
+        {"tool":"buffer","params":{"input":"Cities","distance":10}},
+        {"tool":"selectByAttributes","params":{"input":"Cities","where":"1 = 1"}},
+        {"tool":"selectByLocation","params":{"input":"Cities","select":"%2","relationship":"Intersects","mode":"new"}},
+        {"tool":"buffer","params":{"input":"Cities","distance":1,"output":"Last"}}
+    ]));
+    let made = |as_graph: bool| {
+        let mut s = world();
+        let total = s.map().layer_by_name("Cities").unwrap().dataset.features.len();
+        let params = if as_graph {
+            json!({"graph": checked_steps_to_graph(&selected).unwrap()})
+        } else {
+            s.run("model.new", &json!({"name":"Steps","steps":selected})).unwrap();
+            json!({"name":"Steps"})
+        };
+        s.run("model.run", &params).unwrap();
+        (s.map().layer_by_name("Last").unwrap().dataset.features.len(), total)
+    };
+    let (rows, total) = made(false);
+    assert!(0 < rows && rows < total, "{rows} of {total}");
+    assert_eq!(made(true), (rows, total));
+
+    for case in [
+        selected.clone(),
+        // A tool that reads the layer before its selection changes.
+        steps(json!([
+            {"tool":"buffer","params":{"input":"Rivers","distance":10}},
+            {"tool":"clip","params":{"input":"Cities","clip":"%1"}},
+            {"tool":"selectByAttributes","params":{"input":"Cities","where":"pop_max > 5000000"}}
+        ])),
+        // The join reads by name the table the statistics, which wait for the selection, make.
+        steps(json!([
+            {"tool":"buffer","params":{"input":"Rivers","distance":10}},
+            {"tool":"selectByLocation","params":{"input":"Cities","select":"%1","relationship":"Intersects"}},
+            {"tool":"summaryStatistics","params":{"input":"Cities"}},
+            {"tool":"joinField","params":{"target":"Countries","joinTable":"Cities_Statistics"}}
+        ])),
+        // The other tools that change a layer in the map.
+        steps(json!([
+            {"tool":"buffer","params":{"input":"Rivers","distance":10}},
+            {"tool":"selectByLocation","params":{"input":"Cities","select":"%1","relationship":"Intersects"}},
+            {"tool":"calculateGeometry","params":{"input":"Cities"}}
+        ])),
+        steps(json!([
+            {"tool":"buffer","params":{"input":"Cities","distance":1}},
+            {"tool":"featureToPoint","params":{"input":"%1"}},
+            {"tool":"traceNetwork","params":{"network":"Rivers","starts":"%2","result":"selection"}},
+            {"tool":"buffer","params":{"input":"Rivers","distance":1}}
+        ])),
+    ] {
+        let mut graph = checked_steps_to_graph(&case).unwrap();
+        assert_eq!(graph_to_steps(&graph), case);
+        let first = graph.clone();
+        layout(&mut graph);
+        assert_eq!(graph, first, "arranging the nodes again moves none");
+        // One written with no positions is laid out as it is read.
+        for n in &mut graph.nodes {
+            (n.x, n.y) = (0.0, 0.0);
+        }
+        let read = rustgis_engine::model::graph_from_json(&json!(graph)).unwrap();
+        assert_eq!(graph_to_steps(&read), case);
+    }
+
+    // Arranging keeps the order nodes placed by hand run in, here the later ones of a column first.
+    let mut graph = checked_steps_to_graph(&selected).unwrap();
+    for (k, n) in graph.nodes.iter_mut().enumerate() {
+        n.x -= k as f32;
+    }
+    let by_hand = graph_to_steps(&graph);
+    assert_ne!(by_hand, selected);
+    layout(&mut graph);
+    assert_eq!(graph_to_steps(&graph), by_hand);
+
+    // A graph made by hand may name the layer in two inputs, or in the tool's parameters.
+    for select in [json!({}), json!({"input":"CITIES"})] {
+        let mut edges = vec![
+            json!({"from":"a","fromPort":"out","to":"near","toPort":"input"}),
+            json!({"from":"near","fromPort":"out","to":"select","toPort":"select"}),
+            json!({"from":"b","fromPort":"out","to":"last","toPort":"input"}),
+        ];
+        if select.get("input").is_none() {
+            edges.push(json!({"from":"a","fromPort":"out","to":"select","toPort":"input"}));
+        }
+        let mut graph = rustgis_engine::model::graph_from_json(&json!({"nodes":[
+            {"id":"a","kind":"input","layer":"Cities"},
+            {"id":"b","kind":"input","layer":"cities"},
+            {"id":"near","kind":"tool","tool":"buffer","params":{"distance":10},"x":300},
+            {"id":"select","kind":"tool","tool":"selectByLocation","params":select,"x":600},
+            {"id":"last","kind":"tool","tool":"buffer","params":{"distance":1},"x":900}
+        ],"edges":edges}))
+        .unwrap();
+        let drawn = graph_to_steps(&graph);
+        assert_eq!(drawn.last().unwrap().params["distance"], 1);
+        layout(&mut graph);
+        assert_eq!(graph_to_steps(&graph), drawn);
+    }
+
+    // Steps that share no changed layer keep their own branches side by side.
+    let beside = |second: Value| {
+        let graph = checked_steps_to_graph(&steps(json!([
+            {"tool":"featureToPoint","params":{"input":"Cities"}},
+            second,
+            {"tool":"buffer","params":{"input":"Rivers","distance":1}},
+            {"tool":"dissolve","params":{"input":"%3"}}
+        ])))
+        .unwrap();
+        let x = |id: &str| graph.nodes.iter().find(|n| n.id == id).unwrap().x;
+        (x("t3"), x("t4")) == (x("t1"), x("t2"))
+    };
+    assert!(beside(json!({"tool":"selectByLocation","params":{"input":"Cities","select":"%1","relationship":"Intersects"}})));
+    assert!(beside(json!({"tool":"traceNetwork","params":{"network":"Rivers","starts":"%1"}})));
+    assert!(!beside(json!({"tool":"traceNetwork","params":{"network":"Rivers","starts":"%1","result":"selection"}})));
+
+    // Layers are found without regard to the case of ASCII letters only, so these are two layers.
+    let graph = checked_steps_to_graph(&steps(json!([
+        {"tool":"buffer","params":{"input":"Rivers","distance":10}},
+        {"tool":"clip","params":{"input":"Ärea","clip":"%1"}},
+        {"tool":"selectByAttributes","params":{"input":"ärea","where":"1 = 1"}}
+    ])))
+    .unwrap();
+    let x = |id: &str| graph.nodes.iter().find(|n| n.id == id).unwrap().x;
+    assert_eq!(x("t3"), x("t1"));
+}
+
 #[test]
 fn web_tool_refuses_a_renamed_input_that_would_become_a_step_output() {
     let mut s = world();

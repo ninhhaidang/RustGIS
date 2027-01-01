@@ -65,6 +65,7 @@ pub const PAGES: &[Page] = pages![
     "building-and-testing.md",
     "ribbon-guidelines.md",
     "maintaining.md",
+    "saved-file-capabilities.md",
     "acknowledgements.md",
     "citation.md",
     "sponsor.md",
