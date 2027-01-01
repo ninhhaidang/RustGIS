@@ -941,22 +941,27 @@ rustgis-cli run --cmd 'service.add={"url":"https://wms.geo.admin.ch/","layer":"c
 A map can be on the Moon, Mars or another body instead of the Earth. Pick the body from the
 planet button at the top of the Layers pane, or under **Celestial Bodies** in the Basemap
 gallery: Earth, Moon, Mars, Callisto, Charon, Europa, Ganymede, Io, Mercury, Pluto, Titan and
-Venus. Choosing one closes the gallery and puts one of its basemaps under the map (reopen the
-gallery for the others: Viking, MOLA elevation and hillshade mosaics for Mars, LOLA albedo for
-the Moon, and the USGS Astrogeology mosaics of the rest) and measures on that body: the Measure tools, the scale bar,
-the map scale and layout scale bars use its radius. Coordinates stay longitude and latitude, and
+Venus. Choosing one closes the gallery and puts that body's first basemap under the map. Reopen it
+to choose another. Mars offers Viking and MOLA mosaics. The Moon offers LOLA albedo and the
+LRO WAC Global Mosaic. Other bodies use USGS Astrogeology mosaics. Measurements then
+scale to that body's radius: the Measure tools, the scale bar, the map scale and layout scale bars.
+Coordinates stay longitude and latitude, and
 the map stays a Web Mercator sphere, the size of the body. Off the Earth there is no atmosphere:
 the globe has no glow around it, and a tilted view's sky is the black of space, with no haze
 toward the horizon. Choosing the Earth replaces all non-overlay web tile layers, including
 planetary and custom basemaps, with **USGS Imagery**, keeping overlay tile layers. The body is
 saved with the map.
 
-The basemaps come from [OpenPlanetaryMap](https://www.openplanetary.org/opm) and
-[USGS Astrogeology](https://astrogeology.usgs.gov/). OpenPlanetaryMap's mosaics sit in storage
+The basemaps come from [OpenPlanetaryMap](https://www.openplanetary.org/opm),
+[NASA Solar System Treks](https://trek.nasa.gov/) and [USGS Astrogeology](https://astrogeology.usgs.gov/).
+OpenPlanetaryMap's mosaics sit in storage
 that browsers can't read from another site, so they are read through the opengeos tile service
 (`tiles.geolibre.app`, shared with GeoLibre), which adds what browsers need and caches the tiles.
 USGS serves its mosaics in lon/lat only: RustGIS asks its WMS for each tile's area and reprojects
-the picture, as for any WMS layer in another coordinate system. From scripts:
+the picture, as for any WMS layer in another coordinate system.
+The optional **LRO WAC Global Mosaic** is read directly from NASA Solar System Treks' geographic
+WMTS and reprojected into the map. The [LROC image credit](https://www.lroc.im-ldi.com/about/terms) is **NASA/GSFC/Intuitive Machines**.
+From scripts:
 `map.body={"name": "mars"}` (`"basemap"` picks another of its basemaps, or `false` adds none, still
 taking other bodies' basemaps off) and `map.bodies`.
 
