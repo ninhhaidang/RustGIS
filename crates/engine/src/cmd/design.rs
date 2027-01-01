@@ -1700,12 +1700,14 @@ fn polar_transform(
 
 /// [`modify_in`] for a move, turn or scale, which leaves a vertex missing a coordinate (or with an
 /// infinite one) where it was: says how many of the features it changed have one. A layer in
-/// `own` gives its geometry in its own coordinates, to be changed in its grid.
+/// `own` gives its geometry in its own coordinates, to be changed in its grid. Labels moved along lines
+/// stay on the side they were as the line runs: half a turn may leave a line on itself, run the other way.
 fn move_features(
     s: &mut Session,
     own: &HashMap<u32, OwnGrid>,
     mut change: impl FnMut((u32, usize), &Geometry) -> Result<Option<Geometry>, String>,
 ) -> CmdResult {
+    s.keep_slid_labels();
     let mut missing = 0usize;
     let space = |id: u32| if own.contains_key(&id) { Space::Own } else { Space::LonLat };
     let done = modify_in(s, space, |key, g| {
@@ -1716,7 +1718,10 @@ fn move_features(
             missing += usize::from(has);
         }
         Ok(moved)
-    })?;
+    });
+    // (A plugin's step that fails keeps the layers it had turned.)
+    s.remember_slid_labels();
+    let done = done?;
     if missing > 0 {
         s.warn(format!("{missing} feature(s) have a vertex missing a coordinate or with an infinite one, which was left where it was"));
     }
@@ -1825,7 +1830,7 @@ fn modify_in_counting(
 
 /// Flip Line: each selected line with its parts and their vertices in the opposite order, in
 /// the layer's own coordinates as stored, as only the order changes. Every vertex takes its
-/// height and measure with it ([`GeometryZ::reversed`]).
+/// height and measure with it ([`GeometryZ::reversed`]). A label moved along its line stays there.
 fn flip(s: &mut Session) -> CmdResult {
     let mut n = 0;
     let mut drops = rustgis_data::ZmDrops::default();

@@ -2053,6 +2053,8 @@ pub(crate) fn renew_area(
     offline_map: Option<usize>,
     next_generation: Option<String>,
 ) -> Result<(), String> {
+    // The edits home may have turned lines round: their labels are put right before they are copied.
+    s.keep_slid_labels();
     let (extent, id) = s.project.offline_areas.get(ai).map(|a| (a.extent, a.id.clone())).ok_or("no such area")?;
     let fresh = s.project.maps.get_mut(si).map(|m| snapshot(m, &extent)).ok_or("the source map is gone")??;
     if let Some(m) = offline_map.and_then(|i| s.project.maps.get_mut(i)) {

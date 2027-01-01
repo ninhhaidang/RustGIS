@@ -26,6 +26,7 @@ pub mod join;
 pub mod label_by;
 pub mod layout;
 mod legend_classes;
+pub mod line_place;
 pub mod lod;
 pub mod look;
 pub mod merge;
@@ -7726,7 +7727,7 @@ mod tests {
         // names saved columns that disappeared; old window rows cannot survive the change.
         layer.dataset.fields[0].alias = Some("Rank".into());
         layer.dataset.fields.push(Field::new("gone", FieldType::Integer));
-        let moved = symbology::MovedLabel { id: layer.dataset.features.row(0).unwrap().id(), at: [4.0, 5.0] };
+        let moved = symbology::MovedLabel { id: layer.dataset.features.row(0).unwrap().id(), at: [4.0, 5.0], line: None };
         layer.labels.default.moved.push(moved);
         let mut class = layer.labels.default.clone();
         class.name = "Subset".into();

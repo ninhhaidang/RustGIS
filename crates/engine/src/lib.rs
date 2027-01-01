@@ -1694,6 +1694,9 @@ pub struct Session {
     /// the command fails ([`PutAside`]); and how deep commands run within commands now.
     put_aside: Option<Box<PutAside>>,
     pub(crate) depth: u32,
+    /// What the labels moved along lines are kept by ([`Session::keep_slid_labels`]), while a command that
+    /// mutates runs.
+    pub(crate) slid_layers: std::sync::Arc<[cmd::labels::SlidLayer]>,
     /// The maps there when the outermost mutating transaction started, or when it replaced the
     /// project: only one of them follows the first layer's coordinate system, not one a step inside
     /// the transaction made ([`cmd::project::first_layer_watch`]).
@@ -2629,6 +2632,7 @@ impl Session {
             merged: None,
             put_aside: None,
             depth: 0,
+            slid_layers: Default::default(),
             first_layer_maps: None,
             diagnostic_source: None,
             run: None,
@@ -4116,6 +4120,7 @@ impl Session {
         };
         let restores = self.restores;
         let archive_restores = self.archive_restores;
+        let opened = self.opened;
         let run_checked = |s: &mut Session| {
             let res = run(s);
             if res.is_ok() && spec.mutates {
@@ -4132,6 +4137,11 @@ impl Session {
         let unchanged = std::mem::replace(&mut self.request_only, outer);
         let moved = before.is_some_and(|before| self.restored() != before);
         let kept = !spec.atomic || matches!(res, Ok(Ok(_)));
+        // One that failed too, for what it wrote: the next step may look at the labels, or go on from them. And one
+        // that opened a project, whose labels are then the ones to keep.
+        if kept && (spec.mutates || self.opened != opened) {
+            self.keep_slid_labels();
+        }
         let edited = moved || (spec.mutates && kept && !unchanged);
         self.shared_steps.requested |= unchanged;
         self.shared_steps.edited |= edited;
@@ -4173,6 +4183,11 @@ impl Session {
         record_undo: bool,
         f: impl FnOnce(&mut Session) -> CmdResult,
     ) -> CmdResult {
+        if mutates && self.restorable == 0 {
+            self.remember_slid_labels();
+        }
+        // They roll back with the project.
+        let slid_layers = mutates.then(|| self.slid_layers.clone());
         let snapshot = mutates.then(|| self.project.clone());
         let layers_at_start = self.layers_at_start.len();
         self.layers_at_start.extend(snapshot.iter().flat_map(checkpoints::Started::of));
@@ -4233,6 +4248,7 @@ impl Session {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let res = f(self);
             if res.is_ok() && mutates {
+                self.keep_slid_labels();
                 self.settle_frame_themes();
             }
             res
@@ -4348,6 +4364,7 @@ impl Session {
                 // The project as it was before the command, so the layout open then, whatever
                 // the command opened on the way (a task's steps).
                 let committed = std::mem::replace(&mut self.project, snap);
+                self.slid_layers = slid_layers.unwrap_or_default();
                 self.keep_read_notes(&committed);
                 let sync_changed = self.keep_synced(&committed);
                 // Not into another project's: one opened during the command keeps its own items.
@@ -4452,6 +4469,9 @@ impl Session {
             _ => {}
         }
         self.request_only = outer_request_only;
+        if mutates && self.restorable == 0 {
+            self.slid_layers = Default::default();
+        }
         if self.depth == 0 {
             self.attempt.rolled_back = res.is_err() && mutates;
         }
@@ -6462,6 +6482,9 @@ impl Session {
         }
         if !replaced_project && self.keep_shared_remote(&cur) {
             self.mark_unsaved();
+        }
+        if self.restorable > 0 {
+            self.remember_slid_labels();
         }
         (cur, was, old_trust, old_constructions, old_s3)
     }

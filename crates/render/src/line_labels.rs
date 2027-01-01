@@ -317,6 +317,12 @@ impl Line {
         if flipped { Some((&self.rev, total - d)) } else { Some((&self.fwd, d)) }
     }
 
+    /// Whether text `len` points long centred there reads back along the line, to stand upright
+    /// ([`Line::upright`]); `None` where it doesn't fit.
+    pub(super) fn flipped(&self, len: f32, overrun: f32, at: Option<f32>) -> Option<bool> {
+        self.upright(len, overrun, at).map(|(path, _)| std::ptr::eq(path, &self.rev))
+    }
+
     /// Squared screen distance and distance along the path of its nearest point.
     pub(super) fn nearest(&self, point: (f32, f32), overrun: f32) -> Option<(f32, f32)> {
         let mut best = None;
@@ -390,6 +396,18 @@ impl Line {
         let (a, b) = (path.at(d - len / 2.0)?, path.at(d + len / 2.0)?);
         let a_to_b = angle(a, b);
         a_to_b.is_finite().then_some(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, a_to_b))
+    }
+
+    /// Straight text `len` points long beside the line at `at` along it, moved `off` points above itself as
+    /// it reads (negative: below), and past the line where that bends round to its side.
+    pub(super) fn beside(&self, len: f32, at: f32, off: f32) -> Option<(f32, f32, f32)> {
+        let (path, d) = self.upright(len, len, Some(at))?;
+        let (x, y, angle) = self.parallel(len, len, Some(at))?;
+        let (ux, uy) = up(angle);
+        let on = path.at(d)?;
+        let bulge = (on.0 - x) * ux + (on.1 - y) * uy;
+        let bulge = if off < 0.0 { bulge.min(0.0) } else { bulge.max(0.0) };
+        Some(parallel_off((x, y, angle), off + bulge))
     }
 
     /// Characters `advances` wide, `gap` apart (letter spacing; both in the label's units, points ×

@@ -229,6 +229,7 @@ pub const CAPABILITIES: &[&str] = &[
     "label-stack",
     "label-shrink",
     "label-overrun",
+    "label-along-line",
     "label-repel",
     "label-repel-breaks",
     "label-callout-from",

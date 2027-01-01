@@ -923,3 +923,179 @@ fn a_lock_keeps_a_label_on_the_other_side() {
         assert!(map.label_lock.as_ref().unwrap().contains(&key));
     }
 }
+
+/// Moved along its line, a label is drawn there whatever is in the way, the same at a printed page's
+/// resolution; its line edited, at the nearest place on what is there. Straight along the line, at
+/// the same place; placed level, as if never moved, until it is along the line again.
+#[test]
+fn a_label_moved_along_its_line_is_drawn_there() {
+    use rustgis_map::line_place::{LinePlace, LineSide};
+    let (mut map, id, view) = off_line_map(LabelPlacement::Curved, 5.0);
+    let row = map.layer(id).unwrap().dataset.features.row(0).unwrap().id();
+    let place = |map: &mut Map, p| map.layer_mut(id).unwrap().labels.default.placement = p;
+    place(&mut map, LabelPlacement::Above);
+    let level = labels_at(&mut map, &view, "road");
+    place(&mut map, LabelPlacement::Curved);
+    let c = &mut map.layer_mut(id).unwrap().labels.default;
+    assert!(c.move_label_along(row, Some([0.05, 0.0]), Some(LinePlace { along: 0.5, side: LineSide::Right })));
+    let drawn = |map: &mut Map, view: &View| render(map, view).unwrap().labels.into_iter().find(|l| l.text == "road").unwrap();
+    let road = drawn(&mut map, &view);
+    // 0.05 degrees east at 750 m a point, below the road, which runs east.
+    assert!((road.x - 200.0 - 5566.0 / 750.0).abs() < 1.0 && road.y > 153.0, "{} {}", road.x, road.y);
+    assert!(road.glyphs.len() == 4 && road.collide.pinned && road.collide.callout.is_none());
+    let page = drawn(&mut map, &View { pixels_per_point: 3.0, ..view });
+    assert!(near((page.x, page.y), (road.x, road.y)), "{} {}", page.x, page.y);
+    assert_eq!(page.glyphs.len(), road.glyphs.len());
+    assert!(page.glyphs.iter().zip(&road.glyphs).all(|(a, b)| near((a.dx, a.dy), (b.dx, b.dy))));
+    // Zoomed in, the same place on the ground.
+    let closer = View { camera: Camera { res: view.camera.res / 2.0, ..view.camera }, ..view };
+    assert!((drawn(&mut map, &closer).x - 200.0 - 5566.0 / 375.0).abs() < 1.0);
+    place(&mut map, LabelPlacement::Parallel);
+    let straight = drawn(&mut map, &view);
+    assert!(near((straight.x, straight.y), (road.x, road.y)) && straight.angle.is_some() && straight.glyphs.is_empty(), "{straight:?}");
+    place(&mut map, LabelPlacement::Above);
+    assert_eq!(labels_at(&mut map, &view, "road"), level);
+    place(&mut map, LabelPlacement::Curved);
+    add_blocker(&mut map, 0.0, "BLOCKER", 10.0);
+    assert!(near(labels_at(&mut map, &view, "road")[0], (road.x, road.y)));
+    // Its line edited; and then shorter than the name.
+    for (line, x, y) in [([(-1.0, 0.05), (1.0, 0.05)], 207.4, 142.6), ([(0.04, 0.0), (0.06, 0.0)], 207.4, 150.0)] {
+        let line = line.map(|(x, y)| Coord::new(x, y)).to_vec();
+        let layer = map.layer_mut(id).unwrap();
+        layer.dataset.features.edit_rows(|rows| rows[0].geometry = Some(Geometry::Line(vec![line])));
+        layer.touch_geometry();
+        let there = labels_at(&mut map, &view, "road")[0];
+        assert!((there.0 - x).abs() < 1.0 && there.1 > y + 3.0 && there.1 < y + 20.0, "{there:?}");
+    }
+}
+
+/// On the globe a name slid along its line stays beside the arc drawn, even with both of the line's
+/// ends behind the horizon.
+#[test]
+fn a_slid_label_stays_beside_an_arc_whose_ends_are_out_of_sight() {
+    let (mut map, id, view) = map_with_line(false);
+    map.projection = rustgis_map::Projection::Globe;
+    let layer = map.layer_mut(id).unwrap();
+    let ends = [Coord::new(-88.0, 0.0), Coord::new(88.0, 0.0)];
+    layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![ends.to_vec()])), &mut rustgis_data::ZmDrops::default());
+    layer.touch_geometry();
+    let feature = layer.dataset.features.row(0).unwrap().id();
+    let left = rustgis_map::line_place::LinePlace { along: 0.5, side: rustgis_map::line_place::LineSide::Left };
+    layer.labels.default.move_label_along(feature, Some([0.0, 0.0]), Some(left));
+    let camera = Camera::new(Coord::new(0.0, 0.0), rustgis_geom::MERCATOR_R / 400.0);
+    map.camera = camera;
+    let view = View { width: 800.0, height: 800.0, camera, ..view };
+    let globe = rustgis_map::globe::Globe::new(&camera, 800.0, 800.0);
+    assert!(ends.iter().all(|c| globe.forward(*c).is_none()), "out of sight");
+    let r = render(&mut map, &view).unwrap();
+    let l = r.labels.iter().find(|l| l.text == "road").expect("drawn");
+    let runs = globe_line_on_screen(&globe, &ends);
+    let off = rustgis_map::line_place::nearest_on_line(&runs, (f64::from(l.x), f64::from(l.y)), None, 0.0).unwrap();
+    let away = (off.point.0 - f64::from(l.x)).hypot(off.point.1 - f64::from(l.y));
+    assert!(away < 20.0, "{away} from the arc: {l:?}");
+}
+
+/// On a line that goes out and comes back, a name kept on the way out stays on its side of that where the
+/// globe hides the line's start, and so measures its share of the line in sight otherwise.
+#[test]
+fn a_slid_label_keeps_its_leg_with_its_lines_start_out_of_sight() {
+    use rustgis_map::line_place::{LinePlace, LineSide};
+    let (mut map, id, view) = map_with_line(false);
+    map.projection = rustgis_map::Projection::Globe;
+    let layer = map.layer_mut(id).unwrap();
+    let line = [-150.0, -60.0, 40.0, 0.0].map(|x| Coord::new(x, 0.0)).to_vec();
+    layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![line])), &mut rustgis_data::ZmDrops::default());
+    layer.touch_geometry();
+    let feature = layer.dataset.features.row(0).unwrap().id();
+    let camera = Camera::new(Coord::new(0.0, 0.0), rustgis_geom::MERCATOR_R / 400.0);
+    map.camera = camera;
+    let view = View { width: 800.0, height: 800.0, camera, ..view };
+    for (along, side, above) in [(170.0 / 230.0, LineSide::Left, true), (210.0 / 230.0, LineSide::Left, false)] {
+        let layer = map.layer_mut(id).unwrap();
+        layer.labels.default.line_offset = 5.0;
+        layer.labels.default.move_label_along(feature, Some([20.0, 0.0]), Some(LinePlace { along, side }));
+        let r = render(&mut map, &view).unwrap();
+        let l = r.labels.iter().find(|l| l.text == "road").expect("drawn");
+        assert!((l.y < 400.0) == above && (l.y - 400.0).abs() > 3.0, "{along}: {l:?}");
+    }
+}
+
+/// Of legs that run one way over the same ground, a name keeps its own where the globe hides part of its line,
+/// and so its share of the line in sight is another: it is drawn as on that leg alone.
+#[test]
+fn a_slid_label_keeps_its_leg_of_two_that_run_one_way_with_part_of_its_line_out_of_sight() {
+    use rustgis_map::line_place::{LinePlace, LineSide, share_on_line};
+    let camera = Camera::new(Coord::new(0.0, 0.0), rustgis_geom::MERCATOR_R / 400.0);
+    let drawn = |line: &[Vec<Coord>], along: f64| {
+        let (mut map, id, view) = off_line_map(LabelPlacement::Curved, 5.0);
+        map.projection = rustgis_map::Projection::Globe;
+        map.camera = camera;
+        let layer = map.layer_mut(id).unwrap();
+        layer.dataset.features.set_geometry(0, Some(Geometry::Line(line.to_vec())), &mut rustgis_data::ZmDrops::default());
+        layer.touch_geometry();
+        let feature = layer.dataset.features.row(0).unwrap().id();
+        layer.labels.default.move_label_along(feature, Some([0.0, 0.0]), Some(LinePlace { along, side: LineSide::Left }));
+        let r = render(&mut map, &View { width: 800.0, height: 800.0, camera, ..view }).unwrap();
+        let l = r.labels.iter().find(|l| l.text == "road").expect("drawn");
+        (l.x, l.y)
+    };
+    let part = |line: &[(f64, f64)]| line.iter().map(|&(x, y)| Coord::new(x, y)).collect::<Vec<_>>();
+    let (hidden, short, bent) =
+        (part(&[(180.0, -60.0), (180.0, 60.0)]), part(&[(-1.0, 0.0), (1.0, 0.0)]), part(&[(-1.0, 0.0), (1.0, 0.0), (1.0, 10.0)]));
+    let lap = [(-1.0, 0.0), (1.0, 0.0), (1.0, 10.0), (-1.0, 10.0), (-1.0, 0.0), (1.0, 0.0), (1.0, -10.0)];
+    let laps = part(&[&[(-150.0, 0.0), (-150.0, 60.0), (-1.0, 60.0)], &lap[..]].concat());
+    // The shares at which each passes the middle of the view, on the ground.
+    let passes = |line: &[Vec<Coord>]| {
+        let line: Vec<Vec<_>> =
+            line.iter().map(|p| p.iter().map(|c| rustgis_geom::lonlat_to_merc_unclamped(*c)).map(|m| (m.x, m.y)).collect()).collect();
+        let at = |k: i32| f64::from(k) / 1e5;
+        let near = |k: &i32| share_on_line(&line, at(*k)).is_some_and(|on| on.point.0.hypot(on.point.1) < 2e3);
+        let mut found: Vec<f64> = (0..=100_000).filter(near).map(at).collect();
+        found.dedup_by(|b, a| *b - *a < 5e-3);
+        found
+    };
+    let line = [hidden, short.clone(), bent.clone()];
+    let there = passes(&line);
+    assert_eq!(there.len(), 2, "{there:?}");
+    let alone = |line: &Vec<Coord>| drawn(std::slice::from_ref(line), passes(std::slice::from_ref(line))[0]);
+    let (first, second) = (alone(&short), alone(&bent));
+    assert!(!near(first, second), "told apart: {first:?} {second:?}");
+    let on = [drawn(&line, there[0]), drawn(&line, there[1])];
+    assert!(near(on[0], first) && near(on[1], second), "{on:?}, not {first:?} and {second:?}");
+    // Twice round in one part, whose start is out of sight.
+    let there = passes(std::slice::from_ref(&laps));
+    assert_eq!(there.len(), 2, "{there:?}");
+    let (first, second) = (alone(&laps[2..7].to_vec()), alone(&laps[6..].to_vec()));
+    assert!(!near(first, second), "told apart: {first:?} {second:?}");
+    let on = [0, 1].map(|k| drawn(std::slice::from_ref(&laps), there[k]));
+    assert!(near(on[0], first) && near(on[1], second), "{on:?}, not {first:?} and {second:?}");
+}
+
+/// In a tilted view a label slid along its line is set as one never moved is there: its letters as far
+/// apart, near the top of the view as well as at its foot.
+#[test]
+fn a_slid_label_keeps_its_letters_apart_in_a_tilted_view() {
+    use rustgis_map::line_place::{LinePlace, LineSide};
+    let mut far = 0;
+    for north in [-60.0, 0.0, 200.0, 400.0, 600.0] {
+        let (mut map, id, view) = off_line_map(LabelPlacement::Curved, 5.0);
+        let lat = (north * 750.0_f64 / 6_378_137.0).to_degrees();
+        let layer = map.layer_mut(id).unwrap();
+        layer.labels.default.other_positions = false;
+        let line = vec![Coord::new(-4.0, lat), Coord::new(4.0, lat)];
+        layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![line])), &mut rustgis_data::ZmDrops::default());
+        layer.touch_geometry();
+        let row = layer.dataset.features.row(0).unwrap().id();
+        let view = View { camera: Camera { pitch: 60.0, ..view.camera }, ..view };
+        let road = |map: &mut Map| render(map, &view).unwrap().labels.into_iter().find(|l| l.text == "road");
+        let Some(unmoved) = road(&mut map) else { continue };
+        let c = &mut map.layer_mut(id).unwrap().labels.default;
+        c.move_label_along(row, Some([0.0, lat]), Some(LinePlace { along: 0.5, side: LineSide::Left }));
+        let slid = road(&mut map).expect("drawn");
+        let wide = |l: &PlacedLabel| l.glyphs.last().unwrap().dx - l.glyphs[0].dx;
+        assert!((wide(&slid) / wide(&unmoved) - 1.0).abs() < 0.1, "{north}: {} {}", wide(&slid), wide(&unmoved));
+        assert!((slid.y - unmoved.y).abs() < 2.0, "{north}: {} {}", slid.y, unmoved.y);
+        far += usize::from(view.camera.depth_scale(rustgis_geom::lonlat_to_merc_unclamped(Coord::new(0.0, lat)), 300.0).unwrap() < 0.5);
+    }
+    assert!(far > 0, "one far off");
+}

@@ -49,6 +49,7 @@ mod repel;
 pub mod report;
 mod shadow;
 mod single_image;
+mod slide_labels;
 mod square_labels;
 mod stroke_paths;
 pub mod svg;
@@ -60,6 +61,7 @@ mod text;
 mod value_mask;
 pub use label_census::{CensusLeftOut, CensusPlaced, LabelCensus, label_census};
 pub use label_line::CALLOUT_DOT;
+pub use slide_labels::{Seen, SlidLabel, leg_in_sight, share_on_ground, slide_label, turn_to_line, way_on_screen};
 pub use text::CALLOUT_WIDTH;
 mod frame_cache;
 mod layer_meshes;
@@ -9478,8 +9480,10 @@ fn draw_frame_attempt(
                 // (Kept as longitude and latitude: the flat map draws its projection's coordinates,
                 // as its features' `geoms` are; the globe draws longitude and latitude.)
                 let moved_to = |class: &rustgis_map::LabelClass, fid: Option<u64>| {
-                    fid.and_then(|id| class.moved_to(id))
-                        .map(|[x, y]| Coord::new(x, y))
+                    // (A place along its line waits while its class places labels otherwise.)
+                    fid.and_then(|id| class.moved_label(id))
+                        .filter(|m| m.line.is_none() || class.placement.along_line())
+                        .map(|m| Coord::new(m.at[0], m.at[1]))
                         .and_then(|c| if globe.is_some() { Some(c) } else { flat.forward_checked(c) })
                         .and_then(|c| ctx.screen(c))
                 };
@@ -9773,7 +9777,28 @@ fn draw_frame_attempt(
                         let mut inside = 0;
                         // Whether a lock of this label needs a saved map anchor ([`LockCandidate`]).
                         let mut needs_anchor = false;
-                        if let Some((mx, my)) = moved {
+                        // Moved along its line, beside its place on that.
+                        let slid = moved.and(fid).and_then(|id| class.moved_label(id)).filter(|m| m.line.is_some());
+                        if let (Some(at), Some(kept), Geometry::Line(parts)) = (moved, slid, g) {
+                            // (Of a tilted view's bands, the one whose ground it is on, at its scale.)
+                            if let Labels::Tilted(to, _) = &labels_to
+                                && !on_bands_ground(to, ctx.view, at)
+                            {
+                                continue;
+                            }
+                            let how = (class.line_offset * 1.33 * label_factor, class.placement == LabelPlacement::Curved);
+                            let Some(line) = kept.line else { continue };
+                            let way = || {
+                                let shape = ds_ptr.features.row(row)?.geometry()?;
+                                let shape = ds_ptr.geometry_to_lonlat(&shape).ok()?;
+                                let Geometry::Line(parts) = shape.as_ref() else { return None };
+                                let there = |c| if globe.is_some() { Some(c) } else { flat.forward_checked(c) };
+                                slide_labels::way_on_screen(parts, kept, |c| ctx.screen(there(c)?))
+                            };
+                            let beside = label_beside(ctx, parts, (at, way), line, &text, (size, spacing, face), how);
+                            let Some(((x, y), angle, glyphs)) = beside else { continue };
+                            places.push((0, x, y, angle, glyphs));
+                        } else if let Some((mx, my)) = moved {
                             places.push((0, mx as f32, my as f32, None, Vec::new()));
                         } else if let (LabelPlacement::Parallel | LabelPlacement::Curved, Geometry::Line(parts)) = (class.placement, g) {
                             let key = (lid, label_id(row), ci, 0);
@@ -10561,7 +10586,9 @@ fn draw_frame_attempt(
                                         // Callouts: a label set by its feature (not along a line,
                                         // rotated or not) may move off a crowded spot, a line drawn
                                         // back to it; one moved by hand, a line's too, keeps its line.
-                                        callout_reach: if moved.is_some() || (!along_line(class.placement, g) && glyphs.is_empty()) {
+                                        callout_reach: if (moved.is_some() && slid.is_none())
+                                            || (!along_line(class.placement, g) && glyphs.is_empty())
+                                        {
                                             class.callout.unwrap_or(0.0)
                                         } else {
                                             0.0
@@ -12708,6 +12735,56 @@ fn globe_runs(g: &Globe, part: &[Coord]) -> Vec<Vec<(f32, f32)>> {
         prev = Some(v);
     }
     runs
+}
+
+/// A line's runs on the globe in screen points, as it is drawn there: bent along great circles and
+/// cut at the horizon, even where none of its own places are in sight.
+pub fn globe_line_on_screen(g: &Globe, part: &[Coord]) -> Vec<Vec<(f64, f64)>> {
+    globe_line_runs(g, part).into_iter().map(|run| run.into_iter().map(|v| g.project(v)).collect()).collect()
+}
+
+/// Whether the place drawn at `at` in `band`, one of the bands of the tilted view `to`, is on that band's
+/// own ground, not another's.
+fn on_bands_ground(to: &View, band: &View, at: (f64, f64)) -> bool {
+    let place = band.camera.to_map(at.0, at.1, band.width, band.height);
+    let Some(scale) = to.camera.depth_scale(place, to.height) else { return false };
+    let bands = to.camera.tilt_bands(to.width, to.height);
+    let own = bands.iter().find(|b| 1.0 / scale <= b.depth.1).or(bands.last());
+    own.is_some_and(|own| own.camera == band.camera)
+}
+
+/// A label kept beside its line by hand ([`rustgis_map::line_place`]), its place on the line drawn at
+/// `at`: on the whole line, as the view's edge isn't the line's. Of legs that pass there, on the one that
+/// runs the `way` its own does, and of those on its own by its share of the line.
+fn label_beside(
+    ctx: &Ctx<'_>,
+    parts: &[Vec<Coord>],
+    (at, way): ((f64, f64), impl FnOnce() -> Option<(f64, f64)>),
+    kept: rustgis_map::line_place::LinePlace,
+    name: &str,
+    text: (f32, f32, text::Face),
+    how: (f32, bool),
+) -> Option<slide_labels::Beside> {
+    let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
+    for part in parts {
+        if let Some(g) = &ctx.globe {
+            runs.extend(globe_line_on_screen(g, part));
+            continue;
+        }
+        let mut run = Vec::with_capacity(part.len());
+        for p in part {
+            match ctx.screen(*p).filter(|(x, y)| x.is_finite() && y.is_finite()) {
+                Some(p) => run.push(p),
+                None => runs.push(std::mem::take(&mut run)),
+            }
+        }
+        runs.push(run);
+    }
+    // (A tilted view's bands are flat, each at its own scale. A projection may show a line's lengths otherwise
+    // too: that isn't counted, here or where the label is picked up.)
+    let seen = ctx.globe.as_ref().map(|g| |part: &[Coord]| globe_line_on_screen(g, part));
+    let on = slide_labels::leg_in_sight(parts, &runs, at, kept.along, seen.as_ref().map(|s| s as Seen<'_>), way)?;
+    slide_labels::beside(&runs, &on, kept.side, name, text, how)
 }
 
 /// Full projected runs nearest a saved geographic anchor, independent of viewport clipping.
@@ -18385,7 +18462,8 @@ mod tests {
         assert_eq!(shown(&mut m), [name(above)]);
         // Moved by hand onto the heavy one's place, the lightest still comes first.
         let fid = m.layer(below).unwrap().dataset.features[0].id;
-        m.layer_mut(below).unwrap().labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: fid, at: [2.35, 48.85] }];
+        m.layer_mut(below).unwrap().labels.default.moved =
+            vec![rustgis_map::symbology::MovedLabel { id: fid, at: [2.35, 48.85], line: None }];
         assert_eq!(shown(&mut m), [name(below)], "a label moved by hand comes first");
         m.layer_mut(below).unwrap().labels.default.moved.clear();
         // Shown all, the lighter one is drawn too.
@@ -18448,7 +18526,8 @@ mod tests {
         let mut m = map(300.0, [9.0, 2.0]);
         let id = m.layers.iter().find(|l| l.name == "Aaaa").unwrap().id;
         let fid = m.layer(id).unwrap().dataset.features[0].id;
-        m.layer_mut(id).unwrap().labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: fid, at: [center.x, center.y] }];
+        m.layer_mut(id).unwrap().labels.default.moved =
+            vec![rustgis_map::symbology::MovedLabel { id: fid, at: [center.x, center.y], line: None }];
         let moved = drawn(&mut m).into_iter().find(|l| l.text == "Aaaa").unwrap();
         assert_eq!(moved.collide.text_padding, 9.0);
     }

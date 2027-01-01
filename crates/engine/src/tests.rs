@@ -151,6 +151,7 @@ mod label_priority;
 mod label_repel;
 mod label_report;
 mod label_shrink;
+mod label_slid;
 mod label_stack;
 mod line_arrows;
 mod line_gradients;

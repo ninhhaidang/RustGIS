@@ -12,7 +12,7 @@ fn moved(geometry: Geometry, name: &str, to: (f64, f64)) -> Map {
     let (mut m, id) = named(geometry, false, name);
     let l = m.layer_mut(id).unwrap();
     let fid = l.dataset.features.first().unwrap().id;
-    l.labels.default.moved = vec![MovedLabel { id: fid, at: [to.0, to.1] }];
+    l.labels.default.moved = vec![MovedLabel { id: fid, at: [to.0, to.1], line: None }];
     l.labels.default.callout = Some(20.0);
     m
 }

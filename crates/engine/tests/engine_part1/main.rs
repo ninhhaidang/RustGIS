@@ -35,6 +35,7 @@ mod refused_first_read;
 #[cfg(not(target_arch = "wasm32"))]
 mod remembered_database;
 mod sde_connections;
+mod slid_labels;
 mod symbology_copy;
 #[path = "../common/symbology_dem.rs"]
 mod symbology_dem;
@@ -5717,7 +5718,7 @@ fn labels_move_takes_a_row_names_the_label_and_says_when_hidden() {
     let mark = s.notice_mark();
     let r = s.run("labels.move", &json!({"layer": id, "row": 3, "to": [1, 2]})).unwrap();
     assert_eq!(r, json!({"feature": fid, "label": name}));
-    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [1.0, 2.0] }]);
+    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [1.0, 2.0], line: None }]);
     assert!(!hidden(&s, mark), "drawn: no notice");
     // By its id, the same answer.
     let r = s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [1, 3]})).unwrap();
@@ -5784,7 +5785,8 @@ fn moved_labels_preserve_off_window_features_at_the_cap() {
     let fid = s.map().layer(id).unwrap().dataset.features.first().unwrap().id;
     let layer = s.map_mut().layer_mut(id).unwrap();
     layer.dataset.windowed = true;
-    layer.labels.default.moved = (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0] }).collect();
+    layer.labels.default.moved =
+        (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0], line: None }).collect();
     let error = s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [2, 2]})).unwrap_err();
     assert!(error.contains("at most"), "{error}");
     assert_eq!(s.map().layer(id).unwrap().labels.default.moved.len(), MAX_MOVED_LABELS);
@@ -5801,7 +5803,8 @@ fn moved_labels_of_removed_features_make_room_with_a_notice() {
     let id = s.map().layer_by_name("Cities").unwrap().id;
     let fid = s.map().layer(id).unwrap().dataset.features.first().unwrap().id;
     let layer = s.map_mut().layer_mut(id).unwrap();
-    layer.labels.default.moved = (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0] }).collect();
+    layer.labels.default.moved =
+        (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0], line: None }).collect();
     let mark = s.notice_mark();
     s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [2, 2]})).unwrap();
     assert_eq!(s.map().layer(id).unwrap().labels.default.moved.len(), 1);
@@ -5836,7 +5839,7 @@ fn labels_are_moved_by_command_and_reset() {
     let fid = s.map().layer(id).unwrap().dataset.features.first().unwrap().id;
     let moved = |s: &Session| s.map().layer(id).unwrap().labels.default.moved.clone();
     s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [12.5, 41.9]})).unwrap();
-    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [12.5, 41.9] }]);
+    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [12.5, 41.9], line: None }]);
     // By the class's name too (Default's); again moves it again.
     let name = s.map().layer(id).unwrap().labels.default.name.clone();
     s.run("labels.move", &json!({"layer": id, "class": name, "feature": fid, "to": [13.0, 42.0]})).unwrap();
@@ -5899,7 +5902,7 @@ fn labels_are_moved_by_command_and_reset() {
         _ => None,
     };
     let put = a.dataset.features.iter().find(|f| at(&f.geometry) == Some([2.0, 2.0])).expect("the moved one's annotation");
-    assert_eq!(a.labels.default.moved, vec![rustgis_map::symbology::MovedLabel { id: put.id, at: [2.0, 2.0] }]);
+    assert_eq!(a.labels.default.moved, vec![rustgis_map::symbology::MovedLabel { id: put.id, at: [2.0, 2.0], line: None }]);
     // The tool by its code.
     s.run("tool.set", &json!({"tool": "moveLabel"})).unwrap();
     assert_eq!(s.tool, rustgis_engine::Tool::MoveLabel);

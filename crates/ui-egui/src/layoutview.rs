@@ -292,9 +292,9 @@ pub const NUDGE_MM: f64 = 1.0;
 pub const NUDGE_FAST_MM: f64 = 10.0;
 
 impl LayoutView {
-    /// The undo key for an arrow key nudging element `id` of layout `layout_id` at `now` (seconds): the
-    /// last nudge's while the same element keeps being nudged, at most a second apart, so a held
-    /// key (or quick taps) is one step to undo.
+    /// The undo key for an arrow key nudging element `id` of layout `layout_id` (or a label of layer `id`
+    /// of a map) at `now` (seconds): the last nudge's while the same one keeps being nudged, at most a
+    /// second apart, so a held key (or quick taps) is one step to undo.
     pub fn nudge_key(&mut self, layout_id: u64, id: u32, now: f64) -> String {
         let same = self.nudged.is_some_and(|(l, i, t)| l == layout_id && i == id && (0.0..=1.0).contains(&(now - t)));
         if !same {

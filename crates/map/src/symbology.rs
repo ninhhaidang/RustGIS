@@ -3837,6 +3837,10 @@ pub struct LabelClass {
     /// (#4825).
     #[serde(default, deserialize_with = "de_callout_style", skip_serializing_if = "CalloutStyle::is_simple")]
     pub line_style: CalloutStyle,
+    /// Placed along a line, a label dragged by hand slides along it rather than moving anywhere. How
+    /// it is dragged only: nothing is drawn differently, and labels moved already stay.
+    #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
+    pub slide: bool,
 }
 
 /// A label moved by hand: its feature's id, and where its text is centred, in the layer's
@@ -3845,6 +3849,11 @@ pub struct LabelClass {
 pub struct MovedLabel {
     pub id: u64,
     pub at: [f64; 2],
+    /// For a line's label placed along it: beside the line rather than centred on `at`, which is
+    /// then the place on the line it is beside. Kept, and not used, while its class places labels
+    /// otherwise ([`LabelPlacement::along_line`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<crate::line_place::LinePlace>,
 }
 
 /// Most labels a class keeps moved by hand.
@@ -3875,12 +3884,13 @@ fn de_moved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MovedLabel>, D
             while let Some(value) = seq.next_element::<serde_json::Value>()? {
                 if let Ok(m) = serde_json::from_value::<MovedLabel>(value)
                     && is_label_place(m.at)
+                    && m.line.is_none_or(|l| (0.0..=1.0).contains(&l.along))
                     && (by_id.len() < MAX_MOVED_LABELS || by_id.contains_key(&m.id))
                 {
-                    by_id.insert(m.id, m.at);
+                    by_id.insert(m.id, m);
                 }
             }
-            Ok(by_id.into_iter().map(|(id, at)| MovedLabel { id, at }).collect())
+            Ok(by_id.into_values().collect())
         }
 
         /// Skips a damaged object without allocating it or rejecting the surrounding class.
@@ -3921,13 +3931,24 @@ impl LabelClass {
 
     /// Where feature `id`'s label was moved to by hand, if it was.
     pub fn moved_to(&self, id: u64) -> Option<[f64; 2]> {
-        self.moved.binary_search_by_key(&id, |m| m.id).ok().and_then(|i| self.moved.get(i)).map(|m| m.at)
+        self.moved_label(id).map(|m| m.at)
+    }
+
+    /// Feature `id`'s label as it was moved by hand, if it was.
+    pub fn moved_label(&self, id: u64) -> Option<&MovedLabel> {
+        self.moved.binary_search_by_key(&id, |m| m.id).ok().and_then(|i| self.moved.get(i))
     }
 
     /// Keeps feature `id`'s label at `at` (longitude, latitude), or where its class puts it
     /// again with none. False when `at` isn't a place ([`is_label_place`]), or the class already
     /// keeps the most.
     pub fn move_label(&mut self, id: u64, at: Option<[f64; 2]>) -> bool {
+        self.move_label_along(id, at, None)
+    }
+
+    /// The same as [`LabelClass::move_label`], beside its line at the place `at` on it when `line` says how
+    /// ([`MovedLabel::line`]).
+    pub fn move_label_along(&mut self, id: u64, at: Option<[f64; 2]>, line: Option<crate::line_place::LinePlace>) -> bool {
         let found = self.moved.binary_search_by_key(&id, |m| m.id);
         match (at, found) {
             (None, Ok(i)) => {
@@ -3938,12 +3959,12 @@ impl LabelClass {
             (Some(at), _) if !is_label_place(at) => false,
             (Some(at), Ok(i)) => {
                 if let Some(m) = self.moved.get_mut(i) {
-                    m.at = at;
+                    (m.at, m.line) = (at, line);
                 }
                 true
             }
             (Some(at), Err(i)) if self.moved.len() < MAX_MOVED_LABELS => {
-                self.moved.insert(i, MovedLabel { id, at });
+                self.moved.insert(i, MovedLabel { id, at, line });
                 true
             }
             (Some(_), Err(_)) => false,
@@ -4853,6 +4874,7 @@ impl LabelClass {
             farthest: None,
             placement: LabelPlacement::Auto,
             other_positions: false,
+            slide: false,
             stack: false,
             min_size: None,
             italic: false,
@@ -5481,6 +5503,33 @@ mod tests {
         }
     }
 
+    /// A name moved along its line keeps its place and side; one moved freely saves as it did, and
+    /// a place that isn't one is left out.
+    #[test]
+    fn a_place_along_a_line_is_kept() {
+        use crate::line_place::{LinePlace, LineSide};
+        let labels =
+            serde_json::json!({"enabled": true, "field": "name", "size": 9.0, "color": [0, 0, 0, 255], "halo": true, "bold": false});
+        let mut c = serde_json::from_value::<Labeling>(labels).unwrap().default;
+        let line = LinePlace { along: 0.25, side: LineSide::Right };
+        assert!(c.move_label(1, Some([1.0, 1.0])) && c.move_label_along(2, Some([2.0, 2.0]), Some(line)));
+        let mut v = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            v["moved"],
+            serde_json::json!([{"id": 1, "at": [1.0, 1.0]}, {"id": 2, "at": [2.0, 2.0], "line": {"along": 0.25, "side": "right"}}])
+        );
+        assert_eq!(serde_json::from_value::<LabelClass>(v.clone()).unwrap().moved, c.moved);
+        v["moved"] = serde_json::json!([
+            {"id": 1, "at": [1.0, 1.0], "line": {"along": 2.0, "side": "right"}},
+            {"id": 2, "at": [1.0, 1.0], "line": {"along": 0.5, "side": "up"}},
+            {"id": 3, "at": [1.0, 1.0], "line": null}
+        ]);
+        let read = serde_json::from_value::<LabelClass>(v).unwrap();
+        assert_eq!(read.moved, vec![MovedLabel { id: 3, at: [1.0, 1.0], line: None }]);
+        // Moved freely again, it leaves its line.
+        assert!(c.move_label(2, Some([3.0, 3.0])) && c.moved_label(2).is_some_and(|m| m.line.is_none()));
+    }
+
     /// Going round the point is off for a label saved before it, and written only when on; a
     /// crafted value is off and the rest of the labels still read (#1011).
     #[test]
@@ -5502,6 +5551,23 @@ mod tests {
         let junk = read(serde_json::json!({"other_positions": "yes"}));
         assert!(!junk.default.other_positions);
         assert_eq!(junk.default.field, "name");
+    }
+
+    /// Sliding is written only when on, so other labels save as before; a crafted value is off.
+    #[test]
+    fn sliding_is_kept_and_other_labels_save_as_before() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Labeling>(v).unwrap();
+        let mut v = serde_json::to_value(read(
+            serde_json::json!({"enabled": true, "field": "name", "size": 9.0, "color": [0, 0, 0, 255], "halo": true, "bold": false}),
+        ))
+        .unwrap();
+        assert!(v.get("slide").is_none());
+        for (set, on) in [(serde_json::json!(true), true), (serde_json::json!("yes"), false)] {
+            v["slide"] = set;
+            let l = read(v.clone());
+            assert_eq!(l.default.slide, on);
+            assert_eq!(read(serde_json::to_value(&l).unwrap()), l);
+        }
     }
 
     /// Not set, nothing is saved; set, it is held to its range, and one that isn't a number is none.
@@ -7303,7 +7369,7 @@ mod tests {
         let mut v = serde_json::to_value(&c).unwrap();
         v["moved"] = serde_json::json!([{"id": 1, "at": [1, 1]}, {"id": "x"}, 7, {"id": 1, "at": [2, 2]}, {"id": 3, "at": [3, 3]}, {"id": 0, "at": [1000, 95]}]);
         let read: LabelClass = serde_json::from_value(v.clone()).unwrap();
-        assert_eq!(read.moved, vec![MovedLabel { id: 1, at: [2.0, 2.0] }, MovedLabel { id: 3, at: [3.0, 3.0] }]);
+        assert_eq!(read.moved, vec![MovedLabel { id: 1, at: [2.0, 2.0], line: None }, MovedLabel { id: 3, at: [3.0, 3.0], line: None }]);
         // Out of order in the file: put in order, so each is still found.
         v["moved"] = serde_json::json!([{"id": 9, "at": [9, 9]}, {"id": 4, "at": [4, 4]}]);
         let read: LabelClass = serde_json::from_value(v.clone()).unwrap();
