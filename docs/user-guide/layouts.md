@@ -1556,6 +1556,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   element over or under every other, and **Bring Forward** and **Send Backward** move it one
   place, to put a legend over a map frame, say. A locked element keeps its place. From a command:
   `layout.arrange={"element":4,"to":"front"}` (`front`, `forward`, `backward` or `back`).
+- **Align and distribute** (from a command for now; the layout view selects one element at a
+  time): `layout.align={"elements":[4,5,6],"to":"left"}` lines the elements up with the left edge
+  of the box they take up together (`left`, `centerH`, `right`, `top`, `middle` or `bottom`), or
+  with the page's edge with `"relativeTo":"page"`, which also takes a single element.
+  `layout.distribute={"elements":[4,5,6],"axis":"horizontal"}` keeps the first along the axis where
+  it is and spaces the others after it, up to the furthest edge of the row, with equal gaps or,
+  with `"by":"centers"`, equal distances between centres; it needs three elements that can move,
+  and, by gaps, refuses boxes wider together than the row they span (by centres they may overlap).
+  A move that would take an element the command moves itself past ±5000 mm is refused, and
+  nothing moves. A turned element lines up by the box its turn takes up, and a hidden one counts
+  like any other. An element that is locked is left where it is, with a notice; it still marks the
+  edge the others line up with in `layout.align`, and is left out of the row in
+  `layout.distribute`. One drawn where its frame's map shows a place, or a profile beside its
+  frame, is not moved on its own either, and a notice names it: it goes where its frame goes, so
+  it moves when the frame does. The answer's `moved` lists the stored x and y that changed, so a
+  profile is listed and an anchored element is not, and a profile may end past ±5000 mm beside a
+  frame at the page's edge. A notice also says which elements the move takes
+  past the page's edge. A command that moves nothing is no step to undo.
 - **Locked**, at the top of the Format pane, keeps a finished element from being changed by
   mistake: it can still be selected (a lock marks its corner, and it has no handles), but not
   moved, resized, deleted or edited, and a locked map frame's map isn't panned or zoomed. A map

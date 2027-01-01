@@ -30,7 +30,9 @@ use serde_json::{Value, json};
 use super::{b, f, numbered, ps};
 use crate::{CmdResult, CommandSpec as C, Session};
 
+mod align;
 mod bivariate;
+use align::*;
 pub(crate) use bivariate::BIVARIATE_ONLY_KEYS;
 use bivariate::*;
 mod chart;
@@ -531,6 +533,12 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("layout.duplicateElement", "Duplicate Element", "Publish › Element", duplicate_element).inputs(object_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layout"?, "element": id|name, "dx"?, "dy"?: mm (offset of the copy, default 5)}"#,
+        ),
+        C::new("layout.align", "Align Elements", "Publish › Element", align).inputs(elements_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
+            r#"{"layout"?, "elements": [id|name, …] (each counted once), "to": "left"|"centerH"|"right"|"top"|"middle"|"bottom", "relativeTo"?: "selection" (the default: the box all of them take up, which needs two or more) | "page"} → the elements, each by its turned box, lined up; hidden ones count too; one that is locked, follows a place on its frame's map or is a profile beside its frame is left out, only a locked one still marking the edge, and a notice says which (a profile still goes with its frame); a notice also says what the move takes past the page's edge"#,
+        ),
+        C::new("layout.distribute", "Distribute Elements", "Publish › Element", distribute).inputs(elements_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
+            r#"{"layout"?, "elements": [id|name, …] (three or more that can move), "axis": "horizontal"|"vertical", "by"?: "gaps" (the default: equal space between them) | "centers" (equal space between their centres)} → the first along the axis stays and the others are spaced after it up to the furthest edge of the row, by their turned boxes (equal centre spacing keeps the first and last); by gaps, boxes wider together than the row they span are refused (by centres they may overlap); hidden ones count too; elements that are locked, follow a place on their frame's map or are a profile beside its frame stay out of the row, and a notice says which, and what the move takes past the page's edge"#,
         ),
         C::new("layout.arrange", "Arrange Element", "Publish › Element", arrange).inputs(object_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layout"?, "element": id|name, "to": "front"|"forward"|"backward"|"back" (later elements are drawn over earlier ones: front puts it over every other, forward over the one above it, backward under the one below, back under every other)}"#,
