@@ -6,8 +6,6 @@ use std::collections::HashMap;
 
 use rustgis_analysis::{network, rasterops};
 use rustgis_data::error::{ErrorCode, Fail};
-#[cfg(not(target_arch = "wasm32"))]
-use rustgis_data::raster::pam;
 use rustgis_data::raster::{Crs, Raster};
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr, ValueRef};
 use rustgis_geom::{Coord, Extent};
@@ -1051,17 +1049,7 @@ pub(crate) fn add_made(s: &mut Session, m: Made) -> CmdResult {
             let with_said = |error: String| if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) };
             // Check again at installation because a companion can appear after staging.
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                let revision = pam::Revision::of(&dest).map_err(|e| {
-                    let error = super::exports::io_error(&e, &path);
-                    with_said(format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry"))
-                })?;
-                if revision != pam::Revision::embedded_only() {
-                    return Err(with_said(format!(
-                        "{path}: an .aux.xml sidecar appeared during writing. Move it aside or choose another output name and retry"
-                    )));
-                }
-            }
+            super::exports::refuse_sidecar(&dest, true).map_err(with_said)?;
             file.commit().map_err(|e| with_said(super::exports::io_error(&e, &path)))?;
             #[cfg(not(target_arch = "wasm32"))]
             let layer = installed(layer, &dest);

@@ -2091,6 +2091,9 @@ style draws, or the map can no longer show it (a local engineering drawing and a
 never share a map), and in the web app for a raster read from its address as the map draws (a tiled
 file read in place, or one behind a sign-in or on S3), which can't be checked before it is replaced.
 A GeoPackage coverage's scale and offset are always applied.
+Since a sidecar overrides what the raster itself says, `raster.georeference`, `raster.project`,
+`raster.rasterize` and `raster.mosaic` refuse a `path` with an old one beside it, even one holding
+only statistics: move the `.aux.xml` file away or choose another name.
 A dated series and a data cube's file, drawn as tile layers, keep their stored values and say so,
 unless `"scaled": true` on Add Data or `layer.addUrl` asks for physical units: the map then draws
 their values scaled, and their stretch and a `range` given with it are in those units. Tile layers

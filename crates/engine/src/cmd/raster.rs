@@ -5625,22 +5625,6 @@ fn wrote_with_note(
     }
 }
 
-/// Writes the warp's file and reports the same export notes as `share.exportRaster`. Returns
-/// the COG details and the sample type when a plain file needed the all-band layout.
-pub(super) fn write_and_report(s: &mut Session, r: &Raster, path: &str, cog: bool) -> Result<(Value, Option<raster::PixelType>), String> {
-    let (wrote, all_band_type) = if cog {
-        (write_geotiff_with_guidance(r, 0, true, path, RESULT_BAND)?, None)
-    } else {
-        let (bytes, kind) = plain_bytes(r, path, plain_room())?;
-        rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| super::exports::io_error(&e, path))?;
-        (wrote_geotiff(r, 0, kind.is_some(), path, None, RESULT_BAND, None)?, kind)
-    };
-    for note in wrote.notes {
-        s.say_written(note);
-    }
-    Ok((wrote.answer.get("cog").cloned().unwrap_or(Value::Null), all_band_type))
-}
-
 /// What the selected GeoTIFF writer keeps, changes or leaves out, shared by files and downloads.
 fn geotiff_note(
     r: &Raster,
