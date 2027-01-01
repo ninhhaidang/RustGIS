@@ -244,6 +244,7 @@ mod scopes_and_redaction;
 mod deferred_rasters;
 #[path = "tests/engine_guards.rs"]
 mod engine_guards;
+mod scale_ranges;
 mod scaled_in_place;
 #[path = "tests/tiled_files.rs"]
 mod tiled_files;

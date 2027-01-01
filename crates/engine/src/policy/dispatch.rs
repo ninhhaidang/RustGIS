@@ -261,15 +261,16 @@ impl Session {
         }
         let original_params = params;
         // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
-        // Symbology, tasks, notebooks, Feature Cache's fills, Prepare Plugin Environment and
-        // summaries and trends over time and a STAC search with null params read as `{}`; other reads
-        // still need an object.
+        // Symbology, Suggest Visibility Ranges, tasks, notebooks, Feature Cache's fills, Prepare
+        // Plugin Environment and summaries and trends over time and a STAC search with null params
+        // read as `{}`; other reads still need an object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
             || matches!(
                 command,
                 "labels.convert"
                     | "labels.report"
                     | "layer.pasteSymbology"
+                    | "map.suggestScaleRanges"
                     | "task.run"
                     | "notebook.run"
                     | "cache.fill"

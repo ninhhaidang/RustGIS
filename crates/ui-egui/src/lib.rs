@@ -2655,6 +2655,16 @@ fn sync_state_said(app: &mut RustGisApp, landed: Landed) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn scale_ranges_said(app: &mut RustGisApp, landed: Landed) {
+    let Landed::Ran(Ok(v)) = landed else { return };
+    let rows = v.get("layers").and_then(Value::as_array);
+    let suggested = rows.into_iter().flatten().filter(|r| r.get("suggested").is_some_and(Value::is_number)).count();
+    let layers = rows.map_or(0, Vec::len);
+    let args = [("suggested", &*suggested.to_string()), ("layers", &*layers.to_string())];
+    app.session.notify(i18n::fmt("Suggest Visibility Ranges: a range for {suggested} of {layers} layers", &args), false);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn label_report_said(app: &mut RustGisApp, landed: Landed) {
     let Landed::Ran(Ok(v)) = landed else { return };
     let layers = v.get("layers").and_then(Value::as_array);
@@ -6122,6 +6132,11 @@ impl RustGisApp {
             if id == "labels.report" {
                 let params = if params.is_null() { json!({}) } else { params };
                 return readjob::run_then(self, "labels.report", params, Some(label_report_said));
+            }
+            // It measures every feature of the layers (#6287).
+            if id == "map.suggestScaleRanges" {
+                let params = if params.is_null() { json!({}) } else { params };
+                return readjob::run_then(self, "map.suggestScaleRanges", params, Some(scale_ranges_said));
             }
         }
         // While a project is read to open, the one it replaces doesn't change: what changed would

@@ -1082,6 +1082,8 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     s.run("labels.enable", &json!({"layer": "Cities", "on": true})).unwrap();
     read(&s, "labels.report", &json!({"layer": "Cities"}));
     s.run("labels.enable", &json!({"layer": "Cities", "on": false})).unwrap();
+    // The scale each layer can be read from, measured from its features.
+    read(&s, "map.suggestScaleRanges", &json!({}));
     read(&s, "layer.reloadData", &json!({"layer": "towns in place"}));
     // A raster read again in its other units (#3954).
     {
